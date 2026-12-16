@@ -20,6 +20,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'pet-first-visit', file: 'pet-service-workflows.spec.ts', title: 'Pet phone guides an empty shop from household to pet to the first visit without an automatic booking' }),
   Object.freeze({ id: 'pet-first-visit-household-choice', file: 'pet-service-workflows.spec.ts', title: 'Pet first-visit setup requires choosing among existing households and never auto-saves' }),
   Object.freeze({ id: 'pet-dispatch-booking-version', file: 'pet-dispatch-current-booking-exact-host.spec.ts', title: 'Pet exact-host manager closes a historical dispatch without overwriting a genuinely changed visit' }),
+  Object.freeze({ id: 'pet-care-sealed-restart', file: 'pet-care-recovery-exact-host.spec.ts', title: 'Pet care exact-host reloads only three sealed choices and completes only after fresh signed confirmation' }),
 ]);
 
 const regexEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -50,11 +51,17 @@ export const industryNativeProofGroups = Object.freeze([
   Object.freeze({ id: 'inspection-care-property', authentications: 8, ids: Object.freeze([
     'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'pet-first-visit', 'pet-first-visit-household-choice',
   ]) }),
+  // The ordinary full-browser sequence consumes the shared persisted login
+  // budget. This two-actor proof gets its own database, not a higher limit.
+  Object.freeze({ id: 'sealed-visit-restart', authentications: 2, ids: Object.freeze([
+    'pet-care-sealed-restart',
+  ]) }),
 ]);
 
 export function nativeProofGroup(id) {
-  const group = industryNativeProofGroups.find((candidate) => candidate.id === id);
-  if (!group) throw new Error('Unrecognized native proof group');
+  const index = industryNativeProofGroups.findIndex((candidate) => candidate.id === id);
+  if (index < 0) throw new Error('Unrecognized native proof group');
+  const group = industryNativeProofGroups[index];
   const cases = industryNativeProofCases.filter((entry) => group.ids.includes(entry.id));
-  return { ...group, cases, grep: cases.map(({title}) => regexEscape(title) + '$').join('|') };
+  return { ...group, ordinal: index + 1, cases, grep: cases.map(({title}) => regexEscape(title) + '$').join('|') };
 }

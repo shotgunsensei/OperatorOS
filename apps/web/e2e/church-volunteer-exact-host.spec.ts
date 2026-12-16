@@ -224,8 +224,24 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
       {status:'assigned',expectedVersion:newcomer.version,data:{contact:'opted-out'}});
     expect(optOut.status,JSON.stringify(optOut.body)).toBe(200);
     await volunteer.goto(app+'/church-newcomer-followups');
+    // Match the scheduled fixture's UTC date in the browser without changing server time or auth expiry.
+    await volunteer.clock.setFixedTime(new Date(date+'T00:01:00Z'));
     await volunteer.getByRole('button',{name:'Load my newcomer tasks',exact:true}).click();
-    await expect(volunteer.getByRole('heading',{name:'VC-N4BX2D',exact:true})).toBeVisible();
+    const followups=volunteer.getByLabel('Show follow-ups',{exact:true});
+    const followup=volunteer.getByRole('article',{name:'VC-N4BX2D',exact:true});
+    await expect(followup).toBeVisible();
+    const filterRequests:string[]=[];
+    const recordFilterRequest=(req:import('@playwright/test').Request)=>{
+      if(new URL(req.url()).pathname.startsWith(operational+'/newcomer-followups'))filterRequests.push(req.method());
+    };
+    volunteer.on('request',recordFilterRequest);
+    await followups.selectOption('overdue');
+    await expect(followup).toHaveCount(0);
+    await followups.selectOption('today');
+    await expect(followup).toBeVisible();
+    expect(filterRequests).toEqual([]);
+    volunteer.off('request',recordFilterRequest);
+    await volunteer.clock.setFixedTime(new Date());
     await expect(volunteer.getByText('Explicit opt-out: do not contact.',{exact:true})).toBeVisible();
     await expect(volunteer.getByText('Synthetic alias to hide',{exact:true})).toHaveCount(0);
     await volunteer.getByRole('button',{name:'Review task acknowledgement',exact:true}).click();
@@ -234,6 +250,9 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await volunteer.getByRole('button',{name:'Review internal task completion',exact:true}).click();
     await volunteer.getByRole('button',{name:'Confirm complete',exact:true}).click();
     await expect(volunteer.getByRole('status')).toContainText('Internal task completed.');
+    await expect(followup).toHaveCount(0);
+    await followups.selectOption('all');
+    await expect(followup).toContainText('Explicit opt-out: do not contact.');
     expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
 
     const campus=await record('church_campus','Synthetic eastern campus',{code:'EAST-EXACT',timeZone:'America/New_York'});

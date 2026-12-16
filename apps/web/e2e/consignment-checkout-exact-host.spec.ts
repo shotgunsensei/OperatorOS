@@ -178,12 +178,39 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await linkToDrawer.check();
     await checkout.getByRole('checkbox', { name: /verified every held item/ }).check();
     await expect(tenderMethod).toHaveValue('cash');
-    const posted = page.waitForResponse(res => new URL(res.url()).origin === appOrigin &&
-      new URL(res.url()).pathname === operationsPath && res.request().method() === 'POST');
-    await checkout.getByRole('button', { name: 'Record checkout and create receipt' }).click();
-    const response = await posted;
-    expect(response.status(), await response.text()).toBe(201);
-    const created: InventoryRecord = await response.json();
+    let savedReceipt: InventoryRecord | undefined;
+    let checkoutWrites=0;
+    const exactCheckout=appOrigin+operationsPath;
+    const recoveryPath=exactCheckout+'/checkout-recovery';
+    await page.route(exactCheckout,async route=>{
+      if(route.request().method()!=='POST'||route.request().postDataJSON()?.kind!=='recorded_cart')return route.fallback();
+      checkoutWrites++;
+      expect(checkoutWrites).toBe(1);
+      // Persist the real authenticated checkout first, then lose only its browser response.
+      const posted=await route.fetch({url:webUrl+operationsPath,maxRedirects:0,headers:{
+        ...await route.request().allHeaders(),host:'app.operatoros.net',
+        'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+      }});
+      expect(posted.status(),await posted.text()).toBe(201);
+      savedReceipt=await posted.json() as InventoryRecord;
+      await route.abort('failed');
+    });
+    await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
+    const recovery=checkout.getByRole('region',{name:'Recover unconfirmed checkout'});
+    await expect(recovery.getByText(/Do not take another tender/)).toBeVisible();
+    await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
+    expect(savedReceipt?.id).toBeTruthy();
+    const created=savedReceipt!;
+    const [checked]=await Promise.all([
+      page.waitForResponse(res=>res.url()===recoveryPath&&res.request().method()==='POST'),
+      recovery.getByRole('button',{name:'Check original recorded checkout'}).click(),
+    ]);
+    expect(checked.status(),await checked.text()).toBe(200);
+    expect(checked.headers()['cache-control']).toContain('no-store');
+    expect(await checked.json()).toMatchObject({id:created.id,tenderReference:reference});
+    await expect(checkout.getByRole('status').filter({hasText:'Found the original recorded receipt. No checkout or tender was repeated.'})).toBeVisible();
+    expect(checkoutWrites).toBe(1);
+    await page.unroute(exactCheckout);
     const receipts = page.getByRole('region', { name: 'Recorded checkout receipts' });
     const summary = receipts.locator('summary').filter({ hasText: reference });
     await expect(summary).toContainText('$32.26');
