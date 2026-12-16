@@ -1,3 +1,7 @@
+## 2026-12-16 - Permit crew planning spans the organization's jobs
+
+PW-03 remains partial. The Project Control Desk now provides one signed manager-only UTC-day agenda of same-organization crew appointments, including overnight and blocked work. It withholds unverified names and missing project/milestone links, refuses a truncated day, and schedules nothing. Signed local PostgreSQL and two routed phone workflows passed. Hosted and production acceptance are separate.
+
 ## 2026-12-16 - Consignment checks the exact dated pickup review receipt
 
 CS-13 remains partial. The manager's date range, normalized reference/reason and complete selected version pins must match both saved receipt forms before the panel reports success. An uncertain result requires reloading the dated work list and does not retry sealing. Five routed phone and four disposable signed/API checks passed; no stock, notices or production changes.

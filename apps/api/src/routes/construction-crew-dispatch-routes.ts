@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -33,6 +33,7 @@ const dependencies=z.discriminatedUnion('action',[
 const handoffDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{
   const d=new Date(s+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===s;
 });
+const agendaDay=z.object({date:handoffDay.refine(value=>/^20\d{2}-/.test(value))}).strict();
 const handoffBase=z.object({requestId:uuid,expectedVersion:version,expectedMilestoneVersion:version}).strict();
 const handoff=z.discriminatedUnion('action',[
   handoffBase.extend({action:z.literal('offer'),previousReceiptId:uuid.nullable(),workOn:handoffDay,
@@ -57,6 +58,18 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     const actor=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
     return {tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(r),projectId};
   };
+  app.get('/v1/modules/'+slug+'/crew-agenda',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const {tenantContext}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean}};
+    if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Crew agenda not available.'});
+    const parsed=agendaDay.safeParse(r.query);
+    if(!parsed.success)return reply.code(400).send({error:'Choose one valid UTC date.'});
+    try{return reply.send(await readCrewAgenda(tenantContext.tenantId,parsed.data.date));}
+    catch(e){
+      if(e instanceof DispatchError)return failure(reply,e);
+      r.log.error('Unexpected error in protected cross-job crew agenda.');
+      return reply.code(500).send({error:'The recorded crew agenda could not be checked.'});
+    }
+  });
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=project.safeParse(r.params);
     if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
