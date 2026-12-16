@@ -10,6 +10,7 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   const origin='http://127.0.0.1:41906',tenant='church-adult-door-fixture';
   const path='/api/modules/church-ops/industry-operations/adult-service-door/service';
   const commands:Array<Record<string,unknown>>=[];
+  let reads=0;
   const service={id:'service',version:1,date:'2027-12-05',time:'09:00',status:'planned'};
   const desk={id:'door',version:1,capacity:1,status:'open',capturedServiceVersion:1};
   const linked=[{rosterId:'roster',accountId:'account',name:'Synthetic verified adult'},
@@ -29,7 +30,10 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
     const url=new URL(route.request().url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
-    if(url.pathname===path&&route.request().method()==='GET')return route.fulfill({json:{service,desk,linked,inside,receipts}});
+    if(url.pathname===path&&route.request().method()==='GET'){
+      const selected=++reads===1?{...service,id:'different-service'}:service;
+      return route.fulfill({json:{service:selected,desk,linked,inside,receipts}});
+    }
     if(url.pathname===path){
       const body=route.request().postDataJSON();commands.push(body);
       if(body.action==='admit'&&commands.length===2){
@@ -55,6 +59,10 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await page.addScriptTag({content:js.text});
   await page.getByText('Staffed adult service door',{exact:true}).click();
   await page.getByRole('button',{name:'Load adult door',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('not for this scheduled service');
+  await expect(page.getByText('0 of 1 adults inside',{exact:true})).toHaveCount(0);
+  expect(commands).toHaveLength(0);
+  await page.getByRole('button',{name:'Load adult door',exact:true}).click();
   const roster=page.getByRole('combobox',{name:'Exact linked roster entry',exact:true});
   await roster.selectOption('roster');
   await page.getByRole('button',{name:'Review adult arrival',exact:true}).click();
@@ -69,6 +77,15 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await expect(page.getByText('1 of 1 adults inside',{exact:true})).toBeVisible();
   await roster.selectOption('second');
   await expect(page.getByRole('button',{name:'Review adult arrival',exact:true})).toBeDisabled();
+  const findDeparture=page.getByRole('searchbox',{name:'Find an adult inside for departure'});
+  await findDeparture.fill('second');
+  await expect(page.getByText('No adult inside matches this search.')).toBeVisible();
+  await expect(page.getByText('1 of 1 adults inside',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Review closing adult door'})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Review departure of Synthetic verified adult',exact:true})).toHaveCount(0);
+  await findDeparture.fill('  VERIFIED    ADULT ');
+  expect(reads).toBe(3);
+  expect(commands).toHaveLength(2);
   await page.getByRole('button',{name:'Review departure of Synthetic verified adult',exact:true}).click();
   const depart=page.getByRole('button',{name:'Record adult departure',exact:true});
   await depart.click();
