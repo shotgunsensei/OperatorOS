@@ -9,6 +9,7 @@ import { db, databasePool } from '../src/db.js';
 import { moduleWorkflowItems as items, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { processSharedJobBatch } from '../src/lib/shared-background-jobs.js';
 import { setAttachmentScannerForTests } from '../src/lib/shared-attachments.js';
+import { createSnapProofPdf } from '../src/lib/snapproofos-exports.js';
 import { createClamAvScanner } from '../src/lib/clamav-scanner.js';
 import { inspectFixturePermitRetention } from './fixtures/permit-retention-inventory.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -132,6 +133,9 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
         expiredOutsideSharedPurge:1,expiredWithOutstandingScan:1};
       assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withPending);
       assert.equal((await call(worker,'GET',workerStatus)).statusCode,409);
+      const expiredRetry=await call(worker,'POST',base,form);
+      assert.equal(expiredRetry.statusCode,409,'an expired upload must not replay a successful staging receipt');
+      assert.deepEqual(expiredRetry.json(),{error:'Review the current correction and file safety status.'});
       assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withPending,
         'inventory and expiry denial must not purge the blob or cancel the pending job');
     }finally{
@@ -208,13 +212,54 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
         await browserTools.expect(reviewer.getByText('Receipt '+staged.json().id,{exact:false})).toBeVisible();
         await browserTools.expect(reviewer.getByRole('status')).toContainText('File withheld');
         await browserTools.expect(reviewer.getByRole('link',{name:'Download clean file'})).toHaveCount(0);
+
+        // A second phone flow exercises the actual file input and download.
+        // This synthetic verdict does not stand in for the separate real daemon run.
+        const pdfCorrection=await add('construction_inspection_correction_v1',{projectId:project.id,assigneeId:worker.id,failureId:failure.id});
+        await db.update(items).set({status:'assigned'}).where(eq(items.id,pdfCorrection.id));
+        const pdfProof=await add('industry_v1:inspection_evidence',{inspectionId:inspection.id,category:'photo_reference',
+          reference:'SYNTHETIC-PICKER-PROOF',observed:'2026-12-11'},worker.id);
+        const pdfPath=base.replace(correction.id,pdfCorrection.id);
+        const chosenPdf=createSnapProofPdf(['Synthetic phone picker proof','No customer or site data.']);
+        const pdfWorker=await openPage(worker,{path:pdfPath,version:pdfCorrection.version,assigned:true,
+          evidenceId:pdfProof.id,evidenceVersion:pdfProof.version});
+        await pdfWorker.getByLabel('Private proof file').setInputFiles({name:'synthetic-phone-proof.pdf',mimeType:'application/pdf',buffer:chosenPdf});
+        await pdfWorker.getByRole('button',{name:'Stage private proof'}).click();
+        await browserTools.expect(pdfWorker.getByRole('status')).toContainText('Scan pending');
+        await browserTools.expect(pdfWorker.getByRole('link',{name:'Download clean file'})).toHaveCount(0);
+        const pendingPdf=await call(worker,'GET',pdfPath+'/receipt?version='+pdfCorrection.version);
+        assert.equal(pendingPdf.statusCode,200,pendingPdf.body);
+        assert.doesNotMatch(pendingPdf.body,/synthetic-phone-proof|SYNTHETIC-PICKER-PROOF/);
+        assert.equal(pendingPdf.json().mime,'application/pdf');
+        assert.equal(pendingPdf.json().size,chosenPdf.length);
+
+        finishScan='clean';
+        await processSharedJobBatch({workerId:'synthetic-permit-worker'});
+        const priorReviewer=await openPage(manager,{path:pdfPath,version:pdfCorrection.version,assigned:false});
+        await priorReviewer.getByRole('button',{name:'Check exact receipt'}).click();
+        await browserTools.expect(priorReviewer.getByRole('status')).toContainText('The exact private receipt is unavailable.');
+        await browserTools.expect(priorReviewer.getByRole('link',{name:'Download clean file'})).toHaveCount(0);
+        const pdfSubmitted=await commandConstructionCorrection({tenantId:tenant,actorId:worker.id,projectId:project.id,manager:false},
+          pdfCorrection.id,{action:'submit',expectedVersion:pdfCorrection.version,evidenceId:pdfProof.id});
+        const pdfReviewer=await openPage(manager,{path:pdfPath,version:pdfSubmitted.version,assigned:false});
+        await browserTools.expect(pdfReviewer.getByRole('button',{name:'Stage private proof'})).toHaveCount(0);
+        await pdfReviewer.getByRole('button',{name:'Check exact receipt'}).click();
+        await browserTools.expect(pdfReviewer.getByRole('status')).toContainText('A clean scan is recorded.');
+        await browserTools.expect(pdfReviewer.getByText('Receipt '+pendingPdf.json().id+' · application/pdf · '+chosenPdf.length+' bytes')).toBeVisible();
+        const downloadWaiting=pdfReviewer.waitForEvent('download',{timeout:5000});
+        await pdfReviewer.getByRole('link',{name:'Download clean file'}).click();
+        const download=await downloadWaiting;
+        assert.notEqual(download.suggestedFilename(),'synthetic-phone-proof.pdf');
+        assert.deepEqual(readFileSync(await download.path()),chosenPdf);
       }finally{await browser.close();}
     }
     // Use a distinct still-active assignment, not a generic rescan or a
     // manually rewritten safety result, to exercise the clean path.
     finishScan='clean';
     const second=base.replace(correction.id,otherCorrection.id);
-    const secondUpload=await call(worker,'POST',second,{...form,requestId:randomUUID(),expectedVersion:otherCorrection.version,evidenceId:secondProof.id,evidenceVersion:secondProof.version});
+    const pdf=createSnapProofPdf(['Synthetic Permit inspection proof','No customer or site data.']);
+    const secondUpload=await call(worker,'POST',second,{...form,requestId:randomUUID(),expectedVersion:otherCorrection.version,
+      evidenceId:secondProof.id,evidenceVersion:secondProof.version,mime:'application/pdf',contentBase64:pdf.toString('base64')});
     assert.equal(secondUpload.statusCode,201,secondUpload.body);
     await processSharedJobBatch({workerId:'synthetic-permit-worker'});
     const correctionScope={tenantId:tenant,actorId:worker.id,projectId:project.id,manager:false};
@@ -224,7 +269,7 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     const discovery=second+'/receipt?version='+submitted.version;
     const reviewed=await call(manager,'GET',discovery);
     assert.equal(reviewed.statusCode,200,reviewed.body);
-    assert.deepEqual(reviewed.json(),{id:secondUpload.json().id,mime:'image/png',size:bytes.length,status:'clean'});
+    assert.deepEqual(reviewed.json(),{id:secondUpload.json().id,mime:'application/pdf',size:pdf.length,status:'clean'});
     assert.equal((await call(outsider,'GET',discovery)).statusCode,404);
     for(const actor of [manager,worker]){
       const download=await call(actor,'GET',secondRead);
@@ -232,16 +277,17 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
       assert.equal(download.headers['cache-control'],'private, no-store');
       assert.equal(download.headers['x-content-type-options'],'nosniff');
       assert.match(String(download.headers['content-disposition']),/^attachment;/);
-      assert.deepEqual(download.rawPayload,bytes);
+      assert.equal(download.headers['content-type'],'application/octet-stream');
+      assert.deepEqual(download.rawPayload,pdf);
     }
     if (heldRetryId) {
-      assert.equal(scannedBytes,bytes.length,'the real daemon scanned the separate clean original exactly once');
+      assert.equal(scannedBytes,pdf.length,'the real daemon scanned the separate generated PDF exactly once');
       assert.deepEqual((await call(worker,'GET',workerStatus)).json(),
         {id:info.id,mime:'image/png',size:bytes.length,status:'pending'});
       await db.execute(sql`UPDATE shared_jobs SET run_at=NOW()
         WHERE tenant_id=${tenant} AND id=${heldRetryId} AND status='retry'`);
       await processSharedJobBatch({workerId:'synthetic-permit-worker'});
-      assert.equal(scannedBytes,bytes.length*2,'the real daemon accepted the original retry once');
+      assert.equal(scannedBytes,pdf.length+bytes.length,'the real daemon accepted the original PNG retry once');
       assert.deepEqual((await call(worker,'GET',workerStatus)).json(),
         {id:info.id,mime:'image/png',size:bytes.length,status:'clean'});
       assert.equal((await call(manager,'GET',read)).statusCode,409,
@@ -267,8 +313,8 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()-INTERVAL '1 minute'
       WHERE tenant_id=${tenant} AND object_id=${secondUpload.json().id}`);
     assert.equal((await call(manager,'GET',secondRead)).statusCode,409);
-    const withCleanExpired={...emptyInventory,attachments:chromiumPath?3:2,expiredPrimaryBlobs:1,
-      expiredPrimaryBytes:bytes.length,expiredOutsideSharedPurge:1,expiredWithOutstandingScan:0};
+    const withCleanExpired={...emptyInventory,attachments:chromiumPath?4:2,expiredPrimaryBlobs:1,
+      expiredPrimaryBytes:pdf.length,expiredOutsideSharedPurge:1,expiredWithOutstandingScan:0};
     assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withCleanExpired,
       'previously clean download denied does not demonstrate primary storage purge');
     assert.equal((await call(worker,'GET',secondRead)).statusCode,409);
@@ -297,7 +343,7 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     assert.deepEqual(replacementDownload.rawPayload,bytes);
     assert.equal((await call(manager,'GET',secondRead.replace('?version='+submitted.version,'?version='+reviewedReplacement.version))).statusCode,404);
     const stored=await db.execute(sql`SELECT COUNT(*)::int AS n FROM shared_attachments WHERE tenant_id=${tenant}`);
-    assert.equal(stored.rows[0]?.n,chromiumPath?4:3,'one durable file per exact assignment version');
+    assert.equal(stored.rows[0]?.n,chromiumPath?5:3,'one durable file per exact assignment version, including both phone checks');
 
   } finally {
     setAttachmentScannerForTests(null);

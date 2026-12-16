@@ -52,3 +52,11 @@ The existing deterministic acceptance harness intentionally disables normal Clam
 - Do not conflate **expiry/withheld reads** with **deletion**. Before any live mount, approve file type/size/scanner update ownership, least-privilege receipt access, encryption, storage/backup isolation, retention rules, and purge behavior covering primary blobs, queued jobs, logs, backups and documented exceptions. Demonstrate fixture teardown by destroying only the dedicated scanner temp area and disposable DB and verifying no retained fixture bytes; apply no production DDL or delete any persistent data.
 
 The approved workflow ledger remains unchanged until its end-to-end acceptance is met.
+
+## December 15 Eastern: generated PDF custody
+
+The disposable rehearsal now verifies a harmless generated PDF alongside the PNG retry path. ClamAV 1.4.6 with the pinned fixture signature set scanned the PDF before scoped reviewers could download identical bytes. The metadata receipt identifies PDF; the download is deliberately a no-store, non-sniffable binary attachment, not an inline PDF preview. The fixture also checks the expired PDF is withheld but remains in metadata-only retention inventory. One real-daemon test and one separate synthetic Chromium test passed on disposable PostgreSQL. The phone picker in that run covered PNG only. This does not enable the pilot route, validate production storage, or prove operational purge.
+
+### Synthetic phone PDF picker and download
+
+The disposable browser rehearsal now also exercises selecting a generated PDF. It checks that the worker sees a pending receipt without the original filename, the reviewer cannot read the clean file before the exact correction is submitted, and the current reviewer can download identical bytes only after submission. It uses a synthetic browser origin, signed fixture actors and disposable PostgreSQL. The browser verdict is synthetic and separate from the real ClamAV PDF custody run above. The file picker is a rehearsal fixture, not a mounted production page. Real storage, purge and live enablement remain out of scope.

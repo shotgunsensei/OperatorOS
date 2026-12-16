@@ -142,6 +142,10 @@ async function save(s:Scope,form:z.infer<typeof upload>){
       const row=prior[0];
       if(row.createdByUserId!==s.userId||row.data.requestId!==form.requestId||row.data.sha256!==sha256||row.data.mime!==form.mime||row.data.evidenceId!==form.evidenceId||
         row.data.evidenceVersion!==form.evidenceVersion||row.data.inspectionId!==lineage.inspectionId||row.data.permitId!==lineage.permitId)throw stale();
+      // A matching request is not a current receipt if custody has expired,
+      // been deleted, or no longer matches the original attachment metadata.
+      const {receipt}=await accessibleReceipt(tx,s,form.expectedVersion,row.id);
+      if(receipt.size!==bytes.length)throw stale();
       return {id:row.id,mime:form.mime,replayed:true,sha256,size:bytes.length};
     }
     if(!getAttachmentServiceStatus().scanner.configured)throw new Rejected(503,'The private file scanner is unavailable.');
