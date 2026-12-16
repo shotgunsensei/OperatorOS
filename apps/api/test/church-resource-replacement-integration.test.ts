@@ -108,6 +108,8 @@ test('Reviewed outage replacement admits one concurrent swap and retains the ori
     assert.equal(receipt.originalApprovedAt,approval.updatedAt);
     assert.equal(receipt.originalReleasedVersion,approval.version+1);
     assert.equal(receipt.outageId,recent.id);
+    assert.equal(receipt.reviewDigest,final.digest);
+    assert.notEqual(receipt.reviewDigest,review.digest);
     const records=check(await list(),200).records as Array<{id:string;status:string;kind:string;data:Record<string,unknown>}>;
     const original=records.find(r=>r.id===approval.id),replacement=records.find(r=>r.id===receipt.replacementId);
     assert.equal(original?.status,'cancelled');

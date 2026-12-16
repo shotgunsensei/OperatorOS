@@ -143,6 +143,6 @@ function receiptView(row:{id:string;data:(typeof items.$inferSelect)['data']}){
   return {id:row.id,originalId:row.data.originalId,originalApprovedVersion:row.data.originalApprovedVersion,
     originalReleasedVersion:row.data.originalReleasedVersion,originalApprovedAt:row.data.originalApprovedAt,replacementId:row.data.replacementId,
     replacementApprovedVersion:row.data.replacementApprovedVersion,sourceLabel:row.data.sourceLabel,
-    replacementLabel:row.data.replacementLabel,outageId:row.data.outageId,outageVersion:row.data.outageVersion,recordedAt:row.data.recordedAt,
+    replacementLabel:row.data.replacementLabel,reviewDigest:row.data.reviewDigest,outageId:row.data.outageId,outageVersion:row.data.outageVersion,recordedAt:row.data.recordedAt,
     timeZone:row.data.timeZone,setupDate:row.data.setupDate,setupStart:row.data.setupStart,resetDate:row.data.resetDate,resetEnd:row.data.resetEnd};
 }
