@@ -3596,7 +3596,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<import('./food-stock-stop-desk').StopStockPlan>(tenant,
       pickupCapacityPath(stop,station)+'/stock-plans/'+encodeURIComponent(operation),'PUT',input),
   writeStopStock:(tenant:string,stop:string,station:string,drawer:string,order:string,operation:string,input:import('./food-stock-stop-desk').StopStockAction)=>
-    foodRegisterFetch<{planningOnly:true;quantity:number}>(tenant,pickupCapacityPath(stop,station)+'/stock-claims/'+encodeURIComponent(drawer)+'/'+
+    foodRegisterFetch<import('./food-stock-stop-desk').StopStockReceipt>(tenant,pickupCapacityPath(stop,station)+'/stock-claims/'+encodeURIComponent(drawer)+'/'+
       encodeURIComponent(order)+'/'+encodeURIComponent(operation),'PUT',input),
   pickupCapacity:(tenant:string,stop:string,station:string)=>foodRegisterFetch<FoodPickupCapacity>(tenant,pickupCapacityPath(stop,station)),
   reviewPickupCapacity:(tenant:string,stop:string,station:string,id:string,input:FoodPickupCapacityReview)=>

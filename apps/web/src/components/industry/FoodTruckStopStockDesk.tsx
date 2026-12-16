@@ -14,7 +14,7 @@ const reasons:Record<string,string>={paused:'The pickup plan is paused.',plan_un
   offline_pending:'Unreconciled offline work remains at this station.',no_exact_current_count:'No physical count matches the current reviewed menu.',
   count_revision_changed:'A different count revision now exists.',zero_count:'The latest exact observation is zero.',marked_sold_out:'The item is marked sold out.',
   unreleased_claims:'Prior planning claims have no exact release.'};
-type Pending={kind:'review';id:string;body:StopStockReview}|{kind:'ticket';id:string;ticket:StopStockTicket;body:StopStockAction};
+type Pending={kind:'review';id:string;date:string;countAt:string;body:StopStockReview}|{kind:'ticket';id:string;ticket:StopStockTicket;body:StopStockAction};
 
 export default function FoodTruckStopStockDesk({tenant,stop,station,revision,canManage}:{
   tenant:string;stop:string;station:string;revision:number;canManage:boolean;
@@ -43,10 +43,21 @@ export default function FoodTruckStopStockDesk({tenant,stop,station,revision,can
   const save=(entry:Pending)=>run(async()=>{
     setPending(entry);setNotice('');
     try{
-      if(entry.kind==='review')await api.reviewStopStock(tenant,stop,station,entry.id,entry.body);
-      else{
-        const result=await api.writeStopStock(tenant,stop,station,entry.ticket.drawerId,entry.ticket.orderId,entry.id,entry.body);
-        if(result.planningOnly!==true)throw new Error('The private planning result could not be verified.');
+      const mismatch=()=>new Error('The private planning result could not be verified. Retry the same command.');
+      if(entry.kind==='review'){
+        const result=await api.reviewStopStock(tenant,stop,station,entry.id,entry.body);
+        const b=entry.body;
+        if(!result||result.id!==entry.id||result.menuId!==b.menuId||result.itemId!==b.itemId||
+          result.planRevision!==b.planRevision||result.countRevision!==b.countRevision||result.quantity!==b.quantity||
+          result.date!==entry.date||result.countAt!==entry.countAt)throw mismatch();
+      }else{
+        const {ticket,body:b}=entry;
+        const result=await api.writeStopStock(tenant,stop,station,ticket.drawerId,ticket.orderId,entry.id,b);
+        if(!result||result.planningOnly!==true||result.id!==entry.id||result.stopId!==stop||result.stationId!==station||
+          result.drawerId!==ticket.drawerId||result.orderId!==ticket.orderId||result.capId!==b.capId||
+          result.action!==b.action||result.orderVersion!==b.orderVersion||result.quantity!==ticket.units||
+          (b.action==='claim'?(result.claimId!==null||result.allocationRevision!==b.allocationRevision):result.claimId!==b.claimId))
+          throw mismatch();
       }
     }catch(e){
       const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
@@ -76,7 +87,7 @@ export default function FoodTruckStopStockDesk({tenant,stop,station,revision,can
     if(!/^\d{1,5}$/.test(raw)||Number(raw)<1||Number(raw)>row.units||d.get('confirm')!=='yes'){
       setProblem('Enter a whole cap within the counted quantity and confirm the internal review.');return;
     }
-    void save({kind:'review',id:crypto.randomUUID(),body:{menuId:row.menuId,itemId:row.itemId,planRevision:row.planRevision,
+    void save({kind:'review',id:crypto.randomUUID(),date:desk.date,countAt:row.countAt,body:{menuId:row.menuId,itemId:row.itemId,planRevision:row.planRevision,
       countRevision:row.countRevision,quantity:Number(raw),internalOnly:true}});
   }
   function change(ticket:StopStockTicket,action:'claim'|'release'){

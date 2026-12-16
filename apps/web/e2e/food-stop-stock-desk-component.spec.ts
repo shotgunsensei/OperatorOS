@@ -33,6 +33,7 @@ test('390px current count review and exact assigned-ticket claim/release use the
   await page.setViewportSize({width:390,height:844});
   let cap='';let state:'empty'|'claimed'|'released'='empty';
   const writes:{path:string;data:Record<string,unknown>}[]=[];
+  const mismatched=new Set<string>();
   const old={id:'sealed-old',menuId:'m',itemId:'old-salsa',planRevision:1,countRevision:3,quantity:4,date:'2090-10-19',countAt:'2090-01-01T09:00:00.000Z'};
   const current={...old,id:'new',itemId:'taco',quantity:1,countRevision:7};
   await page.route('**/*',async route=>{
@@ -43,16 +44,24 @@ test('390px current count review and exact assigned-ticket claim/release use the
       successorSupported:false,basisDigest:'a'.repeat(64),latestObservedCount:{revision:4,units:2,countAt:old.countAt,markedSoldOut:false},
       outstanding:{total:'1',units:'1',held:'0',paidOrTendered:'1',other:'0'},reasons:['count_revision_changed','unreleased_claims']}});
     if(url.pathname==='/desk')return route.fulfill({json:{date:current.date,stopId:'s',stationId:'n',planRevision:1,status:'planning_only',
-      blockedCaps:[old],plans:cap?[current]:[],candidates:cap?[]:[{...current,itemName:'Taco',units:1}],
-      tickets:state==='released'||!cap?[]:[{drawerId:'d',orderId:'abcdef-123456',orderVersion:2,capId:current.id,itemId:'taco',units:1,
+      blockedCaps:[old],plans:cap?[{...current,id:cap}]:[],candidates:cap?[]:[{...current,itemName:'Taco',units:1}],
+      tickets:state==='released'||!cap?[]:[{drawerId:'d',orderId:'abcdef-123456',orderVersion:2,capId:cap,itemId:'taco',units:1,
         allocationRevision:3,localStart:'17:15',claimId:state==='claimed'?'claim-original':null,
         canClaim:state==='empty',canRelease:state==='claimed'}],truncated:false}});
     if(url.pathname.startsWith('/command/')||url.pathname.startsWith('/plan/')){
       const data=route.request().postDataJSON() as Record<string,unknown>;
       writes.push({path:url.pathname,data});
-      if(url.pathname.startsWith('/plan/')){cap=current.id;return route.fulfill({json:current});}
+      const id=url.pathname.split('/').at(-1)!;
+      const first=!mismatched.has(id);
+      mismatched.add(id);
+      if(url.pathname.startsWith('/plan/')){
+        cap=id;
+        return route.fulfill({json:{...current,id:first?'wrong-cap':id}});
+      }
       state=data.action==='claim'?'claimed':'released';
-      return route.fulfill({json:{planningOnly:true,quantity:1}});
+      return route.fulfill({json:{planningOnly:true,id,quantity:1,capId:cap,action:data.action,orderVersion:2,
+        allocationRevision:3,claimId:data.action==='claim'?null:first?'wrong-claim':'claim-original',
+        drawerId:'d',orderId:data.action==='claim'&&first?'wrong-order':'abcdef-123456',stopId:'s',stationId:'n',recordedAt:old.countAt}});
     }
     return route.abort();
   });
@@ -68,18 +77,30 @@ test('390px current count review and exact assigned-ticket claim/release use the
   await page.getByLabel('Planned units').fill('1');
   await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'Review counted cap'}).click();
+  await expect(page.getByRole('alert')).toContainText('could not be verified');
+  await expect(page.getByText('Private cap reviewed.',{exact:false})).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry same stock planning command'}).click();
   await expect(page.getByText('taco · Planning cap 1 · Count revision 7, 2090-01-01 09:00 UTC')).toBeVisible();
   expect(writes[0].data).toEqual({menuId:'m',itemId:'taco',planRevision:1,countRevision:7,quantity:1,internalOnly:true});
+  expect(writes[1]).toEqual(writes[0]);
   await page.goto(origin);await page.addScriptTag({content:bundle});
   await page.getByText('Private stop stock planning',{exact:true}).click();
   await page.getByRole('button',{name:'Load stop stock planning'}).click();
   await expect(page.getByRole('button',{name:'Review counted cap'})).toHaveCount(0);
   await page.getByRole('button',{name:'Record planning claim'}).click();
+  await expect(page.getByRole('alert')).toContainText('could not be verified');
+  await expect(page.getByText('Private planning claim recorded.',{exact:false})).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry same stock planning command'}).click();
   await expect(page.getByText('Private planning claim recorded. No stock or payment changed.')).toBeVisible();
-  expect(writes[1].path).toMatch(/^\/command\/d\/abcdef-123456\//);
-  expect(writes[1].data).toEqual({action:'claim',capId:'new',orderVersion:2,allocationRevision:3});
+  expect(writes[2].path).toMatch(/^\/command\/d\/abcdef-123456\//);
+  expect(writes[2].data).toEqual({action:'claim',capId:cap,orderVersion:2,allocationRevision:3});
+  expect(writes[3]).toEqual(writes[2]);
   await page.getByRole('button',{name:'Release planning claim'}).click();
+  await expect(page.getByRole('alert')).toContainText('could not be verified');
+  await expect(page.getByText('Planning claim released.',{exact:false})).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry same stock planning command'}).click();
   await expect(page.getByText('Planning claim released. No physical stock was added.')).toBeVisible();
-  expect(writes[2].data).toEqual({action:'release',capId:'new',orderVersion:2,claimId:'claim-original'});
+  expect(writes[4].data).toEqual({action:'release',capId:cap,orderVersion:2,claimId:'claim-original'});
+  expect(writes[5]).toEqual(writes[4]);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

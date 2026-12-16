@@ -10,3 +10,5 @@ export type StopStockReplan={prior:StopStockPlan;basisDigest:string;currentPlanR
 export type StopStockReview={menuId:string;itemId:string;planRevision:number;countRevision:number;quantity:number;internalOnly:true};
 export type StopStockAction={action:'claim';capId:string;orderVersion:number;allocationRevision:number}
   |{action:'release';capId:string;orderVersion:number;claimId:string};
+export type StopStockReceipt={id:string;capId:string;action:'claim'|'release';orderVersion:number;allocationRevision:number;
+  claimId:string|null;quantity:number;drawerId:string;orderId:string;stopId:string;stationId:string;recordedAt:string;planningOnly:true};
