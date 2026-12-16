@@ -1,0 +1,138 @@
+import {createHash} from 'node:crypto';
+import type {FastifyInstance} from 'fastify';
+import {and,desc,eq,isNull,sql} from 'drizzle-orm';
+import {db} from '../../db.js';
+import {moduleWorkflowItems as items,activityFeed} from '../../schema.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Actor={tenantId:string;actorId:string};
+type Fail=(message:string)=>Error;
+const slug='consignment',shiftType='industry_v1:cash_shift',closeType='industry_v1:cash_shift_close',receiptType='industry_v1:recorded_cart';
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const isId=(value:unknown):value is string=>typeof value==='string'&&uuid.test(value);
+const integer=(value:unknown,max:number):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0&&value<=max;
+const day=(value:Date)=>value.toISOString().slice(0,10);
+const limit=5000;
+const lane=(tenantId:string)=>[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
+const owned=(actor:Actor)=>[...lane(actor.tenantId),eq(items.createdByUserId,actor.actorId)];
+const bound=(value:unknown)=>typeof value==='string'?value.trim():'';
+type Failure={ok:false;status:400|404|409;error:string};
+const fault=(status:Failure['status'],error:string):Failure=>({ok:false,status,error});
+const maximum=4_500_099_954_999;
+export function parseConsignmentCashOpen(raw:unknown){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
+  const row=raw as Record<string,unknown>;
+  if(Object.keys(row).length!==3||!isId(row.shiftId)||!integer(row.openingCents,99_999_999)||row.verified!==true)return null;
+  return {shiftId:row.shiftId,openingCents:row.openingCents};
+}
+export function parseConsignmentCashClose(raw:unknown){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
+  const row=raw as Record<string,unknown>,note=bound(row.note);
+  if(Object.keys(row).length!==3||!integer(row.countedCents,maximum)||row.verified!==true||note.length<5||note.length>180)return null;
+  return {countedCents:row.countedCents,note};
+}
+export function computeConsignmentBlindClose(floatCents:unknown,receiptAmounts:unknown[],countedCents:unknown){
+  if(receiptAmounts.length>limit||!integer(floatCents,99_999_999)||!integer(countedCents,maximum))return null;
+  let recordedCashCents=0;
+  for(const amount of receiptAmounts){if(!integer(amount,899_999_991)||amount===0)return null;recordedCashCents+=amount;}
+  const expectedCents=floatCents+recordedCashCents;
+  if(!Number.isSafeInteger(expectedCents))return null;
+  return {openingCents:floatCents,receiptCount:receiptAmounts.length,recordedCashCents,expectedCents,countedCents,varianceCents:countedCents-expectedCents};
+}
+function openView(row:{id:string;data:Record<string,unknown>}){
+  return {id:row.id,shiftOn:row.data.shiftOn,openingCents:row.data.openingCents};
+}
+function closeView(row:{id:string;data:Record<string,unknown>}){
+  return {id:row.id,...row.data};
+}
+/** Called only under the same lock as drawer open/close and stock checkout. */
+export async function assertConsignmentCashShift(tx:Tx,actor:Actor,shiftId:string,utcToday:string,badState:Fail){
+  const [row]=await tx.select({id:items.id,data:items.data}).from(items)
+    .where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,shiftId),eq(items.status,'open'))).limit(1);
+  if(!row||row.data.shiftOn!==utcToday)throw badState('Select your current open cash shift. Refresh before attributing cash.');
+}
+export function registerConsignmentCashShift(app:FastifyInstance,lock:(tx:Tx,tenantId:string)=>Promise<void>){
+  const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess];
+  const path='/v1/modules/consignment/industry-operations/cash-shift';
+  function actorFor(request:unknown):Actor{
+    const req=request as {tenantContext:{tenantId:string};user:{id:string}};
+    return {tenantId:req.tenantContext.tenantId,actorId:req.user.id};
+  }
+  app.get(path,{preHandler:guards},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const actor=actorFor(request);
+    const result=await db.transaction(async tx=>{
+      const [open]=await tx.select({id:items.id,data:items.data}).from(items)
+        .where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.status,'open'))).limit(1);
+      const [closed]=await tx.select({id:items.id,data:items.data}).from(items)
+        .where(and(...owned(actor),eq(items.itemType,closeType))).orderBy(desc(items.createdAt),desc(items.id)).limit(1);
+      return {active:open?openView(open):null,lastClose:closed?closeView(closed):null};
+    },{isolationLevel:'repeatable read',accessMode:'read only'});
+    return result;
+  });
+  app.post(path+'/open',{preHandler:guards,bodyLimit:2048},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const input=parseConsignmentCashOpen(request.body);
+    if(!input)return reply.code(400).send({error:'Record the opening float you counted and confirm it.'});
+    const actor=actorFor(request);
+    const result=await db.transaction(async tx=>{
+      await lock(tx,actor.tenantId);
+      const [prior]=await tx.select().from(items).where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,input.shiftId))).limit(1);
+      if(prior){
+        if(prior.data.openingCents===input.openingCents&&prior.status==='open')return {ok:true as const,shift:openView(prior),replay:true};
+        return fault(409,'That shift reference has already been used. Refresh before opening a shift.');
+      }
+      const [active]=await tx.select({id:items.id}).from(items).where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.status,'open'))).limit(1);
+      if(active)return fault(409,'Close your current shift before opening another.');
+      const shiftOn=day(new Date());
+      const [shift]=await tx.insert(items).values({
+        id:input.shiftId,tenantId:actor.tenantId,createdByUserId:actor.actorId,moduleSlug:slug,itemType:shiftType,title:'Clerk cash shift',status:'open',
+        data:{shiftOn,openingCents:input.openingCents},
+      }).onConflictDoNothing().returning({id:items.id,data:items.data});
+      if(!shift)return fault(409,'That shift reference is unavailable. Refresh before opening another.');
+      await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.actorId,action:'consignment_cash_shift_opened',entityType:shiftType,
+        entityId:shift.id,metadata:{moduleSlug:slug,openingCents:input.openingCents,shiftOn}});
+      return {ok:true as const,shift:openView(shift),replay:false};
+    });
+    if(!result.ok)return reply.code(result.status).send({error:result.error});
+    return reply.code(result.replay?200:201).send(result.shift);
+  });
+  app.post(path+'/:shiftId/close',{preHandler:guards,bodyLimit:2048},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const {shiftId}=request.params as {shiftId:string};
+    const input=parseConsignmentCashClose(request.body);
+    if(!isId(shiftId)||!input)return reply.code(400).send({error:'Record the independently counted drawer and add a count note.'});
+    const actor=actorFor(request);
+    const result=await db.transaction(async tx=>{
+      await lock(tx,actor.tenantId);
+      const [shift]=await tx.select().from(items).where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,shiftId))).limit(1);
+      if(!shift)return fault(404,'Cash shift not found.');
+      const [prior]=await tx.select({id:items.id,data:items.data}).from(items)
+        .where(and(...owned(actor),eq(items.itemType,closeType),sql`${items.data}->>'shiftId' = ${shiftId}`)).limit(1);
+      if(prior)return prior.data.countedCents===input.countedCents&&prior.data.note===input.note?
+        {ok:true as const,close:closeView(prior),replay:true}:fault(409,'The blind count is already sealed. Open the original close.');
+      if(shift.status!=='open')return fault(409,'This shift is not open.');
+      const cash=await tx.select({id:items.id,data:items.data}).from(items).where(and(...owned(actor),eq(items.itemType,receiptType),
+        sql`${items.data}->>'drawerShiftId' = ${shiftId}`)).limit(limit+1);
+      if(cash.some(receipt=>receipt.data.recordedOn!==shift.data.shiftOn||receipt.data.tenderMethod!=='cash'))
+        return fault(409,'A linked receipt has a non-cash method or differs from the original shift date. No close was recorded.');
+      const totals=computeConsignmentBlindClose(shift.data.openingCents,cash.map(receipt=>receipt.data.recordedTenderCents),input.countedCents);
+      if(!totals)return fault(409,'Linked cash evidence could not be safely reconciled. No close was recorded.');
+      const receiptDigest=createHash('sha256').update(JSON.stringify(cash.map(receipt=>[receipt.id,receipt.data.recordedTenderCents])
+        .sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))).digest('hex');
+      const now=new Date();
+      const [row]=await tx.insert(items).values({
+        tenantId:actor.tenantId,createdByUserId:actor.actorId,moduleSlug:slug,itemType:closeType,title:'Sealed blind cash count',status:'closed',
+        data:{...totals,shiftId,shiftOn:shift.data.shiftOn,closedOn:day(now),note:input.note,receiptDigest},
+      }).returning({id:items.id,data:items.data});
+      await tx.update(items).set({status:'closed',version:shift.version+1,updatedAt:now})
+        .where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,shiftId),eq(items.status,'open')));
+      await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.actorId,action:'consignment_cash_shift_blind_closed',
+        entityType:closeType,entityId:row.id,metadata:{moduleSlug:slug,shiftId,receiptCount:totals.receiptCount,varianceCents:totals.varianceCents}});
+      return {ok:true as const,close:closeView(row),replay:false};
+    });
+    if(!result.ok)return reply.code(result.status).send({error:result.error});
+    return reply.code(result.replay?200:201).send(result.close);
+  });
+}
