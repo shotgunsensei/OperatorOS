@@ -13,6 +13,26 @@
       "production": "./dist/native-industry-boards.js",
       "default": "./src/native-industry-boards.ts"
     },
+    "./food-register-pricing": {
+      "production": "./dist/food-register-pricing.js",
+      "default": "./src/food-register-pricing.ts"
+    },
+    "./consignment-pos-evidence": {
+      "production": "./dist/consignment-pos-evidence.js",
+      "default": "./src/consignment-pos-evidence.ts"
+    },
+    "./church-campus-civil": {
+      "production": "./dist/church-campus-civil.js",
+      "default": "./src/church-campus-civil.ts"
+    },
+    "./church-volunteer-window": {
+      "production": "./dist/church-volunteer-window.js",
+      "default": "./src/church-volunteer-window.ts"
+    },
+    "./church-resource-window": {
+      "production": "./dist/church-resource-window.js",
+      "default": "./src/church-resource-window.ts"
+    },
     "./events": {
       "production": "./dist/events.js",
       "default": "./src/events.ts"
@@ -21,6 +41,9 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "typescript": "^5.6.3"
