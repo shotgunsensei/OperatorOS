@@ -21,6 +21,9 @@ type Handoff={ownerChoice?:OwnerChoice;id:string;roleId:string;roleVersion:numbe
 const sameChoice=(a:OwnerChoice|undefined,b:OwnerChoice)=>a?.linkId===b.linkId&&a.linkVersion===b.linkVersion&&a.rosterVersion===b.rosterVersion;
 const ownerPin=({linkId,linkVersion,rosterVersion}:OwnerOption):OwnerChoice=>({linkId,linkVersion,rosterVersion});
 const base='/api/modules/church-ops/industry-operations/staffing-closeout';
+class CloseoutResponseError extends Error{
+  constructor(readonly status:number,message:string){super(message);}
+}
 export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tenantId:string;service:IndustryRecord;disabled:boolean}){
   const [review,setReview]=useState<Preview|null>(null),[sealed,setSealed]=useState<Sealed|null>(null);
   const [check,setCheck]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -35,9 +38,9 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before reviewing.');
     const response=await fetch(base+'/'+service.id+suffix,{method:payload?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
       headers:{'X-Tenant-Id':tenantId,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{})});
-    const body=await response.json();
+    const body=await response.json().catch(error=>{if(response.ok)throw error;return null;});
     if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Check the service again.');
-    if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Could not verify the closeout.');
+    if(!response.ok)throw new CloseoutResponseError(response.status,typeof body?.error==='string'?body.error:'Could not verify the closeout.');
     return body as T;
   }
   async function run(action:()=>Promise<void>){
@@ -58,8 +61,30 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
   }
   async function commit(){
     if(!review||!check)return;
-    const {receipt}=await request<{receipt:Sealed}>('/seal',{serviceVersion:service.version,digest:review.digest,confirmed:true});
-    validate(receipt.summary);setSealed(receipt);setReview(null);setCheck(false);
+    const basis=review;
+    setReview(null);setCheck(false);
+    function confirm(receipt:Sealed|undefined){
+      if(!receipt?.id||!receipt.summary||receipt.summary.archiveId!==basis.summary.archiveId||
+        !/^[a-f0-9]{64}$/.test(receipt.digest)||!Number.isFinite(Date.parse(receipt.sealedAt)))
+        throw new Error('The result does not match the reviewed staffing evidence.');
+      validate(receipt.summary);
+      setSealed(receipt);
+    }
+    try{
+      const result=await request<{receipt:Sealed}>('/seal',{serviceVersion:service.version,digest:basis.digest,confirmed:true});
+      confirm(result.receipt);
+    }catch(error){
+      if(error instanceof CloseoutResponseError&&error.status>=400&&error.status<500&&error.status!==408)throw error;
+      try{
+        const params=new URLSearchParams({serviceVersion:String(service.version),digest:basis.digest});
+        const result=await request<{receipt?:Sealed;reviewDigest?:string;followups?:Handoff[]}>('/seal-receipt?'+params);
+        if(result.reviewDigest!==basis.digest)throw new Error('Different review digest.');
+        confirm(result.receipt);
+        setHandoffs(result.followups??[]);
+      }catch{
+        throw new Error('Could not confirm whether your closeout was sealed. Load staff closeout evidence before trying again.');
+      }
+    }
   }
   function scope(receipt:Sealed,line:Summary['rows'][number]){
     return {closeoutId:receipt.id,closeoutDigest:receipt.digest,roleId:line.roleId,roleVersion:line.roleVersion};

@@ -17,10 +17,11 @@ test('Concluded staff closeout freezes exact arrival evidence without inventing 
   const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
   let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
   try {
-    const owner=await actor(),staff=await actor(),outsider=await actor();
+    const owner=await actor(),staff=await actor(),outsider=await actor(),manager=await actor();
     const tenant=owner.currentTenantId;
     const module=fixture=await createTestModule(slug);
-    await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
+    await db.insert(tenantUsers).values([{tenantId:tenant,userId:staff.id,role:'member'},
+      {tenantId:tenant,userId:manager.id,role:'admin'}]);
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
       tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:true,status:'enabled' as const,
     })));
@@ -76,13 +77,27 @@ test('Concluded staff closeout freezes exact arrival evidence without inventing 
     check(await read({...completed,version:completed.version+1}),409);
     const commit=(digest=prepared.digest,confirmed=true)=>app.inject({method:'POST',url:route+'/seal',headers:headers(owner),
       payload:{serviceVersion:completed.version,digest,confirmed}});
+    const recover=(digest=prepared.digest,user=owner,serviceVersion=completed.version)=>app.inject({
+      method:'GET',url:route+'/seal-receipt?serviceVersion='+serviceVersion+'&digest='+digest,headers:headers(user),
+    });
     const prior=check(await list(),200).records;
+    check(await recover(),404);
     check(await commit('0'.repeat(64)),409);
     check(await commit(prepared.digest,false),400);
     const outcomes=await Promise.all([commit(),commit()]);
     assert.deepEqual(outcomes.map(row=>row.statusCode).sort(),[200,201]);
     const sealed=outcomes.find(row=>row.statusCode===201)!.json().receipt;
     assert.deepEqual(sealed,check(await read(completed),200).receipt);
+    assert.notEqual(sealed.digest,prepared.digest);
+    const recovered=await recover();
+    assert.equal(recovered.headers['cache-control'],'private, no-store');
+    assert.deepEqual(check(recovered,200),{receipt:sealed,reviewDigest:prepared.digest,followups:[]});
+    check(await recover('0'.repeat(64)),404);
+    check(await recover(prepared.digest,owner,completed.version+1),404);
+    assert.deepEqual(check(await read(completed,manager),200).receipt,sealed);
+    check(await recover(prepared.digest,manager),404);
+    check(await recover(prepared.digest,staff),404);
+    check(await recover(prepared.digest,outsider),404);
     assert.deepEqual(sealed.summary,prepared.summary);
     assert.deepEqual(check(await list(),200).records,prior);
     assert.ok(prior.some((row:{id:string})=>row.id===earlier.id));

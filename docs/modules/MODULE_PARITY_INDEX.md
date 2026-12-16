@@ -1,3 +1,7 @@
+## 2026-12-16 - Church verifies one exact staffing seal without replay
+
+CH-08 remains partial. A completed-service manager can recover the original sealed receipt after an ambiguous response if the signed read confirms the same reviewer, service version and submitted review. If unverified, the panel requires fresh evidence; a definitive refusal never becomes success. Four phone cases and two disposable signed integration suites passed. No staffing, arrival, role, schema or production changes.
+
 ## 2026-12-14 - Pet dispatch pins the appointment selected in its desk
 
 PET-08 retains draft verification. The desk pins the exact booking revision and requires reselection when it changes. Existing authority and assignment checks stay server-enforced. The 390px regression confirms zero premature writes and one explicit current-version report. No live rollout.
