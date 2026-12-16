@@ -1772,9 +1772,19 @@ test('pet manager approves internal graduation only after attendance and measure
   await expect(reviewed.getByText('2 of 2 sessions closed with attendance.')).toBeVisible();
   await expect(reviewed.getByText(/4 of 5 successful in a qualifying completed visit/)).toBeVisible();
   await expect(reviewed.getByText(/Private staff note/)).toHaveCount(0);
-  page.once('dialog',dialog=>void dialog.accept());
   await reviewed.getByRole('button',{name:'Approve graduation'}).click();
+  let confirm=reviewed.getByRole('region',{name:'Confirm this graduation'});
+  await expect(confirm).toContainText('Moss · Graduation course',{timeout:3500});
+  await expect(confirm).toContainText('Nothing is sent to the household.');
+  expect(records.filter(item=>item.kind==='class_graduation'&&item.status==='approved')).toEqual([]);
+  await confirm.getByRole('button',{name:'Cancel approval'}).click();
+  await expect(confirm).toHaveCount(0);
+  expect(records.filter(item=>item.kind==='class_graduation'&&item.status==='approved')).toEqual([]);
+  await reviewed.getByRole('button',{name:'Approve graduation'}).click();
+  confirm=reviewed.getByRole('region',{name:'Confirm this graduation'});
+  await confirm.getByRole('button',{name:'Confirm graduation approval'}).click();
   await expect(reviewed.getByText(/Graduation approved/)).toBeVisible();
+  expect(records.filter(item=>item.kind==='class_graduation'&&item.status==='approved').map(item=>item.data.petId)).toEqual(['moss']);
   await expect(reviewed.getByRole('button',{name:'Approve graduation'})).toHaveCount(0);
 });
 

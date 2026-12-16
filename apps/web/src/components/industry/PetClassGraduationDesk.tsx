@@ -24,6 +24,7 @@ function rows(value:unknown):Evidence[]{
 const str=(form:FormData,name:string)=>String(form.get(name)??'').trim();
 export function PetClassGraduationDesk({store,ready,canWrite}:{store:Store;ready:boolean;canWrite:boolean}){
   const [pet,setPet]=useState('');
+  const [approval,setApproval]=useState<Store['records'][number]|null>(null);
   if(!store.canManage)return null;
   const series=store.records.filter(row=>row.kind==='class_series'&&row.status==='published');
   const pets=store.records.filter(row=>row.kind==='pet_profile');
@@ -51,7 +52,11 @@ export function PetClassGraduationDesk({store,ready,canWrite}:{store:Store;ready
           {item.data.goalLabel} · {item.status==='achieved'?'Approved goal':'Awaiting approval'}</option>)}</select></label>
       <div><button style={buttonStyles.primary} disabled={!ready||goals.length===0}>Review graduation evidence</button></div>
     </form>}
-    {reviews.map(review=><article key={review.id} aria-label={String(review.data.petLabel)+' graduation'} style={css.panel}>
+    {reviews.map(review=>{
+      const canApprove=canWrite&&ready&&!store.error&&!store.refreshRequired&&review.status==='draft'&&review.data.metRequirements===true;
+      // A refreshed record no longer carries the exact evidence instance selected here.
+      const confirming=approval===review&&canApprove;
+      return <article key={review.id} aria-label={String(review.data.petLabel)+' graduation'} style={css.panel}>
       <strong>{review.data.petLabel} · {review.data.seriesLabel} · {review.status==='approved'?'Graduation approved':
         review.status==='voided'?'Voided review':review.data.metRequirements?'Ready for manager approval':'Incomplete evidence'}</strong>
       <p>{review.data.attendedCount} of {review.data.requiredCount} sessions closed with attendance.</p>
@@ -61,13 +66,22 @@ export function PetClassGraduationDesk({store,ready,canWrite}:{store:Store;ready
           'No separately approved qualifying measurement'}</p>
       {review.status==='approved'&&<p>Approved {review.data.approvedAt} (UTC). Review is locked.</p>}
       {canWrite&&review.status==='draft'&&<div>
-        <button type="button" style={buttonStyles.primary} disabled={!ready||!review.data.metRequirements} onClick={()=>{
-          if(window.confirm('Approve this recorded graduation? This locks the exact attendance and measurement shown and will not send a message.'))
+        {confirming?<section aria-label="Confirm this graduation" style={css.fields}>
+          <strong>{review.data.petLabel} · {review.data.seriesLabel}</strong>
+          <p>This locks the attendance and measured goal shown above. Nothing is sent to the household.</p>
+          <button type="button" style={buttonStyles.primary} onClick={()=>{
+            if(!canApprove||approval!==review)return;
+            setApproval(null);
             void store.update(review,{status:'approved'}).catch(()=>{});
-        }}>Approve graduation</button>{' '}
-        <button type="button" style={buttonStyles.secondary} disabled={!ready}
-          onClick={()=>void store.update(review,{status:'voided'}).catch(()=>{})}>Void graduation review</button>
+          }}>Confirm graduation approval</button>
+          <button type="button" style={buttonStyles.secondary} onClick={()=>setApproval(null)}>Cancel approval</button>
+        </section>:<>
+          <button type="button" style={buttonStyles.primary} disabled={!canApprove} onClick={()=>setApproval(review)}>
+            Approve graduation</button>{' '}
+          <button type="button" style={buttonStyles.secondary} disabled={!ready}
+            onClick={()=>{setApproval(null);void store.update(review,{status:'voided'}).catch(()=>{});}}>Void graduation review</button>
+        </>}
       </div>}
-    </article>)}
+    </article>;})}
   </details>;
 }

@@ -1,3 +1,7 @@
+## 2026-12-16 - Pet class graduation has an in-context approval
+
+- In the private graduation workflow a manager reviews the named pet and course on the existing exact evidence before locking it. Cancellation leaves the draft alone, and the existing signed server checks still decide whether it can be approved. Phone and disposable database checks passed; not deployed.
+
 ## 2026-12-16 - Permit crew agenda highlights work needing review
 
 - In the existing manager-only PW-03 cross-job day, narrow the saved appointments to blocked work or an unverified assignee and return to the full list without changing any booking. Unknown evidence remains separate from verified appointments. Phone-tested; not deployed.

@@ -1,3 +1,8 @@
+## 2026-12-16 - Pet managers verify the graduation in the evidence card
+
+- Replace the native browser prompt with an inline confirmation that names the exact pet and class in the evidence card. Opening or cancelling does not write. Approval uses the displayed draft’s current version and depends on the existing server recheck for completed attendance and the independently approved goal. An updated record cannot carry over an old confirmation, and no household notice or certificate is created.
+- Evidence: routed 390px graduation workflow 1/1 (red expected missing inline confirmation; green cancel preserved draft and only selected pet was approved), signed disposable PostgreSQL Food Truck/Pet integration with graduation 1/1, web type check, scoped lint, native witness registration 4/4, and diff check. No API, schema, policy or deployment change.
+
 ## 2026-12-16 - Permit managers can triage the cross-job crew day
 
 - A read-only filter shows verified appointments marked field blocked or with an unverified assignee. It keeps both types visible, preserves the incomplete-evidence count, and never treats an unverified assignee as a confirmed vacancy. Switching from review to the full list requires no second request. No work is reassigned and no date or capacity changes.
