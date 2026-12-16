@@ -142,29 +142,33 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await page.getByRole('button',{name:'Inventory',exact:true}).click();
     const inventory = page.getByRole('region', { name: 'Stock queue' });
     const scan = inventory.getByRole('textbox', { name: 'Scan or enter a tag' });
-    for (const sku of [skuA, skuB]) {
-      await scan.fill(sku.toLowerCase());
-      await scan.press('Enter');
-      await expect(inventory.getByText('One exact tag match.')).toBeVisible();
-      if(sku===skuA){
-        const downloaded=page.waitForEvent('download');
-        await inventory.getByRole('button',{name:'Download 4 × 2-inch tag',exact:true}).click();
-        const tag=await downloaded;
-        expect(tag.suggestedFilename()).toBe('consignment-stock-tag-4x2.html');
-        const file=await tag.path();
-        expect(file).toBeTruthy();
-        const bytes=await readFile(file!,'utf8');
-        expect(bytes).toContain('@page{size:101.6mm 50.8mm;margin:0}');
-        expect(bytes).toContain('SKU '+skuA);
-        expect(bytes).toContain('$11.00');
-        expect(bytes).not.toContain('Synthetic checkout consignor');
-        expect(bytes).not.toContain(cashierEmail);
-      }
-      await page.getByRole('button', { name: 'Hold and add to checkout' }).click();
-      await expect(page.getByRole('button', { name: 'In checkout', exact: true })).toBeVisible();
+    await scan.fill(skuA.toLowerCase());
+    await scan.press('Enter');
+    await expect(inventory.getByText('One exact tag match.')).toBeVisible();
+    const downloaded=page.waitForEvent('download');
+    await inventory.getByRole('button',{name:'Download 4 × 2-inch tag',exact:true}).click();
+    const tag=await downloaded;
+    expect(tag.suggestedFilename()).toBe('consignment-stock-tag-4x2.html');
+    const file=await tag.path();
+    expect(file).toBeTruthy();
+    const bytes=await readFile(file!,'utf8');
+    expect(bytes).toContain('@page{size:101.6mm 50.8mm;margin:0}');
+    expect(bytes).toContain('SKU '+skuA);
+    expect(bytes).toContain('$11.00');
+    expect(bytes).not.toContain('Synthetic checkout consignor');
+    expect(bytes).not.toContain(cashierEmail);
+    await page.getByRole('button',{name:'Checkout',exact:true}).click();
+    const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+    const scanner=checkout.getByRole('region',{name:'Checkout tag scanner'});
+    const checkoutTag=scanner.getByRole('textbox',{name:'Scan or enter checkout tag'});
+    for(const [sku,title] of [[skuA,'Dish'],[skuB,'Vase']]){
+      await checkoutTag.fill(sku.toLowerCase());
+      await checkoutTag.press('Enter');
+      await expect(scanner.getByText(title,{exact:true})).toBeVisible();
+      await scanner.getByRole('button',{name:'Hold and add scanned item'}).click();
+      await expect(checkout.getByRole('button',{name:'Remove '+title+' from basket'})).toBeVisible();
+      await expect(checkoutTag).toBeFocused();
     }
-    await page.getByRole('button', { name: 'Checkout', exact: true }).click();
-    const checkout = page.getByRole('region', { name: 'Recorded tender checkout' });
     await expect(checkout.getByText('Listed item proceeds:', { exact: false })).toContainText('$31.01');
     // Returning to Checkout remounts the drawer. Wait for the restored shift ID
     // before editing its quote-bound form so attestation does not target the loading form.
@@ -199,6 +203,7 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     const recovery=checkout.getByRole('region',{name:'Recover unconfirmed checkout'});
     await expect(recovery.getByText(/Do not take another tender/)).toBeVisible();
     await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
+    await expect(scanner).toHaveCount(0);
     expect(savedReceipt?.id).toBeTruthy();
     const created=savedReceipt!;
     const [checked]=await Promise.all([

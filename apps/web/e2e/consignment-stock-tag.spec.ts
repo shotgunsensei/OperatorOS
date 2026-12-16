@@ -60,6 +60,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     const d=r.request().postDataJSON();
     expect(d.expectedVersion).toBe(current.version);
     expect(d.status).toBe('held');
+    if(path==='checkout-inline-conflict')return r.fulfill({status:409,json:{error:'Tag review is no longer current.',code:'INDUSTRY_VERSION_CONFLICT'}});
     const saved={...current,status:'held',version:current.version+1,data:{...current.data,heldByMe:true,holdUntil:new Date(Date.now()+900_000).toISOString()}};
     rows[rows.indexOf(current)]=saved;
     return r.fulfill({json:saved});
@@ -2015,4 +2016,70 @@ test('390px counter quickly isolates its own current holds and preserves exact t
   await expect(inventory.getByText('Ready floor bowl',{exact:true})).toBeVisible();
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('phone cashier scans and explicitly stages two exact tags without leaving checkout',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
+  row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
+  row('duplicate-a','stock_item','Duplicate first','on_floor',{sku:'DUPE-1',askingPriceCents:1000}),
+  row('duplicate-b','stock_item','Duplicate second','on_floor',{sku:'dupe-1',askingPriceCents:2000}),
+ ];
+ const writes:string[]=[];
+ page.on('request',request=>{
+  if(['POST','PATCH','DELETE'].includes(request.method()))writes.push(request.method()+' '+new URL(request.url()).pathname);
+ });
+ await start(page,'checkout-inline-tag-phone',rows);
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ const scanner=checkout.getByRole('region',{name:'Checkout tag scanner'});
+ const tag=scanner.getByRole('textbox',{name:'Scan or enter checkout tag'});
+ const add=scanner.getByRole('button',{name:'Hold and add scanned item'});
+ await tag.fill('DISH');await tag.press('Enter');
+ await expect(scanner.getByText('No exact tag match.')).toBeVisible();
+ await expect(add).toHaveCount(0);
+ await tag.fill('DUPE-1');await tag.press('Enter');
+ await expect(scanner.getByText('Multiple items share this tag. Nothing can be added.')).toBeVisible();
+ await expect(add).toHaveCount(0);
+ await tag.fill('dish-1');await tag.press('Enter');
+ await expect(scanner.getByText('Dish',{exact:true})).toBeVisible();
+ await tag.fill('VASE-2');
+ await expect(add).toHaveCount(0);
+ expect(writes).toEqual([]);
+ await tag.fill('DISH-1');await tag.press('Enter');await add.click();
+ await expect(checkout.getByRole('button',{name:'Remove Dish from basket'})).toBeVisible();
+ await expect(tag).toBeFocused();await expect(tag).toHaveValue('');
+ await tag.fill('VASE-2');await tag.press('Enter');await add.click();
+ await expect(checkout.getByRole('button',{name:'Remove Vase from basket'})).toBeVisible();
+ await tag.fill('DISH-1');await tag.press('Enter');
+ await expect(scanner.getByText('This item is already in this basket.')).toBeVisible();
+ await expect(add).toHaveCount(0);
+ expect(writes).toEqual([
+  expect.stringMatching(/^PATCH .*\/modules\/consignment\/industry-operations\/stock-cart-a$/),
+  expect.stringMatching(/^PATCH .*\/modules\/consignment\/industry-operations\/stock-cart-b$/),
+ ]);
+ expect(rows.filter(record=>record.kind==='recorded_cart')).toHaveLength(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+
+test('inline scanner does not stage an item or replay a conflicting hold',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100})];
+ let writes=0;
+ page.on('request',r=>{if(r.method()==='PATCH'&&r.url().endsWith('/stock-cart-a'))writes++;});
+ await start(page,'checkout-inline-conflict',rows);
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ const scan=checkout.getByRole('textbox',{name:'Scan or enter checkout tag'});
+ await scan.fill('DISH-1');await scan.press('Enter');
+ const add=checkout.getByRole('button',{name:'Hold and add scanned item'});
+ await add.click();
+ await expect(page.getByRole('alert')).toHaveText('Tag review is no longer current.');
+ await expect(add).toBeDisabled();
+ await expect(scan).toHaveValue('DISH-1');
+ await expect(checkout.getByRole('button',{name:'Remove Dish from basket'})).toHaveCount(0);
+ expect(writes).toBe(1);
+ expect(rows[0].status).toBe('on_floor');
 });
