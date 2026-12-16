@@ -1,6 +1,6 @@
 'use client';
 
-import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {forwardRef,useImperativeHandle,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -16,6 +16,22 @@ const css={
   quiet:{color:semantic.textMuted,margin:0,overflowWrap:'anywhere'},
 } satisfies Record<string,CSSProperties>;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+export type CoverageDispatchTarget={tenantId:string;visitId:string;visitVersion:number;date:string|null;time:string|null};
+export type PetDispatchHandle={reviewCoverageIncident:(target:CoverageDispatchTarget)=>boolean};
+export function exactOpenCoverageIncident(records:Row[],target:CoverageDispatchTarget){
+  if(!target.date||!target.time)return;
+  const visits=records.filter(row=>row.tenantId===target.tenantId&&row.kind==='service_booking'&&row.id===target.visitId);
+  const visit=visits[0];
+  if(visits.length!==1||visit.status!=='booked'||visit.version!==target.visitVersion||
+    visit.data.date!==target.date||visit.data.startTime!==target.time||typeof visit.data.workerQualificationId!=='string')return;
+  const incidents=records.filter(row=>row.tenantId===target.tenantId&&row.kind==='visit_dispatch'&&
+    row.status==='open'&&row.data.visitId===target.visitId);
+  const incident=incidents[0];
+  if(incidents.length!==1||incident.data.originalBookingVersion!==target.visitVersion||
+    incident.data.originalQualificationId!==visit.data.workerQualificationId||
+    incident.data.visitDate!==target.date||incident.data.visitTime!==target.time)return;
+  return incident;
+}
 const visitChoice=(row:Row)=>JSON.stringify([row.tenantId,row.id,row.version,row.data.workerQualificationId]);
 
 function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident:Row;workers:Row[];store:Store;ready:boolean;onUnconfirmed:(row:Row)=>void}){
@@ -96,10 +112,22 @@ export function PetDispatchFromVisit({row,store,ready}:{row:Row;store:Store;read
   </div>;
 }
 
-export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
+export const PetVisitDispatch=forwardRef<PetDispatchHandle,{store:Store;canWrite:boolean;ready:boolean}>(
+function PetVisitDispatch({store,canWrite,ready},ref){
   const [adding,setAdding]=useState(false),[selection,setSelection]=useState('');
   const [expanded,setExpanded]=useState(false);
   const [recovery,setRecovery]=useState<{id:string;version:number;checking:boolean}|null>(null);
+  const detail=useRef<HTMLDetailsElement>(null),cards=useRef(new Map<string,HTMLElement>());
+  useImperativeHandle(ref,()=>({reviewCoverageIncident(target){
+    if(!ready||!canWrite||!store.canManage||store.error||store.refreshRequired||getActiveTenantId()!==target.tenantId)return false;
+    const exact=exactOpenCoverageIncident(store.records,target);
+    const card=exact&&cards.current.get(exact.id);
+    if(!detail.current||!card)return false;
+    detail.current.open=true;
+    setExpanded(true);
+    card.focus();
+    return true;
+  }}));
   // A failed response is not evidence of a failed write. Keep only the exact record key
   // in this mounted organization; use a fresh authorized read, never a blind write retry.
   if(!store.canManage&&(!recovery?.checking||!store.loading&&!store.error))return null;
@@ -140,7 +168,7 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
           onClick={()=>setRecovery(null)}>Return to dispatch</button>
       </div>
     </section>}
-    {store.canManage&&<details style={css.panel} open={expanded} onToggle={event=>setExpanded(event.currentTarget.open)}>
+    {store.canManage&&<details ref={detail} style={css.panel} open={expanded} onToggle={event=>setExpanded(event.currentTarget.open)}>
     <summary>Visit dispatch</summary>
     <p style={css.quiet}>Review coverage gaps, late visits, or missed visits before check-in. Reassignment keeps the same visit and records the previous worker. No notification is sent.</p>
     {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!canReport||(!adding&&!bookings.length)} aria-expanded={adding}
@@ -158,7 +186,8 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
       <div><button style={buttonStyles.primary} disabled={!canReport||!selected}>Open dispatch incident</button></div>
     </form>}
     {!incidents.length&&<p style={css.quiet}>No dispatch incidents recorded.</p>}
-    {incidents.map(incident=><article key={incident.id} aria-label={String(incident.data.visitDate)+' dispatch'} style={css.panel}>
+    {incidents.map(incident=><article key={incident.id} aria-label={String(incident.data.visitDate)+' dispatch'} tabIndex={-1}
+      ref={node=>{if(node)cards.current.set(incident.id,node);else cards.current.delete(incident.id);}} style={css.panel}>
       <strong>{incident.data.incident==='coverage_gap'?'Coverage gap':incident.data.incident==='late'?'Late':'Missed'} · {incident.data.visitDate} at {incident.data.visitTime}</strong>
       <p style={css.quiet}>Original worker: {incident.data.originalStaff}</p>
       <p style={css.quiet}>{incident.data.incidentNote}</p>
@@ -169,4 +198,4 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
     </article>)}
   </details>}
   </>;
-}
+});

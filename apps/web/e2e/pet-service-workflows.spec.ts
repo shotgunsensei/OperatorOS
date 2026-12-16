@@ -2793,6 +2793,16 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
     row('worker','worker_qualification','Synthetic qualification','revoked',{workerId:'synthetic-worker',effectiveFrom:date,validThrough:date}),
     row('covered-check','service_booking','Private scheduled visit','booked',{date,startTime:'10:00',duration:30,
       petId:'pet',staff:'Private worker',location:'Private address',workerQualificationId:'worker'}),
+    row('open-check','service_booking','Synthetic visit with open incident','booked',{date,startTime:'12:00',duration:30,
+      petId:'pet',staff:'On-duty worker',workerQualificationId:'worker'}),
+    row('stale-check','service_booking','Synthetic revised visit','booked',{date,startTime:'13:00',duration:30,
+      petId:'pet',staff:'On-duty worker',workerQualificationId:'worker'}),
+    row('open-dispatch','visit_dispatch','Existing exact dispatch','open',{
+      visitId:'open-check',visitDate:date,visitTime:'12:00',originalBookingVersion:1,originalQualificationId:'worker',
+      incident:'coverage_gap',incidentNote:'Exact existing incident note'}),
+    row('stale-dispatch','visit_dispatch','Existing historical dispatch','open',{
+      visitId:'stale-check',visitDate:date,visitTime:'13:00',originalBookingVersion:2,originalQualificationId:'worker',
+      incident:'coverage_gap',incidentNote:'Different historical incident note'}),
     row('named-check','service_booking','Legacy scheduled visit','booked',{date,startTime:'11:00',duration:30,
       petId:'pet',staff:'Private named worker',location:'Private address'}),
   ];
@@ -2802,8 +2812,10 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
     const req=route.request(),url=new URL(req.url());reads++;
     expect(req.method()).toBe('GET');
     expect(Object.fromEntries(url.searchParams)).toEqual({date});
-    return route.fulfill({json:{state:'checked',date,checked:2,evidence:[
+    return route.fulfill({json:{state:'checked',date,checked:4,evidence:[
       {visitId:'covered-check',visitVersion:1,date,time:'10:00',status:'booked',code:'qualification_revoked',proof,dispatch:'ready'},
+      {visitId:'open-check',visitVersion:1,date,time:'12:00',status:'booked',code:'qualification_revoked',proof:null,dispatch:'already_open'},
+      {visitId:'stale-check',visitVersion:1,date,time:'13:00',status:'booked',code:'qualification_revoked',proof:null,dispatch:'already_open'},
       {visitId:'named-check',visitVersion:1,date,time:'11:00',status:'booked',code:'named_only',proof:null,dispatch:'unavailable'},
     ]}});
   });
@@ -2820,6 +2832,14 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
   await expect(unknown.getByRole('button')).toHaveCount(0);
   await expect(queue).not.toContainText(/Private worker|Private address/);
   expect(writes).toHaveLength(0);
+  const existing=queue.getByRole('article',{name:'Coverage exception at 12:00'});
+  const stale=queue.getByRole('article',{name:'Coverage exception at 13:00'});
+  await expect(stale.getByRole('button',{name:'Review open dispatch incident'})).toHaveCount(0);
+  await existing.getByRole('button',{name:'Review open dispatch incident'}).click({timeout:4000});
+  const exactIncident=page.getByRole('article',{name:date+' dispatch'}).filter({hasText:'Exact existing incident note'});
+  await expect(exactIncident).toBeFocused();
+  expect(writes).toHaveLength(0);
+  expect(reads).toBe(1);
   await known.getByRole('button',{name:'Open coverage incident'}).click();
   await expect(queue.getByRole('status')).toHaveText('Dispatch incident opened. The appointment and its assigned worker were not changed.');
   expect(reads).toBe(1);

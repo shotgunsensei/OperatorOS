@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import {exactOpenCoverageIncident,type CoverageDispatchTarget} from './PetVisitDispatch';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 const reason={
@@ -17,15 +18,21 @@ const reason={
 type Entry={visitId:string;visitVersion:number;date:string|null;time:string|null;status:string;code:keyof typeof reason;proof:string|null;
   dispatch:'ready'|'already_open'|'unavailable'};
 type View={state:'checked';date:string;evidence:Entry[];checked:number}|{state:'unverified';date:string;reason:'day_limit'};
-export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite}:{
+export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIncident}:{
   tenantId:string;defaultDay:string;store:ReturnType<typeof useIndustryRecords>;canWrite:boolean;
+  onReviewIncident:(target:CoverageDispatchTarget)=>boolean;
 }){
   const [day,setDay]=useState(defaultDay),[view,setView]=useState<View|null>(null),[error,setError]=useState(''),
     [busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const pending=useRef<AbortController|null>(null);
   useEffect(()=>()=>pending.current?.abort(),[]);
   if(!store.canManage||!canWrite)return null;
-  const available=!busy&&!store.loading&&!store.working&&!store.refreshRequired;
+  const available=!busy&&!store.loading&&!store.working&&!store.refreshRequired&&!store.error;
+  const target=(entry:Entry):CoverageDispatchTarget=>({tenantId,visitId:entry.visitId,visitVersion:entry.visitVersion,date:entry.date,time:entry.time});
+  function reviewIncident(entry:Entry){
+    if(!available||getActiveTenantId()!==tenantId||!onReviewIncident(target(entry)))
+      setError('Could not open the exact incident. Refresh and check the current dispatch queue.');
+  }
   async function scan(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(pending.current||!available||getActiveTenantId()!==tenantId)return;
@@ -74,7 +81,11 @@ export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite}:{
         <strong>{entry.time??'Time unknown'} · {entry.status==='arrived'?'Checked in':'Booked'}</strong>
         <p>{reason[entry.code]}</p>
         <small>Visit reference …{entry.visitId.slice(-8)} · revision {entry.visitVersion}</small>
-        {entry.dispatch==='already_open'&&<p>Already in Visit dispatch.</p>}
+        {entry.dispatch==='already_open'&&<>
+          <p>Already in Visit dispatch.</p>
+          {exactOpenCoverageIncident(store.records,target(entry))&&<button type="button" disabled={!available}
+            style={buttonStyles.secondary} onClick={()=>reviewIncident(entry)}>Review open dispatch incident</button>}
+        </>}
         {entry.dispatch==='ready'&&current(entry)&&!store.records.some(row=>row.kind==='visit_dispatch'&&row.status==='open'&&row.data.visitId===entry.visitId)&&
           <button type="button" disabled={!available} style={buttonStyles.primary} onClick={()=>void open(entry)}>Open coverage incident</button>}
       </article>)}

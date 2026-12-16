@@ -13,7 +13,7 @@ import { buildPetAgendaStaff } from './pet-agenda-staff';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
-import { PetDispatchFromVisit, PetVisitDispatch } from './PetVisitDispatch';
+import { PetDispatchFromVisit, PetVisitDispatch, type PetDispatchHandle } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
 import { PetClassSeries } from './PetClassSeries';
@@ -249,6 +249,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [bookingWorker,setBookingWorker]=useState('');
   const [bookingRoom,setBookingRoom]=useState('');
   const [day, setDay] = useState(localDate);
+  const dispatchDesk=useRef<PetDispatchHandle>(null);
   const agendaDateInput=useRef<HTMLInputElement>(null);
   const [agendaRange, setAgendaRange] = useState<'day' | 'week' | 'all'>('day');
   const showAllDays = agendaRange === 'all';
@@ -761,8 +762,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
         target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
       <PetStaffRequestIntake key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
-      <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
-      <PetVisitDispatch key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
+      <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}
+        onReviewIncident={target=>dispatchDesk.current?.reviewCoverageIncident(target)??false}/>
+      <PetVisitDispatch ref={dispatchDesk} key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
       <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassGraduationDesk store={store} ready={ready} canWrite={canWrite}/>
