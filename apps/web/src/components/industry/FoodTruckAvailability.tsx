@@ -12,29 +12,35 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
   tenant:string;station:string;epoch:number;updated:()=>void;
 }) {
   const [expanded,setExpanded]=useState(false);
-  const [menu,setMenu]=useState<FoodRegisterMenu|null>(null);
+  const [view,setView]=useState<{key:string;menu?:FoodRegisterMenu;error?:string}>();
   const [reload,setReload]=useState(0);
   const [pending,setPending]=useState<Pending|null>(null);
-  const [loading,setLoading]=useState(true);
+  const [query,setQuery]=useState('');
+  const [soldOnly,setSoldOnly]=useState(false);
+  const search=useRef<HTMLInputElement>(null);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const lock=useRef(false);
 
+  const key=JSON.stringify([tenant,station,epoch,reload]);
+  const currentView=view?.key===key?view:undefined;
+  const loading=expanded&&!currentView;
+  const menu=currentView?.menu;
+
   useEffect(()=>{
     if(!expanded)return;
     const controller=new AbortController();
     api.menu(tenant,station,controller.signal).then(value=>{
-      if(!controller.signal.aborted)setMenu(value);
+      if(!controller.signal.aborted)setView({key,menu:value});
     }).catch(e=>{
       if(controller.signal.aborted)return;
-      setMenu(null);
-      setError(code(e)==='REGISTER_MENU_NOT_FOUND'?'Publish a menu before changing availability.':'Could not load the active menu.');
-    }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+      setView({key,error:code(e)==='REGISTER_MENU_NOT_FOUND'?'Publish a menu before changing availability.':'Could not load the active menu.'});
+    });
     return()=>controller.abort();
-  },[expanded,tenant,station,epoch,reload]);
+  },[expanded,tenant,station,key]);
 
-  const refresh=()=>{setLoading(true);setReload(value=>value+1);};
+  const refresh=()=>setReload(value=>value+1);
   async function change(next:Pending) {
     if(lock.current)return;
     lock.current=true;setPending(next);setBusy(true);setError('');setNotice('');
@@ -54,25 +60,40 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
   }
 
   const statuses=new Map(menu?.availability.map(item=>[item.itemId,item]));
+  const words=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const visible=menu?.definition.items.filter(item=>(!soldOnly||statuses.get(item.id)?.soldOut===true)&&
+    words.every(word=>item.name.toLocaleLowerCase().includes(word)));
+
   return <details onToggle={event=>{
     const open=event.currentTarget.open;
     setExpanded(open);
-    if(open)setLoading(true);
+    if(open)refresh();
   }}>
     <summary>Item availability</summary>
     {expanded&&<section aria-label="Item availability" style={{display:'grid',gap:8,minWidth:0}}>
       <p style={{margin:0}}>Sold-out items cannot be added to new tickets at this register. Held tickets and their prices stay unchanged. Physical counts are observations, not remaining quantities or checkout limits.</p>
       {notice&&<p role="status">{notice}</p>}
       {error&&<p role="alert">{error}</p>}
+      {currentView?.error&&<p role="alert">{currentView.error}</p>}
       {loading&&<p role="status">Loading availability…</p>}
       <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
         <button type="button" style={button} disabled={busy||loading||!!pending} onClick={()=>{setError('');refresh();}}>Refresh availability</button>
         {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void change(pending)}>Retry availability change</button>}
       </div>
-      {!loading&&menu?.definition.items.map(item=>{
+      <div style={{display:'flex',alignItems:'end',flexWrap:'wrap',gap:8}}>
+        <label style={{display:'grid',gap:4,minWidth:0}}>Find menu item
+          <input ref={search} type="search" value={query} maxLength={100} autoComplete="off"
+            style={{minWidth:0,minHeight:44}} onChange={event=>setQuery(event.target.value)}/>
+        </label>
+        {query&&<button type="button" style={button} onClick={()=>{setQuery('');search.current?.focus();}}>Clear menu item search</button>}
+        <button type="button" style={button} aria-pressed={soldOnly} onClick={()=>setSoldOnly(value=>!value)}>Show sold-out items only</button>
+      </div>
+      {visible?.length===0&&<p role="status">{soldOnly?(words.length?'No sold-out items match this search.':'No items are currently marked sold out.'):
+        (words.length?'No menu items match this search.':'This menu has no items.')}</p>}
+      {menu&&visible?.map(item=>{
         const current=statuses.get(item.id);
         const soldOut=current?.soldOut??false;
-        return <div key={item.id} style={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:8}}>
+        return <div key={menu.id+':'+item.id} style={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:8}}>
           <span>{item.name} · {soldOut?'Sold out':'Not marked sold out'}</span>
           <span>{current?.countedUnits!==undefined&&current.countedAt?
             `Counted ${current.countedUnits} at ${new Date(current.countedAt).toLocaleString()}`:'No current physical count'}</span>

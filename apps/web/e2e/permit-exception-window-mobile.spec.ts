@@ -16,7 +16,7 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
   const script=built.outputFiles.find(file=>file.path.endsWith('.js'))!.text;
-  let manager=true,all=0,paged=0,today=0,permitChecks=0,repairChecks=0,lastReportDate='';
+  let manager=true,all=0,paged=0,today=0,permitChecks=0,repairChecks=0,warrantyClosed=false,lastReportDate='';
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
@@ -44,10 +44,16 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
     const claim={...counts,id:'claim',title:'Warranty due today',kind:'warranty',due:asOf,urgency:'due_today'};
     const repair={...counts,id:'repair',title:'My assigned repair',kind:'correction',version:4,due:asOf,urgency:'due_today'};
     if(params.has('afterId')){
-      expect(params.get('afterId')).toBe('claim');
       expect(params.get('afterDate')).toBe(asOf);
-      expect(params.get('afterRank')).toBe('2');
-      paged++;manager=false;
+      paged++;
+      if(params.get('afterId')==='claim'){
+        expect(params.get('afterRank')).toBe('2');
+        const crew={...counts,id:'crew',title:'Blocked crew milestone',kind:'crew',due:asOf,urgency:'due_today',status:'blocked'};
+        return route.fulfill({json:{asOf,through,manager,rows:[crew],next:{due:asOf,rank:3,id:'crew'}}});
+      }
+      expect(params.get('afterId')).toBe('crew');
+      expect(params.get('afterRank')).toBe('3');
+      manager=false;
       return route.fulfill({json:{asOf,through,manager,rows:[repair],next:null}});
     }
     if(params.get('kind')==='permit')return route.fulfill({json:{asOf,through,manager,rows:[{
@@ -55,7 +61,7 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
     }],next:null}});
     if(params.get('urgency')==='due_today'){
       today++;expect(params.has('afterId')).toBe(false);
-      return route.fulfill({json:{asOf,through,manager,rows:[manager?claim:repair],next:null}});
+      return route.fulfill({json:{asOf,through,manager,rows:manager?(warrantyClosed?[]:[claim]):[repair],next:null}});
     }
     expect(params.has('urgency')).toBe(false);
     all++;
@@ -80,9 +86,22 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
   await expect(desk.getByRole('heading',{name:'Warranty due today'})).toBeVisible();
   await window.selectOption('due_today');
   await expect.poll(()=>today).toBe(1);
-  await expect(desk.getByRole('button',{name:'Open Warranty due today in Synthetic job'})).toBeEnabled();
+  const openWarranty=desk.getByRole('button',{name:'Open Warranty due today in Synthetic job'});
+  await expect(openWarranty).toBeEnabled();
   await expect(desk.getByRole('button',{name:'Load more exceptions'})).toHaveCount(0);
+  warrantyClosed=true;
+  await openWarranty.click();
+  await expect(desk.getByRole('alert')).toContainText('This follow-up changed or is no longer open.',{timeout:2000});
+  await expect(page.locator('body')).not.toHaveAttribute('data-opened','claim');
+  await expect(openWarranty).toHaveCount(0);
+  warrantyClosed=false;
+  await desk.getByRole('button',{name:'Refresh exceptions'}).click();
+  await openWarranty.click();
+  await expect(page.locator('body')).toHaveAttribute('data-opened','claim');
   await window.selectOption('');
+  await desk.getByRole('button',{name:'Load more exceptions'}).click();
+  await desk.getByRole('button',{name:'Open Blocked crew milestone in Synthetic job'}).click();
+  await expect(page.locator('body')).toHaveAttribute('data-opened','crew');
   await desk.getByRole('button',{name:'Load more exceptions'}).click();
   await expect(desk.getByRole('alert')).toContainText('Access or the deadline view changed.');
   await expect(desk.getByRole('heading',{name:'Warranty due today'})).toHaveCount(0);
@@ -98,6 +117,6 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
   await desk.getByRole('button',{name:'Open My assigned repair in Synthetic job'}).click();
   await expect(page.locator('body')).toHaveAttribute('data-opened','repair');
   expect(repairChecks).toBe(2);
-  expect({all,today,paged}).toEqual({all:5,today:1,paged:1});
+  expect({all,today,paged}).toEqual({all:5,today:4,paged:3});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
