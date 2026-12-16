@@ -139,7 +139,9 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     </section>}
     {eventsRooms.length===0&&<p>No approved matching room booking. Reserve a campus room for this event before reviewing readiness.</p>}
     {duties.length===0&&<p>No confirmed opening duty for the event date. Review the campus service staffing plan first.</p>}
-    {eventsRooms.length>0&&duties.length>0&&<form aria-label="Review event opening readiness" onSubmit={propose}>
+    {eventsRooms.length>0&&duties.length>0&&<form aria-label="Review event opening readiness" onSubmit={propose}
+      onChange={()=>{if(preview){setPreview(null);setChecked(false);}}}>
+      <fieldset aria-label="Opening readiness terms" disabled={disabled||working} style={{border:0,margin:0,padding:0,minWidth:0}}>
       <label>Exact approved room booking <select name="room" required defaultValue=""><option value="">Choose approved booking</option>
         {eventsRooms.map(row=><option key={row.id} value={row.id}>{row.title} · Booking v{row.version}</option>)}
       </select></label>
@@ -155,6 +157,7 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
       <label><input type="checkbox" name="staff" required/> I verified the exact adult opening duty.</label>
       <label><input type="checkbox" name="capacity" required/> I verified this location’s operational seat limit. This does not certify legal occupancy.</label>
       <button type="submit" disabled={disabled||working}>Review exact readiness</button>
+      </fieldset>
     </form>}
     {preview&&<section aria-label="Confirm exact internal event release">
       {evidence(preview.evidence.checks)}

@@ -12,9 +12,22 @@ const path='/api/modules/consignment/industry-operations/drawer-discrepancies';
 const reasons={counting_evidence:'Counting evidence reviewed',documentation_gap:'Documentation gap',unexplained:'Still unexplained'};
 type Closed={id:string;version:number;cashierId:string;shiftOn:string;closedOn:string;expectedCents:number;countedCents:number;
   varianceCents:number;receiptCount:number;receiptDigest:string;note:string|null};
-type Review={id:string;outcome:keyof typeof reasons;reference:string;reason:string;reviewedOn:string;reviewerId:string};
+type Review={id:string;outcome:keyof typeof reasons;reference:string;reason:string;reviewedOn:string;reviewerId:string;
+  closeId:string;expectedVersion:number;expectedCents:number;countedCents:number;varianceCents:number;receiptDigest:string;cashierId:string};
 type Record={id:string;closed:Closed|null;review:Review|null;canReview:boolean};
 type Page={records:Record[];nextOffset:number|null};
+function basis(close:Closed){
+  return {closeId:close.id,expectedVersion:close.version,expectedCents:close.expectedCents,countedCents:close.countedCents,
+    varianceCents:close.varianceCents,receiptDigest:close.receiptDigest};
+}
+function isExactReview(review:Review|null,close:Closed){
+  return !!review&&typeof review.id==='string'&&review.id.length>0&&
+    Object.entries(basis(close)).every(([key,value])=>review[key as keyof Review]===value)&&review.cashierId===close.cashierId&&
+    typeof review.reviewerId==='string'&&review.reviewerId.length>0&&review.reviewerId!==close.cashierId&&
+    Object.hasOwn(reasons,review.outcome)&&typeof review.reason==='string'&&review.reason.length>=8&&
+    typeof review.reference==='string'&&/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(review.reference)&&
+    typeof review.reviewedOn==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(review.reviewedOn);
+}
 async function request<T>(tenantId:string,tail:string,options:RequestInit={}){
   if(getActiveTenantId()!==tenantId)throw new Error('Reselect the shop before reviewing a closed drawer.');
   const res=await fetch(path+tail,{...options,credentials:'same-origin',cache:'no-store',
@@ -26,19 +39,23 @@ async function request<T>(tenantId:string,tail:string,options:RequestInit={}){
 }
 function ReviewCard({record,canEdit,tenantId,onSaved}:{record:Record;canEdit:boolean;tenantId:string;onSaved:(value:Review)=>void}){
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [unverified,setUnverified]=useState(false);
   const {closed,review}=record;
   if(!closed)return <p>Close {record.id}: missing or inconsistent drawer evidence. No review can be sealed here.</p>;
+  if(review&&!isExactReview(review,closed))return <p role="alert">A saved review could not be matched to this exact drawer. Reload drawer discrepancies.</p>;
   async function confirm(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
-    if(!closed)return;
+    if(!closed||!canEdit||!record.canReview||busy||unverified)return;
     const data=new FormData(event.currentTarget);
+    const command={...basis(closed),outcome:String(data.get('outcome')??''),
+      reference:String(data.get('reference')??''),reason:String(data.get('reason')??''),reviewed:data.get('reviewed')==='on'};
     setBusy(true);
     try{
-      const review=await request<Review>(tenantId,'',{method:'POST',body:JSON.stringify({
-        closeId:closed.id,expectedVersion:closed.version,expectedCents:closed.expectedCents,countedCents:closed.countedCents,
-        varianceCents:closed.varianceCents,receiptDigest:closed.receiptDigest,outcome:String(data.get('outcome')??''),
-        reference:String(data.get('reference')??''),reason:String(data.get('reason')??''),reviewed:data.get('reviewed')==='on',
-      })});
+      const review=await request<Review>(tenantId,'',{method:'POST',body:JSON.stringify(command)});
+      if(!isExactReview(review,closed)||review.outcome!==command.outcome||
+        review.reference!==command.reference.trim().toUpperCase()||review.reason!==command.reason.trim()){
+        setUnverified(true);setError('The saved review did not match this drawer. Reload drawer discrepancies before trying again.');return;
+      }
       onSaved(review);
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm this review. Refresh the desk before retrying.');}
     finally{setBusy(false);}
@@ -64,11 +81,14 @@ function ReviewCard({record,canEdit,tenantId,onSaved}:{record:Record;canEdit:boo
         <label>What did you verify? <textarea name="reason" minLength={8} maxLength={240} required/></label>
         <label><input type="checkbox" name="reviewed" required/> I independently reviewed the sealed count and exact variance. This does not adjust the drawer or move money.</label>
         {error&&<p role="alert">{error}</p>}
-        <button disabled={!canEdit||busy} style={buttonStyles.primary}>Seal manager review</button>
+        <button disabled={!canEdit||busy||unverified} style={buttonStyles.primary}>Seal manager review</button>
       </form>}
   </details>;
 }
 export default function ConsignmentDrawerReview({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
+  return <DrawerReviewDesk key={tenantId} tenantId={tenantId} canEdit={canEdit}/>;
+}
+function DrawerReviewDesk({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
   const [page,setPage]=useState<Page>(),[offset,setOffset]=useState(0),[refresh,setRefresh]=useState(0),[error,setError]=useState('');
   useEffect(()=>{
     const ctl=new AbortController();
@@ -86,7 +106,7 @@ export default function ConsignmentDrawerReview({tenantId,canEdit}:{tenantId:str
     {error&&<p role="alert">{error}</p>}
     {!page&&!error&&<p role="status">Reading sealed drawer counts.</p>}
     {page&&!page.records.length&&<p>No discrepancies on this page.</p>}
-    {page?.records.map(record=><ReviewCard key={record.id} record={record} canEdit={canEdit} tenantId={tenantId}
+    {page?.records.map(record=><ReviewCard key={record.id+':'+record.closed?.version+':'+record.closed?.receiptDigest} record={record} canEdit={canEdit} tenantId={tenantId}
       onSaved={review=>setPage(current=>current?{...current,records:current.records.map(row=>row.id===record.id?{...row,review,canReview:false}:row)}:current)}/>)}
     <div>
       {offset>0&&<button type="button" style={buttonStyles.secondary} onClick={()=>setOffset(n=>Math.max(0,n-25))}>Previous counts</button>}{' '}
