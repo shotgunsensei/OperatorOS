@@ -20,9 +20,9 @@ test('Phone coordinator resolves a same-room time conflict and reopens the retai
     useEndDate:'2027-12-05',useEnd:'10:00',resetDate:'2027-12-05',resetEnd:'10:30'};
   const proposed={...old,setupStart:'12:00',useStart:'12:15',useEnd:'13:00',resetEnd:'13:30'};
   const selected={reservationId:'approved',reservationVersion:1,date:'2027-12-05',setupStart:'12:00',reason:'avoid-conflict'};
-  const digest='f'.repeat(64),review={old,proposed,digest,resource:'Main hall',campus:'Main campus',zone:'America/New_York'};
-  const receipt={id:'move-receipt',originalId:'approved',originalVersion:1,replacementId:'new-window',review};
-  let committed=false,count=0;
+  const digest='f'.repeat(64),facts={old,proposed,reservationId:'approved',reservationVersion:1,resourceId:'room',reason:'avoid-conflict',resource:'Main hall',campus:'Main campus',zone:'America/New_York'},review={...facts,digest};
+  const receipt={id:'move-receipt',originalId:'approved',originalVersion:1,replacementId:'new-window',recordedAt:'2027-12-01T14:00:00Z',digest,review:facts};
+  let committed=false,count=0,confirmations=0,receiptReads=0;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -43,6 +43,7 @@ test('Phone coordinator resolves a same-room time conflict and reopens the retai
       expect(route.request().postDataJSON()).toEqual(selected);
       expect(committed).toBe(false);
       if(++count===1)return route.fulfill({status:409,json:{error:'The room already has an approved booking during reset.'}});
+      if(count===2)return route.fulfill({json:{review:{...review,resourceId:'other-room'}}});
       return route.fulfill({json:{review}});
     }
     if(url.pathname===path+'/resource-reschedule/confirm'){
@@ -52,11 +53,14 @@ test('Phone coordinator resolves a same-room time conflict and reopens the retai
       Object.assign(original,{status:'cancelled',version:2});
       records.push({...original,id:'new-window',version:1,status:'approved',data:{...(original.data as object),
         setupStart:proposed.setupStart,useStart:proposed.useStart,useEnd:proposed.useEnd,resetEnd:proposed.resetEnd}});
-      committed=true;
-      return route.fulfill({json:{receipt}});
+      committed=true;confirmations++;
+      return route.fulfill({json:{receipt:{...receipt,id:'wrong-move-receipt',review:{...facts,proposed:{...proposed,resetEnd:'14:00'}}}}});
     }
     if(url.pathname===path+'/resource-reschedule/receipt/approved'){
       expect(committed).toBe(true);
+      expect(route.request().method()).toBe('GET');
+      expect(route.request().headers()['x-tenant-id']).toBe(tenant);
+      if(++receiptReads===2)return route.fulfill({json:{receipt:{...receipt,originalId:'other-booking'}}});
       return route.fulfill({json:{receipt}});
     }
     return route.abort();
@@ -77,11 +81,21 @@ test('Phone coordinator resolves a same-room time conflict and reopens the retai
   await expect(page.getByRole('button',{name:'Complete Earlier approved event',exact:true})).toBeVisible();
   await form.getByRole('button',{name:'Check new room or equipment time'}).click();
   const confirmation=page.getByRole('region',{name:'Confirm exact booking time move'});
+  await expect(page.getByRole('alert').filter({hasText:'Review did not match this proposed booking time.'})).toBeVisible();
+  await expect(confirmation).toHaveCount(0);
+  await form.getByRole('button',{name:'Check new room or equipment time'}).click();
   await expect(confirmation).toContainText('Reset ends: 2027-12-05 13:30');
   expect(committed).toBe(false);
   await confirmation.getByRole('button',{name:'Confirm booking time move'}).click();
   await expect(page.getByRole('status').filter({hasText:'move-receipt'})).toContainText('Original approval v1 kept');
+  await expect(page.getByText(/wrong-move-receipt/)).toHaveCount(0);
+  expect(receiptReads).toBe(1);
+  expect(confirmations).toBe(1);
   await page.getByText('Same-room or equipment move history',{exact:true}).click();
   await page.getByRole('button',{name:'Check recorded time move'}).click();
+  await expect(page.getByText('No exact move receipt found.',{exact:true})).toBeVisible();
+  await expect(page.getByText(/Booking move recorded/)).toHaveCount(1);
+  await page.getByRole('button',{name:'Check recorded time move'}).click();
   await expect(page.getByText(/Booking move recorded/)).toHaveCount(2);
+  expect(confirmations).toBe(1);
 });
