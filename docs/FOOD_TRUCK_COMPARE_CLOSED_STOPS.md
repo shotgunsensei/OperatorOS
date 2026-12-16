@@ -1,0 +1,4 @@
+# Compare closed cash stops
+A Food Truck manager opens **Compare closed stops**, chooses one truck register (station), enters an inclusive window of at most 31 recorded local stop dates, and selects 2–8 closed stops. Each must currently have a reviewed closeout whose linked drawers all belong to that station. Stations are not inferred from names, dates, or current staff.
+
+The comparison verifies original UTC drawer open/close windows are valid and non-overlapping. It shows original cash, refunds, after-refund cash, sales before taxes/tips, taxes, tips, and the already reviewed register contributions separately. A stale/missing review, mixed station, uncertain refund allocation, duplicate or overlapping drawer prevents a combined number instead of silently excluding that stop. It never estimates profit, includes cards, or triggers an external action. Results are read-only and should be rerun after correcting or reviewing a closeout.
