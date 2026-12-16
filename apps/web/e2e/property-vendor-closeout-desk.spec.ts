@@ -55,11 +55,12 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
   let accepted=false;
   let independent=false;
   let approved=0;
-  let withheld=false;
+  let withheld=false,overviewReads=0;
+  const earlier={id:randomUUID(),jobId:randomUUID(),quoteReference:"Previously reviewed quote",state:"reviewed"};
   await installBundle(context,({path,method,body,headers})=>{
     expect(headers['x-tenant-id']).toBe(tenantId);
     if(path==='/work-options')return {status:200,body:{jobs:view?[]:[{id:jobId,state:'dispatched'}]}};
-    if(path==='')return {status:200,body:{reviews:view?[view]:[]}};
+    if(path===''){overviewReads++;return {status:200,body:{reviews:view?[earlier,view]:[earlier]}};}
     if(method==='PUT'&&!path.endsWith('/invoice')&&!path.endsWith('/confirm')){
       expect(body).toEqual({jobId,quoteReference:'Synthetic quote 14',quoteCents:10001});
       view={id:path.split('/')[1],jobId,quoteReference:'Synthetic quote 14',quoteCents:10001,
@@ -104,8 +105,19 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
   await expect(page.getByRole('button',{name:'Confirm internal review',exact:true})).toHaveCount(0);
   independent=true;
   await page.reload();
-  await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:'Synthetic quote 14 · Actual recorded'});
+  const filter=page.getByRole('combobox',{name:'Filter loaded closeouts'});
+  const selector=page.getByRole('combobox',{name:'Open closeout record',exact:true});
+  await filter.selectOption('invoice_recorded',{timeout:2000});
+  await expect(selector.getByRole('option',{name:/Previously reviewed quote/})).toHaveCount(0);
+  await expect(selector.getByRole('option',{name:'Synthetic quote 14 · Actual recorded'})).toHaveCount(1);
+  expect(overviewReads).toBe(2);
+  expect(approved).toBe(0);
+  await selector.selectOption({label:'Synthetic quote 14 · Actual recorded'});
   await page.getByRole('checkbox',{name:/I independently verified/}).check();
+  await filter.selectOption('reviewed');
+  await expect(page.getByRole('checkbox',{name:/I independently verified/})).toBeChecked();
+  await expect(page.getByText('The open closeout stays visible.')).toBeVisible();
+  expect(approved).toBe(0);
   await page.getByRole('button',{name:'Confirm internal review',exact:true}).click();
   await expect(page.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Internally reviewed',exact:true})).toBeVisible();
