@@ -169,6 +169,10 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
       const queue=await focusLane(lane);
       await queue.getByRole('button',{name:'Active tickets'}).click();
       await expect(queue.getByRole('article').filter({hasText:'Ticket '+held.slice(-6).toUpperCase()})).toHaveCount(0);
+      const find=queue.getByRole('textbox',{name:'Find ticket on this page'});
+      await find.fill(paid.slice(-6).toLowerCase());
+      await expect(queue.getByText('One exact ticket on this page.')).toBeVisible();
+      await expect(queue.getByRole('article')).toHaveCount(1);
       await queue.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Mark ready'}).click();
       await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
     };

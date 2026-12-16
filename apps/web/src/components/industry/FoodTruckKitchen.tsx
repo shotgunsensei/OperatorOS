@@ -9,6 +9,8 @@ const panel={...cardStyle,minWidth:0,display:'grid',gap:12,padding:'clamp(12px, 
 const button={...buttonStyles.secondary,minHeight:46} satisfies CSSProperties;
 const input={boxSizing:'border-box',width:'100%',minHeight:46,border:'1px solid '+semantic.border,
   borderRadius:6,padding:8,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
+const ticketNumber=(ticket:FoodKitchenTicket)=>ticket.orderId.slice(-6).toUpperCase();
+const hasAllergyNote=(ticket:FoodKitchenTicket)=>ticket.lines.some(line=>typeof line.allergyNotes==='string'&&line.allergyNotes.trim());
 const exactIdentity=(ticket:FoodKitchenTicket)=>[ticket.drawerId,ticket.orderId,ticket.revision].join(':');
 const team=(lane:FoodKitchenLane['lane'])=>lane==='hot'?'Hot prep':'Cold prep';
 const key=(lane:FoodKitchenLane)=>lane.stationId+':'+lane.lane;
@@ -52,6 +54,7 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
 function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;canManage:boolean}) {
   const [state,setState]=useState<FoodKitchenState>('active');
   const [allergyOnly,setAllergyOnly]=useState(false);
+  const [ticketQuery,setTicketQuery]=useState('');
   const [after,setAfter]=useState<FoodKitchenCursor|null>(null);
   const [view,setView]=useState<Awaited<ReturnType<typeof api.kitchenQueue>>|null>(null);
   const [error,setError]=useState('');
@@ -72,24 +75,33 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   const currentView=viewGeneration===refresh&&!offline;
   const isCurrent=()=>fresh.current&&navigator.onLine;
   const showingAllergyNotes=state==='active'&&allergyOnly;
-  const visibleTickets=showingAllergyNotes
-    ?view?.tickets.filter(ticket=>ticket.lines.some(line=>typeof line.allergyNotes==='string'&&line.allergyNotes.trim()))
-    :view?.tickets;
+  const pageTickets=view?.tickets??[];
+  const allergyPage=showingAllergyNotes?pageTickets.filter(hasAllergyNote):pageTickets;
+  const search=ticketQuery.trim().toUpperCase();
+  const validSearch=/^[0-9A-F]{6}$/.test(search);
+  const matches=search&&validSearch&&currentView?pageTickets.filter(ticket=>ticketNumber(ticket)===search):[];
+  const match=matches.length===1?matches[0]:null;
+  const excludedByAllergy=!!match&&showingAllergyNotes&&!hasAllergyNote(match);
+  const visibleTickets=search?(match&&!excludedByAllergy?[match]:[]):allergyPage;
+  const searchMessage=!validSearch?'Enter all six characters of the prep ticket number.':
+    matches.length>1?'More than one ticket has this number on this page. Clear the search and review each ticket.':
+    !match?'No exact ticket number on this page.':
+    excludedByAllergy?'The matching ticket is hidden by the allergy-note filter.':'One exact ticket on this page.';
   const first=visibleTickets?.[0];
   const firstKey=first?exactIdentity(first):null;
   useEffect(()=>{
     if(focusTarget===null)return;
     // An automatic advance must not take focus back from a control the worker chose.
     const mayFocus=!automaticFocus.current||document.activeElement===document.body;
-    if(mayFocus&&focusTarget===firstKey&&state==='active'&&!after&&!showingAllergyNotes)firstHeading.current?.focus();
+    if(mayFocus&&focusTarget===firstKey&&state==='active'&&!after&&!showingAllergyNotes&&!search)firstHeading.current?.focus();
     setFocusTarget(null);
-  },[focusTarget,firstKey,state,after,showingAllergyNotes]);
+  },[focusTarget,firstKey,state,after,showingAllergyNotes,search]);
   useEffect(()=>{
     const requireFresh=(disconnected:boolean)=>{
       fresh.current=false;
       const next=++generation.current;
       focusRequest.current=null;automaticFocus.current=false;setFocusTarget(null);setView(null);setViewGeneration(null);
-      setError('');setAfter(null);setOffline(disconnected);setRefresh(next);
+      setError('');setAfter(null);setTicketQuery('');setOffline(disconnected);setRefresh(next);
     };
     const lost=()=>requireFresh(true),restored=()=>requireFresh(false);
     window.addEventListener('offline',lost);window.addEventListener('online',restored);
@@ -129,7 +141,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     focusRequest.current=focusNext?next:null;automaticFocus.current=autoFocus;
     setFocusTarget(null);if(!keepVisible)setView(null);setError('');setAfter(cursor);setRefresh(next);
   };
-  const pick=(next:FoodKitchenState)=>{if(next!==state){setState(next);go(null);}};
+  const pick=(next:FoodKitchenState)=>{if(next!==state){setTicketQuery('');setState(next);go(null);}};
   async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action'],trigger?:HTMLButtonElement){
     if(writing.current||!fresh.current||!navigator.onLine)return;
     if(ticket&&pending)return;
@@ -158,7 +170,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         'send-offline-to-prep':'Offline ticket sent to active prep.',
         'mark-offline-fulfilled':'Recorded as already fulfilled. Not sent to prep.',
       }[request.command.action]);
-      const advance=request.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&generation.current===actionGeneration&&
+      const advance=request.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&!search&&generation.current===actionGeneration&&
         canAdvance&&(document.activeElement===trigger||document.activeElement===document.body);
       go(null,advance,false,advance);
     }catch(e){
@@ -181,11 +193,21 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         Show tickets with allergy notes
       </button>
       {showingAllergyNotes&&<>
-        <p>{visibleTickets?.length ?? 0} of {view.tickets.length} tickets on this page</p>
+        <p>{allergyPage.length} of {view.tickets.length} tickets on this page</p>
         <p>Only recorded ticket notes are shown. A blank note does not mean an order is allergen-free.</p>
       </>}
     </div>}
-    {state==='active'&&!showingAllergyNotes&&<button type="button" style={button} disabled={!!pending||busy||offline}
+    {currentView&&view&&<section aria-label="Find prep ticket" style={{display:'grid',gap:8,minWidth:0}}>
+      <label style={{display:'grid',gap:4}}>Find ticket on this page
+        <input value={ticketQuery} onChange={event=>setTicketQuery(event.target.value)}
+          autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={12}
+          placeholder="e.g. AB1234" style={input} disabled={busy||!!pending}/>
+      </label>
+      <small>Use the six characters in the prep ticket heading, not the pickup code. Only this lane and page are searched.</small>
+      {search&&<><p role="status" style={{margin:0}}>{searchMessage}</p>
+        <button type="button" style={button} onClick={()=>setTicketQuery('')} disabled={busy||!!pending}>Clear ticket search</button></>}
+    </section>}
+    {state==='active'&&!showingAllergyNotes&&!search&&<button type="button" style={button} disabled={!!pending||busy||offline}
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
@@ -194,11 +216,11 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     {offline?<p role="status">Prep queue paused offline. It will recheck this lane before showing ticket actions.</p>:
       !view&&!error&&<p role="status">Loading paid tickets…</p>}
     {state==='offline-review'&&<p>These orders were paid offline. Check with this prep lane before sending anything to cook. Your choice applies only to this lane and does not change cash or receipts.</p>}
-    {showingAllergyNotes&&currentView&&visibleTickets?.length===0&&<p>No tickets with allergy notes on this page.</p>}
-    {!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
+    {!search&&showingAllergyNotes&&currentView&&visibleTickets.length===0&&<p>No tickets with allergy notes on this page.</p>}
+    {!search&&!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
-    {visibleTickets?.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
-      <h4 tabIndex={-1} ref={index===0?firstHeading:undefined} style={{margin:0}}>Ticket {ticket.orderId.slice(-6).toUpperCase()}</h4>
+    {visibleTickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
+      <h4 tabIndex={-1} ref={index===0?firstHeading:undefined} style={{margin:0}}>Ticket {ticketNumber(ticket)}</h4>
       {ticket.expedited&&<p><strong>Manager-approved priority</strong></p>}
       <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
       {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}
