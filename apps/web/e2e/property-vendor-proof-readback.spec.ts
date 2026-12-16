@@ -1,0 +1,70 @@
+import {expect,test} from '@playwright/test';
+import {build} from 'esbuild';
+import {resolve} from 'node:path';
+
+for(const scenario of ['saved','different','missing','denied'] as const){
+  test('390px vendor work proof verifies '+scenario+' evidence without replaying the write',async({page})=>{
+    const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42088',tenant='synthetic-exact-proof';
+    const root='/api/modules/hoa-property-management/vendor-work';
+    const work={id:'assignment-a',instructions:'Inspect the exterior latch only.',proof:null,state:'dispatched'};
+    const proof='The exterior latch cycled correctly during my inspection.';
+    const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+      import React from 'react';import {createRoot} from 'react-dom/client';
+      import Work from './src/components/industry/PropertyVendorWork';
+      localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+      createRoot(document.getElementById('root')!).render(<Work tenantId={${JSON.stringify(tenant)}} mode="vendor"/>);
+    `},bundle:true,write:false,outfile:'vendor-proof.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+      define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+      alias:{'@':resolve(web,'src')}});
+    let reads=0;const writes:unknown[]=[];
+    await page.route('**/*',async route=>{
+      const request=route.request(),url=new URL(request.url());
+      if(url.origin!==origin)return route.abort();
+      if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+      expect(request.headers()['x-tenant-id']).toBe(tenant);
+      if(url.pathname===root+'/mine'&&request.method()==='GET'){
+        reads++;
+        const found={...work,proof:scenario==='different'?'A different original submitted observation.':proof,
+          proofAt:'2026-12-16T08:00:09.000Z',state:'proof_submitted'};
+        if(!writes.length)return route.fulfill({json:{work:[work]}});
+        return route.fulfill({json:{work:scenario==='missing'?[]:[found]}});
+      }
+      if(url.pathname===root+'/assignment-a/proof'&&request.method()==='PUT'){
+        writes.push(request.postDataJSON());
+        if(scenario==='denied')return route.fulfill({status:403,json:{error:'Access removed'}});
+        if(scenario==='different')return route.fulfill({json:{...work,id:'foreign-assignment',proof,
+          proofAt:'2026-12-16T08:00:09.000Z',state:'proof_submitted'}});
+        return route.abort('failed');
+      }
+      throw Error('Unexpected '+request.method()+' '+url.pathname);
+    });
+    await page.setViewportSize({width:390,height:844});await page.goto(origin);
+    await page.addScriptTag({content:code.outputFiles[0].text});
+    const desk=page.getByRole('region',{name:'Your assigned vendor work'});
+    const evidence=desk.getByLabel('Completion proof',{exact:true});
+    const submit=desk.getByRole('button',{name:'Submit completion proof'});
+    await evidence.fill(proof);
+    await submit.click();
+    if(scenario==='saved'){
+      await expect(desk.getByText('Confirmed the original completion proof was saved.')).toBeVisible();
+      await expect(desk.getByText(proof,{exact:false})).toBeVisible();
+      await expect(submit).toHaveCount(0);
+    }else if(scenario==='denied'){
+      await expect(desk.getByRole('alert')).toContainText('You no longer have access');
+      await expect(desk.getByText(work.instructions)).toHaveCount(0);
+    }else{
+      await expect(desk.getByRole('alert')).toContainText('Could not verify the original completion proof');
+      await expect(desk.getByText(/proof was saved|Completion proof saved/)).toHaveCount(0);
+      await expect(desk.getByText('Completion proof: '+proof,{exact:true})).toHaveCount(0);
+      if(scenario==='missing')await expect(desk.getByText(work.instructions)).toHaveCount(0);
+      else {
+        await expect(submit).toBeDisabled();
+        await expect(evidence).toHaveValue(proof);
+        await expect(desk.getByText(/foreign-assignment/)).toHaveCount(0);
+      }
+    }
+    expect(writes).toEqual([{proof}]);
+    expect(reads).toBe(scenario==='denied'?1:2);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+}
