@@ -1,3 +1,8 @@
+## 2026-12-16 - Permit managers can triage the cross-job crew day
+
+- A read-only filter shows verified appointments marked field blocked or with an unverified assignee. It keeps both types visible, preserves the incomplete-evidence count, and never treats an unverified assignee as a confirmed vacancy. Switching from review to the full list requires no second request. No work is reassigned and no date or capacity changes.
+- Evidence: 390px cross-job agenda and per-job daily agenda fixtures 2/2 (red case initially failed for absent filter); web type check, scoped lint, native witness registration 4/4 and diff check passed. API and schema unchanged; no exact hosted or live acceptance claimed here.
+
 ## 2026-12-16 - Church free-event attendance verifies the exact adult receipt
 
 - A mismatched success response cannot confirm a different roster entry, registration revision, event date/revision, or observed outcome. The manager stays on the original confirmation and can deliberately retry the identical request; no automatic write or refresh follows an ambiguous receipt. The original event, attendance, correction, and seat rules remain unchanged.

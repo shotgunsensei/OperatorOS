@@ -27,6 +27,11 @@ function provenAgenda(value:unknown,date:string):value is Agenda{
 export function ConstructionCrewAgenda({tenantId}:{tenantId:string}){
   const [date,setDate]=useState(()=>new Date().toISOString().slice(0,10)),[agenda,setAgenda]=useState<Agenda>();
   const [working,setWorking]=useState(false),[error,setError]=useState('');
+  const [reviewOnly,setReviewOnly]=useState(false);
+  const appointments=agenda?.appointments??[];
+  // An unverified assignee is a review signal, not proof that a job has no crew.
+  const needsReview=appointments.filter(row=>row.status==='field_blocked'||row.worker===null);
+  const visible=reviewOnly?needsReview:appointments;
   const inFlight=useRef(false);
   async function load(event:FormEvent){
     event.preventDefault();
@@ -50,15 +55,24 @@ export function ConstructionCrewAgenda({tenantId}:{tenantId:string}){
     <p>Review saved crew appointments for one UTC day, including shifts that started the day before. Blocked work stays visible; this does not confirm availability or change an appointment.</p>
     <form onSubmit={load} style={{display:'grid',gap:space.sm,justifyItems:'start'}}>
       <label>Crew date (UTC) <input type="date" min="2000-01-01" max="2099-12-31" value={date} required disabled={working}
-        onChange={event=>{setDate(event.currentTarget.value);setAgenda(undefined);setError('');}}/></label>
+        onChange={event=>{setDate(event.currentTarget.value);setAgenda(undefined);setError('');setReviewOnly(false);}}/></label>
       <button type="submit" style={buttonStyles.secondary} disabled={working||!date}>{working?'Loading crew agenda…':'Load crew agenda'}</button>
     </form>
     {error&&<p role="alert">{error}</p>}
     {agenda&&<div aria-live="polite">
       <h4>{agenda.date} UTC</h4>
       {agenda.unverified>0&&<p>{agenda.unverified} saved {agenda.unverified===1?'appointment':'appointments'} could not be verified.</p>}
-      {agenda.appointments.length===0?<p>No verified crew appointments overlap this day.</p>:<ul style={{paddingInlineStart:space.lg}}>
-        {agenda.appointments.map((row,i)=><li key={i} style={{marginBlockEnd:space.sm}}>
+      {appointments.length>0&&<div>
+        <label style={{minHeight:44,display:'flex',alignItems:'center',gap:space.xs,width:'fit-content'}}>
+          <input type="checkbox" checked={reviewOnly} onChange={event=>setReviewOnly(event.currentTarget.checked)}/>
+          Show only appointments needing review
+        </label>
+        <small>Includes work marked field blocked or whose assignee cannot be verified.</small>
+        {reviewOnly&&<p>{needsReview.length} of {appointments.length} verified appointments need review.</p>}
+      </div>}
+      {appointments.length===0?<p>No verified crew appointments overlap this day.</p>:visible.length===0?
+        <p>No verified appointments match this review filter.</p>:<ul style={{paddingInlineStart:space.lg}}>
+        {visible.map((row,i)=><li key={i} style={{marginBlockEnd:space.sm}}>
           <strong>{row.project} · {row.milestone}</strong><br/>
           {status[row.status]} · {row.worker??'Assignee no longer verified'}<br/>
           {stamp(row.startsAt)} to {stamp(row.endsAt)} UTC

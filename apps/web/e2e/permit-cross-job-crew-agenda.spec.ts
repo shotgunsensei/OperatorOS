@@ -33,8 +33,10 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
     return route.fulfill({json:{date:day,unverified:1,appointments:[
       {project:'Warehouse',milestone:'Overnight cable run',worker:'Crew A',status:'acknowledged',
         startsAt:'2027-04-02T23:00:00.000Z',endsAt:'2027-04-03T02:00:00.000Z'},
-      {project:'Clinic',milestone:'Air handler',worker:null,status:'field_blocked',
+      {project:'Clinic',milestone:'Air handler',worker:'Crew B',status:'field_blocked',
         startsAt:'2027-04-03T10:00:00.000Z',endsAt:'2027-04-03T12:00:00.000Z'},
+      {project:'Library',milestone:'Inspect landing',worker:null,status:'scheduled',
+        startsAt:'2027-04-03T12:00:00.000Z',endsAt:'2027-04-03T13:00:00.000Z'},
     ]}});
   });
   await page.setViewportSize({width:390,height:844});
@@ -55,6 +57,18 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await expect(agenda).toContainText('Field blocked');
   await expect(agenda).toContainText('Assignee no longer verified');
   await expect(agenda).toContainText('1 saved appointment could not be verified');
+  const triage=agenda.getByRole('checkbox',{name:'Show only appointments needing review'});
+  await expect(triage).toBeVisible({timeout:3500});
+  await triage.check();
+  await expect(agenda).toContainText('2 of 3 verified appointments need review');
+  await expect(agenda).not.toContainText('Warehouse');
+  await expect(agenda).toContainText('Clinic');
+  await expect(agenda).toContainText('Library');
+  await expect(agenda).toContainText('1 saved appointment could not be verified');
+  expect(reads).toEqual(['2027-04-03']);
+  await triage.uncheck();
+  await expect(agenda).toContainText('Warehouse');
+
   await day.fill('2027-04-04');
   await expect(agenda).not.toContainText('Warehouse');
   await agenda.getByRole('button',{name:'Load crew agenda'}).click();

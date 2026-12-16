@@ -1,3 +1,7 @@
+## 2026-12-16 - Permit crew agenda highlights work needing review
+
+- In the existing manager-only PW-03 cross-job day, narrow the saved appointments to blocked work or an unverified assignee and return to the full list without changing any booking. Unknown evidence remains separate from verified appointments. Phone-tested; not deployed.
+
 ## 2026-12-16 - Church adult event attendance confirms the selected observation only
 
 - The private adult free-event workflow binds confirmation to the selected registration revision, roster link, date, event revision, and outcome. If confirmation cannot be trusted, staff can retry the existing idempotent command without an automatic resubmission. Routed phone and signed disposable database suites verified the relevant behavior; not deployed.
