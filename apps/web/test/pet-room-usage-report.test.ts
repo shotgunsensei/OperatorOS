@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {buildPetRoomUsage} from '../src/components/industry/pet-room-usage-report.js';
+
+const room={id:'room-a',kind:'pet_room',status:'available',data:{capacity:2,turnaroundMinutes:10}};
+const window={from:'2027-06-10',through:'2027-06-10',start:'09:00',end:'10:00'};
+const entry=(id:string,status:string,startTime:string,duration:number,roomId=room.id,date=window.from)=>({
+  id,kind:'service_booking',status,data:{roomId,date,startTime,duration},
+});
+test('Pet room report separates scheduled and turnaround while preserving exact shared and boundary capacity',()=>{
+  const report=buildPetRoomUsage(room,[
+    entry('a','booked','09:00',30),entry('b','arrived','09:25',20),entry('c','completed','09:40',30),
+    entry('d','cancelled','09:15',30),entry('e','no_show','08:50',20),
+    entry('other-room','completed','09:00',45,'room-b'),entry('other-day','booked','09:00',45,room.id,'2027-06-11'),
+    entry('touches-end','booked','10:00',20),
+  ],window);
+  assert.equal(report.planningSeatMinutes,120);
+  assert.deepEqual(report.totals,{booked:1,arrived:1,completed:1,cancelled:1,no_show:1,scheduledSeatMinutes:70,
+    turnaroundSeatMinutes:20,openSeatMinutes:30,overCapacitySeatMinutes:0,peak:2,unverified:0});
+  assert.equal(report.estimatedOpenSeatMinutes,30);
+});
+test('Pet room report reports over-capacity evidence without clipping it or allowing negative available time',()=>{
+  const report=buildPetRoomUsage({...room,data:{...room.data,capacity:1}},
+    [entry('a','completed','09:00',30),entry('b','booked','09:35',30)],window);
+  assert.deepEqual([report.totals.peak,report.totals.overCapacitySeatMinutes,report.estimatedOpenSeatMinutes],[2,5,0]);
+});
+test('Pet room report withholds availability when scoped rows cannot be verified',()=>{
+  const report=buildPetRoomUsage(room,[entry('bad','booked','bogus',30),entry('past-midnight','booked','23:55',10),
+    entry('bad-date','booked','09:00',30,room.id,'2027-06-32'),entry('bad-state','invented','09:10',30),
+    entry('valid','booked','09:30',15),entry('elsewhere','booked','broken',30,'another-room')],window);
+  assert.equal(report.totals.unverified,4);
+  assert.equal(report.unmappedDates,1);
+  assert.equal(report.totals.scheduledSeatMinutes,15);
+  assert.equal(report.estimatedOpenSeatMinutes,null);
+});
+test('Pet room report bounds the report window and counts local clock minutes without inferred shifts',()=>{
+  assert.throws(()=>buildPetRoomUsage(room,[],{...window,through:'2027-07-11'}),/1–31/);
+  assert.throws(()=>buildPetRoomUsage(room,[],{...window,from:'2027-02-30'}),/1–31/);
+  assert.throws(()=>buildPetRoomUsage(room,[],{...window,start:'24:00'}),/daily interval/);
+  assert.throws(()=>buildPetRoomUsage({...room,data:{capacity:0,turnaroundMinutes:10}},[],window),/capacity/);
+  const report=buildPetRoomUsage(room,[],{...window,through:'2027-06-11',start:'23:30',end:'24:00'});
+  assert.equal(report.days.length,2);
+  assert.equal(report.planningSeatMinutes,120);
+  assert.equal(report.estimatedOpenSeatMinutes,120);
+});
