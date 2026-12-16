@@ -73,3 +73,23 @@ test('manipulated preferences stay local and obey the existing checkout seat lim
   await expect(page.getByRole('button', { name: 'Add additional seat', exact: true })).toBeEnabled();
   expect(errors).toEqual([]);
 });
+
+for (const [width, path] of [[1440, '/'], [390, '/pricing?utm_source=pilot&next=https%3A%2F%2Foutside.example']] as const) {
+  test(`the public footer links directly to the Chrome extension site at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const expected = 'https://newtab.operatoros.net/';
+    // Keep the browser proof deterministic and off the public extension service.
+    await page.route(expected, route => route.fulfill({
+      status: 200, contentType: 'text/html', body: '<h1>OperatorOS New Tab</h1>',
+    }));
+    await page.goto(WEB + path);
+    const footer = page.getByTestId('marketing-footer');
+    const link = footer.getByTestId('footer-column-product').getByRole('link', { name: 'Chrome New Tab Extension', exact: true });
+    await expect(link).toHaveAttribute('href', expected);
+    await link.focus();
+    await expect(link).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(expected);
+    await expect(page.getByRole('heading', { name: 'OperatorOS New Tab' })).toBeVisible();
+  });
+}

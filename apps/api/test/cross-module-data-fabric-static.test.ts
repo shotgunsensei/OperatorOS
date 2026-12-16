@@ -178,6 +178,6 @@ test('customer outcome workflows are member-accessible but keep administration s
 
 test('database release v48 appends the data fabric after v47', () => {
   const release = read('apps/api/src/lib/database-release-contract.ts');
-  assert.match(release,/releaseVersion:\s*(?:4[9]|[5-9][0-9])/);
+  assert.ok(Number(release.match(/^\s*releaseVersion:\s*(\d+)\s*,\s*$/mu)?.[1] ?? 0) >= 49, 'cumulative database release must be v49 or later');
   assert.ok(release.indexOf('cross_module_data_fabric_tables') > release.indexOf('torqueshed_native_tables'));
 });
