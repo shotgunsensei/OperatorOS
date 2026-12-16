@@ -1,0 +1,59 @@
+import {test,expect} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {readFile} from 'node:fs/promises';
+import {dirname,resolve} from 'node:path';
+
+const web=resolve(import.meta.dirname,'..'),require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+for(const mode of ['current','changed','forbidden'] as const){
+  test('phone manager checks exact mixed deadline handoff before download: '+mode,async({page})=>{
+    await page.setViewportSize({width:390,height:844});
+    await page.clock.setFixedTime(new Date(2027,5,9,12));
+    const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionDeadlineCollisions} from './src/components/industry/ConstructionDeadlineCollisions';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionDeadlineCollisions tenantId="lab-org" canWrite open={()=>{}}/>);`,loader:'tsx',resolveDir:web},
+      bundle:true,write:false,outfile:'permit-deadline-handoff.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+      format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+    const origin='http://127.0.0.1:42017',path='/api/modules/permit-warranty/deadline-collisions',due='2027-06-10';
+    const source=[
+      {id:'private-record-1',kind:'inspection_correction',projectId:'private-project-1',jobTitle:'North renovation',title:'Exit sign correction',status:'assigned',version:4,sourceReference:'PRIVATE authority reference'},
+      {id:'private-record-2',kind:'warranty',projectId:'private-project-2',jobTitle:'South build',title:'Door closer',status:'awaiting_review',version:2,sourceReference:null},
+    ];
+    const review={id:'private-review',decision:'triage_plan_recorded',note:'PRIVATE review note',reviewedAt:'2027-06-09T11:00:00.000Z',deadlines:source};
+    const task={id:'private-task',version:2,due,projectId:source[0].projectId,correctionId:source[0].id,correctionVersion:4,
+      instruction:'PRIVATE handoff instruction',workerNote:'PRIVATE staff reply',managerNote:null,status:'acknowledged',current:true};
+    const group={due,sha256:'a'.repeat(64),jobCount:2,deadlines:source,current:review,history:[review],followThrough:[task]};
+    let reads=0;const writes:string[]=[];let downloads=0;
+    page.on('download',()=>downloads++);
+    await page.route('**/*',async r=>{
+      const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();
+      if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><main></main>'});
+      if(url.pathname!==path)return r.abort();
+      if(req.method()!=='GET'){writes.push(req.method());return r.abort();}
+      expect(req.headers()['x-tenant-id']).toBe('lab-org');expect(url.searchParams.get('asOf')).toBe('2027-06-09');reads++;
+      if(reads>1&&mode==='forbidden')return r.fulfill({status:403,json:{error:'Denied'}});
+      const fresh=reads>1&&mode==='changed'?{...group,followThrough:[{...task,version:3,status:'returned'}]}:group;
+      return r.fulfill({json:{asOf:'2027-06-09',through:'2027-06-16',groups:[fresh],historical:[]}});
+    });
+    await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+    await page.getByText('Inspection and warranty deadlines on the same date',{exact:true}).click();
+    const handoff=page.getByRole('button',{name:'Download current internal deadline handoff'});
+    if(mode==='current'){
+      const [download]=await Promise.all([page.waitForEvent('download',{timeout:5000}),handoff.click()]);
+      const contents=await readFile((await download.path())!,'utf8');
+      expect(download.suggestedFilename()).toBe('permit-deadline-handoff-2027-06-10.txt');
+      expect(contents).toContain('Recorded date: 2027-06-10');
+      expect(contents).toContain('2 open deadlines across 2 job(s)');
+      expect(contents).toContain('Manager review: Internal triage plan recorded');
+      expect(contents).toContain('North renovation | Exit sign correction | Inspection correction · Recorded status: assigned · Follow-through: acknowledged');
+      expect(contents).toContain('South build | Door closer | Warranty follow-up · Recorded status: awaiting review');
+      expect(contents).not.toMatch(/PRIVATE|private-|aaaaaa/);
+      await expect(page.getByRole('status')).toContainText('Internal handoff downloaded. No deadline changed');
+    }else{
+      await handoff.click();
+      await expect(page.getByRole('alert')).toContainText('No file was downloaded');
+      expect(downloads).toBe(0);
+      await expect(handoff).toHaveCount(0);
+    }
+    expect(reads).toBe(2);expect(writes).toEqual([]);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+}
