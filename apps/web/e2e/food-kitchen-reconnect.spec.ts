@@ -216,3 +216,67 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('390px prep ticket number lookup is exact, page-scoped and withholds ambiguous actions',async({page,context})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41999';
+  const tenant='synthetic-kitchen-find',station='station',stations='/api/modules/food-truck-ops/register/stations/';
+  const first={drawerId:'drawer-a',orderId:'order-a-1A2B3C',queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:1,
+    lines:[{name:'Hot bowl',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]};
+  const duplicate={...first,drawerId:'drawer-b',orderId:'order-b-1a2b3c',lines:[{...first.lines[0],name:'Second bowl',allergyNotes:'Sesame note'}]};
+  const unique={...first,drawerId:'drawer-c',orderId:'order-c-ABCDEF',lines:[{...first.lines[0],name:'Exact grilled wrap',allergyNotes:'Check sesame note'}]};
+  const later={...unique,drawerId:'drawer-d',orderId:'order-d-987654',lines:[{...first.lines[0],name:'Paged hot plate'}]};
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Kitchen from './src/components/industry/FoodTruckKitchen';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Kitchen tenant={${JSON.stringify(tenant)}} canManage={false}/>);
+  `},bundle:true,write:false,outfile:'food-kitchen-ticket-find.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  const writes:string[]=[];
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    if(req.method()!=='GET'){writes.push(url.pathname);return route.abort();}
+    if(url.pathname===stations+'kitchen')return route.fulfill({json:{lanes:[{stationId:station,label:'Downtown truck',lane:'hot'}],nextCursor:null}});
+    if(url.pathname===stations+station+'/kitchen/hot'){
+      const paged=url.searchParams.has('drawerId')||url.searchParams.has('orderId');
+      if(paged)expect(Object.fromEntries(url.searchParams)).toEqual({state:'active',drawerId:unique.drawerId,orderId:unique.orderId});
+      if(url.searchParams.get('state')==='ready')return route.fulfill({json:{tickets:[],next:null}});
+      return route.fulfill({json:paged?{tickets:[later],next:null}:{tickets:[first,duplicate,unique],next:{drawerId:unique.drawerId,orderId:unique.orderId}}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:code.outputFiles[0].text});
+  await page.getByLabel('Prep lane').selectOption(station+':hot');
+  const queue=page.getByRole('region',{name:'Hot prep queue'});
+  const query=queue.getByRole('textbox',{name:'Find ticket on this page',exact:true});
+  const ready=queue.getByRole('button',{name:'Mark ready',exact:true});
+  await expect(ready).toHaveCount(3);
+  await query.fill('ABC');
+  await expect(queue.getByText('Enter all six characters of the prep ticket number.')).toBeVisible();
+  await expect(ready).toHaveCount(0);
+  await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
+  await query.fill('1a2b3c');
+  await expect(queue.getByText('More than one ticket has this number on this page. Clear the search and review each ticket.')).toBeVisible();
+  await expect(ready).toHaveCount(0);
+  await query.fill('abcdef');
+  await expect(queue.getByRole('heading',{name:'Ticket ABCDEF'})).toBeVisible();
+  await expect(ready).toHaveCount(1);
+  await expect(queue.getByText('Check sesame note',{exact:false})).toBeVisible();
+  await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
+  await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
+  await query.fill('987654');
+  await expect(queue.getByText('No exact ticket number on this page.')).toBeVisible();
+  await queue.getByRole('button',{name:'Next tickets'}).click();
+  await expect(query).toHaveValue('987654');
+  await expect(queue.getByRole('heading',{name:'Ticket 987654'})).toBeVisible();
+  await expect(ready).toHaveCount(1);
+  await context.setOffline(true);
+  await expect(query).toHaveCount(0);
+  await expect(ready).toHaveCount(0);
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

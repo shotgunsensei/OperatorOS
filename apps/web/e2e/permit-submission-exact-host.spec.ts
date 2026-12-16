@@ -265,6 +265,16 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
     },iso);
     await board.getByLabel('Local start time',{exact:true}).fill(await localField(day(9)+'T14:00:00.000Z'));
     await board.getByLabel('Local end time',{exact:true}).fill(await localField(day(9)+'T16:00:00.000Z'));
+    const agendaDate=board.getByLabel('Crew agenda date',{exact:true});
+    const occupiedLabel=board.getByRole('heading',{name:/Recorded occupied milestone/});
+    await agendaDate.fill((await localField(day(9)+'T13:00:00.000Z')).slice(0,10));
+    await expect(occupiedLabel).toBeVisible();
+    await board.getByRole('button',{name:'Next day',exact:true}).click();
+    await expect(occupiedLabel).toHaveCount(0);
+    await expect(board.getByText('No verified loaded crew appointments overlap this day.')).toBeVisible();
+    await board.getByRole('button',{name:'All loaded appointments',exact:true}).click();
+    await expect(occupiedLabel).toBeVisible();
+    await expect(board.getByLabel('Local start time',{exact:true})).toHaveValue(await localField(day(9)+'T14:00:00.000Z'));
     const [crewWindow]=await Promise.all([page.waitForResponse(res=>new URL(res.url()).pathname===crewPath+'/preflight'),
       board.getByRole('button',{name:'Check worker and window',exact:true}).click()]);
     expect(crewWindow.status()).toBe(200);
