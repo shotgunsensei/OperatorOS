@@ -530,9 +530,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(choice?.keyboard)searchBox.current?.focus();
   }
   function add(item:FoodRegisterItem,line:FoodRegisterSelection) {
-    if(!menu||soldOut.has(item.id)||outdatedDraft)return;
+    if(!menu||soldOut.has(item.id)||outdatedDraft)return false;
     setDraftMenuId(menu.id);
     setCart(value=>[...value,{line,label:item.name}]);setChoice(null);
+    return true;
   }
   function clearHeldDraft() {
     setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
@@ -775,15 +776,17 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
   const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
   const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
-  function startItem(item:FoodRegisterItem,keyboard=false){
+  function startItem(item:FoodRegisterItem,source:'tile'|'keyboard'|'repeat'){
     if(!menu||!composing||busy||operation.current||choice||saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50)return;
+    const keyboard=source==='keyboard';
     if(item.variants.length===1&&item.modifierGroups.length===0&&!item.allergyNotes){
-      add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]});
+      if(!add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]}))return;
+      if(source!=='repeat')setSearch('');
       if(keyboard)setQuickPickStatus(item.name+' added to the ticket draft.');
     }else{
       setChoice({item,menuId:menu.id,keyboard});
+      if(keyboard)setSearch('');
     }
-    if(keyboard)setSearch('');
   }
   function pickFromKeyboard(event:KeyboardEvent<HTMLInputElement>){
     if(event.key!=='Enter'||event.repeat||event.nativeEvent.isComposing||event.ctrlKey||event.altKey||event.metaKey||event.shiftKey)return;
@@ -795,7 +798,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(hits.length!==1){setQuickPickStatus('This quick pick is not unique. Choose a menu tile.');return;}
     if(choice){setQuickPickStatus('Finish or cancel the open item choices first.');return;}
     if(soldOut.has(hits[0].id)){setQuickPickStatus(hits[0].name+' is sold out. Nothing was added.');return;}
-    startItem(hits[0],true);
+    startItem(hits[0],'keyboard');
   }
   return <div style={{display:'grid',gap:12,minWidth:0}}>
     <p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p>
@@ -869,7 +872,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         aria-label={item.quickPickBadge?['Quick pick '+quickPickName(item.quickPickBadge),item.name,
           soldOut.has(item.id)?'Sold out':null,(item.variants.length>1?'From ':'')+usd(Math.min(...item.variants.map(v=>v.priceCents)))].filter(Boolean).join(' · '):undefined}
         disabled={busy||!!choice||!!saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50}
-        onClick={()=>{setQuickPickStatus('');startItem(item);}}>
+        onClick={()=>{setQuickPickStatus('');startItem(item,'tile');}}>
         {item.quickPickBadge&&<FoodTruckQuickPick badge={item.quickPickBadge}/>}
         {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}
       </button>)}</div>
@@ -877,7 +880,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         focusHeading={activeChoice.keyboard} blocked={busy||!!saveAttempt}
         add={line=>{
           if(busy||operation.current||saveAttempt)return;
-          add(activeChoice.item,line);
+          if(!add(activeChoice.item,line))return;
+          setSearch('');
           if(activeChoice.keyboard)searchBox.current?.focus();
         }}/>}
       {cart.length>0&&<section style={section} aria-label="Ticket draft">
@@ -894,7 +898,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             <span>{entry.label}{soldOut.has(itemId)?' · Sold out':''}</span>
             {item&&repeatable&&<button type="button" style={button}
               disabled={busy||!!saveAttempt||!!choice||outdatedDraft||soldOut.has(itemId)||cart.length>=50}
-              aria-label={'Add one more '+item.name} onClick={()=>{if(!choice)startItem(item);}}>Add one more</button>}
+              aria-label={'Add one more '+item.name} onClick={()=>{if(!choice)startItem(item,'repeat');}}>Add one more</button>}
             <button style={button} disabled={busy||!!saveAttempt}
               aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>{
                 if(cart.length===1)setCashTip('');
