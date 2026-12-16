@@ -1,3 +1,9 @@
+## 2026-12-16 - Permit managers can review the crew day across jobs
+
+Open Crew across jobs in the Project Control Desk and choose a UTC date. The private manager-only read shows recorded scheduled, acknowledged and blocked crew appointments that overlap the day, including shifts started the prior evening. Work and project must still link inside the selected organization. A removed or foreign worker's display name is withheld; contact details, notes and identifiers are not sent. A day over 200 candidate rows is rejected rather than truncated. The view does not establish availability, schedule work, or carry a jurisdictional deadline.
+
+Signed disposable PostgreSQL 17.12 `node --import tsx --test --test-concurrency=1 test/permit-crew-dispatch-routes.test.ts` passed, including two project sources, midnight boundaries, blocked work, missing worker membership, over-limit refusal and role/tenant isolation. Local Chromium routed 390 px cross-job and original per-job agenda workflows passed (2/2). No migration, provider action or production change.
+
 ## 2026-12-16 - Consignment verifies the saved dated pickup review before showing success
 
 The pre-deadline pickup desk confirms the returned native receipt matches the exact date window, selected stock versions and latest-review IDs, and normalized reference and reason. Both the saved request pins and sealed case snapshot must match, regardless of row order. A mismatched or unconfirmed reply clears the submission and requires a fresh read; no retry is sent automatically and no custody, deadline, notice, inventory or balance changes.

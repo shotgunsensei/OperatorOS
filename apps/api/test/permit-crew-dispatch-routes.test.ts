@@ -64,6 +64,60 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
     const m3=expectStatus(await milestone(jobA.id,'Electrical milestone C'),201);
     const a='/projects/'+jobA.id+'/crew-dispatch',b='/projects/'+jobB.id+'/crew-dispatch';
     {
+      const agenda='/crew-agenda?date=2027-04-03';
+      const fixtures=[
+        ['Prior-day overlap',jobA.id,m1.id,'scheduled','2027-04-02T23:00:00.000Z','2027-04-03T01:30:00.000Z',owner.currentTenantId],
+        ['Day slot',jobB.id,m2.id,'acknowledged','2027-04-03T10:00:00.000Z','2027-04-03T11:30:00.000Z',owner.currentTenantId],
+        ['Old blocked slot',jobA.id,m3.id,'field_blocked','2027-04-03T14:00:00.000Z','2027-04-03T16:30:00.000Z',owner.currentTenantId],
+        ['Ends exactly at midnight',jobA.id,m1.id,'scheduled','2027-04-02T22:00:00.000Z','2027-04-03T00:00:00.000Z',owner.currentTenantId],
+        ['TOMORROW',jobB.id,m2.id,'scheduled','2027-04-04T00:00:00.000Z','2027-04-04T01:30:00.000Z',owner.currentTenantId],
+        ['HISTORICAL',jobB.id,m2.id,'cancelled','2027-04-03T12:00:00.000Z','2027-04-03T13:30:00.000Z',owner.currentTenantId],
+        ['No current worker',jobA.id,m3.id,'scheduled','2027-04-03T17:00:00.000Z','2027-04-03T18:30:00.000Z',owner.currentTenantId],
+        ['BROKEN',jobB.id,m1.id,'scheduled','2027-04-03T12:00:00.000Z','2027-04-03T13:30:00.000Z',owner.currentTenantId],
+        ['FOREIGN',jobA.id,m1.id,'scheduled','2027-04-03T08:00:00.000Z','2027-04-03T09:30:00.000Z',other.currentTenantId],
+      ] as const;
+      const staged=await db.insert(moduleWorkflowItems).values(fixtures.map(([title,projectId,milestoneId,status,startsAt,endsAt,tenantId])=>({
+        tenantId,moduleSlug:'permit-warranty',itemType:'construction_crew_dispatch_v1',title,status,createdByUserId:owner.id,
+        data:{projectId,milestoneId,assigneeId:title==='No current worker'?other.id:staff.id,startsAt,endsAt,assignmentNote:'Private dispatch note'},
+      }))).returning({id:moduleWorkflowItems.id});
+      try {
+        const reply=await call(owner,'GET',agenda),body=expectStatus(reply,200);
+        assert.equal(reply.headers['cache-control'],'private, no-store');
+        assert.equal(body.date,'2027-04-03');
+        assert.equal(body.unverified,1);
+        assert.deepEqual(body.appointments.map((row:{project:string;milestone:string;status:string;startsAt:string})=>
+          [row.project,row.milestone,row.status,row.startsAt]),[
+          ['Job A','Electrical milestone A','scheduled','2027-04-02T23:00:00.000Z'],
+          ['Job B','Electrical milestone B','acknowledged','2027-04-03T10:00:00.000Z'],
+          ['Job A','Electrical milestone C','field_blocked','2027-04-03T14:00:00.000Z'],
+          ['Job A','Electrical milestone C','scheduled','2027-04-03T17:00:00.000Z'],
+        ]);
+        assert.ok(body.appointments.slice(0,3).every((row:{worker:string|null})=>typeof row.worker==='string'&&row.worker.length>0));
+        assert.equal(body.appointments[3].worker,null);
+        assert.ok(!reply.body.includes(staff.id)&&!reply.body.includes(staff.email));
+        assert.doesNotMatch(reply.body,/Private dispatch note|FOREIGN|BROKEN|HISTORICAL/);
+        expectStatus(await call(staff,'GET',agenda),404);
+        const foreign=expectStatus(await call(other,'GET',agenda),200);
+        assert.deepEqual(foreign.appointments,[]);
+        expectStatus(await call(owner,'GET','/crew-agenda?date=2027-02-29'),400);
+        expectStatus(await call(owner,'GET',agenda+'&projectId='+jobA.id),400);
+        const overLimit=await db.insert(moduleWorkflowItems).values(Array.from({length:201},()=>({
+          tenantId:owner.currentTenantId,moduleSlug:'permit-warranty',itemType:'construction_crew_dispatch_v1',
+          title:'Bounded synthetic agenda appointment',status:'scheduled',createdByUserId:owner.id,
+          data:{projectId:jobA.id,milestoneId:m1.id,assigneeId:staff.id,startsAt:'2027-04-06T10:00:00.000Z',endsAt:'2027-04-06T11:00:00.000Z'},
+        }))).returning({id:moduleWorkflowItems.id});
+        try{
+          const overflow=expectStatus(await call(owner,'GET','/crew-agenda?date=2027-04-06'),409);
+          assert.match(overflow.error,/review limit/);
+          assert.ok(!('appointments' in overflow));
+        }finally{await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,overLimit.map(row=>row.id)));}
+
+      }finally{
+        await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,staged.map(row=>row.id)));
+      }
+    }
+
+    {
       const handoffJob=expectStatus(await add('project','Synthetic handoff job',projectData),201);
       const handoffBase='/projects/'+handoffJob.id+'/crew-dispatch';
       const utcDay=new Date().toISOString().slice(0,10);

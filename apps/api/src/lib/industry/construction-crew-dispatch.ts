@@ -176,6 +176,40 @@ const calendar=(v:unknown):v is string=>{
   if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;
   const day=new Date(v+'T00:00:00Z');return Number.isFinite(+day)&&day.toISOString().slice(0,10)===v;
 };
+type AgendaRow={project:string|null;milestone:string|null;worker:string|null;status:'scheduled'|'acknowledged'|'field_blocked';startsAt:string|null;endsAt:string|null};
+/** One UTC day of current internal dispatch across this tenant's projects. No scheduling side effects. */
+export async function readCrewAgenda(tenantId:string,date:string){
+  const startsAt=date+'T00:00:00.000Z',endsAt=new Date(Date.parse(startsAt)+86_400_000).toISOString();
+  const result=await db.execute<AgendaRow>(sql`
+    SELECT job.title AS project,work.title AS milestone,worker.name AS worker,assignment.status,
+      assignment.data->>'startsAt' AS "startsAt",assignment.data->>'endsAt' AS "endsAt"
+    FROM module_workflow_items assignment
+    LEFT JOIN module_workflow_items job ON job.id::text=assignment.data->>'projectId' AND job.tenant_id=assignment.tenant_id
+      AND job.module_slug=assignment.module_slug AND job.item_type='industry_v1:project' AND job.deleted_at IS NULL
+    LEFT JOIN module_workflow_items work ON work.id::text=assignment.data->>'milestoneId' AND work.tenant_id=assignment.tenant_id
+      AND work.module_slug=assignment.module_slug AND work.item_type='industry_v1:crew_milestone' AND work.deleted_at IS NULL
+      AND work.data->>'projectId'=job.id::text
+    LEFT JOIN users worker ON worker.id=assignment.data->>'assigneeId' AND worker.status='active'
+      AND worker.deleted_at IS NULL AND worker.platform_role='user' AND EXISTS (
+        SELECT 1 FROM tenant_users membership WHERE membership.user_id=worker.id AND membership.tenant_id=assignment.tenant_id
+          AND membership.role IN ('owner','admin','member'))
+    WHERE assignment.tenant_id=${tenantId} AND assignment.module_slug=${slug} AND assignment.deleted_at IS NULL
+      AND assignment.item_type=${type} AND assignment.status IN ('scheduled','acknowledged','field_blocked')
+      AND assignment.data->>'startsAt'<${endsAt} AND assignment.data->>'endsAt'>${startsAt}
+    ORDER BY assignment.data->>'startsAt',assignment.id LIMIT 201`);
+  if(result.rows.length>200)throw blocked('This day exceeds the crew agenda review limit. Open an individual project instead.');
+  const appointments=[];
+  let unverified=0;
+  for(const row of result.rows){
+    if(!row.project?.trim()||!row.milestone?.trim()||!actualInstant(row.startsAt)||!actualInstant(row.endsAt)||
+      row.startsAt>=row.endsAt||Date.parse(row.endsAt)-Date.parse(row.startsAt)>16*3600000){
+      unverified++;continue;
+    }
+    appointments.push({project:row.project,milestone:row.milestone,worker:row.worker?.trim()||null,
+      status:row.status,startsAt:row.startsAt,endsAt:row.endsAt});
+  }
+  return {date,appointments,unverified};
+}
 /** Reads only the same worker's exact internally recorded assignments; never reserves a window or verifies authority visits. */
 export async function previewCrewWindow(s:Scope,c:Preflight){
   if(!s.manager)throw missing();
