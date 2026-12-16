@@ -14,12 +14,12 @@ for(const manager of [true,false]){
       import React from 'react';import {createRoot} from 'react-dom/client';
       import {ConstructionPunchList as Desk} from './src/components/industry/ConstructionPunchList';
       localStorage.setItem('activeTenantId','${tenant}');
-      createRoot(document.getElementById('root')!).render(<Desk tenantId="${tenant}" projectId="job-a" canManage={${manager}} canWrite={true} evidence={[]}/>);
+      createRoot(document.getElementById('root')!).render(<Desk tenantId="${tenant}" projectId="job-a" canManage={${manager}} canWrite={true} evidence={[]} focusId={${manager?'undefined':"'punch-a'"}}/>);
     `},bundle:true,write:false,outfile:'permit-punch.js',format:'iife',platform:'browser',jsx:'automatic',
       define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
       alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
     const writes:unknown[]=[];
-    let assigned=false;
+    let assigned=false,listReads=0;
     await page.route('**/*',async route=>{
       const request=route.request(),url=new URL(request.url());
       if(url.origin!==origin)return route.abort();
@@ -30,6 +30,7 @@ for(const manager of [true,false]){
         return route.fulfill({json:{team:[{id:'current-worker',name:'Current worker'},{id:'next-worker',name:'Replacement worker'}]}});
       }
       if(url.pathname===base+'/punch-list'&&request.method()==='GET'){
+        listReads++;
         const item=assigned?{...current,version:7,data:{...current.data,assigneeId:'next-worker'},
           handoffs:[{id:'known-history',recordedAt:'2026-12-12T18:01:00Z',oldAssigneeId:'current-worker',newAssigneeId:'next-worker',reason:'Crew changed this morning'}]}:current;
         return route.fulfill({json:{records:[item,locked]}});
@@ -46,6 +47,12 @@ for(const manager of [true,false]){
     await expect(desk.getByRole('heading',{name:'Seal the north frame · Returned for rework'})).toBeVisible();
     if(!manager){
       await expect(desk.getByText('Reassign open punch work',{exact:true})).toHaveCount(0);
+      const linked=desk.getByRole('heading',{name:'Seal the north frame · Returned for rework'});
+      await expect(linked).toBeFocused();
+      await desk.getByLabel('Filter loaded punch items').selectOption('accepted');
+      await expect(linked).toBeVisible();
+      await expect(desk.getByText(/The linked item also stays visible/)).toBeVisible();
+      expect(listReads).toBe(1);
       expect(writes).toEqual([]);return;
     }
     await expect(desk.getByText('Reassign open punch work',{exact:true})).toHaveCount(1);
@@ -53,7 +60,18 @@ for(const manager of [true,false]){
     const replacement=desk.getByRole('combobox',{name:'Replacement worker',exact:true});
     await expect(replacement.getByRole('option',{name:'Current worker'})).toHaveCount(0);
     await replacement.selectOption('next-worker');
-    await desk.getByLabel('Why this assignment is changing').fill('Crew changed this morning');
+    const reason=desk.getByLabel('Why this assignment is changing');
+    await reason.fill('Crew changed this morning');
+    const filter=desk.getByLabel('Filter loaded punch items');
+    await filter.selectOption('ready',{timeout:2000});
+    await expect(desk.getByRole('heading',{name:'Seal the north frame · Returned for rework'})).toHaveCount(0);
+    await expect(desk.getByRole('heading',{name:'Review already submitted item · Ready for acceptance'})).toBeVisible();
+    await filter.selectOption('accepted');
+    await expect(desk.getByText('No loaded punch items match this filter.')).toBeVisible();
+    await filter.selectOption('active');
+    await expect(reason).toHaveValue('Crew changed this morning');
+    await expect(replacement).toHaveValue('next-worker');
+    expect(listReads).toBe(1);
     expect(writes).toEqual([]);
     await desk.getByRole('button',{name:'Confirm exact new assignment'}).click();
     await expect(desk.getByRole('status')).toHaveText('Punch work reassigned. The new worker must record fresh after-work proof.');
