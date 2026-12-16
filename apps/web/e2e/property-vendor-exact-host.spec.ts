@@ -307,6 +307,8 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     const savedProof=await pg.query<{proof:string;proof_at:Date}>(
       'SELECT proof,proof_at FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2',[tenant,id]);
     expect(savedProof.rows).toEqual([{proof,proof_at:new Date(originalProofAt!)}]);
+    // Subsequent explicit revocation probes must reach the real endpoint.
+    await vendorPage.unroute(exactProof);
     await revealPropertyTools(page);
     await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
     const workCard=page.getByRole('article',{name:'Work '+id,exact:true});
