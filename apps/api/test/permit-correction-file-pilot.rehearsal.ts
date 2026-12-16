@@ -11,6 +11,7 @@ import { processSharedJobBatch } from '../src/lib/shared-background-jobs.js';
 import { setAttachmentScannerForTests } from '../src/lib/shared-attachments.js';
 import { createSnapProofPdf } from '../src/lib/snapproofos-exports.js';
 import { createClamAvScanner } from '../src/lib/clamav-scanner.js';
+import { rehearseExpiredPermitBlobPurge } from './fixtures/permit-retention-purge.js';
 import { inspectFixturePermitRetention } from './fixtures/permit-retention-inventory.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
@@ -122,6 +123,7 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     await assert.rejects(inspectFixturePermitRetention('invalid-fixture-tenant',module.id),/verified disposable loopback fixture/);
     assert.deepEqual(await inspectFixturePermitRetention(outsider.currentTenantId,module.id),emptyInventory);
     assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),{...emptyInventory,attachments:1});
+    const firstPurge={tenantId:tenant,moduleId:module.id,fileId:info.id,sha256:digest};
     const [firstRetention]=(await db.execute<{retention:string}>(sql`SELECT retention_until::text AS retention
       FROM shared_attachments WHERE tenant_id=${tenant} AND object_id=${info.id}`)).rows;
     assert.match(firstRetention?.retention??'',/^\d{4}-\d{2}-\d{2} /);
@@ -133,6 +135,7 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
         expiredOutsideSharedPurge:1,expiredWithOutstandingScan:1};
       assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withPending);
       assert.equal((await call(worker,'GET',workerStatus)).statusCode,409);
+      assert.equal(await rehearseExpiredPermitBlobPurge(firstPurge),'withheld');
       assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withPending,
         'inventory and expiry denial must not purge the blob or cancel the pending job');
     }finally{
@@ -316,6 +319,35 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
       'previously clean download denied does not demonstrate primary storage purge');
     assert.equal((await call(worker,'GET',secondRead)).statusCode,409);
     assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withCleanExpired);
+    const exactPurge={tenantId:tenant,moduleId:module.id,fileId:secondUpload.json().id,sha256:secondUpload.json().sha256};
+    const oldReceipt=async()=> (await db.select().from(items).where(and(eq(items.id,exactPurge.fileId),eq(items.tenantId,tenant))))[0];
+    const original=await oldReceipt();
+    assert.ok(original);
+    const neighbor=async()=> (await db.execute<{length:number;version:number}>(sql`
+      SELECT b.content_length::int AS length,a.version
+      FROM shared_attachments a JOIN shared_attachment_blobs b ON b.tenant_id=a.tenant_id AND b.attachment_id=a.id
+      WHERE a.tenant_id=${tenant} AND a.module_id=${module.id} AND a.object_id=${info.id} AND a.blob_purged_at IS NULL
+    `)).rows[0];
+    const intact=await neighbor();
+    assert.equal(intact?.length,bytes.length);
+    await assert.rejects(rehearseExpiredPermitBlobPurge({...exactPurge,tenantId:'not-a-fixture-uuid'}),/verified disposable loopback fixture/);
+    assert.equal(await rehearseExpiredPermitBlobPurge({...exactPurge,tenantId:outsider.currentTenantId}),'withheld');
+    assert.equal(await rehearseExpiredPermitBlobPurge({...exactPurge,moduleId:randomUUID()}),'withheld');
+    assert.equal(await rehearseExpiredPermitBlobPurge({...exactPurge,sha256:'0'.repeat(64)}),'withheld');
+    assert.equal(await rehearseExpiredPermitBlobPurge(firstPurge),'withheld','still-in-retention neighboring file');
+    assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withCleanExpired);
+    const purge=await Promise.all([rehearseExpiredPermitBlobPurge(exactPurge),rehearseExpiredPermitBlobPurge(exactPurge)]);
+    assert.deepEqual(purge.sort(),['purged','withheld']);
+    assert.deepEqual(await oldReceipt(),original,'purge preserves immutable file receipt and lineage');
+    assert.deepEqual(await neighbor(),intact,'the unexpired neighboring blob and its metadata remain unchanged');
+    assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),{...emptyInventory,attachments:withCleanExpired.attachments});
+    const [primary]= (await db.execute<{gone:boolean;audit:boolean}>(sql`
+      SELECT NOT EXISTS(SELECT 1 FROM shared_attachment_blobs b WHERE b.attachment_id=a.id AND b.tenant_id=a.tenant_id) AS gone,
+        a.blob_purged_at IS NOT NULL AND a.sha256=${exactPurge.sha256} AS audit
+      FROM shared_attachments a WHERE a.tenant_id=${tenant} AND a.module_id=${module.id} AND a.object_id=${exactPurge.fileId}
+    `)).rows;
+    assert.deepEqual(primary,{gone:true,audit:true});
+    assert.equal((await call(manager,'GET',secondRead)).statusCode,409);
     const returned=await commandConstructionCorrection({tenantId:tenant,actorId:manager.id,projectId:project.id,manager:true},
       otherCorrection.id,{action:'return',requestId:randomUUID(),expectedVersion:submitted.version,expectedEvidenceId:secondProof.id,
         expectedEvidenceVersion:secondProof.version,reason:'Repeat the physical inspection and record new evidence.'});
