@@ -1,0 +1,88 @@
+import {expect,test} from '@playwright/test';
+import {build} from 'esbuild';
+import {resolve} from 'node:path';
+
+test('390px physical count run reuses a private reason, pauses on stale basis, and retries one exact receipt',async({page},info)=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41997';
+  const tenant='synthetic-stock-count',station='synthetic-station';
+  const prefix='/api/modules/food-truck-ops/register/stations/'+station+'/stock/ingredients';
+  const initial=[
+    {id:'salt',name:'Salt',unit:'g',revision:1,onHand:120,lowStockAt:50,createdBy:null},
+    {id:'bottles',name:'Water bottles',unit:'each',revision:3,onHand:7,lowStockAt:5,createdBy:null},
+    {id:'cups',name:'Cups',unit:'each',revision:2,onHand:20,lowStockAt:10,createdBy:null},
+  ];
+  const requests:{id:string;item:string;body:unknown}[]=[];
+  let bRev=3, lost=false, reads=0;
+  const reason='Thursday truck physical count';
+  const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Stock from './src/components/industry/FoodTruckStock';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Stock tenant={${JSON.stringify(tenant)}} station={${JSON.stringify(station)}}/>);
+  `},bundle:true,write:false,outfile:'food-stock-count-run.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  await page.route('**/*',route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><body style="color:white;background:#171a21;font:16px system-ui"><div id="root"></div></body>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===prefix&&req.method()==='GET'){
+      reads++;return route.fulfill({json:{ingredients:initial.map(i=>i.id==='bottles'?{...i,revision:bRev}:i),nextCursor:null}});
+    }
+    if(url.pathname.startsWith(prefix+'/')&&req.method()==='PUT'){
+      const [item,segment,id]=url.pathname.slice(prefix.length+1).split('/');
+      expect(segment).toBe('movements');expect(item).not.toBe('cups');
+      const body=req.postDataJSON();requests.push({id,item,body});
+      if(item==='salt')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:2,onHand:0,quantity:body.quantity,reason:body.reason}});
+      if(body.revision===3){
+        bRev=4;return route.fulfill({status:409,json:{code:'REGISTER_STOCK_CHANGED',error:'Stock changed.'}});
+      }
+      if(!lost){lost=true;return route.abort();}
+      return route.fulfill({status:200,json:{id,ingredientId:item,kind:'count',revision:5,onHand:9,quantity:body.quantity,reason:body.reason}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+  await page.getByText('Stock and recipes',{exact:true}).click();
+  await page.getByRole('button',{name:'Load ingredients',exact:true}).click();
+  await page.getByText('Physical count run',{exact:true}).click();
+  const desk=page.getByRole('region',{name:'Physical count run'});
+  await desk.getByLabel('Count Salt · g',{exact:true}).check();
+  await desk.getByLabel('Count Water bottles · each',{exact:true}).check();
+  await desk.getByLabel('Private count reason',{exact:true}).fill(reason);
+  await desk.getByRole('button',{name:'Start count run',exact:true}).click();
+  expect(requests).toEqual([]);
+  let measured=desk.getByLabel('Measured quantity (g)',{exact:true});
+  await expect(measured).toHaveValue('');
+  await measured.fill('0');
+  await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
+  await expect(desk.getByRole('heading',{name:'Water bottles',exact:true})).toBeFocused();
+  await desk.getByRole('form',{name:'Record physical count'}).screenshot({path:info.outputPath('physical-count-run-390px.png')});
+  measured=desk.getByLabel('Measured quantity (each)',{exact:true});
+  await expect(measured).toHaveValue('');
+  await measured.fill('8');
+  await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
+  await expect(desk.getByText('Recheck this item before recording a new count.',{exact:true})).toBeVisible();
+  await expect(desk.getByRole('button',{name:'Record count and next',exact:true})).toBeDisabled();
+  await desk.getByRole('button',{name:'Refresh ingredient basis',exact:true}).click();
+  await desk.getByRole('button',{name:'Use refreshed basis',exact:true}).click();
+  await expect(measured).toHaveValue('');
+  await measured.fill('9');
+  await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
+  await expect(desk.getByRole('heading',{name:'Water bottles',exact:true})).toBeVisible();
+  await expect(measured).toBeDisabled();
+  await page.getByRole('button',{name:'Retry original stock action',exact:true}).click();
+  await expect(desk.getByText('2 physical counts recorded.',{exact:true})).toBeVisible();
+  expect(requests.map(x=>x.body)).toEqual([
+    {kind:'count',quantity:0,revision:1,reason},
+    {kind:'count',quantity:8,revision:3,reason},
+    {kind:'count',quantity:9,revision:4,reason},
+    {kind:'count',quantity:9,revision:4,reason},
+  ]);
+  expect(requests[3]).toEqual(requests[2]);
+  expect(requests[1].id).not.toBe(requests[2].id);
+  expect(reads).toBe(2);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
