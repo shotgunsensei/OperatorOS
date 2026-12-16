@@ -21,6 +21,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'pet-first-visit-household-choice', file: 'pet-service-workflows.spec.ts', title: 'Pet first-visit setup requires choosing among existing households and never auto-saves' }),
   Object.freeze({ id: 'pet-dispatch-booking-version', file: 'pet-dispatch-current-booking-exact-host.spec.ts', title: 'Pet exact-host manager closes a historical dispatch without overwriting a genuinely changed visit' }),
   Object.freeze({ id: 'pet-care-sealed-restart', file: 'pet-care-recovery-exact-host.spec.ts', title: 'Pet care exact-host reloads only three sealed choices and completes only after fresh signed confirmation' }),
+  Object.freeze({ id: 'pet-booked-handoff-recovery', file: 'pet-booked-handoff-exact-host.spec.ts', title: 'Pet booked handoff exact-host recovers one committed acknowledgement after the reply is lost' }),
 ]);
 
 const regexEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -52,9 +53,10 @@ export const industryNativeProofGroups = Object.freeze([
     'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'pet-first-visit', 'pet-first-visit-household-choice',
   ]) }),
   // The ordinary full-browser sequence consumes the shared persisted login
-  // budget. This two-actor proof gets its own database, not a higher limit.
-  Object.freeze({ id: 'sealed-visit-restart', authentications: 2, ids: Object.freeze([
-    'pet-care-sealed-restart',
+  // budget. These two-actor proofs share a separate disposable database;
+  // they keep the same sign-in protection as every other group.
+  Object.freeze({ id: 'sealed-visit-restart', authentications: 4, ids: Object.freeze([
+    'pet-care-sealed-restart', 'pet-booked-handoff-recovery',
   ]) }),
 ]);
 
