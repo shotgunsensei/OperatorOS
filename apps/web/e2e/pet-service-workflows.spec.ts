@@ -2326,7 +2326,8 @@ for(const mode of ['normal','lost','stale','refused'] as const)test('Pet worker 
 test('Pet manager checks exact room capacity while moving a visit without reserving on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-06-10';
-  const records=[row('room','pet_room','Indoor room','available',{roomLabel:'Indoor room',capacity:1,turnaroundMinutes:15}),
+  const records=[row('q1','worker_qualification','Synthetic backup','qualified',{workerId:'worker-q1',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'}),
+    row('room','pet_room','Indoor room','available',{roomLabel:'Indoor room',capacity:1,turnaroundMinutes:15}),
     row('target','service_booking','Room precheck visit','booked',{date,startTime:'10:00',duration:30,roomId:'room',location:'Indoor room'})];
   await openFixture(page,'pet',records,{userId:'manager',manager:true});
   const writes:unknown[]=[],checked:string[]=[];
@@ -2344,13 +2345,16 @@ test('Pet manager checks exact room capacity while moving a visit without reserv
   const form=target.getByRole('form',{name:'Reschedule visit'});
   await form.getByRole('button',{name:'Check selected room capacity'}).click();
   await expect(form.getByRole('status')).toContainText('room is at recorded capacity');
+  await form.getByLabel('Replace with qualified worker').selectOption('q1');
+  await expect(form.getByRole('status')).toContainText('room is at recorded capacity',{timeout:1800});
+  expect(checked).toEqual(['10:00']);
   await form.getByLabel('New local time').fill('10:45');
   await expect(form.getByRole('status')).toHaveCount(0);
   await form.getByRole('button',{name:'Check selected room capacity'}).click();
   await expect(form.getByRole('status')).toContainText('This is not a reservation');
   expect(checked).toEqual(['10:00','10:45']);
   expect(writes).toEqual([]);
-  expect(records[1]).toMatchObject({version:1,status:'booked',data:{startTime:'10:00'}});
+  expect(records[2]).toMatchObject({version:1,status:'booked',data:{startTime:'10:00'}});
   expect(await form.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
