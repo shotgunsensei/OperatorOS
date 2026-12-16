@@ -1,3 +1,8 @@
+## 2026-12-16 - Church free-event attendance verifies the exact adult receipt
+
+- A mismatched success response cannot confirm a different roster entry, registration revision, event date/revision, or observed outcome. The manager stays on the original confirmation and can deliberately retry the identical request; no automatic write or refresh follows an ambiguous receipt. The original event, attendance, correction, and seat rules remain unchanged.
+- Evidence: `church-free-event-attendance.spec.ts` and correction browser suite 2/2, signed disposable PostgreSQL attendance and independent correction suites 2/2, web `tsc --noEmit`, scoped ESLint, native witness registrations 4/4 and diff check passed. Red proof showed a different adult's receipt as success; current phone witness shows zero wrong confirmations and one retained result after the exact retry. No API, schema or deployment change.
+
 ## 2026-12-16 - Consignment count references are checked before sending
 
 - A manager gets format help beside the stock-count reference and can correct a rejected entry without losing the physical observations or review check. Valid references use the existing server trim/uppercase rules and invalid references do not issue a save. The server's uniqueness, current stock checks, and immutable receipt remain unchanged.

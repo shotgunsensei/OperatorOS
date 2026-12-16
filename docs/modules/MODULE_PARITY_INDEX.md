@@ -1,3 +1,7 @@
+## 2026-12-16 - Church adult event attendance confirms the selected observation only
+
+- The private adult free-event workflow binds confirmation to the selected registration revision, roster link, date, event revision, and outcome. If confirmation cannot be trusted, staff can retry the existing idempotent command without an automatic resubmission. Routed phone and signed disposable database suites verified the relevant behavior; not deployed.
+
 ## 2026-12-16 - Consignment inventory count keeps observations during reference correction
 
 - In the manager's cycle-count workflow, invalid references are caught before submission with an example and a focused field. The corrected normalized reference is submitted once with the original observed items. Four focused phone tests passed for the existing workflow; no scope expansion or deployment claimed.

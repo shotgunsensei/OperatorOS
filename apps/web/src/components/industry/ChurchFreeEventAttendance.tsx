@@ -11,7 +11,7 @@ type Receipt={id:string;registrationId:string;registrationVersion:number;eventVe
   effective?:{id:string;outcome:'attended'|'no-show';revision:number};corrections?:Correction[]};
 type View={event:{id:string;title:string;date:string;status:'open'|'closed';version:number};candidates:Candidate[];confirmedCount:number;receipts:Receipt[];
   correctionLedger?:Array<{originalId:string;effective:NonNullable<Receipt['effective']>;corrections:Correction[]}>};
-type Pending={candidate:Candidate;outcome:Receipt['outcome'];eventVersion:number;requestId:string};
+type Pending={candidate:Candidate;outcome:Receipt['outcome'];eventVersion:number;eventDate:string;requestId:string};
 class Failure extends Error{constructor(readonly status:number,message:string){super(message);}}
 async function api<T>(tenantId:string,path:string,body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization again.');
@@ -107,17 +107,24 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
     })});
   }
   function choose(candidate:Candidate,outcome:Receipt['outcome']){
-    if(!view)return;
-    setAdult(false);setObserved(false);setPending({candidate,outcome,eventVersion:view.event.version,requestId:crypto.randomUUID()});
+    if(!view||view.event.id!==eventId)return;
+    setAdult(false);setObserved(false);setPending({candidate,outcome,eventVersion:view.event.version,eventDate:view.event.date,requestId:crypto.randomUUID()});
   }
   async function send(){
     if(!pending||!adult||!observed)return;
+    setMessage('');
     try{
       const outcome=await api<{receipt:Receipt}>(tenantId,eventId,{registrationId:pending.candidate.registrationId,
         registrationVersion:pending.candidate.registrationVersion,eventVersion:pending.eventVersion,rosterId:pending.candidate.rosterId,
         outcome:pending.outcome,adultVerified:true,observedVerified:true,requestId:pending.requestId});
-      if(!outcome.receipt.id)throw new Error('Receipt was not confirmed.');
-      setMessage('Receipt '+outcome.receipt.id+' · '+outcome.receipt.outcome);
+      const receipt=outcome?.receipt;
+      if(!receipt||typeof receipt.id!=='string'||!receipt.id.trim()||
+        receipt.registrationId!==pending.candidate.registrationId||receipt.registrationVersion!==pending.candidate.registrationVersion||
+        receipt.rosterId!==pending.candidate.rosterId||receipt.eventVersion!==pending.eventVersion||
+        receipt.date!==pending.eventDate||receipt.outcome!==pending.outcome||
+        typeof receipt.recordedAt!=='string'||!Number.isFinite(Date.parse(receipt.recordedAt)))
+        throw new Error('Receipt was not confirmed. Retry the same request to check the original outcome.');
+      setMessage('Receipt '+receipt.id+' · '+receipt.outcome);
       setPending(null);await refresh();
     }catch(e){
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setView(null);}
