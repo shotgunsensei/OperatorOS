@@ -424,10 +424,31 @@ async function movementReasonDigest(id:string,reason:string) {
   return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
 }
 
+const heldIdPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const heldTicketCode=(id:string)=>heldIdPattern.test(id)?id.slice(-6).toUpperCase():null;
+function findHeldTickets(orders:FoodRegisterOrder[],input:string){
+  const query=input.trim().toLowerCase();
+  if(!query)return {matches:orders,notice:''};
+  if(query.startsWith('#')||heldIdPattern.test(query)){
+    const code=query.replace(/^#/,'');
+    if(!heldIdPattern.test(code)&&!/^[0-9a-f]{6}$/.test(code))
+      return {matches:[],notice:'Enter all six characters after # or the full ticket reference.'};
+    const matches=orders.filter(order=>heldIdPattern.test(order.id)&&(heldIdPattern.test(code)?
+      order.id.toLowerCase()===code:heldTicketCode(order.id)?.toLowerCase()===code));
+    if(matches.length>1)return {matches:[],notice:'This reference matches more than one held ticket. Use the full reference or an item name.'};
+    return {matches,notice:''};
+  }
+  return {matches:orders.filter(order=>order.quote.lines.some(line=>typeof line?.name==='string'&&line.name.toLowerCase().includes(query))),notice:''};
+}
+
 function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable}:{tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean}) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
+  const [heldQuery,setHeldQuery]=useState('');
   const [heldRead,setHeldRead]=useState<'loading'|'current'|'unavailable'>('loading');
   const pendingLoaded=heldRead==='current';
+  const heldLookup=findHeldTickets(orders,heldQuery);
+  const shortCodeCounts=new Map<string,number>();
+  for(const order of orders){const short=heldTicketCode(order.id);if(short)shortCodeCounts.set(short,(shortCodeCounts.get(short)??0)+1);}
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
   const [cart,setCart]=useState<{line:FoodRegisterSelection;label:string}[]>([]);
   const [draftMenuId,setDraftMenuId]=useState<string|null>(null);
@@ -924,10 +945,24 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {heldRead==='loading'&&<p role="status">Checking this drawer’s held tickets…</p>}
       {heldRead==='unavailable'&&<p role="alert">Could not verify this drawer’s held tickets.</p>}
       {pendingLoaded&&!orders.length&&<p>No held tickets.</p>}
-      {orders.map(order=><button key={order.id} style={button} disabled={busy||!!recovery.command||recovery.unreadable}
-        onClick={event=>resumeHeldOrder(order,event.currentTarget)}>
-        Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}
-      </button>)}
+      {pendingLoaded&&orders.length>0&&<>
+        <label>Find held ticket<input type="search" style={input} value={heldQuery} maxLength={100}
+          placeholder="Item name or #ticket code" autoCapitalize="none" autoComplete="off" spellCheck={false} enterKeyHint="search"
+          onChange={event=>setHeldQuery(event.currentTarget.value)}/></label>
+        {heldQuery&&<div style={row}>
+          <button type="button" style={button} onClick={()=>setHeldQuery('')}>Clear held ticket search</button>
+          <p aria-live="polite">{heldLookup.notice||(!heldLookup.matches.length?'No held ticket matches this search.':
+            'Showing '+heldLookup.matches.length+' of '+orders.length+' held tickets.')}</p>
+        </div>}
+      </>}
+      {pendingLoaded&&heldLookup.matches.map(order=>{
+        const short=heldTicketCode(order.id);
+        const reference=short&&(shortCodeCounts.get(short)??0)>1?order.id:short;
+        return <button key={order.id} style={{...button,overflowWrap:'anywhere'}} disabled={busy||!!recovery.command||recovery.unreadable}
+          onClick={event=>resumeHeldOrder(order,event.currentTarget)}>
+          Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}{reference?' · #'+reference:''}
+        </button>;
+      })}
     </section>}
     {movement.unreadable&&<p role="alert">This tab cannot verify the last cash movement. Ask a manager to reconcile the drawer before closing.</p>}
     {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!movement.unreadable&&

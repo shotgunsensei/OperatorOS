@@ -258,3 +258,39 @@ test('390px manager separates unset follow-ups from due reviews without rereadin
  await expect(reason).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('390px HOA manager reads an exact lost follow-up receipt without resubmitting',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const originalDue='2026-02-10',today='2026-02-12',reviewDue='2026-02-14';
+ const receipt={originalDue,reviewDue,reason:'Check this exact courtyard gate after parts arrive.',recordedAt:today+'T12:30:00Z'};
+ let puts=0,checks=0,saved=false;
+ await installBundle(context,({path,method,headers,body,query})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  expect([...query]).toEqual([]);
+  if(path===''&&method==='GET')return {status:200,body:{currentDue:originalDue,today,exceptions:saved?[receipt]:[]}};
+  if(path==='/'+originalDue&&method==='PUT'){
+   puts++;expect(body).toEqual({reviewDue,reason:receipt.reason});saved=true;
+   return {status:201,abort:true};
+  }
+  if(path==='/'+originalDue&&method==='GET'){
+   checks++;
+   return {status:200,body:checks===1?{...receipt,reason:'Different saved reason from another request.'}:receipt};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByLabel('Internal follow-up due date').fill(reviewDue);
+ await page.getByLabel('Reason for missed inspection').fill(receipt.reason);
+ await page.getByRole('button',{name:'Record internal follow-up'}).click();
+ const check=page.getByRole('button',{name:'Check for the saved follow-up'});
+ await expect(check).toBeVisible();
+ expect([puts,checks]).toEqual([1,0]);
+ await check.click();
+ await expect(page.getByRole('alert')).toContainText('Could not verify this exact follow-up receipt');
+ await expect(page.getByText('Different saved reason from another request.')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
+ await check.click();
+ await expect(page.getByRole('status')).toHaveText('Saved follow-up verified for 2026-02-14.');
+ await expect(check).toHaveCount(0);
+ expect([puts,checks]).toEqual([1,2]);
+});

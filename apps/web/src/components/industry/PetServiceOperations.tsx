@@ -256,6 +256,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [finishingOnly,setFinishingOnly]=useState(false);
   const [agendaStaff, setAgendaStaff] = useState('');
   const [agendaPet, setAgendaPet] = useState('');
+  const [agendaSearch, setAgendaSearch] = useState('');
   const [householdId, setHouseholdId] = useState('');
   const [petId, setPetId] = useState('');
   const [adding, setAdding] = useState<'household' | 'pet' | 'visit' | null>(null);
@@ -310,10 +311,15 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     return {id,label:(petLabelCounts.get(label)??0)>1 ? label + ' (' + ordinal + ')' : label};
   });
   const petFilterUnavailable = Boolean(agendaPet && !petChoices.some(option=>option.id===agendaPet));
+  const petById = new Map(profiles.map(profile => [profile.id, profile]));
+  const agendaSearchTerms = agendaSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const matchesAgendaFilters = (row:Row) => {
     const assignment = staffKey(row);
     const matchesStaff = !selectedStaff || (onlyUnlinkedStaff ? !assignment.startsWith('account:') : assignment === selectedStaff);
-    return matchesStaff && (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet)) &&
+    const profile = petById.get(s(row,'petId'));
+    const searchable = [row.title, profile?.title, profile && householdNames.get(s(profile,'householdId'))]
+      .join(' ').toLocaleLowerCase();
+    return agendaSearchTerms.every(term => searchable.includes(term)) && matchesStaff && (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet)) &&
       (!finishingOnly || row.status==='arrived');
   };
   const bookedDays = [...new Set(bookings.filter(row => ['booked', 'arrived'].includes(row.status)&&
@@ -531,6 +537,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
         <div style={css.fields}>
+          <Field label="Find a visit"><input type="search" style={{...css.input,minHeight:44}} value={agendaSearch}
+            maxLength={120} placeholder="Service, pet or household" disabled={editingVisible}
+            onChange={event => setAgendaSearch(event.target.value)} /></Field>
           <Field label="Agenda date"><input ref={agendaDateInput} style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setAgendaRange('day'); }} /></Field>
           {(bookings.length > 0 || selectedStaff) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
             <option value="">All staff</option>
