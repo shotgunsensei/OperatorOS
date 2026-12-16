@@ -6,6 +6,7 @@ import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
 import type {PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import PropertyHandoff from './PropertyHandoff';
+import {PropertyScheduledHandoff} from './PropertyScheduledHandoff';
 import {getActiveTenantId} from '@/lib/auth';
 import { useIndustryRecords } from './useIndustryRecords';
 
@@ -225,6 +226,8 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     {mode==='Visit agenda'&&reviewUnavailable&&<p role="alert">This exact work order changed, its unit is unavailable, or it is no longer awaiting manager acceptance. Review the refreshed agenda.</p>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&<section style={panel} aria-label="Maintenance visit agenda">
       <header><h2 style={{margin:0}}>Maintenance visit agenda</h2><p style={{marginBottom:0,color:semantic.textMuted}}>See scheduled visits by work date, then review completed work. A visit date is separate from the deadline.</p></header>
+      {ops.canManage&&<PropertyScheduledHandoff key={'scheduled-handoff:'+tenantId} tenantId={tenantId} today={today}
+        records={ops.records} disabled={ops.working||ops.refreshRequired||Boolean(reviewTarget)}/>}
       <div style={split}>
         {([
           ['Past scheduled date',visits.filter(r=>String(r.data.scheduledDate)<today),'No earlier visits still open.'],

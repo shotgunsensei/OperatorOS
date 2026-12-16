@@ -1,3 +1,9 @@
+## 2026-12-16 - HOA managers can produce a redacted work-date maintenance handoff
+
+On Maintenance visit agenda, a manager can review currently scheduled work for one local work date and download an internal text handoff after a fresh, signed no-store read. The full selected day must still match the exact work order versions, active unit versions and reviewed fields. The download only includes human unit label, category, priority and deadline. It excludes work titles and notes, assignee/resident details, access instructions and internal IDs. A changed day, revoked access, incomplete sources or an oversized handoff withholds the download. Nothing is scheduled, accepted, messaged or changed.
+
+Two routed 390 px Chromium workflows in `e2e/industry-operations-component.spec.ts` passed: current visit agenda versus deadlines and exact handoff download with refusal after changed/revoked evidence. Web TypeScript, scoped lint, native witness registration and diff checks passed. No API/schema/config change; hosted verification and production remain separate.
+
 ## 2026-12-16 - Restore the Church staffing closeout fixture to release coverage
 
 Hosted run 49811835036 failed unit registration and exact-host acceptance because the parametrized staffing-seal tests renamed the original fixture expected by the 22-case release manifest. The corrective change restores that real test under its original literal title, retains separate lost-response, mismatched-proof and refusal cases, and changes no release manifest, authorization, timeout, or application code. Playwright discovers all 22 registered witnesses; all four staffing browser cases and all 64 repository unit tests passed locally. Full hosted verification is still required.

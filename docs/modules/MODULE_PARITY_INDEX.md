@@ -1,3 +1,7 @@
+## 2026-12-16 - HOA can verify a redacted maintenance day handoff
+
+HOA-04 remains partial. The manager-only visit agenda prepares one exact scheduled date. A fresh authorized read must confirm the same reviewed assignments and managed unit versions before downloading the internal list; changed or revoked evidence withholds it. Two 390 px browser workflows passed. This is not scheduling, vendor notice, or acceptance.
+
 ## 2026-12-16 - Pet class roster lookup distinguishes existing reservations
 
 PET-09 remains partial. Front desk staff can find loaded class reservations by pet or scoped household label while closeout still counts the full roster. A signed readiness jump reveals and focuses the exact reservation without marking attendance or releasing a seat. Eight routed phone cases passed; no deployment or new authorization.
