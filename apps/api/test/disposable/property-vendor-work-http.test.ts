@@ -1,0 +1,152 @@
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { databasePool, db } from '../../src/db.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import {applyPropertyVendorWorkSchema,verifyPropertyVendorWorkSchema} from '../../src/lib/industry/property-vendor-work.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
+
+const slug='hoa-property-management';
+const base='/v1/modules/'+slug+'/vendor-work';
+type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
+
+test('manager dispatch to fenced vendor, one completion and managed signed-off acceptance', async ()=>{
+  await ensureSchemaReady();
+  const dbTarget=new URL(databasePool.options.connectionString ?? '');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
+  assert.ok(!dbTarget.search && !dbTarget.hash && /(?:^|[-_])(?:test|disposable)(?:[-_]|$)/i.test(dbTarget.pathname.slice(1)));
+  const safety=await databasePool.query<{safe:boolean}>(`
+    SELECT current_database()=$1 AND (inet_server_addr()<<='127.0.0.0/8' OR inet_server_addr()='::1') AS safe
+  `,[dbTarget.pathname.slice(1)]);
+  assert.equal(safety.rows[0]?.safe,true);
+  await applyPropertyCasesSchema(databasePool);
+  await applyPropertyVendorWorkSchema(databasePool);
+  await applyPropertyVendorWorkSchema(databasePool);
+  await verifyPropertyVendorWorkSchema(databasePool);
+  process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
+  const users:FixtureUser[]=[];
+  const tenants:string[]=[];
+  const modules:string[]=[];
+  let app:FastifyInstance | undefined;
+  try {
+    for(let index=0;index<5;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider]=users;
+    const tenant=manager.currentTenantId;
+    tenants.push(tenant, outsider.currentTenantId);
+    const module = await createTestModule(slug);
+    modules.push(module.id);
+    await db.insert(tenantUsers).values([resident,reviewer,vendor].map(user=>({
+      tenantId:tenant,userId:user.id,role:'member' as const,
+    })));
+    await db.insert(tenantModules).values(tenants.map(tenantId=>({
+      tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor].map(user=>({
+      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
+    })));
+    const [unit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-1'},
+    }).returning();
+    const Fastify=(await import('fastify')).default;
+    const cookie=(await import('@fastify/cookie')).default;
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerModuleShellRoutes}=await import('../../src/routes/module-shell-routes.js');
+    app=Fastify();
+    await app.register(cookie);
+    await registerModuleShellRoutes(app);
+    await app.ready();
+    const api=app;
+    const signed=(user:FixtureUser,tenantId=tenant)=>({
+      authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+      'x-tenant-id':tenantId,
+    });
+    const apiCall=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
+    const limit=(user:FixtureUser)=>api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+user.id,
+      headers:signed(manager),payload:{}});
+    assert.equal((await limit(vendor)).statusCode,200);
+    assert.equal((await limit(reviewer)).statusCode,200);
+    const markResident=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/residency/'+unit.id+'/'+resident.id,
+      headers:signed(manager),payload:{active:true}});
+    assert.equal(markResident.statusCode,200,markResident.body);
+    const getAccess=(user:FixtureUser)=>api.inject({method:'GET',
+      url:'/v1/modules/'+slug+'/private-cases/access',headers:signed(user)});
+    assert.equal((await getAccess(manager)).json().canDispatchVendorWork,true);
+    assert.equal((await getAccess(vendor)).json().canVendorWork,undefined);
+    const id=randomUUID(), instructions='Check the exterior stair latch during authorized access.';
+    const details={unitId:unit.id,vendorId:vendor.id,instructions};
+    assert.equal((await apiCall('PUT','/'+id,vendor,details)).statusCode,403);
+    assert.equal((await apiCall('PUT','/'+id,manager,{...details,vendorId:resident.id})).statusCode,404);
+    const opened=await apiCall('PUT','/'+id,manager,details);
+    assert.equal(opened.statusCode,201,opened.body);
+    assert.equal(opened.headers['cache-control'],'no-store');
+    assert.equal((await apiCall('PUT','/'+id,manager,details)).statusCode,200);
+    assert.equal((await apiCall('PUT','/'+id,manager,{...details,instructions:'Changed notes after dispatch'})).statusCode,409);
+    assert.equal((await apiCall('PUT','/'+id+'/accept',manager,{})).statusCode,409);
+    const mine=await apiCall('GET','/mine',vendor);
+    assert.equal(mine.statusCode,200,mine.body);
+    assert.equal(mine.json().work.length,1);
+    assert.equal((await getAccess(vendor)).json().canVendorWork,true);
+    assert.deepEqual(Object.keys(mine.json().work[0]).sort(),['acceptedAt','dispatchedAt','id','instructions','proof','proofAt','state']);
+    assert.deepEqual((await apiCall('GET','/mine',reviewer)).json(),{work:[]});
+    assert.equal((await apiCall('GET','/mine',resident)).statusCode,404);
+    assert.equal((await apiCall('GET','/routing',vendor)).statusCode,403);
+    const proof={proof:'Exterior latch resecured and cycled twice.'};
+    assert.equal((await apiCall('PUT','/'+id+'/proof',reviewer,proof)).statusCode,404);
+    assert.equal((await apiCall('PUT','/'+id+'/proof',outsider,proof,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await apiCall('PUT','/'+id+'/accept',vendor,{})).statusCode,403);
+    const first=await apiCall('PUT','/'+id+'/proof',vendor,proof);
+    assert.equal(first.statusCode,200,first.body);
+    assert.equal(first.json().state,'proof_submitted');
+    assert.deepEqual((await apiCall('PUT','/'+id+'/proof',vendor,proof)).json(),first.json());
+    assert.equal((await apiCall('PUT','/'+id+'/proof',vendor,{proof:'Cannot replace the original evidence'})).statusCode,409);
+    assert.equal(Object.hasOwn(first.json(),'proofDigest'),false);
+    const routing=await apiCall('GET','/routing',manager);
+    const row=routing.json().work.find((item:{id:string})=>item.id===id);
+    assert.match(row.proofDigest,/^[a-f0-9]{64}$/);
+    const strict={proofDigest:row.proofDigest};
+    assert.equal((await apiCall('PUT','/'+id+'/accept',vendor,strict)).statusCode,403);
+    assert.equal((await apiCall('PUT','/'+id+'/accept',outsider,strict,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await apiCall('PUT','/'+id+'/accept',manager,{proofDigest:'not-a-digest'})).statusCode,400);
+    assert.equal((await apiCall('PUT','/'+id+'/accept',manager,{proofDigest:'0'.repeat(64)})).statusCode,409);
+    await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
+    assert.equal((await apiCall('PUT','/'+id+'/accept',manager,strict)).statusCode,404);
+    assert.equal((await apiCall('PUT','/'+id+'/accept',manager,{})).statusCode,404);
+    const untouched=await databasePool.query('SELECT state,accepted_at FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2',[tenant,id]);
+    assert.deepEqual(untouched.rows,[{state:'proof_submitted',accepted_at:null}]);
+    await databasePool.query('UPDATE module_workflow_items SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
+    const accepts=await Promise.all([1,2].map(()=>apiCall('PUT','/'+id+'/accept',manager,strict)));
+    const accepted=accepts[0];
+    assert.ok(accepts.every(res=>res.statusCode===200),accepts.map(res=>res.body).join('\n'));
+    assert.deepEqual(accepts[1].json(),accepted.json());
+    assert.equal(accepted.json().state,'accepted');
+    assert.equal(accepted.json().proof,proof.proof);
+    assert.equal(accepted.json().proofDigest,strict.proofDigest);
+    assert.deepEqual((await apiCall('PUT','/'+id+'/accept',manager,{})).json(),accepted.json());
+    assert.equal((await apiCall('PUT','/'+id+'/accept',manager,{proofDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await apiCall('PUT','/'+id+'/revoke',manager,{})).statusCode,200);
+    assert.equal((await apiCall('PUT','/'+id+'/accept',manager,strict)).statusCode,409);
+    assert.deepEqual((await apiCall('GET','/mine',vendor)).json(),{work:[]});
+    const revokedAccess=(await getAccess(vendor)).json();
+    assert.equal(revokedAccess.canVendorWork,undefined);
+    assert.equal(revokedAccess.portalOnly,true);
+    assert.equal((await apiCall('PUT','/'+id+'/proof',vendor,proof)).statusCode,404);
+    assert.equal((await apiCall('GET','/routing',manager)).json().work[0].proof,proof.proof);
+    assert.equal((await api.inject({method:'GET',url:'/v1/modules/'+slug+'/work-items',headers:signed(vendor)})).json().code,'HOA_PORTAL_ONLY');
+  } finally {
+    await app?.close();
+    if(tenants.length){
+      for(const table of ['hoa_vendor_work','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+        await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
+      }
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
+    }
+    for(const user of users.reverse())await cleanupUser(user.id);
+    for(const id of modules.reverse())await cleanupModule(id);
+  }
+});
