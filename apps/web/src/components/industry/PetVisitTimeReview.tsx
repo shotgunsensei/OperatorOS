@@ -67,12 +67,12 @@ function elapsed(ms:number){
   const whole=Math.floor(ms/1000),seconds=whole%60,minutes=Math.floor(whole/60)%60,hours=Math.floor(whole/3600);
   return hours+'h '+minutes+'m '+seconds+'s';
 }
-export function PetVisitTimeReview({store,defaultDay,canWrite}:{store:Store;defaultDay:string;canWrite:boolean}){
+export function PetVisitTimeReview({store,defaultDay,canWrite,tenantId}:{store:Store;defaultDay:string;canWrite:boolean;tenantId:string}){
   const [from,setFrom]=useState(defaultDay),[through,setThrough]=useState(defaultDay);
   const [worker,setWorker]=useState('');
   const [reason,setReason]=useState('');
   const evidence=useMemo(()=>store.canManage?analyzePetVisitTime(store.records):[],[store.canManage,store.records]);
-  if(!store.canManage)return null;
+  if(!store.canManage&&!store.loading&&!store.error)return null;
   const qualifications=store.records.filter(row=>row.kind==='worker_qualification'&&typeof row.data.workerId==='string');
   const workers=[...new Map([...qualifications.map(row=>[String(row.data.workerId),row.title] as const),
     ...evidence.filter(item=>item.worker).map(item=>[item.worker,String(item.visit.data.staff)] as const)]).entries()];
@@ -85,7 +85,7 @@ export function PetVisitTimeReview({store,defaultDay,canWrite}:{store:Store;defa
   const verified=visible.filter(item=>!item.issue);
   const total=verified.reduce((sum,item)=>sum+item.end-item.start,0);
   const detail=(item:Evidence)=><span>{item.visit.data.date} · {item.visit.data.staff} · {item.visit.title}</span>;
-  return <details aria-label="Private assigned visit time" style={styles.panel}>
+  return <details hidden={!store.canManage} aria-label={store.canManage?'Private assigned visit time':undefined} style={styles.panel}>
     <summary>Assigned visit time review</summary>
     <p style={styles.note}>Observed visit time only, from recorded check-in and finish. Not payroll or total shift hours. The date filter uses the service date; observed timestamps are UTC. Legacy named visits are not included.</p>
     <div style={styles.fields}>
@@ -94,7 +94,7 @@ export function PetVisitTimeReview({store,defaultDay,canWrite}:{store:Store;defa
       <label style={styles.label}>Review worker<select value={worker} onChange={event=>{setWorker(event.target.value);setReason('');}} style={styles.input}>
         <option value="">All assigned workers</option>{workers.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
     </div>
-    <PetObservedTimeExport key={[from,through,worker].join(':')} store={store} canWrite={canWrite} from={from} through={through} worker={worker}/>
+    <PetObservedTimeExport tenantId={tenantId} store={store} canWrite={canWrite} from={from} through={through} worker={worker}/>
     {from>through&&<p role="alert">Select a review through date on or after the start date.</p>}
     <h3>Observed total: {elapsed(total)}</h3><p>{verified.length} verified · {review.length} need review</p>
     <section aria-label="Visit evidence needing review">
