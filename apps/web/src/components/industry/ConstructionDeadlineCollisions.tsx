@@ -13,6 +13,29 @@ type Desk={asOf:string;through:string;groups:Group[];historical:{due:string;revi
 const status={triage_plan_recorded:'Internal triage plan recorded',exception_open:'Needs further follow-up'};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const today=()=>{const x=new Date();return [x.getFullYear(),String(x.getMonth()+1).padStart(2,'0'),String(x.getDate()).padStart(2,'0')].join('-');};
+const currentTasks=(group:Group)=>(group.followThrough??[]).filter(task=>task.current);
+function handoffWitness(group:Group){
+  // Match the exact review and active follow-through as well as the API's deadline digest.
+  return JSON.stringify([group.due,group.sha256,group.jobCount,
+    group.deadlines.map(row=>[row.id,row.kind,row.projectId,row.jobTitle,row.title,row.status,row.version]),
+    group.current?[group.current.id,group.current.decision,group.current.reviewedAt]:null,
+    currentTasks(group).map(task=>[task.id,task.version,task.projectId,task.correctionId,task.correctionVersion,task.status])]);
+}
+const oneLine=(value:string)=>value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu,' ').trim();
+function handoffText(group:Group){
+  const tasks=currentTasks(group);
+  return ['INTERNAL DEADLINE HANDOFF','Recorded date: '+group.due,
+    group.deadlines.length+' open deadlines across '+group.jobCount+' job(s)',
+    'Manager review: '+(group.current?status[group.current.decision]:'Needs manager review'),'',
+    ...group.deadlines.map(row=>{
+      const assigned=tasks.filter(task=>row.kind==='inspection_correction'&&task.correctionId===row.id&&
+        task.projectId===row.projectId&&task.correctionVersion===row.version);
+      const follow=assigned.length===1?' · Follow-through: '+oneLine(assigned[0].status):'';
+      return '• '+oneLine(row.jobTitle)+' | '+oneLine(row.title)+' | '+
+        (row.kind==='inspection_correction'?'Inspection correction':'Warranty follow-up')+
+        ' · Recorded status: '+oneLine(row.status).replaceAll('_',' ')+follow;
+    }), '', 'Internal coordination only. This is not a schedule change, authority record, or notification.', ''].join('\n');
+}
 function History({reviews,currentId}:{reviews:Review[];currentId?:string}){
   return <ol>{reviews.map(r=><li key={r.id}>
     {r.reviewedAt} · {r.id===currentId?'Current review':'Historical review'} · {status[r.decision]}: {r.note}
@@ -23,6 +46,7 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
   const [visible,setVisible]=useState(false),[desk,setDesk]=useState<Desk>(),[selection,setSelection]=useState('');
   const [loading,setLoading]=useState(false),[working,setWorking]=useState(false),[seq,setSeq]=useState(0);
   const [error,setError]=useState(''),[notice,setNotice]=useState('');
+  const opened=useRef<HTMLDetailsElement>(null);
   const busy=useRef(false),pending=useRef<{key:string;id:string}>();
   const base='/api/modules/permit-warranty/deadline-collisions';
   async function api<T>(path:string,options:RequestInit={}):Promise<T>{
@@ -42,6 +66,25 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
     return ()=>c.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[tenantId,visible,seq]);
+  async function downloadHandoff(group:Group){
+    if(!canWrite||!desk||loading||busy.current||!opened.current?.open||!/^\d{4}-\d{2}-\d{2}$/.test(group.due))return;
+    busy.current=true;setWorking(true);setNotice('');setError('');
+    try{
+      const asOf=today();
+      const fresh=await api<Desk>('?asOf='+asOf);
+      if(!opened.current?.open)return;
+      const rows=fresh.groups.filter(item=>item.due===group.due);
+      if(fresh.asOf!==asOf||fresh.asOf!==desk.asOf||fresh.through!==desk.through||rows.length!==1||handoffWitness(rows[0])!==handoffWitness(group))
+        throw new Error('The displayed deadlines or their review changed.');
+      const url=URL.createObjectURL(new Blob([handoffText(rows[0])],{type:'text/plain;charset=utf-8'}));
+      const link=document.createElement('a');link.href=url;link.download='permit-deadline-handoff-'+group.due+'.txt';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setNotice('Internal handoff downloaded. No deadline changed and nobody was notified.');
+    }catch{
+      setDesk(undefined);setSelection('');
+      setError('The current deadline handoff could not be verified. No file was downloaded. Reload mixed deadlines to review the current records.');
+    }finally{busy.current=false;setWorking(false);}
+  }
   async function save(event:FormEvent<HTMLFormElement>,group:Group){
     event.preventDefault();if(!canWrite||busy.current||!desk)return;
     const f=new FormData(event.currentTarget);
@@ -79,7 +122,7 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
     }catch(e){setError(e instanceof Error?e.message:'The exact response could not be resolved.');}
     finally{busy.current=false;setWorking(false);}
   }
-  return <details style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}} onToggle={e=>setVisible(e.currentTarget.open)}>
+  return <details ref={opened} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}} onToggle={e=>setVisible(e.currentTarget.open)}>
     <summary>Inspection and warranty deadlines on the same date</summary>
     <p>Compare exact dates already recorded for open inspection corrections and warranty follow-up. A shared date does not prove a scheduling conflict, change a deadline, or indicate an authority result.</p>
     <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={()=>setSeq(n=>n+1)}>Reload mixed deadlines</button>
@@ -90,6 +133,8 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
       {desk.groups.map(g=><article key={g.due} style={{paddingTop:space.md}}>
         <h4>{g.due} · {g.deadlines.length} open deadlines across {g.jobCount} {g.jobCount===1?'job':'jobs'}</h4>
         <p><strong>{g.current?status[g.current.decision]:g.history.length?'Source changed · review again':'Needs manager review'}</strong></p>
+        {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={loading||working}
+          onClick={()=>void downloadHandoff(g)}>Download current internal deadline handoff</button>}
         <ul>{g.deadlines.map(d=><li key={d.id}>
           <strong>{d.kind==='inspection_correction'?'Inspection correction':'Warranty follow-up'}:</strong> {d.jobTitle} · {d.title} · {d.status}
           {d.sourceReference?' · '+d.sourceReference:''}{' '}
