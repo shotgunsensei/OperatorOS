@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import {db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers} from '../src/schema.js';
+import {signToken} from '../src/lib/auth.js';
+import {registerIndustryOperationsRoutes} from '../src/routes/industry-operations-routes.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+
+test('signed Pet booked handoff acknowledges once without leaking or changing visit facts',async()=>{
+  await ensureSchemaReady();
+  const app=fastify();
+  const people:Awaited<ReturnType<typeof createTestUser>>[]=[];
+  const create=async()=>{const user=await createTestUser();people.push(user);return user;};
+  let moduleId:string|undefined;
+  try{
+    const [manager,otherManager,viewer,workerAccount,otherWorker]=await Promise.all([create(),create(),create(),create(),create()]);
+    const tenantId=manager.currentTenantId;
+    const mod=await createTestModule('pet-service-manager');
+    moduleId=mod.id;
+    await db.insert(tenantModules).values([tenantId,otherManager.currentTenantId].map(tenantId=>
+      ({tenantId,moduleId:mod.id,status:'enabled',source:'admin',allowAllMembers:true})));
+    await db.insert(tenantUsers).values([{tenantId,userId:viewer.id,role:'viewer'},
+      {tenantId,userId:workerAccount.id,role:'member'},{tenantId,userId:otherWorker.id,role:'member'}]);
+    await app.register(cookie);await registerIndustryOperationsRoutes(app);
+    const ops='/v1/modules/pet-service-manager/industry-operations';
+    const req=(method:'GET'|'POST'|'PATCH',url:string,actor=manager,payload?:Record<string,unknown>,workspace=tenantId)=>
+      app.inject({method,url,payload,headers:{'x-tenant-id':workspace,authorization:'Bearer '+signToken({
+        userId:actor.id,email:actor.email,role:actor.role,tokenVersion:actor.tokenVersion,sessionType:'platform'})}});
+    const check=(r:{statusCode:number;body:string;json():any},status:number)=>{
+      assert.equal(r.statusCode,status,r.body);return r.json();
+    };
+    const post=async(kind:string,title:string,data:Record<string,unknown>)=>check(await req('POST',ops,manager,{kind,title,data}),201);
+    const patch=async(row:any,actor:any,payload:Record<string,unknown>)=>check(await req('PATCH',ops+'/'+row.id,actor,{expectedVersion:row.version,...payload}),200);
+    const household=await post('household','Synthetic home',{handoff:'PRIVATE household data'});
+    const pet=await post('pet_profile','Moss',{householdId:household.id,species:'Dog',handling:'PRIVATE handling'});
+    const date=new Date().toISOString().slice(0,10);
+    const through=new Date(Date.now()+86400000).toISOString().slice(0,10);
+    const worker=await post('worker_qualification','Assigned account',{workerId:workerAccount.id,effectiveFrom:date,validThrough:through});
+    const booked=await post('service_booking','PRIVATE appointment',{petId:pet.id,date,startTime:'09:00',duration:30,
+      staff:workerAccount.name,location:'PRIVATE address',instruction:'PRIVATE notes',followUp:'',workerQualificationId:worker.id});
+    const endpoint=ops+'/booked-handoff';
+    const url=(row=booked)=>endpoint+'?'+new URLSearchParams({visitId:row.id,expectedVersion:String(row.version)});
+    const ack=(row=booked,actor=workerAccount)=>req('POST',endpoint,actor,{visitId:row.id,expectedVersion:row.version,reviewed:true});
+    assert.equal((await app.inject(url())).statusCode,401);
+    check(await req('GET',url(),otherWorker),404);
+    assert.ok([403,404].includes((await req('GET',url(),viewer)).statusCode));
+    check(await req('GET',url(),otherManager,undefined,otherManager.currentTenantId),404);
+    assert.equal(check(await req('GET',url()),200).canAcknowledge,false);
+    assert.equal(check(await req('GET',url(),workerAccount),200).canAcknowledge,true);
+    check(await ack(booked,manager),404);
+    check(await ack(booked,otherWorker),404);
+    check(await req('POST',endpoint,workerAccount,{visitId:booked.id,expectedVersion:booked.version,reviewed:false}),400);
+    const result=await Promise.all([ack(),ack()]);
+    assert.deepEqual(result.map(res=>res.statusCode).sort(),[200,201]);
+    assert.deepEqual(result[0].json(),result[1].json());
+    assert.equal(result[0].headers['cache-control'],'private, no-store');
+    assert.doesNotMatch(result[0].body,/PRIVATE|workerId|qualification|digest|household|contact|address/);
+    assert.equal(check(await req('GET',url()),200).state,'acknowledged');
+    const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,booked.id));
+    assert.equal(unchanged.version,booked.version);
+    assert.deepEqual(unchanged.data,booked.data);
+    const moved=await patch(booked,manager,{data:{startTime:'09:45'}});
+    check(await req('GET',url()),404);
+    check(await ack(),404);
+    assert.equal(check(await req('GET',url(moved)),200).state,'not_acknowledged');
+    const backup=await post('worker_qualification','Backup assigned account',{workerId:otherWorker.id,effectiveFrom:date,validThrough:through});
+    const reassigned=await patch(moved,manager,{data:{workerQualificationId:backup.id,staff:otherWorker.name}});
+    check(await ack(reassigned,workerAccount),404);
+    check(await ack(reassigned,otherWorker),201);
+    const closed=await patch(reassigned,manager,{status:'cancelled'});
+    check(await req('GET',url(closed)),404);
+    check(await ack(closed,otherWorker),404);
+    const saved=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenantId),
+      eq(moduleWorkflowItems.itemType,'industry_v1:private_booked_handoff_ack')));
+    assert.equal(saved.length,2);
+    assert.doesNotMatch(JSON.stringify(saved.map(row=>row.data)),/PRIVATE|instruction|contact|address|notes/);
+    const listed=check(await req('GET',ops),200).records;
+    assert.equal(listed.some((row:any)=>row.kind==='private_booked_handoff_ack'),false);
+  }finally{
+    await app.close();
+    const ids=people.map(person=>person.currentTenantId);
+    if(ids.length){
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      if(moduleId)await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,moduleId)));
+    }
+    for(const person of people.reverse())await cleanupUser(person.id);
+    if(moduleId)await cleanupModule(moduleId);
+  }
+});
