@@ -1,3 +1,9 @@
+## 2026-12-16 - Pet class staff can find one loaded reservation during check-in
+
+The roster is placed ahead of enrollment and waitlist controls and can be narrowed to the normalized pet or loaded household name in the selected class. Matching pet names keep separate reservations and display the existing scoped household label when available. Search can combine with unresolved-only without changing global totals or readiness; a signed readiness shortcut clears search before focusing the exact approved row. Search does not record attendance, release or reserve a seat, expose private handling notes, or send another network request.
+
+Eight routed Chromium phone cases passed in `e2e/pet-service-workflows.spec.ts`: duplicate-name lookup, unresolved interaction, exact readiness/focus, attendance close, prerequisite, scheduling, waitlist, and series regressions. No API, schema, or production change.
+
 ## 2026-12-16 - Permit managers can review the crew day across jobs
 
 Open Crew across jobs in the Project Control Desk and choose a UTC date. The private manager-only read shows recorded scheduled, acknowledged and blocked crew appointments that overlap the day, including shifts started the prior evening. Work and project must still link inside the selected organization. A removed or foreign worker's display name is withheld; contact details, notes and identifiers are not sent. A day over 200 candidate rows is rejected rather than truncated. The view does not establish availability, schedule work, or carry a jurisdictional deadline.
