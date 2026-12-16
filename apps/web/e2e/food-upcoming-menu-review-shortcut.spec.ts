@@ -12,10 +12,11 @@ test('390px manager previews the next eligible stop only after its exact menu re
   const station='station-one',from='2090-10-18',to='2090-10-21';
   const window={start:'2090-10-19T21:15:00.000Z',end:'2090-10-19T21:45:00.000Z'};
   const plan={date:'2090-10-19',localStart:'17:15',planRevision:3,timezone:'America/New_York',priorReviewMenuId:null,menu:null};
+  const menu={id:'menu-one',label:'Synthetic service menu',itemCount:1,reviewedAt:null};
   const report={stationId:station,stationLabel:'Truck one',from,to,truncated:true,entries:[
     {...plan,stopId:'paused',title:'Paused earlier stop',status:'paused',window:null},
-    {...plan,stopId:'sample',title:'Next eligible stop',status:'unreviewed',window},
-    {...plan,stopId:'later',title:'Another eligible stop',status:'unreviewed',window:{start:'2090-10-20T21:15:00.000Z',end:'2090-10-20T21:45:00.000Z'}},
+    {...plan,stopId:'sample',title:'Next eligible stop',status:'unreviewed',window,menu},
+    {...plan,stopId:'later',title:'Another eligible stop',status:'unreviewed',menu,window:{start:'2090-10-20T21:15:00.000Z',end:'2090-10-20T21:45:00.000Z'}},
   ]};
   let reviewReads=0;
   const writes:string[]=[];
@@ -41,7 +42,7 @@ test('390px manager previews the next eligible stop only after its exact menu re
     if(url.pathname===prefix+'/stops/sample/stations/'+station+'/pickup-plan/menu-review'){
       reviewReads++;
       return handler.fulfill({json:{status:'candidate',planRevision:reviewReads===1?4:3,windowStart:window.start,windowEnd:window.end,
-        menu:{id:'menu-one',effectiveAt:window.start,items:[{name:'Fixture tacos',variants:['Regular']}]}}});
+        menu:{id:reviewReads===2?'menu-new':'menu-one',effectiveAt:window.start,items:[{name:'Fixture tacos',variants:['Regular']}]}}});
     }
     return handler.abort();
   });
@@ -64,6 +65,11 @@ test('390px manager previews the next eligible stop only after its exact menu re
   await expect(next).toHaveCount(0);
   await compare.click();
   await next.click();
+  await expect(desk.getByRole('alert')).toContainText('This stop changed before review. Compare station menus again.',{timeout:2000});
+  await expect(desk.getByRole('region',{name:'Pickup menu review'})).toHaveCount(0);
+  await expect(next).toHaveCount(0);
+  await compare.click();
+  await next.click();
   const heading=desk.getByRole('heading',{name:'Pickup menu review',exact:true});
   await expect(heading).toBeFocused();
   const inline=desk.getByRole('region',{name:'Pickup menu review'});
@@ -72,6 +78,6 @@ test('390px manager previews the next eligible stop only after its exact menu re
   const later=desk.getByRole('article').filter({has:page.getByRole('heading',{name:'Another eligible stop',exact:true})});
   await expect(later).toHaveCount(1);
   await expect(later.getByRole('region',{name:'Pickup menu review'})).toHaveCount(0);
-  expect(reviewReads).toBe(2);
+  expect(reviewReads).toBe(3);
   expect(writes).toEqual([]);
 });
