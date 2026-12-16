@@ -45,7 +45,11 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
     if(lock.current)return;
     lock.current=true;setPending(next);setBusy(true);setError('');setNotice('');
     try {
-      await api.setAvailability(tenant,station,next.itemId,next.command);
+      const saved=await api.setAvailability(tenant,station,next.itemId,next.command);
+      if(saved?.itemId!==next.itemId||saved.soldOut!==next.command.soldOut||saved.revision!==next.command.revision+1){
+        setError('The result is unconfirmed. Retry the same change.');
+        return;
+      }
       setPending(null);
       setNotice(next.command.countedUnits!==undefined?'Physical count recorded. Checkout limits did not change.':
         next.command.soldOut?'Marked sold out for new tickets.':'Restocked for new tickets.');

@@ -39,7 +39,8 @@ test('390px Food Truck manager finds sold-out items and cannot use an older menu
     }
     if(url.pathname===prefix+'/availability/tea'&&req.method()==='PUT'){
       writes.push(req.postDataJSON());soldOut=false;
-      return route.fulfill({json:{itemId:'tea',soldOut,revision:5}});
+      // Simulate an ambiguous reply after the write landed; replay returns the original receipt.
+      return route.fulfill({json:{itemId:writes.length===1?'soda':'tea',soldOut,revision:5}});
     }
     return route.abort();
   });
@@ -73,8 +74,15 @@ test('390px Food Truck manager finds sold-out items and cannot use an older menu
   await expect(restock).toBeVisible();
   await expect(desk.getByLabel('Counted units for Iced sweet tea')).toHaveValue('');
   await restock.click();
+  await expect(desk.getByRole('alert')).toContainText('The result is unconfirmed.');
+  await expect(desk.getByText('Restocked for new tickets.')).toHaveCount(0);
+  await expect(restock).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  await desk.getByRole('button',{name:'Retry availability change'}).click();
   await expect(desk.getByText('Restocked for new tickets.')).toBeVisible();
   await expect(desk.getByText('No items are currently marked sold out.')).toBeVisible();
-  expect(writes).toEqual([{expectedMenuId:'new-menu',revision:4,soldOut:false,commandId:expect.stringMatching(/^[a-f0-9-]{36}$/)}]);
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual({expectedMenuId:'new-menu',revision:4,soldOut:false,commandId:expect.stringMatching(/^[a-f0-9-]{36}$/)});
+  expect(writes[1]).toEqual(writes[0]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
