@@ -79,10 +79,12 @@ export async function recordConsignmentDiscrepancyReview(tx:Tx,{tenantId,actorId
       eq(items.id,String(data.originalReviewId)))).limit(1);
     if(!review||!supportsMissingItemRecovery(review,data,source,actorId))
       throw badState('An exact still-missing review and a different manager are required to confirm recovery.');
-    const tags=await tx.select({id:items.id}).from(items).where(and(...scope,eq(items.itemType,stockType),
-      sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))=${source.sku.trim().toUpperCase()}`)).limit(2);
-    if(tags.length!==1||tags[0].id!==stockId)throw badState('This recovery tag is ambiguous. No recovery evidence was recorded.');
   }
+  const tags=await tx.select({id:items.id}).from(items).where(and(...scope,eq(items.itemType,stockType),
+    sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))=${source.sku.trim().toUpperCase()}`)).limit(2);
+  if(tags.length!==1||tags[0].id!==stockId)throw badState(recovery?
+    'This recovery tag is ambiguous. No recovery evidence was recorded.':
+    'This recount tag is ambiguous. No recount evidence was recorded.');
   const [record]=await tx.insert(items).values({
     tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:resolutionType,status:'reviewed',title:recovery?'Physical recovery after missing count review':'Independent count discrepancy review',
     data:{...data,sku:source.sku,countReference:count.data.reference,reviewerId:actorId},

@@ -1416,6 +1416,10 @@ test('sealed count rejects stale stock and tags matching two current stock rows 
  await page.getByRole('button',{name:'Cycle count',exact:true}).click();
  const counts=page.getByRole('region',{name:'Sealed cycle counts'});
  await counts.getByText('COUNT-MIXED · Expected 2 · Present 0 · Missing 2',{exact:true}).click();
+ // Opening the sealed entry directly must enforce the same check as tag lookup.
+ await expect(counts.getByText('This floor tag matches more than one item. Resolve the duplicate before recording a recount.',{exact:true})).toBeVisible({timeout:3500});
+ await expect(counts.getByText('Record independent recount',{exact:true})).toHaveCount(0);
+
  const tag=counts.getByLabel('Scan a missing-item tag');
  for(const sku of ['STALE-DISH','SHARED-VASE']){
   await tag.fill(sku);await tag.press('Enter');

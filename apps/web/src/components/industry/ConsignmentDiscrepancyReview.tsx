@@ -12,7 +12,7 @@ export default function ConsignmentDiscrepancyReview({count,line,ops,canEdit,ini
 }){
   const [error,setError]=useState('');
   if(line.observation!=='missing')return null;
-  const current=ops.records.find(row=>row.kind==='stock_item'&&row.id===line.id);
+  const scopeReady=()=>ops.canManage&&!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===count.tenantId;
   const linked=ops.records.filter(row=>row.tenantId===count.tenantId&&row.kind==='cycle_discrepancy_review'&&
     row.data.countId===count.id&&row.data.stockId===line.id);
   const saved=linked.find(row=>row.data.outcome!=='located_after_recount');
@@ -22,8 +22,8 @@ export default function ConsignmentDiscrepancyReview({count,line,ops,canEdit,ini
     exact[0].data.sku===line.sku&&exact[0].status==='on_floor';
   async function recordRecovery(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
-    if(!canEdit||!ops.canManage||ops.working||ops.refreshRequired||recovery||!physicalMatch||saved?.data.outcome!=='still_missing'||
-      saved.data.reviewedByMe!==false||getActiveTenantId()!==count.tenantId)return;
+    if(!canEdit||!scopeReady()||ops.working||recovery||!physicalMatch||saved?.data.outcome!=='still_missing'||
+      saved.data.reviewedByMe!==false)return;
     const data=new FormData(event.currentTarget);
     try{
       await ops.create({kind:'cycle_discrepancy_review',title:'Physical recovery after missing count review',data:{
@@ -53,10 +53,13 @@ export default function ConsignmentDiscrepancyReview({count,line,ops,canEdit,ini
         </details>)}
   </details>;
   if(count.data.sealedByMe!==false)return <p>A different manager must independently review this missing item.</p>;
-  if(current?.status!=='on_floor'||current.version!==line.version||current.data.sku!==line.sku)
+  if(!scopeReady())return <p>Refresh the shop workspace before recording a recount.</p>;
+  if(exact.length>1)return <p>This floor tag matches more than one item. Resolve the duplicate before recording a recount.</p>;
+  if(!physicalMatch)
     return <p>Stock changed since this count. Run a fresh count before recording a conclusion.</p>;
   async function review(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
+    if(!canEdit||!scopeReady()||ops.working||!physicalMatch||count.data.sealedByMe!==false)return;
     const data=new FormData(event.currentTarget);
     try{
       await ops.create({kind:'cycle_discrepancy_review',title:'Independent count discrepancy review',data:{
@@ -76,7 +79,7 @@ export default function ConsignmentDiscrepancyReview({count,line,ops,canEdit,ini
       <label>What did you verify? <textarea name="reason" minLength={8} maxLength={240} required/></label>
       <label><input type="checkbox" name="reviewed" required/> I independently recounted this item. This is evidence only, not a stock adjustment.</label>
       {error&&<p role="alert">{error}</p>}
-      <button style={buttonStyles.primary} disabled={!canEdit}>Save independent recount</button>
+      <button style={buttonStyles.primary} disabled={!canEdit||ops.working}>Save independent recount</button>
     </form>
   </details>;
 }

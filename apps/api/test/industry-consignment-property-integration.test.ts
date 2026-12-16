@@ -224,6 +224,15 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const sourceWithReviewer=await call('GET',inventory,undefined,independentReviewer,staff.currentTenantId);
     assert.equal(sourceWithReviewer.statusCode,200,sourceWithReviewer.body);
     assert.equal(sourceWithReviewer.json().records.find((r:IndustryRow)=>r.id===countSaved.id).data.sealedByMe,false);
+    const recountTwin=await createCycleItem('Duplicate after sealed count','count-absent');
+    const ambiguousRecount=await signedReview(recountPacket);
+    assert.equal(ambiguousRecount.statusCode,409,ambiguousRecount.body);
+    assert.match(ambiguousRecount.body,/recount tag is ambiguous/i);
+    const unrecorded=await db.select().from(moduleWorkflowItems).where(and(
+      eq(moduleWorkflowItems.tenantId,staff.currentTenantId),
+      eq(moduleWorkflowItems.itemType,'industry_v1:cycle_discrepancy_review')));
+    assert.equal(unrecorded.length,0);
+    await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,recountTwin.id));
     const reviewRace=await Promise.all([signedReview(recountPacket),signedReview({
       ...recountPacket,data:{...recountPacket.data,reference:'recount-evidence-01'},
     })]);
