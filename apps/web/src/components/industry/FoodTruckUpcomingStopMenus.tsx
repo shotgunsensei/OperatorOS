@@ -1,0 +1,112 @@
+'use client';
+
+import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {foodRegisterApi as api,type FoodRegisterStation,type FoodPickupMenuReview} from '@/lib/auth';
+import type {UpcomingStopMenus,UpcomingStopMenuStatus} from '@/lib/food-upcoming-stop-menus';
+import FoodTruckPickupMenu from './FoodTruckPickupMenu';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+
+const pane={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
+const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} satisfies CSSProperties;
+const field={width:'100%',boxSizing:'border-box',minHeight:44,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
+const messages:Record<UpcomingStopMenuStatus,string>={
+  reviewed:'Reviewed menu covers the whole window.',unreviewed:'One published version fits, but it has not been reviewed.',
+  awaiting_review:'No manager review was recorded.',plan_changed:'Stop date or version changed. Review a new pickup plan first.',
+  paused:'Pickup plan paused.',plan_unavailable:'No matching pickup plan is available.',ambiguous_time:'A local boundary is ambiguous or missing.',
+  ended:'The reviewed window ended.',review_window_closed:'The window began before a matching review.',
+  schedule_changed:'Published edition or window no longer matches the prior review.',no_single_menu:'More than one edition or no edition covers the whole window.',
+  overlapping_review:'Another active reviewed stop overlaps at this station. No edition is presented as ready.',
+};
+const utc=(v:string)=>v.slice(0,16).replace('T',' ')+' UTC';
+const day=(n:number)=>new Date(Date.now()+n*86_400_000).toISOString().slice(0,10);
+
+export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
+  const [stations,setStations]=useState<FoodRegisterStation[]|null>(null),[after,setAfter]=useState<string|null>(null);
+  const [station,setStation]=useState(''),[from,setFrom]=useState(()=>day(0)),[to,setTo]=useState(()=>day(13));
+  const [report,setReport]=useState<UpcomingStopMenus|null>(null);
+  const [editing,setEditing]=useState<{stopId:string;preloaded?:FoodPickupMenuReview}|null>(null);
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const request=useRef<AbortController|null>(null),working=useRef(false);
+  useEffect(()=>()=>request.current?.abort(),[tenant]);
+  const run=async(work:()=>Promise<void>)=>{
+    if(working.current)return;
+    working.current=true;setBusy(true);setError('');
+    try{await work();}catch(e){setError(e instanceof Error?e.message:'This station menu comparison could not be verified.');}
+    finally{working.current=false;setBusy(false);}
+  };
+  const fetchStations=(cursor?:string)=>run(async()=>{
+    const r=await api.stations(tenant,cursor);
+    setStations(old=>cursor?[...(old??[]),...r.stations]:r.stations);setAfter(r.nextCursor);
+  });
+  const load=async()=>{
+    setReport(null);setEditing(null);request.current?.abort();
+    const ac=new AbortController();request.current=ac;
+    const r=await api.upcomingStopMenus(tenant,station,from,to,ac.signal);
+    if(ac.signal.aborted)return;
+    if(r.stationId!==station||r.from!==from||r.to!==to)throw new Error('The review no longer matches this station and date range.');
+    setReport(r);
+  };
+  const clear=()=>{request.current?.abort();setReport(null);setEditing(null);};
+  function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();if(station)void run(load);}
+  // Use the server’s station-local service order, not a device-local re-sort.
+  const next=report?.entries.find(row=>row.status==='unreviewed'&&row.window&&row.candidateMenuId&&Number.isSafeInteger(row.planRevision)&&
+    row.planRevision>0&&report.entries.filter(entry=>entry.stopId===row.stopId).length===1);
+  function openNext(){
+    if(!report||!next?.window||!next.candidateMenuId||editing||working.current)return;
+    const {stopId,planRevision,window,candidateMenuId}=next;
+    const stationId=report.stationId;
+    void run(async()=>{
+      request.current?.abort();
+      const ac=new AbortController();request.current=ac;
+      try{
+        const current=await api.reviewStopPickupMenu(tenant,stopId,stationId,ac.signal);
+        if(ac.signal.aborted)return;
+        if(current.status!=='candidate'||current.menu?.id!==candidateMenuId||current.planRevision!==planRevision||
+          current.windowStart!==window.start||current.windowEnd!==window.end){
+          throw new Error('This stop changed before review. Compare station menus again.');
+        }
+        setEditing({stopId,preloaded:current});
+      }catch(e){
+        if(ac.signal.aborted)return;
+        setReport(null);setEditing(null);throw e;
+      }
+    });
+  }
+  return <details><summary>Upcoming service menus</summary>
+    <section aria-label="Upcoming service menus" style={pane}>
+      <p>Compare existing station pickup plans by service date. This does not change register pricing, menus or held tickets.</p>
+      {error&&<p role="alert">{error}</p>}
+      {!stations&&<button type="button" style={button} disabled={busy} onClick={()=>void fetchStations()}>Load stations for menu comparison</button>}
+      {stations&&<form aria-label="Compare upcoming menus" onSubmit={submit} style={{display:'grid',gap:6}}>
+        <label>Menu comparison station<select style={field} required value={station} disabled={busy} onChange={e=>{clear();setStation(e.target.value);}}>
+          <option value="">Choose station</option>{stations.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}
+        </select></label>
+        <label>First station-local service date<input style={field} type="date" required value={from} disabled={busy} onChange={e=>{clear();setFrom(e.target.value);}}/></label>
+        <label>Last station-local service date<input style={field} type="date" required value={to} disabled={busy} onChange={e=>{clear();setTo(e.target.value);}}/></label>
+        <button type="submit" style={button} disabled={busy||!station}>Compare station menus</button>
+      </form>}
+      {after&&<button type="button" style={button} disabled={busy} onClick={()=>void fetchStations(after)}>More stations</button>}
+      {report&&<>
+        <h4>{report.stationLabel}</h4>
+        {report.truncated&&<p>Showing the first 12 matching plans. Narrow the dates to inspect the rest.</p>}
+        {next&&!editing&&<div>
+          <button type="button" style={button} disabled={busy} onClick={openNext}>Check next menu to review</button>
+          <p>First reviewable stop in these results: {next.title}. Checking does not confirm or publish it.</p>
+        </div>}
+        {!report.entries.length&&<p>No active stops with pickup plans for this station in those dates.</p>}
+        {report.entries.map(row=><article key={row.stopId} style={pane}>
+          <h5>{row.title}</h5><p>{row.date} · {row.localStart} local ({row.timezone}) · Plan revision {row.planRevision}</p>
+          <p>{messages[row.status]}</p>
+          {row.window&&<p>Exact pickup window {utc(row.window.start)} to {utc(row.window.end)}</p>}
+          {row.menu&&<p>{row.menu.label} · {row.menu.itemCount} items · Edition <code>{row.menu.id}</code></p>}
+          {!row.menu&&row.priorReviewMenuId&&<p>Prior edition <code>{row.priorReviewMenuId}</code> (not current evidence)</p>}
+          {row.status==='unreviewed'&&<button type="button" style={button} disabled={busy||editing?.stopId===row.stopId} onClick={()=>setEditing({stopId:row.stopId})}>
+            Open menu review for {row.title}</button>}
+          {editing?.stopId===row.stopId&&row.status==='unreviewed'&&<FoodTruckPickupMenu key={row.stopId+':'+row.planRevision}
+            tenant={tenant} stop={row.stopId} station={station} revision={row.planRevision} initialReview={editing.preloaded} canManage
+            onConfirmed={()=>void run(load)}/>}
+        </article>)}
+      </>}
+    </section>
+  </details>;
+}
