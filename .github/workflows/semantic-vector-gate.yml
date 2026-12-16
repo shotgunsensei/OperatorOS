@@ -38,7 +38,7 @@ jobs:
           PGVECTOR_COMMIT: cab9da72c04353f143bb06b42ab70a403daac64a
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-server-dev-16
+          sudo apt-get install -y --no-install-recommends postgresql-server-dev-16 clang-19 llvm-19
           source_dir=$(mktemp -d "$RUNNER_TEMP/operatoros-pgvector.XXXXXX")
           git -C "$source_dir" init --quiet
           git -C "$source_dir" fetch --quiet --depth 1 https://github.com/pgvector/pgvector.git "$PGVECTOR_COMMIT"
