@@ -17,6 +17,13 @@ async function openMyApps(page: Page) {
   await expect(page.getByTestId('page-my-apps')).toBeVisible();
 }
 
+async function openPoolHallFromItsDirectHost(page: Page, host: string) {
+  // Pool Hall remains enabled but intentionally has no Secondary modules card.
+  // Exercise its supported direct entry without adding a launcher back to My Apps.
+  await expect(page.getByTestId('button-launch-ninja-pool-hall')).toHaveCount(0);
+  await page.goto(`https://${host}/`);
+}
+
 /** Follow the visible navigation, including its collapsed secondary groups. */
 async function followModuleLink(page: Page, name: string) {
   const link = page.locator('aside[data-testid$="-module-sidebar"]')
@@ -541,7 +548,11 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     let lastModuleUrl = '';
     for (const [index, module] of ENABLED_MODULES.entries()) {
       const collection = navigationCollector(context);
-      await page.getByTestId(`button-launch-${module.slug}`).click();
+      if (module.slug === 'ninja-pool-hall') {
+        await openPoolHallFromItsDirectHost(page, module.host);
+      } else {
+        await page.getByTestId(`button-launch-${module.slug}`).click();
+      }
       const modulePage = page;
       await expect(modulePage.getByTestId(module.shellTestId)).toBeVisible({ timeout: 30_000 });
       if (module.slug === 'fieldnode') {
@@ -2655,7 +2666,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
 
-    await page.getByTestId('button-launch-ninja-pool-hall').click();
+    await openPoolHallFromItsDirectHost(page, 'operatorpoolhall.operatoros.net');
     let modulePage = page;
     await expect(modulePage.getByTestId('ninja-pool-hall-shell')).toBeVisible({ timeout: 30_000 });
     await expect(modulePage.getByTestId('ninja-pool-dashboard')).toBeVisible();
