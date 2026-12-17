@@ -245,11 +245,11 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     if(path==='aged-markdown'){
       agingReads++;
       const item=(id:string,sku:string,title:string,ageDays:number,stage:string,version:number)=>({
-        id,sku,title,ageDays,stage,version,bin:'FIXTURE/RACK',intake:'2026-09-01',ageBucket:'90+ days',
-        inCohort:false,outcome:'Unsold active',evidence:null,saleOn:null,saleCents:null,checkoutReceiptId:null,tenderReference:null,refundReference:null,
+        id,sku,title,ageDays,stage,version,bin:'FIXTURE/RACK',intake:new Date(Date.parse('2026-12-12')-ageDays*86_400_000).toISOString().slice(0,10),
+        ageBucket:ageDays>=90?'90+ days':'60 to 89 days',inCohort:false,outcome:'Outside cohort',evidence:null,saleOn:null,saleCents:null,checkoutReceiptId:null,tenderReference:null,refundReference:null,
       });
       return r.fulfill({json:{asOf:'2026-12-12T13:00:00.000Z',range:{start:'2026-11-15',end:'2026-11-30'},
-        agingCounts:{'90+ days':3},counts:{cohortIntake:0,verifiedSold:0,reversed:0,unsoldActive:0,unsoldExited:0,unresolved:0,unknownCohort:0},sellThrough:null,
+        agingCounts:{'90+ days':2,'60 to 89 days':1},counts:{cohortIntake:0,verifiedSold:0,reversed:0,unsoldActive:0,unsoldExited:0,unresolved:0,unknownCohort:0},sellThrough:null,
         lines:[item('aged-newer','FLOOR-62','Newer on floor',62,'on_floor',1),item('aged-held','HOLD-99','Older held',99,'held',1),
           item('aged-floor','FLOOR-95','Oldest available',95,'on_floor',agingReads>=2?2:1)]}});
     }
@@ -706,7 +706,20 @@ test('manager runs the phone stock report and drills into unresolved and receipt
  const run=report.getByRole('form',{name:'Run stock report'});
  await run.getByLabel('Intake cohort starts (UTC)').fill('2026-11-15');
  await run.getByLabel('Intake cohort through (UTC)').fill('2026-11-30');
- await run.getByRole('button',{name:'Run stock report'}).click();
+ const runButton=run.getByRole('button',{name:'Run stock report'});
+ const malformed={asOf:'2026-12-12T13:00:00.000Z',range:{start:'2026-11-01',end:'2026-11-30'},
+   agingCounts:{},counts:{cohortIntake:0,verifiedSold:0,reversed:0,unsoldActive:0,unsoldExited:0,unresolved:0,unknownCohort:0},sellThrough:null,lines:[]};
+ await page.route('**/industry-operations/stock-report?*',route=>route.fulfill({json:malformed}),{times:1});
+ await runButton.click();
+ await expect(report.getByRole('alert')).toContainText('The stock report could not be verified',{timeout:3000});
+ await expect(report.getByRole('region',{name:'Sell-through totals'})).toHaveCount(0);
+ await page.route('**/industry-operations/stock-report?*',route=>route.fulfill({json:{...malformed,
+   range:{start:'2026-11-15',end:'2026-11-30'},counts:{...malformed.counts,verifiedSold:1},
+   sellThrough:{sold:1,intake:1}}}),{times:1});
+ await runButton.click();
+ await expect(report.getByRole('alert')).toContainText('The stock report could not be verified');
+ await expect(report.getByRole('region',{name:'Sell-through totals'})).toHaveCount(0);
+ await runButton.click();
  await expect(report.getByRole('region',{name:'Aging totals'}).getByText('0 to 29 days: 1',{exact:true})).toBeVisible();
  await expect(report.getByRole('region',{name:'Sell-through totals'}).getByText('Sell-through unavailable until unresolved evidence is reviewed.')).toBeVisible();
  const sources=report.getByRole('region',{name:'Report stock sources'});
@@ -716,7 +729,7 @@ test('manager runs the phone stock report and drills into unresolved and receipt
  await bin.selectOption({label:'No bin recorded'});
  await expect(sources.locator('summary')).toHaveText(['REPORT-DESK · Desk · Verified sold','REPORT-VASE · Vase · Unresolved']);
  await bin.selectOption({label:'All recorded bins'});
- expect(stockReportReads).toBe(1);
+ expect(stockReportReads).toBe(3);
  expect(writes).toEqual([]);
  await sources.getByRole('combobox',{name:'Show source records'}).selectOption('Unresolved');
  await expect(sources.getByText(/REPORT-DESK · Desk/)).toHaveCount(0);
@@ -744,13 +757,13 @@ test('manager opens the exact aging candidate in Markdowns without changing its 
  await report.getByRole('button',{name:'Run stock report'}).click();
  await report.getByRole('combobox',{name:'Show source records'}).selectOption('Floor items 60+ days');
  const sources=report.getByRole('region',{name:'Report stock sources'});
- await expect(sources.locator('summary')).toHaveText(['FLOOR-95 · Oldest available · Unsold active','FLOOR-62 · Newer on floor · Unsold active']);
- await sources.getByText('FLOOR-95 · Oldest available · Unsold active',{exact:true}).click();
+ await expect(sources.locator('summary')).toHaveText(['FLOOR-95 · Oldest available · Outside cohort','FLOOR-62 · Newer on floor · Outside cohort']);
+ await sources.getByText('FLOOR-95 · Oldest available · Outside cohort',{exact:true}).click();
  const review=sources.getByRole('button',{name:'Review this exact floor item for markdown',exact:true});
  await review.click();
  await expect(report.getByRole('alert')).toContainText('changed');
  await expect(page.getByRole('region',{name:'Inventory markdowns'})).toHaveCount(0);
- await sources.getByText('FLOOR-62 · Newer on floor · Unsold active',{exact:true}).click();
+ await sources.getByText('FLOOR-62 · Newer on floor · Outside cohort',{exact:true}).click();
  await sources.locator('details').filter({hasText:'FLOOR-62'}).getByRole('button',{name:'Review this exact floor item for markdown'}).click();
  const markdowns=page.getByRole('region',{name:'Inventory markdowns'});
  await expect(markdowns.getByRole('heading',{name:'Inventory markdowns'})).toBeFocused();

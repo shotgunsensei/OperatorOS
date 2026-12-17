@@ -1,3 +1,8 @@
+## 2026-12-17 - Consignment stock snapshots verify the selected cohort and totals
+
+- The stock desk verifies that server evidence matches the selected dates and that unique item records reconcile the displayed aging and cohort totals. It withholds an unproven sell-through figure and checks the fresh snapshot again before offering a markdown handoff. No prices, receipts or stock are changed by a report.
+- Evidence: routed phone report and markdown fixtures cover wrong-range and contradictory totals, scoped bin and exact candidate review. The wrong-range regression failed before this fix. Signed disposable PostgreSQL consignment/property route and three cohort arithmetic tests passed; scoped ESLint and web types passed. No API, schema or deployment change.
+
 ## 2026-12-17 - Pet managers can sort coverage exceptions by the next available action
 
 - A coverage scan validates the exact date, totals, unique visits and permitted action evidence before showing results. Managers can see the loaded exceptions where they can open an incident, where a current exact incident is already available, or where manual review is needed. A stale linked incident cannot open a different dispatch, and changing filters does not make another request.

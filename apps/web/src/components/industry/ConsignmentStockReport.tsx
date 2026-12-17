@@ -20,6 +20,56 @@ type StockReport={
 const outcomeOptions=['All sources','Current aging','Floor items 60+ days','Intake cohort','Unresolved'] as const;
 export type AgedMarkdownPin={id:string;version:number;sku:string;title:string};
 const isAgedFloor=(row:Line)=>row.stage==='on_floor'&&Number.isSafeInteger(row.ageDays)&&Number(row.ageDays)>=60;
+const dayMs=86_400_000;
+const bucketNames=['0 to 29 days','30 to 59 days','60 to 89 days','90+ days','Unknown intake date'] as const;
+const activeStages=new Set(['received','on_floor','held']);
+const outcomeKeys={'Verified sold':'verifiedSold',Reversed:'reversed','Unsold active':'unsoldActive','Unsold exit':'unsoldExited',Unresolved:'unresolved'} as const;
+const textOrNull=(value:unknown)=>value===null||typeof value==='string';
+const count=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0&&value<=2000;
+const dateOnly=(day:unknown):day is string=>typeof day==='string'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(day)&&
+  Number.isFinite(Date.parse(day))&&new Date(day).toISOString().slice(0,10)===day;
+
+function verifiedReport(value:unknown,start:string,end:string):value is StockReport{
+  if(!value||typeof value!=='object')return false;
+  const {asOf,range,agingCounts,counts,lines,sellThrough}=value as StockReport;
+  if(!dateOnly(start)||!dateOnly(end)||start>end||range?.start!==start||range.end!==end||
+    typeof asOf!=='string'||!Number.isFinite(Date.parse(asOf))||new Date(asOf).toISOString()!==asOf||
+    !agingCounts||typeof agingCounts!=='object'||!counts||!Array.isArray(lines)||lines.length>2000)return false;
+  const today=asOf.slice(0,10);
+  if(end>today)return false;
+  const totals={cohortIntake:0,verifiedSold:0,reversed:0,unsoldActive:0,unsoldExited:0,unresolved:0,unknownCohort:0};
+  const aging=new Map<string,number>();
+  const ids=new Set<string>();
+  for(const row of lines){
+    if(!row||typeof row.id!=='string'||!row.id||ids.has(row.id)||typeof row.title!=='string'||typeof row.stage!=='string'||
+      !Number.isSafeInteger(row.version)||row.version<1||![row.sku,row.bin,row.evidence,row.checkoutReceiptId,row.tenderReference,row.refundReference].every(textOrNull)||
+      (row.intake!==null&&(!dateOnly(row.intake)||row.intake>today))||
+      (row.saleOn!==null&&!dateOnly(row.saleOn))||
+      (row.saleCents!==null&&(!Number.isSafeInteger(row.saleCents)||row.saleCents<=0||row.saleCents>99_999_999))||
+      (row.saleCents===null)!==(row.saleOn===null))return false;
+    ids.add(row.id);
+    const inCohort=row.intake!==null&&row.intake>=start&&row.intake<=end;
+    if(inCohort!==row.inCohort)return false;
+    if(row.intake===null)totals.unknownCohort++;
+    if(inCohort){
+      if(!Object.hasOwn(outcomeKeys,row.outcome))return false;
+      totals.cohortIntake++;
+      totals[outcomeKeys[row.outcome as keyof typeof outcomeKeys]]++;
+      if((row.outcome==='Verified sold'||row.outcome==='Reversed')&&row.saleCents===null)return false;
+    }else if(row.outcome!==(row.intake===null?'Unresolved':'Outside cohort'))return false;
+    const active=activeStages.has(row.stage);
+    const age=active&&row.intake!==null?Math.round((Date.parse(today)-Date.parse(row.intake))/dayMs):null;
+    const bucket=active?bucketNames[age===null?4:age<30?0:age<60?1:age<90?2:3]:null;
+    if(row.ageDays!==age||row.ageBucket!==bucket)return false;
+    if(bucket)aging.set(bucket,(aging.get(bucket)??0)+1);
+  }
+  if(Object.entries(totals).some(([key,total])=>counts[key as keyof typeof totals]!==total)||
+    Object.entries(agingCounts).some(([key,total])=>!(bucketNames as readonly string[]).includes(key)||!count(total)||total!==(aging.get(key)??0))||
+    [...aging].some(([key,total])=>agingCounts[key]!==total))return false;
+  if(!totals.cohortIntake||totals.unknownCohort||totals.unresolved)return sellThrough===null;
+  return sellThrough?.sold===totals.verifiedSold&&sellThrough.intake===totals.cohortIntake;
+}
+
 export default function ConsignmentStockReport({tenantId,consignors,onReviewMarkdown}:{tenantId:string;consignors:IndustryRecord[];
   onReviewMarkdown?:(pin:AgedMarkdownPin)=>boolean}){
   const [report,setReport]=useState<StockReport|null>(null);
@@ -43,12 +93,14 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
       if(getActiveTenantId()!==tenantId)throw new Error('Reselect the shop before requesting its stock report.');
       const query=new URLSearchParams({from:String(form.get('from')??''),through:String(form.get('through')??'')});
       const res=await fetch('/api/modules/consignment/industry-operations/stock-report?'+query.toString(),{
-        credentials:'same-origin',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal,cache:'no-store',
+        credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal,cache:'no-store',
       });
       const result=await res.json();
       if(ctl.signal.aborted)return;
       if(getActiveTenantId()!==tenantId)throw new Error('The shop changed. Reopen the stock report.');
       if(!res.ok)throw new Error(typeof result.error==='string'?result.error:'Could not read the stock report.');
+      if(!verifiedReport(result,query.get('from')!,query.get('through')!))
+        throw new Error('The stock report could not be verified for the selected dates. Run it again.');
       setReport(result);
     }catch(err){
       if(!ctl.signal.aborted)setError(err instanceof Error?err.message:'Could not read the stock report.');
@@ -63,12 +115,12 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
       const {start,end}=report.range;
       const query=new URLSearchParams({from:start,through:end});
       const response=await fetch('/api/modules/consignment/industry-operations/stock-report?'+query,{
-        credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal,
+        credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal,
       });
       if(!response.ok)throw Error();
-      const fresh=await response.json() as StockReport;
+      const fresh:unknown=await response.json();
       if(ctl.signal.aborted)return;
-      if(getActiveTenantId()!==tenantId||fresh.range?.start!==start||fresh.range?.end!==end||!Array.isArray(fresh.lines))throw Error();
+      if(getActiveTenantId()!==tenantId||!verifiedReport(fresh,start,end))throw Error();
       const candidates=fresh.lines.filter(row=>row.id===target.id);
       const tag=target.sku.trim().toUpperCase();
       const tagMatches=fresh.lines.filter(row=>row.sku?.trim().toUpperCase()===tag);

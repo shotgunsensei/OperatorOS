@@ -1,3 +1,7 @@
+## 2026-12-17 - Consignment exact stock report range and totals
+
+- CS-16 partial: the stock desk reconciles loaded source records to the exact selected cohort and keeps unproven ratios offscreen. A fresh report is checked again before an exact aged-floor markdown handoff. This is not external POS or live provider reconciliation.
+
 ## 2026-12-17 - Pet coverage triage and response integrity
 
 - PET-08 verified draft scope extends to scan integrity and local next-action filters. Unavailable or stale evidence remains visible under manual review and cannot change staffing. No live activation or customer notice.
