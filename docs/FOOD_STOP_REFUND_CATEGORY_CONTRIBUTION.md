@@ -1,0 +1,5 @@
+# Closed-stop contribution with documented cash returns
+
+A single closed stop can use net register category figures only if every linked cash return is matched to one immutable source record, each category sums to the exact recorded refund, aggregate categories stay within each original receipt, and the linked drawers/totals reconcile. Existing direct food, labor, fee, and variance gates still apply. A manager must review a new digest derived from the exact scoped evidence before contribution appears. Missing, unverified, excessive, or oversized proof stays unknown.
+
+No new schema, inventory adjustment, tax remittance, provider, or refund write. Register contribution is an internal comparison, not profit or a cash settle/deposit. Documented receipt categories do not allocate returned materials to individual recipe items: per-item and cross-stop contribution remain withheld for refund-bearing stops. Zero-refund historical digests are unchanged. The existing verified refund category capability must be enabled for this single-stop path.

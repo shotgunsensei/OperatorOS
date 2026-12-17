@@ -15,27 +15,13 @@ concurrency:
 
 jobs:
   verify-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: phase21_disposable_only
-          POSTGRES_DB: operatoros_phase21_release
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d operatoros_phase21_release"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
       CI: "true"
       PARITY_DATABASE_IS_DISPOSABLE: "1"
       OPERATOROS_DETERMINISTIC_PROVIDER_MODE: "1"
-      DATABASE_URL: postgresql://postgres:phase21_disposable_only@127.0.0.1:5432/operatoros_phase21_release
+      DATABASE_URL: postgresql://postgres:phase21_disposable_only@127.0.0.1:55439/operatoros_phase21_release_test
       SESSION_SECRET: phase21-disposable-session-secret-only
       SSO_CODE_ENCRYPTION_SECRET: phase21-disposable-sso-encryption-secret-only
       SHARED_SECRET_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -90,10 +76,15 @@ jobs:
       - name: Install the pinned browser
         run: pnpm --dir apps/web exec playwright install --with-deps chromium
 
+      - name: Start isolated loopback PostgreSQL 16
+        env:
+          PGPASSWORD: phase21_disposable_only
+        run: bash scripts/ci/loopback-postgres.sh start 55439 operatoros_phase21_release_test
+
       - name: Capture the read-only migration plan
         run: |
           mkdir -p build/parity
-          pnpm db:plan > build/parity/migration-plan.json
+          node --import tsx apps/api/src/scripts/database-release.ts --plan > build/parity/migration-plan.json
 
       - name: Execute the fail-closed release contract
         run: pnpm verify:release
@@ -120,3 +111,8 @@ jobs:
             apps/web/playwright-report/**
             apps/web/test-results/**
             test-results/**
+
+
+      - name: Stop the isolated PostgreSQL cluster
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55439
