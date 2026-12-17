@@ -1325,7 +1325,25 @@ test('manager verifies the exact dated pickup work-list receipt on a phone ('+va
  await expect(seal.getByText(/Verify source documents .* No handoff is recorded/)).toBeVisible();
  await expect(seal.getByText('No verified frozen terms are attached to this case. Do not infer a handoff policy.')).toBeVisible();
  await seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'}).check();
- await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).check();
+ if(variant==='normal'){
+  const tag=seal.getByRole('searchbox',{name:'Filter by exact pickup tag'});
+  await tag.fill('WINDOW');
+  await expect(seal.getByText('No loaded pickups match these filters.')).toBeVisible();
+  await tag.fill(' window-lamp ');
+  await expect(seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'})).toBeVisible();
+  await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).toHaveCount(0);
+  await expect(seal.getByText('1 case selected · 1 hidden by filters')).toBeVisible();
+  await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).check();
+  await seal.getByRole('button',{name:'Clear pickup filters'}).click();
+  await expect(tag).toBeFocused();
+  await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).toBeChecked();
+  await expect(seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'})).toBeChecked();
+  await seal.getByLabel('Pickup evidence').selectOption('needs-evidence');
+  await expect(seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'})).toBeChecked();
+  await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).toHaveCount(0);
+  await expect(seal.getByText('2 cases selected · 1 hidden by filters')).toBeVisible();
+  expect(rows.filter(row=>row.kind==='pickup_window_receipt')).toHaveLength(0);
+ }else await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).check();
  await seal.getByLabel('Work-list evidence reference').fill(' window-phone-01 ');
  await seal.getByLabel('What remains unresolved?').fill('  Two dated original pickups still need follow-up.  ');
  await seal.getByRole('checkbox',{name:/reviewed these exact outstanding cases/i}).check();

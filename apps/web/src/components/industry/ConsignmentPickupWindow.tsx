@@ -58,10 +58,18 @@ function CaseEvidence({item}:{item:Case}){
 export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
   const [data,setData]=useState<Snapshot>(),[selected,setSelected]=useState<string[]>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
-  const inFlight=useRef(false);
+  const [tag,setTag]=useState(''),[evidence,setEvidence]=useState<'all'|'needs-evidence'>('all');
+  const inFlight=useRef(false),tagInput=useRef<HTMLInputElement>(null);
+  const exactTag=tag.trim().toUpperCase();
+  const visible=(data?.cases??[]).filter(item=>
+    (!exactTag||item.sku?.trim().toUpperCase()===exactTag)&&
+    (evidence==='all'||item.caseState!=='awaiting_handoff'||!item.terms||!item.noticeOn));
+  const selectedIds=new Set(selected),visibleIds=new Set(visible.map(item=>item.id));
+  const hiddenCount=selected.filter(id=>!visibleIds.has(id)).length;
+  function clearFilters(){setTag('');setEvidence('all');}
   async function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(inFlight.current)return;
-    inFlight.current=true;setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);
+    inFlight.current=true;setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);clearFilters();
     try{
       const form=new FormData(event.currentTarget);
       setData(await request<Snapshot>(tenantId,'?'+new URLSearchParams({through:String(form.get('through')??'')})));
@@ -104,8 +112,25 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
       {!data.cases.length?<p>No outstanding pickups in this boundary.</p>:
       <form aria-label="Seal pickup work-list review" onSubmit={seal} style={panel}>
         <p>Select up to eight cases, including any unresolved evidence you reviewed. This does not approve a handoff.</p>
-        {data.cases.map(item=><article key={item.id} style={panel}>
-          <label><input type="checkbox" checked={selected.includes(item.id)} disabled={busy||!canEdit||selected.length>=8&&!selected.includes(item.id)}
+        <label style={{display:'grid',gap:space.xs}}>Filter by exact pickup tag
+          <input ref={tagInput} type="search" value={tag} maxLength={64} autoComplete="off" autoCapitalize="none" spellCheck={false}
+            style={{minHeight:44,minWidth:0}} disabled={busy} onChange={event=>setTag(event.target.value)}
+            onKeyDown={event=>{if(event.key==='Enter')event.preventDefault();}}/>
+        </label>
+        <label style={{display:'grid',gap:space.xs}}>Pickup evidence
+          <select value={evidence} style={{minHeight:44,minWidth:0}} disabled={busy}
+            onChange={event=>setEvidence(event.target.value==='needs-evidence'?'needs-evidence':'all')}>
+            <option value="all">All loaded pickups</option>
+            <option value="needs-evidence">Missing notice or frozen terms</option>
+          </select>
+        </label>
+        {(tag||evidence!=='all')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
+          disabled={busy} onClick={()=>{clearFilters();tagInput.current?.focus();}}>Clear pickup filters</button>}
+        {visible.length===0&&<p role="status">No loaded pickups match these filters.</p>}
+        <p role="status">{selected.length} {selected.length===1?'case':'cases'} selected{hiddenCount>0?' · '+hiddenCount+' hidden by filters':''}</p>
+        {hiddenCount>0&&<p>Hidden selections are still included in the review. Clear the filters to see them.</p>}
+        {visible.map(item=><article key={item.id} style={panel}>
+          <label><input type="checkbox" checked={selectedIds.has(item.id)} disabled={busy||!canEdit||selected.length>=8&&!selectedIds.has(item.id)}
             onChange={e=>{const yes=e.target.checked;setSelected(rows=>yes?[...rows,item.id]:rows.filter(id=>id!==item.id));}}/>
             Review {item.sku??item.title}
           </label>
