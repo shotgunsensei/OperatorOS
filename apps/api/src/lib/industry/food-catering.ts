@@ -1,0 +1,119 @@
+import {sql} from 'drizzle-orm';
+import {db} from '../../db.js';
+import {cateringApproval,cateringSubtotal,type CateringApproval,type CateringInquiry} from './food-catering-shape.js';
+
+type Scope={tenant:string;actor:string};
+type Tx=Pick<typeof db,'execute'>;
+type Inquiry=CateringInquiry & {id:string;createdBy:string|null;createdAt:string|Date};
+type Quote=CateringApproval & {approvedBy:string|null;approvedAt:Date|string;subtotalCents:number};
+type Failure='CATERING_UNAVAILABLE'|'CATERING_CONFLICT'|'CATERING_TIMING'|'CATERING_TOTAL';
+export class FoodCateringError extends Error{
+  constructor(readonly code:Failure){super(code);}
+}
+const unavailable=()=>new FoodCateringError('CATERING_UNAVAILABLE');
+const conflict=()=>new FoodCateringError('CATERING_CONFLICT');
+async function authorize(tx:Tx,s:Scope){
+  const membership=(await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m
+    JOIN users u ON u.id=m.user_id AND u.status='active'
+    WHERE m.tenant_id=${s.tenant} AND m.user_id=${s.actor} AND m.role IN ('owner','admin','member')
+    FOR SHARE OF m,u`)).rows[0];
+  if(!membership)throw unavailable();
+  if(membership.role==='member'){
+    const grant=await tx.execute(sql`SELECT 1 FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+      WHERE a.tenant_id=${s.tenant} AND a.user_id=${s.actor} AND mod.slug='food-truck-ops'
+        AND mod.archived_at IS NULL AND a.access_level IN ('manager','module_admin') FOR SHARE OF a,mod`);
+    if(!grant.rows.length)throw unavailable();
+  }
+}
+export const authorizeFoodCatering=authorize;
+const inquiryColumns=sql`id,reference,service_at AS "serviceAt",headcount,created_by AS "createdBy",created_at AS "createdAt"`;
+const quoteColumns=sql`command_id AS "requestId",prep_due_at AS "prepDueAt",true AS "managerApproved",line_snapshot AS lines,
+  subtotal_cents AS "subtotalCents",approved_at AS "approvedAt",approved_by AS "approvedBy"`;
+const iso=(value:string|Date)=>new Date(value).toISOString();
+const inquiryView=(row:Inquiry)=>({...row,serviceAt:iso(row.serviceAt),createdAt:iso(row.createdAt)});
+function quoteView(row:Quote){
+  const approved=cateringApproval.parse({requestId:row.requestId,prepDueAt:iso(row.prepDueAt),managerApproved:row.managerApproved,lines:row.lines});
+  if(cateringSubtotal(approved.lines)!==row.subtotalCents)throw new Error('Catering snapshot does not reconcile');
+  return {...approved,subtotalCents:row.subtotalCents,approvedAt:iso(row.approvedAt),approvedBy:row.approvedBy};
+}
+
+export async function listFoodCatering(s:Scope,after?:string){
+  return db.transaction(async tx=>{
+    await authorize(tx,s);
+    const marker=after??null;
+    const rows=await tx.execute<Inquiry & {approved:boolean}>(sql`
+      WITH anchor AS (SELECT created_at,id FROM food_catering_inquiries WHERE tenant_id=${s.tenant} AND id=${marker}::uuid)
+      SELECT i.id,i.reference,i.service_at AS "serviceAt",i.headcount,i.created_by AS "createdBy",i.created_at AS "createdAt",
+        EXISTS(SELECT 1 FROM food_catering_quotes q WHERE q.tenant_id=i.tenant_id AND q.inquiry_id=i.id) AS approved
+      FROM food_catering_inquiries i WHERE i.tenant_id=${s.tenant}
+        AND (${marker}::uuid IS NULL OR (i.created_at,i.id)<(SELECT created_at,id FROM anchor))
+      ORDER BY i.created_at DESC,i.id DESC LIMIT 26
+    `);
+    if(marker&&!rows.rows.length){
+      const found=await tx.execute(sql`SELECT 1 FROM food_catering_inquiries WHERE tenant_id=${s.tenant} AND id=${marker}::uuid`);
+      if(!found.rows.length)throw unavailable();
+    }
+    const entries=rows.rows.slice(0,25).map(inquiryView);
+    return {entries,nextCursor:rows.rows.length>25?entries.at(-1)?.id??null:null};
+  });
+}
+export async function readFoodCatering(s:Scope,id:string){
+  return db.transaction(async tx=>{
+    await authorize(tx,s);
+    const inquiry=(await tx.execute<Inquiry>(sql`SELECT ${inquiryColumns} FROM food_catering_inquiries
+      WHERE tenant_id=${s.tenant} AND id=${id}::uuid`)).rows[0];
+    if(!inquiry)throw unavailable();
+    const quote=(await tx.execute<Quote>(sql`SELECT ${quoteColumns} FROM food_catering_quotes
+      WHERE tenant_id=${s.tenant} AND inquiry_id=${id}::uuid`)).rows[0];
+    const approved=quote?quoteView(quote):null;
+    const prepBrief=approved?{reference:inquiry.reference,headcount:inquiry.headcount,serviceAt:iso(inquiry.serviceAt),
+      dueAt:approved.prepDueAt,lines:approved.lines.map(({item,lane,quantity})=>({item,lane,quantity}))}:null;
+    return {inquiry:inquiryView(inquiry),quote:approved,prepBrief};
+  });
+}
+export async function recordFoodCateringInquiry(s:Scope,id:string,input:CateringInquiry){
+  return db.transaction(async tx=>{
+    await authorize(tx,s);
+    const saved=(await tx.execute<Inquiry>(sql`INSERT INTO food_catering_inquiries(tenant_id,id,reference,service_at,headcount,created_by)
+      SELECT ${s.tenant},${id}::uuid,${input.reference},${input.serviceAt}::timestamptz,${input.headcount},${s.actor}
+      WHERE ${input.serviceAt}::timestamptz>statement_timestamp()
+      ON CONFLICT DO NOTHING RETURNING ${inquiryColumns}`)).rows[0];
+    if(saved)return {created:true,value:inquiryView(saved)};
+    const prior=(await tx.execute<Inquiry>(sql`SELECT ${inquiryColumns} FROM food_catering_inquiries
+      WHERE tenant_id=${s.tenant} AND id=${id}::uuid`)).rows[0];
+    if(prior){
+      if(prior.createdBy!==s.actor||prior.reference!==input.reference||iso(prior.serviceAt)!==input.serviceAt||prior.headcount!==input.headcount)throw conflict();
+      return {created:false,value:inquiryView(prior)};
+    }
+    if((await tx.execute<{future:boolean}>(sql`SELECT ${input.serviceAt}::timestamptz>statement_timestamp() AS future`)).rows[0]?.future===false)
+      throw new FoodCateringError('CATERING_TIMING');
+    throw conflict();
+  });
+}
+export async function approveFoodCatering(s:Scope,id:string,input:CateringApproval){
+  return db.transaction(async tx=>{
+    await authorize(tx,s);
+    const inquiry=(await tx.execute<Inquiry>(sql`SELECT ${inquiryColumns} FROM food_catering_inquiries
+      WHERE tenant_id=${s.tenant} AND id=${id}::uuid FOR UPDATE`)).rows[0];
+    if(!inquiry)throw unavailable();
+    const prior=(await tx.execute<Quote>(sql`SELECT ${quoteColumns} FROM food_catering_quotes
+      WHERE tenant_id=${s.tenant} AND inquiry_id=${id}::uuid`)).rows[0];
+    if(prior){
+      const old=quoteView(prior);
+      if(old.approvedBy!==s.actor||old.requestId!==input.requestId||old.prepDueAt!==input.prepDueAt||
+        JSON.stringify(old.lines)!==JSON.stringify(input.lines))throw conflict();
+      return {created:false,value:old};
+    }
+    const subtotal=cateringSubtotal(input.lines);
+    if(subtotal===null)throw new FoodCateringError('CATERING_TOTAL');
+    const valid=(await tx.execute<{allowed:boolean}>(sql`SELECT ${input.prepDueAt}::timestamptz>statement_timestamp()
+      AND ${input.prepDueAt}::timestamptz<${iso(inquiry.serviceAt)}::timestamptz AS allowed`)).rows[0]?.allowed;
+    if(!valid)throw new FoodCateringError('CATERING_TIMING');
+    const saved=(await tx.execute<Quote>(sql`INSERT INTO food_catering_quotes
+      (tenant_id,inquiry_id,command_id,prep_due_at,line_snapshot,subtotal_cents,approved_by)
+      VALUES (${s.tenant},${id}::uuid,${input.requestId}::uuid,${input.prepDueAt}::timestamptz,
+        ${JSON.stringify(input.lines)}::jsonb,${subtotal},${s.actor}) ON CONFLICT DO NOTHING RETURNING ${quoteColumns}`)).rows[0];
+    if(!saved)throw conflict();
+    return {created:true,value:quoteView(saved)};
+  });
+}
