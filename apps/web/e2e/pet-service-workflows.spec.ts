@@ -3119,6 +3119,7 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
     visit('different-next','Different worker early day','2027-12-11','second'),
     visit('renewed-visit','Renewed worker visit','2027-12-12','renewal','pines-pet'),
     {...visit('arrived-renewal','Checked-in visit to finish','2027-12-13','renewal','pines-pet'),status:'arrived'},
+    {...visit('alternate-arrived','Second checked-in visit','2027-12-13','renewal','cedars-pet'),status:'arrived'},
     {...visit('archived','Archived worker visit','2027-12-11','first'),status:'completed'},
     visit('legacy-visit','Legacy visit','2027-12-10'),
   ]);
@@ -3149,8 +3150,18 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
   const arrived=agenda.getByRole('article',{name:'Checked-in visit to finish'});
   await expect(arrived).toBeVisible();
   await arrived.getByRole('button',{name:'Record completion'}).click();
+  const draft=arrived.getByRole('form',{name:'Complete visit'});
+  await draft.getByLabel('Follow-up for staff').fill('Unsaved visit follow-up');
   await expect(unfinished).toBeDisabled();
+  await expect(agenda.getByLabel('Agenda date')).toBeDisabled();
+  await expect(filter).toBeDisabled();
+  await expect(agenda.getByRole('combobox',{name:'Pet filter',exact:true})).toBeDisabled();
+  await expect(agenda.getByRole('button',{name:'Today',exact:true})).toBeDisabled();
+  await expect(agenda.getByRole('button',{name:'Show 7 days'})).toBeDisabled();
+  await expect(agenda.getByRole('article',{name:'Second checked-in visit'}).getByRole('button',{name:'Record completion'})).toBeDisabled();
+  await expect(draft.getByLabel('Follow-up for staff')).toHaveValue('Unsaved visit follow-up');
   await arrived.getByRole('button',{name:'Cancel'}).click();
+  await expect(agenda.getByLabel('Agenda date')).toBeEnabled();
   await unfinished.click();
   await agenda.getByRole('button',{name:'Today',exact:true}).click();
   await expect(agenda.getByRole('article',{name:'First worker visit'})).toBeVisible();

@@ -351,7 +351,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   function inspectRoomBooking(id:string,version:number,roomId:string,date:string){
     const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
       row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
-    if(!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
+    if(editingVisible||!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
     setEditing(null);setDay(date);setAgendaRange('day');setShowRecorded(true);setFinishingOnly(false);setAgendaStaff('');setAgendaPet('');
     setInspecting({id,version,roomId,date});
   }
@@ -445,6 +445,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
   async function book(event: FormEvent<HTMLFormElement>) {
     const f = fields(event);
+    if(editingVisible)return;
     const chosen = get(f, 'pet');
     if (!profiles.some(person => person.id === chosen)) return;
     try {
@@ -459,7 +460,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     try {
       await store.update(row, { status });
       if (status === 'cancelled' || status === 'no_show') setShowRecorded(true);
-      setEditing(null);
+      setEditing(current=>current?.id===row.id?null:current);
     } catch { /* Shared record operation reports error. */ }
   }
   async function moveVisit(event: FormEvent<HTMLFormElement>, row: Row) {
@@ -485,7 +486,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
     <div style={css.row}>
-      {canWrite && (profiles.length>0?<button style={buttonStyles.primary} type="button" disabled={!ready} aria-expanded={adding === 'visit'}
+      {canWrite && (profiles.length>0?<button style={buttonStyles.primary} type="button" disabled={!ready||editingVisible} aria-expanded={adding === 'visit'}
         onClick={()=>{clearGuide();if(adding==='visit')setAdding(null);else prepareBooking(pet?.id??'');}}>Book service</button>:
         <button ref={setupButton} style={{...buttonStyles.primary,minHeight:44}} type="button" disabled={!setupReady||!!guide}
           onClick={startFirstVisit}>Set up first visit</button>)}
@@ -531,7 +532,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       </div>
       <Field label="Service handoff (optional)"><textarea name="instruction" maxLength={600} style={css.input} /></Field>
       <p style={css.quiet}>The agenda checks saved visits for conflicts with the same pet or named staff member. Confirm staff availability separately. If you select a package, booking reserves one credit and completion uses it. No notification is sent.</p>
-      <div style={css.row}><button style={buttonStyles.primary} disabled={!ready}>Save appointment</button><button style={buttonStyles.secondary} type="button" onClick={() => setAdding(null)}>Cancel</button></div>
+      <div style={css.row}><button style={buttonStyles.primary} disabled={!ready||editingVisible}>Save appointment</button><button style={buttonStyles.secondary} type="button" onClick={() => setAdding(null)}>Cancel</button></div>
     </form>}
 
     <div style={css.grid}>
@@ -541,29 +542,30 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           <Field label="Find a visit"><input type="search" style={{...css.input,minHeight:44}} value={agendaSearch}
             maxLength={120} placeholder="Service, pet or household" disabled={editingVisible}
             onChange={event => setAgendaSearch(event.target.value)} /></Field>
-          <Field label="Agenda date"><input ref={agendaDateInput} style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setAgendaRange('day'); }} /></Field>
-          {(bookings.length > 0 || selectedStaff) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
+          <Field label="Agenda date"><input ref={agendaDateInput} style={css.input} type="date" value={day} disabled={editingVisible} onChange={event => { if (event.target.value) setDay(event.target.value); setAgendaRange('day'); }} /></Field>
+          {(bookings.length > 0 || selectedStaff) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} disabled={editingVisible} onChange={event => setAgendaStaff(event.target.value)}>
             <option value="">All staff</option>
             <option value={noLinkedStaffFilter}>No linked staff account</option>
             {staffFilterUnavailable && <option value={selectedStaff} disabled>Previously selected staff (no visits)</option>}
             {staffOptions.map(({key,label}) => <option key={key} value={key}>{label}</option>)}
           </select></Field>}
-          {(agendaPetOptions.length > 0 || petFilterUnavailable) && <Field label="Pet filter"><select style={{...css.input,minHeight:44}} value={agendaPet} onChange={event => setAgendaPet(event.target.value)}>
+          {(agendaPetOptions.length > 0 || petFilterUnavailable) && <Field label="Pet filter"><select style={{...css.input,minHeight:44}} value={agendaPet} disabled={editingVisible} onChange={event => setAgendaPet(event.target.value)}>
             <option value="">All pets</option>
             {petFilterUnavailable && <option value={agendaPet} disabled>Previously selected pet (no visits)</option>}
             {agendaPetOptions.map(({id,label}) => <option key={id} value={id}>{label}</option>)}
           </select></Field>}
         </div>
         <div style={css.row}>
-          <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} onClick={() => setAgendaRange(showAllDays ? 'day' : 'all')}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
-          <button type="button" style={buttonStyles.secondary} aria-pressed={agendaRange === 'week'} onClick={() => setAgendaRange(agendaRange === 'week' ? 'day' : 'week')}>Show 7 days</button>
-          <button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(localDate())}>Today</button>
-          {agendaRange==='day'&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous {finishingOnly?'check-in':'booked'} day: {previousBookedDay}</button>}
-          {agendaRange==='day'&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next {finishingOnly?'check-in':'booked'} day: {nextBookedDay}</button>}
+          <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} disabled={editingVisible} onClick={() => setAgendaRange(showAllDays ? 'day' : 'all')}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-pressed={agendaRange === 'week'} disabled={editingVisible} onClick={() => setAgendaRange(agendaRange === 'week' ? 'day' : 'week')}>Show 7 days</button>
+          <button type="button" style={buttonStyles.secondary} disabled={editingVisible} onClick={()=>jumpAgendaDate(localDate())}>Today</button>
+          {agendaRange==='day'&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} disabled={editingVisible} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous {finishingOnly?'check-in':'booked'} day: {previousBookedDay}</button>}
+          {agendaRange==='day'&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} disabled={editingVisible} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next {finishingOnly?'check-in':'booked'} day: {nextBookedDay}</button>}
           <button type="button" style={{...buttonStyles.secondary,minHeight:44}} aria-pressed={finishingOnly} disabled={editingVisible}
             onClick={()=>setFinishingOnly(value=>!value)}>Show check-ins to finish</button>
-          <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded&&!finishingOnly} disabled={finishingOnly} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded&&!finishingOnly} disabled={finishingOnly||editingVisible} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
+        {editingVisible&&<p style={css.quiet}>Save or cancel the open visit form before changing the agenda or opening another visit.</p>}
         {(weekDates.length > 0 || onlyUnlinkedStaff) && <p role="status" style={css.quiet}>
           {weekDates.length > 0 && <>Showing {weekDates[0]} through {weekDates.at(-1)}{onlyUnlinkedStaff ? '. ' : ''}</>}
           {onlyUnlinkedStaff && 'Name-only, unverified and unassigned visits are shown. This does not confirm staffing.'}
@@ -600,7 +602,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 {store.canManage&&<button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
                   onClick={()=>inspectEligibility({id:row.id,version:row.version,date:s(row,'date')})}>Review this visit’s eligibility</button>}
                 {(!row.data.workerQualificationId||store.canManage)&&<>
-                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
+                <button type="button" disabled={!ready||editingVisible} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Cancel this visit? It will stay in the visit history.')) void changeVisit(row, 'cancelled'); }}>Cancel visit</button>
                 </>}
@@ -609,9 +611,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}
               {canWrite && row.status === 'arrived' && <div style={css.row}>
-                <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button>
+                <button type="button" disabled={!ready||editingVisible} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button>
                 {careDraft.trusted(row)&&!(editing?.id===row.id&&editing.kind==='complete')&&
-                  <button type="button" disabled={!ready||store.refreshRequired||careDraft.checking} style={buttonStyles.secondary}
+                  <button type="button" disabled={!ready||editingVisible||store.refreshRequired||careDraft.checking} style={buttonStyles.secondary}
                     onClick={()=>{setEditing({id:row.id,kind:'complete'});void careDraft.restart(row);}}>Check for a saved checklist</button>}
               </div>}
               {canWrite && row.status === 'booked' && editing?.id === row.id && editing.kind === 'move' && <form key={row.version} style={css.day} aria-label="Reschedule visit" onSubmit={event => void moveVisit(event, row)}>
@@ -773,7 +775,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
       <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
-      <PetRoomUsageReport store={store} defaultDay={day} onInspect={inspectRoomBooking}/>
+      <PetRoomUsageReport store={store} defaultDay={day} onInspect={editingVisible?undefined:inspectRoomBooking}/>
       <PetVisitTimeReview key={'visit-time-review:'+tenantId} tenantId={tenantId} store={store} defaultDay={day} canWrite={canWrite}/>
       <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
       <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
