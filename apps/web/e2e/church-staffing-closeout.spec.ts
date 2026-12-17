@@ -78,7 +78,7 @@ async function checkStaffingSeal(page:Page,recovery:SealOutcome){
     if(url.pathname===path+'/staffing-closeout/held/follow-up'){
       writes.push(route.request().postDataJSON());
       return route.fulfill({status:201,json:{followup:{id:'saved-gap',roleId:basis.roleId,roleVersion:basis.roleVersion,
-        ownerUserId:'persisted-verified-adult-account',due:'2027-12-07',ownerChoice:{linkId:owner.linkId,linkVersion:owner.linkVersion,rosterVersion:owner.rosterVersion}}}});
+        ownerUserId:'00000000-0000-4000-a000-000000000001',status:'assigned',version:1,due:'2027-12-07',ownerChoice:{linkId:owner.linkId,linkVersion:owner.linkVersion,rosterVersion:owner.rosterVersion}}}});
     }
     if(route.request().method()!=='GET')throw new Error('No source record should be altered.');
     return route.abort();

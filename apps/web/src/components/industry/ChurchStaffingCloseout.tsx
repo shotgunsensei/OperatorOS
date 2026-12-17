@@ -11,7 +11,7 @@ const states={
   'no-arrival-record':'Confirmed, no arrival recorded',
   'unmatched-arrival':'Earlier or unmatched arrival evidence',
 } as const;
-type Summary={serviceId:string;serviceVersion:number;title:string;date:string;time:string;closedAt:string;archiveId:string;
+type Summary={serviceId:string;serviceVersion:number;title:string;date:string;time:string;closedAt:string;archiveId:string;sourceDigest?:string;
   rows:Array<{roleId:string;roleVersion:number;role:string;state:keyof typeof states;arrivalId:string|null}>;orphanedReceiptCount:number};
 type StaffingFilter='all'|'gaps'|keyof typeof states;
 type Preview={summary:Summary;digest:string};
@@ -21,6 +21,24 @@ type OwnerOption=OwnerChoice&{name:string;team:string};
 type Handoff={ownerChoice?:OwnerChoice;id:string;roleId:string;roleVersion:number;ownerUserId:string;due:string;status:'assigned'|'acknowledged'|'completed';version:number};
 const sameChoice=(a:OwnerChoice|undefined,b:OwnerChoice)=>a?.linkId===b.linkId&&a.linkVersion===b.linkVersion&&a.rosterVersion===b.rosterVersion;
 const ownerPin=({linkId,linkVersion,rosterVersion}:OwnerOption):OwnerChoice=>({linkId,linkVersion,rosterVersion});
+const identified=(value:unknown)=>typeof value==='string'&&value.length>0&&value.length<=128;
+function sameCloseout(current:Sealed|undefined,original:Sealed){
+  const v=current?.summary,p=original.summary;
+  return current?.id===original.id&&current.digest===original.digest&&current.sealedAt===original.sealedAt&&!!v&&
+    v.serviceId===p.serviceId&&v.serviceVersion===p.serviceVersion&&v.archiveId===p.archiveId&&v.sourceDigest===p.sourceDigest&&
+    v.title===p.title&&v.date===p.date&&v.time===p.time&&v.closedAt===p.closedAt&&v.orphanedReceiptCount===p.orphanedReceiptCount&&
+    Array.isArray(v.rows)&&v.rows.length===p.rows.length&&v.rows.every((row,i)=>{
+      const before=p.rows[i];
+      return !!row&&row.roleId===before.roleId&&row.roleVersion===before.roleVersion&&row.role===before.role&&
+        row.state===before.state&&row.arrivalId===before.arrivalId;
+    });
+}
+function matchesAssignment(value:Handoff|undefined,line:Summary['rows'][number],due:string,choice:OwnerChoice|null,ownerUserId:string){
+  return identified(value?.id)&&!!value&&value.roleId===line.roleId&&value.roleVersion===line.roleVersion&&
+    identified(value.ownerUserId)&&value.status==='assigned'&&value.version===1&&value.due===due&&
+    (choice?sameChoice(value.ownerChoice,choice):value.ownerUserId===ownerUserId&&!value.ownerChoice);
+}
+
 const base='/api/modules/church-ops/industry-operations/staffing-closeout';
 class CloseoutResponseError extends Error{
   constructor(readonly status:number,message:string){super(message);}
@@ -115,19 +133,45 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     const ownerUserId=String(fields.get('owner')??'').trim(),due=String(fields.get('due'));
     const choice=selected?ownerPin(selected):null;
     if(!choice&&!ownerUserId)return;
+    const original=sealed;
     void run(async()=>{
       setMessage('');setVerified(false);
-      const {followup}=await request<{followup:Handoff}>('/follow-up',{
-        ...basis,...(choice?{ownerChoice:choice}:{ownerUserId}),due,adultStaffVerified:true,confirmed:true,
-      });
-      if(!followup?.id||followup.roleId!==line.roleId||followup.roleVersion!==line.roleVersion||
-        (choice?!sameChoice(followup.ownerChoice,choice):followup.ownerUserId!==ownerUserId||!!followup.ownerChoice)||followup.due!==due){
-        setSealed(null);setHandoffs([]);setDraft(null);clearOwnerLookup();
+      const clearUnverified=()=>{setSealed(null);setHandoffs([]);setDraft(null);clearOwnerLookup();};
+      function accept(followup:Handoff,recovered:boolean){
+        setHandoffs(existing=>[...existing.filter(row=>row.id!==followup.id),followup]);
+        setMessage((recovered?'Verified the retained private staffing follow-up · ':'Private staffing follow-up recorded · ')+followup.id);
+        setDraft(null);clearOwnerLookup();
+      }
+      let direct:{followup?:Handoff};
+      try{
+        direct=await request<{followup?:Handoff}>('/follow-up',{
+          ...basis,...(choice?{ownerChoice:choice}:{ownerUserId}),due,adultStaffVerified:true,confirmed:true,
+        });
+      }catch(error){
+        if(error instanceof CloseoutResponseError&&error.status>=400&&error.status<500&&error.status!==408){
+          if([401,403,404,409].includes(error.status))clearUnverified();
+          throw error;
+        }
+        try{
+          const fresh=await request<{receipt?:Sealed;followups?:Handoff[]}>('?serviceVersion='+original.summary.serviceVersion);
+          if(!sameCloseout(fresh.receipt,original)||!Array.isArray(fresh.followups)||fresh.followups.length>250)
+            throw new Error('Different closeout proof.');
+          const matches=fresh.followups.filter(task=>task?.roleId===line.roleId);
+          if(matches.length!==1||!matchesAssignment(matches[0],line,due,choice,ownerUserId))
+            throw new Error('Different staffing assignment.');
+          accept(matches[0],true);
+          return;
+        }catch{
+          clearUnverified();
+          throw new Error('Could not verify this exact retained staffing follow-up. Load staff closeout evidence again; no assignment was retried.');
+        }
+      }
+      const followup=direct?.followup;
+      if(!followup||!matchesAssignment(followup,line,due,choice,ownerUserId)){
+        clearUnverified();
         throw new Error('Could not confirm the reviewed role, owner and due date. Load staff closeout evidence again before assigning.');
       }
-      setHandoffs(existing=>[...existing.filter(row=>row.id!==followup.id),followup]);
-      setMessage('Private staffing follow-up recorded · '+followup.id);
-      setDraft(null);clearOwnerLookup();
+      accept(followup,false);
     });
   }
   const asked=sealed?.summary??review?.summary;

@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-for(const mismatch of ['none','owner','due'] as const){
+for(const mismatch of ['none','owner','due','lost','lost-different-archive'] as const){
 test('390px staffing closeout checks private follow-up receipt: '+mismatch,async({page})=>{
   const origin='http://127.0.0.1:41967',tenant='church-staffing-closeout-synthetic';
   const path='/api/modules/church-ops/industry-operations';
@@ -18,7 +18,7 @@ test('390px staffing closeout checks private follow-up receipt: '+mismatch,async
       {roleId:'room',roleVersion:3,role:'Stage manager',state:'no-arrival-record',arrivalId:null},
     ]};
   const digest='f'.repeat(64),final={id:'sealed-staffing',summary,digest,sealedAt:'2027-12-05T15:01:00Z'};
-  let saved=true,commits=0;
+  let saved=true,commits=0,reads=0;
   const handoff={id:'private-followup',roleId:'room',roleVersion:3,ownerUserId:'00000000-0000-4000-a000-000000000001',
     due:'2027-12-06',status:'assigned',version:1};
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -39,13 +39,16 @@ test('390px staffing closeout checks private follow-up receipt: '+mismatch,async
     if(url.pathname===path+'/staffing-closeout/held'){
       expect(route.request().method()).toBe('GET');expect(url.searchParams.get('serviceVersion')).toBe('4');
       expect(route.request().headers()['x-tenant-id']).toBe(tenant);
-      return route.fulfill({json:saved?{receipt:final,followups:commits?[handoff]:[]}:{review:{summary,digest}}});
+      reads++;
+      const receipt=commits&&mismatch==='lost-different-archive'?{...final,summary:{...summary,archiveId:'unrelated-archive'}}:final;
+      return route.fulfill({json:saved?{receipt,followups:commits?[handoff]:[]}:{review:{summary,digest}}});
     }
     if(url.pathname===path+'/staffing-closeout/held/follow-up'){
       expect(route.request().method()).toBe('POST');
       expect(route.request().postDataJSON()).toEqual({closeoutId:'sealed-staffing',closeoutDigest:digest,roleId:'room',roleVersion:3,
         ownerUserId:handoff.ownerUserId,due:handoff.due,adultStaffVerified:true,confirmed:true});
       saved=true;commits++;
+      if(mismatch==='lost'||mismatch==='lost-different-archive')return route.abort('failed');
       const followup=mismatch==='owner'?{...handoff,ownerUserId:'00000000-0000-4000-a000-000000000099'}:
         mismatch==='due'?{...handoff,due:'2027-12-08'}:handoff;
       return route.fulfill({status:201,json:{followup}});
@@ -76,6 +79,18 @@ test('390px staffing closeout checks private follow-up receipt: '+mismatch,async
   await form.getByLabel('Recorded follow-up date').fill(handoff.due);
   await form.getByRole('checkbox').check();
   await submit.click();
+  if(mismatch==='lost'||mismatch==='lost-different-archive'){
+    if(mismatch==='lost'){
+      await expect(page.getByText('Verified the retained private staffing follow-up · private-followup',{exact:true})).toBeVisible({timeout:3500});
+      await expect(desk).toContainText('Private follow-up assigned · Due 2027-12-06');
+      await expect(form).toHaveCount(0);
+    }else{
+      await expect(page.getByRole('alert')).toContainText('Could not verify this exact retained staffing follow-up',{timeout:3500});
+      await expect(page.getByText(/Verified the retained private staffing follow-up/)).toHaveCount(0);
+      await expect(page.getByText(/Private follow-up assigned/)).toHaveCount(0);
+    }
+    expect(commits).toBe(1);expect(reads).toBe(2);return;
+  }
   if(mismatch!=='none'){
     await expect(page.getByRole('alert')).toContainText('Load staff closeout evidence again',{timeout:2500});
     await expect(page.getByText(/Private staffing follow-up recorded/)).toHaveCount(0);
