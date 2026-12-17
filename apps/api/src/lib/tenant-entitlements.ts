@@ -328,6 +328,7 @@ export async function resolveTenantModuleAccess(
   userId: string,
   tenantId: string,
   moduleId: string,
+  options?:{requireTenantGrants?:true},
 ): Promise<TenantModuleAccessDecision> {
   const [user, tenant, module] = await Promise.all([
     getUserRow(userId),
@@ -382,7 +383,7 @@ export async function resolveTenantModuleAccess(
     };
   }
 
-  if (hasPlatformAdminAuthority(user) && !isIndependentToolModuleSlug(module.slug)) {
+  if (!options?.requireTenantGrants && hasPlatformAdminAuthority(user) && !isIndependentToolModuleSlug(module.slug)) {
     return {
       tenantId,
       moduleSlug: module.slug,
@@ -714,13 +715,14 @@ export async function requireTenantModuleAccess(
   request: FastifyRequest,
   tenantId: string,
   moduleId: string,
+  options?:{requireTenantGrants?:true},
 ): Promise<TenantModuleAccessDecision> {
   const user = (request as any).user as UserRow | undefined;
   if (!user) {
     throw new TenantEntitlementError(401, 'AUTH_REQUIRED', 'Authentication required');
   }
 
-  const decision = await resolveTenantModuleAccess(user.id, tenantId, moduleId);
+  const decision = await resolveTenantModuleAccess(user.id, tenantId, moduleId, options);
   if (!decision.hasAccess) throw accessErrorFor(decision);
 
   (request as any).tenantModuleAccessLevel = decision.accessLevel;

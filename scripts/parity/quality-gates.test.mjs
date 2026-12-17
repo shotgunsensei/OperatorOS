@@ -290,6 +290,14 @@ test('local browser configs pin Chromium to direct loopback resolution and prese
   assert.match(runner, /OPERATOROS_APPS_URL: 'https:\/\/app\.operatoros\.net\/'/u);
 });
 
+test('ordinary browser release suite includes the Food Truck stop register freshness checks', () => {
+  const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts', 'parity', 'run-browser-tests.mjs'), 'utf8');
+  const ordinary = runner.split("if (suite === 'e2e' || suite === 'all') {")[1]?.split('const focusedPattern =')[0];
+  assert.ok(ordinary, 'the ordinary browser test list must exist');
+  assert.equal(ordinary.split("'e2e/food-stop-register-ledger-component.spec.ts'").length, 2,
+    'the Food Truck stop register fixture must be queued exactly once');
+});
+
 test('API aggregate does not inherit the production-artifact provider opt-in', () => {
   const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts', 'parity', 'run-api-tests.mjs'), 'utf8');
   assert.match(runner, /delete env\.OPERATOROS_DETERMINISTIC_PROVIDER_MODE/u);
@@ -405,4 +413,20 @@ test('clean tool-release proof runs after disposable reset and before shared int
   assert.match(proof, /assert.equal\(rows\[0\]\?\.tables, 0/);
   assert.equal((proof.match(/await applyOperatorOSDatabaseRelease\(\)/g) ?? []).length, 2);
   assert.equal((proof.match(/await verifyOperatorOSDatabaseRelease\(\)/g) ?? []).length, 2);
+});
+
+test('six industry workflow databases remain required by the release gate', () => {
+  const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts/parity/run-integration-tests.mjs'), 'utf8');
+  const required = [
+    'test/food-register-station-api.test.ts',
+    'test/industry-consignment-property-integration.test.ts',
+    'test/church-free-events-integration.test.ts',
+    'test/permit-crew-dispatch-routes.test.ts',
+    'test/disposable/property-vendor-closeout-http.test.ts',
+    'test/industry-food-pet-workflows.test.ts',
+  ];
+  const verifyAt = runner.indexOf("['db:verify']");
+  assert.ok(verifyAt >= 0);
+  for (const path of required) assert.ok(runner.indexOf("'" + path + "'") > verifyAt, path);
+  assert.match(runner, /requiredTestExitCode\(result.status, summary\)/u);
 });
