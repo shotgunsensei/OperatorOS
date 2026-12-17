@@ -178,7 +178,14 @@ test.describe('Phase 49 TorqueShed route application', () => {
       if (url.includes('/api/modules/torqueshed/')) torqueApiCalls.push(new URL(url).pathname);
     };
     page.on('response', capture);
-    await page.goto(`${WEB}/billing/credits`, { waitUntil: 'networkidle' });
+    const [browserStatus] = await Promise.all([
+      page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/modules/torqueshed/torque-assist/status' &&
+        response.request().method() === 'GET' && response.ok()),
+      page.goto(`${WEB}/billing/credits`, { waitUntil: 'networkidle' }),
+    ]);
+    const readyFixtureStatus = await browserStatus.json();
+    expect(readyFixtureStatus.purchaseReadiness).toMatchObject({ ready: true, providerMode: 'test' });
     page.off('response', capture);
     expect(torqueApiCalls.some(path => path.endsWith('/token-ledger'))).toBeTruthy();
     expect(torqueApiCalls.some(path => path.endsWith('/torque-assist/status'))).toBeTruthy();
@@ -197,16 +204,15 @@ test.describe('Phase 49 TorqueShed route application', () => {
     await diagnosticPicker.selectOption('');
     await expect(diagnosticPicker).toHaveValue('');
     await expect(roadside).toBeDisabled();
-    // A mocked disabled provider must not be presented as a working sandbox.
-    const statusPath = '**/api/modules/torqueshed/torque-assist/status';
+    // Replay the signed fixture response with only readiness disabled. Node's
+    // route.fetch does not use Chromium's disposable exact-host DNS mapping.
+    const statusPath = `${WEB}/api/modules/torqueshed/torque-assist/status`;
     await page.route(statusPath, async (route) => {
-      const response = await route.fetch();
-      const payload = await response.json();
-      await route.fulfill({ response, json: {
-        ...payload,
-        payments: { ...payload.payments, state: 'disabled' },
+      await route.fulfill({ status: 200, json: {
+        ...readyFixtureStatus,
+        payments: { ...readyFixtureStatus.payments, state: 'disabled' },
         purchaseReadiness: {
-          ...payload.purchaseReadiness, ready: false, providerMode: 'disabled',
+          ...readyFixtureStatus.purchaseReadiness, ready: false, providerMode: 'disabled',
           code: 'TORQUE_PAYMENT_PROVIDER_DISABLED',
           userMessage: 'Credit checkout is unavailable. Nothing will be charged.',
         },
