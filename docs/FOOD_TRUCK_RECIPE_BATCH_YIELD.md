@@ -1,0 +1,4 @@
+# Food Truck recipe batch yield
+When publishing a recipe, enter the number of identical menu items produced by a batch (1–1,000) and each ingredient's measured amount for the whole batch. All amounts must divide evenly into whole base units per menu item. If they do not, choose a supported whole-unit recipe; the register will not round or convert. Previous recipes default to a yield of one. The history displays both the saved yield and exact per-menu-item or whole-batch quantities.
+
+Publishing a recipe does not make a batch or move stock. For an eligible paid register order, the existing version-pinned deduction uses the exact **per-menu-item** quantity from the recipe selected when the order was accepted. Held orders keep their original recipe. Offline cash, skipped deductions, and refunds retain their existing stock behavior.

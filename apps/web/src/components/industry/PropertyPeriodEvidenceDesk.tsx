@@ -1,0 +1,181 @@
+'use client';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {checkJournalDraft} from './property-journal-draft';
+import {getActiveTenantId} from '@/lib/auth';
+type Source={date:string;cents:number;receipt:string};
+type Vendor=Source&{id:string};
+type QueueState='source-changed'|'reviewed'|'independent-manager-needed'|'ready-for-review';
+type Choice={id:string;reviewedAt:string|null;vendorDate:string;vendorCents:number;reviewState:QueueState};
+type Choices={coverage:'ready-to-record'|'already-in-packets'|'no-current-verified-vendor';assessment:Source;sources:Vendor[];packets:Choice[]};
+type Packet={id:string;evidence:{assessment:Source;vendor:Source};proposalHash:string;reviewHash:string|null;sourceCurrent:boolean;canReview:boolean;vendorSourceId:string|null};
+type Original={id:string;reviewId:string;verificationHash:string;verifiedAt:string;occurredOn:string;amountCents:number};
+const queueLabel:Record<QueueState,string>={'source-changed':'Historical only: exact evidence changed','reviewed':'Independently reviewed',
+ 'independent-manager-needed':'Your draft: another manager must review','ready-for-review':'Ready for your independent review'};
+type Props={tenantId:string;unitId:string;reviewId:string;effectiveOn:string;isCurrent:()=>boolean};
+const root='/api/modules/hoa-property-management/period-evidence-packets';
+const safe=(value:string)=>encodeURIComponent(value);
+function JournalWorksheet({allowed}:{allowed:()=>boolean}){
+ const [result,setResult]=useState<ReturnType<typeof checkJournalDraft>|null>(null);
+ function validate(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();if(!allowed()){setResult(null);return;}
+  const form=new FormData(event.currentTarget);
+  const line=(side:string)=>({fund:String(form.get(side+'Fund')??''),label:String(form.get(side+'Label')??''),amount:String(form.get(side+'Amount')??'')});
+  setResult(checkJournalDraft(line('Debit'),line('Credit')));
+ }
+ return <section aria-label="Local journal draft worksheet">
+  <h3>Local journal draft worksheet</h3>
+  <p>Enter both sides from your own records. No opening balance is provided or inferred. Balanced here only means the two amounts match. Nothing is saved or posted, and this is not a bookkeeper approval.</p>
+  <form onSubmit={validate} onChange={()=>setResult(null)} onReset={()=>setResult(null)}>
+   {['Debit','Credit'].map(side=><fieldset key={side} style={{minWidth:0}}><legend>{side}</legend>
+    <label>{side} fund <select name={side+'Fund'} required defaultValue=""><option value="">Choose a fund</option><option value="operating">Operating</option><option value="reserve">Reserve</option></select></label><br/>
+    <label>{side} account label <input name={side+'Label'} required maxLength={60} autoComplete="off" style={{maxWidth:'100%'}}/></label><br/>
+    <label>{side} amount (USD) <input name={side+'Amount'} required maxLength={10} inputMode="decimal" autoComplete="off" style={{maxWidth:'100%'}}/></label>
+   </fieldset>)}
+   <button type="submit">Check draft balance</button>{' '}<button type="reset">Clear local worksheet</button>
+  </form>
+  {result&&allowed()&&(result.ok?<p role="status">Balanced draft: {result.amountCents} cents on each side in {result.fund}. Not saved or posted.</p>:<p role="alert">{result.error}</p>)}
+ </section>;
+}
+export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,effectiveOn,isCurrent}:Props){
+ const [month,setMonth]=useState(effectiveOn.slice(0,7));
+ const [choices,setChoices]=useState<Choices|null>(null);
+ const [selected,setSelected]=useState('');
+ const [packet,setPacket]=useState<Packet|null>(null);
+ const [original,setOriginal]=useState<Original|null>(null);
+ const [error,setError]=useState(''),[result,setResult]=useState(''),[busy,setBusy]=useState(false);
+ const ref=useRef<AbortController|null>(null),pending=useRef<{id:string;key:string}|null>(null);
+ useEffect(()=>()=>ref.current?.abort(),[tenantId,unitId,reviewId]);
+ function clear(){ref.current?.abort();setOriginal(null);setError('');setResult('');setBusy(false);}
+ function begin(){clear();const c=new AbortController();ref.current=c;setBusy(true);return c;}
+ const path=(id:string)=>'/'+safe(unitId)+'/'+safe(id);
+ async function request<T>(signal:AbortSignal,path:string,body?:unknown,urlRoot=root):Promise<T>{
+  if(!isCurrent()||getActiveTenantId()!==tenantId)throw 403;
+  const res=await fetch(urlRoot+path,{signal,cache:'no-store',redirect:'error',credentials:'same-origin',
+   method:body?'PUT':'GET',headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},
+   ...(body?{body:JSON.stringify(body)}:{})});
+  if(!isCurrent()||getActiveTenantId()!==tenantId)throw 403;
+  if(!res.ok)throw res.status;
+  const data=await res.json() as T;
+  if(!isCurrent()||getActiveTenantId()!==tenantId)throw 403;
+  return data;
+ }
+ function failed(e:unknown,signal:AbortSignal){
+  if(signal.aborted)return;
+  if(e===401||e===403||e===404){setChoices(null);setPacket(null);setSelected('');pending.current=null;}
+  setError(e===409?'The period or source changed, or the write conflicted. Reload sources or retry the exact proposal.':
+   'Could not confirm this exact evidence packet.');
+ }
+ async function available(signal:AbortSignal){
+  const data=await request<Choices>(signal,'/source-choices/'+safe(unitId)+'/'+safe(reviewId)+'?month='+safe(month));
+  if(!signal.aborted)setChoices(data);
+ }
+ async function load(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();setChoices(null);setPacket(null);setSelected('');
+  const c=begin();
+  try{await available(c.signal);}catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ async function open(id:string,signal:AbortSignal){
+  const saved=await request<Packet>(signal,path(id));if(!signal.aborted)setPacket(saved);
+ }
+ async function choose(id:string){
+  setPacket(null);
+  if(!id)return;
+  const c=begin();try{await open(id,c.signal);}catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ async function propose(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();
+  const fields=new FormData(event.currentTarget),vendor=choices?.sources.find(row=>row.id===selected);
+  if(!vendor||!choices||fields.get('scope')!=='on')return;
+  const body={month,assessmentId:reviewId,vendorEvidenceId:vendor.id,assessmentSeal:choices.assessment.receipt,
+   vendorSeal:vendor.receipt,limitedEvidenceConfirmed:true};
+  const key=JSON.stringify(body);
+  if(!pending.current||pending.current.key!==key)pending.current={id:crypto.randomUUID(),key};
+  const id=pending.current.id,c=begin();
+  try{
+   await request(c.signal,path(id),body);
+   if(c.signal.aborted)return;
+   pending.current=null;
+   await open(id,c.signal);await available(c.signal);
+   if(!c.signal.aborted)setResult('Evidence packet recorded. An independent manager must review it.');
+  }catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ async function openOriginal(){
+  const selectedPacket=packet;
+  if(!selectedPacket?.sourceCurrent||!selectedPacket.vendorSourceId||busy)return;
+  const c=begin();
+  try{
+   const sourceId=selectedPacket.vendorSourceId;
+   const loaded=await request<{reference:Original}>(c.signal,'/'+safe(sourceId),undefined,'/api/modules/hoa-property-management/vendor-historical-refs');
+   const latest=await request<Packet>(c.signal,path(selectedPacket.id));
+   if(c.signal.aborted)return;
+   setPacket(latest);
+   const entry=loaded.reference;
+   if(!latest.sourceCurrent||latest.vendorSourceId!==sourceId||latest.proposalHash!==selectedPacket.proposalHash||
+     !entry?.verifiedAt||entry.id!==sourceId||
+     entry.verificationHash!==latest.evidence.vendor.receipt||entry.occurredOn!==latest.evidence.vendor.date||
+     entry.amountCents!==latest.evidence.vendor.cents){
+    setError('This exact historical vendor source is no longer verified for the packet. Nothing was opened.');
+    return;
+   }
+   setOriginal(entry);
+  }catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ async function review(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();
+  const fields=new FormData(event.currentTarget),selectedPacket=packet;
+  if(!selectedPacket?.canReview||fields.get('scope')!=='on')return;
+  const c=begin();
+  try{
+   await request(c.signal,path(selectedPacket.id)+'/review',{proposalHash:selectedPacket.proposalHash,independentScopeConfirmed:true});
+   await open(selectedPacket.id,c.signal);await available(c.signal);
+   if(!c.signal.aborted)setResult('Independent evidence review recorded. No period was closed.');
+  }catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ if(!isCurrent())return null;
+ return <section aria-label="Selected unit period evidence" style={{display:'grid',gap:9,minWidth:0,overflowWrap:'anywhere'}}>
+  <h2>Selected unit period evidence</h2>
+  <p>One assessment reference and one vendor reference. Not a balance, month close, or payment verification.</p>
+  <form onSubmit={event=>void load(event)}>
+   <label>Completed month (UTC)<input type="month" required value={month} disabled={busy}
+     onChange={event=>{clear();setMonth(event.target.value);setChoices(null);setSelected('');setPacket(null);pending.current=null;}}
+     style={{display:'block',maxWidth:'100%'}}/></label>
+   <div><button type="submit" disabled={busy}>Find verified sources for this unit</button></div>
+  </form>
+  {error&&<p role="alert">{error}</p>}{result&&<p role="status">{result}</p>}
+  {choices&&<p>Selected assessment evidence: {choices.assessment.date}; {choices.assessment.cents} cents.</p>}
+  {choices?.sources.length?<form onSubmit={event=>void propose(event)} style={{display:'grid',gap:8}}>
+   <label>Verified same-unit vendor reference<select required value={selected} disabled={busy}
+     onChange={event=>{clear();setSelected(event.target.value);setPacket(null);pending.current=null;}} style={{display:'block',width:'100%'}}>
+    <option value="">Select one exact reference</option>
+    {choices.sources.map(row=><option key={row.id} value={row.id}>{row.date} · {row.cents} cents · {row.id.slice(-6)}</option>)}
+   </select></label>
+   <label><input type="checkbox" name="scope" required/> Freeze these two references only. This is not a financial posting.</label>
+   <div><button type="submit" disabled={busy||!selected}>Record limited evidence packet</button></div>
+  </form>:choices&&<p>{choices.coverage==='already-in-packets'?
+    'All currently verified vendor references for this selection already have a packet. Open an existing packet below.':
+    'No current verified same-unit vendor reference for this completed month. No packet can be recorded.'}</p>}
+  {!!choices?.packets.length&&<label>Open existing packet<select value={packet?.id??''} disabled={busy}
+     onChange={event=>void choose(event.target.value)} style={{display:'block',width:'100%'}}>
+   <option value="">Select a recorded packet</option>
+   {choices.packets.map(row=><option key={row.id} value={row.id}>{row.vendorDate} · {row.vendorCents} cents · {queueLabel[row.reviewState]??(row.reviewedAt?'Independently reviewed':'Awaiting independent review')} · {row.id.slice(-6)}</option>)}
+  </select></label>}
+  {packet&&<>
+   <p>{packet.reviewHash?'Independently reviewed evidence packet.':'Evidence packet awaiting independent review.'}</p>
+   <p>Assessment {packet.evidence.assessment.cents} cents; vendor reference {packet.evidence.vendor.cents} cents. These are separate evidence amounts.</p>
+   {!packet.sourceCurrent&&<p>Current evidence could not be reverified. This receipt remains historical.</p>}
+   {packet.sourceCurrent&&packet.vendorSourceId&&<button type="button" disabled={busy} onClick={()=>void openOriginal()}>Open exact vendor evidence</button>}
+   {original&&<section aria-label="Original verified vendor reference">
+    <h3>Original verified vendor reference</h3>
+    <p>Historical evidence dated {original.occurredOn}; {original.amountCents} cents. Not proof of bank settlement.</p>
+    <p>Native closeout reference: {original.reviewId}</p>
+    <p>Independent verification receipt: {original.verificationHash}</p>
+   </section>}
+   {!busy&&packet.sourceCurrent&&packet.reviewHash&&isCurrent()&&getActiveTenantId()===tenantId&&
+    <JournalWorksheet key={JSON.stringify([tenantId,unitId,reviewId,packet.id,packet.reviewHash])} allowed={()=>isCurrent()&&getActiveTenantId()===tenantId}/>}
+   {packet.canReview&&<form onSubmit={event=>void review(event)}>
+    <label><input name="scope" type="checkbox" required/> I verified both frozen references and the scope independently.</label>
+    <div><button type="submit" disabled={busy}>Review exact evidence packet</button></div>
+   </form>}
+  </>}
+ </section>;
+}
