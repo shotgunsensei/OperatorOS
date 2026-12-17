@@ -5,16 +5,19 @@ export type PreventiveNativeOrder={workOrderId:string;unitId:string};
 type Row=PreventiveNativeOrder&{dueOn:string;sourceDigest:string;workState?:string;verifiedCorrection?:boolean};
 type Review={status:string;sourceDigest:string|null;receipt:Row|null;workState:string|null;canCreate:boolean};
 type Archive={receipts:Row[];more:boolean};
+const workId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const digestId=/^[a-f0-9]{64}$/;
+const nativeStates=['reported','assigned','scheduled','awaiting_acceptance','accepted'];
 const labels:Record<string,string>={eligible:'Exact occurrence is due','unit-unavailable':'Managed unit no longer available',
  'occurrence-changed':'The schedule moved to another occurrence','not-due':'This occurrence is not due yet',
  'internal-review-hold':'A future internal review hold is still active'};
-export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,onOpenOrder}:{tenantId:string;planId:string;dueOn:string;onOpenOrder?:(order:PreventiveNativeOrder)=>void}){
+export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,unitId,onOpenOrder}:{tenantId:string;planId:string;dueOn:string;unitId:string|null;onOpenOrder?:(order:PreventiveNativeOrder)=>void}){
  const root='/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId);
  const suffix='/occurrences/'+encodeURIComponent(dueOn);
  const [review,setReview]=useState<Review|null>(null),[archive,setArchive]=useState<Archive|null>(null);
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [archiveDate,setArchiveDate]=useState(''),[archiveError,setArchiveError]=useState(''),[archiveBusy,setArchiveBusy]=useState(false);
- const archiveScope=JSON.stringify([tenantId,planId,dueOn]);
+ const archiveScope=JSON.stringify([tenantId,planId,dueOn,unitId]);
  const currentArchiveScope=useRef(archiveScope);currentArchiveScope.current=archiveScope;
  const archivedRequest=useRef<AbortController|null>(null);
  useEffect(()=>{
@@ -33,7 +36,7 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
    const fresh=await request<Review>(c.signal,'/occurrences/'+encodeURIComponent(chosen));
    if(c.signal.aborted||currentArchiveScope.current!==archiveScope||getActiveTenantId()!==tenantId)return;
    const r=fresh?.receipt,uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-   if(!r||r.dueOn!==chosen||!['eligible','occurrence-changed'].includes(fresh.status)||fresh.canCreate!==false||
+   if(!r||r.dueOn!==chosen||r.unitId!==unitId||!['eligible','occurrence-changed'].includes(fresh.status)||fresh.canCreate!==false||
       typeof r.workOrderId!=='string'||!uuid.test(r.workOrderId)||typeof r.unitId!=='string'||!uuid.test(r.unitId)||
       typeof r.sourceDigest!=='string'||!(/^[a-f0-9]{64}$/).test(r.sourceDigest)||
       (fresh.status==='eligible'&&fresh.sourceDigest!==r.sourceDigest)||
@@ -52,20 +55,51 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
   if(!response.ok)throw response.status;
   return await response.json() as T;
  }
+ const matchesReceipt=(receipt:Row|null|undefined,day:string,digest?:string)=>
+  !!receipt&&receipt.unitId===unitId&&receipt.dueOn===day&&workId.test(receipt.workOrderId)&&
+  digestId.test(receipt.sourceDigest)&&(digest===undefined||receipt.sourceDigest===digest);
  async function run(digest?:string){
-  active.current?.abort();const c=new AbortController();active.current=c;setBusy(true);setNotice('');setError('');
+  if(digest&&active.current)return;
+  active.current?.abort();
+  const c=new AbortController();active.current=c;setBusy(true);setNotice('');setError('');
+  const scoped=()=>!c.signal.aborted&&getActiveTenantId()===tenantId&&currentArchiveScope.current===archiveScope;
   try{
-   if(digest)await request(c.signal,suffix,{sourceDigest:digest,internalOrderConfirmed:true});
-   const view=await request<Review>(c.signal,suffix);
-   const history=await request<Archive>(c.signal,'/history');
-   if(!c.signal.aborted){setReview(view);setArchive(history);if(digest)setNotice('Internal work order recorded. Not assigned or dispatched.');}
+   let direct:Row|null=null;
+   if(digest){
+    try{
+     const receipt=await request<Row>(AbortSignal.any([c.signal,AbortSignal.timeout(8000)]),suffix,
+      {sourceDigest:digest,internalOrderConfirmed:true});
+     if(matchesReceipt(receipt,dueOn,digest))direct=receipt;
+    }catch(cause){
+     if(c.signal.aborted||[400,401,403,404,409].includes(Number(cause)))throw cause;
+    }
+   }
+   if(!scoped())return;
+   const view=await request<Review>(AbortSignal.any([c.signal,AbortSignal.timeout(8500)]),suffix);
+   if(!scoped())return;
+   if(digest&&(!matchesReceipt(view?.receipt,dueOn,digest)||view.canCreate!==false||
+      (direct&&view.receipt?.workOrderId!==direct.workOrderId)||
+      (view.status==='eligible'&&view.sourceDigest!==digest)||
+      !['eligible','occurrence-changed'].includes(view.status)||!nativeStates.includes(view.workState??'')))throw Error('unconfirmed');
+   if(!view||typeof view.canCreate!=='boolean'||(view.receipt&&!matchesReceipt(view.receipt,dueOn)))throw Error('unconfirmed');
+   setReview(view);
+   if(digest)setNotice(direct?(view.workState==='reported'?'Internal work order recorded. Not assigned or dispatched.':
+    'Internal work order confirmed. Current status is shown below.'):'Verified the retained internal work order. No request was repeated.');
+   try{
+    const history=await request<Archive>(AbortSignal.any([c.signal,AbortSignal.timeout(8500)]),'/history');
+    if(scoped())setArchive({...history,receipts:history.receipts.filter(r=>matchesReceipt(r,r.dueOn))});
+   }catch{
+    if(scoped()){setArchive(null);setError('The work order history could not be loaded. Refresh to check the archive.');}
+   }
   }catch(status){
-   if(c.signal.aborted)return;
+   if(!scoped())return;
    setReview(null);setArchive(null);
-   setError(status===409?'The occurrence or hold changed. Refresh this exact schedule.':'The scoped work order could not be confirmed.');
-  }finally{if(!c.signal.aborted)setBusy(false);}
+   setError(status===409?'The occurrence or hold changed. Refresh this exact schedule.':
+    digest?'This exact work order could not be verified. Refresh the occurrence before recording another order.':
+    'The scoped work order could not be confirmed.');
+  }finally{if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}}
  }
- useEffect(()=>{void run();return()=>active.current?.abort();},[tenantId,planId,dueOn]);
+ useEffect(()=>{void run();return()=>active.current?.abort();},[tenantId,planId,dueOn,unitId]);
  async function openExact(row:Row){
   if(!onOpenOrder||busy||archivedRequest.current)return;
   active.current?.abort();const c=new AbortController();active.current=c;setBusy(true);setNotice('');setError('');
@@ -75,16 +109,16 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
    const receipt=fresh.receipt;
    if(!receipt||receipt.workOrderId!==row.workOrderId||receipt.unitId!==row.unitId||
       receipt.sourceDigest!==row.sourceDigest||receipt.dueOn!==row.dueOn||
-      !fresh.workState||fresh.workState==='work-order-unavailable')throw 404;
+      !matchesReceipt(receipt,row.dueOn,row.sourceDigest)||!nativeStates.includes(fresh.workState??''))throw 404;
    onOpenOrder({workOrderId:receipt.workOrderId,unitId:receipt.unitId});
   }catch{
    if(!c.signal.aborted){setReview(null);setArchive(null);setError('This exact native work order is no longer available. Refresh the preventive plan.');}
   }finally{if(!c.signal.aborted)setBusy(false);}
  }
- const mayOpen=(state:string|null|undefined)=>Boolean(onOpenOrder&&state&&state!=='work-order-unavailable');
+ const mayOpen=(state:string|null|undefined)=>Boolean(onOpenOrder&&nativeStates.includes(state??''));
  function confirm(event:FormEvent<HTMLFormElement>){
   event.preventDefault();
-  if(!busy&&!archivedRequest.current&&review?.canCreate&&review.sourceDigest&&new FormData(event.currentTarget).get('confirmed')==='on')void run(review.sourceDigest);
+  if(unitId&&!busy&&!archivedRequest.current&&review?.status==='eligible'&&review.canCreate&&review.sourceDigest&&digestId.test(review.sourceDigest)&&new FormData(event.currentTarget).get('confirmed')==='on')void run(review.sourceDigest);
  }
  return <section aria-label="Preventive occurrence work order" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <h3>Internal work order for {dueOn}</h3>
@@ -92,7 +126,7 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
   <div><button type="button" disabled={busy||archiveBusy} onClick={()=>void run()}>Refresh work order evidence</button></div>
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {review&&<p>{labels[review.status]??'Occurrence not verified'}.</p>}
-  {review?.canCreate&&<form onSubmit={confirm}>
+  {unitId&&review?.status==='eligible'&&review.canCreate&&review.sourceDigest&&digestId.test(review.sourceDigest)&&<form onSubmit={confirm}>
    <label><input type="checkbox" name="confirmed" required/> I verified this exact current scheduled occurrence.</label>
    <div><button type="submit" disabled={busy||archiveBusy}>Record one internal work order</button></div>
   </form>}

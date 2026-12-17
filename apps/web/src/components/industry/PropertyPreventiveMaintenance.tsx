@@ -208,7 +208,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       {queue?.workOrderPilotAvailable===true&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={orderPlan===plan.id}
           onClick={()=>setOrderPlan(orderPlan===plan.id?null:plan.id)}>Review internal work order</button>
-        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} onOpenOrder={onOpenOrder}/>}
+        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} unitId={plan.unitId} onOpenOrder={onOpenOrder}/>}
       </div>}
       {exceptionsEnabled&&plan.timing!=='blocked'&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={exceptionPlan===plan.id}

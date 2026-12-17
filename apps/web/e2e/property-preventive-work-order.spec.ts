@@ -27,7 +27,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
         const [order,setOrder]=useState(null);
         if(${JSON.stringify(nativeOnly==='batch'||nativeOnly==='correction')}&&!order)return <PropertyPreventiveMaintenance tenantId={tenantId} onOpenOrder={setOrder}/>;
         return (${JSON.stringify(nativeOnly===true)}||order)?<PropertyOperations tenantId={tenantId} canWrite preventiveOrder={order}/>:
-          <PropertyPreventiveWorkOrderDesk tenantId={tenantId} planId={${JSON.stringify(planId)}} dueOn="2026-02-10" onOpenOrder={setOrder}/>;
+          <PropertyPreventiveWorkOrderDesk tenantId={tenantId} planId={${JSON.stringify(planId)}} dueOn="2026-02-10" unitId={${JSON.stringify(unitId)}} onOpenOrder={setOrder}/>;
       }
       createRoot(document.getElementById('root')!).render(<Fixture/>);`,
     loader:'tsx',
@@ -404,4 +404,42 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
  expect(writes).toHaveLength(2);
  expect(writes[0]).toEqual(writes[1]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+for(const scenario of ['lost','wrong-unit','archive-failed'])test('390px next preventive work order receipt '+scenario,async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const dueOn='2026-02-10',digest='a'.repeat(64),wrongUnit=randomUUID();
+ const receipt={workOrderId:randomUUID(),dueOn,unitId,sourceDigest:digest};
+ let writes=0,reads=0,committed=false;
+ await installBundle(context,({path,method,body,headers})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='/history')return scenario==='archive-failed'&&committed?{status:503}:
+    {status:200,body:{receipts:[],more:false}};
+  if(path!=='/occurrences/'+dueOn)return {status:404};
+  if(method==='PUT'){
+   writes++;committed=true;
+   expect(body).toEqual({sourceDigest:digest,internalOrderConfirmed:true});
+   return scenario==='lost'?{status:502,abort:true}:{status:201,body:{...receipt,unitId:scenario==='wrong-unit'?wrongUnit:unitId}};
+  }
+  reads++;
+  return {status:200,body:{status:'eligible',sourceDigest:digest,
+    receipt:committed?{...receipt,unitId:scenario==='wrong-unit'?wrongUnit:unitId}:null,workState:committed?'reported':null,canCreate:!committed}};
+ });
+ await page.goto(origin+'/portal');
+ await page.getByRole('checkbox',{name:/I verified this exact current/}).check();
+ await page.getByRole('button',{name:'Record one internal work order'}).click();
+ if(scenario==='lost'){
+  await expect(page.getByRole('status')).toContainText('Verified the retained internal work order');
+  await expect(page.getByText(/Native work state: reported/)).toBeVisible();
+ }else if(scenario==='archive-failed'){
+  await expect(page.getByRole('status')).toContainText('Internal work order recorded.');
+  await expect(page.getByRole('alert')).toContainText('history could not be loaded');
+  await expect(page.getByRole('button',{name:'Open linked work order'})).toBeVisible();
+ }else{
+  await expect(page.getByRole('alert')).toContainText('This exact work order could not be verified');
+  await expect(page.getByText(/Internal work order recorded/)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Open linked work order'})).toHaveCount(0);
+ }
+ await expect(page.getByRole('button',{name:'Record one internal work order'})).toHaveCount(0);
+ expect(writes).toBe(1);expect(reads).toBe(2);
 });
