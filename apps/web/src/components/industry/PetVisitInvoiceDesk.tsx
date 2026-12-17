@@ -1,7 +1,8 @@
 'use client';
 
-import {useState,type CSSProperties,type FormEvent} from 'react';
+import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {getActiveTenantId} from '@/lib/auth';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -87,6 +88,8 @@ function reviewInvoiceEvidence(records:Row[],invoice:Row){
 }
 function EvidenceDesk({invoice,store,canWrite,ready}:{invoice:Row;store:Store;canWrite:boolean;ready:boolean}){
   const [event,setEvent]=useState<Event>('payment'),[sourceId,setSourceId]=useState(''),[error,setError]=useState('');
+  const [preparing,setPreparing]=useState(false),[notice,setNotice]=useState('');
+  const pending=useRef(false);
   const records=store.records.filter(row=>row.kind==='visit_invoice_evidence'&&row.data.invoiceId===invoice.id)
     .sort((left,right)=>Number(left.data.sequence)-Number(right.data.sequence));
   const reviewed=reviewInvoiceEvidence(records,invoice);
@@ -102,7 +105,8 @@ function EvidenceDesk({invoice,store,canWrite,ready}:{invoice:Row;store:Store;ca
   }
   async function record(change:FormEvent<HTMLFormElement>){
     change.preventDefault();
-    if(!usable||!canWrite||store.working||!reviewed||records.length>=100)return;
+    if(!usable||!canWrite||store.working||pending.current||!reviewed||records.length>=100||getActiveTenantId()!==invoice.tenantId)return;
+    setNotice('');
     const node=change.currentTarget,fields=new FormData(node),amountCents=toCents(get(fields,'amount'));
     const externalReference=get(fields,'reference'),externalDate=get(fields,'date');
     if(!fields.has('verified')||!Number.isSafeInteger(amountCents)||amountCents<1||amountCents>20000000||
@@ -121,14 +125,28 @@ function EvidenceDesk({invoice,store,canWrite,ready}:{invoice:Row;store:Store;ca
       setError('A reversal requires the original '+money(source.amount)+' amount.');return;
     }
     setError('');
+    pending.current=true;setPreparing(true);
     const reference=node.elements.namedItem('reference');
     if(reference instanceof HTMLInputElement)reference.value='';
     try{
+      const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([
+        'pet-invoice-ref-v1',invoice.tenantId,externalReference.toLowerCase(),
+      ])));
+      const referenceDigest=Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
+      if(getActiveTenantId()!==invoice.tenantId||!node.isConnected)throw new Error('Workspace changed.');
+      const sourcePaymentId=event==='payment'?null:sourceId;
+      const verify=(saved:Row)=>saved.kind==='visit_invoice_evidence'&&saved.tenantId===invoice.tenantId&&
+        saved.data.event===event&&saved.data.amountCents===amountCents&&saved.data.externalDate===externalDate&&
+        saved.data.sourcePaymentId===sourcePaymentId&&saved.data.referenceDigest===referenceDigest&&
+        !('externalReference' in saved.data)&&typeof saved.data.recordedAt==='string'&&Number.isFinite(Date.parse(saved.data.recordedAt))&&
+        Boolean(reviewInvoiceEvidence([...records,saved],invoice));
       await store.create({kind:'visit_invoice_evidence',status:'recorded',title:evidenceLabel[event],data:{invoiceId:invoice.id,
         invoiceVersion:invoice.version,event,amountCents,externalDate,externalReference,
-        sourcePaymentId:event==='payment'?null:sourceId,externalEvidenceVerified:true}});
-      node.reset();setEvent('payment');setSourceId('');
+        sourcePaymentId,externalEvidenceVerified:true}},verify);
+      if(getActiveTenantId()!==invoice.tenantId||!node.isConnected)return;
+      node.reset();setEvent('payment');setSourceId('');setNotice('Verified the retained historical evidence. No funds were moved.');
     }catch{setError('No evidence was confirmed. Check the current invoice and existing references before retrying.');}
+    finally{pending.current=false;setPreparing(false);}
   }
   return <section aria-label="Historical external invoice evidence" style={css.panel}>
     <strong>Historical external invoice evidence</strong>
@@ -152,8 +170,9 @@ function EvidenceDesk({invoice,store,canWrite,ready}:{invoice:Row;store:Store;ca
       <label style={css.label}>Opaque external reference<input name="reference" autoComplete="off" maxLength={40} style={css.input} required/></label>
       <p>Use the external transaction reference, not a customer name, phone, account or card number.</p>
       <label><input name="verified" type="checkbox" required/> I verified the exact amount, date and reference in the external record.</label>
-      <button type="submit" style={buttonStyles.primary} disabled={!usable||store.working||records.length>=100||event!=='payment'&&!payments.some(source=>source.row.id===sourceId)}>Record historical evidence</button>
+      <button type="submit" style={buttonStyles.primary} disabled={!usable||preparing||store.working||records.length>=100||event!=='payment'&&!payments.some(source=>source.row.id===sourceId)}>Record historical evidence</button>
       {error&&<p role="alert">{error}</p>}
+      {notice&&<p role="status">{notice}</p>}
     </form>}
   </section>;
 }

@@ -1,6 +1,7 @@
 import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
+import {createHash} from 'node:crypto';
 
 const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
@@ -20,15 +21,29 @@ const refund=receipt('refund-a',2,'refund',1500,payment.id);
 const intact=receipt('untouched',3,'payment',2000,null);
 const reversed=receipt('was-reversed',4,'payment',1000,null);
 const reversal=receipt('reverse-a',5,'reversal',1000,reversed.id);
-for(const scenario of ['eligible','contradictory'] as const){
+for(const scenario of ['eligible','contradictory','wrong-receipt'] as const){
  test('390px Pet invoice offers only eligible historical adjustment sources: '+scenario,async({page})=>{
   await page.setViewportSize({width:390,height:844});
-  const records=[invoice,payment,refund,intact,reversed,scenario==='eligible'?reversal:{...reversal,data:{...reversal.data,amountCents:900}}];
+  const records=[invoice,payment,refund,intact,reversed,scenario==='contradictory'?{...reversal,data:{...reversal.data,amountCents:900}}:reversal];
   const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';
     import {PetVisitInvoiceDesk} from './src/components/industry/PetVisitInvoiceDesk';
     localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
     const root=document.querySelector('main');root.dataset.writes='0';
-    createRoot(root).render(<PetVisitInvoiceDesk store={{canManage:true,records:${JSON.stringify(records)},create:async(input)=>{root.dataset.writes=String(Number(root.dataset.writes)+1);root.dataset.source=input.data.sourcePaymentId;}}} canWrite ready/>);`,
+    const expected=${JSON.stringify({...receipt('new-reversal',6,'reversal',2000,intact.id),data:{
+     ...receipt('new-reversal',6,'reversal',2000,intact.id).data,externalDate:'2026-01-08',recordedAt:'2026-12-17T12:00:00.000Z',
+     referenceDigest:createHash('sha256').update(JSON.stringify(['pet-invoice-ref-v1',tenant,'external_fixture'])).digest('hex')}})};
+    createRoot(root).render(<PetVisitInvoiceDesk store={{canManage:true,records:${JSON.stringify(records)},create:async(input,verify)=>{
+     root.dataset.writes=String(Number(root.dataset.writes)+1);root.dataset.source=input.data.sourcePaymentId;
+     if(typeof verify==='function'){
+      root.dataset.exact=String(verify(expected));
+      root.dataset.wrongDigest=String(verify({...expected,data:{...expected.data,referenceDigest:'a'.repeat(64)}}));
+      root.dataset.wrongSource=String(verify({...expected,data:{...expected.data,sourcePaymentId:'unrelated-payment'}}));
+      root.dataset.wrongInvoice=String(verify({...expected,data:{...expected.data,invoiceVersion:3}}));
+     }
+     const saved=${JSON.stringify(scenario)}==='wrong-receipt'?{...expected,data:{...expected.data,referenceDigest:'a'.repeat(64)}}:expected;
+     if(typeof verify==='function'&&!verify(saved))throw Error('Unconfirmed save.');
+     return saved;
+    }}} canWrite ready/>);`,
    loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'pet-invoice-evidence-sources.js',
    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',
    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
@@ -67,6 +82,18 @@ for(const scenario of ['eligible','contradictory'] as const){
    await record.click();
    await expect(page.locator('main')).toHaveAttribute('data-source',intact.id);
    await expect(page.locator('main')).toHaveAttribute('data-writes','1');
+   await expect(page.locator('main')).toHaveAttribute('data-exact','true');
+   for(const attribute of ['data-wrong-digest','data-wrong-source','data-wrong-invoice'])
+    await expect(page.locator('main')).toHaveAttribute(attribute,'false');
+   if(scenario==='wrong-receipt'){
+    await expect(desk.getByRole('alert')).toContainText('No evidence was confirmed.');
+    await expect(desk.getByRole('status')).toHaveCount(0);
+    await expect(event).toHaveValue('reversal');
+    await expect(desk.getByLabel('Opaque external reference')).toHaveValue('');
+   }else{
+    await expect(desk.getByRole('status')).toContainText('Verified the retained historical evidence.');
+    await expect(event).toHaveValue('payment');
+   }
   }
  });
 }
