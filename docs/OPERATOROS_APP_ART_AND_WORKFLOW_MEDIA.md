@@ -3,3 +3,10 @@
 The app identity registry maps 33 products to a distinct 16:9 editorial hero, a separately optimized discovery thumbnail, and a compact local mark. TradeFlowKit and TechDeck retain their established marks. Pool Hall retains assets for its direct route, not a Secondary Modules entry. The assets are original brand illustrations, not product screenshots. Images are decorative where adjacent headings already identify the product. Hero and thumbnail byte budgets are checked in tests.
 
 Keep artwork out of repetitive detail screens. On an entry screen, place the next action before introductory media. Keep screenshots and short demonstrations separate from marketing artwork: use actual screens captured with synthetic records, add captions or a transcript, avoid autoplay, and never imply that a practice screen is a live provider action. Suggested first captures: TradeFlowKit dispatch to invoice, TechDeck runbook opened from ScriptOps, CallCommand rehearsal, OutCall practice callback, and SnapProofOS template to mobile evidence. No videos are shipped by this change.
+
+
+## TradeFlowKit Workday guide
+
+The optional Workday queue guide uses three lossless WebP crops of the actual dashboard component, rendered with synthetic permit, visit, and invoice records. Capture source: `apps/web/e2e/tradeflowkit-workday-component.spec.ts` on the `c48cfc610e3f6ce4a67fd8b2b9d913c23ad63a66` workday baseline. The fixture deliberately denies its first finance read and returns the synthetic invoice after the user clicks **Retry financial data**. The outage and restored cards are distinct captures; neither imitates live provider or customer activity.
+
+From `apps/web`, run `pnpm exec playwright test -c playwright.tradeflowkit-workday.config.ts`. The delivery-outage test saves the three element crops under `test-results/tradeflowkit-workday/`. Preserve each crop's natural dimensions and convert to lossless WebP when replacing the served assets in `public/media/operatoros/workflows/tradeflowkit/`. Keep all actionable copy in the adjacent captions. The disclosure test verifies the served images decode and are not requested before the guide opens.

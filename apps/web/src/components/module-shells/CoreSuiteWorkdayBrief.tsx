@@ -5,6 +5,7 @@ import { ArrowRight, CheckCircle2, Repeat2 } from 'lucide-react';
 import type { WorkdayBrief } from '@/lib/core-suite-workday';
 import styles from './CoreSuiteWorkdayBrief.module.css';
 import CoreSuiteSection from './CoreSuiteSection';
+import TradeFlowKitWorkdayGuide from './TradeFlowKitWorkdayGuide';
 
 export default function CoreSuiteWorkdayBrief({
   moduleId,
@@ -100,6 +101,7 @@ export default function CoreSuiteWorkdayBrief({
       {guided && brief.actions.length > 3 && <CoreSuiteSection title={`${brief.actions.length - 3} more priorities`} testId={`${moduleId}-more-priorities`}>
         <ol className={styles.actions} start={4} aria-label="More ranked actions">{brief.actions.slice(3).map((action, index) => renderAction(action, index + 3))}</ol>
       </CoreSuiteSection>}
+      {moduleId === 'tradeflowkit' && brief.state !== 'setup' && <TradeFlowKitWorkdayGuide />}
       {moduleId === 'tradeflowkit' && brief.state !== 'setup' && <CoreSuiteSection title="Workday indicators" description="See the totals behind today’s priorities." testId="tradeflowkit-workday-indicators">
         {metrics}
       </CoreSuiteSection>}

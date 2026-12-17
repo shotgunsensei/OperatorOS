@@ -442,3 +442,41 @@
     display: none;
   }
 }
+
+.tradeflowGuide {
+  border: 1px solid var(--workday-border);
+  border-radius: 8px;
+  background: var(--workday-surface);
+  min-width: 0;
+}
+
+.tradeflowGuide summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  color: var(--workday-text);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
+}
+
+.tradeflowGuide summary::-webkit-details-marker { display: none; }
+.tradeflowGuide summary:focus-visible { outline: 2px solid var(--workday-accent); outline-offset: 2px; }
+.tradeflowGuide[open] summary svg { transform: rotate(180deg); }
+.tradeflowGuideBody { padding: 0 14px 16px; color: var(--workday-muted); }
+.tradeflowGuideBody > p { margin: 0 0 8px; font-size: 12px; }
+.tradeflowGuideBody ol { display: grid; gap: 16px; margin: 0; padding-inline-start: 24px; }
+.tradeflowGuide li { min-width: 0; }
+.tradeflowGuide figure { display: grid; align-items: start; gap: 10px; margin: 0; }
+.tradeflowGuide figcaption { display: grid; gap: 3px; font-size: 13px; line-height: 1.45; }
+.tradeflowGuide figcaption strong { color: var(--workday-text); }
+.tradeflowGuide img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
+
+@media (min-width: 820px) {
+  .tradeflowGuide figure { grid-template-columns: minmax(0, 1fr) minmax(0, 374px); }
+}
