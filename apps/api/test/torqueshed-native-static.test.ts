@@ -12,13 +12,21 @@ test('native CI database is explicitly disposable and passes the real target gua
   const workflow = read('.github/workflows/torqueshed-native.yml');
   const contracts = workflow.match(/  contracts:\r?\n([\s\S]*?)(?=\r?\n  android-device:)/u)?.[1];
   assert.ok(contracts, 'native contract job must exist');
-  const databaseName = contracts.match(/^\s+POSTGRES_DB:\s*(\S+)\s*$/mu)?.[1];
+  const start = contracts.match(/^\s+run: bash scripts\/ci\/loopback-postgres\.sh start ([0-9]+) ([a-z0-9_]+)\s*$/mu);
+  assert.ok(start, 'native contract must create its own PostgreSQL process');
+  const [, databasePort, databaseName] = start;
   const databaseUrl = contracts.match(/^\s+DATABASE_URL:\s*(\S+)\s*$/mu)?.[1];
   const disposable = contracts.match(/^\s+PARITY_DATABASE_IS_DISPOSABLE:\s*["']?(1)["']?\s*$/mu)?.[1];
   const { assertDisposableDatabaseEnvironment } = await import('../../../scripts/parity/lib/database.mjs');
   const target = assertDisposableDatabaseEnvironment({ DATABASE_URL: databaseUrl, PARITY_DATABASE_IS_DISPOSABLE: disposable });
   assert.equal(target.database, databaseName, 'test pool and service must target the same disposable database');
-  assert.ok(contracts.includes(`pg_isready -U postgres -d ${databaseName}`));
+  assert.equal(new URL(databaseUrl!).port, databasePort, 'test pool must use the proven loopback port');
+  assert.ok(contracts.includes(`bash scripts/ci/loopback-postgres.sh stop ${databasePort}`));
+  const bootstrap = read('scripts/ci/loopback-postgres.sh');
+  assert.match(bootstrap, /--auth=scram-sha-256/);
+  assert.match(bootstrap, /-h 127\.0\.0\.1 -p \$port -c unix_socket_directories/);
+  assert.match(bootstrap, /host\(inet_server_addr\(\)\)/);
+  assert.match(bootstrap, /grep -Fx "\$database\|127\.0\.0\.1\|127\.0\.0\.1\|\$port"/);
 });
 
 test('Phase 29 active native product is Expo Router and never imports migration evidence', () => {
@@ -38,7 +46,7 @@ test('native security, offline, association, and release gates are explicit', ()
   assert.match(read('apps/torqueshed-native/src/lib/api.ts'), /refreshInFlightByAccessToken/); assert.match(read('apps/torqueshed-native/src/lib/api.ts'), /validateRefreshResult/);
   assert.match(rootLayout, /if \(!auth\.session\)/); assert.match(rootLayout, /resume this route/);
   assert.match(server, /tsn_a_/); assert.match(server, /resolveTenantModuleAccess/); assert.match(server, /timingSafeEqual/); assert.match(server, /revokeTorqueShedNativeRefreshToken/);
-  assert.match(read('apps/api/src/lib/database-release-contract.ts'), /releaseVersion:\s*(?:4[9]|[5-9][0-9])/);
+  assert.ok(Number(read('apps/api/src/lib/database-release-contract.ts').match(/^\s*releaseVersion:\s*(\d+)\s*,\s*$/mu)?.[1] ?? 0) >= 49, 'cumulative database release must be v49 or later');
   assert.match(read('apps/web/src/app/.well-known/apple-app-site-association/route.ts'), /TORQUESHED_IOS_TEAM_ID/);
   assert.match(read('apps/web/src/app/.well-known/assetlinks.json/route.ts'), /TORQUESHED_ANDROID_SHA256_CERT_FINGERPRINT/);
   assert.doesNotMatch(read('apps/torqueshed-native/app.config.ts'), /YOUR_|PLACEHOLDER|REPLACE_ME|0000000000|AA:AA:AA/i);
