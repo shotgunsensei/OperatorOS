@@ -216,3 +216,48 @@ test('390px issue evidence refuses stale input and reloads the same active timel
  expect(writes).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px manager filters duplicate issue names by exact unit and stage without losing open evidence',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const units=[{id:randomUUID(),name:'Synthetic Pines · A-11'},{id:randomUUID(),name:'Synthetic Pines · B-17'}];
+ const first={id:randomUUID(),unitId:units[0].id,title:'Patio rail',dueOn:'2027-01-09',revision:2,status:'routed'};
+ const next={...first,id:randomUUID(),unitId:units[1].id};
+ const archived={...next,id:randomUUID(),status:'reviewed'};
+ const other={...next,id:randomUUID(),title:'Check exterior lighting'};
+ const records=[first,next,archived,other],opened:string[]=[];
+ let requests=0;
+ await installBundle(context,({path,method,headers})=>{
+  requests++;
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  expect(method).toBe('GET');
+  if(path==='/routing-options')return {status:200,body:{units,officers:[]}};
+  if(path==='')return {status:200,body:{issues:records}};
+  opened.push(path);
+  const current=records.find(row=>path==='/'+row.id);
+  return current?{status:200,body:{current,canRoute:false,canAdd:true,canResolve:false}}:{status:404};
+ });
+ await openFixture(page);
+ const select=page.getByRole('combobox',{name:'Open existing issue',exact:true});
+ await expect(select.locator('option[value="'+first.id+'"]')).toContainText('A-11');
+ await expect(select.locator('option[value="'+next.id+'"]')).toContainText('B-17');
+ await select.selectOption(first.id);
+ await page.getByLabel('Evidence notes').fill('Keep this unsaved observation.');
+ await page.getByLabel('Find issues by title').fill('PATIO');
+ await page.getByLabel('Filter issues by unit').selectOption(units[1].id);
+ await page.getByLabel('Filter issues by stage').selectOption('routed');
+ await expect(page.getByText('The open issue is outside these filters.')).toBeVisible({timeout:3500});
+ await expect(select).toHaveValue(first.id);
+ await expect(page.getByLabel('Evidence notes')).toHaveValue('Keep this unsaved observation.');
+ await expect(select.locator('option[value="'+next.id+'"]')).toHaveCount(1);
+ await expect(select.locator('option[value="'+archived.id+'"]')).toHaveCount(0);
+ await expect(select.locator('option[value="'+other.id+'"]')).toHaveCount(0);
+ expect(requests).toBe(3);
+ expect(opened).toEqual(['/'+first.id]);
+ await page.getByLabel('Find issues by title').fill('missing');
+ await expect(page.getByText('No loaded issues match these filters.')).toBeVisible();
+ await page.getByLabel('Find issues by title').fill('patio');
+ await select.selectOption(next.id);
+ await expect(page.getByRole('region',{name:'Selected issue timeline'})).toBeVisible();
+ expect(opened).toEqual(['/'+first.id,'/'+next.id]);
+ expect(requests).toBe(4);
+});

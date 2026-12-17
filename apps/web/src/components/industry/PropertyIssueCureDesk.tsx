@@ -38,6 +38,9 @@ export default function PropertyIssueCureDesk({tenantId}:{tenantId:string}){
 function Desk({tenantId}:{tenantId:string}){
   const [choices,setChoices]=useState<{units:Choice[];officers:Choice[]}|null>(null);
   const [list,setList]=useState<Row[]>([]);
+  const [issueQuery,setIssueQuery]=useState('');
+  const [issueUnit,setIssueUnit]=useState('');
+  const [issueStage,setIssueStage]=useState<''|Row['status']>('');
   const [details,setDetails]=useState<Detail|null>(null);
   const [creating,setCreating]=useState(false);
   const [unitId,setUnitId]=useState('');
@@ -126,6 +129,19 @@ function Desk({tenantId}:{tenantId:string}){
   }
   const locked=busy||Boolean(retry);
   const current=details?.current;
+  const query=issueQuery.trim().toLowerCase();
+  const unitLabels=new Map(choices?.units.map(unit=>[unit.id,unit.name]));
+  const matching=list.filter(row=>(!issueUnit||row.unitId===issueUnit)&&(!issueStage||row.status===issueStage)&&
+    (!query||row.title.toLowerCase().includes(query)));
+  const outside=current&&!matching.some(row=>row.id===current.id)?current:null;
+  function issueLabel(row:Row){
+    const caption=row.title+' · '+labels[row.status];
+    const duplicate=list.filter(item=>item.id!==row.id&&item.title===row.title&&item.status===row.status);
+    if(!duplicate.length)return caption;
+    const unit=row.unitId?unitLabels.get(row.unitId):undefined;
+    const same=duplicate.some(item=>item.unitId===row.unitId&&item.dueOn===row.dueOn);
+    return caption+' · '+(unit??'Unit label unavailable')+' · '+row.dueOn+(same?' · '+row.id.slice(-6):'');
+  }
   const successor=details?.reinspection?.successor;
   const predecessor=details?.predecessor;
   function open(event:FormEvent<HTMLFormElement>){
@@ -160,8 +176,29 @@ function Desk({tenantId}:{tenantId:string}){
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Refresh issue queue</button>
     <button type="button" style={buttonStyles.secondary} disabled={locked||!choices?.units.length}
       onClick={()=>{setDetails(null);setReloadEvidenceIssueId(null);setPin(null);setUnitId('');setAsOf('');setRepresent(false);setCreating(true);}}>Open internal issue</button>
+    {list.length>0&&<div style={field}>
+      <label style={field}>Find issues by title<input type="search" value={issueQuery} maxLength={120} disabled={locked}
+        onChange={event=>setIssueQuery(event.target.value)}/></label>
+      <label style={field}>Filter issues by unit<select value={issueUnit} disabled={locked} style={{width:'100%',minWidth:0}}
+        onChange={event=>setIssueUnit(event.target.value)}>
+        <option value="">All loaded units</option>
+        {choices?.units.map(unit=><option key={unit.id} value={unit.id}>{unit.name}</option>)}
+      </select></label>
+      <label style={field}>Filter issues by stage<select value={issueStage} disabled={locked}
+        onChange={event=>setIssueStage(event.target.value as ''|Row['status'])}>
+        <option value="">All stages</option>
+        <option value="unrouted">{labels.unrouted}</option>
+        <option value="routed">{labels.routed}</option>
+        <option value="reviewed">{labels.reviewed}</option>
+      </select></label>
+      <small>Filters apply only to the loaded issue queue.</small>
+      {!matching.length&&<p>No loaded issues match these filters.</p>}
+    </div>}
+    {outside&&<p>The open issue is outside these filters.</p>}
     <label style={field}>Open existing issue<select style={{width:'100%',minWidth:0}} value={current?.id??''} onChange={e=>choose(e.target.value)} disabled={locked}>
-      <option value="">Select an issue</option>{list.map(row=><option key={row.id} value={row.id}>{row.title} · {labels[row.status]}</option>)}
+      <option value="">Select an issue</option>
+      {outside&&<option value={outside.id}>{issueLabel(outside)} (currently open)</option>}
+      {matching.map(row=><option key={row.id} value={row.id}>{issueLabel(row)}</option>)}
     </select></label>
     {creating&&<form style={card} onSubmit={open}>
       <label style={field}>Exact property unit<select required value={unitId} disabled={locked} style={{width:'100%',minWidth:0}}
