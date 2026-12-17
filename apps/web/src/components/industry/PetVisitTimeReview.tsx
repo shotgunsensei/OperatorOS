@@ -2,6 +2,7 @@
 
 import {useMemo,useState,type CSSProperties} from 'react';
 import {cardStyle,semantic} from '@/lib/design-tokens';
+import {getActiveTenantId} from '@/lib/auth';
 import {PetObservedTimeExport} from './PetObservedTimeExport';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -21,6 +22,7 @@ function observedTime(raw:unknown){
   const ms=Date.parse(raw);
   return Number.isFinite(ms)&&new Date(ms).toISOString()===raw?ms:NaN;
 }
+const serviceDay=(raw:string)=>/^\d{4}-\d{2}-\d{2}$/.test(raw)&&Number.isFinite(observedTime(raw+'T00:00:00.000Z'));
 export function analyzePetVisitTime(records:Row[]):Evidence[]{
   const workers=new Map(records.filter(row=>row.kind==='worker_qualification').map(row=>[row.id,String(row.data.workerId)]));
   const candidates=records.filter(row=>row.kind==='service_booking'&&row.data.workerQualificationId&&['arrived','completed'].includes(row.status));
@@ -71,12 +73,19 @@ export function PetVisitTimeReview({store,defaultDay,canWrite,tenantId}:{store:S
   const [from,setFrom]=useState(defaultDay),[through,setThrough]=useState(defaultDay);
   const [worker,setWorker]=useState('');
   const [reason,setReason]=useState('');
-  const evidence=useMemo(()=>store.canManage?analyzePetVisitTime(store.records):[],[store.canManage,store.records]);
+  const inTenant=getActiveTenantId()===tenantId;
+  const current=store.canManage&&!store.loading&&!store.error&&!store.refreshRequired&&inTenant;
+  const rows=useMemo(()=>current?store.records.filter(row=>row.tenantId===tenantId):[],[current,store.records,tenantId]);
+  const evidence=useMemo(()=>analyzePetVisitTime(rows),[rows]);
   if(!store.canManage&&!store.loading&&!store.error)return null;
-  const qualifications=store.records.filter(row=>row.kind==='worker_qualification'&&typeof row.data.workerId==='string');
+  const dateIssue=!serviceDay(from)||!serviceDay(through)?'Enter both service dates to view observed time.':
+    from>through?'Select a review through date on or after the start date.':'';
+  const qualifications=rows.filter(row=>row.kind==='worker_qualification'&&typeof row.data.workerId==='string');
   const workers=[...new Map([...qualifications.map(row=>[String(row.data.workerId),row.title] as const),
     ...evidence.filter(item=>item.worker).map(item=>[item.worker,String(item.visit.data.staff)] as const)]).entries()];
-  const visible=evidence.filter(item=>String(item.visit.data.date)>=from&&String(item.visit.data.date)<=through&&(!worker||item.worker===worker));
+  const workerIssue=worker&&!workers.some(([id])=>id===worker)?'Select a current assigned worker to view observed time.':'';
+  const issue=!current?'Observed time is unavailable until this workspace is current.':dateIssue||workerIssue;
+  const visible=issue?[]:evidence.filter(item=>String(item.visit.data.date)>=from&&String(item.visit.data.date)<=through&&(!worker||item.worker===worker));
   const review=visible.filter(item=>Boolean(item.issue));
   const reasonCounts=new Map<string,number>();
   for(const {issue} of review)reasonCounts.set(issue,(reasonCounts.get(issue)??0)+1);
@@ -94,8 +103,11 @@ export function PetVisitTimeReview({store,defaultDay,canWrite,tenantId}:{store:S
       <label style={styles.label}>Review worker<select value={worker} onChange={event=>{setWorker(event.target.value);setReason('');}} style={styles.input}>
         <option value="">All assigned workers</option>{workers.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
     </div>
-    <PetObservedTimeExport tenantId={tenantId} store={store} canWrite={canWrite} from={from} through={through} worker={worker}/>
-    {from>through&&<p role="alert">Select a review through date on or after the start date.</p>}
+    {/* The export desk owns its recovery state; stale preview data must not hide its read-only check. */}
+    <div hidden={!inTenant||!store.canManage||Boolean(dateIssue)||(current&&Boolean(workerIssue))}>
+      <PetObservedTimeExport tenantId={tenantId} store={store} canWrite={canWrite} from={from} through={through} worker={worker}/>
+    </div>
+    {issue?<p role="status">{issue}</p>:<>
     <h3>Observed total: {elapsed(total)}</h3><p>{verified.length} verified · {review.length} need review</p>
     <section aria-label="Visit evidence needing review">
       <h4>Needs review</h4>
@@ -117,5 +129,6 @@ export function PetVisitTimeReview({store,defaultDay,canWrite,tenantId}:{store:S
       {verified.length>0?<ul>{verified.map(item=><li key={item.visit.id}>{detail(item)}: {elapsed(item.end-item.start)}<br/>
         <small>{item.visit.data.actualArrivedAt} to {item.visit.data.actualCompletedAt}</small></li>)}</ul>:<p>No complete verified time in this range.</p>}
     </section>
+    </>}
   </details>;
 }
