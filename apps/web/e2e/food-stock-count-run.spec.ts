@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {build} from 'esbuild';
 import {resolve} from 'node:path';
 
-test('390px physical count run reuses a private reason, pauses on stale basis, and retries one exact receipt',async({page},info)=>{
+test('390px physical count run skips unmeasured stock and retries one exact receipt',async({page},info)=>{
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41997';
   const tenant='synthetic-stock-count',station='synthetic-station';
   const prefix='/api/modules/food-truck-ops/register/stations/'+station+'/stock/ingredients';
@@ -58,6 +58,8 @@ test('390px physical count run reuses a private reason, pauses on stale basis, a
   await search.fill('fictitious');
   await expect(desk.getByText('No other loaded ingredients match.',{exact:true})).toBeVisible();
   await expect(desk.getByLabel('Count Salt · g',{exact:true})).toBeChecked();
+  await search.fill('cups');
+  await desk.getByLabel('Count Cups · each',{exact:true}).check();
   await search.fill('bottles');
   await desk.getByLabel('Count Water bottles · each',{exact:true}).check();
   expect(reads).toBe(1);
@@ -68,7 +70,13 @@ test('390px physical count run reuses a private reason, pauses on stale basis, a
   await expect(measured).toHaveValue('');
   await measured.fill('0');
   await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
+  await expect(desk.getByRole('heading',{name:'Cups',exact:true})).toBeFocused();
+  const skip=desk.getByRole('button',{name:'Skip ingredient without recording',exact:true});
+  await desk.getByLabel('Measured quantity (each)',{exact:true}).fill('42');
+  await skip.click();
+  expect(requests).toHaveLength(1);
   await expect(desk.getByRole('heading',{name:'Water bottles',exact:true})).toBeFocused();
+  await expect(desk.getByText('Item 3 of 3 · 1 recorded · 1 skipped · each',{exact:true})).toBeVisible();
   await desk.getByRole('form',{name:'Record physical count'}).screenshot({path:info.outputPath('physical-count-run-390px.png')});
   measured=desk.getByLabel('Measured quantity (each)',{exact:true});
   await expect(measured).toHaveValue('');
@@ -83,8 +91,10 @@ test('390px physical count run reuses a private reason, pauses on stale basis, a
   await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
   await expect(desk.getByRole('heading',{name:'Water bottles',exact:true})).toBeVisible();
   await expect(measured).toBeDisabled();
+  await expect(skip).toBeDisabled();
   await page.getByRole('button',{name:'Retry original stock action',exact:true}).click();
-  await expect(desk.getByText('2 physical counts recorded.',{exact:true})).toBeVisible();
+  await expect(desk.getByText('2 physical counts recorded. 1 ingredient skipped.',{exact:true})).toBeVisible();
+  await expect(desk.getByRole('list',{name:'Skipped ingredients'}).getByText('Cups · each',{exact:true})).toBeVisible();
   expect(requests.map(x=>x.body)).toEqual([
     {kind:'count',quantity:0,revision:1,reason},
     {kind:'count',quantity:8,revision:3,reason},
@@ -93,6 +103,16 @@ test('390px physical count run reuses a private reason, pauses on stale basis, a
   ]);
   expect(requests[3]).toEqual(requests[2]);
   expect(requests[1].id).not.toBe(requests[2].id);
+  expect(reads).toBe(2);
+
+  await desk.getByRole('button',{name:'Start another count run',exact:true}).click();
+  await desk.getByLabel('Private count reason',{exact:true}).fill('Follow-up physical check');
+  await desk.getByLabel('Count Cups · each',{exact:true}).check();
+  await desk.getByRole('button',{name:'Start count run',exact:true}).click();
+  await skip.click();
+  await expect(desk.getByText('0 physical counts recorded. 1 ingredient skipped.',{exact:true})).toBeVisible();
+  await expect(desk.getByRole('list',{name:'Skipped ingredients'}).getByText('Cups · each',{exact:true})).toBeVisible();
+  expect(requests).toHaveLength(4);
   expect(reads).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
