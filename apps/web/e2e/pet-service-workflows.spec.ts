@@ -2152,14 +2152,16 @@ test('Pet readiness hands a manager the exact blocked reservation for explicit r
   let version=2;
   let decoyBlocked=false;
   let responseClass='different-class';
+  let malformed:'shifted'|'duplicate'|'contradictory'|null=null;
   const writes:string[]=[];
   page.on('request',request=>{if(request.method()==='PATCH')writes.push(new URL(request.url()).pathname);});
   await page.route('**/class-readiness?*',async route=>{
     const request=route.request();
     expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({classId:'review-class',expectedVersion:'1'});
-    await route.fulfill({json:{state:'checked',classId:responseClass,version:1,time:{date,localTime:'09:00',timeZone:null},entries:[
+    await route.fulfill({json:{state:'checked',classId:responseClass,version:1,time:{date,localTime:malformed==='shifted'?'10:00':'09:00',timeZone:null},entries:[
       {reservationId:'blocked-seat',reservationVersion:version,pet:'Moss',verdict:'blocked',reasons:['eligibility_not_clear']},
-      {reservationId:'other-seat',reservationVersion:1,pet:'Moss',verdict:decoyBlocked?'blocked':'checks_passed',reasons:[]},
+      {reservationId:malformed==='duplicate'?'blocked-seat':'other-seat',reservationVersion:1,pet:'Moss',
+       verdict:decoyBlocked?'blocked':'checks_passed',reasons:decoyBlocked||malformed==='contradictory'?['eligibility_not_clear']:[]},
     ]}});
   });
   const group=page.getByRole('article',{name:'Reserved training'});
@@ -2171,6 +2173,13 @@ test('Pet readiness hands a manager the exact blocked reservation for explicit r
   await expect(readiness.getByRole('button',{name:'Review blocked reservation'})).toHaveCount(0);
   expect(writes).toEqual([]);
   responseClass='review-class';
+  for(const bad of ['shifted','duplicate','contradictory'] as const){
+    malformed=bad;
+    await readiness.getByRole('button',{name:'Check reserved roster'}).click();
+    await expect(readiness.getByRole('alert')).toHaveText('Could not verify the selected roster.',{timeout:3000});
+    await expect(readiness.getByRole('article')).toHaveCount(0);
+  }
+  malformed=null;
   await readiness.getByRole('button',{name:'Check reserved roster'}).click();
   await expect(readiness.getByText('Moss · Blocked by these checks')).toBeVisible();
   await expect(readiness.getByRole('button',{name:'Review blocked reservation'})).toHaveCount(0);
@@ -2226,6 +2235,8 @@ test('Pet managers check exact pre-class readiness on a phone without attendance
   const filterRequests:string[]=[];
   page.on('request',request=>filterRequests.push(request.url()));
   const filter=ready.getByLabel('Filter readiness results');
+  await expect(filter.getByRole('option',{name:'Blocked (1)',exact:true})).toHaveCount(1);
+  await expect(filter.getByRole('option',{name:'Readiness unknown (0)',exact:true})).toHaveCount(1);
   await filter.selectOption('blocked');
   await expect(moss).toBeVisible();
   await expect(ready.getByRole('article',{name:'Pine readiness'})).toHaveCount(0);

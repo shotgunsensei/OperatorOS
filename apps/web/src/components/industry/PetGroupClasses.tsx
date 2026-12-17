@@ -191,6 +191,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             tenantId={tenantId} session={session} qualified={qualified} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&tenantId&&session.status==='open'&&<PetClassReadiness key={tenantId+session.id+session.version+roster.map(row=>row.id+':'+row.version).sort().join(',')}
             tenantId={tenantId} classId={session.id} version={session.version} ready={ready&&!store.refreshRequired}
+            expectedTime={{date:session.data.date,localTime:session.data.startTime,timeZone:session.data.timeZone}}
             canReview={canReview} onReview={(id,version)=>{
               if(!ready||store.refreshRequired||!canReview(id,version))return;
               setReservationSearch('');
