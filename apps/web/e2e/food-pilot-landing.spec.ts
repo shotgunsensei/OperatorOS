@@ -1,6 +1,13 @@
 import { expect, test } from '@playwright/test';
 
 for (const width of [390, 1440]) test(`Food Truck pilot has one honest public demo request at ${width}px`, async ({ page }) => {
+  const clipboardDenied = width === 390;
+  await page.addInitScript(deny => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => {
+      if (deny) throw new Error('Clipboard denied for this test');
+      document.documentElement.dataset.fixtureClipboard = value;
+    } } });
+  }, clipboardDenied);
   await page.setViewportSize({ width, height: 1000 });
   const origin = 'https://operatoros.net';
   const path = '/pilots/food-truck?utm_source=pilot-preview';
@@ -26,6 +33,18 @@ for (const width of [390, 1440]) test(`Food Truck pilot has one honest public de
   await expect(manual.getByText(destination.pathname, { exact: true })).toBeVisible();
   await expect(manual.getByText(destination.searchParams.get('subject')!, { exact: true })).toBeVisible();
   await expect(manual.getByRole('link')).toHaveCount(0);
+  await manual.getByRole('button', { name: 'Copy email template' }).click({ timeout: 4000 });
+  const expected = `To: ${destination.pathname}\nSubject: ${destination.searchParams.get('subject')}\n\n${destination.searchParams.get('body')}`;
+  if (clipboardDenied) {
+    const fallback = manual.getByRole('textbox', { name: 'Demo request email template' });
+    await expect(fallback).toHaveValue(expected);
+    await expect(fallback).toBeFocused();
+    expect(await fallback.evaluate((field: HTMLTextAreaElement) => field.selectionEnd - field.selectionStart)).toBe(expected.length);
+    await expect(manual.getByRole('status')).toContainText('Copy the selected template');
+  } else {
+    expect(await page.locator('html').getAttribute('data-fixture-clipboard')).toBe(expected);
+    await expect(manual.getByRole('status')).toContainText('Copied. Paste it into your email and send it when ready.');
+  }
   await expect(page.getByRole('link', { name: /buy now|checkout/i })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   expect(writes).toEqual([]);

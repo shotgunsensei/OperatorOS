@@ -3,6 +3,7 @@ import { ArrowRight, ClipboardCheck, CookingPot, ReceiptText } from 'lucide-reac
 import MarketingLayout from '@/components/marketing/MarketingLayout';
 import { buildPublicMetadata } from '@/lib/seo';
 import styles from './pilot.module.css';
+import ManualDemoEmail from './ManualDemoEmail';
 
 export const metadata: Metadata = {
   ...buildPublicMetadata({
@@ -15,8 +16,9 @@ export const metadata: Metadata = {
 
 const inbox = 'john@shotgunninjas.com';
 const demoSubject = 'Food Truck Ops pilot demo';
+const demoBody = 'Hello, I would like to see the Food Truck Ops demo.\n\nTruck or business name:\nTwo times that work for me (include time zone):\n';
 const demoEmail = 'mailto:' + inbox + '?subject=' + encodeURIComponent(demoSubject)
-  + '&body=' + encodeURIComponent('Hello, I would like to see the Food Truck Ops demo.\n\nTruck or business name:\nTwo times that work for me (include time zone):\n');
+  + '&body=' + encodeURIComponent(demoBody);
 
 const stations = [
   { icon: ReceiptText, title: 'Ring an order', text: 'Use a sample menu, quick picks, and modifiers on a phone.' },
@@ -52,7 +54,7 @@ export default function FoodTruckPilotPage() {
           <h2 id="food-truck-about">Is this a good fit for your truck?</h2>
           <p>This guided pilot is for owner-operated trucks that take cash and want a clearer handoff from the counter to the kitchen. The walkthrough uses sample data, not your customer records. This demo does not take payments or sign you up for a subscription.</p>
           <p>If no email draft opens, use your regular inbox and copy these details:</p>
-          <div role="group" aria-label="Manual demo email">To: <strong>{inbox}</strong><br />Subject: <strong>{demoSubject}</strong></div>
+          <ManualDemoEmail inbox={inbox} subject={demoSubject} body={demoBody} />
           <p>Include your truck or business name and two times that work for you, with your time zone.</p>
         </section>
       </div>

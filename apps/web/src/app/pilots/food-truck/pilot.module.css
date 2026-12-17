@@ -72,3 +72,11 @@
   .hero { grid-template-columns: minmax(0, 1fr); }
   .hero h1 { max-width: 17ch; }
 }
+
+.manual { display: grid; gap: .65rem; max-width: 43rem; overflow-wrap: anywhere; }
+.copy { justify-self: start; min-height: 44px; padding: .5rem .85rem; color: var(--pilot-text); background: #332421; border: 1px solid var(--pilot-accent); border-radius: .55rem; font: inherit; }
+.copy:hover { background: #4e3028; }
+.copy:focus-visible, .manual summary:focus-visible, .manual textarea:focus-visible { outline: 3px solid #fff1bb; outline-offset: 3px; }
+.copyFeedback { margin: 0; }
+.manual label { display: grid; gap: .35rem; margin-top: .6rem; }
+.manual textarea { width: 100%; box-sizing: border-box; padding: .65rem; color: var(--pilot-text); background: #332421; border: 1px solid #966449; border-radius: .55rem; font: inherit; }
