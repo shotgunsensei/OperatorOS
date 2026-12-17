@@ -81,7 +81,7 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
       if (code === 'INDUSTRY_VERSION_CONFLICT' || !(err && typeof err === 'object' && 'status' in err)) setReady(false);
       const detail = message(err);
       setMutationError(detail);
-      throw new Error(detail);
+      throw new Error(detail,{cause:err});
     } finally { writing.current = false; setWorking(false); }
   }
 

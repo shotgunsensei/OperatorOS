@@ -405,7 +405,7 @@ export async function upsertSharedSearchDocument(input: {
   return result.rows[0];
 }
 
-export async function searchSharedDocuments(input: { tenantId: string; query: string; limit?: number }, executor: Executor = db) {
+export async function searchSharedDocuments(input: { tenantId: string; query: string; limit?: number; excludedModuleSlug?: string }, executor: Executor = db) {
   const query = input.query.trim().slice(0, 120);
   if (query.length < 2) return [];
   const limit = Math.max(1, Math.min(50, input.limit ?? 20));
@@ -415,6 +415,7 @@ export async function searchSharedDocuments(input: { tenantId: string; query: st
     FROM shared_search_documents document
     JOIN modules module ON module.id = document.module_id
     WHERE document.tenant_id = ${input.tenantId} AND document.deleted_at IS NULL
+      ${input.excludedModuleSlug ? sql`AND module.slug <> ${input.excludedModuleSlug}` : sql``}
       AND document.search_text ILIKE ${`%${query.replace(/[\\%_]/g, '\\$&')}%`} ESCAPE '\\'
     ORDER BY document.updated_at DESC LIMIT ${limit}
   `);
