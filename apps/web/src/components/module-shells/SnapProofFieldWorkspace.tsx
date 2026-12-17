@@ -14,6 +14,7 @@ import {
 } from '@/lib/snapproof-offline-queue';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import SharedCustomerPicker from './SharedCustomerPicker';
+import SnapProofTemplateHelp from './SnapProofTemplateHelp';
 
 export type SnapProofFieldTab =
   | 'customers'
@@ -932,7 +933,7 @@ function Capture({
     >
       {captureError && <div role="alert">{captureError}</div>}
       {Array.isArray(guide) && (
-        <details style={{ ...card, marginBottom: 16 }}>
+        <details style={{ ...card, marginBottom: 16 }} data-testid="snapproof-capture-guide">
           <summary style={{ cursor: 'pointer', fontWeight: 850 }}>What to capture for this job</summary>
           <TemplateSteps sections={guide} />
         </details>
@@ -1283,6 +1284,7 @@ function Templates({
       title="Job templates"
       description="Choose the proof your crew should collect, then attach the guide to a job."
     >
+      <SnapProofTemplateHelp />
       <h3>1. Choose a capture guide</h3>
       <div style={grid}>
         {templates.map((item) => {
@@ -1316,7 +1318,7 @@ function Templates({
             <>
               <h3>3. Attach to a job</h3>
               {eligibleJobs.length ? (
-                <>
+                <div data-testid="snapproof-template-attach">
                   <Select name="Job to update" value={target?.id || ''} set={setJobId}
                     rows={eligibleJobs.map((item) => [item.id, `${item.reference} · ${item.title}`])} />
                   <p style={{ color: colors.muted }}>
@@ -1332,7 +1334,7 @@ function Templates({
                         Select this job in Mobile Capture to see what to collect.</p>
                     )}
                   </div>
-                </>
+                </div>
               ) : <p style={{ color: colors.muted }}>Create a job before attaching a guide. Closed jobs cannot be changed here.</p>}
             </>
           )}

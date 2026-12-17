@@ -1,0 +1,49 @@
+.help {
+  margin-block: 0.9rem 1.15rem;
+  border: 1px solid #4a4f59;
+  border-radius: 0.65rem;
+  background: #181b20;
+}
+.help summary {
+  min-height: 44px;
+  padding: 0.65rem 0.85rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  list-style: none;
+  font-weight: 750;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.help summary::-webkit-details-marker { display: none; }
+.help summary:focus-visible {
+  outline: 2px solid #34d399;
+  outline-offset: 2px;
+  border-radius: 0.65rem;
+}
+.help summary svg { flex: none; }
+.help[open] summary svg { transform: rotate(180deg); }
+.help p { margin: 0 0.85rem 0.8rem; color: #c6c9d0; }
+.help ol {
+  padding-left: 1.55rem;
+  padding-right: 0.85rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.9rem 1.55rem;
+  margin-bottom: 1rem;
+}
+.help li { min-width: 0; }
+.help li::marker { color: #34d399; font-weight: 750; }
+.help figure { margin: 0; min-width: 0; }
+.help figcaption { display: grid; gap: 0.25rem; overflow-wrap: anywhere; }
+.help figcaption span { color: #c6c9d0; }
+.help img {
+  display: block;
+  margin-top: 0.55rem;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid #4a4f59;
+  border-radius: 0.45rem;
+  box-sizing: border-box;
+}
