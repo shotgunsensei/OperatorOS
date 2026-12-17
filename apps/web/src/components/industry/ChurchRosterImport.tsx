@@ -3,7 +3,7 @@
 import { useRef, useState, type ChangeEvent } from 'react';
 import { buttonStyles, cardStyle, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
-import { CHURCH_ROSTER_FILE_LIMIT, guessChurchRosterColumns, mapChurchRosterCsv, parseChurchRosterCsv,
+import { CHURCH_ROSTER_FILE_LIMIT, guessChurchRosterColumns, mapChurchRosterCsv, parseChurchRosterCsv, planChurchRoster,
   type ChurchRosterColumns, type ChurchRosterProposal, type ChurchRosterRow } from '../../../../../packages/sdk/src/church-roster-import.js';
 
 type Counts={added:number;existing:number;repeated:number};
@@ -13,6 +13,26 @@ type Receipt=Counts & {requestId:string};
 const base='/api/modules/church-ops/industry-operations/roster-import';
 const emptyColumns:ChurchRosterColumns={name:null,team:null};
 const actions={add:'Add to roster',existing:'Existing; no change',repeated:'Repeated in file; skip'};
+const sameCounts=(a:Counts,b:Counts)=>a.added===b.added&&a.existing===b.existing&&a.repeated===b.repeated;
+
+function checkedPreview(outcome:Preview,mapped:ChurchRosterRow[]):Preview|null {
+  if(typeof outcome?.previewDigest!=='string'||!/^[a-f0-9]{64}$/.test(outcome.previewDigest)||
+     !Array.isArray(outcome.rows)||outcome.rows.length!==mapped.length)return null;
+  // The signed server can see existing roster entries. Locally we can still
+  // verify the exact file order, names, teams and repeat positions.
+  const expected=planChurchRoster(mapped,[]);
+  const rows:ChurchRosterProposal[]=[];
+  const counts:Counts={added:0,existing:0,repeated:0};
+  for(const [index,local] of expected.entries()){
+    const actual=outcome.rows[index];
+    if(!actual||actual.name!==local.name||actual.team!==local.team)return null;
+    const action=actual.action;
+    if(local.action==='repeated'?action!=='repeated':action!=='add'&&action!=='existing')return null;
+    rows.push({name:local.name,team:local.team,action});
+    counts[action==='add'?'added':action]++;
+  }
+  return sameCounts(outcome,counts)?{...counts,rows,previewDigest:outcome.previewDigest}:null;
+}
 
 class RequestError extends Error {
   constructor(readonly code:string,message:string){super(message);}
@@ -68,9 +88,9 @@ export default function ChurchRosterImport({tenantId,canManage,disabled,onComple
   async function preview() {
     if(!csv||columns.name===null||columns.team===null)return;
     const mapped=mapChurchRosterCsv(csv,{name:columns.name,team:columns.team});
-    const outcome=await submit<Preview>(tenantId,'/preview',{rows:mapped});
-    if(!/^[a-f0-9]{64}$/.test(outcome.previewDigest)||!Array.isArray(outcome.rows))
-      throw new Error('The preview response could not be verified.');
+    setPending(null);
+    const outcome=checkedPreview(await submit<Preview>(tenantId,'/preview',{rows:mapped}),mapped);
+    if(!outcome)throw new Error('The preview response could not be verified. Check the mapped columns and preview again.');
     setPending({...outcome,mapped,requestId:crypto.randomUUID()});
   }
   async function confirm() {
@@ -79,9 +99,10 @@ export default function ChurchRosterImport({tenantId,canManage,disabled,onComple
       const result=await submit<{receipt:Receipt}>(tenantId,'/commit',{
         rows:pending.mapped,requestId:pending.requestId,previewDigest:pending.previewDigest,
       });
-      if(result.receipt?.requestId!==pending.requestId||result.receipt.added!==pending.added)
+      if(result?.receipt?.requestId!==pending.requestId||!sameCounts(result.receipt,pending))
         throw new Error('The receipt did not match this review.');
-      setReceipt(result.receipt);setPending(null);setCsv(null);setColumns(emptyColumns);
+      setReceipt({requestId:pending.requestId,added:pending.added,existing:pending.existing,repeated:pending.repeated});
+      setPending(null);setCsv(null);setColumns(emptyColumns);
       if(fileInput.current)fileInput.current.value='';
       onComplete();
     } catch(error) {

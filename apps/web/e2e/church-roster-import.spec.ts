@@ -10,7 +10,7 @@ test('Church roster review maps only name/team and retries the exact approved im
   const origin='http://127.0.0.1:41884',tenant='church-fixture';
   const path='/api/modules/church-ops/industry-operations/roster-import';
   const commands:Array<{stage:string;body:Record<string,unknown>}>=[];
-  let sent=0;
+  let sent=0, previews=0;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -28,10 +28,15 @@ test('Church roster review maps only name/team and retries the exact approved im
     expect(route.request().headers()['x-tenant-id']).toBe(tenant);
     const body=route.request().postDataJSON(),stage=url.pathname.slice(path.length+1);
     commands.push({stage,body});
-    if(stage==='preview')return route.fulfill({json:{previewDigest:'a'.repeat(64),rows:[{name:'New Volunteer',team:'Media',action:'add'}],
-      added:1,existing:0,repeated:0}});
+    if(stage==='preview'){
+      previews++;
+      return route.fulfill({json:{previewDigest:'a'.repeat(64),rows:[{
+        name:previews===1?'Wrong Volunteer':'New Volunteer',team:'Media',action:previews===2?'repeated':'add',
+      },{name:'NEW VOLUNTEER',team:'media',action:'repeated'},
+        {name:'Existing Volunteer',team:'Music',action:'existing'}],added:1,existing:1,repeated:1}});
+    }
     if(++sent===1)return route.abort('connectionreset');
-    return route.fulfill({json:{receipt:{requestId:body.requestId,added:1,existing:0,repeated:0},replayed:true}});
+    return route.fulfill({json:{receipt:{requestId:body.requestId,added:1,existing:sent===2?2:1,repeated:1},replayed:true}});
   });
   await page.setViewportSize({width:390,height:844});
   await page.goto(origin);
@@ -40,18 +45,29 @@ test('Church roster review maps only name/team and retries the exact approved im
   await page.addScriptTag({content:js.text});
   await page.getByText('Import volunteer roster CSV').click();
   await page.getByLabel('Roster CSV').setInputFiles({name:'roster.csv',mimeType:'text/csv',
-    buffer:Buffer.from('Full Name,Ministry,Email\r\nNew Volunteer,Media,private-fixture@example.invalid\r\n')});
+    buffer:Buffer.from('Full Name,Ministry,Email\r\nNew Volunteer,Media,private-fixture@example.invalid\r\nNEW VOLUNTEER,media,fixture2@example.invalid\r\nExisting Volunteer,Music,fixture3@example.invalid\r\n')});
   await expect(page.getByLabel('Volunteer name column')).toHaveValue('0');
   await expect(page.getByLabel('Team column')).toHaveValue('1');
   expect(commands).toHaveLength(0);
-  await page.getByRole('button',{name:'Preview roster import'}).click();
-  await expect(page.getByText('Nothing has been added yet.',{exact:false})).toBeVisible();
-  expect(commands).toEqual([{stage:'preview',body:{rows:[{name:'New Volunteer',team:'Media'}]}}]);
+  const preview=page.getByRole('button',{name:'Preview roster import'});
+  for(const rejected of [1,2]){
+    await preview.click();
+    await expect(page.getByRole('alert')).toContainText('The preview response could not be verified.');
+    await expect(page.getByRole('button',{name:'Confirm import'})).toHaveCount(0);
+    expect(commands).toHaveLength(rejected);
+  }
+  await preview.click();
+  await expect(page.getByText('1 new · 1 existing · 1 repeated in file. Nothing has been added yet.',{exact:true})).toBeVisible();
+  expect(commands).toEqual(Array(3).fill({stage:'preview',body:{rows:[{name:'New Volunteer',team:'Media'},
+    {name:'NEW VOLUNTEER',team:'media'},{name:'Existing Volunteer',team:'Music'}]}}));
   await page.getByRole('button',{name:'Confirm import'}).click();
   await expect(page.getByRole('alert')).toContainText('retry Confirm import');
   await page.getByRole('button',{name:'Confirm import'}).click();
+  await expect(page.getByRole('alert')).toContainText('retry Confirm import');
+  await expect(page.getByText('Imported 1 volunteers.',{exact:false})).toHaveCount(0);
+  await page.getByRole('button',{name:'Confirm import'}).click();
   await expect(page.getByText('Imported 1 volunteers.',{exact:false})).toBeVisible();
-  expect(commands[1]).toEqual(commands[2]);
-  expect(JSON.stringify(commands)).not.toContain('private-fixture');
+  expect(commands.slice(3)).toEqual(Array(3).fill(commands[3]));
+  expect(JSON.stringify(commands)).not.toContain('@example.invalid');
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
