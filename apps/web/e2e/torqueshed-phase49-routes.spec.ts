@@ -190,8 +190,13 @@ test.describe('Phase 49 TorqueShed route application', () => {
     await expect(page.getByText('That diagnostic is not available. Select a diagnostic from this garage.')).toBeVisible();
     const roadside = page.getByRole('button', { name: /Roadside 25,000 credits · \$5\.00/iu });
     await expect(roadside).toBeDisabled();
-    await page.getByRole('combobox', { name: 'Diagnostic session for credit purchase' }).selectOption(String(diagnostic.id));
+    const diagnosticPicker = page.getByRole('combobox', { name: 'Diagnostic session for credit purchase' });
+    await diagnosticPicker.selectOption(String(diagnostic.id));
     await expect(roadside).toBeEnabled();
+    await expect(page.getByText('That diagnostic is not available. Select a diagnostic from this garage.')).toHaveCount(0);
+    await diagnosticPicker.selectOption('');
+    await expect(diagnosticPicker).toHaveValue('');
+    await expect(roadside).toBeDisabled();
     // A mocked disabled provider must not be presented as a working sandbox.
     const statusPath = '**/api/modules/torqueshed/torque-assist/status';
     await page.route(statusPath, async (route) => {
