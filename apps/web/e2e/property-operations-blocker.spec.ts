@@ -88,3 +88,38 @@ test('390px exact blocker can be cleared only from an independent review view',a
  await expect(page.getByRole('status')).toHaveText('Independent clearance recorded. The work order did not change.');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+for(const mode of ['exact','duplicate','wrong-version'] as const)test('390px checks '+mode+' work blocker evidence after a lost filing reply',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ let retained:Record<string,unknown>|null=null,reads=0,writes=0;
+ await installBundle(context,({path,method,body,headers})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path===''&&method==='GET'){
+   reads++;
+   const history=!retained?[]:mode==='duplicate'?[retained,retained]:mode==='wrong-version'?[{...retained,workVersion:4}]:[retained];
+   return{status:200,body:{workVersion:3,sourceDigest:'a'.repeat(64),canRecord:!retained,current:retained,
+    canClear:false,history,more:false}};
+  }
+  if(path.startsWith('/events/')&&method==='PUT'){
+   expect(body).toEqual({expectedVersion:3,sourceDigest:'a'.repeat(64),kind:'site-readiness',exactWorkBlockerConfirmed:true});
+   expect(++writes).toBe(1);
+   retained={id:path.split('/').at(-1),workVersion:3,sourceDigest:'a'.repeat(64),kind:'site-readiness',
+    receiptHash:'c'.repeat(64),clearanceHash:null,operationalEvidenceOnly:true,recordedAt:'2026-12-17T13:00:00.000Z'};
+   return{status:503,abort:true};
+  }
+  return{status:404};
+ });
+ await page.goto(origin+'/portal');
+ await page.getByRole('combobox',{name:'Blocker to track'}).selectOption('site-readiness');
+ await page.getByRole('checkbox',{name:/verified this blocker/}).check();
+ await page.getByRole('button',{name:'Record exact work order blocker'}).click();
+ if(mode==='exact'){
+  await expect(page.getByRole('status')).toHaveText('Verified the retained blocker for this exact version. The work order did not change.');
+  await expect(page.getByRole('button',{name:'Record exact work order blocker'})).toHaveCount(0);
+ }else{
+  await expect(page.getByRole('alert')).toContainText('Could not verify the exact blocker receipt.');
+  await expect(page.getByRole('status')).toHaveCount(0);
+ }
+ expect(reads).toBe(2);
+ expect(writes).toBe(1);
+});
