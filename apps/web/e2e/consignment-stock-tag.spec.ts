@@ -410,14 +410,15 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
         expect(d.data).toMatchObject({countId:'sealed-by-other',stockId:'recount-fixture-item',expectedVersion:1,
           originalReviewId:'saved-recount',originalReviewVersion:1,reference:'RECOUNT-RECOVERY-PHONE',reviewed:true});
         const recovered=row('saved-recovery','cycle_discrepancy_review','Confirmed physical recovery','reviewed',{
-          ...d.data,reviewerId:'second-manager-fixture',
+          sku:'RECOUNT-DISH',countReference:'COUNT-OTHER',...d.data,reviewerId:'second-manager-fixture',
         });
         rows.push(recovered);return r.fulfill({status:201,json:recovered});
       }
       expect(d.data).toEqual({countId:'sealed-by-other',stockId:'recount-fixture-item',expectedVersion:1,
         outcome:'still_missing',reference:'RECOUNT-PHONE-001',reason:'Checked both floor bins and the fitting-room shelf.',reviewed:true});
       const reviewed=row('saved-recount','cycle_discrepancy_review','Independent count discrepancy review','reviewed',
-        {...d.data,reviewerId:'other-manager-fixture',reviewedByMe:true});
+        {sku:'RECOUNT-DISH',countReference:'COUNT-OTHER',...d.data,reviewerId:'other-manager-fixture',reviewedByMe:true});
+      if(path==='bad-recount-result')return r.fulfill({status:201,json:{...reviewed,data:{...reviewed.data,sku:'WRONG-DISH'}}});
       rows.push(reviewed);return r.fulfill({status:201,json:reviewed});
     }
     if(d.kind==='cycle_count'){
@@ -1379,7 +1380,8 @@ test('manager works the pickup deadline queue, records an internal check and ope
  expect(rows.find(record=>record.id===item.id)).toEqual(item);
 });
 
-test('independent manager records a missing-item recount without stock changes and reopens the audit',async({page})=>{
+for(const badSave of [false,true])test(badSave?'independent manager refuses a mismatched saved missing-item recount':
+ 'independent manager records a missing-item recount without stock changes and reopens the audit',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const missing=row('recount-fixture-item','stock_item','Missing brass dish','on_floor',{
    sku:'RECOUNT-DISH',askingPriceCents:2500,consignorShareBps:6000,
@@ -1395,7 +1397,7 @@ test('independent manager records a missing-item recount without stock changes a
   }),
  ];
  const originalRows=structuredClone(rows);
- await start(page,'missing-recount',rows);
+ await start(page,badSave?'bad-recount-result':'missing-recount',rows);
  await page.getByRole('button',{name:'Cycle count',exact:true}).click();
  const counts=page.getByRole('region',{name:'Sealed cycle counts'});
  await counts.getByText('COUNT-SELF · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
@@ -1415,6 +1417,11 @@ test('independent manager records a missing-item recount without stock changes a
  await review.getByLabel('What did you verify?').fill('Checked both floor bins and the fitting-room shelf.');
  await review.getByRole('checkbox',{name:/independently recounted this item/}).check();
  await review.getByRole('button',{name:'Save independent recount'}).click();
+ if(badSave){
+   await expect(counts.getByRole('alert')).toContainText('Could not verify this exact independent recount');
+   await expect(counts.getByText('Independent recount: still missing, stock-control review needed',{exact:true})).toHaveCount(0);
+   expect(rows).toEqual(originalRows);return;
+ }
  await expect(counts.getByText('Independent recount: still missing, stock-control review needed',{exact:true})).toBeVisible();
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await page.getByRole('button',{name:'Cycle count',exact:true}).click();
@@ -2275,4 +2282,31 @@ test('390px checkout rebuilds a basket from exact active holds without writing a
  await expect(holds.getByText('No eligible unstaged holds.',{exact:true})).toBeVisible();
  expect(writes).toEqual([]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('phone sealed count withholds a recovery tied to the wrong original recount version',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const item=row('recount-fixture-item','stock_item','Missing brass dish','on_floor',{sku:'RECOUNT-DISH'});
+ const source=[{id:item.id,sku:item.data.sku,title:item.title,version:item.version,observation:'missing'}];
+ const count=row('sealed-by-other','cycle_count','Another manager count','recorded',{
+  reference:'COUNT-OTHER',expectedCount:1,seenCount:0,missingCount:1,lines:JSON.stringify(source),sealedByMe:false});
+ const facts={countId:count.id,stockId:item.id,sku:item.data.sku,countReference:'COUNT-OTHER',expectedVersion:1};
+ const prior=row('recount-one','cycle_discrepancy_review','Exact original recount','reviewed',{
+  ...facts,reviewerId:'different-manager',reviewedByMe:false,outcome:'still_missing',
+  reference:'COUNT-EXACT',reason:'Original check did not locate the dish.'});
+ const recovery=row('wrong-recovery','cycle_discrepancy_review','Unverified recovery','reviewed',{
+  ...facts,reviewerId:'other-manager',reviewedByMe:false,outcome:'located_after_recount',
+  originalReviewId:prior.id,originalReviewVersion:prior.version+1,reference:'DO-NOT-SHOW',reason:'Unrelated proof.'});
+ const rows=[item,count,prior,recovery];
+ let writes=0;
+ page.on('request',req=>{if(req.method()!=='GET'&&req.url().includes('/industry-operations'))writes++;});
+ await start(page,'recovery-proof-mismatch',rows);
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ const counts=page.getByRole('region',{name:'Sealed cycle counts'});
+ await counts.getByText('COUNT-OTHER · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
+ await expect(counts.getByRole('alert')).toContainText('Could not verify the linked recount evidence',{timeout:3500});
+ await expect(counts.getByText(/Later physical recovery recorded/)).toHaveCount(0);
+ await expect(counts.getByText(/DO-NOT-SHOW/)).toHaveCount(0);
+ await expect(counts.getByRole('button',{name:'Seal physical recovery evidence'})).toHaveCount(0);
+ expect(writes).toBe(0);
 });

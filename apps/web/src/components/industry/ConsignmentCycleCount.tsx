@@ -2,7 +2,7 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import ConsignmentDiscrepancyReview from './ConsignmentDiscrepancyReview';
+import ConsignmentDiscrepancyReview,{recountSaveIssue,recoverySaveIssue} from './ConsignmentDiscrepancyReview';
 import {findHandoffTag} from './consignment-handoff-tag';
 import {getActiveTenantId} from '@/lib/auth';
 import {matchConsignmentTag} from './consignment-label';
@@ -44,7 +44,8 @@ function SealedCountItems({record,ops,canEdit}:{record:IndustryRecord;ops:Return
   </form>}
   {input&&<p role="status">{!scopeReady?'Refresh this workspace before checking a sealed count.':!tag?'Submit the tag to check this sealed count.':!line?'No single missing item matches in this sealed count.':
    eligible?'Exact missing item found. Verify the physical finding before recording it.':'This stock tag is stale or ambiguous. No review was opened.'}</p>}
-  <ul>{(input?(eligible&&line?[line]:[]):lines).map(line=><li key={line.id}>
+  {input&&!scopeReady&&[recountSaveIssue,recoverySaveIssue].includes(ops.mutationError)&&<p role="alert">{ops.mutationError}</p>}
+ <ul>{(input?(eligible&&line?[line]:[]):lines).map(line=><li key={line.id}>
    {line.sku} · {line.title} · {line.observation==='seen'?'Present':'Missing'}
    {line.observation==='missing'&&<ConsignmentDiscrepancyReview count={record} line={line} ops={ops} canEdit={canEdit} initiallyOpen={!!input}/>}
   </li>)}</ul>
