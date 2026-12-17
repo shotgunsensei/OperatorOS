@@ -88,3 +88,33 @@ start a handoff or write an order. The existing signed journal still owns the
 final amount check and the original payment survives a lost sync response.
 Version 6 uses a separate verified cache; it does not change the journal
 format, enable real cash, or remove previous cached assets.
+
+### v5 → v6 upgrade rehearsal (2026-12-17 UTC)
+
+The exact v5 pinned assets were reconstructed from
+`655b5ff75f2d87f75a55493058588513170feb65`, and the v6 shell and signed
+server from `c548513b23884d2c89a21bacdf64c7c20fc84243` (build
+`69a1eb9e0cb631520a125a14`). Both builds verified the checked-in pins.
+The generated pilot bundle SHA-256 values were
+`45fda9807eee866ba0ce040b800364afd95ecf77282a0d6dd17454b9e67e1b1c` (v5)
+and `54b963d0aea6b513c251123504cfbf65139f0e3d6bb44154fbe1aafabed29294` (v6).
+
+A 390px Chromium browser used the canonical hostnames mapped to a
+loopback TLS gateway, a signed synthetic cashier, and disposable
+PostgreSQL. The adapted sealed-sync browser test did this in one profile:
+
+1. Enrolled the assigned synthetic drawer in v5 and saved one $2.50
+   test order with $3.00 tender, while offline. There was no server order yet.
+2. Served the verified v6 assets and requested a worker update. The new
+   worker waited while the v5 cashier tab still showed the original order.
+3. Closed that tab so the worker could activate normally. Reopened v6
+   while offline and verified the same selected drawer, grant, and order.
+4. Reconnected. The server committed the original batch, then the test
+   dropped the response. The browser blocked another collection, retried
+   exactly the original payload after explicit action, showed the same
+   receipt, and produced one cash posting and one kitchen ticket.
+
+Result: 1/1 passed. No cache clearing, forced activation, physical device,
+real till or live service was involved. This is version-specific
+rehearsal evidence, separate from the normal hosted release gate. It
+does not authorize a production cash pilot.
