@@ -217,6 +217,7 @@ try {
       'e2e/church-volunteer-substitution-offer-phone.spec.ts',
       'e2e/church-group-calendar-exact-host.spec.ts',
       'e2e/church-no-show.spec.ts',
+      'e2e/church-coverage-shortlist.spec.ts',
       'e2e/church-newcomer-intake.spec.ts',
       'e2e/church-adult-service-door.spec.ts',
       'e2e/church-staffing-closeout-followup.spec.ts',

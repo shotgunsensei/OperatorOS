@@ -18,7 +18,7 @@ async function request<T>(tenant:string,path:string,body:unknown):Promise<T>{
 export default function ChurchCoverageShortlist({service,slot,tenantId,roster,disabled,onAssigned,focusRequest}:{
   service:IndustryRecord;slot:IndustryRecord;tenantId:string;roster:readonly IndustryRecord[];disabled:boolean;focusRequest?:string;onAssigned:(receiptId:string)=>void;
 }){
-  const [ids,setIds]=useState<string[]>([]),[filter,setFilter]=useState(''),[results,setResults]=useState<Result[]|null>(null);
+  const [ids,setIds]=useState<string[]>([]),[filter,setFilter]=useState(''),[reviewed,setResults]=useState<{snapshot:string;candidates:Result[]}|null>(null);
   const [chosen,setChosen]=useState<Extract<Result,{eligible:true}>|null>(null),[adult,setAdult]=useState(false);
   const [working,setWorking]=useState(false),[error,setError]=useState('');
   const busy=useRef(false);
@@ -33,6 +33,9 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
   },[focusRequest,disabled]);
   const basis={serviceId:service.id,serviceVersion:service.version,coverageId:slot.id,coverageVersion:slot.version};
   const selected=roster.filter(person=>ids.includes(person.id));
+  const selectionSnapshot=JSON.stringify([tenantId,basis,selected.map(person=>[person.id,person.version,person.title,person.status])]);
+  const results=reviewed?.snapshot===selectionSnapshot?reviewed.candidates:null;
+  const activeChoice=chosen&&results?.includes(chosen)?chosen:null;
   const matches=roster.filter(person=>!ids.includes(person.id)&&person.title.toLowerCase().includes(filter.trim().toLowerCase()));
   async function run(work:()=>Promise<void>){
     if(disabled||busy.current)return;
@@ -49,12 +52,23 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
     setChosen(null);setResults(null);setAdult(false);
     const result=await request<{candidates:Result[]}>(tenantId,'/review',{...basis,
       candidates:selected.map(person=>({candidateId:person.id,candidateVersion:person.version}))});
-    setResults(result.candidates);
+    const received=result?.candidates;
+    const requested=new Map(selected.map(person=>[person.id,person]));
+    if(!Array.isArray(received)||received.length!==selected.length||requested.size!==selected.length||
+      new Set(received.map(item=>item?.candidateId)).size!==received.length||!received.every(item=>{
+        const person=item&&requested.get(item.candidateId);
+        return !!person&&item.candidateVersion===person.version&&(item.eligible===true
+          ?item.name===person.title&&typeof item.digest==='string'&&/^[a-f0-9]{64}$/.test(item.digest)
+          :item.eligible===false&&typeof item.reason==='string'&&item.reason.length>0&&item.reason.length<=400);
+      }))throw Error('The shortlist did not match the selected adult roster entries. Check this service again.');
+    setResults({snapshot:selectionSnapshot,candidates:received});
   });
   const assign=()=>void run(async()=>{
-    if(!chosen||!adult)return;
-    const result=await request<{receiptId:string}>(tenantId,'/assign',{...basis,candidateId:chosen.candidateId,candidateVersion:chosen.candidateVersion,
-      digest:chosen.digest,confirmed:true,verifiedAdult:true});
+    if(!activeChoice||!adult)return;
+    const result=await request<{receiptId:string;state:string}>(tenantId,'/assign',{...basis,candidateId:activeChoice.candidateId,candidateVersion:activeChoice.candidateVersion,
+      digest:activeChoice.digest,confirmed:true,verifiedAdult:true});
+    if(result?.state!=='recorded-awaiting-volunteer-confirmation'||typeof result.receiptId!=='string'||!result.receiptId.trim())
+      throw Error('The assignment receipt could not be confirmed. Check the current role before submitting again.');
     onAssigned(result.receiptId);
   });
   function option(person:IndustryRecord,checked:boolean){
@@ -79,8 +93,9 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
           onClick={()=>{setChosen(item);setAdult(false);}}>Choose {item.name}</button></>:<span> · {item.reason}</span>}
       </li>)}
     </ul>}
-    {chosen&&<section aria-label="Review exact staffing assignment">
-      <p>{chosen.name} · {service.title} · {slot.title}. If saved, the role still needs the volunteer’s confirmation.</p>
+    {reviewed&&!results&&<p role="status">The roster or service changed. Check the current shortlist again.</p>}
+    {activeChoice&&<section aria-label="Review exact staffing assignment">
+      <p>{activeChoice.name} · {service.title} · {slot.title}. If saved, the role still needs the volunteer’s confirmation.</p>
       <label><input type="checkbox" checked={adult} disabled={working||disabled} onChange={e=>setAdult(e.target.checked)}/>
         I verified this is an adult volunteer</label>
       <button type="button" disabled={disabled||working||!adult} onClick={assign}>Assign reviewed volunteer</button>

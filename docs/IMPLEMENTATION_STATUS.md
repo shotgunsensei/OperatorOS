@@ -1,3 +1,8 @@
+## 2026-12-17 - Church volunteer shortlist checks exact roster revisions
+
+- The volunteer shortlist shows eligibility only when the response matches every selected adult roster entry and revision. Changed selections or roster evidence withhold the earlier result and approval. Coordinators can run a fresh check; they still verify adulthood deliberately, and the existing server rechecks role coverage and volunteer eligibility before saving.
+- Evidence: two routed phone cases passed, including wrong roster revision red→green and a deliberate correct assignment; signed disposable PostgreSQL overnight coverage test 1/1 verified exact roster keys and one saved receipt. Scoped lint, web types, runner syntax and diff checks passed. No schema, notices or deployment changes.
+
 ## 2026-12-17 - HOA managers can verify an uncertain vendor dispatch
 
 - A property manager can check an uncertain dispatch in the current private work list without assigning it again. The read must match the original work reference, unit, vendor and instructions. An unrelated or missing response leaves the original draft in place; a confirmed revoked assignment is shown as revoked, not active. The existing exact retry remains separate.

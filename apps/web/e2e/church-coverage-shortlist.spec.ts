@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Phone manager compares exact volunteers and records an assignment pending volunteer acceptance',async({page})=>{
+for(const malformed of [false,true])test(malformed?'Phone manager rejects a shortlist response for a different roster revision':'Phone manager compares exact volunteers and records an assignment pending volunteer acceptance',async({page})=>{
   const tenantId='fictional-qualification-church',origin='http://127.0.0.1:41933';
   const path='/api/modules/church-ops/industry-operations';
   const base={tenantId,version:1,updatedAt:'2026-12-12T15:00:00Z'};
@@ -51,7 +51,7 @@ test('Phone manager compares exact volunteers and records an assignment pending 
       reviewed++;
       return route.fulfill({json:{candidates:[
         {candidateId:'one',candidateVersion:1,eligible:false,reason:'Not eligible for this exact service window.'},
-        {candidateId:'two',candidateVersion:1,eligible:true,name:'Riley Example',digest},
+        {candidateId:'two',candidateVersion:malformed&&reviewed===1?2:1,eligible:true,name:'Riley Example',digest},
       ]}});
     }
     if(url.pathname===path+'/coverage-shortlist/assign'){
@@ -76,6 +76,13 @@ test('Phone manager compares exact volunteers and records an assignment pending 
   await options.getByRole('checkbox',{name:'Riley Example',exact:true}).check();
   await page.getByRole('button',{name:'Check shortlist for this service'}).click();
   const checks=page.getByRole('list',{name:'Eligibility checks'});
+  if(malformed){
+    await expect(page.getByRole('alert')).toContainText('The shortlist did not match the selected adult roster entries.');
+    await expect(checks).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Assign reviewed volunteer'})).toHaveCount(0);
+    expect(assigned).toBe(0);
+    await page.getByRole('button',{name:'Check shortlist for this service'}).click();
+  }
   await expect(checks).toContainText('Taylor Example · Not eligible for this exact service window.');
   await expect(checks.getByRole('button',{name:'Choose Taylor Example'})).toHaveCount(0);
   await checks.getByRole('button',{name:'Choose Riley Example'}).click();
@@ -85,7 +92,7 @@ test('Phone manager compares exact volunteers and records an assignment pending 
   await review.getByRole('checkbox',{name:'I verified this is an adult volunteer'}).check();
   await review.getByRole('button',{name:'Assign reviewed volunteer'}).click();
   await expect(page.getByRole('status').filter({hasText:'shortlist-verified-receipt'})).toContainText('awaiting volunteer confirmation');
-  expect(reviewed).toBe(1);
+  expect(reviewed).toBe(malformed?2:1);
   expect(assigned).toBe(1);
   mode='staff';
   await page.reload();

@@ -75,6 +75,8 @@ test('Exact shortlisted Church role checks overnight certification and blackout,
     assert.equal(response.headers['cache-control'],'no-store');
     const {candidates}=check(response,200);
     assert.deepEqual(candidates.map((candidate:{eligible:boolean})=>candidate.eligible),[false,true,false]);
+    assert.deepEqual(candidates.map(({candidateId,candidateVersion}:{candidateId:string;candidateVersion:number})=>({candidateId,candidateVersion})),plan.candidates);
+    assert.equal(candidates[1].name,b.title);
     assert.equal(check(await list(),200).records.find((row:{id:string})=>row.id===slot.id).status,'open');
     const command={...basis,...selected(b),digest:candidates[1].digest,verifiedAdult:true,confirmed:true};
     check(await call('assign',command,staff),404);
