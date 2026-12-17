@@ -1,0 +1,4 @@
+# Document a sealed blind-close discrepancy
+In **Shift history and receipt lookup**, a nonzero closed shift exposes **Blind-close discrepancy**. The worksheet shows the original cashier, expected cents including movements and refunds, counted cash, and unchanged variance. Managers choose **Follow-up required** or **Explained**, document what they checked, and may add an internal reference. The original cashier can read these audit entries for their own drawer but cannot author them.
+
+An audit entry targets the exact station, drawer, sealed close fingerprint and prior review revision. Later reviews append instead of editing older evidence. Documentation does not reopen or adjust cash, refunds, receipts, or the original count, and cannot clear the existing stop-variance review gate. There is no external message, payment, or other provider action. Never place customer or personal information in the review.

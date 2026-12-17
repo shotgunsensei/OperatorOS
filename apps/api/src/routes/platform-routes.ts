@@ -23,6 +23,7 @@
  *   - addon already active   -> 409 ADDON_ALREADY_ACTIVE  (canPurchaseAddon path)
  */
 
+import { deleteFoodRegisterTenantData } from '../lib/industry/food-register-lifecycle.js';
 import type { FastifyInstance } from 'fastify';
 import { billingWebhookBindingStatus } from '../lib/billing-webhook-binding.js';
 import { and, desc, eq, gte, lte, ilike, isNull, isNotNull, inArray, ne, or, sql } from 'drizzle-orm';
@@ -137,6 +138,7 @@ async function existingOutCallTables(executor: SqlExecutor): Promise<Set<string>
  */
 async function deleteTenantOwnedData(executor: any, tenantId: string): Promise<void> {
   await executor.execute(sql`SET LOCAL operatoros.tenant_hard_delete = 'on'`);
+  await deleteFoodRegisterTenantData(executor, tenantId);
   await executor.execute(sql`DELETE FROM snapproof_exports WHERE tenant_id = ${tenantId}`);
   await executor.execute(sql`DELETE FROM snapproof_custody_events WHERE tenant_id = ${tenantId}`);
   await executor.execute(sql`DELETE FROM snapproof_comments WHERE tenant_id = ${tenantId}`);
