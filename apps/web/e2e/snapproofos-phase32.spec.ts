@@ -135,7 +135,11 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     expect(await applied.json()).toMatchObject({job:{id:created.job.id,jobType:'warranty_repair',sourceContext:{
       templateSections:[{key:'fault'},{key:'repair'},{key:'retest'}],
     }}});
-    await expect(templates.getByText(/Guide attached/)).toBeVisible();
+    await expect(page).toHaveURL(target('/templates'));
+    const confirmation = templates.getByRole('status').filter({hasText:'Guide attached'});
+    await expect(confirmation).toContainText('Warranty repair');
+    await expect(confirmation).toContainText(wholeJob);
+    await expect(templates.getByRole('button',{name:'Already attached'})).toBeDisabled();
 
     await page.goto(target('/capture'));
     const capture=await showWorkspace(page,'capture');

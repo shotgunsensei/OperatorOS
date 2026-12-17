@@ -184,7 +184,7 @@ test.describe('Phase 49 TorqueShed route application', () => {
     expect(torqueApiCalls.some(path => path.endsWith('/torque-assist/status'))).toBeTruthy();
     expect(torqueApiCalls.some(path => /\/builds|\/reminders|\/vendors|\/diagnostic-templates/u.test(path))).toBeFalsy();
     await expect(page.getByRole('button', { name: /Roadside 25,000 credits · \$5\.00/iu })).toBeEnabled();
-    await expect(page.getByTestId('torqueshed-route-header')).toContainText('test-mode credit packs');
+    await expect(page.getByTestId('torque-credit-test-mode')).toHaveText('Test-mode credit packs. No real money will be charged.');
 
     await page.goto(`${WEB}/billing/credits?diagnostic=not-in-this-garage`);
     await expect(page.getByText('That diagnostic is not available. Select a diagnostic from this garage.')).toBeVisible();
@@ -192,6 +192,26 @@ test.describe('Phase 49 TorqueShed route application', () => {
     await expect(roadside).toBeDisabled();
     await page.getByRole('combobox', { name: 'Diagnostic session for credit purchase' }).selectOption(String(diagnostic.id));
     await expect(roadside).toBeEnabled();
+    // A mocked disabled provider must not be presented as a working sandbox.
+    const statusPath = '**/api/modules/torqueshed/torque-assist/status';
+    await page.route(statusPath, async (route) => {
+      const response = await route.fetch();
+      const payload = await response.json();
+      await route.fulfill({ response, json: {
+        ...payload,
+        payments: { ...payload.payments, state: 'disabled' },
+        purchaseReadiness: {
+          ...payload.purchaseReadiness, ready: false, providerMode: 'disabled',
+          code: 'TORQUE_PAYMENT_PROVIDER_DISABLED',
+          userMessage: 'Credit checkout is unavailable. Nothing will be charged.',
+        },
+      } });
+    });
+    await page.goto(`${WEB}/billing/credits`);
+    await expect(page.getByTestId('torque-credit-purchase-readiness')).toContainText('Credit checkout is unavailable.');
+    await expect(page.getByTestId('torque-credit-test-mode')).toHaveCount(0);
+    await expect(roadside).toBeDisabled();
+    await page.unroute(statusPath);
     // No checkout invocation: payment is outside this UI regression test.
 
     for (const path of ['/', `/diagnostics/${diagnostic.id}/assist`, '/billing/credits', '/settings']) {
