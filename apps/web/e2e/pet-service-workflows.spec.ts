@@ -3426,3 +3426,39 @@ test('Pet front desk finds the right service or household without losing an open
   await expect(agenda.getByRole('article')).toHaveCount(0);
   expect(writes).toBe(0);
 });
+
+test('390px Pet dispatch checks a mismatched save response without replaying the decision',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-07-09',reason='The appointment was moved separately.';
+  const original=row('same-incident','visit_dispatch','Synthetic missed visit','open',{
+    visitId:'affected',visitDate:date,visitTime:'10:00',originalWorkerId:'morgan',
+    originalQualificationId:'primary',originalBookingVersion:1,originalStaff:'Morgan',incident:'missed',incidentNote:'Synthetic proof'});
+  const records=[original,{...row('affected','service_booking','Moved appointment','booked',{
+    date,startTime:'11:00',staff:'Morgan',workerQualificationId:'primary'}),version:2}];
+  await openFixture(page,'pet',records);
+  let writes=0,reads=0;
+  page.on('request',request=>{if(request.method()==='GET'&&request.url().endsWith('/industry-operations'))reads++;});
+  await page.route('**/industry-operations/same-incident',async route=>{
+    expect(route.request().method()).toBe('PATCH');
+    expect(route.request().postDataJSON()).toEqual({expectedVersion:1,status:'closed_no_change',
+      data:{resolutionNote:reason,replacementQualificationId:null}});
+    writes++;
+    records[0]={...original,status:'closed_no_change',version:2,data:{...original.data,resolutionNote:reason,replacementQualificationId:null}};
+    return route.fulfill({json:{...records[0],id:'different-incident'}});
+  });
+  await page.getByText('Visit dispatch',{exact:true}).click();
+  const incident=page.getByRole('article',{name:date+' dispatch'});
+  await incident.getByLabel('Dispatch decision').selectOption('closed_no_change');
+  await incident.getByLabel('Decision reason').fill(reason);
+  const before=reads;
+  await incident.getByRole('button',{name:'Record dispatch decision'}).click();
+  const recovery=page.getByRole('region',{name:'Dispatch decision recovery'});
+  await expect(recovery.getByText('The decision response was not confirmed.',{exact:false})).toBeVisible();
+  expect(reads).toBe(before);
+  await expect(incident.getByText('Closed without changing visit.',{exact:true})).toHaveCount(0);
+  await recovery.getByRole('button',{name:'Check exact incident'}).click();
+  await expect(recovery.getByText('The saved incident was closed without changing the visit.',{exact:true})).toBeVisible();
+  expect(reads).toBe(before+1);
+  expect(writes).toBe(1);
+  expect(records[1].version).toBe(2);
+});

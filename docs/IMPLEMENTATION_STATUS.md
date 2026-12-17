@@ -1,3 +1,8 @@
+## 2026-12-17 - Pet dispatch checks the exact decision receipt
+
+- Before showing a dispatch decision, the manager view checks that the saved response matches the exact incident, next revision, original appointment, disposition, reason and selected backup. A mismatched response cannot update the displayed records. The manager can check the current incident through one fresh read; no decision is replayed.
+- Evidence: routed Chromium 390px `pet-service-workflows.spec.ts`, 3/3 dispatch cases; wrong-incident response was red before the fix. Scoped ESLint, web TypeScript and diff checks passed. No API, schema, notification or deployment change.
+
 ## 2026-12-17 - Permit workers keep their completion draft after a refusal
 
 - An assigned worker who receives a definitive refusal can reload the same authorized appointment and milestone and recover their typed work date and evidence reference. Confirmation clears and a new submit is deliberate. Changed appointment or milestone revisions do not accept the old draft; ambiguous replies still allow only the exact original request. No milestone completion, authority or dispatch change.

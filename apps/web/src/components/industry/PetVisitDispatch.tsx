@@ -36,6 +36,7 @@ const visitChoice=(row:Row)=>JSON.stringify([row.tenantId,row.id,row.version,row
 
 function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident:Row;workers:Row[];store:Store;ready:boolean;onUnconfirmed:(row:Row)=>void}){
   const [selectedDecision,setDecision]=useState('reassigned');
+  const pending=useRef(false);
   const visits=store.records.filter(row=>row.kind==='service_booking'&&row.tenantId===incident.tenantId&&row.id===incident.data.visitId);
   const visit=visits.length===1?visits[0]:undefined;
   const current=visit?.status==='booked'&&Number.isInteger(incident.data.originalBookingVersion)&&
@@ -46,14 +47,22 @@ function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident
     String(worker.data.effectiveFrom)<=String(incident.data.visitDate)&&String(worker.data.validThrough)>=String(incident.data.visitDate));
   async function finish(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!ready||!store.canManage||getActiveTenantId()!==incident.tenantId||
+    if(!ready||store.working||pending.current||!store.canManage||getActiveTenantId()!==incident.tenantId||
       (decision!=='closed_no_change'&&(decision!=='reassigned'||!current||!candidates.length)))return;
     const f=new FormData(event.currentTarget);
+    const resolutionNote=text(f,'reason'),replacementQualificationId=decision==='reassigned'?text(f,'backup'):null;
+    if(!resolutionNote||resolutionNote.length>300||(decision==='reassigned'&&!candidates.some(worker=>worker.id===replacementQualificationId)))return;
+    pending.current=true;
     try {
-      await store.update(incident,{status:decision,data:{resolutionNote:text(f,'reason'),
-        replacementQualificationId:decision==='reassigned'?text(f,'backup'):null}});
+      await store.update(incident,{status:decision,data:{resolutionNote,replacementQualificationId}},saved=>
+        saved.tenantId===incident.tenantId&&saved.id===incident.id&&saved.kind==='visit_dispatch'&&
+        saved.version===incident.version+1&&saved.status===decision&&
+        ['visitId','originalBookingVersion','originalQualificationId','visitDate','visitTime','incident','incidentNote'].every(
+          key=>saved.data[key]===incident.data[key])&&saved.data.resolutionNote===resolutionNote&&
+        saved.data.replacementQualificationId===replacementQualificationId);
       store.reload();
     } catch { onUnconfirmed(incident); }
+    finally {pending.current=false;}
   }
   return <form aria-label="Resolve dispatch incident" style={css.fields} onSubmit={event=>void finish(event)}>
     <label style={css.field}>Dispatch decision<select value={decision} onChange={event=>setDecision(event.target.value)} style={css.input}>
@@ -64,7 +73,7 @@ function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident
       <option value="" disabled>Choose a backup</option>{candidates.map(worker=><option key={worker.id} value={worker.id}>{worker.title}</option>)}
     </select></label>}
     <label style={css.field}>Decision reason<textarea name="reason" maxLength={300} required style={css.input}/></label>
-    <div><button style={buttonStyles.primary} disabled={!ready||!decision||(decision==='reassigned'&&!candidates.length)}>Record dispatch decision</button></div>
+    <div><button style={buttonStyles.primary} disabled={!ready||store.working||!decision||(decision==='reassigned'&&!candidates.length)}>Record dispatch decision</button></div>
     {!current&&<p role="status" style={css.quiet}>{visit?'Visit changed since this incident was opened. Review the current appointment before assigning coverage.':'The original visit could not be verified in the current workspace. You can close the incident without changing an appointment.'}</p>}
     {decision==='reassigned'&&!candidates.length&&<p style={css.quiet}>No other worker has a qualification covering this visit date.</p>}
   </form>;
