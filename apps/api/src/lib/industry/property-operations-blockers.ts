@@ -1,0 +1,141 @@
+import {createHash} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+type Query=Pick<PoolClient,'query'>;
+export const propertyBlockerKinds=['scope-confirmation','site-readiness','schedule-confirmation','work-evidence'] as const;
+type Kind=typeof propertyBlockerKinds[number];
+type Order={unit_key:string;version:number;status:string};
+type Row={event_id:string;unit_key:string;order_version:number;source_digest:string;kind:Kind;receipt_hash:string;
+ filed_by:string;filed_at:Date;reviewer_key:string|null;reviewed_at:Date|null;clearance_hash:string|null};
+const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
+const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
+const hash=(parts:unknown[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const fields='event_id,unit_key,order_version,source_digest,kind,receipt_hash,filed_by,filed_at,reviewer_key,reviewed_at,clearance_hash';
+const view=(r:Row)=>({id:r.event_id,workVersion:r.order_version,sourceDigest:r.source_digest,kind:r.kind,
+ receiptHash:r.receipt_hash,recordedAt:r.filed_at,reviewedAt:r.reviewed_at,clearanceHash:r.clearance_hash,
+ operationalEvidenceOnly:true as const});
+export async function applyPropertyOperationsBlockerSchema(db:Query){
+ await db.query(`CREATE TABLE IF NOT EXISTS hoa_operations_blockers(
+  tenant_id varchar(36) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,work_key varchar(36) NOT NULL,
+  unit_key varchar(36) NOT NULL,order_version integer NOT NULL CHECK(order_version>0),event_id uuid NOT NULL,
+  source_digest text NOT NULL CHECK(source_digest~'^[a-f0-9]{64}$'),kind text NOT NULL,
+  receipt_hash text NOT NULL CHECK(receipt_hash~'^[a-f0-9]{64}$'),filed_by varchar(36) NOT NULL,filed_at timestamptz NOT NULL DEFAULT now(),
+  reviewer_key varchar(36),reviewed_at timestamptz,clearance_hash text,
+  PRIMARY KEY(tenant_id,work_key,event_id),
+  CONSTRAINT hoa_operations_blocker_version_once UNIQUE(tenant_id,work_key,order_version),
+  CONSTRAINT hoa_operations_blocker_kind CHECK(kind IN ('scope-confirmation','site-readiness','schedule-confirmation','work-evidence')),
+  CONSTRAINT hoa_operations_blocker_review CHECK((reviewer_key IS NULL AND reviewed_at IS NULL AND clearance_hash IS NULL)
+   OR (reviewer_key IS NOT NULL AND reviewer_key<>filed_by AND reviewed_at IS NOT NULL
+    AND clearance_hash IS NOT NULL AND clearance_hash~'^[a-f0-9]{64}$'))
+ )`);
+}
+export async function verifyPropertyOperationsBlockerSchema(db:Query){
+ const r=await db.query<{total:number}>(`SELECT count(*)::int AS total FROM pg_constraint
+ WHERE conrelid=to_regclass('hoa_operations_blockers') AND convalidated AND conname IN
+ ('hoa_operations_blockers_pkey','hoa_operations_blocker_version_once','hoa_operations_blocker_kind',
+  'hoa_operations_blocker_review','hoa_operations_blockers_tenant_id_fkey','hoa_operations_blockers_order_version_check',
+  'hoa_operations_blockers_source_digest_check','hoa_operations_blockers_receipt_hash_check')`);
+ if(r.rows[0]?.total!==8)throw new Error('HOA operational blocker schema unavailable');
+}
+export function propertyOperationsBlockerService(pool:Pick<Pool,'connect'>){
+  async function managed<T>(actor:PropertyActor,op:(db:PoolClient)=>Promise<T>){
+    if(!actor.manager)throw noManager();
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const auth=await db.query<{role:string}>(`
+        SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+        WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u
+      `,[actor.tenantId,actor.userId]);
+      if(auth.rows.length!==1||auth.rows[0].role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.userId))throw noManager();
+      if(!['owner','admin'].includes(auth.rows[0].role)){
+        const activeGrant=await db.query(`
+          SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+          WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.access_level IN ('manager','module_admin')
+            AND mod.slug='hoa-property-management' AND mod.archived_at IS NULL
+          FOR SHARE OF a
+        `,[actor.tenantId,actor.userId]);
+        if(!activeGrant.rows.length)throw noManager();
+      }
+      const result=await op(db);await db.query('COMMIT');return result;
+    }catch(error){await db.query('ROLLBACK');throw error;}
+    finally{db.release();}
+  }
+
+ const digest=(tenantId:string,id:string,source:Order)=>hash(['hoa-work-blocker-source-v1',tenantId,id,source.unit_key,source.version,source.status]);
+ const allowed=(source:Order)=>['reported','assigned','scheduled','awaiting_acceptance'].includes(source.status);
+ async function native(db:Query,actor:PropertyActor,unitId:string,workId:string,write=false){
+  if(write)await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['industry-v1:'+actor.tenantId+':'+propertyModuleSlug]);
+  const r=(await db.query<Order>(`SELECT u.id AS unit_key,w.version,w.status FROM module_workflow_items w
+    JOIN module_workflow_items u ON u.tenant_id=w.tenant_id AND u.id=w.data->>'unitId'
+     AND u.module_slug=$4 AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+    WHERE w.tenant_id=$1 AND u.id=$2 AND w.id=$3 AND w.module_slug=$4
+     AND w.item_type='industry_v1:maintenance' AND w.deleted_at IS NULL FOR SHARE OF w,u`,
+    [actor.tenantId,unitId,workId,propertyModuleSlug])).rows[0];
+  if(!r)throw missing();
+  return r;
+ }
+ async function record(db:Query,actor:PropertyActor,workId:string,id:string){
+  return (await db.query<Row>(`SELECT ${fields} FROM hoa_operations_blockers
+    WHERE tenant_id=$1 AND work_key=$2 AND event_id=$3`,[actor.tenantId,workId,id])).rows[0];
+ }
+ return {
+  access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
+  read(actor:PropertyActor,unitId:string,workId:string){
+   return managed(actor,async db=>{
+    const source=await native(db,actor,unitId,workId);
+    const d=digest(actor.tenantId,workId,source);
+    const rows=(await db.query<Row>(`SELECT ${fields} FROM hoa_operations_blockers
+     WHERE tenant_id=$1 AND work_key=$2 AND unit_key=$3 ORDER BY order_version DESC LIMIT 101`,
+     [actor.tenantId,workId,unitId])).rows;
+    const current=rows.find(r=>r.order_version===source.version&&r.source_digest===d);
+    const invalid=rows.some(r=>r.order_version===source.version&&r.source_digest!==d);
+    return {workVersion:source.version,sourceDigest:allowed(source)&&!invalid?d:null,status:source.status,
+      canRecord:allowed(source)&&!current&&!invalid,current:current?view(current):null,
+      canClear:Boolean(current&&!current.clearance_hash&&current.filed_by!==actor.userId&&allowed(source)),
+      history:rows.slice(0,100).map(view),more:rows.length>100};
+   });
+  },
+  file(actor:PropertyActor,unitId:string,workId:string,id:string,expectedVersion:number,sourceDigest:string,kind:Kind){
+   return managed(actor,async db=>{
+    const source=await native(db,actor,unitId,workId,true);
+    const d=digest(actor.tenantId,workId,source);
+    const prior=await record(db,actor,workId,id);
+    if(prior){
+      if(prior.unit_key!==unitId||prior.filed_by!==actor.userId||prior.kind!==kind||prior.source_digest!==sourceDigest||
+       prior.order_version!==expectedVersion)throw conflict();
+      return {created:false,blocker:view(prior)};
+    }
+    if(!allowed(source)||source.version!==expectedVersion||d!==sourceDigest)throw conflict();
+    const receiptHash=hash(['hoa-work-blocker-v1',actor.tenantId,unitId,workId,id,d,kind,actor.userId]);
+    const written=(await db.query<Row>(`INSERT INTO hoa_operations_blockers
+      (tenant_id,work_key,unit_key,order_version,event_id,source_digest,kind,receipt_hash,filed_by)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING ${fields}`,
+      [actor.tenantId,workId,unitId,source.version,id,d,kind,receiptHash,actor.userId])).rows[0];
+    if(!written)throw conflict();
+    return {created:true,blocker:view(written)};
+   });
+  },
+  clear(actor:PropertyActor,unitId:string,workId:string,id:string,receiptHash:string){
+   return managed(actor,async db=>{
+    const source=await native(db,actor,unitId,workId,true);
+    const row=await record(db,actor,workId,id);
+    if(!row||row.unit_key!==unitId)throw missing();
+    if(row.filed_by===actor.userId)throw noManager();
+    if(!allowed(source)||row.order_version!==source.version||row.source_digest!==digest(actor.tenantId,workId,source)||
+      row.receipt_hash!==receiptHash)throw conflict();
+    if(row.clearance_hash){
+      if(row.reviewer_key!==actor.userId)throw conflict();
+      return view(row);
+    }
+    const reviewed=(await db.query<Row>(`UPDATE hoa_operations_blockers SET reviewer_key=$4,reviewed_at=now(),clearance_hash=$5
+      WHERE tenant_id=$1 AND work_key=$2 AND event_id=$3 AND reviewed_at IS NULL RETURNING ${fields}`,
+      [actor.tenantId,workId,id,actor.userId,hash(['hoa-work-blocker-review-v1',actor.tenantId,unitId,workId,id,receiptHash,actor.userId])])).rows[0];
+    if(!reviewed)throw conflict();
+    return view(reviewed);
+   });
+  },
+ };
+}

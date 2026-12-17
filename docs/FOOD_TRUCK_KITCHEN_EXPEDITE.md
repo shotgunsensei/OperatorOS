@@ -1,0 +1,4 @@
+# Kitchen manager expedite
+On an active paid ticket, a manager can record one priority request with a private operational reason. A second, distinct, current manager may approve it. Only one active ticket per station lane can hold priority. Workers see a badge and that ticket first, followed by normal queue order. The private decision journal records the request, approval, and withdrawal. The same exact reference can be retried.
+
+Expedite neither sends work nor marks it ready. It cannot start on unpaid, refunded, already-ready or unreconciled tickets. Ready/Recall creates a new kitchen revision and invalidates the former priority. A manager can withdraw active priority. Normal lane permissions, prep procedures, and the frozen register allergy handoff are unchanged. Never put personal or medical details in an expedite reason.

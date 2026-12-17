@@ -243,6 +243,14 @@ export function createPublicGateway(
   return server;
 }
 
+export function signalRuntimeChildren(children, signal) {
+  for (const child of children) {
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    // ChildProcess.killed only confirms signal delivery, not process exit.
+    if (signal === 'SIGKILL' || !child.killed) child.kill(signal);
+  }
+}
+
 export async function startUnifiedRuntime(env = process.env) {
   const config = resolveRuntimeConfig(env);
   const runtimeEnv = {
@@ -266,9 +274,7 @@ export async function startUnifiedRuntime(env = process.env) {
 
   const stopChildren = (signal = 'SIGTERM') => {
     publicGateway?.close();
-    for (const child of children) {
-      if (child.exitCode === null && !child.killed) child.kill(signal);
-    }
+    signalRuntimeChildren(children, signal);
   };
 
   const shutdown = (code, reason) => {
