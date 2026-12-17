@@ -1835,7 +1835,8 @@ test('pet room planning report distinguishes reserved, turnaround and released s
     row('incomplete','pet_room','Room with incomplete evidence','available',{roomLabel:'Room with incomplete evidence',capacity:1,turnaroundMinutes:0}),
     appointment('booked','booked','09:00',30),appointment('arrived','arrived','09:25',20),
     appointment('completed','completed','09:40',30),appointment('cancelled','cancelled','09:15',30),
-    appointment('noshow','no_show','08:50',20),appointment('unknown','booked','unverified',20,'incomplete','another-pet')];
+    appointment('noshow','no_show','08:50',20),
+    {...appointment('unverified-link','completed','09:05',15,'incomplete','another-pet'),version:Number.NaN},appointment('unknown','booked','unverified',20,'incomplete','another-pet')];
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   const desk=page.getByLabel('Managed room usage report');
   await desk.getByText('Managed room usage',{exact:true}).click();
@@ -1858,7 +1859,17 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await expect(evidence.getByText(/Private staff identity|Private room report note|Private visit address/)).toHaveCount(0);
   const writes:string[]=[];
   page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
-  const petFilter=page.getByRole('region',{name:'Visit agenda'}).getByRole('combobox',{name:'Pet filter',exact:true});
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  const petFilter=agenda.getByRole('combobox',{name:'Pet filter',exact:true});
+  const search=agenda.getByRole('searchbox',{name:'Find a visit',exact:true});
+  // A search-only filter can hide the verified appointment, even after all
+  // structured filters are cleared.
+  await search.fill('unrelated day-care visit');
+  await expect(agenda.getByRole('article',{name:'Private fixture booking booked',exact:true})).toHaveCount(0);
+  await block.getByRole('button',{name:'Inspect in visit agenda'}).click();
+  await expect(search).toHaveValue('');
+  await expect(agenda.getByRole('article',{name:'Private fixture booking booked',exact:true})).toBeFocused();
+
   await petFilter.selectOption('another-pet');
   await block.getByRole('button',{name:'Inspect in visit agenda'}).click();
   await expect(petFilter).toHaveValue('');
@@ -1870,6 +1881,14 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await desk.getByLabel('Report room').selectOption('incomplete');
   await expect(evidence.getByRole('alert')).toHaveText(/Unverified room records: 1/);
   await expect(evidence.getByText(/seat-minutes not reserved/)).toHaveCount(0);
+  await search.fill('keep this filter');
+  await evidence.getByText('2027-06-10 · 15 scheduled · 0 turnaround',{exact:true}).click();
+  const incomplete=evidence.getByRole('article',{name:'Private fixture booking unverified-link room block'});
+  await expect(incomplete).toBeVisible();
+  await expect(incomplete.getByRole('button',{name:'Inspect in visit agenda'})).toHaveCount(0);
+  await expect(search).toHaveValue('keep this filter');
+  await expect(agenda.getByRole('article',{name:'Private fixture booking unverified-link',exact:true})).toHaveCount(0);
+  expect(writes).toEqual([]);
   await openFixture(page,'pet',records,{userId:'synthetic-staff',manager:false});
   await expect(page.getByLabel('Managed room usage report')).toHaveCount(0);
 });
