@@ -1,14 +1,146 @@
-import { expect, test, type Page } from '@playwright/test';
-import { Client } from 'pg';
-import { establishParitySession } from './parity-auth';
+import {expect,test,type Page} from '@playwright/test';
+import {randomUUID} from 'node:crypto';
+import {Client} from 'pg';
+import {establishParitySession} from './parity-auth';
+import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
 
 const exactHost=process.env.E2E_PRODUCTION_HOSTS==='1';
-const WEB=process.env.E2E_SNAPPROOFOS_URL??(exactHost?'https://snapproofos.operatoros.net':(process.env.E2E_WEB_URL??'http://127.0.0.1:5000'));
-const API=process.env.E2E_API_URL??'http://127.0.0.1:5001';
+const web=process.env.E2E_SNAPPROOFOS_URL??(exactHost?'https://snapproofos.operatoros.net':process.env.E2E_WEB_URL??'http://127.0.0.1:5000');
+const auth='https://auth.operatoros.net';
+const prefix=exactHost?'':'/modules/snapproofos';
+const target=(path:string)=>new URL(prefix+path,web).href;
 const viewports=[{name:'desktop',width:1440,height:1000},{name:'tablet',width:900,height:1000},{name:'mobile',width:390,height:844}] as const;
+const routes=['customers','jobs','capture','work','costs','templates','team','activity','branding','reports','review'] as const;
 
-async function labelled(page:Page){const failures=await page.locator('input,select,textarea').evaluateAll(controls=>controls.flatMap(control=>{const node=control as HTMLInputElement;const box=node.getBoundingClientRect();if(!box.width||!box.height||getComputedStyle(node).visibility==='hidden')return[];return node.getAttribute('aria-label')||node.getAttribute('aria-labelledby')||node.closest('label')?[]:[node.outerHTML.slice(0,120)];}));expect(failures).toEqual([]);}
+async function labelled(page:Page){
+  const failures=await page.locator('input,select,textarea').evaluateAll(controls=>controls.flatMap(control=>{
+    const node=control as HTMLInputElement,box=node.getBoundingClientRect();
+    if(!box.width||!box.height||getComputedStyle(node).visibility==='hidden')return [];
+    return node.getAttribute('aria-label')||node.getAttribute('aria-labelledby')||node.labels?.length||node.closest('label')
+      ?[]:[node.outerHTML.slice(0,120)];
+  }));
+  expect(failures).toEqual([]);
+}
+async function exactHostSession(page:Page,retry:number){
+  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const allowed=new Set([rootUrl,auth,'https://app.operatoros.net','https://snapproofos.operatoros.net']);
+  if(new URL(web).origin!=='https://snapproofos.operatoros.net')throw new Error('Use the canonical guarded SnapProofOS origin.');
+  const fixtureIp='10.83.62.'+(20+retry);
+  await page.context().route('**/*',route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(!allowed.has(url.origin))return route.abort();
+    return url.origin===auth&&url.pathname==='/api/auth/login'&&request.method()==='POST'
+      ?route.continue({headers:{...request.headers(),'x-forwarded-for':fixtureIp}}):route.continue();
+  });
+  const email='phase32-'+randomUUID()+'@example.test';
+  const password='Phase32-Disposable-Only-9!';
+  const registration=await page.request.post(apiUrl+'/v1/auth/register',{
+    maxRedirects:0,headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
+      'x-forwarded-proto':'https','x-forwarded-for':'10.83.63.'+(20+retry)},
+    data:{email,password,name:'Phase 32 Exact Host'},
+  });
+  expect(registration.status(),await registration.text()).toBe(202);
+  const pg=new Client({connectionString:database.url});
+  await pg.connect();
+  try{
+    const identity=await pg.query<{user_id:string;tenant_id:string}>('select id as user_id,current_tenant_id as tenant_id from users where email=$1',[email]);
+    expect(identity.rows).toHaveLength(1);
+    const owner=identity.rows[0];
+    const module=await pg.query<{id:string}>("select id from modules where slug='snapproofos' and status='live' and archived_at is null");
+    expect(module.rows).toHaveLength(1);
+    // Exact synthetic manager access to SnapProofOS only, no subscription bypass.
+    await pg.query("insert into tenant_modules(tenant_id,module_id,status,source,allow_all_members) values($1,$2,'enabled','admin',false)",[owner.tenant_id,module.rows[0].id]);
+    await pg.query("insert into tenant_user_module_access(tenant_id,module_id,user_id,access_level) values($1,$2,$3,'manager')",
+      [owner.tenant_id,module.rows[0].id,owner.user_id]);
+  }finally{await pg.end();}
+  await page.goto(target('/jobs'));
+  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+  expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
+  await page.getByTestId('input-email').fill(email);
+  await page.getByTestId('input-password').fill(password);
+  const [login]=await Promise.all([
+    page.waitForResponse(response=>response.url()===auth+'/api/auth/login'&&response.request().method()==='POST'),
+    page.getByTestId('button-login').click(),
+  ]);
+  expect(login.status(),'Real guarded exact-host login status').toBe(200);
+  await expect(page).toHaveURL(target('/jobs'));
+  const cookies=await page.context().cookies('https://snapproofos.operatoros.net');
+  expect(cookies.find(cookie=>cookie.name==='operatoros_session')).toMatchObject({
+    domain:'snapproofos.operatoros.net',httpOnly:true,secure:true,sameSite:'Lax',
+  });
+  expect(cookies.some(cookie=>cookie.name==='operatoros_session'&&cookie.domain==='.operatoros.net')).toBe(false);
+}
+async function showWorkspace(page:Page,section:string){
+  const workspace=page.locator('#snapproofos-workspace');
+  await expect(workspace).toBeVisible();
+  await expect(workspace).toHaveAttribute('data-testid','snapproofos-'+section+'-route');
+  await expect(workspace).toHaveAttribute('data-evidence','persisted-field-proof-and-private-evidence');
+  await expect(workspace).toHaveAttribute('data-can-write','true');
+  await expect(workspace).toHaveAttribute('data-can-manage','true');
+  await expect(workspace.locator('#snapproofos-'+section)).toBeVisible();
+  return workspace;
+}
+async function posted(page:Page,path:string,action:()=>Promise<void>){
+  const [res]=await Promise.all([
+    page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname==='/api/modules/snapproofos'+path),
+    action(),
+  ]);
+  expect(res.status(),'Signed SnapProofOS POST '+path).toBe(201);
+  return res.json();
+}
 
-async function exactHostSession(page:Page){const databaseUrl=process.env.DATABASE_URL;if(!databaseUrl)throw new Error('DATABASE_URL is required');const email=`phase32-${Date.now()}@example.com`;const password='Phase32-Disposable-Only-9!';const registration=await page.request.post(`${API}/v1/auth/register`,{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https'},data:{email,password,name:'Phase 32 Exact Host'}});expect(registration.status(),await registration.text()).toBe(202);const pg=new Client({connectionString:databaseUrl});await pg.connect();try{const identity=await pg.query<{user_id:string;tenant_id:string}>('select id as user_id,current_tenant_id as tenant_id from users where email=$1',[email]);const elite=await pg.query<{id:string}>("select id from subscription_plans where slug='elite' and is_active=true limit 1");await pg.query("insert into subscriptions(user_id,plan_id,status,current_period_start,current_period_end,tenant_id,scope_type) values($1,$2,'active',now(),now()+interval '30 days',$3,'tenant')",[identity.rows[0]!.user_id,elite.rows[0]!.id,identity.rows[0]!.tenant_id]);await pg.query("insert into tenant_modules(tenant_id,module_id,status,source,allow_all_members) select $1,id,'enabled','included',true from modules where slug='snapproofos' on conflict do nothing",[identity.rows[0]!.tenant_id]);}finally{await pg.end();}await page.goto(`${WEB}/jobs`);await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);await page.getByTestId('input-email').fill(email);await page.getByTestId('input-password').fill(password);await Promise.all([page.waitForURL(/^https:\/\/snapproofos\.operatoros\.net\/jobs/),page.getByTestId('button-login').click()]);}
+test.describe('Phase 32 SnapProofOS field product contract',()=>{
+  test.setTimeout(240_000);
+  test('desktop tablet and mobile routes preserve field-console usability and accessibility',async({page},testInfo)=>{
+    if(exactHost)await exactHostSession(page,testInfo.retry);
+    else await establishParitySession(page.request);
+    await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'});
+    for(const viewport of viewports){
+      await page.setViewportSize({width:viewport.width,height:viewport.height});
+      for(const section of routes){
+        const url=target('/'+section);
+        const navigation=await page.goto(url,{waitUntil:'domcontentloaded'});
+        expect(navigation?.status(),section).toBe(200);
+        await expect(page).toHaveURL(url);
+        const console=await showWorkspace(page,section);
+        await expect(console).not.toContainText(/coming soon|not implemented|placeholder action|fake report/i);
+        expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),
+          `${viewport.name} /${section} overflow`).toBeLessThanOrEqual(1);
+        await labelled(page);
+      }
+      await page.goto(target('/jobs'));
+      await showWorkspace(page,'jobs');
+      await page.screenshot({path:`test-results/playwright/snapproofos-phase32-${viewport.name}.png`,fullPage:true,animations:'disabled'});
+    }
+    const wholeJob='Synthetic Phase 32 field job '+randomUUID().slice(0,8);
+    const jobPane=await showWorkspace(page,'jobs');
+    await jobPane.getByLabel('Job title',{exact:true}).fill(wholeJob);
+    const created=await posted(page,'/jobs',()=>jobPane.getByRole('button',{name:'Create job',exact:true}).click());
+    expect(created.job.id).toMatch(/^[a-f0-9-]{36}$/);
+    await expect(page).toHaveURL(target('/jobs/'+created.job.id));
+    await expect(jobPane.getByRole('heading',{name:wholeJob,exact:true})).toBeVisible();
 
-test.describe('Phase 32 SnapProofOS field product contract',()=>{test.setTimeout(240_000);test('desktop tablet and mobile routes preserve field-console usability and accessibility',async({page})=>{if(exactHost)await exactHostSession(page);else await establishParitySession(page.request);await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'});const prefix=exactHost?'':'/modules/snapproofos';const routes=[['/customers','snapproofos-customers'],['/jobs','snapproofos-jobs'],['/capture','snapproofos-capture'],['/work','snapproofos-work'],['/costs','snapproofos-costs'],['/templates','snapproofos-templates'],['/team','snapproofos-team'],['/activity','snapproofos-activity'],['/branding','snapproofos-branding'],['/reports','snapproofos-reports'],['/review','snapproofos-review']] as const;for(const viewport of viewports){await page.setViewportSize(viewport);for(const[route,id]of routes){const response=await page.goto(`${WEB}${prefix}${route}`,{waitUntil:'networkidle'});expect(response?.status(),route).toBeLessThan(400);await expect(page.getByTestId('snapproofos-workspace')).toBeVisible();await expect(page.locator(`#${id}`)).toBeVisible();await expect(page.locator('body')).not.toContainText(/coming soon|not implemented|placeholder action|fake report/i);expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),`${viewport.name} ${route} overflow`).toBeLessThanOrEqual(1);await labelled(page);}await page.goto(`${WEB}${prefix}/jobs`,{waitUntil:'networkidle'});await page.screenshot({path:`test-results/playwright/snapproofos-phase32-${viewport.name}.png`,fullPage:true,animations:'disabled'});}});});
+    await page.goto(target('/work'));
+    const work=await showWorkspace(page,'work');
+    await work.getByLabel('Job',{exact:true}).selectOption(created.job.id);
+    const issue='Synthetic finding for the field report';
+    await work.getByLabel('Issue',{exact:true}).fill(issue);
+    await work.getByLabel('Cause',{exact:true}).fill('Disposable fixture inspection only');
+    await posted(page,'/jobs/'+created.job.id+'/findings',()=>work.getByRole('button',{name:'Add finding',exact:true}).click());
+    await expect(work.getByText(issue,{exact:true})).toBeVisible();
+
+    await page.goto(target('/reports'));
+    const reports=await showWorkspace(page,'reports');
+    const result=await posted(page,'/reports/generate',()=>reports.getByRole('button',{name:'Generate draft report',exact:true}).click());
+    expect(result.report).toMatchObject({caseId:created.job.id,status:'draft'});
+    expect(result.report.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    const reportPath=target('/reports/'+result.report.id);
+    await page.goto(reportPath);
+    await expect(page).toHaveURL(reportPath);
+    const persisted=await showWorkspace(page,'reports');
+    const current=persisted.locator('#snapproof-field-report-'+result.report.id);
+    await expect(current).toHaveAttribute('aria-current','true');
+    await expect(current.getByRole('heading',{name:result.report.title,exact:true})).toBeVisible();
+    // No real customer, photo, attachment upload, send, share or provider operation.
+  });
+});
