@@ -26,6 +26,7 @@ export default function NinjaLaunchKitProductShell({
   view,
   hrefFor = path => path,
   canWrite = true,
+  openCampaignView,
 }: {
   baseUrl?: string;
   routePath?: string;
@@ -33,6 +34,7 @@ export default function NinjaLaunchKitProductShell({
   view?: string;
   hrefFor?: (path: string) => string;
   canWrite?: boolean;
+  openCampaignView?: (next: '/brief' | '/deliverables') => void;
 }) {
   const [mode, setMode] = useState<ProductMode>(() =>
     view === 'review' ? 'execution' : initialMode(routePath),
@@ -85,6 +87,7 @@ export default function NinjaLaunchKitProductShell({
           embedded={embedded}
           view={view}
           hrefFor={hrefFor}
+          openCampaignView={openCampaignView}
           canWrite={canWrite}
         />
       ) : (

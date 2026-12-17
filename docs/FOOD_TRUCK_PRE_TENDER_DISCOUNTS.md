@@ -1,0 +1,7 @@
+# Food Truck register: manager pre-tender discount
+
+A current authorized manager may approve one discount on an online held order before a single sufficient cash tender. This is not a comp, promotion, provider charge, or reversal. Maximum: 50% of the frozen pre-tax subtotal, rounded down, and no more than $50. A short, non-personal business reason is required. Use the manager discount desk in Register to find an eligible ticket in the selected open drawer.
+
+Approval records the exact original and adjusted quotes, actor, version, reason and reference in a separate immutable journal. The original line prices, quantities, modifiers, tip and tax rate do not change. Tax is recomputed from the new taxable subtotal with the existing half-up rule. The adjusted held balance is versioned before any cash can be posted. Manager receipt lookup can show the approved amount and audit reason; the immutable paid receipt shows the discount amount but not the internal reason.
+
+Any previously posted amount, including a partial tender, blocks approval; after approval split payment is not supported. Offline holds, voided or closed tickets, and paid receipts do not accept a new approval. Exact command retries do not create a second approval. For a bad approval while still unpaid, void the order and start a new one. Do not use a discount on a settled order: use the existing separately authorized cash-refund workflow when applicable.

@@ -1,0 +1,85 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {databasePool} from '../db.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
+import {propertyBoardFollowthroughService} from '../lib/industry/property-board-followthrough.js';
+import {boardCompletionInput} from '../lib/industry/property-board-action-evidence.js';
+
+const base='/v1/modules/'+slug+'/board-followthrough';
+const uuid=z.string().uuid().transform(id=>id.toLowerCase());
+const trackPath=z.object({followId:uuid}).strict();
+const empty=z.object({}).strict();
+function dateOnly(){
+  return z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
+    const parsed=new Date(value+'T00:00:00Z');
+    return Number.isFinite(parsed.valueOf())&&parsed.toISOString().slice(0,10)===value
+      && value>='2000-01-01'&&value<='2099-12-31';
+  });
+}
+const digest=z.string().regex(/^[a-f0-9]{64}$/);
+const assignment=z.object({meetingId:uuid,revision:z.number().int().min(1).max(10000),itemId:uuid,sourceDigest:digest,
+  officerId:uuid,dueOn:dateOnly(),directive:z.string().trim().min(5).max(600)}).strict();
+const acknowledgment=z.object({sourceDigest:digest,notes:z.string().trim().min(5).max(600)}).strict();
+function actor(request:FastifyRequest):PropertyActor{
+  const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
+  const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
+    ['owner','admin'].includes(auth.tenantContext.membershipRole??'')));
+  return {tenantId:auth.tenantContext.tenantId,userId:auth.user.id,manager};
+}
+function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
+  if(error instanceof z.ZodError)return reply.code(400).send({code:'HOA_FOLLOWTHROUGH_INVALID',error:'Check the action fields.'});
+  if(error instanceof PropertyCaseError){
+    if(error.code==='HOA_MANAGER_REQUIRED')return reply.code(403).send({code:error.code,error:'Manager access is required.'});
+    if(error.code==='HOA_CASE_CONFLICT')return reply.code(409).send({code:'HOA_FOLLOWTHROUGH_CONFLICT',error:'The governing minutes changed or this assignment conflicts. Reload current signed actions.'});
+    return reply.code(404).send({code:'HOA_FOLLOWTHROUGH_NOT_FOUND',error:'Signed source or follow-through item not found.'});
+  }
+  request.log.error('HOA board follow-through operation failed');
+  return reply.code(503).send({code:'HOA_FOLLOWTHROUGH_RETRY',error:'Could not confirm the operation.'});
+}
+
+/** Separate opt-in registrar. Mount only after schema verification and portal fences. */
+export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,service=propertyBoardFollowthroughService(databasePool)){
+  const read={
+    onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
+  };
+  const write={...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+  app.get(base,read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.queue(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/my-completion-reviews',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.myCompletionReviews(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:followId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {followId}=trackPath.parse(request.params);
+      const result=await service.assign(actor(request),followId,assignment.parse(request.body));
+      return reply.code(result.created?201:200).send(result.entry);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:followId/completion',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {followId}=trackPath.parse(request.params);
+      const result=await service.recordCompletion(actor(request),followId,boardCompletionInput.parse(request.body));
+      return reply.code(result.created?201:200).send(result.receipt);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:followId/completion/verify',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {followId}=trackPath.parse(request.params);
+      const input=z.object({sourceDigest:digest,evidenceDigest:digest,evidenceReviewedConfirmed:z.literal(true)}).strict().parse(request.body);
+      const result=await service.verifyCompletion(actor(request),followId,input.sourceDigest,input.evidenceDigest);
+      return reply.code(result.created?201:200).send(result.receipt);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:followId/acknowledge',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {followId}=trackPath.parse(request.params),a=acknowledgment.parse(request.body);
+      return await service.acknowledge(actor(request),followId,a.sourceDigest,a.notes);
+    }catch(error){return sendError(reply,request,error);}
+  });
+}
