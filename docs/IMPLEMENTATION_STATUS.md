@@ -1,3 +1,8 @@
+## 2026-12-17 - HOA managers can verify an uncertain vendor dispatch
+
+- A property manager can check an uncertain dispatch in the current private work list without assigning it again. The read must match the original work reference, unit, vendor and instructions. An unrelated or missing response leaves the original draft in place; a confirmed revoked assignment is shown as revoked, not active. The existing exact retry remains separate.
+- Evidence: routed phone vendor dispatch/proof 5/5 (wrong vendor red→green), signed disposable PostgreSQL vendor workflow 1/1 including exact manager readback and cross-tenant denial. Scoped lint, web types, runner syntax and diff checks passed. No schema, portal grants, notices or deployment change.
+
 ## 2026-12-17 - Food Truck cashiers can verify a saved drawer close without another submission
 
 - A cashier who receives an unconfirmed drawer close can read the saved count without submitting it again. Both the write response and readback must match the original drawer and count, including the opening float and exact-cent arithmetic. Wrong drawer or inconsistent totals leave the register unconfirmed. The existing exact-count retry remains available if no close was saved.

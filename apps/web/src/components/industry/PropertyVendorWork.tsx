@@ -4,7 +4,8 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Work={id:string;unitId?:string;vendorId?:string;revokedAt?:string|null;instructions:string;proof:string|null;
-  state:'dispatched'|'proof_submitted'|'accepted';proofAt?:string|null;proofDigest?:string|null};
+  state:'dispatched'|'proof_submitted'|'accepted';dispatchedAt?:string;proofAt?:string|null;proofDigest?:string|null};
+type Dispatch={id:string;body:{unitId:string;vendorId:string;instructions:string}};
 type Choice={id:string;name:string};
 type Directory={units:Choice[];vendors:Choice[]};
 type Mode='manager'|'vendor';
@@ -42,7 +43,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
   const [retry,setRetry]=useState(false);
   const [proofNeedsRefresh,setProofNeedsRefresh]=useState<ReadonlySet<string>>(()=>new Set());
   const active=useRef<AbortController|null>(null);
-  const pending=useRef<{id:string;body:{unitId:string;vendorId:string;instructions:string}}|null>(null);
+  const pending=useRef<Dispatch|null>(null);
   const form=useRef<HTMLFormElement|null>(null);
   const update=(next:Work)=>setRows(current=>current.some(row=>row.id===next.id)?current.map(row=>row.id===next.id?next:row):[next,...current].slice(0,100));
   const responseMessage='Could not confirm the operation. Check the current work before retrying.';
@@ -66,8 +67,32 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     });
   },[mode,run,tenantId]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  function exactDispatch(row:Work|undefined,draft:Dispatch){
+    return !!row&&row.id===draft.id&&row.unitId===draft.body.unitId&&row.vendorId===draft.body.vendorId&&
+      row.instructions===draft.body.instructions&&Object.hasOwn(statuses,row.state)&&
+      typeof row.dispatchedAt==='string'&&Number.isFinite(Date.parse(row.dispatchedAt))&&
+      (row.revokedAt===null||(typeof row.revokedAt==='string'&&Number.isFinite(Date.parse(row.revokedAt))));
+  }
+  function confirmDispatch(row:Work,readback:boolean){
+    pending.current=null;setRetry(false);form.current?.reset();update(row);
+    setNotice(row.revokedAt?'Original dispatch found. Vendor access has already been revoked.':
+      readback?'Confirmed the original private dispatch.':'Work dispatched privately.');
+  }
+  function checkDispatch(){
+    const draft=pending.current;
+    if(mode!=='manager'||!draft||!retry)return;
+    void run(async signal=>{
+      const overview=await request<{work:Work[]}>(tenantId,'/routing',signal);
+      if(signal.aborted)return;
+      const matches=Array.isArray(overview?.work)?overview.work.filter(row=>row?.id===draft.id):[];
+      if(matches.length!==1||!exactDispatch(matches[0],draft))
+        throw new ProofUnconfirmedError('Could not verify the original dispatch in the current work list.');
+      confirmDispatch(matches[0],true);
+    });
+  }
   function dispatch(event?:FormEvent<HTMLFormElement>){
     event?.preventDefault();
+    if(mode!=='manager'||active.current||!directory)return;
     if(event&&!pending.current){
       const data=new FormData(event.currentTarget);
       pending.current={id:crypto.randomUUID(),body:{unitId:String(data.get('unit')??''),vendorId:String(data.get('vendor')??''),
@@ -77,7 +102,9 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     void run(async signal=>{
       try{
         const row=await request<Work>(tenantId,'/'+draft.id,signal,draft.body);
-        if(!signal.aborted){pending.current=null;setRetry(false);form.current?.reset();update(row);setNotice('Work dispatched privately.');}
+        if(signal.aborted)return;
+        if(!exactDispatch(row,draft))throw new ProofUnconfirmedError('Could not verify the original dispatch response.');
+        confirmDispatch(row,false);
       }catch(cause){
         if(!signal.aborted){
           if(cause instanceof WorkError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(false);}
@@ -169,7 +196,10 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       </select></label>
       <label style={field}>Vendor instructions<textarea name="instructions" minLength={10} maxLength={1500} required rows={4} disabled={busy||retry}/></label>
       <small>The vendor sees these instructions. Do not include door codes, resident contact details, or private case notes.</small>
-      {retry?<button type="button" disabled={busy} onClick={()=>dispatch()} style={buttonStyles.primary}>Retry the same dispatch</button>:
+      {retry?<div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
+        <button type="button" disabled={busy} onClick={checkDispatch} style={buttonStyles.primary}>Check original dispatch</button>
+        <button type="button" disabled={busy} onClick={()=>dispatch()} style={buttonStyles.secondary}>Retry the same dispatch</button>
+      </div>:
         <button disabled={busy||!directory.vendors.length||!directory.units.length} style={buttonStyles.primary}>Dispatch privately</button>}
     </form>}
     {!rows.length&&!busy&&<p>No work assignments to show.</p>}

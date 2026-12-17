@@ -68,3 +68,58 @@ for(const scenario of ['saved','different','missing','denied'] as const){
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 }
+
+test('390px property manager verifies the original dispatch without sending another assignment',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42088',tenant='synthetic-exact-dispatch';
+  const root='/api/modules/hoa-property-management/vendor-work';
+  const instructions='Inspect the outside latch only; report its condition.';
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Work from './src/components/industry/PropertyVendorWork';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Work tenantId={${JSON.stringify(tenant)}} mode="manager"/>);
+  `},bundle:true,write:false,outfile:'vendor-dispatch.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  let writes=0,reads=0;
+  let saved:Record<string,unknown>|undefined;
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(request.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===root+'/routing-options'&&request.method()==='GET')return route.fulfill({json:{
+      units:[{id:'unit-exact',name:'Unit 21'}],vendors:[{id:'vendor-exact',name:'Fixture repairs'}]}});
+    if(url.pathname===root+'/routing'&&request.method()==='GET'){
+      reads++;
+      return route.fulfill({json:{work:!saved?[]:reads===2?[{...saved,vendorId:'other-vendor'}]:[saved]}});
+    }
+    if(url.pathname.startsWith(root+'/')&&request.method()==='PUT'){
+      writes++;
+      const command=request.postDataJSON();
+      expect(command).toEqual({unitId:'unit-exact',vendorId:'vendor-exact',instructions});
+      saved={id:url.pathname.split('/').at(-1),...command,state:'dispatched',revokedAt:null,proof:null,dispatchedAt:'2026-12-17T02:00:00.000Z'};
+      return route.fulfill({status:201,json:{...saved,vendorId:'other-vendor'}});
+    }
+    throw Error('Unexpected '+request.method()+' '+url.pathname);
+  });
+  await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+  const desk=page.getByRole('region',{name:'Dispatch vendor work'});
+  await desk.getByLabel('Property unit').selectOption({label:'Unit 21'});
+  await desk.getByLabel('Authorized vendor account').selectOption({label:'Fixture repairs'});
+  await desk.getByLabel('Vendor instructions').fill(instructions);
+  await desk.getByRole('button',{name:'Dispatch privately'}).click();
+  const check=desk.getByRole('button',{name:'Check original dispatch'});
+  await expect(check).toBeVisible();
+  await expect(desk.getByText('Work dispatched privately.')).toHaveCount(0);
+  expect(reads).toBe(1);
+  await check.click();
+  await expect(desk.getByRole('alert')).toContainText('Could not verify the original dispatch');
+  await expect(desk.getByLabel('Vendor instructions')).toHaveValue(instructions);
+  await expect(desk.getByRole('article')).toHaveCount(0);
+  await check.click();
+  await expect(desk.getByText('Confirmed the original private dispatch.')).toBeVisible();
+  await expect(desk.getByRole('article',{name:'Work '+saved?.id})).toBeVisible();
+  expect(reads).toBe(3);expect(writes).toBe(1);
+});

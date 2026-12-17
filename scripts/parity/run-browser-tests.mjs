@@ -259,6 +259,7 @@ try {
       'e2e/property-private-exact-host.spec.ts',
       'e2e/permit-submission-exact-host.spec.ts',
       'e2e/property-vendor-exact-host.spec.ts',
+      'e2e/property-vendor-proof-readback.spec.ts',
       'e2e/food-offline-journal.spec.ts',
       'e2e/food-offline-shell.spec.ts',
     ];

@@ -1,3 +1,7 @@
+## 2026-12-17 - HOA private vendor dispatch recovery
+
+HOA-04 remains partial. A property manager can check an uncertain dispatch in the current private work list without assigning it again. The read must match the original work reference, unit, vendor and instructions. An unrelated or missing response leaves the original draft in place; a confirmed revoked assignment is shown as revoked, not active. The existing exact retry remains separate. Phone and signed disposable database verified; not deployed.
+
 ## 2026-12-17 - Food Truck drawer reconciliation recovery
 
 A cashier who receives an unconfirmed drawer close can read the saved count without submitting it again. Both the write response and readback must match the original drawer and count, including the opening float and exact-cent arithmetic. Wrong drawer or inconsistent totals leave the register unconfirmed. The existing exact-count retry remains available if no close was saved. Signed-in phone and disposable PostgreSQL verified; not deployed.

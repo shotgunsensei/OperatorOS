@@ -85,6 +85,13 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     const opened=await apiCall('PUT','/'+id,manager,details);
     assert.equal(opened.statusCode,201,opened.body);
     assert.equal(opened.headers['cache-control'],'no-store');
+    const dispatchReadback=await apiCall('GET','/routing',manager);
+    assert.equal(dispatchReadback.statusCode,200,dispatchReadback.body);
+    assert.equal(dispatchReadback.headers['cache-control'],'no-store');
+    assert.deepEqual(dispatchReadback.json().work,[opened.json()]);
+    const otherProperty=await apiCall('GET','/routing',outsider);
+    assert.equal(otherProperty.statusCode,404,otherProperty.body);
+    assert.equal(otherProperty.body.includes(id),false);
     assert.equal((await apiCall('PUT','/'+id,manager,details)).statusCode,200);
     assert.equal((await apiCall('PUT','/'+id,manager,{...details,instructions:'Changed notes after dispatch'})).statusCode,409);
     assert.equal((await apiCall('PUT','/'+id+'/accept',manager,{})).statusCode,409);
