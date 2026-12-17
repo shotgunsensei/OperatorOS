@@ -11,20 +11,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   verify-vector:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    services:
-      postgres:
-        # pgvector 0.8.2 / PostgreSQL 16; immutable, separate from plain-PG release gate.
-        image: pgvector/pgvector@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: semantic_disposable_only
-          POSTGRES_DB: operatoros_semantic_test
-        ports: [5432:5432]
-        options: >-
-          --health-cmd "pg_isready -U postgres -d operatoros_semantic_test"
-          --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       CI: 'true'
       APP_ENV: test
@@ -32,7 +20,7 @@ jobs:
       PARITY_DATABASE_IS_DISPOSABLE: '1'
       OPERATOROS_DETERMINISTIC_PROVIDER_MODE: '1'
       TECHDECK_VECTOR_TEST: '1'
-      DATABASE_URL: postgresql://postgres:semantic_disposable_only@127.0.0.1:5432/operatoros_semantic_test
+      DATABASE_URL: postgresql://postgres:semantic_disposable_only@127.0.0.1:55440/operatoros_semantic_test
       SESSION_SECRET: semantic-disposable-session-secret-only
       SSO_CODE_ENCRYPTION_SECRET: semantic-disposable-sso-encryption-secret-only
     steps:
@@ -45,9 +33,32 @@ jobs:
           node-version: 20
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Install pinned pgvector 0.8.2 for the runner's PostgreSQL 16
+        env:
+          PGVECTOR_COMMIT: cab9da72c04353f143bb06b42ab70a403daac64a
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-server-dev-16 clang-19 llvm-19
+          source_dir=$(mktemp -d "$RUNNER_TEMP/operatoros-pgvector.XXXXXX")
+          git -C "$source_dir" init --quiet
+          git -C "$source_dir" fetch --quiet --depth 1 https://github.com/pgvector/pgvector.git "$PGVECTOR_COMMIT"
+          git -C "$source_dir" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$PGVECTOR_COMMIT"
+          make -C "$source_dir" -j2 PG_CONFIG=/usr/lib/postgresql/16/bin/pg_config
+          sudo make -C "$source_dir" install PG_CONFIG=/usr/lib/postgresql/16/bin/pg_config
+      - name: Start isolated loopback PostgreSQL 16 and verify vector availability
+        env:
+          PGPASSWORD: semantic_disposable_only
+        run: |
+          bash scripts/ci/loopback-postgres.sh start 55440 operatoros_semantic_test
+          /usr/lib/postgresql/16/bin/psql -h 127.0.0.1 -p 55440 -U postgres -d operatoros_semantic_test -v ON_ERROR_STOP=1 -AtX \
+            -c "SELECT default_version FROM pg_available_extensions WHERE name='vector'" | grep -Fx 0.8.2
       - name: Apply the supported release and seed the canonical module catalog
         env:
           OPERATOROS_DATABASE_RELEASE_MODE: apply
         run: pnpm db:apply
       - name: Verify real vector storage, ranking and failure boundaries with synthetic provider responses
         run: pnpm --dir apps/api exec tsx --test --test-concurrency=1 test/techdeck-resolution-semantic.test.ts test/techdeck-resolution-workspace.test.ts
+      - name: Stop the isolated PostgreSQL cluster
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55440

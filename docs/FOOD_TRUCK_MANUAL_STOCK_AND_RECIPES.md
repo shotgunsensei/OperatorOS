@@ -1,0 +1,13 @@
+# Food Truck register: ingredient stock and recipes
+
+Manager entry: Food Truck → Register → select a station → Stock and recipes.
+
+Create an ingredient with a fixed base unit of grams, milliliters, or each. The balance starts as **Not counted yet**, not zero. Record an observed physical count before receiving or logging waste. Counts, received quantities, and waste retain the reason, quantity, signed change, resulting balance, revision, reference, actor and time. They cannot be changed through the history. Use a new physical count with the correct reason to reconcile a mistake. Stale requests cannot overwrite a newer balance, and retries of a recorded action return its original result. The optional threshold gives a low-stock cue, not automatic ordering.
+
+For a selected menu and variant, build a local recipe draft and deliberately publish a new revision. Publication verifies the same active station/menu and that each ingredient belongs to the station. It preserves older versions and their original quantities—drafts and new published revisions do not overwrite them. Each recipe's quantities are for one base variant, excluding modifiers. Changing menus does not silently copy a recipe onto a different menu revision.
+
+For connected register cash orders, the exact published recipe revisions and integer ingredient totals are pinned when the order is accepted; publishing another revision does not alter them. The final successful cash posting records a single outcome. It deducts the complete recipe only if every line is covered without selected modifiers and all quantities match counted stock. View **Cash sale ingredient usage** for the receipt's result and **View stock movement history** for an ingredient’s audited deduction. An uncovered or short order still gets its original cash receipt with an explicit “Not deducted” result, without changing any ingredient balance. Partial tenders and unpaid voids never deduct. Offline cash is recorded as untracked. Cash refunds do not restock ingredients. Historical paid receipts are not backfilled; use deliberate physical counts for reconciliation.
+
+This does not infer conversions, cost ingredients or stock, automatically account for modifiers or waste, sync inventory between trucks, manage lots or expiry, or change kitchen routing. Do not market those capabilities.
+
+Schema additions must be applied through the ordered OperatorOS release before starting this application revision. Once activated, use a forward fix rather than starting an older checkout writer that can't record accepted plans or usage. Preserve the cash, stock, and recipe history; do not drop stock or recalculate or backfill past receipts.

@@ -1,8 +1,13 @@
 'use client';
 
-import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useId, useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
+import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
+import type {PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import PropertyHandoff from './PropertyHandoff';
+import {PropertyScheduledHandoff} from './PropertyScheduledHandoff';
+import {getActiveTenantId} from '@/lib/auth';
 import { useIndustryRecords } from './useIndustryRecords';
 
 const panel:CSSProperties = {...cardStyle,padding:space.md,display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
@@ -19,14 +24,57 @@ function localDay(d:Date) {
   return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 }
 
-export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
+export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{tenantId:string;canWrite:boolean;preventiveOrder?:PreventiveNativeOrder|null}) {
   const ops=useIndustryRecords('hoa-property-management',tenantId,canWrite);
   const [mode,setMode]=useState<Mode>('Work orders');
   const [filter,setFilter]=useState('all');
   const [unitFilter,setUnitFilter]=useState('all');
   const [selected,setSelected]=useState('');
+  const [reviewTarget,setReviewTarget]=useState<{tenantId:string;id:string;unitId:string;version:number}|null>(null);
+  const [reviewUnavailable,setReviewUnavailable]=useState(false);
+  const [dueTarget,setDueTarget]=useState<string|null>(null);
+  const [focusDue,setFocusDue]=useState(false);
+  const dueQueueId=useId();
+  useEffect(()=>{
+    if(!dueTarget||ops.loading)return;
+    setDueTarget(null);
+    if(dueTarget!==tenantId||getActiveTenantId()!==tenantId||ops.error||ops.refreshRequired)return;
+    setSelected('');setFormError('');setUnitFilter('all');setFilter('due');setMode('Work orders');setFocusDue(true);
+  },[dueTarget,tenantId,ops.loading,ops.error,ops.refreshRequired]);
+  useEffect(()=>{
+    if(!focusDue)return;
+    setFocusDue(false);
+    if(!ops.loading&&!ops.error&&mode==='Work orders')document.getElementById(dueQueueId)?.focus();
+  },[focusDue,ops.loading,ops.error,mode,dueQueueId]);
+  useEffect(()=>{
+    if(!reviewTarget)return;
+    if(mode!=='Visit agenda'||reviewTarget.tenantId!==tenantId||getActiveTenantId()!==tenantId){setReviewTarget(null);return;}
+    if(ops.loading)return;
+    setReviewTarget(null);
+    const activeUnit=ops.records.some(r=>r.tenantId===tenantId&&r.kind==='unit'&&r.id===reviewTarget.unitId&&r.status==='active');
+    const exact=activeUnit&&!ops.error&&!ops.refreshRequired&&ops.canManage&&ops.records.find(r=>
+      r.tenantId===tenantId&&r.kind==='maintenance'&&r.id===reviewTarget.id&&r.version===reviewTarget.version&&
+      r.data.unitId===reviewTarget.unitId&&r.status==='awaiting_acceptance');
+    if(!exact){setReviewUnavailable(true);return;}
+    setMode('Work orders');setFilter('all');setUnitFilter('all');setFormError('');setSelected(exact.id);
+  },[reviewTarget,mode,tenantId,ops.loading,ops.error,ops.refreshRequired,ops.canManage,ops.records]);
   useEffect(()=>{ if(selected) document.getElementById('property-work-order-detail')?.focus(); },[selected,mode]);
   const [formError,setFormError]=useState('');
+  const [handoffError,setHandoffError]=useState(false);
+  const [acceptedFocus,setAcceptedFocus]=useState('');
+  const [handoffHandled,setHandoffHandled]=useState(false);
+  useEffect(()=>{
+    if(!preventiveOrder||handoffHandled||ops.loading||ops.error)return;
+    setHandoffHandled(true);
+    const exact=ops.canManage&&ops.records.find(row=>row.kind==='maintenance'&&row.tenantId===tenantId&&
+      row.id===preventiveOrder.workOrderId&&row.data.unitId===preventiveOrder.unitId);
+    if(!exact){setHandoffError(true);return;}
+    if(exact.status==='accepted'){setMode('Accepted history');setAcceptedFocus(exact.id);}
+    else{setMode('Work orders');setFilter('all');setUnitFilter('all');setSelected(exact.id);}
+  },[preventiveOrder,ops.loading,ops.error,ops.records,ops.canManage,handoffHandled,tenantId]);
+  useEffect(()=>{
+    if(acceptedFocus&&mode==='Accepted history')document.getElementById('property-accepted-work-'+acceptedFocus)?.focus();
+  },[acceptedFocus,mode]);
   const units=ops.records.filter(r=>r.kind==='unit');
   const requests=ops.records.filter(r=>r.kind==='maintenance');
   const today=localDay(new Date());
@@ -51,6 +99,12 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
   function openOrder(id:string){
     setMode('Work orders');setFilter('all');setUnitFilter('all');setFormError('');setSelected(id);
   }
+  function reviewCurrent(r:typeof requests[number]){
+    if(reviewTarget||!ops.canManage||ops.loading||ops.working||ops.error||ops.refreshRequired||r.tenantId!==tenantId||
+       getActiveTenantId()!==tenantId||r.status!=='awaiting_acceptance'||typeof r.data.unitId!=='string')return;
+    setReviewUnavailable(false);
+    setReviewTarget({tenantId,id:r.id,version:r.version,unitId:r.data.unitId});ops.reload();
+  }
   const record=open.find(r=>r.id===selected);
   const canEdit=canWrite&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired;
   async function submit(event:FormEvent<HTMLFormElement>, action:(data:FormData)=>Promise<unknown>,reset=true) {
@@ -61,6 +115,10 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
     try{await action(new FormData(form));if(reset)form.reset()}
     catch(e){setFormError(e instanceof Error?e.message:'The work order change could not be saved.')}
   }
+  const preventiveOrigin=(r:typeof requests[number])=>ops.canManage&&canWrite&&typeof r.data.unitId==='string'&&
+    (r.title==='Preventive inspection work order'||preventiveOrder?.workOrderId===r.id)&&
+    <PropertyPreventiveWorkOrigin key={tenantId+':'+r.id+':'+r.version} tenantId={tenantId} workOrderId={r.id}
+      unitId={r.data.unitId} version={r.version} state={r.status}/>;
   const patch=(item:typeof requests[number], status:string, data:typeof item.data)=>
     ops.update(item,{status,data});
   return <section aria-labelledby="property-operations" style={{display:'grid',gap:space.md}}>
@@ -68,15 +126,21 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
       <h1 id="property-operations" style={{margin:0}}>Property work orders</h1>
       <p style={{margin:0,color:semantic.textMuted}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
       {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong></div>}
+      {!ops.loading&&!ops.error&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}}
+        disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} onClick={()=>{
+          if(getActiveTenantId()!==tenantId||ops.working||dueTarget||reviewTarget)return;
+          setDueTarget(tenantId);ops.reload();
+        }}>Review due and overdue work</button>}
     </header>
-    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>x!=='Successor handoff'||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
+    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>x!=='Successor handoff'||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
     {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
     {ops.loading&&<p role="status">Loading property records.</p>}
+    {handoffError&&<p role="alert">The exact linked work order is no longer available in this workspace.</p>}
     {ops.error&&<p role="alert">{ops.error}</p>}
     {formError&&<p role="alert">{formError}</p>}
     {ops.refreshRequired&&<p role="status">Refresh records before saving another change.</p>}
     {!ops.loading&&!ops.error&&mode==='Work orders'&&<div style={split}>
-      <section style={panel} aria-label="Maintenance due queue">
+      <section style={panel} id={dueQueueId} tabIndex={-1} aria-label="Maintenance due queue">
         <h2 style={{margin:0}}>Maintenance due queue</h2>
         <div style={cluster}>
           <label style={field}>Queue view<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All open</option><option value="due">Due or overdue</option>{Object.entries(phases).filter(([k])=>k!=='accepted').map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
@@ -100,6 +164,7 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
           {record.data.scheduledDate&&<span>Scheduled: {String(record.data.scheduledDate)}</span>}
           {record.data.resolution&&<span>Resolution: {String(record.data.resolution)}</span>}
           {record.data.reviewNote&&<span>Last review note: {String(record.data.reviewNote)}</span>}
+          {preventiveOrigin(record)}
           {canWrite&&record.status==='reported'&&<form style={field} key={record.id+'-assignment'} onSubmit={e=>void submit(e,form=>patch(record,'assigned',{assignee:value(form,'assignee')}))}>
             <label style={field}>Responsible staff member or vendor<input required name="assignee" maxLength={120}/></label>
             <button disabled={!canEdit} style={buttonStyles.primary}>Assign work order</button>
@@ -137,6 +202,8 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
             <label style={field}>Review outcome or rework needed<textarea name="note" required maxLength={1000} rows={3}/></label>
             <div style={cluster}><button disabled={!canEdit} value="accept" style={buttonStyles.primary}>Accept completed work</button><button disabled={!canEdit} value="return" style={buttonStyles.secondary}>Send back for rework</button></div>
           </form>}
+          {ops.canManage&&canWrite&&typeof record.data.unitId==='string'&&<PropertyOperationsBlockerDesk
+            key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} unitId={record.data.unitId} workId={record.id}/>}
           <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected('')}>Close work order</button>
         </section>}
         {canWrite&&<form style={panel} onSubmit={e=>void submit(e,form=>ops.create({kind:'maintenance',status:'reported',title:value(form,'title'),data:{
@@ -155,8 +222,12 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
         </form>}
       </div>
     </div>}
+    {mode==='Visit agenda'&&reviewTarget&&<p role="status">Checking the current work order and managed unit…</p>}
+    {mode==='Visit agenda'&&reviewUnavailable&&<p role="alert">This exact work order changed, its unit is unavailable, or it is no longer awaiting manager acceptance. Review the refreshed agenda.</p>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&<section style={panel} aria-label="Maintenance visit agenda">
       <header><h2 style={{margin:0}}>Maintenance visit agenda</h2><p style={{marginBottom:0,color:semantic.textMuted}}>See scheduled visits by work date, then review completed work. A visit date is separate from the deadline.</p></header>
+      {ops.canManage&&<PropertyScheduledHandoff key={'scheduled-handoff:'+tenantId} tenantId={tenantId} today={today}
+        records={ops.records} disabled={ops.working||ops.refreshRequired||Boolean(reviewTarget)}/>}
       <div style={split}>
         {([
           ['Past scheduled date',visits.filter(r=>String(r.data.scheduledDate)<today),'No earlier visits still open.'],
@@ -169,9 +240,9 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
             {items.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(label==='Past scheduled date'?'#d97706':'#0f766e')}}>
               <strong>{r.title}</strong>
               <span>{unitLabel(r.data.unitId)}</span>
-              <span>Owner: {String(r.data.assignee??'Unassigned')}</span>
+              {r.status!=='awaiting_acceptance'&&<span>Owner: {String(r.data.assignee??'Unassigned')}</span>}
               <small>Scheduled: {String(r.data.scheduledDate)} · Due: {String(r.data.dueDate)}</small>
-              <button type="button" style={buttonStyles.secondary} onClick={()=>openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
+              <button type="button" style={buttonStyles.secondary} disabled={r.status==='awaiting_acceptance'&&(!ops.canManage||ops.working||ops.refreshRequired||!!reviewTarget)} onClick={()=>r.status==='awaiting_acceptance'?reviewCurrent(r):openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
             </li>)}
           </ul>}
         </section>)}
@@ -191,7 +262,7 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
     </div>}
     {!ops.loading&&!ops.error&&mode==='Accepted history'&&<section style={panel} aria-label="Accepted maintenance history"><h2 style={{margin:0}}>Accepted work</h2>
       {!history.length&&<p>No work orders have been accepted.</p>}
-      {history.map(r=><article key={r.id} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span></article>)}
+      {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span>{preventiveOrigin(r)}</article>)}
     </section>}
   </section>;
 }
