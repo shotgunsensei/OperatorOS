@@ -1,0 +1,9 @@
+# Food Truck register: recorded cash refunds
+
+An authorized manager can record cash already physically returned against an existing, paid receipt, from the same drawer while it is open and online. Receipt lookup > View cash refunds shows the separate refund ledger beside the unchanged receipt. Assigned cashiers may read the ledger for their own drawer and cannot issue a refund. A manager enters an amount and a short operational reason, without personal information.
+
+The receipt’s refundable cap is its actual applied cash (not tender received or change), less recorded refunds. The drawer must also contain enough calculated cash after accepted sales, movements and prior refunds. Closing expected cash is opening float plus applied cash plus signed movements minus cash refunds. Expected balance is not exposed during a blind count; reports retain gross cash, movements, refund total, count and variance separately. The ledger stores the actual actor, immutable reference, amount, reason and timestamp. A lost response should retry the same reference; never hand out cash again.
+
+This does not transmit money, refund a card, edit/void the sale, cancel prep, restock, allocate taxes/tips separately, or authorize paying an old sale from a different drawer. Disputes or after-close refunds are not in this slice. Use a separate approved procedure when the original drawer has already closed.
+
+Apply the additive table and close-snapshot column through the ordered, approved OperatorOS release before switching API code. Earlier drawer closes keep the zero default. If rollback is required after any refund, disable the feature while retaining a forward-compatible API that subtracts existing refunds, including when closing drawers or making safe drops. Do not restore an older runtime that ignores recorded refunds, or delete financial audit records.

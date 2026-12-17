@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { churchReadiness, projectSource, turnoverPacket, receiptPerson, termIncludes } from '../src/components/industry/field-service-reports.ts';
+import { churchReadiness, churchAfterActionHandoff, projectSource, turnoverPacket, receiptPerson, termIncludes } from '../src/components/industry/field-service-reports.ts';
 const row = (kind,id,title,data,status='recorded',tenantId='parish') => ({kind,id,title,data,status,tenantId,version:1,updatedAt:'2027-01-01T12:00:00.000Z'});
 
 test('service export identifies unfilled roles and shows who replaced whom, not just final names', () => {
@@ -34,4 +34,26 @@ test('warranty provenance and a printable turnover packet use only matching proj
   for (const term of ['B-20','IMG-119','Closer failed to latch initially','Passed on follow-up','Pat Owner','Callback','2027-07-01T12:00Z']) assert.ok(packet.includes(term));
   assert.doesNotMatch(packet,/Hidden evidence|Off tenant|Other inspection/);
   assert.match(packet,/BINDER-3/);
+});
+
+test('after-action handoff pins exact held-service blockers without exposing staff details or claiming readiness', () => {
+  const service=row('service','service-a','Service A',{},'completed');
+  const packet=row('service_after_action','note-a','After action',{serviceId:service.id,summary:'Normal operation',followUp:'Review next week'});
+  const blocker=(id,status,serviceId=service.id,tenantId=service.tenantId)=>({...row('service_blocker',id,'PRIVATE TITLE',{
+    serviceId,due:'2027-01-05',owner:'PRIVATE OWNER',detail:'PRIVATE DETAIL',decision:'PRIVATE DECISION'
+  },status,tenantId),version:7});
+  const open=blocker('open-a','open'),exception=blocker('exception-a','exception'),resolved=blocker('resolved-a','resolved');
+  const hidden=[blocker('other-service','open','service-b'),blocker('other-tenant','open',service.id,'two')];
+  const report=churchAfterActionHandoff(service,packet,[...hidden,open,exception,resolved]);
+  assert.match(report,/Service reference: service-a v1/);
+  assert.match(report,/open-a v7 \| Due: 2027-01-05 \| Open \(review needed; not clearance\)/);
+  assert.match(report,/exception-a v7 .*Manager exception \(not resolved\)/);
+  assert.match(report,/resolved-a v7 .*Resolved/);
+  assert.doesNotMatch(report,/PRIVATE|other-service|other-tenant/);
+  assert.match(churchAfterActionHandoff(service,packet,[...hidden,open,open]),/Exact readiness references unavailable/);
+  assert.doesNotMatch(churchAfterActionHandoff(service,packet,[open,open]),/open-a v7/);
+  assert.match(churchAfterActionHandoff(service,packet,[{...open,data:{...open.data,due:'2027-02-30'}}]),/Exact readiness references unavailable/);
+  assert.match(churchAfterActionHandoff(service,packet,hidden),/does not establish readiness/);
+  assert.equal(churchAfterActionHandoff({...service,status:'planned'},packet,[open]),null);
+  assert.equal(churchAfterActionHandoff(service,{...packet,tenantId:'two'},[open]),null);
 });
