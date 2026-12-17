@@ -1,6 +1,35 @@
 import { sql } from 'drizzle-orm';
 import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
-import { db } from '../db.js';
+import { databasePool, db } from '../db.js';
+import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
+import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
+import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
+import {ensureFoodShiftDiscrepancy,verifyFoodShiftDiscrepancy} from './industry/food-shift-discrepancy-schema.js';
+import {ensureFoodStockReorder,verifyFoodStockReorder} from './industry/food-stock-reorder-schema.js';
+import {applyPropertyVendorOfferSchema,verifyPropertyVendorOfferSchema} from './industry/property-vendor-offers.js';
+import {applyPropertyMaintenanceHandoffSchema,verifyPropertyMaintenanceHandoffSchema} from './industry/property-maintenance-handoff.js';
+import {applyPropertyArcConditionSchema,verifyPropertyArcConditionSchema} from './industry/property-arc-condition.js';
+import {applyPropertyHistoricalVendorRefSchema,verifyPropertyHistoricalVendorRefSchema} from './industry/property-vendor-historical-ref.js';
+import {applyPropertyBudgetPlanSchema,verifyPropertyBudgetPlanSchema} from './industry/property-budget-plan.js';
+import { propertyAdvisoryPollReleaseHook } from './industry/property-advisory-poll-integration.js';
+import {ensureFoodKitchenExpedite,verifyFoodKitchenExpedite} from './industry/food-kitchen-expedite-schema.js';
+import {ensureFoodPickupAllocation,verifyFoodPickupAllocation} from './industry/food-pickup-allocation-schema.js';
+import { ensureFoodPickupMenu, verifyFoodPickupMenu } from './industry/food-pickup-menu-schema.js';
+import { ensureFoodRecipeYield, verifyFoodRecipeYield } from './industry/food-recipe-yield-schema.js';
+import { ensureFoodCateringReadiness, verifyFoodCateringReadiness } from './industry/food-catering-readiness-schema.js';
+import { ensureFoodPickupCapacity, verifyFoodPickupCapacity } from './industry/food-pickup-capacity-schema.js';
+import { ensureFoodCatering, verifyFoodCatering } from './industry/food-catering-schema.js';
+import { ensureFoodRegisterCostEvidence, verifyFoodRegisterCostEvidence } from './industry/food-register-cost-evidence-schema.js';
+import { applyPropertyBoardFollowthroughSchema, verifyPropertyBoardFollowthroughSchema } from './industry/property-board-followthrough.js';
+import { applyPropertyIssueCureSchema, verifyPropertyIssueCureSchema } from './industry/property-issue-cure.js';
+import { applyPropertyArcSchema, verifyPropertyArcSchema } from './industry/property-arc.js';
+import { applyPropertyVendorCloseoutSchema, verifyPropertyVendorCloseoutSchema } from './industry/property-vendor-closeout.js';
+import { applyPropertyBoardMinutesSchema, verifyPropertyBoardMinutesSchema } from './industry/property-board-minutes.js';
+import { applyPropertyAssessmentReviewSchema, verifyPropertyAssessmentReviewSchema } from './industry/property-assessment-review.js';
+import { applyPropertyOwnershipSchema, verifyPropertyOwnershipSchema } from './industry/property-ownership.js';
+import { applyPropertyPreventiveSchema, verifyPropertyPreventiveSchema } from './industry/property-preventive.js';
+import { applyPropertyVendorWorkSchema, verifyPropertyVendorWorkSchema } from './industry/property-vendor-work.js';
+import { applyPropertyCasesSchema, verifyPropertyCasesSchema, applyPropertyCaseFollowupSchema, verifyPropertyCaseFollowupSchema } from './industry/property-cases-db.js';
 import { ensureBaseTables, ensureExtendedTables } from './db-init.js';
 import {
   backfillFreeAccountAppsForAllTenants,
@@ -72,6 +101,39 @@ import { ensureTechDeckResolutionTables, verifyTechDeckResolutionTables } from '
 import { ensureResolutionSemanticTables, verifyResolutionSemanticTables } from './techdeck-resolution-semantic-db.js';
 import { ensureSharedAiBudgetTables, verifySharedAiBudgetTables } from './shared-ai-budget-db-init.js';
 import { ensureOutCallResourceTables, verifyOutCallResourceTables } from './outcall-resource-db-init.js';
+import { ensureFoodRegisterOfflineCash, verifyFoodRegisterOfflineCash } from './industry/food-register-offline-cash.js';
+import { ensureFoodRegisterOffline, verifyFoodRegisterOffline } from './industry/food-register-offline.js';
+import { applyPropertyPreventiveExceptionsSchema,verifyPropertyPreventiveExceptionsSchema } from './industry/property-preventive-exceptions.js';
+import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability,ensureFoodRegisterPhysicalCount,verifyFoodRegisterPhysicalCount } from './industry/food-register-availability.js';
+import { ensureFoodRegisterPickupDisplay, verifyFoodRegisterPickupDisplay } from './industry/food-register-pickup-schema.js';
+import { ensureFoodRegisterSaleUsage, verifyFoodRegisterSaleUsage } from './industry/food-register-sale-usage-schema.js';
+import { ensureFoodRegisterStock, verifyFoodRegisterStock } from './industry/food-register-stock-schema.js';
+import { ensureFoodRegisterCashRefunds, verifyFoodRegisterCashRefunds } from './industry/food-register-refunds-db-init.js';
+import { ensureFoodRegisterKitchenRecovery, verifyFoodRegisterKitchenRecovery } from './industry/food-register-kitchen-recovery-db-init.js';
+import { ensureFoodRegisterKitchenActions, verifyFoodRegisterKitchenActions } from './industry/food-register-kitchen-actions.js';
+import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from './industry/food-register-kitchen-access.js';
+import { ensureFoodRegisterKitchenTickets, verifyFoodRegisterKitchenTickets } from './industry/food-register-kitchen-db-init.js';
+import { applyPropertyVendorVisitHandoffSchema, verifyPropertyVendorVisitHandoffSchema } from './industry/property-vendor-visit-handoff.js';
+import { applyPropertyVisitProposalSchema, verifyPropertyVisitProposalSchema, applyPropertyVisitAcknowledgmentSchema, verifyPropertyVisitAcknowledgmentSchema } from './industry/property-vendor-visit-proposals.js';
+import { applyPropertyReceivableReviewSchema, verifyPropertyReceivableReviewSchema } from './industry/property-receivable-review.js';
+import { ensureFoodCateringPrepHandoff, verifyFoodCateringPrepHandoff } from './industry/food-catering-prep-handoff.js';
+import { ensureFoodCateringCostPlan, verifyFoodCateringCostPlan } from './industry/food-catering-cost-plan.js';
+import { ensureFoodCateringDepositPlan, verifyFoodCateringDepositPlan } from './industry/food-catering-deposit-plan.js';
+import { ensureFoodStopStockCap, verifyFoodStopStockCap } from './industry/food-stop-stock-cap.js';
+import { ensureFoodCashRefundSplit, verifyFoodCashRefundSplit } from './industry/food-cash-refund-split.js';
+import { applyPropertyOperationsBlockerSchema, verifyPropertyOperationsBlockerSchema } from './industry/property-operations-blockers.js';
+import { applyPropertyPreventiveWorkOrderSchema, verifyPropertyPreventiveWorkOrderSchema } from './industry/property-preventive-work-order.js';
+import { applyPropertyPeriodEvidenceSchema, verifyPropertyPeriodEvidenceSchema } from './industry/property-period-evidence.js';
+import { ensureFoodVoidReview, verifyFoodVoidReview } from './industry/food-void-review.js';
+import { applyPropertyTimeZoneSchema, verifyPropertyTimeZoneSchema } from './industry/property-time-zone.js';
+import { ensureFoodSafeDropReceipts, verifyFoodSafeDropReceipts } from './industry/food-safe-drop-receipt.js';
+import { ensureFoodRegisterMovements, verifyFoodRegisterMovements } from './industry/food-register-movement-db-init.js';
+import { ensureFoodRegisterVoids, verifyFoodRegisterVoids } from './industry/food-register-void-db-init.js';
+import { ensureFoodRegisterCloses, verifyFoodRegisterCloses } from './industry/food-register-close-db-init.js';
+import { ensureFoodRegisterOrders, verifyFoodRegisterOrders } from './industry/food-register-order-db-init.js';
+import { ensureFoodRegisterMenus, verifyFoodRegisterMenus } from './industry/food-register-menu-db-init.js';
+import { ensureFoodRegisterStations, verifyFoodRegisterStations } from './industry/food-register-station-db-init.js';
+import { ensureFoodRegisterTables, verifyFoodRegisterTables } from './industry/food-register-db-init.js';
 import { ensureToolPurchaseTables, verifyToolPurchaseTables } from './tool-purchase-db-init.js';
 
 export { DATABASE_RELEASE_CONTRACT, DATABASE_RELEASE_STEPS };
@@ -147,6 +209,71 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   shared_ai_budget_tables: ensureSharedAiBudgetTables,
   outcall_resource_tables: ensureOutCallResourceTables,
   tool_purchase_ledger: ensureToolPurchaseTables,
+  food_register_tables: ensureFoodRegisterTables,
+  food_register_stations: ensureFoodRegisterStations,
+  food_register_menus: ensureFoodRegisterMenus,
+  food_register_order_scope: ensureFoodRegisterOrders,
+  food_register_closes: ensureFoodRegisterCloses,
+  food_register_voids: ensureFoodRegisterVoids,
+  food_register_movements: ensureFoodRegisterMovements,
+  food_register_kitchen_tickets: ensureFoodRegisterKitchenTickets,
+  food_register_kitchen_staff: ensureFoodRegisterKitchenStaff,
+  food_register_kitchen_actions: ensureFoodRegisterKitchenActions,
+  food_register_availability: ensureFoodRegisterAvailability,
+  food_register_offline_grants: ensureFoodRegisterOffline,
+  food_register_offline_cash_batches: ensureFoodRegisterOfflineCash,
+  hoa_private_case_portal: () => applyPropertyCasesSchema(databasePool),
+  hoa_private_case_followups: () => applyPropertyCaseFollowupSchema(databasePool),
+  food_register_offline_kitchen_recovery: ensureFoodRegisterKitchenRecovery,
+  food_register_cash_refunds: ensureFoodRegisterCashRefunds,
+  hoa_private_vendor_work: () => applyPropertyVendorWorkSchema(databasePool),
+  hoa_private_preventive_maintenance: () => applyPropertyPreventiveSchema(databasePool),
+  food_register_manual_stock_and_recipes: ensureFoodRegisterStock,
+  hoa_private_primary_ownership: () => applyPropertyOwnershipSchema(databasePool),
+  food_register_pickup_display: ensureFoodRegisterPickupDisplay,
+  hoa_private_assessment_review: () => applyPropertyAssessmentReviewSchema(databasePool),
+  food_register_sale_ingredient_usage: ensureFoodRegisterSaleUsage,
+  hoa_private_board_minutes: () => applyPropertyBoardMinutesSchema(databasePool),
+  food_register_stop_ledger: ensureFoodRegisterStopLedger,
+  hoa_private_vendor_closeout: () => applyPropertyVendorCloseoutSchema(databasePool),
+  food_register_order_discounts: ensureFoodRegisterDiscounts,
+  hoa_private_architectural_review: () => applyPropertyArcSchema(databasePool),
+  hoa_private_issue_cure: () => applyPropertyIssueCureSchema(databasePool),
+  hoa_private_board_followthrough: () => applyPropertyBoardFollowthroughSchema(databasePool),
+  food_register_cost_evidence: ensureFoodRegisterCostEvidence,
+  hoa_private_policy_records: () => applyPropertyPolicyRecordsSchema(databasePool),
+  food_private_catering: ensureFoodCatering,
+  food_private_pickup_capacity: ensureFoodPickupCapacity,
+  food_catering_readiness: ensureFoodCateringReadiness,
+  food_recipe_batch_yield: ensureFoodRecipeYield,
+  food_pickup_reviewed_menu: ensureFoodPickupMenu,
+  hoa_private_advisory_polls: () => propertyAdvisoryPollReleaseHook(databasePool).apply(),
+  hoa_private_governance_budget: () => applyPropertyBudgetPlanSchema(databasePool),
+  food_pickup_capacity_allocations: ensureFoodPickupAllocation,
+  hoa_private_vendor_historical_references: () => applyPropertyHistoricalVendorRefSchema(databasePool),
+  hoa_private_arc_condition_evidence: () => applyPropertyArcConditionSchema(databasePool),
+  food_kitchen_lane_expedite: ensureFoodKitchenExpedite,
+  hoa_private_maintenance_handoffs: () => applyPropertyMaintenanceHandoffSchema(databasePool),
+  food_stock_reorder_worksheets: ensureFoodStockReorder,
+  food_shift_discrepancy_reviews: ensureFoodShiftDiscrepancy,
+  hoa_private_vendor_offer_events: () => applyPropertyVendorOfferSchema(databasePool),
+  food_register_physical_count_observations: ensureFoodRegisterPhysicalCount,
+  hoa_private_preventive_exceptions: () => applyPropertyPreventiveExceptionsSchema(databasePool),
+  food_safe_drop_receipts: ensureFoodSafeDropReceipts,
+  hoa_managed_unit_time_zones: () => applyPropertyTimeZoneSchema(databasePool),
+  hoa_private_vendor_visit_holds: () => applyPropertyVendorVisitHandoffSchema(databasePool),
+  hoa_private_vendor_visit_proposals: () => applyPropertyVisitProposalSchema(databasePool),
+  hoa_private_receivable_source_attestations: () => applyPropertyReceivableReviewSchema(databasePool),
+  food_private_catering_prep_handoffs: ensureFoodCateringPrepHandoff,
+  food_private_catering_line_cost_estimates: ensureFoodCateringCostPlan,
+  food_private_closed_drawer_void_reviews: ensureFoodVoidReview,
+  food_private_catering_deposit_plan: ensureFoodCateringDepositPlan,
+  food_private_stop_stock_planning: ensureFoodStopStockCap,
+  food_private_cash_refund_category_evidence: ensureFoodCashRefundSplit,
+  hoa_private_verified_period_evidence_packets: () => applyPropertyPeriodEvidenceSchema(databasePool),
+  hoa_private_preventive_work_order_receipts: () => applyPropertyPreventiveWorkOrderSchema(databasePool),
+  hoa_private_operations_blockers: () => applyPropertyOperationsBlockerSchema(databasePool),
+  hoa_private_vendor_visit_acknowledgments: () => applyPropertyVisitAcknowledgmentSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -730,6 +857,71 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyOutCallResourceTables();
   await verifyToolPurchaseTables();
   await verifyNativeV2Catalog();
+  await verifyFoodRegisterTables();
+  await verifyFoodRegisterStations();
+  await verifyFoodRegisterMenus();
+  await verifyFoodRegisterOrders();
+  await verifyFoodRegisterCloses();
+  await verifyFoodRegisterVoids();
+  await verifyFoodRegisterMovements();
+  await verifyFoodRegisterKitchenTickets();
+  await verifyFoodRegisterKitchenStaff();
+  await verifyFoodRegisterKitchenActions();
+  await verifyFoodRegisterAvailability();
+  await verifyFoodRegisterOffline();
+  await verifyFoodRegisterOfflineCash();
+  await verifyPropertyCasesSchema(databasePool);
+  await verifyPropertyCaseFollowupSchema(databasePool);
+  await verifyFoodRegisterKitchenRecovery();
+  await verifyFoodRegisterCashRefunds();
+  await verifyPropertyVendorWorkSchema(databasePool);
+  await verifyPropertyPreventiveSchema(databasePool);
+  await verifyFoodRegisterStock();
+  await verifyPropertyOwnershipSchema(databasePool);
+  await verifyFoodRegisterPickupDisplay();
+  await verifyPropertyAssessmentReviewSchema(databasePool);
+  await verifyFoodRegisterSaleUsage();
+  await verifyPropertyBoardMinutesSchema(databasePool);
+  await verifyFoodRegisterStopLedger();
+  await verifyPropertyVendorCloseoutSchema(databasePool);
+  await verifyFoodRegisterDiscounts();
+  await verifyPropertyArcSchema(databasePool);
+  await verifyPropertyIssueCureSchema(databasePool);
+  await verifyPropertyBoardFollowthroughSchema(databasePool);
+  await verifyFoodRegisterCostEvidence();
+  await verifyPropertyPolicyRecordsSchema(databasePool);
+  await verifyFoodCatering();
+  await verifyFoodPickupCapacity();
+  await verifyFoodCateringReadiness();
+  await verifyFoodRecipeYield();
+  await verifyFoodPickupMenu();
+  await propertyAdvisoryPollReleaseHook(databasePool).verify();
+  await verifyPropertyBudgetPlanSchema(databasePool);
+  await verifyFoodPickupAllocation();
+  await verifyPropertyHistoricalVendorRefSchema(databasePool);
+  await verifyPropertyArcConditionSchema(databasePool);
+  await verifyFoodKitchenExpedite();
+  await verifyPropertyMaintenanceHandoffSchema(databasePool);
+  await verifyFoodStockReorder();
+  await verifyFoodShiftDiscrepancy();
+  await verifyPropertyVendorOfferSchema(databasePool);
+  await verifyFoodRegisterPhysicalCount();
+  await verifyPropertyPreventiveExceptionsSchema(databasePool);
+  await verifyFoodSafeDropReceipts();
+  await verifyPropertyTimeZoneSchema(databasePool);
+  await verifyPropertyVendorVisitHandoffSchema(databasePool);
+  await verifyPropertyVisitProposalSchema(databasePool);
+  await verifyPropertyReceivableReviewSchema(databasePool);
+  await verifyFoodCateringPrepHandoff();
+  await verifyFoodCateringCostPlan();
+  await verifyFoodVoidReview();
+  await verifyFoodCateringDepositPlan();
+  await verifyFoodStopStockCap();
+  await verifyFoodCashRefundSplit();
+  await verifyPropertyPeriodEvidenceSchema(databasePool);
+  await verifyPropertyPreventiveWorkOrderSchema(databasePool);
+  await verifyPropertyOperationsBlockerSchema(databasePool);
+  await verifyPropertyVisitAcknowledgmentSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

@@ -41,7 +41,10 @@ test('module launch, SSO, and route guards delegate to the central tenant entitl
   assert.match(entitlementService, /await resolveTenantModuleAccess\(userId,\s*tenantId,\s*moduleSlug\)/);
 
   assert.match(tenantAuth, /requireTenantModuleAccess as requireTenantModuleAccessDecision/);
-  assert.match(tenantAuth, /await requireTenantModuleAccessDecision\(request,\s*ctx\.tenantId,\s*moduleSlug\)/);
+  assert.match(tenantAuth, /await requireTenantModuleAccessDecision\(request,\s*ctx\.tenantId,\s*moduleSlug,\s*portal\s*\?\s*\{\s*requireTenantGrants:\s*true\s*\}\s*:\s*undefined\)/);
+  assert.match(tenantAuth, /portal\s*=\s*moduleSlug\s*===\s*propertyModuleSlug\s*&&\s*scope\s*===\s*'hoa-private-portal'/);
+  assert.match(tenantAuth, /if\s*\(portal\s*&&\s*!ctx\.membershipRole\)\s*return denyTenantNotFound\(reply\)/);
+  assert.match(tenantAuth, /readPropertyPortalBoundary\(databasePool,\s*ctx\.tenantId,\s*user\.id,\s*portal\)/);
 
   assert.match(ssoRoutes, /resolveTenantModuleAccess/);
   assert.doesNotMatch(ssoRoutes, /tenantHasActiveEntitlement/);
