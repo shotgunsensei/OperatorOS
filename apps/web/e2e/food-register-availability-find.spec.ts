@@ -86,3 +86,51 @@ test('390px Food Truck manager finds sold-out items and cannot use an older menu
   expect(writes[1]).toEqual(writes[0]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px Food Truck count checks the exact saved zero without recording a second count',async({page})=>{
+  const origin='http://127.0.0.1:41964',tenant='food-count-fixture',station='truck-a';
+  const prefix='/api/modules/food-truck-ops/register/stations/'+station;
+  const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Availability from './src/components/industry/FoodTruckAvailability';
+    localStorage.setItem('activeTenantId','${tenant}');
+    createRoot(document.getElementById('root')!).render(<Availability tenant="${tenant}" station="${station}" epoch={0} updated={()=>{}}/>);
+  `},bundle:true,write:false,outfile:'availability-count-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  const writes:unknown[]=[];
+  let reads=0;
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===prefix+'/menus/active'&&req.method()==='GET'){
+      reads++;
+      return route.fulfill({json:{id:'current-menu',definition:{items:[{id:'tea',name:'Iced sweet tea'}]},
+        availability:[{itemId:'tea',soldOut:false,revision:writes.length?3:2,countedUnits:writes.length&&reads>=3?0:5,countedAt:'2026-12-17T10:00:00.000Z'}]}});
+    }
+    if(url.pathname===prefix+'/availability/tea'&&req.method()==='PUT'){
+      writes.push(req.postDataJSON());
+      return route.fulfill({json:{itemId:'tea',soldOut:false,revision:3}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:built.outputFiles[0].text});
+  await page.getByText('Item availability',{exact:true}).click();
+  const desk=page.getByRole('region',{name:'Item availability'});
+  await desk.getByLabel('Counted units for Iced sweet tea').fill('0');
+  await desk.getByRole('button',{name:'Record count for Iced sweet tea'}).click();
+  await expect(desk.getByRole('alert')).toContainText('Could not verify this exact physical count',{timeout:3500});
+  await expect(desk.getByText('Physical count recorded. Checkout limits did not change.')).toHaveCount(0);
+  await expect(desk.getByRole('button',{name:'Record count for Iced sweet tea'})).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  await desk.getByRole('button',{name:'Check saved physical count',exact:true}).click();
+  await expect(desk.getByRole('status')).toContainText('Verified the retained physical count. Checkout limits did not change.');
+  await expect(desk.getByText(/Counted 0 at/)).toBeVisible();
+  await expect(desk.getByText('Iced sweet tea · Not marked sold out',{exact:true})).toBeVisible();
+  expect(writes).toEqual([{expectedMenuId:'current-menu',revision:2,soldOut:false,countedUnits:0,commandId:expect.stringMatching(/^[a-f0-9-]{36}$/)}]);
+  expect(reads).toBe(3);
+});

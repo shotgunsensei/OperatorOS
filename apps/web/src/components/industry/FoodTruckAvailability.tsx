@@ -1,12 +1,24 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { foodRegisterApi as api, type FoodRegisterAvailabilityCommand, type FoodRegisterMenu } from '@/lib/auth';
+import { foodRegisterApi as api, getActiveTenantId, type FoodRegisterAvailabilityCommand, type FoodRegisterMenu } from '@/lib/auth';
 import { buttonStyles } from '@/lib/design-tokens';
 
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} as const;
 type Pending={itemId:string;command:FoodRegisterAvailabilityCommand};
 const code=(e:unknown)=>e&&typeof e==='object'&&'code' in e?e.code:null;
+const countIssue='Could not verify this exact physical count. Check the saved count before entering another observation.';
+function confirmsCount(menu:FoodRegisterMenu,{itemId,command}:Pending){
+  if(!menu||menu.id!==command.expectedMenuId||command.countedUnits===undefined||!Array.isArray(menu.definition?.items)||
+    menu.definition.items.filter(row=>row?.id===itemId).length!==1||!Array.isArray(menu.availability))return false;
+  const matched=menu.availability.filter(row=>row?.itemId===itemId);
+  const row=matched[0];
+  return matched.length===1&&row.revision===command.revision+1&&row.soldOut===command.soldOut&&
+    row.countedUnits===command.countedUnits&&typeof row.countedAt==='string'&&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(row.countedAt)&&
+    Number.isFinite(Date.parse(row.countedAt))&&new Date(row.countedAt).toISOString().slice(0,19)===row.countedAt.slice(0,19);
+}
+
 
 export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
   tenant:string;station:string;epoch:number;updated:()=>void;
@@ -22,6 +34,9 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const lock=useRef(false);
+  const readback=useRef<AbortController|null>(null);
+  const mounted=useRef(false);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;readback.current?.abort();};},[]);
 
   const key=JSON.stringify([tenant,station,epoch,reload]);
   const currentView=view?.key===key?view:undefined;
@@ -41,26 +56,51 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
   },[expanded,tenant,station,key]);
 
   const refresh=()=>setReload(value=>value+1);
+  async function checkCount(next:Pending,viewKey:string,direct=false){
+    const ctl=new AbortController();readback.current=ctl;
+    try{
+      if(getActiveTenantId()!==tenant)throw new Error(countIssue);
+      const current=await api.menu(tenant,station,ctl.signal);
+      if(!mounted.current||ctl.signal.aborted)return;
+      if(getActiveTenantId()!==tenant||!confirmsCount(current,next))throw new Error(countIssue);
+      setView({key:viewKey,menu:current});setPending(null);setError('');
+      setNotice(direct?'Physical count recorded. Checkout limits did not change.':'Verified the retained physical count. Checkout limits did not change.');
+      updated();
+    }catch{
+      if(mounted.current&&!ctl.signal.aborted)setError(countIssue);
+    }finally{if(readback.current===ctl)readback.current=null;}
+  }
+  async function checkPendingCount(next:Pending){
+    if(lock.current||getActiveTenantId()!==tenant)return;
+    lock.current=true;setBusy(true);setError('');setNotice('');
+    try{await checkCount(next,key);}
+    finally{lock.current=false;if(mounted.current)setBusy(false);}
+  }
   async function change(next:Pending) {
-    if(lock.current)return;
+    if(lock.current||getActiveTenantId()!==tenant)return;
     lock.current=true;setPending(next);setBusy(true);setError('');setNotice('');
+    const isCount=next.command.countedUnits!==undefined;
     try {
       const saved=await api.setAvailability(tenant,station,next.itemId,next.command);
-      if(saved?.itemId!==next.itemId||saved.soldOut!==next.command.soldOut||saved.revision!==next.command.revision+1){
+      if(!mounted.current||getActiveTenantId()!==tenant)return;
+      const receiptMatches=saved?.itemId===next.itemId&&saved.soldOut===next.command.soldOut&&saved.revision===next.command.revision+1;
+      if(isCount){await checkCount(next,key,receiptMatches);return;}
+      if(!receiptMatches){
         setError('The result is unconfirmed. Retry the same change.');
         return;
       }
       setPending(null);
-      setNotice(next.command.countedUnits!==undefined?'Physical count recorded. Checkout limits did not change.':
-        next.command.soldOut?'Marked sold out for new tickets.':'Restocked for new tickets.');
+      setNotice(next.command.soldOut?'Marked sold out for new tickets.':'Restocked for new tickets.');
       refresh();updated();
     } catch(e) {
+      if(!mounted.current||getActiveTenantId()!==tenant)return;
       if (['REGISTER_AVAILABILITY_CHANGED','REGISTER_AVAILABILITY_MENU_CHANGED','REGISTER_AVAILABILITY_NOT_FOUND',
         'REGISTER_AVAILABILITY_COMMAND_CONFLICT','REGISTER_MANAGER_REQUIRED'].includes(String(code(e)))) {
         setPending(null);setError('Availability changed or you no longer have access. Check the refreshed menu before trying again.');
         refresh();updated();
-      } else setError('The result is unconfirmed. Retry the same change.');
-    } finally {lock.current=false;setBusy(false);}
+      } else if(isCount)await checkCount(next,key);
+      else setError('The result is unconfirmed. Retry the same change.');
+    } finally {lock.current=false;if(mounted.current)setBusy(false);}
   }
 
   const statuses=new Map(menu?.availability.map(item=>[item.itemId,item]));
@@ -82,6 +122,8 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
       {loading&&<p role="status">Loading availability…</p>}
       <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
         <button type="button" style={button} disabled={busy||loading||!!pending} onClick={()=>{setError('');refresh();}}>Refresh availability</button>
+        {pending?.command.countedUnits!==undefined&&<button type="button" style={button} disabled={busy}
+          onClick={()=>void checkPendingCount(pending)}>Check saved physical count</button>}
         {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void change(pending)}>Retry availability change</button>}
       </div>
       <div style={{display:'flex',alignItems:'end',flexWrap:'wrap',gap:8}}>
@@ -99,8 +141,9 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
         const soldOut=current?.soldOut??false;
         return <div key={menu.id+':'+item.id} style={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:8}}>
           <span>{item.name} · {soldOut?'Sold out':'Not marked sold out'}</span>
-          <span>{current?.countedUnits!==undefined&&current.countedAt?
-            `Counted ${current.countedUnits} at ${new Date(current.countedAt).toLocaleString()}`:'No current physical count'}</span>
+          <span>{pending?.itemId===item.id&&pending.command.countedUnits!==undefined?'Latest physical count not yet verified':
+            current?.countedUnits!==undefined&&current.countedAt?
+              `Counted ${current.countedUnits} at ${new Date(current.countedAt).toLocaleString()}`:'No current physical count'}</span>
           <form style={{display:'flex',flexWrap:'wrap',gap:8,alignItems:'end'}} onSubmit={event=>{
             event.preventDefault();
             const value=String(new FormData(event.currentTarget).get('units')??'');
