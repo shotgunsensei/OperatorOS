@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { and, eq, inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
+import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
+import { registerConstructionCloseoutRoutes } from '../src/routes/construction-closeout-routes.js';
+
+test('signed internal readiness distinguishes supervisor review from actual inspection attempts',async()=>{
+  await ensureSchemaReady();
+  const fastify=(await import('fastify')).default;
+  const cookie=(await import('@fastify/cookie')).default;
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=fastify();
+  type Actor=Awaited<ReturnType<typeof createTestUser>>;
+  const actors:Actor[]=[];
+  let membership:{tenantId:string;userId:string}|undefined;
+  let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  const base='/v1/modules/permit-warranty';
+  const auth=(u:Actor)=>({
+    authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),
+    'x-tenant-id':u.currentTenantId,
+  });
+  const call=(u:Actor,method:'GET'|'POST'|'PATCH',path:string,payload?:Record<string,unknown>)=>
+    app.inject({method,url:base+path,headers:auth(u),payload});
+  const expectStatus=(r:Awaited<ReturnType<typeof call>>,status:number)=>{
+    assert.equal(r.statusCode,status,r.body);return r.json();
+  };
+  try{
+    const owner=await createTestUser();actors.push(owner);
+    const other=await createTestUser();actors.push(other);
+    const staffAccount=await createTestUser();actors.push(staffAccount);
+    const staff={...staffAccount,currentTenantId:owner.currentTenantId};
+    membership={tenantId:owner.currentTenantId,userId:staff.id};
+    fixtureModule=await createTestModule('permit-warranty');
+    await db.insert(tenantModules).values([owner,other].map(u=>({
+      tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUsers).values({...membership,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({...membership,moduleId:fixtureModule.id,accessLevel:'user'});
+    await app.register(cookie);
+    await registerIndustryOperationsRoutes(app);
+    // The root registration passes its existing effective manager resolver.
+    if(!app.hasRoute({method:'POST',url:base+'/projects/:projectId/closeout-packets'})){
+      registerConstructionCloseoutRoutes(app,(raw:unknown)=>{
+        const request=raw as {tenantModuleAccessLevel?:string;tenantContext?:{role:string}};
+        return request.tenantModuleAccessLevel==='manager'||(request.tenantModuleAccessLevel==='user'&&
+          ['owner','admin'].includes(request.tenantContext?.role??''));
+      });
+    }
+    await app.ready();
+    const add=(kind:string,title:string,data:Record<string,string>)=>call(owner,'POST','/industry-operations',{kind,title,data});
+    const data={site:'Example address',owner:'Example contractor',targetDate:'2026-12-23'};
+    const project=expectStatus(await add('project','Synthetic closeout job',data),201);
+    const neighborJob=expectStatus(await add('project','Different job',data),201);
+    const correctionPath='/projects/'+project.id+'/inspection-corrections';
+    const step=(id:string,version:number,status:string,changes:Record<string,string>={})=>
+      call(owner,'PATCH','/industry-operations/'+id,{expectedVersion:version,status,data:changes});
+    const permit=expectStatus(await add('permit','Synthetic permit',{projectId:project.id,authority:'Synthetic jurisdiction',number:'',nextDate:'2026-12-01',note:''}),201);
+    const sent=expectStatus(await step(permit.id,permit.version,'submitted'),200);
+    const issued=expectStatus(await step(permit.id,sent.version,'issued',{number:'PERMIT-23'}),200);
+    const inspection=expectStatus(await add('inspection','Synthetic inspection',{permitId:permit.id,date:'2026-12-01',inspector:'',result:''}),201);
+    const failData={inspectionId:inspection.id,occurred:'2026-12-01',inspector:'Synthetic inspector',outcome:'corrections_required',
+      findings:'Repair the equipment bracket',correctionDue:'2026-12-05',reference:'SYN-FAILED'};
+    const failed=expectStatus(await add('inspection_attempt','Synthetic failed visit',failData),201);
+    const readiness='/projects/'+project.id+'/inspections/'+inspection.id+'/internal-readiness';
+    expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(expectStatus(await call(owner,'GET',readiness),200).state,'assignment_required');
+    expectStatus(await call(staff,'GET',readiness),404);
+    expectStatus(await call(other,'GET',readiness),404);
+    expectStatus(await call(owner,'GET','/projects/'+neighborJob.id+'/inspections/'+inspection.id+'/internal-readiness'),404);
+    const created=expectStatus(await call(owner,'POST',correctionPath,{action:'assign',failureId:failed.id,assigneeId:staff.id,instructions:'Secure bracket'}),201).record;
+    assert.equal(expectStatus(await call(owner,'GET',readiness),200).state,'proof_required');
+    const proofData={inspectionId:inspection.id,observed:'2026-12-02',category:'correction',observation:'Synthetic repair complete',reference:'SYN-PROOF'};
+    const falseProof=expectStatus(await add('inspection_evidence','Evidence by wrong actor',proofData),201);
+    const action=(evidenceId:string)=>({action:'submit',expectedVersion:created.version,evidenceId});
+    expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,action(falseProof.id)),409);
+    const proof=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Worker repair proof',data:proofData}),201);
+    const submitted=expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,action(proof.id)),200).record;
+    assert.equal(submitted.data.submittedBy,staff.id);
+    const preview=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(preview.state,'reviewable');
+    assert.equal(preview.proof.reference,'SYN-PROOF');
+    const confirm={requestId:randomUUID(),expectedSha256:preview.sha256,checks:{failureScope:true,proofMatches:true,correctionAddressed:true},
+      note:'Reviewed bracket findings against the repair reference.'};
+    expectStatus(await call(staff,'POST',readiness,confirm),403);
+    expectStatus(await call(owner,'POST',readiness,{...confirm,expectedSha256:'0'.repeat(64)}),409);
+    expectStatus(await call(owner,'POST',readiness,{...confirm,checks:{...confirm.checks,proofMatches:false}}),400);
+    const receipt=expectStatus(await call(owner,'POST',readiness,confirm),201).receipt;
+    assert.equal(receipt.reviewerId,owner.id);
+    assert.equal(receipt.proofId,proof.id);
+    assert.equal(receipt.sourceSha256,preview.sha256);
+    assert.equal(expectStatus(await call(owner,'POST',readiness,confirm),200).receipt.id,receipt.id);
+    expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID()}),409);
+    assert.equal(expectStatus(await call(owner,'GET',readiness),200).current.id,receipt.id);
+    const withdrawPath=readiness+'/'+receipt.id+'/withdraw';
+    const withdrawalInput={requestId:randomUUID(),expectedSha256:preview.sha256,reasonCode:'wrong_repair_reference'};
+    expectStatus(await call(staff,'POST',withdrawPath,withdrawalInput),403);
+    expectStatus(await call(other,'POST',withdrawPath,withdrawalInput),404);
+    expectStatus(await call(owner,'POST',withdrawPath,{...withdrawalInput,expectedSha256:'0'.repeat(64)}),409);
+    const revoked=await Promise.all([call(owner,'POST',withdrawPath,withdrawalInput),call(owner,'POST',withdrawPath,withdrawalInput)]);
+    assert.deepEqual(revoked.map(r=>r.statusCode).sort(),[200,201]);
+    const withdrawn=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(withdrawn.current,null);
+    assert.equal(withdrawn.sha256,preview.sha256);
+    assert.equal(withdrawn.withdrawal.originalReceiptId,receipt.id);
+    assert.equal(withdrawn.history[0].id,receipt.id);
+    expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID()}),409);
+    const unchangedCorrection=expectStatus(await call(staff,'GET',correctionPath),200).records[0];
+    assert.equal(unchangedCorrection.version,submitted.version);
+    assert.equal(unchangedCorrection.status,'submitted');
+    expectStatus(await step(issued.id,issued.version,'issued',{note:'Synthetic Permit administrative note only'}),200);
+    const metadataRefresh=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(metadataRefresh.state,'reviewable');
+    assert.notEqual(metadataRefresh.sha256,preview.sha256);
+    assert.equal(metadataRefresh.proof.reference,preview.proof.reference);
+    assert.equal(metadataRefresh.current,null);
+    assert.equal(metadataRefresh.withdrawal.originalReceiptId,receipt.id);
+    expectStatus(await call(owner,'POST',readiness,{...confirm,expectedSha256:metadataRefresh.sha256,requestId:randomUUID()}),409);
+    assert.equal(expectStatus(await call(owner,'POST',withdrawPath,withdrawalInput),200).withdrawal.id,metadataRefresh.withdrawal.id);
+    const unchanged=expectStatus(await call(owner,'GET','/industry-operations'),200);
+    assert.ok(JSON.stringify(unchanged).includes('SYN-FAILED'));
+    const earlierAlternative=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Earlier worker alternative',
+      data:{...proofData,reference:'SYN-OLD-ALTERNATIVE'}}),201);
+    const correction=correctionPath+'/'+created.id;
+    const returnedInput={action:'return',requestId:randomUUID(),expectedVersion:submitted.version,expectedEvidenceId:proof.id,
+      expectedEvidenceVersion:proof.version,reason:'The recorded reference needs a clearer repair document.'};
+    expectStatus(await call(staff,'PATCH',correction,returnedInput),403);
+    expectStatus(await call(other,'PATCH',correction,returnedInput),404);
+    expectStatus(await call(owner,'PATCH','/projects/'+neighborJob.id+'/inspection-corrections/'+created.id,returnedInput),404);
+    expectStatus(await call(owner,'PATCH',correction,{...returnedInput,expectedEvidenceVersion:proof.version+1}),409);
+    const raced=await Promise.all([call(owner,'PATCH',correction,returnedInput),call(owner,'PATCH',correction,returnedInput)]);
+    assert.deepEqual(raced.map(r=>r.statusCode),[200,200]);
+    const current=raced[0].json().record;
+    assert.equal(current.returned.id,raced[1].json().record.returned.id);
+    assert.equal(current.status,'assigned');assert.equal(current.data.evidenceId,undefined);
+    assert.equal(current.data.due,created.data.due);
+    const returned=expectStatus(await call(staff,'GET',correctionPath),200).records[0];
+    assert.equal(returned.returns[0].evidenceId,proof.id);
+    assert.equal(returned.returns[0].reason,returnedInput.reason);
+    assert.equal(returned.data.assigneeId,staff.id);
+    assert.doesNotMatch(JSON.stringify(returned.returns),/managerId|submittedAt|evidenceSha256/);
+    const afterReturn=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(afterReturn.state,'proof_required');assert.equal(afterReturn.current,null);assert.equal(afterReturn.history[0].id,receipt.id);
+    expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:proof.id}),409);
+    expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:earlierAlternative.id}),409);
+    const replacement=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Worker repair proof revision',
+      data:{...proofData,reference:'SYN-REVISED-PROOF'}}),201);
+    const reconsider=expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:replacement.id}),200).record;
+    assert.equal(reconsider.data.evidenceId,replacement.id);
+    assert.equal(expectStatus(await call(owner,'GET',readiness),200).proof.reference,'SYN-REVISED-PROOF');
+    const readyAgain=expectStatus(await call(owner,'GET',readiness),200);
+    const reverified=expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID(),expectedSha256:readyAgain.sha256}),201).receipt;
+    assert.equal(reverified.proofId,replacement.id);
+    const reviewedAgain=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(reviewedAgain.current.id,reverified.id);
+    assert.ok(reviewedAgain.history.some((entry:{id:string})=>entry.id===receipt.id));
+    const originals=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
+    assert.deepEqual(originals.find((r:{id:string})=>r.id===proof.id),proof);
+    assert.deepEqual(originals.find((r:{id:string})=>r.id===failed.id),failed);
+    const newFailure=expectStatus(await add('inspection_attempt','New failure',{...failData,occurred:'2026-12-04',correctionDue:'2026-12-06',reference:'SYN-NEW-FAILED'}),201);
+    const later=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(later.state,'assignment_required');
+    assert.equal(later.failure.id,newFailure.id);
+    assert.equal(later.current,null);
+    assert.equal(later.history[0].id,reverified.id);
+    assert.ok(later.history.some((entry:{id:string})=>entry.id===receipt.id));
+    expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID()}),409);
+    const nextAccount=await createTestUser();actors.push(nextAccount);
+    const nextWorker={...nextAccount,currentTenantId:owner.currentTenantId};
+    await db.insert(tenantUsers).values({tenantId:owner.currentTenantId,userId:nextWorker.id,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({tenantId:owner.currentTenantId,userId:nextWorker.id,moduleId:fixtureModule.id,accessLevel:'user'});
+    const newCorrection=expectStatus(await call(owner,'POST',correctionPath,{action:'assign',failureId:newFailure.id,
+      assigneeId:staff.id,instructions:'Keep the failed visit and original due date'}),201).record;
+    const newPath=correctionPath+'/'+newCorrection.id;
+    const laterProof={...proofData,observed:'2026-12-05',reference:'SYN-SECOND-OLD'};
+    const originalProof=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',
+      title:'Earlier assigned worker evidence',data:laterProof}),201);
+    const submittedSecond=expectStatus(await call(staff,'PATCH',newPath,{action:'submit',expectedVersion:newCorrection.version,
+      evidenceId:originalProof.id}),200).record;
+    const handoff={action:'reassign',requestId:randomUUID(),expectedVersion:submittedSecond.version,expectedAssigneeId:staff.id,
+      assigneeId:nextWorker.id,reason:'Original worker is no longer available.'};
+    expectStatus(await call(owner,'PATCH',newPath,handoff),409);
+    const justReturned=expectStatus(await call(owner,'PATCH',newPath,{action:'return',requestId:randomUUID(),expectedVersion:submittedSecond.version,
+      expectedEvidenceId:originalProof.id,expectedEvidenceVersion:originalProof.version,reason:'Manager returns repair proof before transferring it.'}),200).record;
+    const command={...handoff,expectedVersion:justReturned.version};
+    expectStatus(await call(staff,'PATCH',newPath,command),403);
+    expectStatus(await call(other,'PATCH',newPath,command),404);
+    expectStatus(await call(owner,'PATCH',newPath,{...command,assigneeId:other.id}),409);
+    expectStatus(await call(owner,'PATCH',newPath,{...command,assigneeId:staff.id}),409);
+    expectStatus(await call(owner,'PATCH',newPath,{...command,expectedVersion:submittedSecond.version}),409);
+    expectStatus(await call(owner,'PATCH',newPath,{...command,expectedAssigneeId:other.id}),409);
+    await db.update(tenantUsers).set({role:'viewer'}).where(and(eq(tenantUsers.tenantId,owner.currentTenantId),eq(tenantUsers.userId,nextWorker.id)));
+    expectStatus(await call(owner,'PATCH',newPath,command),409);
+    await db.update(tenantUsers).set({role:'member'}).where(and(eq(tenantUsers.tenantId,owner.currentTenantId),eq(tenantUsers.userId,nextWorker.id)));
+    const preTransfer=expectStatus(await call(nextWorker,'POST','/industry-operations',{kind:'inspection_evidence',
+      title:'Replacement recorded before handoff',data:{...laterProof,reference:'SYN-BEFORE-HANDOFF'}}),201);
+    const transfer=await Promise.all([call(owner,'PATCH',newPath,command),call(owner,'PATCH',newPath,command)]);
+    const [transferred,replayed]=transfer.map(r=>expectStatus(r,200).record);
+    assert.equal(transferred.version,justReturned.version+1);
+    assert.deepEqual(transferred,replayed);
+    assert.equal(transferred.data.assigneeId,nextWorker.id);
+    assert.equal(transferred.data.due,newCorrection.data.due);
+    assert.equal(transferred.data.failureId,newFailure.id);
+    assert.equal(transferred.data.lastReturnId,justReturned.data.lastReturnId);
+    assert.equal(transferred.status,'assigned');
+    const handoffEvents=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,owner.currentTenantId),
+      eq(activityFeed.action,'permit_inspection_correction_reassigned')));
+    assert.equal(handoffEvents.length,1);
+    assert.equal(expectStatus(await call(staff,'GET',correctionPath),200).records.some((r:{id:string})=>r.id===newCorrection.id),false);
+    const seen=expectStatus(await call(nextWorker,'GET',correctionPath),200).records.find((r:{id:string})=>r.id===newCorrection.id);
+    assert.equal(seen.canSubmit,true);
+    assert.doesNotMatch(JSON.stringify(seen),/Original worker is no longer available/);
+    expectStatus(await call(staff,'PATCH',newPath,{action:'submit',expectedVersion:transferred.version,evidenceId:originalProof.id}),404);
+    expectStatus(await call(nextWorker,'PATCH',newPath,{action:'submit',expectedVersion:transferred.version,evidenceId:preTransfer.id}),409);
+    const afterTransfer=expectStatus(await call(nextWorker,'POST','/industry-operations',{kind:'inspection_evidence',
+      title:'Replacement recorded after handoff',data:{...laterProof,reference:'SYN-AFTER-HANDOFF'}}),201);
+    const submittedAfter=expectStatus(await call(nextWorker,'PATCH',newPath,{action:'submit',expectedVersion:transferred.version,evidenceId:afterTransfer.id}),200).record;
+    assert.equal(submittedAfter.data.submittedBy,nextWorker.id);
+    assert.equal(submittedAfter.data.evidenceId,afterTransfer.id);
+    expectStatus(await call(owner,'PATCH',newPath,command),409);
+    const anotherReturn=expectStatus(await call(owner,'PATCH',newPath,{action:'return',requestId:randomUUID(),expectedVersion:submittedAfter.version,
+      expectedEvidenceId:afterTransfer.id,expectedEvidenceVersion:afterTransfer.version,reason:'The replacement worker must add one new attachment reference.'}),200).record;
+    assert.equal(anotherReturn.data.lastReassignmentId,transferred.data.lastReassignmentId);
+    expectStatus(await call(nextWorker,'PATCH',newPath,{action:'submit',expectedVersion:anotherReturn.version,evidenceId:afterTransfer.id}),409);
+    const finalProof=expectStatus(await call(nextWorker,'POST','/industry-operations',{kind:'inspection_evidence',title:'Reference after independent return',
+      data:{...laterProof,reference:'SYN-RENEWED-REFERENCE'}}),201);
+    const finalSubmission=expectStatus(await call(nextWorker,'PATCH',newPath,{action:'submit',expectedVersion:anotherReturn.version,evidenceId:finalProof.id}),200).record;
+    assert.equal(finalSubmission.data.failureId,newFailure.id);
+    assert.equal(finalSubmission.data.due,newCorrection.data.due);
+    const authority=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
+    assert.deepEqual(authority.find((row:{id:string})=>row.id===newFailure.id),newFailure);
+    assert.deepEqual(authority.find((row:{id:string})=>row.id===originalProof.id),originalProof);
+  }finally{
+    await app.close();
+    if(membership){
+      await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
+      await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));
+    }
+    const ids=actors.map(u=>u.currentTenantId);
+    if(ids.length){
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));
+    }
+    for(const user of [...actors].reverse())await cleanupUser(user.id);
+    if(fixtureModule)await cleanupModule(fixtureModule.id);
+  }
+});
