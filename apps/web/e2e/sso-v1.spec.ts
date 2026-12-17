@@ -2742,7 +2742,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     assertNoCredentialQuery(modulePage.url());
   });
 
-  test('Script Ops persists reviewed automation, audits the approved download, and survives deep-link reauthentication', async ({ page, request }) => {
+  test('Script Ops persists reviewed automation, audits the approved download, and survives deep-link reauthentication', async ({ page, request, browser }) => {
     test.setTimeout(180_000);
     if (!pg) throw new Error('SSO v1 browser database client was not initialized');
     const identity = await registerAndSeed(request, pg);
@@ -2802,6 +2802,81 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       );
       return Number(result.rows[0]?.count ?? 0);
     }).toBe(1);
+
+    const handoff = modulePage.getByTestId('scriptops-techdeck-handoff');
+    await handoff.getByRole('button', { name: 'Review TechDeck package' }).click();
+    await expect(handoff.getByText('One draft TechDeck runbook')).toBeVisible();
+    const confirm = handoff.getByTestId('scriptops-techdeck-handoff-confirm');
+    await expect(confirm).toBeDisabled();
+    await handoff.getByTestId('scriptops-techdeck-handoff-confirmation').check();
+    await confirm.click();
+
+    // Read the generated ID from the saved receipt link, not from a guessed
+    // primary key, a module landing page, or a mock of a successful workflow.
+    const openRunbook = handoff.locator('a[href^="/modules/techdeck/runbooks/"]');
+    const receiptPattern = /^\/modules\/techdeck\/runbooks\/[a-f0-9-]{36}$/i;
+    await expect(openRunbook).toHaveAttribute('href', receiptPattern, { timeout: 60_000 });
+    const receiptPath = (await openRunbook.getAttribute('href'))!;
+    const runbookId = receiptPath.split('/').at(-1)!;
+    const destination = `https://techdeck.operatoros.net/runbooks/${runbookId}`;
+    const records = await pg.query<{ id: string; status: string; page_type: string; content: string }>(
+      'select id, status, page_type, content from techdeck_documents where tenant_id = $1 and title = $2',
+      [identity.tenantId, scriptName],
+    );
+    expect(records.rows).toEqual([{
+      id: runbookId,
+      status: 'draft',
+      page_type: 'runbook',
+      content: expect.stringContaining('This content is never executed by OperatorOS.'),
+    }]);
+
+    // A junk source query is synthetic; verify it is stripped at the hop, not
+    // merely hidden by the final signed-in browser URL.
+    const untrustedSource = new URL(receiptPath, deepUrl);
+    untrustedSource.searchParams.set('token', 'synthetic-unused-value');
+    untrustedSource.searchParams.set('unrelated', 'synthetic-workspace-input');
+    // Keep the probe in Chromium so the disposable exact-host proxy still
+    // owns navigation; Node's APIRequestContext does not share host mapping.
+    const probe = await modulePage.context().newPage();
+    try {
+      const [redirect] = await Promise.all([
+        probe.waitForResponse(response => response.url() === untrustedSource.href),
+        probe.goto(untrustedSource.href),
+      ]);
+      expect(redirect.status()).toBe(307);
+      expect(redirect.headers().location).toBe(destination);
+    } finally {
+      await probe.close();
+    }
+
+    await openRunbook.click();
+    await expect(modulePage).toHaveURL(destination, { timeout: 30_000 });
+    await assertHostOnlySession(modulePage.context(), 'techdeck.operatoros.net');
+    const found = modulePage.getByTestId('techdeck-route-record-context');
+    await expect(found).toHaveAttribute('data-found', 'true');
+    await expect(found).toContainText(scriptName);
+    await expect(modulePage.locator(`#techdeck-runbooks [data-record-id="${runbookId}"][data-active="true"]`))
+      .toContainText(scriptName);
+
+    const other = await registerAndSeed(request, pg);
+    identities.push(other);
+    const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      const outsider = await outsiderContext.newPage();
+      await outsider.goto(destination);
+      await expect(outsider).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+      await outsider.getByTestId('input-email').fill(other.email);
+      await outsider.getByTestId('input-password').fill(PASSWORD);
+      await outsider.getByTestId('button-login').click();
+      await expect(outsider).toHaveURL(destination);
+      await assertHostOnlySession(outsiderContext, 'techdeck.operatoros.net');
+      const unavailable = outsider.getByTestId('techdeck-route-record-context');
+      await expect(unavailable).toHaveAttribute('data-found', 'false');
+      await expect(unavailable).toContainText('not available in this organization');
+      await expect(outsider.getByText(scriptName, { exact: true })).toHaveCount(0);
+    } finally {
+      await outsiderContext.close();
+    }
 
     await modulePage.goto(deepUrl);
     await modulePage.reload();

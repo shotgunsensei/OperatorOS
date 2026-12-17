@@ -1326,7 +1326,9 @@ function TorqueCreditBalanceChip({ href }: { href: string }) {
 function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean }) {
   const searchParams = useSearchParams();
   const requestedDiagnostic = searchParams.get('diagnostic') ?? '';
-  const [selectedDiagnosticId, setSelectedDiagnosticId] = useState(requestedDiagnostic);
+  // Null means the ordinary first choice; an explicit empty choice must stay empty.
+  const [diagnosticChoice, setSelectedDiagnosticId] = useState<string | null>(requestedDiagnostic || null);
+  const selectedDiagnosticId = diagnosticChoice ?? diagnostics[0]?.id ?? '';
   const [status, setStatus] = useState<TorqueAssistStatus | null>(null);
   const [ledger, setLedger] = useState<TorqueCreditLedger | null>(null);
   const [creditLoadFinished, setCreditLoadFinished] = useState(false);
@@ -1350,10 +1352,6 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
   }, []);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    if (!selectedDiagnosticId && diagnostics[0]?.id) setSelectedDiagnosticId(diagnostics[0].id);
-  }, [diagnostics, selectedDiagnosticId]);
-
   const refreshPurchaseStatus = useCallback(async (purchaseId = purchaseReference) => {
     if (!purchaseId) return null;
     try {
@@ -1455,9 +1453,14 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
           </p>
         )}
         <p style={{ color: semantic.textMuted }}>Choose the diagnostic these credits will support. Credits are added only after the payment service confirms payment.</p>
+        {selectedDiagnosticId && !selectedDiagnosticExists && diagnostics.length > 0 && (
+          <p id="torque-credit-diagnostic-unavailable" role="status" style={{ color: semantic.accentWarning }}>
+            That diagnostic is not available. Select a diagnostic from this garage.
+          </p>
+        )}
         <label style={label}>
           Diagnostic session
-          <select aria-label="Diagnostic session for credit purchase" value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => setSelectedDiagnosticId(event.target.value)} style={input}>
+          <select aria-label="Diagnostic session for credit purchase" aria-describedby={selectedDiagnosticId && !selectedDiagnosticExists && diagnostics.length > 0 ? 'torque-credit-diagnostic-unavailable' : undefined} value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => setSelectedDiagnosticId(event.target.value)} style={input}>
             <option value="">Select a diagnostic</option>
             {diagnostics.map((diagnostic) => <option key={diagnostic.id} value={diagnostic.id}>{diagnostic.title}</option>)}
           </select>
