@@ -218,6 +218,12 @@ test('390px assigned board review inbox reaches an older exact action and clears
  await expect(action).toHaveCount(0);
  await page.getByRole('button',{name:'Reviews assigned to me'}).click();
  await expect(action).toContainText(reference);
+ const search=page.getByRole('searchbox',{name:'Find signed action'});
+ await search.fill(reference);
+ await expect(action).toBeHidden();
+ await expect(page.getByText('No loaded actions match this search.')).toBeVisible();
+ await search.fill('OLDER minutes');
+ await expect(action).toBeVisible();
  await expect(page.getByText('More reviews are pending.')).toBeVisible();
  const verify=action.getByRole('button',{name:'Verify internal completion evidence'});
  await expect(verify).toBeDisabled();
@@ -294,5 +300,46 @@ test('390px HOA board can find overdue actions by exact next step without markin
   await expect(stage).toBeDisabled();
   await expect(stage.locator('option:checked')).toHaveText('Evidence unavailable');
   expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('390px board action lookup separates duplicate topics and retains an unsent assignment',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic Officer'};
+  const make=(meetingTitle:string)=>({meetingId:randomUUID(),itemId:randomUUID(),revision:1,topic:'Gate repair',
+    meetingTitle,decision:'recorded',sourceOwnerId:officer.id,sourceDueOn:'2027-01-14',sourceAction:'Synthetic internal inspection.',
+    signedAt:'2027-01-01T00:00:00.000Z',sourceDigest:'a'.repeat(64),followthrough:null,canAcknowledge:false,timing:'overdue'});
+  let reads=0,writes=0,denied=false;
+  await installBundle(context,({path,method,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(method!=='GET'){writes++;return {status:400};}
+    reads++;
+    return path||denied?{status:403}:{status:200,body:{current:[make('North Board'),make('South Board')],officers:[officer],superseded:[]}};
+  });
+  await openFixture(page);
+  const north=page.getByRole('article',{name:'Gate repair'}).filter({hasText:'North Board'});
+  const south=page.getByRole('article',{name:'Gate repair'}).filter({hasText:'South Board'});
+  await north.getByLabel('Follow-through officer').selectOption(officer.id);
+  await north.getByLabel('Next due date').fill('2027-01-20');
+  await north.getByLabel('Next step').fill('Keep this unsent assignment draft.');
+  const search=page.getByRole('searchbox',{name:'Find signed action'});
+  await expect(search).toBeVisible({timeout:3500});
+  await search.fill(' SOUTH   gate ');
+  await expect(south).toBeVisible();
+  await expect(north).toBeHidden();
+  await search.fill('internal inspection');
+  await expect(page.getByText('No loaded actions match this search.')).toBeVisible();
+  await page.getByRole('button',{name:'Clear action search'}).click();
+  await expect(search).toBeFocused();
+  await expect(north.getByLabel('Next step')).toHaveValue('Keep this unsent assignment draft.');
+  await expect(north.getByLabel('Next due date')).toHaveValue('2027-01-20');
+  await expect(north.getByLabel('Follow-through officer')).toHaveValue(officer.id);
+  expect(reads).toBe(1);
+  expect(writes).toBe(0);
+  denied=true;
+  await page.getByRole('button',{name:'Reload current signed actions'}).click();
+  await expect(page.getByRole('alert')).toContainText('Current HOA manager access is required');
+  await expect(search).toBeDisabled();
+  await expect(north).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

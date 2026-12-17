@@ -37,6 +37,7 @@ const confirmations:Record<Draft['kind'],string>={assign:'Follow-through officer
  complete:'Completion evidence recorded for independent review.',verify:'Independent internal review recorded.'};
 const timing={overdue:'Overdue',due:'Due today',upcoming:'Upcoming'};
 const dateStatus=(action:Action)=>action.dueTiming??(action.timing==='acknowledged'?null:action.timing);
+const lookupText=(value:string)=>value.normalize('NFKC').trim().toLowerCase();
 const acknowledged=(action:Action)=>Boolean(action.followthrough?.acknowledgedAt);
 const dateLabel=(action:Action)=>{const status=dateStatus(action);return status?timing[status]:'Date status unavailable';};
 const stageLabels={
@@ -73,11 +74,13 @@ function Desk({tenantId}:{tenantId:string}){
   const [queue,setQueue]=useState<Queue|null>(null);
   const [view,setView]=useState<DeskView>('actions');
   const [filter,setFilter]=useState<'all'|DueTiming|'acknowledged'|'internally-reviewed'>('all');
+  const [search,setSearch]=useState('');
   const [stage,setStage]=useState<'all'|Stage>('all');
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
   const [retry,setRetry]=useState<Draft|null>(null);
+  const searchInput=useRef<HTMLInputElement>(null);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Draft|null>(null);
   const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
@@ -108,7 +111,7 @@ function Desk({tenantId}:{tenantId:string}){
   useEffect(()=>{refresh('actions');return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   function changeView(next:DeskView){
     if(view===next||active.current||pending.current)return;
-    setQueue(null);setView(next);refresh(next);
+    setQueue(null);setSearch('');setView(next);refresh(next);
   }
   function save(draft:Draft){
     pending.current=draft;
@@ -170,7 +173,14 @@ function Desk({tenantId}:{tenantId:string}){
   for(const action of timingMatches){
     const phase=stageOf(action);stageCounts.set(phase,(stageCounts.get(phase)??0)+1);
   }
-  const visible=view==='actions'&&stage!=='all'?timingMatches.filter(action=>stageOf(action)===stage):timingMatches;
+  const staged=view==='actions'&&stage!=='all'?timingMatches.filter(action=>stageOf(action)===stage):timingMatches;
+  const terms=lookupText(search).split(/\s+/).filter(Boolean);
+  const found=(action:Action)=>{
+    const label=lookupText(action.topic+' '+action.meetingTitle);
+    return terms.every(term=>label.includes(term));
+  };
+  const searchMatches=new Set(staged.filter(found));
+  const noSearchMatches=terms.length>0&&staged.length>0&&searchMatches.size===0;
   return <section aria-label="Signed board action follow-through" style={card}>
     <h2 style={{margin:0}}>Signed board action follow-through</h2>
     <p>Review actions from current signed minutes. Follow-through assignments do not modify the minutes or send notices.</p>
@@ -198,9 +208,16 @@ function Desk({tenantId}:{tenantId:string}){
       </select></label>
       <small>Counts are for loaded current actions matching the timing filter. Submitted evidence is not completion.</small>
     </div>}
-    {queue&&!visible.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}
+    <div style={field}>
+      <label style={field}>Find signed action<input ref={searchInput} type="search" value={search} maxLength={120}
+        disabled={!queue||locked} onChange={event=>setSearch(event.target.value)}/></label>
+      <small>Search the topic and meeting title in the loaded view.</small>
+      {search&&<button type="button" style={buttonStyles.secondary} disabled={!queue||locked} onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear action search</button>}
+    </div>
+    {noSearchMatches&&<p role="status">No loaded actions match this search.</p>}
+    {queue&&!staged.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}
     {view==='assigned-reviews'&&queue?.more&&<p>More reviews are pending. Finish the earliest reviews and reload for the next items.</p>}
-    {visible.map(action=><article style={card} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
+    {staged.map(action=><article hidden={!searchMatches.has(action)} style={searchMatches.has(action)?card:{display:'none'}} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
       <h3 style={wrap}>{action.topic}</h3>
       <p style={wrap}>{action.meetingTitle} · Signed version {action.revision} ·
         {action.completion?.status==='internally-reviewed'?' Internally reviewed':' '+dateLabel(action)}
