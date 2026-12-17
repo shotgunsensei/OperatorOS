@@ -1,3 +1,7 @@
+## 2026-12-17 - Permit field-work draft recovery
+
+PW-03 stays partial. An assigned worker who receives a definitive refusal can reload the same authorized appointment and milestone and recover their typed work date and evidence reference. Confirmation clears and a new submit is deliberate. Changed appointment or milestone revisions do not accept the old draft; ambiguous replies still allow only the exact original request. No milestone completion, authority or dispatch change.
+
 ## 2026-12-16 - HOA board minutes sign-off stays tied to reviewed evidence
 
 - The private manager workflow checks the exact reviewed snapshot identity before reporting a signature. If a success response is ambiguous, staff can retry the same server-idempotent sign-off without rebasing the decision. Routed phone and signed disposable database checks passed; not deployed.

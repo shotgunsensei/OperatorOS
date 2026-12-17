@@ -3,7 +3,8 @@ import { build } from 'esbuild';
 import { dirname,resolve } from 'node:path';
 import { createRequire } from 'node:module';
 
-for(const manager of [false,true])test('390px exact field-work handoff '+(manager?'review rejects an unrelated same-version receipt':'offer recovers one lost receipt'),async({page})=>{
+for(const scenario of ['lost-offer','mismatched-review','refused-offer'] as const)test('390px exact field-work handoff '+scenario,async({page})=>{
+  const manager=scenario==='mismatched-review',refused=scenario==='refused-offer';
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42087';
   const require=createRequire(resolve(web,'package.json'));
   const path='/api/modules/permit-warranty/projects/synthetic-job/crew-dispatch/exact-appointment/completion-handoff';
@@ -32,8 +33,9 @@ for(const manager of [false,true])test('390px exact field-work handoff '+(manage
     expect(body).toMatchObject({expectedVersion:2,expectedMilestoneVersion:3,...(manager?
       {action:'review',offerId:source.id,offerSha256:source.sha256,decision:'ready_for_manager_completion'}:
       {action:'offer',workOn:'2026-12-14',reference:'FIELD-ALCOVE-01',previousReceiptId:null})});
+    if(refused&&attempts.length===1)return route.fulfill({status:409,json:{error:'The handoff must be refreshed.'}});
     current??={...source,id:'saved-exact-receipt',status:manager?'ready':'submitted'};
-    if(!manager&&attempts.length===1)return route.abort('connectionreset');
+    if(scenario==='lost-offer'&&attempts.length===1)return route.abort('connectionreset');
     return route.fulfill({status:attempts.length===1?201:200,json:{appointmentId:'exact-appointment',requestId:manager&&attempts.length===1?'different-command':body.requestId,
       receipt:current,replayed:attempts.length>1}});
   });
@@ -52,6 +54,24 @@ for(const manager of [false,true])test('390px exact field-work handoff '+(manage
     await card.getByRole('button',{name:'Retry original handoff'}).click();
     await expect(card.getByRole('status')).toHaveText('Internal review recorded. Complete the milestone separately.');
     expect(attempts).toHaveLength(2);expect(attempts[0]).toEqual(attempts[1]);
+  }else if(refused){
+    await card.getByLabel('Actual work date (UTC)').fill('2026-12-14');
+    await card.getByLabel('Internal evidence reference').fill('FIELD-ALCOVE-01');
+    await card.getByRole('checkbox',{name:'I performed this work and checked its reference.'}).check();
+    await card.getByRole('button',{name:'Send for internal review'}).click();
+    await expect(card.getByRole('alert')).toHaveText('The handoff must be refreshed.');
+    await expect(card.getByRole('button',{name:'Retry original handoff'})).toHaveCount(0);
+    await expect(card.getByRole('button',{name:'Send for internal review'})).toHaveCount(0);
+    await card.getByRole('button',{name:'Load this handoff'}).click();
+    await expect(card.getByLabel('Actual work date (UTC)')).toHaveValue('2026-12-14');
+    await expect(card.getByLabel('Internal evidence reference')).toHaveValue('FIELD-ALCOVE-01');
+    const checked=card.getByRole('checkbox',{name:'I performed this work and checked its reference.'});
+    await expect(checked).not.toBeChecked();
+    expect(attempts).toHaveLength(1);
+    await checked.check();
+    await card.getByRole('button',{name:'Send for internal review'}).click();
+    await expect(card.getByRole('status')).toHaveText('Field work handed off for independent review. The milestone is still in progress.');
+    expect(attempts).toHaveLength(2);expect(attempts[0].requestId).not.toEqual(attempts[1].requestId);
   }else{
     await card.getByLabel('Actual work date (UTC)').fill('2026-12-14');
     await card.getByLabel('Internal evidence reference').fill('FIELD-ALCOVE-01');

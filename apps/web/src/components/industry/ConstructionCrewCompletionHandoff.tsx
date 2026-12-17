@@ -17,6 +17,7 @@ const inputStyle={maxWidth:'100%',minHeight:36};
 
 export function ConstructionCrewCompletionHandoff({tenantId,path,appointmentId,appointmentVersion,milestoneVersion,disabled}:Scope){
   const [desk,setDesk]=useState<Desk>(),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [workOnDraft,setWorkOnDraft]=useState(''),[referenceDraft,setReferenceDraft]=useState('');
   const [pending,setPending]=useState(false),[uncertain,setUncertain]=useState<Draft>();
   const channel=useRef<AbortController|null>(null);
   const locked=useRef(false);
@@ -67,6 +68,7 @@ export function ConstructionCrewCompletionHandoff({tenantId,path,appointmentId,a
         invalidReceipt(receipt)||receipt?.status!==status||receipt.appointmentVersion!==appointmentVersion||
         receipt.milestoneVersion!==milestoneVersion)throw new Error('The original handoff receipt could not be verified.');
       setUncertain(undefined);
+      if(original.action==='offer'){setWorkOnDraft('');setReferenceDraft('');}
       setNotice(status==='ready'?'Internal review recorded. Complete the milestone separately.':
         status==='returned'?'Returned to the assigned worker for a new reference.':'Field work handed off for independent review. The milestone is still in progress.');
       try{await load(scope);}catch{if(!scope.signal.aborted)setError('The recorded receipt was confirmed. Refresh to load the current handoff.');}
@@ -108,8 +110,8 @@ export function ConstructionCrewCompletionHandoff({tenantId,path,appointmentId,a
       {desk?.review?.status==='returned'&&<p>A different evidence reference is needed.</p>}
       {desk?.review?.status==='ready'&&<p>Ready for a manager to complete the milestone separately.</p>}
       {desk?.canOffer&&!uncertain&&<form aria-label="Hand off completed work" style={formStyle} onSubmit={e=>submit('offer',e)}>
-        <label>Actual work date (UTC) <input style={inputStyle} name="date" type="date" max={new Date().toISOString().slice(0,10)} required/></label>
-        <label>Internal evidence reference <input style={inputStyle} name="reference" minLength={3} maxLength={80} required/></label>
+        <label>Actual work date (UTC) <input style={inputStyle} name="date" type="date" value={workOnDraft} onChange={e=>setWorkOnDraft(e.target.value)} max={new Date().toISOString().slice(0,10)} required/></label>
+        <label>Internal evidence reference <input style={inputStyle} name="reference" value={referenceDraft} onChange={e=>setReferenceDraft(e.target.value)} minLength={3} maxLength={80} required/></label>
         <label><input type="checkbox" name="confirmed" required/> I performed this work and checked its reference.</label>
         <button type="submit" style={buttonStyles.secondary} disabled={disabled||pending}>Send for internal review</button>
       </form>}

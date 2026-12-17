@@ -1,3 +1,8 @@
+## 2026-12-17 - Permit workers keep their completion draft after a refusal
+
+- An assigned worker who receives a definitive refusal can reload the same authorized appointment and milestone and recover their typed work date and evidence reference. Confirmation clears and a new submit is deliberate. Changed appointment or milestone revisions do not accept the old draft; ambiguous replies still allow only the exact original request. No milestone completion, authority or dispatch change.
+- Evidence: routed Chromium 390px `permit-crew-completion-handoff.spec.ts` 3/3; the new 409 case was red for lost inputs before the fix. Scoped ESLint, web TypeScript and diff checks passed. No API, schema or deployment change.
+
 ## 2026-12-16 - HOA board minutes verify the exact signature response
 
 - The board desk shows success only for a signed response matching the reviewed meeting, date, draft, revision and digest. An ambiguous success response keeps the original review and offers a deliberate retry of the same sign-off. No automatic repeat, authority change, notices, or changes to earlier minutes.
