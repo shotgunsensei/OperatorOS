@@ -11,6 +11,10 @@ const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 const status={draft:'Draft',reviewed:'Reviewed worksheet',stale:'Stale worksheet · inventory changed'} as const;
 const local=(value:string)=>new Date(value).toLocaleString();
 type Work=()=>Promise<void>;
+type ReceiptCheck=(row:FoodReorderWorksheet|undefined)=>boolean;
+const immutable=['worksheetId','ingredientLabel','unit','physicalCountId','countedAt','countedQuantity',
+  'stockRevision','onHand','lowStockAt','targetQuantity','reorderQuantity','sourceRef','note','createdAt'] as const;
+const verifiedTime=(value:unknown)=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 
 export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{tenant:string;station:string;ingredient:string}){
   const [desk,setDesk]=useState<FoodReorderDesk|null>(null);
@@ -28,18 +32,32 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
     finally{lock.current=false;setBusy(false);}
   };
   const load=async()=>setDesk(await api.reorderDesk(tenant,station,ingredient));
-  function save(task:Work,message:string){
+  function save(id:string,task:()=>Promise<FoodReorderWorksheet>,matches:ReceiptCheck,message:string){
     const same=async()=>{
-      try{await task();}
-      catch(e){
+      let retained:FoodReorderDesk|undefined;
+      try{
+        if(!matches(await task()))throw new Error('Different reorder receipt.');
+      }catch(e){
+        const status=e&&typeof e==='object'&&'status' in e?Number(e.status):0;
         const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
-        if(code&&!code.endsWith('_RETRY')){
-          setPending(null);if(code==='STOCK_REORDER_CHANGED')await load();
+        if(status>=400&&status<500&&![408,425,429].includes(status)&&!code.endsWith('_RETRY')){
+          setPending(null);
+          if([401,403,404,409].includes(status))setDesk(null);
+          if(code==='STOCK_REORDER_CHANGED')await load();
+          throw e;
         }
-        throw e;
+        try{
+          const fresh=await api.reorderDesk(tenant,station,ingredient);
+          const exact=Array.isArray(fresh?.worksheets)?fresh.worksheets.filter(item=>item?.worksheetId===id):[];
+          if(exact.length!==1||!matches(exact[0]))throw new Error('Unconfirmed retained worksheet.');
+          retained=fresh;
+        }catch{
+          setDesk(null);
+          throw new Error('The exact worksheet receipt could not be verified. Nothing was retried automatically.');
+        }
       }
       setPending(null);setTarget('');setEpoch(i=>i+1);setNotice(message);
-      await load();
+      if(retained)setDesk(retained);else await load();
     };
     void run(async()=>{setNotice('');setPending(()=>same);await same();});
   }
@@ -49,18 +67,27 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
 
   function draft(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!desk?.eligible||!validTarget||disabled)return;
-    const f=new FormData(e.currentTarget),id=crypto.randomUUID();
-    const command:FoodReorderDraft={stockRevision:desk.current.revision,targetQuantity:Number(target),
+    if(!desk?.eligible||!desk.basis||desk.current.onHand===null||!validTarget||disabled)return;
+    const f=new FormData(e.currentTarget),id=crypto.randomUUID(),{current,basis}=desk;
+    const command:FoodReorderDraft={stockRevision:current.revision,targetQuantity:Number(target),
       sourceRef:text(f,'source'),note:text(f,'note')};
-    save(async()=>{await api.draftReorder(tenant,station,ingredient,id,command);},'Private worksheet saved. No stock was changed.');
+    save(id,()=>api.draftReorder(tenant,station,ingredient,id,command),row=>!!row&&current.onHand!==null&&
+      row.worksheetId===id&&row.status==='draft'&&!row.reviewId&&row.reviewedAt===null&&row.reviewReason===null&&
+      row.stockRevision===command.stockRevision&&row.targetQuantity===command.targetQuantity&&
+      row.sourceRef===command.sourceRef&&row.note===command.note&&row.ingredientLabel===current.name&&row.unit===current.unit&&
+      row.physicalCountId===basis.id&&row.countedAt===basis.countedAt&&row.countedQuantity===basis.countedQuantity&&
+      row.onHand===current.onHand&&row.lowStockAt===current.lowStockAt&&
+      row.reorderQuantity===command.targetQuantity-current.onHand&&verifiedTime(row.createdAt),
+      'Private worksheet saved. No stock was changed.');
   }
   function review(e:FormEvent<HTMLFormElement>,row:FoodReorderWorksheet){
     e.preventDefault();
     if(disabled||row.status!=='draft')return;
     const f=new FormData(e.currentTarget),reason=text(f,'reason'),id=crypto.randomUUID();
     if(!reason||f.get('reviewed')!=='on')return;
-    save(async()=>{await api.reviewReorder(tenant,station,ingredient,row.worksheetId,id,{reason,reviewed:true});},
+    save(row.worksheetId,()=>api.reviewReorder(tenant,station,ingredient,row.worksheetId,id,{reason,reviewed:true}),
+      receipt=>!!receipt&&immutable.every(field=>receipt[field]===row[field])&&receipt.status==='reviewed'&&
+        receipt.reviewId===id&&receipt.reviewReason===reason&&verifiedTime(receipt.reviewedAt),
       'Marked reviewed. No purchase was placed or sent.');
   }
   return <details><summary>Private reorder worksheet</summary>

@@ -3391,7 +3391,7 @@ export type FoodPurchaseCostEstimate={status:'untracked'|'missing_evidence'|'com
 export type FoodReorderDraft={stockRevision:number;targetQuantity:number;sourceRef:string;note:string};
 export type FoodReorderWorksheet=FoodReorderDraft & {worksheetId:string;ingredientLabel:string;unit:FoodStockUnit;physicalCountId:string;
   countedAt:string;countedQuantity:number;onHand:number;lowStockAt:number;reorderQuantity:number;createdAt:string;
-  reviewedAt:string|null;reviewReason:string|null;status:'draft'|'reviewed'|'stale'};
+  reviewId?:string|null;reviewedAt:string|null;reviewReason:string|null;status:'draft'|'reviewed'|'stale'};
 export type FoodReorderDesk={current:{unit:FoodStockUnit;name:string;onHand:number|null;lowStockAt:number|null;revision:number};
   eligible:boolean;basis:{id:string;countedAt:string;countedQuantity:number}|null;more:boolean;worksheets:FoodReorderWorksheet[]};
 export type FoodStockIngredientInput={name:string;unit:FoodStockUnit;lowStockAt:number|null};
