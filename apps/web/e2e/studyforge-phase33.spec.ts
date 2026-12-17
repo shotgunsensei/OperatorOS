@@ -1,19 +1,24 @@
 import { expect, test, type Page } from '@playwright/test';
-import { Client } from 'pg';
+import { createRequire } from 'node:module';
 import { establishParitySession } from './parity-auth';
+import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
+
+type FixtureClient = { connect(): Promise<void>; end(): Promise<void>;
+  query<Row = unknown>(statement: string, parameters?: unknown[]): Promise<{ rows: Row[] }>;
+};
+const { Client } = createRequire(import.meta.url)('pg') as { Client: new (args: { connectionString: string }) => FixtureClient };
 
 const exactHost = process.env.E2E_PRODUCTION_HOSTS === '1';
 const WEB = process.env.E2E_STUDYFORGE_URL ?? (exactHost
   ? 'https://studyforge-ai.operatoros.net'
   : (process.env.E2E_WEB_URL ?? 'http://127.0.0.1:5000'));
-const API = process.env.E2E_API_URL ?? 'http://127.0.0.1:5001';
 
 async function exactHostSession(page: Page) {
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('DATABASE_URL is required for exact-host acceptance');
+  const { database, apiUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
+  const databaseUrl = database.url;
   const email = `phase33-${Date.now()}@example.com`;
   const password = 'Phase33-Disposable-Only-9!';
-  const registration = await page.request.post(`${API}/v1/auth/register`, {
+  const registration = await page.request.post(`${apiUrl}/v1/auth/register`, {
     headers: { host: 'auth.operatoros.net', 'x-forwarded-host': 'auth.operatoros.net', 'x-forwarded-proto': 'https' },
     data: { email, password, name: 'Phase 33 Exact Host' },
   });
@@ -85,9 +90,38 @@ test.describe('Phase 33 StudyForge complete learning product', () => {
 
     await page.getByRole('button', { name: 'review', exact: true }).click();
     await expect(page.getByText('Last-minute cram section')).toBeVisible();
-    await page.getByRole('button', { name: 'plan', exact: true }).click();
-    await page.getByRole('button', { name: 'Complete' }).first().click();
-    await expect(page.getByRole('button', { name: 'Reopen' }).first()).toBeVisible();
+    const active = page.locator('#studyforge-set-workspace');
+    const planButton = active.getByRole('button', { name: 'plan', exact: true });
+    await planButton.click();
+    await expect(planButton).toHaveAttribute('aria-pressed', 'true');
+    const firstSession = active.getByRole('article').first();
+    const label = await firstSession.locator('strong').textContent();
+    expect(label).toBeTruthy();
+    const complete = firstSession.getByRole('button', { name: 'Complete', exact: true });
+    await expect(complete).toBeEnabled();
+    const exportUrl = await active.getByRole('link', { name: 'JSON', exact: true }).getAttribute('href');
+    const setId = exportUrl?.match(/\/study-sets\/([0-9a-f-]{36})\/export/i)?.[1];
+    expect(setId, 'complete one session on the exact opened set').toBeTruthy();
+    const [result] = await Promise.all([
+      page.waitForResponse((response) => response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname.startsWith('/api/modules/studyforge-ai/study-sets/' + setId + '/plan-sessions/') &&
+        new URL(response.url()).pathname.endsWith('/complete'), { timeout: 15_000 }),
+      complete.click(),
+    ]);
+    expect(result.status(), await result.text()).toBe(200);
+    expect(result.request().postDataJSON()).toEqual({ completed: true });
+    const receipt = await result.json();
+    expect(new URL(result.url()).pathname).toContain('/plan-sessions/' + receipt.id + '/complete');
+    expect(receipt.completedAt).toEqual(expect.any(String));
+    await expect(firstSession.getByRole('button', { name: 'Reopen', exact: true })).toBeEnabled();
+
+    // Reload the page, reopen the same saved set and confirm the exact session
+    // still shows Reopen based on durable data, not an optimistic browser value.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: new RegExp(title) }).click();
+    await planButton.click();
+    const persisted = active.getByRole('article').filter({ has: page.getByText(label!, { exact: true }) });
+    await expect(persisted.getByRole('button', { name: 'Reopen', exact: true })).toBeEnabled();
     await noUnlabelledControls(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   });

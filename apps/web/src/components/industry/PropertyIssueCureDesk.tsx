@@ -1,0 +1,330 @@
+'use client';
+import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+const root='/api/modules/hoa-property-management/issue-cure';
+const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
+const field={display:'grid',gap:4,minWidth:0} as const;
+const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+const ref=(id:string)=>'/'+encodeURIComponent(id);
+type Choice={id:string;name:string};
+type Evidence={id:string;order:number;kind:'observation'|'cure_check'|'appeal_record';sourceRef:string;notes:string};
+type Row={id:string;unitId:string|null;title:string;dueOn:string;revision:number;status:'unrouted'|'routed'|'reviewed';summary?:string;
+  representedOn?:string|null;ownerReceiptId?:string|null;evidence?:Evidence[];digest?:string;resolutionHash?:string|null;resolutionReason?:string|null;
+  outcome?:'cure_recorded'|'insufficient_evidence'|null};
+type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;
+  reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
+  predecessor?:{id:string;resolutionHash:string}};
+type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection';expectedUnitId?:string;
+  evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
+type IssueWriteResult=Row|{issue:Row;evidence?:Evidence};
+function matchesEvidence(draft:Pending,issue:Row|undefined,entry:Evidence|undefined){
+  const expected=draft.evidenceReceipt;
+  return Boolean(expected&&issue&&entry&&issue.id===draft.id&&issue.unitId===draft.expectedUnitId&&
+    Number.isSafeInteger(issue.revision)&&issue.revision>expected.basisRevision&&Number.isSafeInteger(entry.order)&&entry.order>0&&
+    entry.id===expected.id&&entry.kind===expected.kind&&entry.sourceRef===expected.sourceRef&&entry.notes===expected.notes);
+}
+const labels={unrouted:'Awaiting internal assignment',routed:'Assigned for review',reviewed:'Internal review recorded',
+  observation:'Observation',cure_check:'Cure check',appeal_record:'Recorded appeal reference'};
+const errors:Record<number,string>={400:'Check the required issue fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
+  404:'The issue or unit is no longer available.',409:'The evidence or designation changed, or the actor is ineligible. Reload the issue before reviewing.'};
+class IssueError extends Error{constructor(readonly status:number,message?:string){super(message??errors[status]??'Could not confirm the operation.');}}
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new IssueError(403);
+  const response=await fetch(root+path,{method:body===undefined?'GET':'PUT',cache:'no-store',credentials:'same-origin',redirect:'error',signal,
+    headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  if(getActiveTenantId()!==tenantId)throw new IssueError(403);
+  if(!response.ok)throw new IssueError(response.status);
+  return await response.json() as T;
+}
+
+/** Mount only after server-side admission of a current, unfenced HOA manager. */
+export default function PropertyIssueCureDesk({tenantId}:{tenantId:string}){
+  return <Desk tenantId={tenantId} key={tenantId}/>;
+}
+function Desk({tenantId}:{tenantId:string}){
+  const [choices,setChoices]=useState<{units:Choice[];officers:Choice[]}|null>(null);
+  const [list,setList]=useState<Row[]>([]);
+  const [issueQuery,setIssueQuery]=useState('');
+  const [issueUnit,setIssueUnit]=useState('');
+  const [issueStage,setIssueStage]=useState<''|Row['status']>('');
+  const [details,setDetails]=useState<Detail|null>(null);
+  const [creating,setCreating]=useState(false);
+  const [unitId,setUnitId]=useState('');
+  const [asOf,setAsOf]=useState('');
+  const [represent,setRepresent]=useState(false);
+  const [pin,setPin]=useState<{asOf:string;receiptId:string|null}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [note,setNote]=useState('');
+  const [retry,setRetry]=useState<Pending|null>(null);
+  const [reloadEvidenceIssueId,setReloadEvidenceIssueId]=useState<string|null>(null);
+  const active=useRef<AbortController|null>(null);
+  const pending=useRef<Pending|null>(null);
+  const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
+    if(active.current)return;
+    const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNote('');
+    try{await fn(controller.signal);}
+    catch(cause){
+      if(!controller.signal.aborted){
+        if(cause instanceof IssueError&&[401,403].includes(cause.status)){
+          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);setReloadEvidenceIssueId(null);pending.current=null;
+        }
+        setError(cause instanceof IssueError?cause.message:'Could not confirm the operation. Retry the same request.');
+      }
+    }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
+  },[]);
+  const refresh=useCallback(()=>void run(async signal=>{
+    const [opts,index]=await Promise.all([request<{units:Choice[];officers:Choice[]}>(tenantId,'/routing-options',signal),
+      request<{issues:Row[]}>(tenantId,'',signal)]);
+    if(!signal.aborted){setChoices(opts);setList(index.issues);}
+  }),[run,tenantId]);
+  useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  async function read(id:string,signal:AbortSignal){
+    const data=await request<Detail>(tenantId,ref(id),signal);
+    if(!data.current||data.current.id!==id)throw Error('Unconfirmed issue timeline');
+    if(!signal.aborted)setDetails(data);
+  }
+  function choose(id:string){
+    setDetails(null);setCreating(false);setReloadEvidenceIssueId(null);
+    if(id)void run(signal=>read(id,signal));
+  }
+  function loadPin(){
+    if(!unitId||!asOf)return;
+    setPin(null);
+    void run(async signal=>{
+      const verified=await request<{asOf:string;receiptId:string|null}>(tenantId,'/designation'+ref(unitId)+'?asOf='+encodeURIComponent(asOf),signal);
+      if(!signal.aborted)setPin(verified);
+    });
+  }
+  function save(draft:Pending){
+    setReloadEvidenceIssueId(null);
+    pending.current=draft;
+    void run(async signal=>{
+      let result:IssueWriteResult;
+      try{
+        result=await request<IssueWriteResult>(tenantId,draft.path,signal,draft.body);
+        if(draft.kind==='evidence'&&(!result||!('issue' in result)||!matchesEvidence(draft,result.issue,result.evidence)))
+          throw Error('Unconfirmed evidence receipt');
+        if(draft.kind==='reinspection'){
+          const successor='issue' in result?result.issue:null;
+          if(!successor||successor.id===draft.id||!/^[a-f0-9-]{36}$/i.test(successor.id)||successor.unitId!==draft.expectedUnitId)
+            throw Error('The reinspection receipt could not be verified');
+        }
+      }catch(cause){
+        if(!signal.aborted){
+          if(cause instanceof IssueError&&[400,401,403,404,409].includes(cause.status)){
+            pending.current=null;setRetry(null);
+            if([404,409].includes(cause.status)&&draft.kind!=='open')setDetails(null);
+            if(cause.status===409&&draft.kind==='open')setPin(null);
+            if(draft.kind==='evidence'&&[404,409].includes(cause.status)){
+              setReloadEvidenceIssueId(draft.id);
+              const prefix=retry?'This retry could not confirm whether the earlier evidence was saved.':'No new evidence was recorded.';
+              throw new IssueError(cause.status,prefix+' The selected issue or unit changed or is no longer available.');
+            }
+          }else setRetry(draft);
+        }
+        throw cause;
+      }
+      if(signal.aborted)return;
+      pending.current=null;setRetry(null);setCreating(false);setDetails(null);
+      const item='issue' in result?result.issue:result;
+      const safe={id:item.id,unitId:item.unitId,title:item.title,dueOn:item.dueOn,revision:item.revision,status:item.status};
+      setList(rows=>rows.some(row=>row.id===item.id)?rows.map(row=>row.id===item.id?safe:row):[safe,...rows].slice(0,100));
+      setNote(({open:'Internal issue opened.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
+        resolve:'Independent internal resolution recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
+      await read(draft.kind==='reinspection'?item.id:draft.id,signal);
+    });
+  }
+  function checkSavedEvidence(draft:Pending){
+    void run(async signal=>{
+      const data=await request<Detail>(tenantId,ref(draft.id),signal);
+      const entries=data.current?.evidence;
+      const matchingEntries=Array.isArray(entries)?entries.filter(entry=>entry?.id===draft.evidenceReceipt?.id):[];
+      if(matchingEntries.length!==1||!matchesEvidence(draft,data.current,matchingEntries[0]))
+        throw new IssueError(0,'Exact evidence is not confirmed. The original entry is still available.');
+      if(signal.aborted)return;
+      pending.current=null;setRetry(null);setDetails(data);
+      const {id,unitId,title,dueOn,revision,status}=data.current;
+      setList(rows=>rows.map(row=>row.id===id?{id,unitId,title,dueOn,revision,status}:row));
+      setNote('Immutable evidence reference recorded.');
+    });
+  }
+  const locked=busy||Boolean(retry);
+  const current=details?.current;
+  const query=issueQuery.trim().toLowerCase();
+  const unitLabels=new Map(choices?.units.map(unit=>[unit.id,unit.name]));
+  const matching=list.filter(row=>(!issueUnit||row.unitId===issueUnit)&&(!issueStage||row.status===issueStage)&&
+    (!query||row.title.toLowerCase().includes(query)));
+  const outside=current&&!matching.some(row=>row.id===current.id)?current:null;
+  function issueLabel(row:Row){
+    const caption=row.title+' · '+labels[row.status];
+    const duplicate=list.filter(item=>item.id!==row.id&&item.title===row.title&&item.status===row.status);
+    if(!duplicate.length)return caption;
+    const unit=row.unitId?unitLabels.get(row.unitId):undefined;
+    const same=duplicate.some(item=>item.unitId===row.unitId&&item.dueOn===row.dueOn);
+    return caption+' · '+(unit??'Unit label unavailable')+' · '+row.dueOn+(same?' · '+row.id.slice(-6):'');
+  }
+  const successor=details?.reinspection?.successor;
+  const predecessor=details?.predecessor;
+  function open(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(pending.current)return;
+    const data=new FormData(event.currentTarget);
+    const representation=represent&&pin?.receiptId&&pin.asOf===asOf&&data.get('represented')==='on'?
+      {asOf,receiptId:pin.receiptId,confirmed:true}:null;
+    if(represent&&!representation)return;
+    const id=crypto.randomUUID();
+    save({id,path:ref(id),kind:'open',body:{unitId,title:String(data.get('title')??'').trim(),summary:String(data.get('summary')??'').trim(),
+      dueOn:String(data.get('due')??''),representation}});
+  }
+  function command(event:FormEvent<HTMLFormElement>,kind:'route'|'evidence'|'resolve'){
+    event.preventDefault();if(!current||pending.current)return;
+    const data=new FormData(event.currentTarget),value=(key:string)=>String(data.get(key)??'').trim();
+    if(kind==='resolve'&&(!current.digest||data.get('internal')!=='on'))return;
+    if(kind==='evidence'){
+      const evidenceKind=value('kind');
+      if(!current.unitId||!(evidenceKind==='observation'||evidenceKind==='cure_check'||evidenceKind==='appeal_record'))return;
+      const id=crypto.randomUUID();
+      const body={revision:current.revision,kind:evidenceKind,sourceRef:value('ref'),notes:value('notes')};
+      save({id:current.id,path:ref(current.id)+'/evidence'+ref(id),kind,body,expectedUnitId:current.unitId,
+        evidenceReceipt:{id,kind:evidenceKind,sourceRef:body.sourceRef,notes:body.notes,basisRevision:current.revision}});
+      return;
+    }
+    const body=kind==='route'?{revision:current.revision,investigatorId:value('investigator'),reviewerId:value('reviewer')}:
+      {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true};
+    save({id:current.id,path:ref(current.id)+'/'+kind,kind,body});
+  }
+  return <section style={card} aria-label="Private issue and cure reviews">
+    <h2 style={{margin:0}}>Internal issue and cure review</h2>
+    <p>This is an internal timeline only. It does not send notices, decide a legal violation, assess a fine or create a lien.</p>
+    {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
+    {retry?.kind==='evidence'&&<button type="button" style={buttonStyles.secondary} disabled={busy}
+      onClick={()=>checkSavedEvidence(retry)}>Check whether the exact evidence was saved</button>}
+    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same {retry.kind}</button>}
+    {reloadEvidenceIssueId&&<button type="button" style={buttonStyles.secondary} disabled={locked}
+      onClick={()=>void run(async signal=>{
+        await read(reloadEvidenceIssueId,signal);
+        if(!signal.aborted)setReloadEvidenceIssueId(null);
+      })}>Reload issue before adding evidence</button>}
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Refresh issue queue</button>
+    <button type="button" style={buttonStyles.secondary} disabled={locked||!choices?.units.length}
+      onClick={()=>{setDetails(null);setReloadEvidenceIssueId(null);setPin(null);setUnitId('');setAsOf('');setRepresent(false);setCreating(true);}}>Open internal issue</button>
+    {list.length>0&&<div style={field}>
+      <label style={field}>Find issues by title<input type="search" value={issueQuery} maxLength={120} disabled={locked}
+        onChange={event=>setIssueQuery(event.target.value)}/></label>
+      <label style={field}>Filter issues by unit<select value={issueUnit} disabled={locked} style={{width:'100%',minWidth:0}}
+        onChange={event=>setIssueUnit(event.target.value)}>
+        <option value="">All loaded units</option>
+        {choices?.units.map(unit=><option key={unit.id} value={unit.id}>{unit.name}</option>)}
+      </select></label>
+      <label style={field}>Filter issues by stage<select value={issueStage} disabled={locked}
+        onChange={event=>setIssueStage(event.target.value as ''|Row['status'])}>
+        <option value="">All stages</option>
+        <option value="unrouted">{labels.unrouted}</option>
+        <option value="routed">{labels.routed}</option>
+        <option value="reviewed">{labels.reviewed}</option>
+      </select></label>
+      <small>Filters apply only to the loaded issue queue.</small>
+      {!matching.length&&<p>No loaded issues match these filters.</p>}
+    </div>}
+    {outside&&<p>The open issue is outside these filters.</p>}
+    <label style={field}>Open existing issue<select style={{width:'100%',minWidth:0}} value={current?.id??''} onChange={e=>choose(e.target.value)} disabled={locked}>
+      <option value="">Select an issue</option>
+      {outside&&<option value={outside.id}>{issueLabel(outside)} (currently open)</option>}
+      {matching.map(row=><option key={row.id} value={row.id}>{issueLabel(row)}</option>)}
+    </select></label>
+    {creating&&<form style={card} onSubmit={open}>
+      <label style={field}>Exact property unit<select required value={unitId} disabled={locked} style={{width:'100%',minWidth:0}}
+        onChange={e=>{setUnitId(e.target.value);setPin(null);}}>
+        <option value="">Select a unit</option>{choices?.units.map(choice=><option key={choice.id} value={choice.id}>{choice.name}</option>)}
+      </select></label>
+      <label style={field}>Issue title<input name="title" required minLength={4} maxLength={120} disabled={locked}/></label>
+      <label style={field}>Internal observation<textarea name="summary" required minLength={10} maxLength={1500} rows={4} disabled={locked}/></label>
+      <label style={field}>Internal follow-up date<input name="due" type="date" min="2000-01-01" max="2099-12-31" required disabled={locked}/></label>
+      <label><input type="checkbox" checked={represent} disabled={locked} onChange={e=>{setRepresent(e.target.checked);setPin(null);}}/> Attach a verified primary designation</label>
+      {represent&&<>
+        <label style={field}>Designation effective as of<input type="date" required min="2000-01-01" max="2099-12-31"
+          value={asOf} disabled={locked} onChange={e=>{setAsOf(e.target.value);setPin(null);}}/></label>
+        <button type="button" style={buttonStyles.secondary} disabled={locked||!unitId||!asOf} onClick={loadPin}>Look up the designation receipt</button>
+        {pin?.receiptId&&<><p style={wrap}>Recorded designation: {pin.receiptId}</p>
+          <label key={pin.receiptId}><input name="represented" type="checkbox" required disabled={locked}/> I verified the recorded designation and date. This does not represent the owner’s consent.</label></>}
+        {pin&&!pin.receiptId&&<p>No designation is recorded for that date. Continue without one or choose a different date.</p>}
+      </>}
+      <button disabled={locked||(represent&&!pin?.receiptId)} style={buttonStyles.primary}>Save internal issue</button>
+    </form>}
+    {current&&details&&<section style={card} aria-label="Selected issue timeline">
+      <h3 style={wrap}>{current.title}</h3>
+      <p>{labels[current.status]} · Version {current.revision} · Follow up {current.dueOn}</p>
+      {current.summary&&<p style={wrap}>{current.summary}</p>}
+      {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}
+      {details.canRoute&&<form style={field} onSubmit={e=>command(e,'route')}>
+        <label style={field}>Investigator<select name="investigator" defaultValue="" required disabled={locked}>
+          <option value="">Choose an officer</option>{choices?.officers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label style={field}>Independent reviewer<select name="reviewer" defaultValue="" required disabled={locked}>
+          <option value="">Choose a different officer</option>{choices?.officers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <button style={buttonStyles.secondary} disabled={locked}>Assign both officers</button>
+      </form>}
+      {!!current.evidence?.length&&<ol style={{paddingInlineStart:20}}>{current.evidence.map(entry=><li key={entry.id} style={wrap}>
+        <strong>{labels[entry.kind]}</strong> · {entry.sourceRef}<p>{entry.notes}</p>
+      </li>)}</ol>}
+      {details.canAdd&&current.unitId&&<form key={current.revision} style={field} onSubmit={e=>command(e,'evidence')}>
+        <label style={field}>Evidence type<select name="kind" defaultValue="observation" disabled={locked}>
+          <option value="observation">Observation</option><option value="cure_check">Cure check</option><option value="appeal_record">Recorded appeal reference</option>
+        </select></label>
+        <label style={field}>Evidence reference<input name="ref" required minLength={4} maxLength={100} disabled={locked}/></label>
+        <label style={field}>Evidence notes<textarea name="notes" rows={3} required minLength={5} maxLength={600} disabled={locked}/></label>
+        <small>Use an internal reference, not a URL or upload. Entries cannot be overwritten.</small>
+        <button style={buttonStyles.secondary} disabled={locked}>Record evidence reference</button>
+      </form>}
+      {details.canResolve&&<form style={field} onSubmit={e=>command(e,'resolve')}>
+        <label style={field}>Internal resolution<select name="outcome" defaultValue="" required disabled={locked}>
+          <option value="">Select a review finding</option>
+          {!!current.evidence?.some(entry=>entry.kind==='cure_check')&&<option value="cure_recorded">Cure documented internally</option>}
+          <option value="insufficient_evidence">Insufficient evidence</option>
+        </select></label>
+        <label style={field}>Resolution reason<textarea name="reason" rows={4} required minLength={5} maxLength={600} disabled={locked}/></label>
+        <p style={wrap}>Exact evidence digest: {current.digest}</p>
+        <label><input type="checkbox" name="internal" required disabled={locked}/> I independently reviewed this evidence. This does not authorize enforcement.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Record internal resolution</button>
+      </form>}
+      {current.resolutionHash&&<p style={wrap}>Resolution receipt: {current.resolutionHash} · {current.resolutionReason}</p>}
+      {details.reinspection?.canOpen&&current.unitId&&current.digest&&current.resolutionHash&&
+        <ReinspectionForm key={current.id+':'+current.resolutionHash} earliestDue={details.reinspection.earliestDue} disabled={locked}
+          onSubmit={({dueOn,plan})=>{if(!pending.current&&current.unitId)save({id:current.id,path:ref(current.id)+'/reinspection',
+            kind:'reinspection',expectedUnitId:current.unitId,body:{revision:current.revision,digest:current.digest,
+              resolutionHash:current.resolutionHash,dueOn,plan,confirmed:true}});}}/>}
+      {successor&&<div>
+        <p>Linked internal reinspection due {successor.dueOn} UTC.</p>
+        <button type="button" style={buttonStyles.secondary} disabled={locked}
+          onClick={()=>choose(successor.id)}>Open the linked internal reinspection</button>
+      </div>}
+      {predecessor&&<div>
+        <p>The prior insufficient-evidence decision stays in its original record.</p>
+        <button type="button" style={buttonStyles.secondary} disabled={locked}
+          onClick={()=>choose(predecessor.id)}>Open the prior insufficient-evidence review</button>
+      </div>}
+      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id)}>Reload selected issue</button>
+    </section>}
+  </section>;
+}
+
+function ReinspectionForm({earliestDue,disabled,onSubmit}:{earliestDue:string;disabled:boolean;
+  onSubmit:(values:{dueOn:string;plan:string})=>void}){
+  const [confirmed,setConfirmed]=useState(false);
+  return <form aria-label="Start linked internal reinspection" style={field} onSubmit={event=>{
+    event.preventDefault();if(!confirmed||disabled)return;
+    const fields=new FormData(event.currentTarget);
+    const dueOn=String(fields.get('dueOn')??''),plan=String(fields.get('plan')??'').trim();
+    if(!dueOn||plan.length<10)return;
+    onSubmit({dueOn,plan});
+  }}>
+    <h4 style={{margin:0}}>Start a new check after insufficient evidence</h4>
+    <p style={{margin:0}}>The original decision stays unchanged. This new check carries no designation, evidence or staff assignments forward.</p>
+    <label style={field}>New internal check due date<input name="dueOn" type="date" min={earliestDue} max="2099-12-31" required disabled={disabled}/></label>
+    <label style={field}>New reinspection plan<textarea name="plan" rows={3} minLength={10} maxLength={1500} required disabled={disabled}/></label>
+    <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} required disabled={disabled}/>
+      {' '}I am opening a new check, not recording a cure.</label>
+    <button type="submit" style={buttonStyles.primary} disabled={disabled||!confirmed}>Open exact internal reinspection</button>
+  </form>;
+}
