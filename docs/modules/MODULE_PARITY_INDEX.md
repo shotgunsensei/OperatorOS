@@ -1,3 +1,7 @@
+## 2026-12-17 - Catering unreviewed prep counts
+
+- FT-17 partial: managers can reopen the first unreviewed portion count in an approved lane, based on fresh exact prep evidence. The shortcut does not submit a count, dispatch prep, send a notice or approve money.
+
 ## 2026-12-17 - Consignment exact stock report range and totals
 
 - CS-16 partial: the stock desk reconciles loaded source records to the exact selected cohort and keeps unproven ratios offscreen. A fresh report is checked again before an exact aged-floor markdown handoff. This is not external POS or live provider reconciliation.

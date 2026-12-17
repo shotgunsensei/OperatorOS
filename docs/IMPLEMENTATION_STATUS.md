@@ -1,3 +1,8 @@
+## 2026-12-17 - Catering leads can jump to the next portion count
+
+- Recheck the exact approved prep brief and open the first unreviewed count in the selected prep lane. The input receives focus, keeps a draft if the same readiness revision comes back, and tells the lead when only already-reviewed lines remain. A different approved match code cannot open a count. No count is submitted automatically.
+- Evidence: routed phone catering readiness and counts 2/2; baseline lacked the unreviewed shortcut. Verified lane placement, draft retention, missed-match refusal and existing shortage/download behavior. Signed disposable station/catering service 1/1; scoped lint, web types and diff passed. No API, schema, dispatch, payment or deployment change.
+
 ## 2026-12-17 - Consignment stock snapshots verify the selected cohort and totals
 
 - The stock desk verifies that server evidence matches the selected dates and that unique item records reconcile the displayed aging and cohort totals. It withholds an unproven sell-through figure and checks the fresh snapshot again before offering a markdown handoff. No prices, receipts or stock are changed by a report.

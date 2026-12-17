@@ -27,14 +27,15 @@ function measuredPortions(raw:string,planned:number):number|null {
   const count=Number(raw);
   return count<=planned?count:null;
 }
-function CountedPortions({line,disabled,record}:{line:Line;disabled:boolean;record:(count:number)=>void}){
+function CountedPortions({line,disabled,record,inputRef}:{line:Line;disabled:boolean;record:(count:number)=>void;
+  inputRef:(node:HTMLInputElement|null)=>void}){
   const [raw,setRaw]=useState('');
   const count=measuredPortions(raw,line.quantity);
   return <details><summary>Record counted portions</summary>
     <form aria-label={'Record counted portions for '+line.item} style={{display:'grid',gap:6,minWidth:0,color:semantic.text}}
       onSubmit={event=>{event.preventDefault();if(!disabled&&count!==null)record(count);}}>
       <p>Enter the portions physically ready for this approved line. Nothing is dispatched.</p>
-      <label>Counted ready portions<input inputMode="numeric" value={raw} onChange={event=>setRaw(event.currentTarget.value)}
+      <label>Counted ready portions<input ref={inputRef} inputMode="numeric" value={raw} onChange={event=>setRaw(event.currentTarget.value)}
         required maxLength={4} disabled={disabled} style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>
       {count!==null?<p>{count} ready · {line.quantity-count} missing</p>:raw&&<p>Enter a whole count from 0 to {line.quantity}.</p>}
       <button type="submit" style={button} disabled={disabled||count===null}>Save counted portions</button>
@@ -53,15 +54,20 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     if(evidence.eligible.length)setStations((await api.stations(tenant)).stations);
   };
   const headings=useRef(new Map<number,HTMLHeadingElement>());
-  const [triage,setTriage]=useState<{report:FoodCateringReadiness;line:Line|null}|null>(null);
-  useEffect(()=>{
-    if(triage&&report===triage.report&&triage.line)headings.current.get(triage.line.lineNo)?.focus();
-  },[report,triage]);
+  const countInputs=useRef(new Map<number,HTMLInputElement>());
+  const [triage,setTriage]=useState<{report:FoodCateringReadiness;line:Line|null;mode:'count'|'shortage'}|null>(null);
   const [pending,setPending]=useState<Work|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const lock=useRef(false);
   const disabled=busy||!!pending;
+  useEffect(()=>{
+    if(disabled||!triage||report!==triage.report||!triage.line)return;
+    if(triage.mode==='shortage'){headings.current.get(triage.line.lineNo)?.focus();return;}
+    const input=countInputs.current.get(triage.line.lineNo);
+    const disclosure=input?.closest('details');
+    if(input&&disclosure){disclosure.open=true;input.focus();}
+  },[report,triage,disabled]);
   const activeDownload=useRef<AbortController|null>(null);
   useEffect(()=>()=>activeDownload.current?.abort(),[]);
   const downloadLane=async()=>{
@@ -99,10 +105,11 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
       throw e;
     }finally{if(activeDownload.current===ctrl)activeDownload.current=null;}
   };
-  const refresh=async()=>{
+  const refresh=async(check?:(latest:FoodCateringReadiness)=>void)=>{
     setTriage(null);setHandoffs(null);
     try{
       const latest=await api.cateringReadiness(tenant,inquiry,quote);
+      check?.(latest);
       setReport(latest);
       return latest;
     }catch(e){setReport(null);throw e;}
@@ -110,7 +117,20 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
   const reviewShortage=async()=>{
     const latest=await refresh();
     const line=forLane(latest.lines,lane).find(row=>shortfall(row)!==null)??null;
-    setTriage({report:latest,line});
+    setTriage({report:latest,line,mode:'shortage'});
+  };
+  const countNext=async()=>{
+    const expected=report?.matchCode;
+    const latest=await refresh(candidate=>{
+      if(!candidate?.matchCode||candidate.matchCode!==expected||!matchPattern.test(candidate.matchCode)||getActiveTenantId()!==tenant||
+        !Array.isArray(candidate.lines)||candidate.lines.length>20||candidate.lines.some(line=>!line||
+          !Number.isInteger(line.lineNo)||line.lineNo<1||line.lineNo>20||
+          !Object.hasOwn(labels,line.lane)||!Number.isInteger(line.quantity)||line.quantity<1||line.quantity>5000)||
+        new Set(candidate.lines.map(line=>line.lineNo)).size!==candidate.lines.length)
+        throw new Error('Could not verify the approved prep lines. Refresh before counting.');
+    });
+    const line=forLane(latest.lines,lane).find(row=>!row.review||row.review.state==='needs_review')??null;
+    setTriage({report:latest,line,mode:'count'});
   };
   const run=async(work:Work)=>{
     if(lock.current)return;
@@ -189,7 +209,12 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original prep review</button></div>}
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(async()=>{await refresh();})}>{report?'Refresh prep readiness':'Load prep readiness'}</button>
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(reviewShortage)}>Review next shortage</button>
-    {triage&&triage.report===report&&<p role="status">{triage.line?
+    {report&&<button type="button" style={button} disabled={disabled||!report.matchCode||!matchPattern.test(report.matchCode)}
+      onClick={()=>void run(countNext)}>Count next unreviewed line</button>}
+    {triage?.mode==='count'&&triage.report===report&&<p role="status">{triage.line?
+      'First line needing a count in '+laneLabel(lane)+'. Enter the portions physically ready.' :
+      'No lines are awaiting a new count in '+laneLabel(lane)+'. Review recorded shortages separately.'}</p>}
+    {triage?.mode==='shortage'&&triage.report===report&&<p role="status">{triage.line?
       (lane==='all'?'First recorded shortage in quote order.':'First recorded shortage in '+laneLabel(lane)+'.')+' Check the physical count before updating readiness.':
       (lane==='all'?'No recorded shortages on this quote.':'No recorded shortages in '+laneLabel(lane)+'.')+' Lines needing review are not confirmed ready.'}</p>}
     {report&&<>
@@ -230,7 +255,9 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
           <button type="submit" style={button} disabled={disabled}>Record manager handoff</button>
         </form>}
         {report.matchCode&&matchPattern.test(report.matchCode)&&line.lineNo>=1&&
-          <CountedPortions line={line} disabled={disabled} record={count=>recordCount(line,count)}/>}
+          <CountedPortions line={line} disabled={disabled} record={count=>recordCount(line,count)} inputRef={node=>{
+            if(node)countInputs.current.set(line.lineNo,node);else countInputs.current.delete(line.lineNo);
+          }}/>}
         <form aria-label={'Report shortage for '+line.item} style={{display:'grid',gap:6,minWidth:0}} onSubmit={e=>shortage(e,line)}>
           <label>Missing quantity<input name="shortfall" inputMode="numeric" maxLength={4} required disabled={disabled}
             style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>

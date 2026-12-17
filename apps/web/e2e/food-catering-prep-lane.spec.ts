@@ -12,10 +12,10 @@ test('390px manager can work one approved prep lane and find its next recorded s
   const reviewedAt='2027-06-01T09:00:00.000Z';
   const matchCode='2ac4baf45c18';
   const report={matchCode,serviceAt:'2027-06-01T12:00:00.000Z',dueAt:'2027-06-01T11:00:00.000Z',headcount:20,lines:[
-    {lineNo:0,item:'Hot fixture soup',lane:'hot',quantity:20,review:{state:'shortage',shortfall:3,revision:1,reviewedAt}},
-    {lineNo:1,item:'Cold fixture salad',lane:'cold',quantity:20,review:{state:'ready',shortfall:null,revision:2,reviewedAt}},
-    {lineNo:2,item:'Cold fixture dressing',lane:'cold',quantity:20,review:{state:'shortage',shortfall:2,revision:1,reviewedAt}},
-    {lineNo:3,item:'Fixture labels',lane:'pack',quantity:20,review:null},
+    {lineNo:1,item:'Hot fixture soup',lane:'hot',quantity:20,review:{state:'shortage',shortfall:3,revision:1,reviewedAt}},
+    {lineNo:2,item:'Cold fixture salad',lane:'cold',quantity:20,review:{state:'ready',shortfall:null,revision:2,reviewedAt}},
+    {lineNo:3,item:'Cold fixture dressing',lane:'cold',quantity:20,review:{state:'shortage',shortfall:2,revision:1,reviewedAt}},
+    {lineNo:4,item:'Fixture labels',lane:'pack',quantity:20,review:null},
   ]};
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
@@ -26,7 +26,7 @@ test('390px manager can work one approved prep lane and find its next recorded s
   define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
   alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
   const methods:string[]=[];
-  let denySheet=false,mismatched=false;
+  let denySheet=false,mismatched=false,staleCount=false;
   await page.route('**/*',routeHandler=>{
     const req=routeHandler.request(),url=new URL(req.url());
     if(url.origin!==origin)return routeHandler.abort();
@@ -42,7 +42,7 @@ test('390px manager can work one approved prep lane and find its next recorded s
     if(url.pathname===route){
       methods.push(req.method());
       expect(req.headers()['x-tenant-id']).toBe(tenant);
-      return routeHandler.fulfill({json:report});
+      return routeHandler.fulfill({json:staleCount?{...report,matchCode:'afbe3218c1ab'}:report});
     }
     return routeHandler.abort();
   });
@@ -66,8 +66,22 @@ test('390px manager can work one approved prep lane and find its next recorded s
   await prep.getByRole('button',{name:'Review next shortage',exact:true}).click();
   await expect(prep.getByRole('status')).toContainText('No recorded shortages in Packing');
   await expect(prep.getByText('1 prep line: 0 ready, 0 shortages, 1 needs review.')).toBeVisible();
-  expect(methods).toEqual(['GET','GET','GET']);
+  const nextCount=prep.getByRole('button',{name:'Count next unreviewed line',exact:true});
+  await expect(nextCount).toBeVisible({timeout:3000});
+  await nextCount.click();
+  const labels=prep.getByRole('article',{name:'Fixture labels prep readiness',exact:true});
+  const count=labels.getByLabel('Counted ready portions');
+  await expect(count).toBeFocused();
+  await expect(count).toHaveValue('');
+  await expect(prep.getByRole('status')).toContainText('First line needing a count in Packing');
+  await count.fill('7');
+  await nextCount.click();
+  await expect(count).toBeFocused();
+  await expect(count).toHaveValue('7');
   await prep.getByRole('button',{name:'Cold prep',exact:true}).click();
+  await nextCount.click();
+  await expect(prep.getByRole('status')).toContainText('No lines are awaiting a new count in Cold prep');
+  expect(methods).toEqual(['GET','GET','GET','GET','GET','GET']);
   await expect(prep.getByText('Approved prep match code: '+matchCode)).toBeVisible();
   const saved=page.waitForEvent('download');
   await prep.getByRole('button',{name:'Download selected lane tally'}).click();
@@ -88,6 +102,11 @@ test('390px manager can work one approved prep lane and find its next recorded s
   await prep.getByRole('button',{name:'Download selected lane tally'}).click();
   await expect(prep.getByRole('alert')).toContainText('Prep evidence unavailable');
   expect(duplicateDownload).toBe(false);
+  staleCount=true;
+  await nextCount.click();
+  await expect(prep.getByRole('alert')).toContainText('Could not verify the approved prep lines');
+  await expect(prep.getByRole('article')).toHaveCount(0);
+  expect(methods.every(method=>method==='GET')).toBe(true);
   await expect.poll(()=>prep.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
