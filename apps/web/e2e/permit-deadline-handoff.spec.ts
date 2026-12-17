@@ -57,3 +57,52 @@ for(const mode of ['current','changed','forbidden'] as const){
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 }
+
+for(const mode of ['lost-saved','wrong-receipt','direct'] as const){
+  test('phone worker confirms only the exact submitted deadline response: '+mode,async({page})=>{
+    await page.setViewportSize({width:390,height:844});
+    const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionDeadlineFollowThroughInbox} from './src/components/industry/ConstructionDeadlineCollisions';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionDeadlineFollowThroughInbox tenantId="lab-org" canWrite />);`,loader:'tsx',resolveDir:web},
+      bundle:true,write:false,outfile:'permit-worker-follow-through.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+      format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+    const origin='http://127.0.0.1:42017',path='/api/modules/permit-warranty/deadline-collisions/follow-through/';
+    const task={id:'exact-task',version:2,due:'2027-06-10',projectId:'north',correctionId:'exit-sign',correctionVersion:4,
+      instruction:'Check the replacement sign.',workerNote:null,managerNote:null,status:'assigned',current:true};
+    const note='Crew received the revised sign.';
+    const saved={...task,version:3,status:'acknowledged',workerNote:note};
+    let reads=0,writes=0;
+    await page.route('**/*',async r=>{
+      const req=r.request(),url=new URL(req.url());if(url.origin!==origin)return r.abort();
+      if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><main></main>'});
+      expect(req.headers()['x-tenant-id']).toBe('lab-org');
+      if(url.pathname===path+'inbox'&&req.method()==='GET'){
+        expect(url.search).toBe('');reads++;
+        return r.fulfill({json:{tasks:[writes?(mode==='wrong-receipt'?{...saved,correctionId:'another-correction'}:saved):task]}});
+      }
+      if(url.pathname===path+task.id&&req.method()==='PATCH'){
+        writes++;
+        expect(req.postDataJSON()).toEqual({expectedVersion:2,action:'acknowledge',note});
+        if(mode==='lost-saved')return r.abort();
+        return r.fulfill({json:{task:mode==='direct'?saved:{...saved,projectId:'other'}}});
+      }
+      return r.abort();
+    });
+    await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+    await page.getByText('My assigned deadline follow-through',{exact:true}).click();
+    await page.getByRole('combobox',{name:/Your action/}).selectOption('acknowledge');
+    await page.getByLabel('Response note',{exact:true}).fill(note);
+    const submit=page.getByRole('button',{name:'Record my follow-through response'});
+    await submit.click();
+    if(mode==='wrong-receipt'){
+      await expect(page.getByRole('alert')).toContainText('No response could be confirmed');
+      await expect(page.getByRole('status')).toHaveCount(0);
+      await expect(submit).toBeDisabled();
+      await expect(page.getByLabel('Response note',{exact:true})).toHaveValue(note);
+    }else{
+      await expect(page.getByRole('status')).toContainText('Response recorded.');
+      await expect(page.getByText('Your response: '+note)).toBeVisible();
+      await expect(submit).toHaveCount(0);
+    }
+    expect(writes).toBe(1);
+    expect(reads).toBe(mode==='direct'?1:2);
+  });
+}

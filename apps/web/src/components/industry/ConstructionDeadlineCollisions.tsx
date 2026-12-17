@@ -179,7 +179,7 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
 
 export function ConstructionDeadlineFollowThroughInbox({tenantId,canWrite}:{tenantId:string;canWrite:boolean}){
   const [opened,setOpened]=useState(false),[items,setItems]=useState<Task[]>(),[error,setError]=useState(''),[statusText,setStatusText]=useState('');
-  const [epoch,bump]=useState(0),[working,setWorking]=useState(false);
+  const [epoch,bump]=useState(0),[working,setWorking]=useState(false),[needsReload,setNeedsReload]=useState(false);
   const pending=useRef(false),aborter=useRef<AbortController>();
   const base='/api/modules/permit-warranty/deadline-collisions/follow-through/';
   async function api<T>(suffix:string,opts:RequestInit={}){
@@ -191,20 +191,50 @@ export function ConstructionDeadlineFollowThroughInbox({tenantId,canWrite}:{tena
   }
   useEffect(()=>{
     if(!opened)return;
-    const c=new AbortController();aborter.current=c;setItems(undefined);setError('');pending.current=false;setWorking(false);
+    const c=new AbortController();aborter.current=c;setItems(undefined);setError('');pending.current=false;setWorking(false);setNeedsReload(false);
     void api<{tasks:Task[]}>('inbox',{signal:c.signal}).then(v=>{if(!c.signal.aborted)setItems(v.tasks);})
       .catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:'Could not load assigned follow-through.');});
     return ()=>c.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[opened,tenantId,epoch]);
   async function answer(e:FormEvent<HTMLFormElement>,task:Task){
-    e.preventDefault();if(!canWrite||pending.current||!aborter.current)return;
-    const f=new FormData(e.currentTarget),{signal}=aborter.current;pending.current=true;setWorking(true);setError('');
+    e.preventDefault();if(!canWrite||pending.current||needsReload||!aborter.current)return;
+    const f=new FormData(e.currentTarget),{signal}=aborter.current;
+    const action=f.get('action'),note=String(f.get('note')??'').trim();
+    if(action!=='acknowledge'&&action!=='return')return;
+    const status=action==='acknowledge'?'acknowledged':'returned';
+    const matches=(row:Task|undefined):row is Task=>!!row&&row.current===true&&row.id===task.id&&
+      row.version===task.version+1&&row.due===task.due&&row.projectId===task.projectId&&
+      row.correctionId===task.correctionId&&row.correctionVersion===task.correctionVersion&&
+      row.status===status&&row.workerNote===note;
+    pending.current=true;setWorking(true);setError('');setStatusText('');
     try{
-      await api(task.id,{method:'PATCH',signal,body:JSON.stringify({expectedVersion:task.version,action:f.get('action'),note:f.get('note')})});
-      if(!signal.aborted){setStatusText('Response recorded. No deadline changed and nobody was notified.');bump(n=>n+1);}
-    }catch(e){if(!signal.aborted)setError(e instanceof Error?e.message:'Response not confirmed.');}
-    finally{if(!signal.aborted){pending.current=false;setWorking(false);}}
+      let confirmed:Task|undefined;
+      try{
+        const result=await api<{task:Task}>(encodeURIComponent(task.id),{
+          method:'PATCH',signal,body:JSON.stringify({expectedVersion:task.version,action,note}),
+        });
+        if(matches(result?.task))confirmed=result.task;
+      }catch{
+        // A response may have been lost after the server committed. Never replay the write.
+      }
+      if(signal.aborted)return;
+      if(!confirmed){
+        const fresh=await api<{tasks:Task[]}>('inbox',{signal});
+        const rows=fresh.tasks.filter(row=>row.id===task.id);
+        if(rows.length===1&&matches(rows[0]))confirmed=rows[0];
+      }
+      if(signal.aborted)return;
+      if(!confirmed)throw new Error('No exact response');
+      const receipt=confirmed;
+      setItems(before=>before?.map(row=>row.id===task.id&&row.version===task.version?receipt:row));
+      setStatusText('Response recorded. No deadline changed and nobody was notified.');
+    }catch{
+      if(!signal.aborted){
+        setNeedsReload(true);
+        setError('No response could be confirmed. Copy your note if needed, then reload your assignments before trying again.');
+      }
+    }finally{if(!signal.aborted){pending.current=false;setWorking(false);}}
   }
   return <details style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}} onToggle={e=>setOpened(e.currentTarget.open)}>
     <summary>My assigned deadline follow-through</summary>
@@ -218,7 +248,7 @@ export function ConstructionDeadlineFollowThroughInbox({tenantId,canWrite}:{tena
         <label>Your action <select name="action" required defaultValue=""><option value="">Choose response</option>
           <option value="acknowledge">Acknowledge assigned coordination</option><option value="return">Return to manager</option></select></label>
         <label>Response note <textarea name="note" required minLength={6} maxLength={300}/></label>
-        <button type="submit" style={buttonStyles.secondary} disabled={working}>Record my follow-through response</button>
+        <button type="submit" style={buttonStyles.secondary} disabled={working||needsReload}>Record my follow-through response</button>
       </form>}
     </article>)}
   </details>;
