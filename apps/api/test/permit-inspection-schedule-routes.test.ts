@@ -79,6 +79,9 @@ test('signed manager schedule moves persist once under a race; old planned date 
     for(let i=0;i<2;i++){
       const checked=expectStatus(await call(owner,'POST',compare,comparison),200);
       assert.deepEqual(checked.windows.map((w:{status:string;crew:number})=>[w.status,w.crew]),[['overlap',1],['no_recorded_overlap',0]]);
+      assert.deepEqual(checked.scope,{projectId:project.id,inspectionId:inspection.id,assigneeId:staff.id,
+        inspectionVersion:inspection.version,permitVersion:permit.version,authorityAttemptId:prior.id,authorityAttemptVersion:prior.version});
+      assert.equal(checked.currentDate,day(2));
       assert.equal(checked.holdsCreated,0);
       assert.equal(checked.authorityBookingVerified,false);
     }

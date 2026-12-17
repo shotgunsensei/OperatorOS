@@ -8,7 +8,21 @@ type State={id:string;version:number;permitVersion:number;date:string;status:str
 type Move={id:string;sha256:string;projectId:string;inspectionId:string;permitVersion:number;originalDate:string;newDate:string;reason:string;inspectionVersionBefore:number;inspectionVersionAfter:number;
   movedAt:string;authorityRecord:Authority|null;authorityBookingRecorded:false};
 type Report={current:State;history:Move[]};
-type Capacity={checkedAt:string;windows:{startsAt:string;endsAt:string;crew:number;warranty:number;unknown:boolean;status:'overlap'|'unknown'|'no_recorded_overlap'}[]};
+type CapacityScope={projectId:string;inspectionId:string;assigneeId:string;inspectionVersion:number;permitVersion:number;
+  authorityAttemptId:string|null;authorityAttemptVersion:number|null};
+type Window={startsAt:string|null;endsAt:string|null};
+type Capacity={checkedAt:string;currentDate:string;authorityBookingVerified:false;holdsCreated:0;scope:CapacityScope;
+  windows:{startsAt:string;endsAt:string;crew:number;warranty:number;unknown:boolean;status:'overlap'|'unknown'|'no_recorded_overlap'}[]};
+function matchesCapacity(result:Capacity,scope:CapacityScope,date:string,windows:Window[]){
+  if(!result?.scope||Object.keys(scope).some(key=>result.scope[key as keyof CapacityScope]!==scope[key as keyof CapacityScope])||
+    result.currentDate!==date||result.holdsCreated!==0||result.authorityBookingVerified!==false||
+    typeof result.checkedAt!=='string'||!Number.isFinite(Date.parse(result.checkedAt))||
+    new Date(result.checkedAt).toISOString()!==result.checkedAt||
+    !Array.isArray(result.windows)||result.windows.length!==windows.length)return false;
+  return result.windows.every((row,i)=>Boolean(row&&row.startsAt===windows[i].startsAt&&row.endsAt===windows[i].endsAt&&
+    Number.isSafeInteger(row.crew)&&Number.isSafeInteger(row.warranty)&&row.crew>=0&&row.warranty>=0&&row.crew+row.warranty<=300&&
+    typeof row.unknown==='boolean'&&row.status===(row.crew||row.warranty?'overlap':row.unknown?'unknown':'no_recorded_overlap')));
+}
 type Worker={id:string;name:string};
 const validVersion=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 const validDay=(value:unknown):value is string=>{
@@ -80,12 +94,19 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     try{
       const first={startsAt:time('start1'),endsAt:time('end1')},second={startsAt:time('start2'),endsAt:time('end2')};
       if(!first.startsAt||!first.endsAt||Boolean(second.startsAt)!==Boolean(second.endsAt))throw new Error('Enter both times for each alternative.');
+      const assigneeId=String(f.get('worker')??'');
+      if(!team.some(worker=>worker.id===assigneeId))throw new Error('Choose a listed Permit worker.');
+      const windows=second.startsAt?[first,second]:[first];
+      const scope={projectId,inspectionId,assigneeId,inspectionVersion:state.version,permitVersion:state.permitVersion,
+        authorityAttemptId:state.authorityRecord?.id??null,authorityAttemptVersion:state.authorityRecord?.version??null};
       const result=await api<Capacity>({signal:ctrl.signal,method:'POST',body:JSON.stringify({
-        assigneeId:f.get('worker'),expectedVersion:state.version,expectedPermitVersion:state.permitVersion,expectedDate:state.date,
-        expectedAuthorityAttemptId:state.authorityRecord?.id??null,expectedAuthorityAttemptVersion:state.authorityRecord?.version??null,
-        windows:second.startsAt?[first,second]:[first],
+        assigneeId,expectedVersion:scope.inspectionVersion,expectedPermitVersion:scope.permitVersion,expectedDate:state.date,
+        expectedAuthorityAttemptId:scope.authorityAttemptId,expectedAuthorityAttemptVersion:scope.authorityAttemptVersion,windows,
       })},path+'/compare');
-      if(!ctrl.signal.aborted)setCapacity(result);
+      if(ctrl.signal.aborted)return;
+      if(!matchesCapacity(result,scope,state.date,windows))
+        throw new Error('Could not verify this comparison for the selected worker and windows. Compare again.');
+      setCapacity(result);
     }catch(e){if(!ctrl.signal.aborted)setCapacityError(e instanceof Error?e.message:'Comparison unavailable.');}
     finally{if(!ctrl.signal.aborted)setChecking(false);}
   }

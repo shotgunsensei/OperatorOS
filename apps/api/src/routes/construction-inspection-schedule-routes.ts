@@ -83,6 +83,9 @@ async function compareInspectionWindows(tx:Tx,s:Scope,c:z.output<typeof prefligh
       (${items.itemType}='construction_warranty_service_v1' AND ${items.status} IN ('assigned','arrived','proof_submitted')))`)).limit(301);
   const limited=rows.length>300;
   return {checkedAt:now.toISOString(),currentDate:date,authorityBookingVerified:false,holdsCreated:0,
+    scope:{projectId:s.projectId,inspectionId:inspection.id,assigneeId:c.assigneeId,
+      inspectionVersion:inspection.version,permitVersion:permit.version,
+      authorityAttemptId:authorityRecord?.id??null,authorityAttemptVersion:authorityRecord?.version??null},
     windows:c.windows.map(w=>{
       let crew=0,warranty=0,unknown=limited;
       for(const row of rows.slice(0,300)){
