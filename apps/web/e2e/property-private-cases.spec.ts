@@ -211,10 +211,15 @@ test('resident retries a lost follow-up with its original key and sees just one 
   await page.getByLabel('Follow-up note').fill(note);
   await page.getByRole('button',{name:'Send follow-up'}).click();
   await expect(page.getByLabel('Follow-up note')).toBeDisabled();
+  const filter=page.getByLabel('Receipt status');
+  await expect(filter).toBeDisabled();
   await page.getByRole('button',{name:'Retry the same follow-up'}).click();
   await expect(page.getByText('Follow-up received.')).toBeVisible();
   await expect(page.getByText(note,{exact:true})).toHaveCount(1);
   await expect(page.getByLabel('Follow-up note')).toHaveValue('');
+  await filter.selectOption('closed');
+  await expect(page.getByText('No receipts match this status.')).toBeVisible();
+  await expect(page.getByText(note,{exact:true})).toBeVisible();
   expect(calls).toBe(2);
 });
 
@@ -358,4 +363,37 @@ test('390px manager sees oldest unassigned receipts without notes and routes the
  await expect(targeted).toHaveCount(0);
  await expect(rows).toHaveCount(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px resident filters receipt status without losing an open follow-up or issuing a new request',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const openId=randomUUID(),closedId=randomUUID(),receivedId=randomUUID();
+  const requests:string[]=[];
+  await installBundle(context,({path,method})=>{
+    requests.push(method+' '+path);
+    if(path==='/access')return {status:200,body:{portalOnly:true,canReview:false,followups:true}};
+    if(path==='/mine')return {status:200,body:{units:[unit],reports:[
+      {id:openId,status:'under_review',version:3,update:'Staff are reviewing this repair.'},
+      {id:closedId,status:'closed',version:4,update:'Previous repair complete.'},
+      {id:receivedId,status:'received',version:1,update:null},
+    ]}};
+    if(path==='/'+openId+'/follow-ups'&&method==='GET')return {status:200,body:{followups:[]}};
+    return {status:404};
+  });
+  await openFixture(page);
+  const receipts=page.getByRole('region',{name:'Your report receipts'});
+  const current=receipts.getByRole('listitem').filter({hasText:openId});
+  await current.getByRole('button',{name:'View follow-ups'}).click();
+  const draft=current.getByRole('textbox',{name:'Follow-up note'});
+  await draft.fill('Written but not submitted');
+  const filter=receipts.getByLabel('Receipt status');
+  await filter.selectOption('closed');
+  await expect(receipts.getByText(closedId,{exact:false})).toBeVisible();
+  await expect(receipts.getByText(receivedId,{exact:false})).toHaveCount(0);
+  await expect(draft).toHaveValue('Written but not submitted');
+  await expect(current.getByText('Open follow-up kept visible')).toBeVisible();
+  await filter.selectOption('all');
+  await expect(receipts.getByText(receivedId,{exact:false})).toBeVisible();
+  await expect(draft).toHaveValue('Written but not submitted');
+  expect(requests).toEqual(['GET /access','GET /mine','GET /'+openId+'/follow-ups']);
 });
