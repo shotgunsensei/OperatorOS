@@ -2,12 +2,49 @@
 import {useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {matchConsignmentTag} from './consignment-label';
-import {getActiveTenantId} from '@/lib/auth';
+import {getActiveTenantId,industryOperationsApi,type IndustryRecord} from '@/lib/auth';
 import {currentBinMoveStock,type BinMovePin} from './consignment-bin-selection';
 import ConsignmentBinCorrection from './ConsignmentBinCorrection';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
+
+type ReviewedMove={stockId:string;expectedVersion:number;expectedFrom:string|null;destination:string;sku:string;
+  reference:string;reason:string;reviewed:true};
+const binCode=/^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/;
+function matchesMovement(row:IndustryRecord,tenantId:string,move:ReviewedMove,stage:string){
+  return row?.tenantId===tenantId&&typeof row.id==='string'&&row.id.length>0&&
+    row.kind==='bin_transfer'&&row.status==='recorded'&&row.data?.correctsId==null&&
+    row.data.stageAtMove===stage&&row.data.newVersion===move.expectedVersion+1&&
+    Object.entries(move).every(([key,value])=>row.data[key]===value);
+}
+async function confirmRetainedMove(tenantId:string,move:ReviewedMove,stage:string){
+  const records=new Map<string,IndustryRecord>();
+  const cursors=new Set<string>();
+  const signal=AbortSignal.timeout(8500);
+  let after:string|undefined;
+  for(let count=0;count<12;count++){
+    if(getActiveTenantId()!==tenantId)return false;
+    const page=await industryOperationsApi.list('consignment',tenantId,after,signal);
+    if(getActiveTenantId()!==tenantId||page.capabilities?.manager!==true)return false;
+    for(const row of page.records){
+      if(row.tenantId!==tenantId||records.has(row.id))return false;
+      records.set(row.id,row);
+    }
+    if(page.nextCursor===null){
+      const rows=[...records.values()];
+      const moves=rows.filter(row=>row.kind==='bin_transfer'&&row.data.reference===move.reference);
+      const stock=matchConsignmentTag(rows.filter(row=>row.kind==='stock_item'),move.sku);
+      return moves.length===1&&stock.length===1&&matchesMovement(moves[0],tenantId,move,stage)&&
+        stock[0].id===move.stockId&&stock[0].data.sku===move.sku&&stock[0].status===stage&&
+        stock[0].version===move.expectedVersion+1&&stock[0].data.binCode===move.destination&&
+        stock[0].data.binTransferId===moves[0].id;
+    }
+    if(!page.nextCursor||cursors.has(page.nextCursor))return false;
+    after=page.nextCursor;cursors.add(after);
+  }
+  return false;
+}
 export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNotice}:{
   tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;notice:string;onNotice:(value:string)=>void;
 }){
@@ -42,15 +79,35 @@ export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNoti
     const exact=currentBinMoveStock(tenantId,scan,pin,stock);
     if(!exact){setPin(undefined);setError('Original stock or source changed. Scan the exact tag again.');return;}
     const data=new FormData(event.currentTarget);
+    const destination=String(data.get('destination')??'').trim().toUpperCase();
+    const reference=String(data.get('reference')??'').trim().toUpperCase();
+    const reason=String(data.get('reason')??'').trim();
+    if(!binCode.test(destination)||destination===pin.from||!/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(reference)||
+      reason.length<5||reason.length>180||data.get('reviewed')!=='on'){
+      setError('Enter a different valid bin, a movement reference and a reason, then verify the physical move.');return;
+    }
+    const submission:ReviewedMove={stockId:exact.id,expectedVersion:exact.version,expectedFrom:pin.from,
+      destination,sku:pin.sku,reference,reason,reviewed:true};
     pending.current=true;setBusy(true);
     try{
-      await ops.create({kind:'bin_transfer',title:'Stock bin movement',data:{
-        stockId:exact.id,expectedVersion:exact.version,expectedFrom:pin.from,
-        destination:String(data.get('destination')??''),sku:pin.sku,
-        reference:String(data.get('reference')??''),reason:String(data.get('reason')??''),reviewed:data.get('reviewed')==='on',
-      }});
+      let recovered=false;
+      try{
+        await ops.create({kind:'bin_transfer',title:'Stock bin movement',data:submission},
+          saved=>matchesMovement(saved,tenantId,submission,pin.status));
+      }catch(err){
+        const cause=err instanceof Error?err.cause:undefined;
+        const status=cause&&typeof cause==='object'&&'status' in cause?cause.status:undefined;
+        if(typeof status==='number'&&status>=400&&status<500&&status!==408)throw err;
+        recovered=await confirmRetainedMove(tenantId,submission,pin.status).catch(()=>false);
+        if(!recovered){
+          setPin(undefined);
+          throw new Error('Could not verify this exact bin move. Check the location and movement history before recording another move. Nothing was retried.');
+        }
+      }
+      if(getActiveTenantId()!==tenantId)return;
       setPin(undefined);setScan('');
-      onNotice('Bin movement recorded. Price, stock stage and balances were not changed.');
+      onNotice(recovered?'Verified the retained bin movement and current stock location. No move was retried.':
+        'Bin movement recorded. Price, stock stage and balances were not changed.');
       ops.reload();
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm the bin move. Refresh and scan again.');}
     finally{pending.current=false;setBusy(false);}
@@ -60,6 +117,8 @@ export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNoti
     <p>Scan a received or on-floor item to assign its first bin or record a completed move. Bin codes can include areas, for example SHOP/FLOOR/A2.</p>
     {notice&&<p role="status">{notice}</p>}
     {error&&<p role="alert">{error}</p>}
+    {ops.refreshRequired&&<button type="button" style={buttonStyles.secondary} disabled={busy||ops.working}
+      onClick={ops.reload}>Refresh stock locations and movement history</button>}
     <form aria-label="Find stock by exact tag" onSubmit={find}>
       <label>Exact stock tag <input ref={input} required maxLength={48} value={scan} disabled={locked} autoComplete="off" autoCorrect="off"
         autoCapitalize="none" spellCheck={false} enterKeyHint="search"

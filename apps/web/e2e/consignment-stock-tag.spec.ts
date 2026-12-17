@@ -272,7 +272,13 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
         expectedFrom:'SHOP/DISPLAY/Z9',destination:'SHOP/FLOOR/A2',reference:'BIN-BROWSER-CORRECT'});
       const audited=row(id,'bin_transfer','Stock bin movement','recorded',{...d.data,stockTitle:stock.title,destination,
         stageAtMove:stock.status,newVersion:stock.version+1});
-      rows.push(audited);return r.fulfill({status:201,json:audited});
+      rows.push(audited);
+      if(path==='binary-bin-move-conflicting'){
+        rows[rows.indexOf(audited)]={...audited,data:{...audited.data,destination:'SHOP/FLOOR/Z7'}};
+        return r.fulfill({status:201,json:{...audited,data:{...audited.data,expectedVersion:9}}});
+      }
+      if(path==='binary-bin-move-lost')return r.abort('failed');
+      return r.fulfill({status:201,json:audited});
     }
     if(d.kind==='markdown_withdrawal'){
       expect(d.data).toMatchObject({planId:'fixture-unapplied-plan',stockId:'fixture-unapplied-stock',expectedVersion:1,
@@ -2309,4 +2315,53 @@ test('phone sealed count withholds a recovery tied to the wrong original recount
  await expect(counts.getByText(/DO-NOT-SHOW/)).toHaveCount(0);
  await expect(counts.getByRole('button',{name:'Seal physical recovery evidence'})).toHaveCount(0);
  expect(writes).toBe(0);
+});
+
+
+test('phone confirms the actual bin and its retained move after an unclear response without moving twice',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const stock=row('fixture-bin-lamp','stock_item','Brass lamp','on_floor',{sku:'STORE-LAMP-01',askingPriceCents:4400,consignorShareBps:6000});
+ const rows=[stock];
+ let posts=0;
+ page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/industry-operations'))posts++;});
+ await start(page,'binary-bin-move-lost',rows);
+ await page.getByRole('button',{name:'Stock bins',exact:true}).click();
+ const bins=page.getByRole('region',{name:'Stock bins',exact:true});
+ const scan=bins.getByRole('textbox',{name:'Exact stock tag'});
+ await scan.fill('store-lamp-01');await scan.press('Enter');
+ const review=bins.getByRole('form',{name:'Review stock bin movement'});
+ await review.getByRole('textbox',{name:'Destination bin'}).fill('Shop/Floor/A2');
+ await review.getByRole('textbox',{name:'Movement reference'}).fill('BIN-RETURN-EXACT');
+ await review.getByRole('textbox',{name:'Why was it moved?'}).fill('Placed on the verified synthetic shelf.');
+ await review.getByRole('checkbox',{name:/verified the source/}).check();
+ await review.getByRole('button',{name:'Record reviewed bin move'}).click();
+ await expect(bins.getByRole('status')).toContainText('Verified the retained bin movement',{timeout:3500});
+ await expect(bins.getByText('BIN-RETURN-EXACT · STORE-LAMP-01 · Unassigned to SHOP/FLOOR/A2',{exact:true})).toBeVisible();
+ await expect(bins.getByRole('alert')).toHaveCount(0);
+ expect(posts).toBe(1);
+ expect(rows.find(record=>record.id===stock.id)).toMatchObject({version:2,status:'on_floor',
+   data:{binCode:'SHOP/FLOOR/A2',binTransferId:'bin-event-BIN-RETURN-EXACT',askingPriceCents:4400,consignorShareBps:6000}});
+});
+
+test('phone does not confirm or retry a stale bin response with conflicting retained evidence',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const stock=row('fixture-bin-lamp','stock_item','Brass lamp','on_floor',{sku:'STORE-LAMP-01'});
+ const rows=[stock];
+ let posts=0;
+ page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/industry-operations'))posts++;});
+ await start(page,'binary-bin-move-conflicting',rows);
+ await page.getByRole('button',{name:'Stock bins',exact:true}).click();
+ const bins=page.getByRole('region',{name:'Stock bins',exact:true});
+ await bins.getByRole('textbox',{name:'Exact stock tag'}).fill('STORE-LAMP-01');
+ await bins.getByRole('button',{name:'Find stock tag'}).click();
+ const review=bins.getByRole('form',{name:'Review stock bin movement'});
+ await review.getByRole('textbox',{name:'Destination bin'}).fill('SHOP/FLOOR/A2');
+ await review.getByRole('textbox',{name:'Movement reference'}).fill('BIN-RETURN-CONFLICT');
+ await review.getByRole('textbox',{name:'Why was it moved?'}).fill('Placed on the verified synthetic shelf.');
+ await review.getByRole('checkbox',{name:/verified the source/}).check();
+ await review.getByRole('button',{name:'Record reviewed bin move'}).click();
+ await expect(bins.getByRole('alert')).toContainText('Could not verify this exact bin move');
+ await expect(bins.getByRole('status').filter({hasText:/Bin movement recorded|Verified the retained/})).toHaveCount(0);
+ await expect(review).toHaveCount(0);
+ expect(posts).toBe(1);
 });
