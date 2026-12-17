@@ -1,0 +1,55 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+test('390px manager reviews one written UTC shift and stale scope hides previous impact',async({page})=>{
+  const origin='https://permit-impact.invalid';
+  const build=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import {createRoot} from 'react-dom/client';
+    import {ConstructionApprovedCrewImpact} from './src/components/industry/ConstructionApprovedCrewImpact';
+    localStorage.setItem('activeTenantId','synthetic-tenant');
+    createRoot(document.querySelector('main')!).render(<ConstructionApprovedCrewImpact tenantId="synthetic-tenant"
+      projectId="job-a" estimateId="estimate-a" approvalId="approval-a" approvalVersion={2}/>);
+  `},bundle:true,write:false,outfile:'permit-impact-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  const slot={id:'visit-a',version:4,status:'scheduled',data:{startsAt:'2027-01-05T09:00:00.000Z',endsAt:'2027-01-05T10:00:00.000Z'}};
+  const proposed={startsAt:'2027-01-07T09:00:00.000Z',endsAt:'2027-01-07T10:00:00.000Z'};
+  let stale=false,checks=0;
+  await page.route('**/*',async(gate)=>{
+    const rq=gate.request(),url=new URL(rq.url());
+    if(url.origin!==origin)return gate.abort();
+    if(url.pathname==='/')return gate.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main></main>'});
+    expect(rq.headers()['x-tenant-id']).toBe('synthetic-tenant');
+    expect(rq.method()).toBe('GET');
+    if(url.pathname.endsWith('/job-a/crew-dispatch'))return gate.fulfill({json:{appointments:[slot]}});
+    if(url.pathname.endsWith('/estimate-a/cost-controls/approvals/approval-a/crew-impact')){
+      expect(url.searchParams.toString()).toBe('approvalVersion=2&appointmentId=visit-a&appointmentVersion=4');
+      checks++;
+      if(stale)return gate.fulfill({status:409,json:{error:'The exact booked appointment changed.'}});
+      return gate.fulfill({json:{approval:{id:'approval-a',version:2,deltaDays:2},appointment:{id:slot.id,version:4},
+        original:slot.data,proposed,windowStatus:'recorded_overlap',predecessorReady:false,unverifiedSources:0,
+        milestone:{title:'Synthetic electrical work',stage:'available_for_internal_review'},overlaps:[{
+          id:'other-work',kind:'warranty_service',projectTitle:'Synthetic other job',...proposed,
+        }],authorityAppointmentVerified:false,dispatched:false}});
+    }
+    return gate.abort();
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:build.outputFiles[0].text});
+  await page.getByText('Check the written day offset on one crew appointment').click();
+  await page.getByRole('button',{name:'Load current crew appointments'}).click();
+  await page.getByLabel('Exact crew appointment').selectOption('visit-a');
+  const action=page.getByRole('button',{name:'Review proposed crew window'});
+  await action.click();
+  const result=page.getByRole('region',{name:'Exact crew schedule impact'});
+  await expect(result).toContainText('Recorded worker scheduling conflict.');
+  await expect(result).toContainText('A configured crew prerequisite is not ready.');
+  await expect(result).toContainText('Proposed only: 2027-01-07 09:00');
+  await expect(result).toContainText('No appointment was moved or booked.');
+  stale=true;await action.click();
+  await expect(page.getByRole('alert')).toContainText('The exact booked appointment changed.');
+  await expect(result).toHaveCount(0);
+  expect(checks).toBe(2);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
