@@ -88,6 +88,8 @@ export interface ModuleApplicationShellProps<Capability extends string = string,
   stateMessage?: string;
   onRetry?: () => void;
   children?: React.ReactNode;
+  /** Primary workflow placed before supplemental art and help, in reading and focus order. */
+  primaryContent?: React.ReactNode;
   classNames?: Partial<ModuleShellClassNames>;
   mobileNavigation?: 'drawer' | 'bottom';
   mobileItemIds?: readonly string[];
@@ -420,6 +422,7 @@ export default function ModuleApplicationShell<Capability extends string = strin
               </div>
               {props.page.actions}
             </header>
+            {effectiveState === 'ready' && props.primaryContent}
             {hero && <div className={styles.brandHero}><img src={hero} alt="" width={768} height={432} loading="lazy" decoding="async" /></div>}
             {effectiveState === 'ready' && <ModulePageGuide moduleSlug={props.helpModuleSlug ?? props.moduleId} routePath={props.currentPath} />}
             {effectiveState === 'ready' && (props.workflow ?? <ModuleWorkflowJourney moduleSlug={moduleSlug} path={props.currentPath} routes={allItems.filter(item => item.status !== 'disabled' && canAccessModuleRoute(item, access))} />)}

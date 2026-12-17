@@ -25,9 +25,9 @@ test.beforeAll(async () => {
         if (args.path === 'next/link') return { contents: 'export default function Link(props){return <a {...props}/>}', loader: 'jsx', resolveDir: web };
         if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function UnusedOutcome(){return null}' };
         return { contents: `
-          let revenueReads = 0;
+          let revenueReads = location.hash === '#empty-workspace' ? 1 : 0;
           export const moduleShellApi={tradeflowkit:{
-            operations: async () => ({
+            operations: async () => location.hash === '#empty-workspace' ? ({ jobs:[], tasks:[], payments:[], settings:null, metrics:{leads:0,jobs:0,tasks:0,completed_tasks:0,invoiced_cents:'0',collected_cents:'0',outstanding_cents:'0'}, pagination:{limit:50,offset:0,returned:0} }) : ({
               jobs:[
                 {id:'late-site',title:'Unit 4 inspection',status:'scheduled',scheduledStart:'2026-12-06T12:00:00.000Z'},
                 {id:'next-site',title:'Unit 7 installation',status:'scheduled',scheduledStart:'2026-12-06T17:00:00.000Z'},
@@ -40,6 +40,7 @@ test.beforeAll(async () => {
             }),
             revenue: async () => {
               if (++revenueReads === 1) throw new Error('Synthetic revenue outage');
+              if (location.hash === '#empty-workspace') return {customers:[],jobs:[],quotes:[],invoices:[]};
               return {customers:[],jobs:[],quotes:[],invoices:[{id:'open',number:42,status:'sent',dueDate:'2026-08-20T00:00:00.000Z',balanceCents:80000}]};
             }
           }};
@@ -163,4 +164,24 @@ test('the workday guide is optional, keyboard-openable, and loads three real scr
   });
   await priorities.getByRole('link', { name: /Confirm the permit/ }).click();
   await expect(page).toHaveURL('https://tradeflow-guide.test/trade/tasks/permit');
+});
+
+test('new workspace puts its first paid-step CTA above the fixed mobile navigation and Refresh', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('https://tradeflow-fold.test/', route => route.fulfill({
+    body: '<body style="margin:0"><div style="height:496px"></div><main style="margin:16px 14px 0"></main><nav aria-label="TradeFlowKit mobile navigation" style="position:fixed;bottom:0;height:64px;width:100%"></nav></body>',
+    contentType: 'text/html',
+  }));
+  await page.goto('https://tradeflow-fold.test/#empty-workspace');
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: script });
+  const action = page.getByRole('link', { name: 'Add or import customers' });
+  await expect(action).toHaveAttribute('href', '/trade/customers');
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+  await expect(refresh).toHaveCount(1);
+  const cta = (await action.boundingBox())!;
+  const nav = (await page.getByRole('navigation').boundingBox())!;
+  expect(cta.y + cta.height).toBeLessThanOrEqual(nav.y);
+  expect((await refresh.boundingBox())!.y).toBeGreaterThan(cta.y + cta.height);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

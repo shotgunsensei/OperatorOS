@@ -121,6 +121,18 @@ test.describe('Phase 23 TradeFlowKit visual identity and route restoration', () 
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${viewport.name} overflow`).toBeLessThanOrEqual(1);
       if (viewport.name === 'mobile') {
+        const navigation = page.getByTestId('tradeflowkit-mobile-nav');
+        const nextAction = page.getByRole('link', { name: 'Add or import customers', exact: true });
+        const messages = page.getByTestId('tenant-messenger-toggle');
+        await expect(nextAction).toBeVisible();
+        await expect(messages.getByText('Messages', { exact: true })).toBeVisible();
+        const [navBox, nextBox, messagesBox] = await Promise.all([
+          navigation.boundingBox(), nextAction.boundingBox(), messages.boundingBox(),
+        ]);
+        expect(navBox && nextBox && nextBox.y >= 0 && nextBox.y + nextBox.height <= navBox.y,
+          'new workspace can start its first paid step without scrolling under the sticky menu').toBeTruthy();
+        expect(navBox && messagesBox && messagesBox.y >= 0 && messagesBox.y + messagesBox.height <= navBox.y,
+          'Messages remains reachable without scrolling under the sticky menu').toBeTruthy();
         const undersized = await page.locator('[data-testid="tradeflowkit-mobile-nav"] a').evaluateAll(links => links.flatMap(link => {
           const rect = link.getBoundingClientRect();
           return rect.width >= 44 && rect.height >= 44 ? [] : [`${link.textContent?.trim()}:${rect.width}x${rect.height}`];
