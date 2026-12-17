@@ -95,6 +95,8 @@ test('390px drawer desk withholds a mismatched saved review and checks the origi
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  const source={id:'drawer-original',version:1,cashierId:'cashier-fixture',shiftOn:'2026-12-12',closedOn:'2026-12-12',
   expectedCents:4226,countedCents:4220,varianceCents:-6,receiptCount:1,receiptDigest:'a'.repeat(64),note:null};
+ const other={...source,id:'different-drawer',shiftOn:'2026-12-13',receiptDigest:'b'.repeat(64)};
+ const mismatched={id:'unverified-proof',closeId:source.id};
  let saved:Record<string,unknown>|null=null;
  let posts=0,gets=0;
  await page.route('**/*',route=>{
@@ -104,7 +106,8 @@ test('390px drawer desk withholds a mismatched saved review and checks the origi
   if(!url.pathname.endsWith('/drawer-discrepancies'))return route.abort();
   expect(request.headers()['x-tenant-id']).toBe('shop-fixture');
   if(request.method()==='GET'){
-   gets++;return route.fulfill({json:{records:[{id:source.id,closed:source,review:saved,canReview:!saved}],nextOffset:null}});
+   gets++;return route.fulfill({json:{records:[{id:source.id,closed:source,review:saved,canReview:!saved},
+      {id:other.id,closed:other,review:mismatched,canReview:false}],nextOffset:null}});
   }
   expect(request.method()).toBe('POST');
   const command=request.postDataJSON();
@@ -116,15 +119,39 @@ test('390px drawer desk withholds a mismatched saved review and checks the origi
  await page.goto(origin+'/fixture');
  await page.addScriptTag({content:built.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
  const desk=page.getByRole('region',{name:'Drawer discrepancy reviews'});
+ const shiftDate=desk.getByLabel('Shift date (UTC)',{exact:true});
+ const status=desk.getByLabel('Drawer review status',{exact:true});
+ await expect(shiftDate).toBeVisible({timeout:2500});
+ await status.selectOption('reviewed');
+ await expect(desk.getByText('No loaded drawer discrepancies match these filters.')).toBeVisible();
+ await status.selectOption('unverified');
+ await shiftDate.fill('2026-12-13');
+ await expect(desk.getByText('A saved review could not be matched to this exact drawer.')).toBeVisible();
+ await expect(desk.getByRole('button',{name:'Seal manager review'})).toHaveCount(0);
+ await shiftDate.fill('2026-12-12');
+ await expect(desk.getByText('No loaded drawer discrepancies match these filters.')).toBeVisible();
+ await status.selectOption('pending');
  await desk.getByText('Needs first manager review · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
  await desk.getByLabel('Review outcome').selectOption('unexplained');
  await desk.getByLabel('Manager evidence reference').fill('check-123');
  await desk.getByLabel('What did you verify?').fill('The physical count was witnessed independently.');
+ await shiftDate.fill('2026-12-13');
+ await expect(desk.getByText('No loaded drawer discrepancies match these filters.')).toBeVisible();
+ await shiftDate.fill('2026-12-12');
+ await expect(desk.getByLabel('Manager evidence reference')).toHaveValue('check-123');
+ await expect(desk.getByLabel('What did you verify?')).toHaveValue('The physical count was witnessed independently.');
+ expect(gets).toBe(1);
+ expect(posts).toBe(0);
+ await desk.getByRole('button',{name:'Clear drawer filters'}).click();
+ await expect(shiftDate).toBeFocused();
+ await expect(status).toHaveValue('all');
+ await status.selectOption('pending');
  await desk.getByRole('checkbox',{name:/independently reviewed/}).check();
  await desk.getByRole('button',{name:'Seal manager review'}).click();
  await expect(desk.getByRole('alert')).toContainText('The saved review did not match this drawer',{timeout:2500});
  await expect(desk.getByRole('region',{name:'Manager drawer evidence'})).toHaveCount(0);
  await expect(desk.getByRole('button',{name:'Seal manager review'})).toBeDisabled();
+ await status.selectOption('reviewed');
  await desk.getByRole('button',{name:'Reload drawer discrepancies'}).click();
  await desk.getByText('Manager evidence recorded · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
  await expect(desk.getByText('The physical count was witnessed independently.')).toBeVisible();
