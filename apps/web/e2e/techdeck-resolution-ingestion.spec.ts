@@ -3,12 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { Client } from 'pg';
-import { establishParitySession } from './parity-auth';
+import { establishParitySession, parityLoopbackOrigin } from './parity-auth';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
-test('TechDeck production ingestion uses exact-host sessions, central service tokens and persistent revisions', async ({ page, request }) => {
+test('TechDeck production ingestion uses exact-host sessions, central service tokens and persistent revisions', async ({ page, request }, testInfo) => {
   test.setTimeout(90_000);
   const safety = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
+  // The disposable exact-host proxy models separate browser clients. Keep
+  // production auth throttles intact and avoid the shared loopback bucket.
+  await page.context().setExtraHTTPHeaders({ 'x-forwarded-for': `10.79.5.${10 + testInfo.retry}` });
   const identity = await establishParitySession(request);
   const source = readFileSync(resolve(process.cwd(), '../api/test/fixtures/techdeck-resolution-cam-wal-v1.json'), 'utf8');
   const pg = new Client({ connectionString: safety.database.url });
@@ -18,10 +21,13 @@ test('TechDeck production ingestion uses exact-host sessions, central service to
     await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
     await page.getByTestId('input-email').fill(identity.email);
     await page.getByTestId('input-password').fill(identity.password);
-    await Promise.all([
-      page.waitForURL(/^https:\/\/techdeck\.operatoros\.net\/tickets(?:[?#].*)?$/),
+    const [login] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).origin === 'https://auth.operatoros.net'
+        && new URL(response.url()).pathname === '/api/auth/login' && response.request().method() === 'POST'),
       page.getByTestId('button-login').click(),
     ]);
+    expect(login.status(), 'isolated browser login response').toBe(200);
+    await expect(page).toHaveURL(/^https:\/\/techdeck\.operatoros\.net\/tickets(?:[?#].*)?$/);
     await expect(page.getByTestId('techdeck-module-shell')).toBeVisible();
     const moduleCookies = (await page.context().cookies()).filter(cookie => cookie.domain === 'techdeck.operatoros.net' && cookie.httpOnly);
     expect(moduleCookies.length).toBeGreaterThan(0);
@@ -62,20 +68,20 @@ test('TechDeck production ingestion uses exact-host sessions, central service to
     expect(stored.rows[0].raw_text).toBe(source);
 
     const moduleId = (await pg.query("SELECT id FROM modules WHERE slug='techdeck'")).rows[0].id;
-    const provisioned = await request.post(`https://127.0.0.1/api/tenants/${identity.tenantId}/shared-platform/service-identities`, {
+    const provisioned = await request.post(`${parityLoopbackOrigin()}/api/tenants/${identity.tenantId}/shared-platform/service-identities`, {
       data: { moduleId, identityName: `resolution-e2e-${randomUUID()}`, tokenName: 'Disposable resolution importer', scopes: ['techdeck:resolution:import'] },
     });
     expect(provisioned.status()).toBe(201);
     const token = await provisioned.json();
-    const headless = await request.post('https://127.0.0.1/api/headless/techdeck/resolution-intelligence/exports', {
+    const headless = await request.post(`${parityLoopbackOrigin()}/api/headless/techdeck/resolution-intelligence/exports`, {
       headers: { Authorization: `Bearer ${token.rawToken}`, 'Idempotency-Key': randomUUID() },
       data: { rawText: JSON.stringify(changed) },
     });
     expect(headless.status(), 'headless production route returns a scoped duplicate receipt').toBe(200);
     expect(await headless.json()).toMatchObject({ incidentId: imported.body.incidentId, status: 'duplicate' });
-    const revoked = await request.delete(`https://127.0.0.1/api/tenants/${identity.tenantId}/shared-platform/api-tokens/${token.token.id}`);
+    const revoked = await request.delete(`${parityLoopbackOrigin()}/api/tenants/${identity.tenantId}/shared-platform/api-tokens/${token.token.id}`);
     expect(revoked.ok()).toBeTruthy();
-    const denied = await request.post('https://127.0.0.1/api/headless/techdeck/resolution-intelligence/exports/validate', {
+    const denied = await request.post(`${parityLoopbackOrigin()}/api/headless/techdeck/resolution-intelligence/exports/validate`, {
       headers: { Authorization: `Bearer ${token.rawToken}` }, data: { rawText: source },
     });
     expect(denied.status()).toBe(401);

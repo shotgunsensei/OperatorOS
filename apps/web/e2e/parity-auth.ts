@@ -4,6 +4,13 @@ import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/d
 
 const API = process.env.E2E_API_URL ?? 'http://127.0.0.1:5001';
 
+export function parityLoopbackOrigin(): string {
+  const rawPort = process.env.E2E_PROXY_PORT ?? '443';
+  const port = /^\d{1,5}$/.test(rawPort) ? Number(rawPort) : 0;
+  if (port < 1 || port > 65535) throw new Error('Invalid local E2E TLS proxy port');
+  return new URL(`https://127.0.0.1:${port}`).origin;
+}
+
 export interface ParitySession {
   userId: string;
   tenantId: string;
@@ -17,7 +24,7 @@ export async function establishParitySession(request: APIRequestContext): Promis
   // Production sessions are Secure. Route setup through the local TLS proxy so
   // Playwright stores and reuses that cookie without weakening production
   // cookie policy or contacting a deployed host.
-  const apiBase = productionHosts ? 'https://127.0.0.1/api' : `${API}/v1`;
+  const apiBase = productionHosts ? `${parityLoopbackOrigin()}/api` : `${API}/v1`;
   const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   const email = `phase21-parity-${nonce}@example.com`;
   const password = 'Phase21-Disposable-Only-9!';
