@@ -137,8 +137,27 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     const open=drawerDesk.getByRole('form',{name:'Open cash shift'});
     await open.getByLabel('Opening float counted (USD)').fill('10.00');
     await open.getByRole('checkbox',{name:/counted this drawer opening float/}).check();
+    const cashOpenPath=operationsPath+'/cash-shift/open';
+    const postedOpenStatuses:number[]=[];
+    page.on('response',response=>{
+      if(new URL(response.url()).pathname===cashOpenPath&&response.request().method()==='POST')postedOpenStatuses.push(response.status());
+    });
+    await page.evaluate(expected=>{
+      const original=window.fetch;
+      window.fetch=async(input,init)=>{
+        const url=new URL(input instanceof Request?input.url:String(input),location.origin);
+        if(url.origin!==location.origin||url.pathname!==expected||init?.method!=='POST')return original(input,init);
+        window.fetch=original;
+        const committed=await original(input,init);
+        if(!committed.ok)return committed;
+        await committed.arrayBuffer();
+        throw new TypeError('Synthetic lost opening response after the server committed');
+      };
+    },cashOpenPath);
     await open.getByRole('button',{name:'Open counted cash shift'}).click();
+    await expect(drawerDesk.getByText('Verified the original opening float. No second open was submitted.')).toBeVisible();
     await expect(drawerDesk.getByText(/Opening float \$10\.00/)).toBeVisible();
+    expect(postedOpenStatuses).toEqual([201]);
     await page.getByRole('button',{name:'Inventory',exact:true}).click();
     const inventory = page.getByRole('region', { name: 'Stock queue' });
     const scan = inventory.getByRole('textbox', { name: 'Scan or enter a tag' });

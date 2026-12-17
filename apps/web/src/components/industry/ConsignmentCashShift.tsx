@@ -10,6 +10,9 @@ type Open={id:string;shiftOn:string;openingCents:number};
 type Close={id:string;shiftId:string;shiftOn:string;closedOn:string;openingCents:number;receiptCount:number;recordedCashCents:number;expectedCents:number;countedCents:number;varianceCents:number;note:string;receiptDigest:string};
 type CloseAttempt={tenantId:string;shift:Open;countedCents:number;note:string};
 type Ledger={active:Open|null;lastClose:Close|null};
+const matchesOpen=(row:Open|null|undefined,attempt:Open):row is Open=>!!row&&
+  row.id===attempt.id&&row.shiftOn===attempt.shiftOn&&row.openingCents===attempt.openingCents;
+
 class CloseRejected extends Error {
   constructor(readonly kind:'validation'|'access',message:string){super(message);}
 }
@@ -125,7 +128,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   useEffect(()=>{
     const ctl=new AbortController();
     setLoaded(false);setError('');setActive(null);setBlindCount('');
-    void api<{active:Open|null;lastClose:Close|null}>(tenantId,'',undefined,ctl.signal).then(result=>{
+    void api<Ledger>(tenantId,'',undefined,ctl.signal).then(result=>{
       if(ctl.signal.aborted)return;
       setShift(result.active);setRecent(result.lastClose);
       setActive(result.active?.shiftOn===utcDay()?{tenantId,id:result.active.id}:null);
@@ -133,20 +136,46 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
     }).catch(err=>{if(!ctl.signal.aborted)setError(err instanceof Error?err.message:'Could not load your cash shift.');});
     return ()=>ctl.abort();
   },[tenantId,setActive,refresh]);
-  function recover(err:unknown){
-    setLoaded(false);setActive(null);
-    setError((err instanceof Error?err.message:'The cash action could not be confirmed.')+' Reload the shift before retrying.');
-  }
   async function open(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setError('');
+    event.preventDefault();
+    if(!canEdit||!loaded||shift||pending||check.current||getActiveTenantId()!==tenantId)return;
     const form=new FormData(event.currentTarget);
-    setPending(true);
+    setError('');setCheckStatus('');
+    let openingCents:number;
     try{
-      const openingCents=parseCents(String(form.get('float')??''));
-      if(openingCents>99_999_999)throw new Error('The opening float is outside the supported range.');
-      const result=await api<Open>(tenantId,'/open',{shiftId:crypto.randomUUID(),openingCents,verified:form.get('verified')==='on'});
-      setShift(result);setActive(result.shiftOn===utcDay()?{tenantId,id:result.id}:null);
-    }catch(err){recover(err);}finally{setPending(false);}
+      openingCents=parseCents(String(form.get('float')??''));
+      if(openingCents>99_999_999||form.get('verified')!=='on')throw new Error('Count and confirm a supported opening float.');
+    }catch(err){setError(err instanceof Error?err.message:'Check the opening float.');return;}
+    const attempt:Open={id:crypto.randomUUID(),shiftOn:utcDay(),openingCents};
+    const ctl=new AbortController();check.current=ctl;setPending(true);setActive(null);
+    try{
+      let confirmed:Open|undefined;
+      try{
+        const result=await api<Open>(tenantId,'/open',{shiftId:attempt.id,openingCents,verified:true},ctl.signal);
+        if(matchesOpen(result,attempt))confirmed=result;
+      }catch{
+        // The drawer might have opened before its reply was lost. Never POST again automatically.
+      }
+      if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
+      if(!confirmed){
+        const ledger=await api<Ledger>(tenantId,'',undefined,ctl.signal);
+        if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
+        if(!matchesOpen(ledger?.active,attempt)||ledger.lastClose?.shiftId===attempt.id)throw new Error('This exact drawer did not match.');
+        confirmed=ledger.active;
+        setRecent(ledger.lastClose);
+        setCheckStatus('Verified the original opening float. No second open was submitted.');
+      }
+      setShift(confirmed);
+      setActive(confirmed.shiftOn===utcDay()?{tenantId,id:confirmed.id}:null);
+    }catch{
+      if(!ctl.signal.aborted){
+        setLoaded(false);setActive(null);setShift(null);setRecent(null);
+        setError('Could not verify this exact opening float. Reload your shift before trying again.');
+      }
+    }finally{
+      if(check.current===ctl)check.current=null;
+      if(!ctl.signal.aborted)setPending(false);
+    }
   }
   async function close(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
