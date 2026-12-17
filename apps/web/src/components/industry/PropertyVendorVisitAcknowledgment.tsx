@@ -1,0 +1,104 @@
+'use client';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+type Window={proposalHash:string;revision:number;zone:string;localStart:string;localEnd:string};
+type Receipt={id:string;proposalHash:string;receiptHash:string;recordedAt:string};
+type Detail={current:Window|null;acknowledgment:Receipt|null};
+const hash=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const local=(value:unknown)=>typeof value==='string'&&/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value);
+const validWindow=(value:Window|null|undefined):value is Window=>!!value&&hash(value.proposalHash)&&
+ Number.isSafeInteger(value.revision)&&value.revision>0&&typeof value.zone==='string'&&!!value.zone&&
+ local(value.localStart)&&local(value.localEnd);
+const validReceipt=(value:Receipt|null|undefined,window:Window):value is Receipt=>!!value&&
+ typeof value.id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value.id)&&
+ value.proposalHash===window.proposalHash&&hash(value.receiptHash)&&typeof value.recordedAt==='string'&&Number.isFinite(Date.parse(value.recordedAt));
+const sameWindow=(a:Window,b:Window)=>a.proposalHash===b.proposalHash&&a.revision===b.revision&&
+ a.zone===b.zone&&a.localStart===b.localStart&&a.localEnd===b.localEnd;
+function validDetail(value:Detail|null|undefined):value is Detail{
+ if(!value)return false;
+ if(value.current===null)return value.acknowledgment===null;
+ return validWindow(value.current)&&(value.acknowledgment===null||validReceipt(value.acknowledgment,value.current));
+}
+export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tenantId:string;jobId:string}){
+ const base='/api/modules/hoa-property-management/vendor-visit-proposals/'+encodeURIComponent(jobId)+'/vendor-window';
+ const [detail,setDetail]=useState<Detail|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [otherRequest,setOtherRequest]=useState(false);
+ const active=useRef<AbortController|null>(null);
+ const retry=useRef<{id:string;proposalHash:string}|null>(null);
+ useEffect(()=>()=>active.current?.abort(),[]);
+ async function run(event?:FormEvent<HTMLFormElement>){
+  event?.preventDefault();
+  if(active.current)return;
+  const target=event&&detail?.current;
+  if(event&&(!target||detail?.acknowledgment||new FormData(event.currentTarget).get('internal')!=='on'))return;
+  const c=new AbortController();active.current=c;setBusy(true);setError('');setOtherRequest(false);
+  async function send<T>(proposal?:Window,id?:string):Promise<T>{
+   if(getActiveTenantId()!==tenantId)throw 403;
+   const response=await fetch(base+(proposal?'/'+id:''),{
+    method:proposal?'PUT':'GET',cache:'no-store',credentials:'same-origin',redirect:'error',signal:c.signal,
+    headers:{'X-Tenant-Id':tenantId,...(proposal?{'Content-Type':'application/json'}:{})},
+    ...(proposal?{body:JSON.stringify({proposalHash:proposal.proposalHash,internalOnlyConfirmed:true})}:{}),
+   });
+   if(getActiveTenantId()!==tenantId)throw 403;
+   if(!response.ok)throw response.status;
+   const result=await response.json() as T;
+   if(getActiveTenantId()!==tenantId)throw 403;
+   return result;
+  }
+  async function read(){
+   const next=await send<Detail>();
+   if(!validDetail(next))throw 409;
+   return next;
+  }
+  try{
+   if(target){
+    if(retry.current?.proposalHash!==target.proposalHash)retry.current={id:crypto.randomUUID(),proposalHash:target.proposalHash};
+    const {id}=retry.current;
+    let receipt:Receipt;
+    try{
+     receipt=await send<Receipt>(target,id);
+    }catch(cause){
+     if(c.signal.aborted)return;
+     if(typeof cause==='number'&&cause!==408&&cause<500)throw cause;
+     // The write may have committed. Check only the existing scoped record.
+     const next=await read();
+     if(c.signal.aborted)return;
+     if(!next.current||!sameWindow(next.current,target))throw 409;
+     setDetail(next);
+     if(next.acknowledgment){
+      setOtherRequest(next.acknowledgment.id!==id);
+      retry.current=null;
+     }else{
+      setError('No acknowledgment was found for this exact request. You can retry it without booking a visit.');
+     }
+     return;
+    }
+    if(c.signal.aborted)return;
+    if(!validReceipt(receipt,target)||receipt.id!==id)throw 409;
+    retry.current=null;setDetail({current:target,acknowledgment:receipt});
+   }else{
+    const next=await read();
+    if(c.signal.aborted)return;
+    if(retry.current?.proposalHash!==next.current?.proposalHash||next.acknowledgment)retry.current=null;
+    setDetail(next);
+   }
+  }catch(cause){
+   if(c.signal.aborted)return;
+   setDetail(null);
+   if(cause===400||cause===401||cause===403||cause===404||cause===409)retry.current=null;
+   setError(cause===409?'The window changed. Load the current proposal before acknowledging.':
+    cause===401||cause===404||cause===403?'No scoped visit window is available.':'Could not confirm the window. Load the current proposal before retrying. No visit was booked.');
+  }finally{if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}}
+ }
+ return <section aria-label="My proposed visit window" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+  <div><button type="button" disabled={busy} onClick={()=>void run()}>Load proposed visit window</button></div>
+  {error&&<p role="alert">{error}</p>}{detail&&!detail.current&&<p>No current future visit window is available.</p>}
+  {detail?.current&&<p>Version {detail.current.revision}: {detail.current.localStart} to {detail.current.localEnd} ({detail.current.zone}). Internal coordination only.</p>}
+  {detail?.current&&!detail.acknowledgment&&<form key={detail.current.proposalHash} onSubmit={event=>void run(event)}>
+   <label><input type="checkbox" name="internal" required/> I acknowledge this exact proposed window. This does not book the visit.</label>
+   <div><button type="submit" disabled={busy}>Acknowledge visit window</button></div>
+  </form>}
+  {detail?.acknowledgment&&<p role="status">{otherRequest?'This exact window was acknowledged from another request.':'Visit window acknowledgment saved.'}{' '}
+   No visit was booked. Receipt {detail.acknowledgment.receiptHash}.</p>}
+ </section>;
+}
