@@ -35,7 +35,11 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
     const staff={...staffAccount,currentTenantId:owner.currentTenantId};
     const unrelatedAccount=await createTestUser();actors.push(unrelatedAccount);
     const unassigned={...unrelatedAccount,currentTenantId:owner.currentTenantId};
-    memberships.push({tenantId:owner.currentTenantId,userId:staff.id},{tenantId:owner.currentTenantId,userId:unassigned.id});
+    const handoffAccount=await createTestUser();actors.push(handoffAccount);
+    // The live-clock completion case must not collide with fixed-window dispatch fixtures.
+    const handoffStaff={...handoffAccount,currentTenantId:owner.currentTenantId};
+    memberships.push({tenantId:owner.currentTenantId,userId:staff.id},{tenantId:owner.currentTenantId,userId:unassigned.id},
+      {tenantId:owner.currentTenantId,userId:handoffStaff.id});
     fixtureModule=await createTestModule('permit-warranty');
     await db.insert(tenantModules).values([owner,other].map(u=>({
       tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
@@ -124,30 +128,30 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
       const newMilestone=expectStatus(await add('crew_milestone','Synthetic crew completion handoff',
         {projectId:handoffJob.id,crew:'Synthetic crew',workArea:'Sample alcove',start:utcDay,due:utcDay,
          blocker:'',completed:'',completionNote:'',proofRef:''}),201);
-      const assigned=expectStatus(await call(owner,'POST',handoffBase,{requestId:randomUUID(),milestoneId:newMilestone.id,assigneeId:staff.id,
+      const assigned=expectStatus(await call(owner,'POST',handoffBase,{requestId:randomUUID(),milestoneId:newMilestone.id,assigneeId:handoffStaff.id,
         startsAt:new Date(Date.now()-30*60_000).toISOString(),endsAt:new Date(Date.now()+60*60_000).toISOString(),assignmentNote:''}),201).appointment;
       const milestonePath='/industry-operations/'+newMilestone.id;
       const started=expectStatus(await call(owner,'PATCH',milestonePath,{expectedVersion:newMilestone.version,status:'in_progress'}),200);
-      const acknowledged=expectStatus(await call(staff,'PATCH',handoffBase+'/'+assigned.id,{action:'acknowledge',expectedVersion:assigned.version}),200).appointment;
+      const acknowledged=expectStatus(await call(handoffStaff,'PATCH',handoffBase+'/'+assigned.id,{action:'acknowledge',expectedVersion:assigned.version}),200).appointment;
       const handoff=handoffBase+'/'+assigned.id+'/completion-handoff';
       const offer={action:'offer',requestId:randomUUID(),expectedVersion:acknowledged.version,expectedMilestoneVersion:started.version,
         previousReceiptId:null,workOn:utcDay,reference:'FIELD-RECORD-01'};
-      const firstResponse=expectStatus(await call(staff,'POST',handoff,offer),201);
+      const firstResponse=expectStatus(await call(handoffStaff,'POST',handoff,offer),201);
       const first=firstResponse.receipt;
       assert.equal(first.status,'submitted');
       assert.deepEqual(firstResponse,{receipt:first,replayed:false,appointmentId:assigned.id,requestId:offer.requestId});
-      assert.deepEqual(expectStatus(await call(staff,'POST',handoff,offer),200),{...firstResponse,replayed:true});
+      assert.deepEqual(expectStatus(await call(handoffStaff,'POST',handoff,offer),200),{...firstResponse,replayed:true});
       expectStatus(await call(unassigned,'GET',handoff),404);
       expectStatus(await call(other,'GET',handoff),404);
       expectStatus(await call(owner,'POST',handoff,{...offer,requestId:randomUUID()}),403);
       const returnOffer={action:'review',requestId:randomUUID(),expectedVersion:acknowledged.version,
         expectedMilestoneVersion:started.version,offerId:first.id,offerSha256:first.sha256,decision:'return_for_new_reference'};
-      expectStatus(await call(staff,'POST',handoff,returnOffer),403);
+      expectStatus(await call(handoffStaff,'POST',handoff,returnOffer),403);
       expectStatus(await call(owner,'POST',handoff,{...returnOffer,offerSha256:'0'.repeat(64)}),409);
       const returned=expectStatus(await call(owner,'POST',handoff,returnOffer),201).receipt;
       assert.equal(returned.status,'returned');
-      expectStatus(await call(staff,'POST',handoff,{...offer,requestId:randomUUID(),previousReceiptId:returned.id}),409);
-      const second=expectStatus(await call(staff,'POST',handoff,{...offer,requestId:randomUUID(),previousReceiptId:returned.id,
+      expectStatus(await call(handoffStaff,'POST',handoff,{...offer,requestId:randomUUID(),previousReceiptId:returned.id}),409);
+      const second=expectStatus(await call(handoffStaff,'POST',handoff,{...offer,requestId:randomUUID(),previousReceiptId:returned.id,
         reference:'FIELD-RECORD-02'}),201).receipt;
       const readyCommand={...returnOffer,requestId:randomUUID(),offerId:second.id,offerSha256:second.sha256,decision:'ready_for_manager_completion'};
       const results=await Promise.all([call(owner,'POST',handoff,readyCommand),call(owner,'POST',handoff,readyCommand)]);

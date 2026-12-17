@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
@@ -15,7 +16,7 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   `},bundle:true,write:false,outfile:'cross-job-agenda.js',platform:'browser',format:'iife',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
-  const reads:string[]=[];let canManage=true;
+  const reads:string[]=[];let canManage=true,changed=false;
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
@@ -30,7 +31,7 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
     expect(day).not.toBeNull();
     reads.push(day!);
     if(day==='2027-04-04')return route.fulfill({json:{date:'2027-04-03',unverified:0,appointments:[]}});
-    return route.fulfill({json:{date:day,unverified:1,appointments:[
+    return route.fulfill({json:{date:day,unverified:changed?2:1,appointments:[
       {project:'Warehouse',milestone:'Overnight cable run',worker:'Crew A',status:'acknowledged',
         startsAt:'2027-04-02T23:00:00.000Z',endsAt:'2027-04-03T02:00:00.000Z'},
       {project:'Clinic',milestone:'Air handler',worker:'Crew B',status:'field_blocked',
@@ -100,17 +101,37 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await shift.getByRole('button',{name:'Clear shift times'}).click();
   await expect(agenda).toContainText('Library');
   expect(reads).toEqual(['2027-04-03']);
+  const handoff=agenda.getByRole('button',{name:'Download verified crew handoff',exact:true});
+  await expect(handoff).toBeVisible({timeout:3500});
+  const download=page.waitForEvent('download');
+  await handoff.click();
+  const file=await download;
+  expect(file.suggestedFilename()).toBe('crew-handoff-2027-04-03-utc.txt');
+  const contents=await readFile((await file.path())!,'utf8');
+  expect(contents).toContain('Review only: yes');
+  expect(contents).toContain('Clinic · Air handler');
+  expect(contents).toContain('Library · Inspect landing');
+  expect(contents).toContain('Unverified on the whole day: 1');
+  expect(contents).not.toMatch(/Warehouse|Crew A|Crew B/);
+  changed=true;
+  let laterDownloads=0;
+  page.on('download',()=>{laterDownloads++;});
+  await handoff.click();
+  await expect(agenda.getByRole('alert')).toContainText('Crew agenda changed');
+  await expect(agenda).not.toContainText('Clinic');
+  expect(laterDownloads).toBe(0);
+  expect(reads).toEqual(['2027-04-03','2027-04-03','2027-04-03']);
 
   await day.fill('2027-04-04');
   await expect(agenda).not.toContainText('Warehouse');
   await agenda.getByRole('button',{name:'Load crew agenda'}).click();
   await expect(agenda.getByRole('alert')).toContainText('This agenda does not match the selected day');
   await expect(agenda).not.toContainText('Clinic');
-  expect(reads).toEqual(['2027-04-03','2027-04-04']);
+  expect(reads).toEqual(['2027-04-03','2027-04-03','2027-04-03','2027-04-04']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   canManage=false;
   await page.reload();await mount();
   await expect(page.getByText('Loading project records…')).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Crew across jobs'})).toHaveCount(0);
-  expect(reads).toHaveLength(2);
+  expect(reads).toHaveLength(4);
 });
