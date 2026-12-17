@@ -21,7 +21,31 @@ type Review={id:string;jobId:string;quoteReference:string;quoteCents:number;quot
   state:'quoted'|'invoice_recorded'|'reviewed'};
 type Snapshot={review:Review;workAccepted:boolean;canReview:boolean;internalCostReview?:VendorCostReview|null};
 type ConfirmDraft={id:string;path:string;jobId:string;body:{digest:string;internalOnlyConfirmed:true};kind:'confirm'};
-type Draft=ConfirmDraft|{id:string;path:string;body:unknown;kind:'quote'|'invoice'};
+type InvoiceDraft={id:string;path:string;kind:'invoice';prior:Review;
+  body:{invoiceReference:string;invoiceCents:number;varianceReason:string|null}};
+type QuoteDraft={id:string;path:string;kind:'quote';body:{jobId:string;quoteReference:string;quoteCents:number}};
+type Draft=ConfirmDraft|InvoiceDraft|QuoteDraft;
+const validDigest=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const validClock=(value:unknown):value is string=>typeof value==='string'&&Number.isFinite(Date.parse(value));
+const sameQuote=(record:Review|undefined,draft:InvoiceDraft):record is Review=>!!record&&record.id===draft.id&&
+  record.jobId===draft.prior.jobId&&record.quoteReference===draft.prior.quoteReference&&
+  record.quoteCents===draft.prior.quoteCents&&validClock(record.quoteAt)&&record.quoteAt===draft.prior.quoteAt;
+function exactInvoice(record:Review|undefined,draft:InvoiceDraft){
+  return sameQuote(record,draft)&&!!record&&record.state==='invoice_recorded'&&record.approvedAt===null&&
+    record.invoiceReference===draft.body.invoiceReference&&record.invoiceCents===draft.body.invoiceCents&&
+    record.varianceReason===draft.body.varianceReason&&record.varianceCents===draft.body.invoiceCents-draft.prior.quoteCents&&
+    validClock(record.invoiceAt)&&Date.parse(record.invoiceAt)>=Date.parse(record.quoteAt)&&
+    validDigest(record.digest)&&record.digest!==draft.prior.digest;
+}
+function exactQuote(record:Review|undefined,draft:QuoteDraft){
+  return !!record&&record.id===draft.id&&record.jobId===draft.body.jobId&&record.quoteReference===draft.body.quoteReference&&
+    record.quoteCents===draft.body.quoteCents&&validClock(record.quoteAt)&&validDigest(record.digest)&&record.state==='quoted'&&
+    record.invoiceReference===null&&record.invoiceCents===null&&record.invoiceAt===null&&record.varianceCents===null&&
+    record.varianceReason===null&&record.approvedAt===null;
+}
+const invoiceUnconfirmed='Could not verify the exact saved invoice. Check the retained invoice before trying again.';
+const quoteUnconfirmed='Could not verify the exact saved quote. Check the retained quote before trying again.';
+
 const confirms=(record:Review|undefined,draft:ConfirmDraft)=>record?.id===draft.id&&record.jobId===draft.jobId&&
   record.digest===draft.body.digest&&record.state==='reviewed'&&typeof record.approvedAt==='string'&&Number.isFinite(Date.parse(record.approvedAt));
 const reviewRecorded='Independent internal review recorded. No funds were moved.';
@@ -56,6 +80,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [notice,setNotice]=useState('');
   const [retry,setRetry]=useState<Draft|null>(null);
   const [mayResendReview,setMayResendReview]=useState(false);
+  const [mayResendInvoice,setMayResendInvoice]=useState(false);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Draft|null>(null);
   const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
@@ -90,24 +115,65 @@ function Desk({tenantId}:{tenantId:string}){
     setSnapshot(null);setActual('');
     if(id)void run(signal=>open(id,signal,reviews.find(item=>item.id===id)?.jobId));
   }
+  const settleDraft=(draft:Draft,fresh:Snapshot)=>{
+    const record=fresh.review;
+    pending.current=null;setRetry(null);setSnapshot(fresh);setActual('');
+    setReviews(list=>list.some(item=>item.id===record.id)?list.map(item=>item.id===record.id?record:item):[record,...list].slice(0,100));
+    setJobs(list=>list.filter(job=>job.id!==record.jobId));
+    setNotice(draft.kind==='quote'?'Verified the retained quote.':draft.kind==='invoice'?
+      'Verified the retained invoice. No funds were moved.':reviewRecorded);
+  };
+  async function checkSavedAmount(draft:InvoiceDraft|QuoteDraft,signal:AbortSignal){
+    const errorText=draft.kind==='invoice'?invoiceUnconfirmed:quoteUnconfirmed;
+    let fresh:Snapshot;
+    try{fresh=await request<Snapshot>(tenantId,ref(draft.id),signal);}
+    catch(cause){
+      if(signal.aborted)return;
+      if(cause instanceof CloseoutError&&[401,403].includes(cause.status))throw cause;
+      setRetry(draft);setError(errorText);return;
+    }
+    if(signal.aborted||pending.current!==draft)return;
+    if(draft.kind==='quote'?exactQuote(fresh?.review,draft):fresh?.workAccepted===true&&exactInvoice(fresh?.review,draft)){
+      settleDraft(draft,fresh);return;
+    }
+    setRetry(draft);setError(errorText);
+    const record=fresh?.review;
+    if(draft.kind==='invoice'&&fresh?.workAccepted===true&&sameQuote(record,draft)&&record.state==='quoted'&&
+      record.digest===draft.prior.digest&&record.invoiceCents===null&&record.invoiceReference===null&&record.invoiceAt===null){
+      setMayResendInvoice(true);
+    }
+  }
   function save(draft:Draft){
-    pending.current=draft;setMayResendReview(false);
+    pending.current=draft;setMayResendReview(false);setMayResendInvoice(false);
+    if(draft.kind!=='confirm'){
+      void run(async signal=>{
+        try{await request<Review>(tenantId,draft.path,signal,draft.body);}
+        catch(cause){
+          if(signal.aborted)return;
+          if(cause instanceof CloseoutError&&[400,401,403,404,409].includes(cause.status)){
+            pending.current=null;setRetry(null);
+            if([404,409].includes(cause.status)&&draft.kind==='invoice')setSnapshot(null);
+            throw cause;
+          }
+        }
+        if(!signal.aborted)await checkSavedAmount(draft,signal);
+      });
+      return;
+    }
     void run(async signal=>{
       let record:Review;
       try{
         record=await request<Review>(tenantId,draft.path,signal,draft.body);
-        if(draft.kind==='confirm'&&!confirms(record,draft))throw new Error('Closeout confirmation did not match');
+        if(!confirms(record,draft))throw new Error('Closeout confirmation did not match');
       }catch(cause){
         if(!signal.aborted){
           if(cause instanceof CloseoutError&&[400,401,403,404,409].includes(cause.status)){
             pending.current=null;setRetry(null);
-            if([404,409].includes(cause.status)&&draft.kind!=='quote')setSnapshot(null);
+            if([404,409].includes(cause.status))setSnapshot(null);
           }else{
             setRetry(draft);
-            if(draft.kind==='confirm'){
-              setError('The review response was not confirmed. Check the saved record before retrying.');
-              return;
-            }
+            setError('The review response was not confirmed. Check the saved record before retrying.');
+            return;
           }
         }
         throw cause;
@@ -116,7 +182,7 @@ function Desk({tenantId}:{tenantId:string}){
       pending.current=null;setRetry(null);setSnapshot(null);
       setReviews(list=>list.some(item=>item.id===record.id)?list.map(item=>item.id===record.id?record:item):[record,...list].slice(0,100));
       setJobs(list=>list.filter(job=>job.id!==record.jobId));
-      setNotice(draft.kind==='quote'?'Quote saved.':draft.kind==='invoice'?'Exact invoice amount recorded.':reviewRecorded);
+      setNotice(reviewRecorded);
       await open(draft.id,signal,record.jobId);
     });
   }
@@ -132,7 +198,7 @@ function Desk({tenantId}:{tenantId:string}){
     const amount=toCents(actual.trim(),0);
     if(amount===null){setError('Enter an invoice from $0.00 to $1,000,000.00 with no more than two decimal places.');return;}
     const fields=new FormData(event.currentTarget);
-    save({id:review.id,path:ref(review.id)+'/invoice',kind:'invoice',body:{invoiceReference:String(fields.get('invoiceRef')??'').trim(),
+    save({id:review.id,path:ref(review.id)+'/invoice',kind:'invoice',prior:review,body:{invoiceReference:String(fields.get('invoiceRef')??'').trim(),
       invoiceCents:amount,varianceReason:amount===review.quoteCents?null:String(fields.get('reason')??'').trim()}});
   }
   function confirm(event:FormEvent<HTMLFormElement>,review:Review){
@@ -196,8 +262,17 @@ function Desk({tenantId}:{tenantId:string}){
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {retry?.kind==='confirm'&&<button type="button" style={buttonStyles.primary} disabled={busy}
       onClick={()=>checkSavedReview(retry)}>Check saved internal review</button>}
-    {retry&&(retry.kind!=='confirm'||mayResendReview)&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
-      Retry the same {retry.kind==='confirm'?'review':retry.kind}
+    {retry&&retry.kind!=='confirm'&&<button type="button" style={buttonStyles.primary} disabled={busy}
+      onClick={()=>{setMayResendInvoice(false);void run(signal=>checkSavedAmount(retry,signal));}}>
+      {retry.kind==='invoice'?'Check saved invoice':'Check saved quote'}
+    </button>}
+    {(retry?.kind==='confirm'&&mayResendReview||retry?.kind==='invoice'&&mayResendInvoice)&&
+      <button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
+        Retry the same {retry.kind==='confirm'?'review':'invoice'}
+      </button>}
+    {retry&&retry.kind!=='confirm'&&<button type="button" style={buttonStyles.secondary} disabled={busy}
+      onClick={()=>{pending.current=null;setRetry(null);setSnapshot(null);setActual('');loadOverview();}}>
+      Stop checking and reload closeouts
     </button>}
     <form style={card} onSubmit={quote}>
       <h3 style={{margin:0}}>Record a quote</h3>

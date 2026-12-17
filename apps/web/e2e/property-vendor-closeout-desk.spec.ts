@@ -64,7 +64,8 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
     if(method==='PUT'&&!path.endsWith('/invoice')&&!path.endsWith('/confirm')){
       expect(body).toEqual({jobId,quoteReference:'Synthetic quote 14',quoteCents:10001});
       view={id:path.split('/')[1],jobId,quoteReference:'Synthetic quote 14',quoteCents:10001,
-        invoiceCents:null,varianceCents:null,digest:'a'.repeat(64),state:'quoted'};
+        quoteAt:'2026-12-13T02:00:00.000Z',invoiceReference:null,invoiceCents:null,invoiceAt:null,varianceReason:null,
+        varianceCents:null,approvedAt:null,digest:'a'.repeat(64),state:'quoted'};
       return {status:201,body:view};
     }
     if(path.endsWith('/invoice')&&method==='PUT'&&view){
@@ -72,7 +73,8 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
       expect(body).toEqual({invoiceReference:'Synthetic invoice 14',invoiceCents:10789,
         varianceReason:'Fasteners recorded in the synthetic scope.'});
       view={...view,invoiceReference:'Synthetic invoice 14',invoiceCents:10789,varianceCents:788,
-        varianceReason:'Fasteners recorded in the synthetic scope.',digest:'b'.repeat(64),state:'invoice_recorded'};
+        varianceReason:'Fasteners recorded in the synthetic scope.',invoiceAt:'2026-12-13T03:00:00.000Z',
+        digest:'b'.repeat(64),state:'invoice_recorded'};
       return {status:200,body:view};
     }
     if(path.endsWith('/confirm')&&method==='PUT'&&view){
@@ -184,4 +186,81 @@ test('390px retries only after a current read confirms the same internal review 
   await resend.click();
   await expect(page.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
   expect(puts).toEqual([{digest:record.digest,internalOnlyConfirmed:true},{digest:record.digest,internalOnlyConfirmed:true}]);
+});
+
+test('390px closeout checks the exact saved invoice after unrelated financial evidence',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const id=randomUUID(),jobId=randomUUID(),quoteAt='2026-12-13T04:30:00.000Z',invoiceAt='2026-12-13T05:00:00.000Z';
+  const quote={id,jobId,quoteReference:'Synthetic existing quote',quoteCents:10001,quoteAt,
+    invoiceReference:null,invoiceCents:null,invoiceAt:null,varianceReason:null,varianceCents:null,approvedAt:null,
+    digest:'a'.repeat(64),state:'quoted'};
+  const good={...quote,invoiceReference:'Synthetic exact invoice',invoiceCents:10350,invoiceAt,
+    varianceReason:'Verified the extra fixture hardware.',varianceCents:349,digest:'b'.repeat(64),state:'invoice_recorded'};
+  let reads=0,ready=false;
+  const writes:unknown[]=[];
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path==='/work-options')return {status:200,body:{jobs:[]}};
+    if(path==='')return {status:200,body:{reviews:[quote]}};
+    if(path==='/'+id&&method==='GET'){
+      reads++;
+      return {status:200,body:{review:ready?good:quote,workAccepted:true,canReview:false}};
+    }
+    if(path==='/'+id+'/invoice'&&method==='PUT'){
+      writes.push(body);
+      return {status:200,body:{...good,jobId:randomUUID(),invoiceCents:90410,varianceCents:80409}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption(id);
+  await page.getByLabel('Invoice reference',{exact:true}).fill('Synthetic exact invoice');
+  await page.getByLabel('Invoice amount (USD)',{exact:true}).fill('103.50');
+  await page.getByLabel('Variance reason',{exact:true}).fill('Verified the extra fixture hardware.');
+  await page.getByRole('button',{name:'Record verified actual',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not verify the exact saved invoice',{timeout:3500});
+  await expect(page.getByText('Exact invoice amount recorded.',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('$904.10',{exact:true})).toHaveCount(0);
+  await expect(page.getByLabel('Invoice amount (USD)',{exact:true})).toHaveValue('103.50');
+  expect(writes).toHaveLength(1);
+  ready=true;
+  await page.getByRole('button',{name:'Check saved invoice',exact:true}).click();
+  await expect(page.getByRole('status')).toContainText('Verified the retained invoice');
+  await expect(page.getByText('$103.50',{exact:true})).toBeVisible();
+  await expect(page.getByText('$3.49',{exact:true})).toBeVisible();
+  expect(writes).toEqual([{invoiceReference:'Synthetic exact invoice',invoiceCents:10350,varianceReason:'Verified the extra fixture hardware.'}]);
+  expect(reads).toBe(3);
+});
+
+test('390px closeout recovers an exact frozen quote without a second save',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const jobId=randomUUID(),quoteReference='Synthetic reviewed quote',quoteCents=20025;
+  let reviewedId='',reads=0;
+  const writes:string[]=[];
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path==='/work-options')return {status:200,body:{jobs:[{id:jobId,state:'dispatched'}]}};
+    if(path==='')return {status:200,body:{reviews:[]}};
+    if(method==='PUT'){
+      writes.push(path);
+      expect(body).toEqual({jobId,quoteReference,quoteCents});
+      reviewedId=path.slice(1);return {status:0,abort:true};
+    }
+    if(path==='/'+reviewedId&&method==='GET'){
+      reads++;
+      return {status:200,body:{review:{id:reviewedId,jobId,quoteReference,quoteCents,quoteAt:'2026-12-13T04:30:00.000Z',
+        invoiceReference:null,invoiceCents:null,invoiceAt:null,varianceReason:null,varianceCents:null,approvedAt:null,
+        state:'quoted',digest:'c'.repeat(64)},workAccepted:false,canReview:false}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Existing work assignment',exact:true}).selectOption(jobId);
+  await page.getByLabel('Quote reference',{exact:true}).fill(quoteReference);
+  await page.getByLabel('Quote amount (USD)',{exact:true}).fill('200.25');
+  await page.getByRole('button',{name:'Save verified quote',exact:true}).click();
+  await expect(page.getByRole('status')).toHaveText('Verified the retained quote.');
+  await expect(page.getByText('$200.25',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Record verified actual',exact:true})).toHaveCount(0);
+  expect(writes).toEqual(['/'+reviewedId]);expect(reads).toBe(1);
 });
