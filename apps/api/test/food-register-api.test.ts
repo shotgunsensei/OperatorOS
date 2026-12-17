@@ -82,14 +82,14 @@ test('Food Truck register API settles once and enforces signed-in tenant, module
     expect(await post(command, headers(outsider, id)), 404);
     const partial = expect(await post(command), 200);
     assert.deepEqual(partial, { receivedCents: 200, appliedCents: 200, changeCents: 0,
-      remainingCents: 300, version: 2, receiptId: null });
+      remainingCents: 300, version: 2, receiptId: null, drawerId: drawer, orderId: order, operationId: command.operationId });
     const final = { operationId: 'final-cash', receivedCents: 500, expectedVersion: 2 };
     const responses = await Promise.all([post(final),post(final)]);
     const [one,two] = responses.map(r => expect(r, 200));
     assert.deepEqual(one,two);
     assert.match(one.receiptId,/^[0-9a-f-]{36}$/);
     assert.deepEqual({ ...one, receiptId: null }, { receivedCents: 500, appliedCents: 300, changeCents: 200,
-      remainingCents: 0, version: 3, receiptId: null });
+      remainingCents: 0, version: 3, receiptId: null, drawerId: drawer, orderId: order, operationId: final.operationId });
     assert.equal(expect(await post({ ...final, receivedCents: 501 }), 409).code, 'CASH_REPLAY_CONFLICT');
     assert.equal(expect(await post({ ...final, operationId: 'different' }), 409).code, 'REGISTER_VERSION_CONFLICT');
     assert.equal(expect(await post({ ...final, operationId: 'already-paid', expectedVersion: 3 }), 409).code, 'REGISTER_ORDER_SETTLED');

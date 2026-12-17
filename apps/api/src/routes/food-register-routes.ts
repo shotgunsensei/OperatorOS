@@ -435,7 +435,7 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
       const result = await registerCashInDatabase(databasePool, {
         tenantId: actor.tenantContext.tenantId, actorId: actor.user.id, drawerId,
       }, { ...body.data, orderId });
-      return reply.code(200).send(result);
+      return reply.code(200).send({ ...result, drawerId, orderId, operationId: body.data.operationId });
     } catch (error) {
       if (error instanceof RegisterSettlementError) {
         const [status, guidance] = refusals[error.code];

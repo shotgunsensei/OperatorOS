@@ -3343,7 +3343,8 @@ type FoodRegisterApprovalBase={reason:string;expectedVersion:number};
 export type FoodRegisterDiscountCommand=FoodRegisterApprovalBase & ({amountCents:number}|{compLineIndex:number});
 export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:number;id:string;orderId:string;actorId:string|null;approvedAt:string;
   version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
-export interface FoodRegisterCashResult { receiptId: string | null; version: number; remainingCents: number; changeCents: number }
+export interface FoodRegisterCashResult { drawerId:string; orderId:string; operationId:string; receiptId:string|null;
+  version:number; receivedCents:number; appliedCents:number; remainingCents:number; changeCents:number }
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
 export type FoodRegisterDrawerReceiptSummary=FoodRegisterReceiptSummary&{drawerId:string;stationId:string;issuedAt:string};
 export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {

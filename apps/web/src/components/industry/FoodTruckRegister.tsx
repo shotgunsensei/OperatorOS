@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
-import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
+import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterCashResult, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
   type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup } from '@/lib/auth';
 
@@ -387,7 +387,31 @@ function OfflinePilotLink({tenant,drawer}:{tenant:string;drawer:string}) {
     {failed&&<p role="alert">Offline test drawer setup changed. Keep taking orders online until setup is confirmed.</p>}</div>;
 }
 
-type PendingCash={orderId:string;command:FoodRegisterCashCommand};
+type PendingCash={orderId:string;command:FoodRegisterCashCommand;balanceCents?:number;totalCents?:number};
+const cashInteger=(value:number)=>Number.isSafeInteger(value)&&value>=0;
+function exactCashResult(result:FoodRegisterCashResult,pending:PendingCash,drawer:string) {
+  const requested=pending.command;
+  return !!result&&result.drawerId===drawer&&result.orderId===pending.orderId&&result.operationId===requested.operationId&&
+    Number.isSafeInteger(result.version)&&result.version===requested.expectedVersion+1&&
+    result.receivedCents===requested.receivedCents&&result.receivedCents>0&&cashInteger(result.appliedCents)&&result.appliedCents>0&&
+    cashInteger(result.changeCents)&&cashInteger(result.remainingCents)&&
+    result.receivedCents-result.appliedCents===result.changeCents&&
+    Number.isSafeInteger(result.appliedCents+result.remainingCents)&&
+    (pending.balanceCents===undefined||result.appliedCents+result.remainingCents===pending.balanceCents)&&
+    (result.remainingCents===0?typeof result.receiptId==='string'&&!!result.receiptId:
+      result.receiptId===null&&result.changeCents===0);
+}
+function exactCashReceipt(receipt:FoodRegisterReceipt,result:FoodRegisterCashResult,pending:PendingCash,station:string,drawer:string){
+  if(!receipt||receipt.id!==result.receiptId||receipt.drawerId!==drawer||receipt.stationId!==station||receipt.orderId!==pending.orderId||
+    !cashInteger(receipt.totalCents)||receipt.totalCents<=0||(pending.totalCents!==undefined&&receipt.totalCents!==pending.totalCents)||
+    receipt.quote?.totalCents!==receipt.totalCents||!Array.isArray(receipt.quote.lines)||
+    !Array.isArray(receipt.tenders)||!receipt.tenders.length||
+    receipt.tenders.some(t=>!t||!cashInteger(t.receivedCents)||!cashInteger(t.appliedCents)||t.appliedCents<=0||
+      !cashInteger(t.changeCents)||t.receivedCents-t.appliedCents!==t.changeCents))return false;
+  const last=receipt.tenders.at(-1)!;
+  return last.receivedCents===result.receivedCents&&last.appliedCents===result.appliedCents&&last.changeCents===result.changeCents&&
+    receipt.tenders.reduce((sum,t)=>sum+t.appliedCents,0)===receipt.totalCents;
+}
 type Recovery={command:PendingCash|null;unreadable:boolean};
 function cashStorage(tenant:string,drawer:string) {return 'operatoros:register-cash:'+tenant+':'+drawer;}
 function loadCash(tenant:string,drawer:string):Recovery {
@@ -396,7 +420,10 @@ function loadCash(tenant:string,drawer:string):Recovery {
     if(!raw)return {command:null,unreadable:false};
     const data=JSON.parse(raw) as PendingCash;
     if(typeof data?.orderId!=='string'||typeof data.command?.operationId!=='string'||
-      !Number.isSafeInteger(data.command.expectedVersion)||!Number.isSafeInteger(data.command.receivedCents)) {
+      !Number.isSafeInteger(data.command.expectedVersion)||data.command.expectedVersion<1||
+      !cashInteger(data.command.receivedCents)||data.command.receivedCents<1||
+      (data.balanceCents!==undefined&&(!cashInteger(data.balanceCents)||data.balanceCents<1))||
+      (data.totalCents!==undefined&&(!cashInteger(data.totalCents)||data.totalCents<(data.balanceCents??1)))) {
       return {command:null,unreadable:true};
     }
     return {command:data,unreadable:false};
@@ -663,9 +690,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     setCashValue('');
   }
   async function recover(pending:PendingCash) {
+    const cannotVerify='Could not verify this exact cash result. Do not take the cash again.';
+    if(getActiveTenantId()!==tenant)throw new Error(cannotVerify);
     let result:Awaited<ReturnType<typeof api.cash>>;
     try{result=await api.cash(tenant,drawer.id,pending.orderId,pending.command);}
     catch(error){
+      if(getActiveTenantId()!==tenant)throw new Error(cannotVerify);
       const refusal=code(error);
       // These explicit app refusals occur only after checking for a committed
       // replay, so this reference cannot have posted any cash. Transport or
@@ -677,11 +707,14 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       }
       throw error;
     }
+    if(getActiveTenantId()!==tenant||!exactCashResult(result,pending,drawer.id))throw new Error(cannotVerify);
     if(result.receiptId) {
-      setReceipt(await api.receipt(tenant,drawer.id,result.receiptId));
+      const saved=await api.receipt(tenant,drawer.id,result.receiptId);
+      if(getActiveTenantId()!==tenant||!exactCashReceipt(saved,result,pending,stationId,drawer.id))throw new Error(cannotVerify);
+      setReceipt(saved);
       setTicket(null);setOrders(value=>value.filter(o=>o.id!==pending.orderId));
     } else {
-      const current=(order:FoodRegisterOrder)=>order.id===pending.orderId
+      const current=(order:FoodRegisterOrder)=>order.id===pending.orderId&&order.version<=result.version
         ?{...order,version:result.version,remainingCents:result.remainingCents}:order;
       setOrders(value=>value.map(current));
       setTicket(value=>{
@@ -702,7 +735,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setFault('A discounted ticket must be paid in one cash tender. No cash was posted.');return;
     }
     await run(async()=>{
-      const pending={orderId:ticket.id,command:{operationId:key(),expectedVersion:ticket.version,receivedCents:amount}};
+      const pending={orderId:ticket.id,balanceCents:ticket.remainingCents,totalCents:ticket.quote.totalCents,
+        command:{operationId:key(),expectedVersion:ticket.version,receivedCents:amount}};
       // Store only the cash command, not credentials, notes or receipt data.
       // Never send a new charge if a refresh would lose its retry reference.
       sessionStorage.setItem(cashStorage(tenant,drawer.id),JSON.stringify(pending));

@@ -124,7 +124,8 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  const quote={totalCents:567,taxCents:42,tipCents:0,lines:[{name:'Taco combo',variantName:'Regular at order time',quantity:1,lineCents:525,modifiers:[{name:'Beans at order time',cents:25}]}]};
  let active=false;
  let ticket:{id:string;version:number;remainingCents:number;quote:typeof quote;channel:string;voidedAt:null}|undefined;
- const commands=new Map<string,{version:number;receiptId:string|null;changeCents:number;remainingCents:number}>();
+ const commands=new Map<string,{version:number;receiptId:string|null;changeCents:number;remainingCents:number;receivedCents:number;
+   appliedCents:number;drawerId:string;orderId:string;operationId:string}>();
  let lost=false;
  let resumeReads=0;
  await page.route('**/api/modules/food-truck-ops/register/**',async r=>{
@@ -154,7 +155,8 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
      expect(expectedVersion).toBe(ticket!.version);
      const applied=Math.min(receivedCents,ticket!.remainingCents);
      ticket!.remainingCents-=applied;ticket!.version++;
-     const result={remainingCents:ticket!.remainingCents,version:ticket!.version,receiptId:ticket!.remainingCents?null:'receipt-one',changeCents:receivedCents-applied};
+     const result={remainingCents:ticket!.remainingCents,version:ticket!.version,receiptId:ticket!.remainingCents?null:'receipt-one',changeCents:receivedCents-applied,
+       drawerId:drawer.id,orderId:ticket!.id,operationId,receivedCents,appliedCents:applied};
      commands.set(operationId,result);
      if(result.receiptId&&!lost){lost=true;return r.abort();}
      return r.fulfill({json:result});
@@ -165,9 +167,10 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
    }
    if(path.endsWith('/close')){
      expect(r.request().postDataJSON()).toEqual({countedCents:3550});
-     return r.fulfill({status:201,json:{countedCents:3550,expectedCents:3567,varianceCents:-17,movementNetCents:-2000}});
+     return r.fulfill({status:201,json:{drawerId:drawer.id,closedAt:'2026-12-14T00:00:00Z',openingFloatCents:5000,appliedCashCents:567,refundedCashCents:0,
+       countedCents:3550,expectedCents:3567,varianceCents:-17,movementNetCents:-2000}});
    }
-   if(path.endsWith('/receipts/receipt-one'))return r.fulfill({json:{id:'receipt-one',orderId:ticket!.id,totalCents:567,quote,tenders:[
+   if(path.endsWith('/receipts/receipt-one'))return r.fulfill({json:{id:'receipt-one',orderId:ticket!.id,drawerId:drawer.id,stationId:'station-one',totalCents:567,quote,tenders:[
      {receivedCents:200,appliedCents:200,changeCents:0},{receivedCents:500,appliedCents:367,changeCents:133},
    ]}});
    return r.abort();

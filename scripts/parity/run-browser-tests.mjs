@@ -247,6 +247,7 @@ try {
       'e2e/food-close-held-recheck.spec.ts',
       'e2e/food-stock-count-run.spec.ts',
       'e2e/food-cash-movement-recovery.spec.ts',
+      'e2e/food-cash-result-exact.spec.ts',
       'e2e/food-pickup-slot-refresh.spec.ts',
       'e2e/permit-work-order-withdrawal.spec.ts',
       'e2e/property-maintenance-handoff-desk.spec.ts',
