@@ -1,3 +1,7 @@
+## 2026-12-17 - Church internal event opening release
+
+- CH-08 and CH-10 remain partial: phone readiness review binds exact booking, service and duty revisions and withholds a mismatched release receipt until staff check the saved record. No admission, registration, notices, physical-device or live claims.
+
 ## 2026-12-17 - HOA issue evidence receipt readback
 
 - HOA-14 partial: internal issue evidence readback is pinned to the original issue, unit, revision basis and immutable entry. No automatic retry, notice, enforcement, assessment or funds movement. Routed phone coverage is not live acceptance.

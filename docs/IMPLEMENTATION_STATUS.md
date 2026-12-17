@@ -1,3 +1,8 @@
+## 2026-12-17 - Church event opening review pins the approved room and exact duty
+
+- The internal opening release checks that the review matches the selected booking, service and duty revisions, the recorded duration and seat limit, and the desk plan. A mismatched or lost release reply no longer shows readiness or permits another submission before a fresh read of the recorded release. This does not change registration, notify anyone, or admit attendees.
+- Evidence: routed 390px readiness and reserve/registration cases 3/3 (baseline red for a different duty revision; green also withholds a wrong-room receipt and reads once before trying again). Signed disposable PostgreSQL readiness 1/1, scoped ESLint, web types and diff checks passed. No API, schema or deployment change.
+
 ## 2026-12-17 - HOA issue evidence can be verified without submitting it again
 
 - The issue desk confirms an evidence entry only for the original issue, unit, immutable evidence ID, type, reference and notes, on a revision newer than the submitted basis. An ambiguous write keeps the original form and offers a fresh read of the same issue. A wrong or absent entry cannot close the draft. The existing deliberate retry remains bound to the same request.

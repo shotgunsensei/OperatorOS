@@ -8,9 +8,21 @@ type Plan={eventVersion:number;roomReservationId:string;roomReservationVersion:n
   coverageId:string;coverageVersion:number;durationMinutes:number;verifiedSeatLimit:number;deskPlan:'primary-ready'|'alternate-desk-verified';
   adultLeadVerified:true;seatLimitVerified:true};
 type Checks={eventId:string;eventVersion:number;eventTitle:string;campus:string;timeZone:string;eventStartsAt:string;eventEndsAt:string;
-  seats:number;limit:number;room:string;openingDuty:string;coverageId:string;coverageVersion:number;deskPlan:Plan['deskPlan']};
+  seats:number;limit:number;room:string;openingDuty:string;coverageId:string;coverageVersion:number;deskPlan:Plan['deskPlan'];
+  reservationId:string;reservationVersion:number;serviceId:string;serviceVersion:number};
 type Preview={checks:Checks;digest:string};
-type Latest={id:string;checks:Checks;recordedAt:string};
+type Latest={id:string;checks:Checks;recordedAt:string;plan?:Plan};
+function matchesOpeningPlan(checks:Checks|undefined, eventId:string, plan:Plan){
+  return Boolean(checks&&checks.eventId===eventId&&checks.eventVersion===plan.eventVersion&&
+    checks.reservationId===plan.roomReservationId&&checks.reservationVersion===plan.roomReservationVersion&&
+    checks.serviceId===plan.serviceId&&checks.serviceVersion===plan.serviceVersion&&
+    checks.coverageId===plan.coverageId&&checks.coverageVersion===plan.coverageVersion&&
+    checks.limit===plan.verifiedSeatLimit&&checks.deskPlan===plan.deskPlan&&
+    Date.parse(checks.eventEndsAt)-Date.parse(checks.eventStartsAt)===plan.durationMinutes*60_000);
+}
+function sameReviewedFacts(review:Checks,saved:Checks){
+  return Object.entries(review).every(([field,value])=>saved[field as keyof Checks]===value);
+}
 type ReservePlan={releaseId:string;coverageVersion:number;candidateId:string;candidateVersion:number;reportedUnavailable:true;adultReserveVerified:true};
 type ReserveReview={eventId:string;releaseId:string;coverageId:string;coverageVersion:number;candidateLabel:string;qualificationCode:string;
   openingDuty:string;eventStartsAt:string;eventEndsAt:string;timeZone:string;digest:string};
@@ -24,6 +36,7 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
   const [checked,setChecked]=useState(false),[working,setWorking]=useState(false),[error,setError]=useState('');
   const [reserveDraft,setReserveDraft]=useState<{plan:ReservePlan;review:ReserveReview}|null>(null);
   const [reserveChecked,setReserveChecked]=useState(false);
+  const [needsReadback,setNeedsReadback]=useState(false);
   const inFlight=useRef(false);
   const eventsRooms=records.filter(row=>row.kind==='resource_reservation'&&row.status==='approved'&&
     String(row.data.date)<=String(event.data.date)&&String(row.data.resetDate||row.data.date)>=String(event.data.date)&&
@@ -50,14 +63,16 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
   async function load(){
     setLatest(null);setPreview(null);setChecked(false);setReserveDraft(null);setReserveChecked(false);
     const result=await api<{receipt:Latest|null;current:boolean;reason?:string;replacementReceipt?:ReserveReceipt|null}>('/latest');
-    if(!result.receipt){setError('There is no recorded readiness decision for this event.');return;}
-    const {checks}=result.receipt;
+    if(result.receipt===null){setNeedsReadback(false);setError('There is no recorded readiness decision for this event.');return;}
+    const checks=result.receipt?.checks;
     if(checks?.eventId!==event.id||!Number.isSafeInteger(checks.eventVersion)||checks.eventVersion<1||checks.eventVersion>event.version)
       throw new Error('The readiness receipt did not match this event. Refresh the event before reviewing.');
     setLatest({...result,receipt:result.receipt,current:result.current===true&&checks.eventVersion===event.version});
+    setNeedsReadback(false);
   }
   function propose(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
+    if(needsReadback)return;
     const f=new FormData(e.currentTarget);
     const room=eventsRooms.find(row=>row.id===f.get('room')),role=duties.find(row=>row.id===f.get('coverage'));
     const service=records.find(row=>row.kind==='service'&&row.id===role?.data.serviceId);
@@ -70,15 +85,26 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     setPreview(null);setChecked(false);
     void run(async()=>{
       const {review}=await api<{review:Preview}>('/review',plan);
-      if(review.checks.eventId!==event.id||review.checks.eventVersion!==event.version)throw new Error('The reviewed event changed.');
+      if(!matchesOpeningPlan(review?.checks,event.id,plan)||!/^([a-f0-9]{64})$/.test(review?.digest??''))
+        throw new Error('The review did not match the selected opening plan.');
       setPreview({evidence:review,plan});
     });
   }
   async function confirm(){
-    if(!preview||!checked)return;
-    const {receipt}=await api<{receipt:Latest}>('/release',{...preview.plan,expectedDigest:preview.evidence.digest,confirmed:true});
-    if(receipt.checks.eventId!==event.id||receipt.checks.eventVersion!==event.version)throw new Error('The recorded event changed.');
-    setLatest({receipt,current:true});setPreview(null);setChecked(false);
+    if(!preview||!checked||needsReadback)return;
+    setPreview(null);setChecked(false);setLatest(null);
+    try{
+      const {receipt}=await api<{receipt:Latest}>('/release',{...preview.plan,expectedDigest:preview.evidence.digest,confirmed:true});
+      const savedPlan=receipt?.plan;
+      if(!receipt?.id||!Number.isFinite(Date.parse(receipt.recordedAt))||
+        !matchesOpeningPlan(receipt.checks,event.id,preview.plan)||!sameReviewedFacts(preview.evidence.checks,receipt.checks)||
+        !savedPlan||!Object.entries(preview.plan).every(([field,value])=>savedPlan[field as keyof Plan]===value))
+        throw new Error('Unmatched opening receipt');
+      setLatest({receipt,current:true});
+    }catch{
+      setNeedsReadback(true);
+      throw new Error('Could not confirm the internal release. Check the latest recorded release before trying again.');
+    }
   }
   const currentDuty=records.find(row=>row.kind==='coverage'&&row.id===latest?.receipt.checks.coverageId&&
     row.version===latest.receipt.checks.coverageVersion&&row.status==='confirmed');
@@ -141,7 +167,7 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     {duties.length===0&&<p>No confirmed opening duty for the event date. Review the campus service staffing plan first.</p>}
     {eventsRooms.length>0&&duties.length>0&&<form aria-label="Review event opening readiness" onSubmit={propose}
       onChange={()=>{if(preview){setPreview(null);setChecked(false);}}}>
-      <fieldset aria-label="Opening readiness terms" disabled={disabled||working} style={{border:0,margin:0,padding:0,minWidth:0}}>
+      <fieldset aria-label="Opening readiness terms" disabled={disabled||working||needsReadback} style={{border:0,margin:0,padding:0,minWidth:0}}>
       <label>Exact approved room booking <select name="room" required defaultValue=""><option value="">Choose approved booking</option>
         {eventsRooms.map(row=><option key={row.id} value={row.id}>{row.title} · Booking v{row.version}</option>)}
       </select></label>

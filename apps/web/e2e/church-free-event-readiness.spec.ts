@@ -20,9 +20,10 @@ test('Phone manager reviews and records exact internal event readiness without c
     coverageId:'duty',coverageVersion:3,durationMinutes:60,verifiedSeatLimit:20,deskPlan:'alternate-desk-verified',adultLeadVerified:true,seatLimitVerified:true};
   const checks={eventId:'event',eventVersion:2,eventTitle:'Community meeting',campus:'East campus',timeZone:'America/New_York',
     eventStartsAt:'2027-12-05T15:00:00Z',eventEndsAt:'2027-12-05T16:00:00Z',seats:20,limit:20,room:'Event room',
-    openingDuty:'Opening duty',deskPlan:'alternate-desk-verified'};
-  const digest='b'.repeat(64),receipt={id:'internal-release',checks,recordedAt:'2027-12-05T14:00:00Z'};
-  let releases=0,reviews=0,current=true;
+    openingDuty:'Opening duty',reservationId:'booking',reservationVersion:2,serviceId:'service',serviceVersion:1,
+    coverageId:'duty',coverageVersion:3,deskPlan:'alternate-desk-verified'};
+  const digest='b'.repeat(64),receipt={id:'internal-release',checks,plan:expected,recordedAt:'2027-12-05T14:00:00Z'};
+  let releases=0,reviews=0,current=true,wrongReview=true,wrongRelease=true;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -40,12 +41,12 @@ test('Phone manager reviews and records exact internal event readiness without c
     const target=path+'/free-events-readiness/event';
     if(url.pathname===target+'/review'){
       expect(method).toBe('POST');expect(route.request().postDataJSON()).toEqual(expected);reviews++;
-      return route.fulfill({json:{review:{checks,digest}}});
+      return route.fulfill({json:{review:{checks:wrongReview?{...checks,coverageVersion:4}:checks,digest}}});
     }
     if(url.pathname===target+'/release'){
       expect(method).toBe('POST');expect(route.request().postDataJSON()).toEqual({...expected,expectedDigest:digest,confirmed:true});
       releases++;
-      return route.fulfill({json:{receipt},status:201});
+      return route.fulfill({json:{receipt:wrongRelease?{...receipt,checks:{...checks,room:'Other room'}}:receipt},status:201});
     }
     if(url.pathname===target+'/latest'){
       expect(method).toBe('GET');
@@ -71,6 +72,11 @@ test('Phone manager reviews and records exact internal event readiness without c
   await form.getByRole('checkbox',{name:/operational seat limit/}).check();
   await form.getByRole('button',{name:'Review exact readiness',exact:true}).click();
   const dialog=page.getByRole('region',{name:'Confirm exact internal event release'});
+  await expect(page.getByRole('alert')).toContainText('The review did not match the selected opening plan.',{timeout:3000});
+  await expect(dialog).toHaveCount(0);
+  expect(releases).toBe(0);
+  wrongReview=false;
+  await form.getByRole('button',{name:'Review exact readiness',exact:true}).click();
   await expect(dialog).toContainText('Verified alternate desk exception');
   const button=dialog.getByRole('button',{name:'Record internal readiness release',exact:true});
   await expect(button).toBeDisabled();
@@ -84,11 +90,18 @@ test('Phone manager reviews and records exact internal event readiness without c
   await expect(button).toBeDisabled();
   await dialog.getByRole('checkbox').check();
   await button.click();
+  await expect(page.getByRole('alert')).toContainText('Check the latest recorded release before trying again.');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/Readiness verified at this check/)).toHaveCount(0);
+  await expect(form.getByRole('button',{name:'Review exact readiness',exact:true})).toBeDisabled();
+  expect(releases).toBe(1);
+  wrongRelease=false;
+  await page.getByRole('button',{name:'Check latest internal release',exact:true}).click();
   await expect(page.getByText(/Readiness verified at this check.*internal-release/)).toBeVisible();
   current=false;
   await page.getByRole('button',{name:'Check latest internal release',exact:true}).click();
   await expect(page.getByText(/Earlier readiness is no longer current.*internal-release/)).toBeVisible();
   await expect(page.getByText('The opening duty changed.',{exact:true})).toBeVisible();
-  expect(reviews).toBe(2);
+  expect(reviews).toBe(3);
   expect(releases).toBe(1);
 });
