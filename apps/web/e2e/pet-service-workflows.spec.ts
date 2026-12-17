@@ -3540,3 +3540,32 @@ test('Pet manager does not report an appointment move from a mismatched saved vi
   await expect(check.getByText(/Internal move recorded:/)).toHaveCount(0);
   expect(writes).toEqual([{expectedVersion:1,data:{date,startTime:time,applyRequestReviewId:'review',applyRequestReviewVersion:1}}]);
 });
+
+test('pet manager time off shows incomplete private evidence without breaking the rest of the desk',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const worker=row('original-pass','worker_qualification','Synthetic trainer','qualified',{workerId:'first-worker-acct-0001'});
+  const another=row('other-pass','worker_qualification','Synthetic trainer','qualified',{workerId:'other-worker-acct-0002'});
+  const rows=[worker,another,row('bad-absence','worker_time_off','Synthetic time off','draft',{
+    qualificationId:worker.id,workerId:worker.data.workerId,workerLabel:worker.title,from:'2027-06-10',through:'2027-06-10',
+    privateReason:'Purpose stays in authorized manager history.',reviewCount:2,reviewVisits:'{unavailable',
+  }),row('good-absence','worker_time_off','Valid other time off','active',{
+    qualificationId:another.id,workerId:another.data.workerId,workerLabel:'Other healthy record',from:'2027-06-13',
+    through:'2027-06-13',privateReason:'Unrelated schedule note.',reviewCount:0,reviewVisits:'[]',
+  })];
+  await openFixture(page,'pet',rows,{userId:'synthetic-manager',manager:true});
+  let writes=0;
+  page.on('request',r=>{if(r.method()!=='GET'&&r.url().includes('/industry-operations'))writes++;});
+  const desk=page.getByLabel('Worker time off',{exact:true});
+  await expect(desk).toBeVisible({timeout:3500});
+  await desk.getByText('Worker time off',{exact:true}).click();
+  const bad=desk.getByRole('article',{name:'Synthetic trainer time off',exact:true});
+  await expect(bad.getByRole('alert')).toContainText('Could not verify the original scheduling evidence');
+  await expect(bad.getByRole('button',{name:'Activate time off'})).toBeDisabled();
+  await expect(bad.getByRole('button',{name:'Withdraw time off'})).toBeEnabled();
+  await expect(bad.getByText(/No open conflicts/)).toHaveCount(0);
+  await expect(desk.getByRole('article',{name:'Other healthy record time off',exact:true})).toBeVisible();
+  const qualified=desk.getByLabel('Qualified worker');
+  await expect(qualified.getByRole('option',{name:/Synthetic trainer.*0001/})).toHaveCount(1);
+  await expect(qualified.getByRole('option',{name:/Synthetic trainer.*0002/})).toHaveCount(1);
+  expect(writes).toBe(0);
+});

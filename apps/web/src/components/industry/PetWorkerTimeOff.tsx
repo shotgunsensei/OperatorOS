@@ -20,6 +20,31 @@ function minutes(value:unknown){
   return hour*60+min;
 }
 const statuses:Record<string,string>={draft:'Review required',active:'Blocked for assignments',withdrawn:'Withdrawn'};
+type Conflict={date:string;time:string;title:string;kind?:'class'};
+function exactDay(value:unknown):value is string{
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const date=new Date(value+'T00:00:00Z');
+  return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===value;
+}
+function reviewedSchedule(data:Store['records'][number]['data']):{count:number;rows:Conflict[]}|null{
+  const {from,through,fromTime,throughTime,reviewCount,reviewVisits,workerId}=data;
+  if(!exactDay(from)||!exactDay(through)||from>through||!workerId||typeof workerId!=='string'||
+    (fromTime!==undefined||throughTime!==undefined)&&
+      (from!==through||!Number.isFinite(minutes(fromTime))||!Number.isFinite(minutes(throughTime))||minutes(fromTime)>=minutes(throughTime))||
+    typeof reviewCount!=='number'||!Number.isInteger(reviewCount)||reviewCount<0||reviewCount>26||
+    typeof reviewVisits!=='string'||reviewVisits.length>16000)return null;
+  try{
+    const rows:unknown=JSON.parse(reviewVisits);
+    if(!Array.isArray(rows)||rows.length>Math.min(25,reviewCount)||(!rows.length&&reviewCount>0))return null;
+    for(const row of rows){
+      if(!row||typeof row!=='object'||!exactDay(row.date)||row.date<from||row.date>through||
+        (row.time!=='Unverified time'&&!Number.isFinite(minutes(row.time)))||typeof row.title!=='string'||!row.title.trim()||
+        (row.kind!==undefined&&row.kind!=='class'))return null;
+    }
+    return {count:reviewCount,rows};
+  }catch{return null;}
+}
+
 
 export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boolean;canWrite:boolean}){
   const [partial,setPartial]=useState(false);
@@ -27,6 +52,12 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
   if(!store.canManage)return null;
   const roster=store.records.filter(row=>row.kind==='worker_qualification');
   const qualifying=roster.filter(row=>row.status==='qualified');
+  const candidateLabels=new Map<string,number>();
+  for(const row of qualifying){
+    const label=row.title.trim().toLocaleLowerCase();
+    candidateLabels.set(label,(candidateLabels.get(label)??0)+1);
+  }
+
   const periods=store.records.filter(row=>row.kind==='worker_time_off');
   const workerLabels=new Map<string,string>();
   for(const {data} of periods){
@@ -56,7 +87,8 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
     <p>Record all-day dates or a one-day time window against the worker’s account. Times follow the local appointment calendar. Preview includes assigned bookings and confirmed classes. Resolve booked visits or use class staffing to replace or release overlapping class assignments before activating. This does not apply to visits booked only with a typed staff name.</p>
     {canWrite&&qualifying.length>0&&<form aria-label="Review worker time off" style={css.fields} onSubmit={event=>void preview(event)}>
       <label style={css.label}>Qualified worker<select name="qualification" style={css.input} required defaultValue="">
-        <option value="">Choose a worker</option>{qualifying.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
+        <option value="">Choose a worker</option>{qualifying.map(row=><option key={row.id} value={row.id}>{row.title}{(candidateLabels.get(row.title.trim().toLocaleLowerCase())??0)>1?
+          ' · account ending '+String(row.data.workerId??'').slice(-8):''}</option>)}
       </select></label>
       <label style={css.label}>First day off<input type="date" name="from" style={css.input} required/></label>
       <label><input type="checkbox" checked={partial} onChange={event=>setPartial(event.target.checked)}/> Block part of one day</label>
@@ -92,22 +124,25 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
         return !Number.isFinite(start)||!Number.isFinite(end)||
           start<minutes(period.data.throughTime)&&end>minutes(period.data.fromTime);
       });
-      const previewList=JSON.parse(String(period.data.reviewVisits)) as {date:string;time:string;title:string;kind?:'class'}[];
+      const reviewed=reviewedSchedule(period.data);
+      const previewList=reviewed?.rows??[];
       return <article key={period.id} aria-label={String(period.data.workerLabel)+' time off'} style={css.panel}>
         <strong>{period.data.workerLabel} · {period.data.from}
           {period.data.fromTime?' · '+period.data.fromTime+'–'+period.data.throughTime+' local':' to '+period.data.through}
           {' · '}{statuses[period.status]}</strong>
-        <details><summary>Private note and original review ({Number(period.data.reviewCount)>25?'25+':period.data.reviewCount})</summary>
+        {!reviewed&&<p role="alert">Could not verify the original scheduling evidence. {period.status==='draft'?
+          'Keep this period inactive and review a new one if needed.':'The recorded status is unchanged.'}</p>}
+        <details><summary>Private note and original review ({reviewed?(reviewed.count>25?'25+':reviewed.count):'unverified'})</summary>
           <p>{period.data.privateReason}</p>
-          {previewList.length<Number(period.data.reviewCount)&&<p>Showing the first {previewList.length} conflicts from the original review.</p>}
+          {reviewed&&previewList.length<reviewed.count&&<p>Showing the first {previewList.length} conflicts from the original review.</p>}
           {previewList.length>0&&<ul>{previewList.map((entry,index)=><li key={index}>{entry.date} · {entry.time} · {entry.kind==='class'?'Confirmed class: ':''}{entry.title}</li>)}</ul>}
         </details>
-        {period.status==='draft'&&<div aria-label="Current assigned visit conflicts">
+        {period.status==='draft'&&reviewed&&<div aria-label="Current assigned visit conflicts">
           {activeAssignment.length?<ul>{activeAssignment.map(visit=><li key={visit.id}>{visit.data.date} · {visit.data.startTime} · {visit.title}</li>)}</ul>
             :<p>No open conflicts in the currently loaded agenda. The server rechecks visits and confirmed class staffing before activation.</p>}
         </div>}
         {canWrite&&<div style={css.buttons}>
-          {period.status==='draft'&&<button type="button" style={buttonStyles.primary} disabled={!ready||activeAssignment.length>0}
+          {period.status==='draft'&&<button type="button" style={buttonStyles.primary} disabled={!ready||!reviewed||activeAssignment.length>0}
             onClick={()=>void store.update(period,{status:'active'}).catch(()=>{})}>Activate time off</button>}
           {period.status!=='withdrawn'&&<button type="button" style={buttonStyles.secondary} disabled={!ready}
             onClick={()=>void store.update(period,{status:'withdrawn'}).catch(()=>{})}>Withdraw time off</button>}
