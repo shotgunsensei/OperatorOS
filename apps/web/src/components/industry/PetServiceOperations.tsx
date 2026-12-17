@@ -352,7 +352,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
       row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
     if(editingVisible||!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
-    setEditing(null);setDay(date);setAgendaRange('day');setShowRecorded(true);setFinishingOnly(false);setAgendaStaff('');setAgendaPet('');
+    setEditing(null);setDay(date);setAgendaRange('day');setShowRecorded(true);setFinishingOnly(false);setAgendaStaff('');setAgendaPet('');setAgendaSearch('');
     setInspecting({id,version,roomId,date});
   }
   useEffect(()=>{
