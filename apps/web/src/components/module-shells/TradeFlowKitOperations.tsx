@@ -396,10 +396,10 @@ export default function TradeFlowKitOperations({
   return (
     <section id="tradeflowkit-operations" className="tfk-panel tfk-ops" data-testid="tradeflowkit-operations" data-view={view} tabIndex={-1}>
       <style>{css}</style>
-      <header className="tfk-ops-head">
-        <div><span>{view === 'dashboard' ? 'Live operations' : 'Field operations'}</span><h2>{view === 'dashboard' ? 'Operations at a glance' : 'Jobs, tasks, assignments, and cash position'}</h2><p>{view === 'dashboard' ? 'These totals are calculated from this organization’s saved service and revenue records.' : 'Keep current work, team ownership, delivery status, and cash position visible in one place.'}</p></div>
+      {view !== 'dashboard' && <header className="tfk-ops-head">
+        <div><span>Field operations</span><h2>Jobs, tasks, assignments, and cash position</h2><p>Keep current work, team ownership, delivery status, and cash position visible in one place.</p></div>
         <div className="tfk-ops-actions"><a href="/api/modules/tradeflowkit/exports/customers.csv">Customers CSV</a><a href="/api/modules/tradeflowkit/exports/invoices.csv">Invoices CSV</a><a href="/api/modules/tradeflowkit/exports/payments.csv">Payments CSV</a><button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button></div>
-      </header>
+      </header>}
 
       {view === 'dashboard' && (
         <>
@@ -416,6 +416,9 @@ export default function TradeFlowKitOperations({
                   hrefFor={href => `${routePrefix}${href}`}
                 />
                 </>}
+          </div>
+          <div className="tfk-ops-actions tfk-dashboard-refresh">
+            <button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button>
           </div>
           {!loading && !error && selectedJob && (
             <CoreSuiteSection title="Prepare proof of completed work" description="Review a connected field-proof package for your selected job.">
@@ -697,9 +700,8 @@ const css = `
   .tfk-ops[data-view="jobs"] :is(.tfk-accounting-exports,.tfk-settings),
   .tfk-ops[data-view="settings"] :is(.tfk-ops-head,.tfk-ops-metrics,.tfk-accounting-exports,.tfk-ops-toolbar,.tfk-saved-views,.tfk-bulk-bar,.tfk-ops-layout,.tfk-ops-state) { display:none!important; }
   .tfk-ops[data-view="settings"] { padding:18px; }
-  .tfk-ops[data-view="dashboard"] .tfk-ops-actions a { display:none; }
-  .tfk-ops[data-view="dashboard"] .tfk-ops-head > div:first-child { display:none; }
-  .tfk-ops[data-view="dashboard"] .tfk-ops-head { justify-content:flex-end; margin-bottom:12px; }
+  .tfk-dashboard-refresh { margin-block: 12px; }
+  .tfk-dashboard-refresh button { display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:8px 12px; cursor:pointer; }
   .tfk-ops[data-view="dashboard"] { border:0; padding:0; background:transparent; }
   @media(max-width:960px){.tfk-ops-metrics{grid-template-columns:repeat(3,1fr)}.tfk-settings{grid-template-columns:repeat(2,1fr)}.tfk-settings>div{grid-column:1/-1}.tfk-settings button{grid-column:auto}}
   @media(max-width:700px){.tfk-ops-head{display:grid}.tfk-ops-toolbar,.tfk-ops-layout,.tfk-bulk-bar{grid-template-columns:1fr}.tfk-saved-views form{grid-template-columns:auto minmax(0,1fr)}.tfk-saved-views form button{grid-column:1/-1}.tfk-ops-layout aside{display:flex;overflow:auto}.tfk-job-choice{min-width:220px}.tfk-ops-layout aside button{min-width:190px}.tfk-task-title{display:grid}.tfk-task-form,.tfk-editor-grid,.tfk-editor-grid.task{grid-template-columns:1fr}.tfk-task{grid-template-columns:auto minmax(0,1fr)}.tfk-task>.tfk-record-actions{grid-column:1/-1}.tfk-settings{grid-template-columns:1fr}.tfk-ops-metrics{grid-template-columns:repeat(2,1fr)}.tfk-workday-slot,.tfk-workday-loading{min-height:820px}}

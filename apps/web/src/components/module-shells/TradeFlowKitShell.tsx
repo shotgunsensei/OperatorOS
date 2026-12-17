@@ -403,6 +403,9 @@ export default function TradeFlowKitShell({ routePath, contextualMessenger }: Tr
       classNames={shellClasses}
       mobileNavigation="bottom"
       collapsibleNavigation
+      primaryContent={route.screen === 'dashboard' && hasTenantContext && adapter.tenantId ? (
+        <TradeFlowKitOperations tenantKey={adapter.tenantId} canWrite={canWriteModule} canManage={canManageModule} view="dashboard" routePrefix={hrefFor('')} />
+      ) : undefined}
       workflow={hasTenantContext ? <CoreSuiteJourney moduleId="tradeflowkit" path={`/${route.screen}`} hrefFor={hrefFor} /> : undefined}
       mobileItemIds={TRADEFLOWKIT_MOBILE_ROUTE_IDS}
       testId="tradeflowkit-module-shell"
@@ -443,7 +446,6 @@ function TradeFlowKitScreen({
 }: RouteState & { tenantKey: string; canWrite: boolean; canManage: boolean; hrefFor: (href: string) => string }) {
   if (screen === 'dashboard') {
     return <>
-      <TradeFlowKitOperations tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="dashboard" routePrefix={hrefFor('')} />
       <TradeFlowKitGlobalSearch tenantKey={tenantKey} hrefFor={hrefFor} />
       <CoreSuiteSection title="Workspace tools" description="Sales, work management, payments, and reporting.">
       <div className={styles.dashboardGrid} aria-label="TradeFlowKit active workflows">
