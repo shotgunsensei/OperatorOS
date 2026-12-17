@@ -6,6 +6,9 @@ export interface AppIdentity {
   stroke: string;
   /** Full-width original spot artwork, not a stretched launcher icon. */
   artwork: string;
+  /** Editorial art for app entry and discovery, not instruction or screenshots. */
+  hero: string;
+  thumbnail: string;
   secondary: string;
   displayFont: string;
   motif: string;
@@ -20,9 +23,34 @@ const displayFonts = {
   rounded: "ui-rounded, 'Trebuchet MS', system-ui, sans-serif",
 } as const;
 
+const editorialMarks = new Set([
+  'calculator',
+  'church-ops',
+  'consignment',
+  'documents',
+  'fieldnode',
+  'food-truck-ops',
+  'hoa-property-management',
+  'kage',
+  'lunch-break',
+  'neon-racer',
+  'ninja-daw',
+  'notes',
+  'officeexit',
+  'outcall',
+  'permit-warranty',
+  'pet-service-manager',
+  'roaming-garden',
+  'scrapshift',
+  'sheets',
+  'vendortrust',
+]);
+
 const identity = (accent: string, canvas: string, src: string,
   key: string, secondary: string, face: keyof typeof displayFonts, motif: string): AppIdentity =>
-  Object.freeze({ accent, canvas, src, stroke: accent + '70', artwork: '/app-art/' + key + '.svg',
+  Object.freeze({ accent, canvas, src: editorialMarks.has(key) ? '/app-brand/' + key + '-mark.svg' : src,
+    stroke: accent + '70', artwork: '/app-art/' + key + '.svg',
+    hero: '/app-brand/' + key + '-hero.webp', thumbnail: '/app-brand/' + key + '-thumbnail.webp',
     secondary, displayFont: displayFonts[face], motif });
 
 export const APP_IDENTITIES: Readonly<Record<string, AppIdentity>> = Object.freeze({
@@ -57,6 +85,7 @@ export const APP_IDENTITIES: Readonly<Record<string, AppIdentity>> = Object.free
   "scrapshift": identity('#ffb66d', '#422b24', '/app-logos/scrapshift.svg', 'scrapshift', '#a9bb9d', 'compressed', 'tread'),
   "roaming-garden": identity('#a8eb9d', '#263925', '/app-logos/roaming-garden.svg', 'roaming-garden', '#f0d397', 'editorial', 'contour'),
   "neon-racer": identity('#f689ed', '#2c2251', '/app-logos/neon-racer.svg', 'neon-racer', '#80ddf3', 'compressed', 'pulse'),
+  "ninja-daw": identity('#a3bfff', '#222238', '/app-brand/ninja-daw-mark.svg', 'ninja-daw', '#eeb6e3', 'technical', 'pulse'),
   "kage": identity('#ffa6a0', '#471e32', '/app-logos/kage.svg', 'kage', '#d6b8da', 'compressed', 'signal'),
 });
 

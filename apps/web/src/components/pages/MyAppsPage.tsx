@@ -1361,7 +1361,7 @@ function ModuleCard({
   canStartCheckout: boolean;
   canViewBilling: boolean;
 }) {
-  const image = marketingBySlug.get(card.registry.slug)?.imageSrc;
+  const image = getAppIdentity(card.registry.slug)?.thumbnail ?? marketingBySlug.get(card.registry.slug)?.imageSrc;
   const identity = getAppIdentity(card.registry.slug);
   const actionButton = renderActionButton({ card, onLaunch, onNavigate, canStartCheckout, canViewBilling });
 

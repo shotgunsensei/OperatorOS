@@ -55,8 +55,11 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.hostname !== 'industry.invalid') return route.abort();
-    if (/^\/(?:app-logos|app-art)\/[a-z-]+\.svg$/.test(url.pathname)) {
+    if (/^\/(?:app-logos|app-art|app-brand)\/[a-z-]+\.svg$/.test(url.pathname)) {
       return route.fulfill({ body: readFileSync(resolve(web, 'public' + url.pathname)), contentType: 'image/svg+xml' });
+    }
+    if (/^\/app-brand\/[a-z-]+-hero\.webp$/.test(url.pathname)) {
+      return route.fulfill({ body: readFileSync(resolve(web, 'public' + url.pathname)), contentType: 'image/webp' });
     }
     if (url.pathname === '/app/apps/' + slug) return route.fulfill({
       contentType: 'text/html',
@@ -82,7 +85,7 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
   const main = page.locator('main[data-industry]');
   await expect(main).toHaveAttribute('data-industry', slug);
   await expect.poll(() => main.locator('img').first().evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
-  const artwork = main.locator('header img[src="/app-art/' + slug + '.svg"]');
+  const artwork = main.locator('header img[src="/app-brand/' + slug + '-hero.webp"]');
   await expect.poll(() => artwork.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
   const hero = main.locator(':scope > header');
   await expect.poll(() => hero.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(205);
@@ -218,7 +221,7 @@ test('consignment manager downloads one consignor’s outstanding and recorded s
   await page.getByRole('button',{name:'Open settlements for Apple Workshop'}).click();
   await expect(page.getByText('$9.30 owed across 1 visible sales')).toBeVisible();
   await expect(page.getByText('Birch stool')).toHaveCount(0);
-  const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download settlement summary'}).click()]);
+  const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download current settlement summary',exact:true}).click()]);
   const body=readFileSync((await file.path())!,'utf8');
   expect(body).toContain('OUTSTANDING: $9.30');
   expect(body).toContain('Stoneware mug');
@@ -227,7 +230,7 @@ test('consignment manager downloads one consignor’s outstanding and recorded s
   expect(body).not.toMatch(/Beech Workshop|Birch stool/);
   await page.getByLabel('Show settlements for').selectOption('');
   await expect(page.getByText('Birch stool')).toBeVisible();
-  await expect(page.getByRole('button',{name:'Download settlement summary'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Download current settlement summary',exact:true})).toHaveCount(0);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 

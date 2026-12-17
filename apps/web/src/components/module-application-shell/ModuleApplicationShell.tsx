@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import * as Dialog from '@radix-ui/react-dialog';
+import { getAppIdentity } from '@/lib/app-logos';
 import ModulePageGuide from '@/components/module-shells/ModulePageGuide';
 import ModuleWorkflowJourney from '@/components/module-shells/ModuleWorkflowJourney';
 import { MODULE_WORKFLOW_JOURNEYS } from '@/lib/module-workflow-journey';
@@ -173,6 +174,11 @@ export default function ModuleApplicationShell<Capability extends string = strin
   const collapsibleNavigation = props.collapsibleNavigation ?? Object.hasOwn(MODULE_WORKFLOW_JOURNEYS, moduleSlug);
   const useDrawer = mobileMode === 'drawer' || collapsibleNavigation;
   const allItems = useMemo(() => props.navigation.flatMap(group => group.items), [props.navigation]);
+  const overviewRoute = allItems.find(item => item.status !== 'disabled' && canAccessModuleRoute(item, access));
+  // Keep subordinate work surfaces free of masthead art, and don't mask missing/forbidden routes.
+  const hero = effectiveState === 'ready' && !!currentRoute && currentRoute.id === overviewRoute?.id &&
+    normalizeModulePath(props.currentPath) === normalizeModulePath(currentRoute.canonicalPath) &&
+    moduleSlug !== 'torqueshed' ? getAppIdentity(moduleSlug)?.hero : undefined;
   const canFilter = allItems.length > 7;
   useEffect(() => {
     if (!canFilter) setFilter(previous => previous.value ? { ...previous, value: '' } : previous);
@@ -414,6 +420,7 @@ export default function ModuleApplicationShell<Capability extends string = strin
               </div>
               {props.page.actions}
             </header>
+            {hero && <div className={styles.brandHero}><img src={hero} alt="" width={768} height={432} loading="lazy" decoding="async" /></div>}
             {effectiveState === 'ready' && <ModulePageGuide moduleSlug={props.helpModuleSlug ?? props.moduleId} routePath={props.currentPath} />}
             {effectiveState === 'ready' && (props.workflow ?? <ModuleWorkflowJourney moduleSlug={moduleSlug} path={props.currentPath} routes={allItems.filter(item => item.status !== 'disabled' && canAccessModuleRoute(item, access))} />)}
             {stateContent && StateIcon ? (

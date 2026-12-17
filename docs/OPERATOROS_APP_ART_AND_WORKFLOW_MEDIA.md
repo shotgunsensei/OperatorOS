@@ -1,0 +1,5 @@
+# App identity and instructional media
+
+The app identity registry maps 33 products to a distinct 16:9 editorial hero, a separately optimized discovery thumbnail, and a compact local mark. TradeFlowKit and TechDeck retain their established marks. Pool Hall retains assets for its direct route, not a Secondary Modules entry. The assets are original brand illustrations, not product screenshots. Images are decorative where adjacent headings already identify the product. Hero and thumbnail byte budgets are checked in tests.
+
+Keep artwork out of repetitive detail screens. On an entry screen, place the next action before introductory media. Keep screenshots and short demonstrations separate from marketing artwork: use actual screens captured with synthetic records, add captions or a transcript, avoid autoplay, and never imply that a practice screen is a live provider action. Suggested first captures: TradeFlowKit dispatch to invoice, TechDeck runbook opened from ScriptOps, CallCommand rehearsal, OutCall practice callback, and SnapProofOS template to mobile evidence. No videos are shipped by this change.

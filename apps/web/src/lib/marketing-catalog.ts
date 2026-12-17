@@ -12,6 +12,7 @@
  */
 
 import { brand } from './brand';
+import { getAppIdentity } from './app-logos';
 import {
   getModuleProductValue,
   MODULE_CATALOG,
@@ -137,7 +138,7 @@ export const MARKETING_MODULES: readonly MarketingModule[] = SOURCE.slice()
       outcome: productValue.promise,
       audience: productValue.buyer,
       solves: productValue.firstUsefulResult,
-      imageSrc: IMAGE_SRC[entry.slug],
+      imageSrc: getAppIdentity(entry.slug)?.thumbnail ?? IMAGE_SRC[entry.slug],
       status: statusFor(entry),
       source: entry,
     };

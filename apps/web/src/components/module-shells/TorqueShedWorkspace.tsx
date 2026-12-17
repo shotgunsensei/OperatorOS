@@ -1254,7 +1254,7 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
       <article style={{ ...cardStyle, gridColumn: '1 / -1', overflow: 'hidden', padding: 0 }}>
         <div style={{
           minHeight: 250, padding: 'clamp(20px, 5vw, 56px)', display: 'grid', alignContent: 'end',
-          background: 'linear-gradient(90deg,rgba(8,10,12,.97),rgba(8,10,12,.84) 52%,rgba(8,10,12,.57)), url("/media/operatoros/module-torqueshed.jpg") center 52% / cover',
+          background: 'linear-gradient(90deg,rgba(8,10,12,.97),rgba(8,10,12,.84) 52%,rgba(8,10,12,.57)), url("/app-brand/torqueshed-hero.webp") center 52% / cover',
           borderTop: `5px solid ${garageStyle.accent}`,
         }}>
           <p style={{ margin: 0, color: garageStyle.accent, letterSpacing: '.16em', fontWeight: 900 }}>TORQUESHED GARAGE</p>

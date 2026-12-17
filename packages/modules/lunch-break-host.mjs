@@ -14,6 +14,7 @@ export function lunchBreakHostPathAllowed(method, pathname) {
     pathname === LUNCH_BREAK_PATH ||
     pathname === '/brand/operatoros-mark.png' ||
     pathname === '/favicon.ico' ||
+    pathname === '/app-brand/ninja-daw-thumbnail.webp' ||
     /^\/lunch-break\/(?:pool-hall|kage)\.webp$/.test(pathname) ||
     /^\/lunch-break\/(?:scrapshift|roaming-garden|neon-racer)\.jpg$/.test(pathname) ||
     /^\/_next\/static\/[A-Za-z0-9_./%-]+$/.test(pathname)
