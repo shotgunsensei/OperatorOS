@@ -4,12 +4,25 @@ import {getActiveTenantId} from '@/lib/auth';
 import {estimateDollarsToCents} from './field-service-reports';
 
 type Bid={reference:string;amountCents:number;scope:string;exclusions:string;spreadCents:number};
-type List={estimateVersion:number;reviews:{id:string;recordedAt:string;trade:string;note:string;bids:Bid[]}[];hasEarlier:boolean};
+type Review={id:string;recordedAt:string;projectId:string;estimateId:string;estimateVersion:number;trade:string;note:string;bids:Bid[]};
+type List={estimateVersion:number;reviews:Review[];hasEarlier:boolean};
+type Submitted={estimateVersion:number;trade:string;note:string;confirmedReceived:boolean;bids:Omit<Bid,'spreadCents'>[];requestId:string};
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
 class BidRequestFailure extends Error {
   constructor(readonly status:number,message:string){super(message);}
 }
 const layout={display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere' as const};
+function exactReview(row:Review|undefined,submitted:Submitted,projectId:string,estimateId:string):row is Review{
+  if(!row||typeof row.id!=='string'||!row.id.trim()||typeof row.recordedAt!=='string'||!Number.isFinite(Date.parse(row.recordedAt))||
+    row.projectId!==projectId||row.estimateId!==estimateId||row.estimateVersion!==submitted.estimateVersion||
+    row.trade!==submitted.trade||row.note!==submitted.note||!Array.isArray(row.bids)||row.bids.length!==submitted.bids.length)return false;
+  const lowest=Math.min(...submitted.bids.map(bid=>bid.amountCents));
+  return row.bids.every((bid,i)=>{
+    const expected=submitted.bids[i];
+    return bid&&bid.reference===expected.reference.normalize('NFKC').trim()&&bid.amountCents===expected.amountCents&&
+      bid.scope===expected.scope&&bid.exclusions===expected.exclusions&&bid.spreadCents===expected.amountCents-lowest;
+  });
+}
 
 export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWrite}:{
   tenantId:string;projectId:string;estimateId:string;canWrite:boolean;
@@ -17,7 +30,7 @@ export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWr
   const [entryCount,setEntryCount]=useState(2),[ledger,setLedger]=useState<List|null>(null);
   const [message,setMessage]=useState(''),[error,setError]=useState(''),[working,setWorking]=useState(false);
   const [awaitingReceipt,setAwaitingReceipt]=useState(false);
-  const pending=useRef(false),retry=useRef<object>();
+  const pending=useRef(false),retry=useRef<Submitted>();
   const api='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/estimates/'+encodeURIComponent(estimateId)+'/cost-controls/bid-reviews';
   async function request<T>(body?:object):Promise<T>{
     if(getActiveTenantId()!==tenantId)throw new Error('Choose the original organization again.');
@@ -40,8 +53,9 @@ export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWr
     if(getActiveTenantId()!==tenantId)throw new Error('The organization changed. Return to the original organization before retrying.');
     let id:string;
     try{
-      const saved=await request<{review:{id:string}}>(retry.current);
-      if(typeof saved?.review?.id!=='string'||!saved.review.id)throw new Error('No confirmed receipt was returned.');
+      const submitted=retry.current;
+      const saved=await request<{review:Review}>(submitted);
+      if(!exactReview(saved?.review,submitted,projectId,estimateId))throw new Error('No exact confirmed receipt was returned.');
       id=saved.review.id;
     }catch(e){
       if(e instanceof BidRequestFailure&&[400,401,403,404,409].includes(e.status)){

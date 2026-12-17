@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-test('390px manager seals a private trade quote review and reopens the exact spread',async({page})=>{
+for(const response of ['lost','wrong-estimate','wrong-spread'] as const)test('390px manager verifies the exact private trade quote receipt after a '+response+' response',async({page})=>{
   const origin='https://desk.invalid',tenant='permit-bid-fixture';
   const bundle=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import {createRoot} from 'react-dom/client';
@@ -12,7 +12,7 @@ test('390px manager seals a private trade quote review and reopens the exact spr
   `},bundle:true,write:false,outfile:'bid-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
-  let saved:unknown, firstPayload:unknown;
+  let saved:Record<string,unknown>, firstPayload:unknown;
   let posts=0,failReload=false;
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
@@ -29,9 +29,12 @@ test('390px manager seals a private trade quote review and reopens the exact spr
       posts++;
       if(posts===2){expect(data).toEqual(firstPayload);failReload=true;return route.fulfill({json:{review:saved}});}
       firstPayload=data;
-      saved={...data,id:'sealed-review',recordedAt:'2026-12-14T00:00:00Z',
+      saved={...data,id:'sealed-review',projectId:'job',estimateId:'estimate',recordedAt:'2026-12-14T00:00:00Z',
         bids:data.bids.map((bid:{amountCents:number})=>({...bid,spreadCents:bid.amountCents-29000}))};
-      return route.abort('failed');
+      if(response==='lost')return route.abort('failed');
+      const incorrect=response==='wrong-estimate'?{...saved,estimateId:'unrelated-estimate'}:
+        {...saved,bids:data.bids.map((bid:{amountCents:number})=>({...bid,spreadCents:0}))};
+      return route.fulfill({json:{review:incorrect}});
     }
     if(failReload){failReload=false;return route.abort('failed');}
     return route.fulfill({json:{estimateVersion:7,reviews:saved?[saved]:[],hasEarlier:false}});
@@ -52,7 +55,8 @@ test('390px manager seals a private trade quote review and reopens the exact spr
   await page.getByLabel('Scope and exclusions review').fill('Compared the quoted exclusions.');
   await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'Seal internal bid comparison'}).click();
-  await expect(page.getByRole('alert')).toContainText('The comparison may already be saved');
+  await expect(page.getByRole('alert')).toContainText('The comparison may already be saved',{timeout:3500});
+  await expect(page.getByText('Internal comparison recorded: sealed-review')).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Seal internal bid comparison'})).toHaveCount(0);
   await page.evaluate(()=>localStorage.setItem('activeTenantId','other-org'));
   await page.getByRole('button',{name:'Retry the same comparison'}).click();
