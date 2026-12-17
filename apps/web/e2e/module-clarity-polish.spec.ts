@@ -2,14 +2,14 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { establishParitySession } from './parity-auth';
+import { establishParitySession, parityLoopbackOrigin } from './parity-auth';
 import { HELP_GUIDES, MODULE_HELP_GUIDE_IDS } from '../src/lib/help';
 
 // Axe creates temporary pages for each scan. Keep the explicit screenshots,
 // per-route findings and failure traces without recording hundreds of videos.
 test.use({ video: 'off' });
 
-const WEB = process.env.E2E_PRODUCTION_HOSTS === '1' ? 'https://127.0.0.1' : (process.env.E2E_WEB_URL ?? 'http://127.0.0.1:5000');
+const WEB = process.env.E2E_PRODUCTION_HOSTS === '1' ? parityLoopbackOrigin() : (process.env.E2E_WEB_URL ?? 'http://127.0.0.1:5000');
 const contracts = JSON.parse(readFileSync(resolve(process.cwd(), '../../docs/parity/visual-contracts.json'), 'utf8')) as { modules: Array<{ moduleSlug: string; moduleName: string; criticalRoute: string }> };
 const artifacts = resolve(process.cwd(), '../../build/module-polish');
 
