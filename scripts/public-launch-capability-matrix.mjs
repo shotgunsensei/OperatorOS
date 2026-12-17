@@ -91,7 +91,7 @@ const moduleRouteOwners = [
   ['ninja-pool-hall', 'ninja-pool-hall'], ['brandforgeos', 'brandforgeos'],
   ['snapproofos', 'snapproofos'], ['studyforge', 'studyforge-ai'],
   ['ninja-launch-kit', 'ninja-launch-kit'], ['callcommand', 'callcommand-ai'],
-  ['ninjamation', 'ninjamation'], ['outcall', 'outcall'],
+  ['ninjamation', 'ninjamation'], ['outcall', 'outcall'], ['fieldnode', 'fieldnode'],
 ];
 function moduleOwnerFrom(value) {
   const normalized = value.toLowerCase();
@@ -208,6 +208,20 @@ function discover() {
 const placeholderPattern = /\bTODO\b|\bFIXME\b|\bHACK\b|\bXXX\b|placeholder|coming soon|not implemented|unsupported|temporary|\bdemo\b|\bsample\b|\bmock\b|\bstub\b|skeleton|\bdisabled\b|\b501\b|MODULE_UNAVAILABLE|throw new Error|console\.log|test adapter/giu;
 function classifyPlaceholder(path, text, match) {
   const term = match.toLowerCase();
+  const isPlannedCatalogLabel=(path==='apps/web/src/app/apps/page.tsx' &&
+    (text.includes('planned applications stay marked coming soon') ||
+      text.includes("label: 'Coming soon'") || /aria-label=.*Coming soon/.test(text))) ||
+    (path==='apps/web/src/components/pages/AppsPage.tsx' &&
+      (text.includes("coming_soon:") || text.includes('>Coming soon</button>')));
+  if(term==='coming soon'&&isPlannedCatalogLabel) {
+    return { classification:'planned-module-boundary',status:'APPROVED_PRODUCT_BOUNDARY',rationale:'This label identifies an unavailable future catalog entry and cannot launch or buy it.' };
+  }
+  if(term==='not implemented'&&path==='apps/api/src/lib/tenant-entitlements.ts'&&text.trim().startsWith('// support-role branch. Sales and license issuance are not implemented')) {
+    return { classification:'reserved-commercial-boundary',status:'APPROVED_PRODUCT_BOUNDARY',rationale:'The comment describes intentional denial for reserved independent tools, not a promised live path.' };
+  }
+  if(term==='501'&&path==='apps/api/src/generated/faultlinelab-source-catalog.ts'&&text.startsWith('export const FAULTLINELAB_COMPILED_MANIFEST = JSON.parse(')) {
+    return { classification:'generated-manifest-literal',status:'APPROVED_PRODUCT_BOUNDARY',rationale:'A numeric token inside a generated JSON data literal is not executable Not Implemented HTTP response code.' };
+  }
   if (/TODO|FIXME|HACK|XXX/u.test(match) && !/['"`]todo['"`]|todoTasks|\btodo:/u.test(text)) {
     return { classification: 'unfinished-marker', status: 'FIX_NOW', rationale: 'Unresolved engineering marker in active source.' };
   }
