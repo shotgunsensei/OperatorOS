@@ -10,6 +10,7 @@ type Agenda={date:string;appointments:Row[];unverified:number};
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const instant=(value:unknown):value is string=>typeof value==='string'&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 const stamp=(value:string)=>value.slice(0,16).replace('T',' ');
+const searchText=(value:string)=>value.normalize('NFKC').toLowerCase().trim();
 function provenAgenda(value:unknown,date:string):value is Agenda{
   if(!value||typeof value!=='object')return false;
   const {date:actual,appointments,unverified}=value as Agenda;
@@ -48,6 +49,8 @@ function CrewAgenda({tenantId}:{tenantId:string}){
   const [date,setDate]=useState(()=>new Date().toISOString().slice(0,10)),[agenda,setAgenda]=useState<Agenda>();
   const [working,setWorking]=useState(false),[error,setError]=useState('');
   const [reviewOnly,setReviewOnly]=useState(false);
+  const [query,setQuery]=useState('');
+  const searchInput=useRef<HTMLInputElement>(null);
   const [shiftStart,setShiftStart]=useState(''),[shiftEnd,setShiftEnd]=useState('');
   const [throughMidnight,setThroughMidnight]=useState(false);
   const clearShift=()=>{setShiftStart('');setShiftEnd('');setThroughMidnight(false);};
@@ -62,8 +65,12 @@ function CrewAgenda({tenantId}:{tenantId:string}){
   // An unverified assignee is a review signal, not proof that a job has no crew.
   const needsReview=appointments.filter(row=>row.status==='field_blocked'||row.worker===null);
   const reviewed=reviewOnly?needsReview:appointments;
-  const visible=shiftError?[]:shiftActive?reviewed.filter(row=>
-    Date.parse(row.startsAt)<shiftTo&&Date.parse(row.endsAt)>shiftFrom):reviewed;
+  const terms=searchText(query).split(/\s+/).filter(Boolean);
+  const visible=shiftError?[]:reviewed.filter(row=>{
+    if(shiftActive&&(Date.parse(row.startsAt)>=shiftTo||Date.parse(row.endsAt)<=shiftFrom))return false;
+    const names=searchText(row.project+' '+row.milestone);
+    return terms.every(term=>names.includes(term));
+  });
   const active=useRef<AbortController|null>(null);
   const [exporting,setExporting]=useState(false);
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
@@ -106,14 +113,20 @@ function CrewAgenda({tenantId}:{tenantId:string}){
     <p>Review saved crew appointments for one UTC day, including shifts that started the day before. Blocked work stays visible; this does not confirm availability or change an appointment.</p>
     <form onSubmit={load} style={{display:'grid',gap:space.sm,justifyItems:'start'}}>
       <label>Crew date (UTC) <input type="date" min="2000-01-01" max="2099-12-31" value={date} required disabled={working||exporting}
-        onChange={event=>{setDate(event.currentTarget.value);setAgenda(undefined);setError('');setReviewOnly(false);clearShift();}}/></label>
+        onChange={event=>{setDate(event.currentTarget.value);setAgenda(undefined);setError('');setReviewOnly(false);setQuery('');clearShift();}}/></label>
       <button type="submit" style={buttonStyles.secondary} disabled={working||exporting||!date}>{working?'Loading crew agenda…':'Load crew agenda'}</button>
     </form>
     {error&&<p role="alert">{error}</p>}
     {agenda&&<div aria-live="polite">
       <h4>{agenda.date} UTC</h4>
       {agenda.unverified>0&&<p>{agenda.unverified} saved {agenda.unverified===1?'appointment':'appointments'} could not be verified.</p>}
-      {appointments.length>0&&<div>
+      {appointments.length>0&&<div style={{display:'grid',gap:space.xs,minWidth:0,marginBlockEnd:space.sm}}>
+        <label style={{display:'grid',gap:space.xs}}>Find a project or milestone
+          <input type="search" ref={searchInput} value={query} maxLength={120} autoComplete="off" spellCheck={false}
+            style={{minHeight:44,minWidth:0,boxSizing:'border-box'}} disabled={exporting} onChange={e=>setQuery(e.currentTarget.value)}/>
+        </label>
+        {query&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start',minHeight:44}} disabled={exporting}
+          onClick={()=>{setQuery('');searchInput.current?.focus();}}>Clear project or milestone search</button>}
         <label style={{minHeight:44,display:'flex',alignItems:'center',gap:space.xs,width:'fit-content'}}>
           <input type="checkbox" disabled={exporting} checked={reviewOnly} onChange={event=>setReviewOnly(event.currentTarget.checked)}/>
           Show only appointments needing review
@@ -130,15 +143,16 @@ function CrewAgenda({tenantId}:{tenantId:string}){
         <label><input type="checkbox" checked={throughMidnight} onChange={e=>setThroughMidnight(e.currentTarget.checked)}/>
           End at midnight after this date</label>
         <button type="button" style={buttonStyles.secondary} disabled={!shiftActive} onClick={clearShift}>Clear shift times</button>
-        {shiftError?<p>{shiftError}</p>:shiftActive&&<p>{visible.length} of {appointments.length} verified appointments match these filters.</p>}
+        {shiftError&&<p>{shiftError}</p>}
       </fieldset>}
+      {!shiftError&&(shiftActive||terms.length>0)&&<p>{visible.length} of {appointments.length} verified appointments match these filters.</p>}
       {visible.length>0&&<div style={{display:'grid',gap:space.xs,justifyItems:'start'}}>
         <button type="button" style={buttonStyles.secondary} disabled={exporting} onClick={()=>void downloadHandoff()}>
           {exporting?'Rechecking crew handoff…':'Download verified crew handoff'}</button>
         <small>Internal use only. Includes this filtered view and omits staff names.</small>
       </div>}
       {appointments.length===0?<p>No verified crew appointments overlap this day.</p>:shiftError?null:visible.length===0?
-        <p>{shiftActive?'No verified appointments match these filters.':'No verified appointments match this review filter.'}</p>:<ul style={{paddingInlineStart:space.lg}}>
+        <p>{shiftActive||terms.length>0?'No verified appointments match these filters.':'No verified appointments match this review filter.'}</p>:<ul style={{paddingInlineStart:space.lg}}>
         {visible.map((row,i)=><li key={i} style={{marginBlockEnd:space.sm}}>
           <strong>{row.project} · {row.milestone}</strong><br/>
           {status[row.status]} · {row.worker??'Assignee no longer verified'}<br/>

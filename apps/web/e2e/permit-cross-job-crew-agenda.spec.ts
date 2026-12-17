@@ -70,6 +70,21 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await triage.uncheck();
   await expect(agenda).toContainText('Warehouse');
 
+  const quickFind=agenda.getByRole('searchbox',{name:'Find a project or milestone'});
+  await quickFind.fill('  cLiNiC   air ');
+  await expect(agenda).toContainText('1 of 3 verified appointments match these filters.');
+  await expect(agenda).toContainText('Clinic · Air handler');
+  await expect(agenda).not.toContainText('Warehouse');
+  await expect(agenda).not.toContainText('Library');
+  await expect(agenda).toContainText('1 saved appointment could not be verified');
+  await quickFind.fill('Crew B');
+  await expect(agenda).toContainText('No verified appointments match these filters.');
+  await expect(agenda.getByRole('button',{name:'Download verified crew handoff'})).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Clear project or milestone search'}).click();
+  await expect(quickFind).toBeFocused();
+  await expect(agenda).toContainText('Warehouse');
+  expect(reads).toEqual(['2027-04-03']);
+
   const shift=agenda.getByRole('group',{name:'Filter agenda by UTC shift'});
   await expect(shift).toBeVisible({timeout:3000});
   const shiftStart=shift.getByLabel('Shift start (UTC)');
@@ -101,6 +116,8 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await shift.getByRole('button',{name:'Clear shift times'}).click();
   await expect(agenda).toContainText('Library');
   expect(reads).toEqual(['2027-04-03']);
+  await quickFind.fill('clinic air');
+  await expect(agenda).not.toContainText('Library');
   const handoff=agenda.getByRole('button',{name:'Download verified crew handoff',exact:true});
   await expect(handoff).toBeVisible({timeout:3500});
   const download=page.waitForEvent('download');
@@ -110,9 +127,8 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   const contents=await readFile((await file.path())!,'utf8');
   expect(contents).toContain('Review only: yes');
   expect(contents).toContain('Clinic · Air handler');
-  expect(contents).toContain('Library · Inspect landing');
   expect(contents).toContain('Unverified on the whole day: 1');
-  expect(contents).not.toMatch(/Warehouse|Crew A|Crew B/);
+  expect(contents).not.toMatch(/Warehouse|Library|Crew A|Crew B|clinic air/);
   changed=true;
   let laterDownloads=0;
   page.on('download',()=>{laterDownloads++;});
