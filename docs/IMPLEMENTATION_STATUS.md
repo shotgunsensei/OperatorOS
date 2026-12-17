@@ -1,3 +1,8 @@
+## 2026-12-17 - Consignment verifies the exact batch intake receipt
+
+- Batch intake reports success only after the sealed response matches the shop, reference, consignor, frozen split and every ordered item. After an ambiguous response the desk holds the original entries and offers a fresh manager read to verify an existing matching receipt; it does not resubmit stock. An absent, ambiguous or unauthorized read stays unconfirmed.
+- Evidence: two routed 390px Chromium intake checks passed, including wrong reference red→green and one POST; signed disposable PostgreSQL intake test passed including manager readback and another shop’s exclusion. Scoped ESLint, web types and diff checks passed. No API, schema, stock policy, payment or deployment change.
+
 ## 2026-12-17 - Pet dispatch checks the exact decision receipt
 
 - Before showing a dispatch decision, the manager view checks that the saved response matches the exact incident, next revision, original appointment, disposition, reason and selected backup. A mismatched response cannot update the displayed records. The manager can check the current incident through one fresh read; no decision is replayed.

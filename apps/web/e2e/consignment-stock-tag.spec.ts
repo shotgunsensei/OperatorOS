@@ -341,7 +341,9 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       const receipt=row('fixture-batch-receipt','batch_intake','Reviewed batch intake','recorded',{
         ...d.data,itemCount:recorded.length,receiptRows:JSON.stringify(recorded),receivedOn:new Date().toISOString().slice(0,10),
       });
-      rows.push(receipt);return r.fulfill({status:201,json:receipt});
+      rows.push(receipt);
+      const wrong=path==='batch-intake-uncertain';
+      return r.fulfill({status:201,json:wrong?{...receipt,data:{...receipt.data,reference:'DIFFERENT-BATCH'}}:receipt});
     }
     if(d.kind==='intake_floor_resolution'){
       expect(d.data).toMatchObject({expectedFinding:'damaged',handoffVersion:1,verified:true});
@@ -2171,4 +2173,48 @@ for(const delayedTimer of [false,true])test(`checkout stops at hold expiry with 
  }
  expect(recorded).toBe(0);
  expect(rows[0].status).toBe('held');
+});
+
+test('manager verifies the exact saved batch after a mismatched receipt without receiving stock again',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const today=new Date().toISOString().slice(0,10);
+ const rows=[
+  row('batch-owner','consignor','Synthetic batch owner','active',{reference:'BATCH-OWNER'}),
+  row('batch-agreement','consignor_agreement','Written exact split','recorded',{consignorId:'batch-owner',effectiveOn:today,consignorShareBps:6025}),
+ ];
+ await start(page,'batch-intake-uncertain',rows);
+ await page.getByRole('button',{name:'Batch intake',exact:true}).click();
+ let writes=0;
+ page.on('request',req=>{if(req.method()==='POST'&&req.postDataJSON()?.kind==='batch_intake')writes++;});
+ const desk=page.getByRole('region',{name:'Reviewed batch intake'});
+ const form=desk.getByRole('form',{name:'Receive a reviewed batch'});
+ await form.getByLabel('Batch consignor').selectOption({label:'Synthetic batch owner'});
+ await expect(form.getByText('Current written split: 60.25% · Frozen on receipt.',{exact:true})).toBeVisible();
+ await form.getByLabel('Intake receipt reference').fill('BATCH-PHONE-007');
+ await form.getByRole('button',{name:'Add another intake item'}).click();
+ async function fill(index:number,title:string,sku:string,price:string){
+  const group=form.getByRole('group',{name:'Intake item '+index});
+  await group.getByLabel('Item title').fill(title);
+  await group.getByLabel('Exact item SKU').fill(sku);
+  await group.getByLabel('Asking price (USD)').fill(price);
+  await group.getByLabel('Condition').selectOption('excellent');
+  await group.getByLabel('Category').fill('Home');
+ }
+ await fill(1,'Intake lamp','batch-phone-a','20.01');
+ await fill(2,'Intake table','BATCH-PHONE-A','45.00');
+ await form.getByRole('checkbox',{name:/reviewed the physical items/}).check();
+ await form.getByRole('button',{name:'Seal reviewed batch intake'}).click();
+ await expect(desk.getByRole('alert')).toHaveText('Every item in this batch needs a distinct SKU.');
+ expect(rows.filter(item=>item.kind==='stock_item')).toHaveLength(0);
+ await form.getByRole('group',{name:'Intake item 2'}).getByLabel('Exact item SKU').fill('BATCH-PHONE-B');
+ await form.getByRole('button',{name:'Seal reviewed batch intake'}).click();
+ await expect(desk.getByRole('button',{name:'Check original batch receipt'})).toBeVisible();
+ await expect(form.getByRole('button',{name:'Seal reviewed batch intake'})).toBeDisabled();
+ await expect(desk.getByText('All batch items received.',{exact:false})).toHaveCount(0);
+ expect(writes).toBe(1);
+ await desk.getByRole('button',{name:'Check original batch receipt'}).click();
+ await expect(desk.getByText('Original batch receipt verified. No new intake was submitted.',{exact:true})).toBeVisible();
+ expect(writes).toBe(1);
+ expect(rows.filter(item=>item.kind==='stock_item')).toHaveLength(2);
+ expect(rows.filter(item=>item.kind==='batch_intake')).toHaveLength(1);
 });

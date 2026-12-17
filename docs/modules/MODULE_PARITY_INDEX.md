@@ -1,3 +1,7 @@
+## 2026-12-17 - Consignment batch intake recovery
+
+Batch intake reports success only after the sealed response matches the shop, reference, consignor, frozen split and every ordered item. After an ambiguous response the desk holds the original entries and offers a fresh manager read to verify an existing matching receipt; it does not resubmit stock. An absent, ambiguous or unauthorized read stays unconfirmed. Phone and isolated signed tests passed; not deployed.
+
 ## 2026-12-17 - Pet dispatch decision receipt
 
 PET-08 retains verified-draft status. Before showing a dispatch decision, the manager view checks that the saved response matches the exact incident, next revision, original appointment, disposition, reason and selected backup. A mismatched response cannot update the displayed records. The manager can check the current incident through one fresh read; no decision is replayed. No appointment is changed by the recovery check.

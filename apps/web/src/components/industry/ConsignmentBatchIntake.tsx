@@ -1,5 +1,6 @@
 'use client';
-import {useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentIntakeReceiptDownload from './ConsignmentIntakeReceiptDownload';
 import ConsignmentIntakeIssueAgenda from './ConsignmentIntakeIssueAgenda';
@@ -16,6 +17,19 @@ function proof(raw:unknown):Proof[]{
   if(typeof raw!=='string')return [];
   try{const rows=JSON.parse(raw);return Array.isArray(rows)&&rows.length<=8?rows:[];}catch{return [];}
 }
+type Intent={consignorId:string;reference:string;share:number;lines:Omit<Proof,'id'>[]};
+function exactReceipt(row:IndustryRecord,tenantId:string,intent:Intent){
+  if(!row.id||row.tenantId!==tenantId||row.kind!=='batch_intake'||row.status!=='recorded'||row.version!==1||
+    row.data.consignorId!==intent.consignorId||row.data.reference!==intent.reference||row.data.consignorShareBps!==intent.share||
+    row.data.itemCount!==intent.lines.length||typeof row.data.receivedOn!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(row.data.receivedOn))return false;
+  const lines=proof(row.data.receiptRows);
+  return lines.length===intent.lines.length&&new Set(lines.map(line=>line?.id)).size===lines.length&&lines.every((line,index)=>
+    line&&typeof line.id==='string'&&line.id.length>0&&(['sku','title','askingCents','condition','category'] as const).every(key=>line[key]===intent.lines[index][key]));
+}
+function definitive(error:unknown){
+  const cause=error instanceof Error?error.cause:undefined;
+  return !!cause&&typeof cause==='object'&&'status' in cause&&typeof cause.status==='number'&&[400,401,403,404,409,422,429].includes(cause.status);
+}
 function decimal(raw:string,maximum:number,min:number){
   if(!/^\d{1,6}(?:\.\d{1,2})?$/.test(raw.trim()))throw new Error('Use decimal amounts with at most two cents places.');
   const [whole,fraction='']=raw.trim().split('.'),n=Number(whole)*100+Number(fraction.padEnd(2,'0'));
@@ -27,6 +41,9 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   onOpenMatched?:(batch:IndustryRecord,review:IndustryRecord,exact:IndustryRecord)=>void;
 }){
   const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(''),[error,setError]=useState('');
+  const [uncertain,setUncertain]=useState<Intent|null>(null),[checking,setChecking]=useState(false);
+  const formRef=useRef<HTMLFormElement>(null),locked=useRef(false),reader=useRef<AbortController|null>(null),mounted=useRef(false);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;reader.current?.abort();};},[]);
   const parties=ops.records.filter(item=>item.kind==='consignor');
   const today=new Date().toISOString().slice(0,10);
   const active=ops.records.filter(item=>item.kind==='consignor_agreement'&&item.data.consignorId===consignor&&String(item.data.effectiveOn)<=today)
@@ -35,30 +52,69 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   function update(index:number,key:keyof Draft,value:string){
     setRows(current=>current.map((row,i)=>i===index?{...row,[key]:value}:row));
   }
+  function reset(){
+    formRef.current?.reset();setRows([blank()]);setConsignor('');setUncertain(null);
+  }
+  async function checkReceipt(){
+    if(!uncertain||locked.current||!ops.canManage||getActiveTenantId()!==tenantId)return;
+    const controller=new AbortController(),intent=uncertain;
+    reader.current=controller;locked.current=true;setChecking(true);setError('');
+    try{
+      const seen=new Set<string>(),matches:IndustryRecord[]=[];
+      let next:string|undefined;
+      for(let page=0;page<20;page++){
+        const result=await industryOperationsApi.list('consignment',tenantId,next,controller.signal);
+        if(controller.signal.aborted||getActiveTenantId()!==tenantId||result.capabilities?.manager!==true||
+          result.records.some(row=>row.tenantId!==tenantId))throw new Error();
+        matches.push(...result.records.filter(row=>row.kind==='batch_intake'&&row.data.reference===intent.reference));
+        if(!result.nextCursor){
+          if(matches.length!==1||!exactReceipt(matches[0],tenantId,intent))throw new Error();
+          reset();onNotice('Original batch receipt verified. No new intake was submitted.');ops.reload();return;
+        }
+        if(seen.has(result.nextCursor))throw new Error();
+        seen.add(result.nextCursor);next=result.nextCursor;
+      }
+      throw new Error();
+    }catch{if(!controller.signal.aborted&&mounted.current)setError('The original receipt could not be verified. Do not receive these tags again until the batch has been checked.');}
+    finally{reader.current=null;locked.current=false;if(mounted.current)setChecking(false);}
+  }
   async function receive(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();onNotice('');setError('');
-    const form=event.currentTarget,data=new FormData(form);
+    event.preventDefault();
+    if(!canEdit||uncertain||locked.current||!ops.canManage||getActiveTenantId()!==tenantId)return;
+    onNotice('');setError('');
+    const data=new FormData(event.currentTarget);
+    let intent:Intent|undefined;
+    locked.current=true;
     try{
       const skus=rows.map(row=>row.sku.trim().toUpperCase());
       if(new Set(skus).size!==skus.length)throw new Error('Every item in this batch needs a distinct SKU.');
       const packed=rows.map((row,i)=>({title:row.title.trim(),sku:skus[i],askingCents:decimal(row.price,99_999_999,1),
-        condition:row.condition,category:row.category.trim()}));
+        condition:row.condition as keyof typeof conditions,category:row.category.trim()}));
+      const reference=String(data.get('reference')??'').trim().toUpperCase();
+      const share=active?Number(active.data.consignorShareBps):decimal(String(data.get('share')??''),10_000,0);
+      const reviewed={consignorId:consignor,reference,share,lines:packed};
+      intent=reviewed;
       await ops.create({kind:'batch_intake',title:'Reviewed batch intake',data:{
-        consignorId:consignor,reference:String(data.get('reference')??''),
-        consignorShareBps:active?Number(active.data.consignorShareBps):decimal(String(data.get('share')??''),10_000,0),
+        consignorId:consignor,reference,consignorShareBps:share,
         rowsA:JSON.stringify(packed.slice(0,4)),rowsB:JSON.stringify(packed.slice(4)),verified:data.get('verified')==='on',
-      }});
-      form.reset();setRows([blank()]);setConsignor('');
-      onNotice('All batch items received. One intake receipt was sealed; no sales or balances changed.');
-      ops.reload();
-    }catch(err){setError(err instanceof Error?err.message:'Could not confirm this batch. Refresh before retrying.');}
+      }},saved=>exactReceipt(saved,tenantId,reviewed));
+      if(!mounted.current||getActiveTenantId()!==tenantId)return;
+      reset();onNotice('All batch items received. One intake receipt was sealed; no sales or balances changed.');ops.reload();
+    }catch(err){
+      if(!mounted.current||getActiveTenantId()!==tenantId)return;
+      if(intent&&!definitive(err)){setUncertain(intent);setError('The intake response could not be verified. Check the original receipt before handling these tags again.');}
+      else setError(err instanceof Error?err.message:'Could not confirm this batch. Refresh before retrying.');
+    }finally{locked.current=false;}
   }
   return <section aria-label="Reviewed batch intake" style={panel}>
     <h2>Reviewed batch intake</h2>
     <p>Receive up to eight tagged items for one consignor. Every SKU must be distinct across the shop. If one line conflicts, nothing is received.</p>
     {notice&&<p role="status">{notice}</p>}
     {error&&<p role="alert">{error}</p>}
-    <form aria-label="Receive a reviewed batch" onSubmit={receive} style={panel}>
+    {uncertain&&<button type="button" style={buttonStyles.secondary} disabled={checking} onClick={()=>void checkReceipt()}>
+      Check original batch receipt</button>}
+    <form ref={formRef} aria-label="Receive a reviewed batch" onSubmit={receive}>
+      <fieldset style={panel} aria-label="Reviewed intake fields" disabled={!canEdit||!!uncertain}>
       <label>Batch consignor <select value={consignor} onChange={event=>setConsignor(event.target.value)} required>
         <option value="">Choose consignor</option>{parties.map(party=><option key={party.id} value={party.id}>{party.title}</option>)}
       </select></label>
@@ -78,7 +134,8 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
       </fieldset>)}
       <button type="button" style={buttonStyles.secondary} disabled={rows.length>=8||!canEdit} onClick={()=>setRows(current=>[...current,blank()])}>Add another intake item</button>
       <label><input name="verified" type="checkbox" required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
-      <button style={buttonStyles.primary} disabled={!canEdit||!parties.length}>Seal reviewed batch intake</button>
+      <button style={buttonStyles.primary} disabled={!canEdit||!parties.length||!!uncertain}>Seal reviewed batch intake</button>
+      </fieldset>
     </form>
     <ConsignmentIntakeIssueAgenda key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}/>
     <section aria-label="Batch intake receipts" style={panel}>

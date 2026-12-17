@@ -85,8 +85,12 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
     } finally { writing.current = false; setWorking(false); }
   }
 
-  async function create(input: IndustryCreate) {
-    return mutate(() => industryOperationsApi.create(slug, tenantId, input));
+  async function create(input: IndustryCreate, verify?: (saved:IndustryRecord)=>boolean) {
+    return mutate(async () => {
+      const saved=await industryOperationsApi.create(slug, tenantId, input);
+      if(verify&&!verify(saved))throw new Error('The exact saved record could not be verified. Refresh before trying again.');
+      return saved;
+    });
   }
   async function update(record: IndustryRecord, input: IndustryPatch, verify?: (saved:IndustryRecord)=>boolean) {
     if (record.tenantId !== tenantId) throw new Error('Record does not belong to this organization.');

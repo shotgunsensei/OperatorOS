@@ -37,6 +37,14 @@ test('signed intake condition needs exact manager approval even after present ha
     const batch=await create('batch_intake',{consignorId:seller.id,reference:'SYNTH-COND-BATCH',consignorShareBps:6050,verified:true,rowsB:'[]',
       rowsA:JSON.stringify([{title:'Synthetic pending condition',sku:'SYNTH-COND-A',askingCents:2001,condition:'needs_review',category:'Home'},
         {title:'Synthetic ordinary condition',sku:'SYNTH-COND-B',askingCents:3001,condition:'good',category:'Home'}])});
+    const recovery=await call('GET',scope,undefined,reviewer);
+    assert.equal(recovery.statusCode,200,recovery.body);
+    assert.equal(recovery.json().capabilities.manager,true);
+    const recoveryMatches=recovery.json().records.filter((row:{id:string})=>row.id===batch.id);
+    assert.deepEqual(recoveryMatches,[batch]);
+    const otherShop=await call('GET',scope,undefined,outsider,outsider.currentTenantId);
+    assert.equal(otherShop.statusCode,200,otherShop.body);
+    assert.equal(otherShop.json().records.some((row:{id:string})=>row.id===batch.id),false);
     const receiptPath=scope+'/intake-receipt/'+batch.id;
     const firstDownload=await call('GET',receiptPath+'?version='+batch.version);
     assert.equal(firstDownload.statusCode,200,firstDownload.body);
