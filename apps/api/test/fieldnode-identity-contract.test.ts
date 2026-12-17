@@ -12,6 +12,7 @@ import { hasPlatformAdminAuthority } from '../../../packages/auth/index.js';
 import { FIELDNODE_IDENTITY_ISSUER } from '../../../packages/sdk/src/fieldnode-identity.js';
 import { isIndependentToolModuleSlug } from '../../../packages/sdk/src/tool-modules.js';
 import { tenantRoleToEffective, moduleAccessLevelToEffective } from '../src/lib/role-aliases.js';
+import { propertyModuleSlug, readPropertyPortalBoundary } from '../src/lib/industry/property-case-fence.js';
 import { tenants, tenantUsers, users, revokedSessionTokens, modules, tenantModules, tenantUserModuleAccess } from '../src/schema.js';
 import { registerFieldNodeIdentityRoutes, type FieldNodeIdentityDependencies } from '../src/routes/fieldnode-identity-routes.js';
 
@@ -107,12 +108,16 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   ], {
     db: modeledDb, tenants, tenantUsers, eq, and, authenticate: auth.authenticate,
     hasPlatformAdminAuthority, tenantRoleToEffective, TenantEntitlementError,
+    propertyModuleSlug, readPropertyPortalBoundary,
+    databasePool: { async query() { throw new Error('FieldNode must not query HOA private principal state'); } },
+
     CACHE_KEY: Symbol.for('operatoros.tenantAuthCache'), TENANT_ROLE_RANK: { viewer: -1, member: 0, admin: 1, owner: 2 },
     // Central entitlement storage is deliberately modeled. Its real wrapper
     // and the route's additional persisted-policy predicates are checked below.
-    requireTenantModuleAccessDecision: async (_request: unknown, tenantId: string, module: string) => {
+    requireTenantModuleAccessDecision: async (_request: unknown, tenantId: string, module: string, scope: unknown) => {
       assert.equal(tenantId, tenant.id);
       assert.equal(module, 'fieldnode');
+      assert.equal(scope, undefined, 'FieldNode must not request the HOA private portal grant');
       if (options.guardDenial) throw new TenantEntitlementError(403, 'MODULE_ACCESS_DENIED', 'Module access denied');
       if (options.promoteAt || options.actualCentralDecision) {
         const central = declarations(entitlementSource, [
@@ -139,7 +144,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
         });
         return central.requireTenantModuleAccess(_request, tenantId, module);
       }
-      return { accessLevel: options.guardAccess ?? (options.platformAdmin ? 'manager' : 'user') };
+      return { moduleSlug: 'fieldnode', accessLevel: options.guardAccess ?? (options.platformAdmin ? 'manager' : 'user') };
     },
   });
   let clock = Date.now();
