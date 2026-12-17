@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 
 const web = resolve(import.meta.dirname, '..');
 let script: string;
@@ -14,7 +15,7 @@ test.beforeAll(async () => {
       import React from 'react';
       import { createRoot } from 'react-dom/client';
       import Operations from './src/components/module-shells/TradeFlowKitOperations';
-      createRoot(document.querySelector('main')).render(<Operations tenantKey="fixture" canWrite canManage={false} view="dashboard" routePrefix="/trade"/>);
+      createRoot(document.querySelector('main')).render(<Operations tenantKey="fixture" canWrite={location.hash !== '#read-only'} canManage={false} view="dashboard" routePrefix="/trade"/>);
     ` },
     bundle: true, write: false, outdir: resolve(web, 'test-results/fixture'),
     jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
@@ -71,10 +72,13 @@ test('delivery work remains available during revenue outage and billing prioriti
   await expect(brief.getByText('Cash waiting')).toHaveCount(0);
   await expect(page.getByText('Outstanding', { exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('tradeflowkit-delivery-fallback-mobile.png'), fullPage: true });
+  await brief.getByRole('link', { name: /Confirm the permit/ }).screenshot({ path: test.info().outputPath('workday-guide-blocker.png') });
+  await page.getByTestId('tradeflowkit-revenue-unavailable').screenshot({ path: test.info().outputPath('workday-guide-finance-unavailable.png') });
   await page.getByRole('button', { name: 'Retry financial data' }).click();
   await expect(page.getByTestId('tradeflowkit-revenue-unavailable')).toHaveCount(0);
   await expect(brief.getByRole('link', { name: /Invoice #42 is overdue/ })).toHaveAttribute('href', '/trade/invoices/open');
   await expect(brief.getByRole('link', { name: /Confirm the permit/ })).toBeVisible();
+  await brief.getByRole('link', { name: /Invoice #42 is overdue/ }).screenshot({ path: test.info().outputPath('workday-guide-finance-restored.png') });
   await indicators.getByText('Workday indicators', { exact: true }).click();
   await expect(brief.getByText('Cash waiting')).toBeVisible();
 });
@@ -106,3 +110,57 @@ for (const width of [390, 1280]) {
     await page.screenshot({path: test.info().outputPath(`tradeflowkit-workday-${width}.png`), fullPage: true});
   });
 }
+
+test('the workday guide is optional, keyboard-openable, and loads three real screenshots on demand', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-12-06T14:00:00.000Z'));
+  await page.route('https://tradeflow-guide.test/', route => route.fulfill({ body: '<main></main>', contentType: 'text/html' }));
+  const imageRequests: string[] = [];
+  await page.route('https://tradeflow-guide.test/media/operatoros/workflows/tradeflowkit/*', async route => {
+    const filename = new URL(route.request().url()).pathname.split('/').at(-1)!;
+    imageRequests.push(filename);
+    await route.fulfill({ body: await readFile(resolve(web, 'public/media/operatoros/workflows/tradeflowkit', filename)), contentType: 'image/webp' });
+  });
+  await page.goto('https://tradeflow-guide.test/#read-only');
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: script });
+
+  const brief = page.getByTestId('tradeflowkit-workday-brief');
+  const priorities = brief.getByRole('list', { name: 'Ranked next actions' });
+  const guide = brief.getByTestId('tradeflowkit-workday-guide');
+  const summary = guide.locator('summary');
+  await expect(priorities.getByRole('link', { name: /Confirm the permit/ })).toHaveAttribute('href', '/trade/tasks/permit');
+  const cta = (await brief.getByRole('link', { name: 'Open top delivery priority' }).boundingBox())!;
+  expect(cta.y + cta.height).toBeLessThan(844);
+  await expect(guide).not.toHaveAttribute('open');
+  await expect(guide.locator('img')).toHaveCount(0);
+  expect(imageRequests).toEqual([]);
+  expect((await guide.boundingBox())!.y).toBeGreaterThan((await priorities.boundingBox())!.y);
+
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(guide).toHaveAttribute('open', '');
+  await expect(summary).toBeFocused();
+  await expect(guide.getByText('Synthetic practice records', { exact: true })).toBeVisible();
+  await expect(guide.getByText('Retry financial data', { exact: true })).toBeVisible();
+  const images = guide.locator('img');
+  await expect(images).toHaveCount(3);
+  for (const image of await images.all()) {
+    await image.scrollIntoViewIfNeeded();
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  }
+  expect(imageRequests.sort()).toEqual(['blocker.webp', 'finance-restored.webp', 'finance-unavailable.webp']);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(guide).not.toHaveAttribute('open');
+  await expect(guide.getByRole('button')).toHaveCount(0);
+  await expect(guide.getByRole('link')).toHaveCount(0);
+  await expect(page.getByTestId('tradeflowkit-revenue-unavailable')).toBeVisible();
+  await page.route('https://tradeflow-guide.test/trade/tasks/permit', route => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ body: 'Read-only route fixture', contentType: 'text/plain' });
+  });
+  await priorities.getByRole('link', { name: /Confirm the permit/ }).click();
+  await expect(page).toHaveURL('https://tradeflow-guide.test/trade/tasks/permit');
+});
