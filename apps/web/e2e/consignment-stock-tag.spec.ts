@@ -2218,3 +2218,48 @@ test('manager verifies the exact saved batch after a mismatched receipt without 
  expect(rows.filter(item=>item.kind==='stock_item')).toHaveLength(2);
  expect(rows.filter(item=>item.kind==='batch_intake')).toHaveLength(1);
 });
+
+test('390px checkout rebuilds a basket from exact active holds without writing a hold or tender',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const now=Date.now();
+ const startAt=new Date(now);
+ await page.clock.install({time:startAt});
+ const expires=(ms:number)=>new Date(now+ms).toISOString();
+ const stock=(id:string,title:string,sku:string,heldByMe:boolean,holdUntil:string,askingPriceCents=1100)=>
+  row(id,'stock_item',title,'held',{sku,askingPriceCents,heldByMe,holdUntil});
+ const rows=[
+  stock('own-long','Lamp','OWN-LAMP',true,expires(240_000)),
+  stock('own-soon','Bowl','OWN-BOWL',true,expires(15_000)),
+  stock('other','Other holder','OTHER',false,expires(60_000)),
+  stock('expired','Expired plate','EXPIRED',true,expires(-60_000)),
+  stock('uncertain','Unknown date','UNCERTAIN',true,'not-a-date'),
+  stock('bad-price','Unknown price','BAD-PRICE',true,expires(30_000),0),
+  stock('dupe','Duplicate tag','DUP',true,expires(90_000)),
+  row('floor-dup','stock_item','Another item','on_floor',{sku:'dup',askingPriceCents:1000}),
+ ];
+ const writes:string[]=[];
+ page.on('request',request=>{if(['POST','PATCH','DELETE'].includes(request.method()))writes.push(request.url());});
+ await start(page,'checkout-reuse-holds',rows);
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ const scanner=checkout.getByRole('region',{name:'Checkout tag scanner'});
+ await scanner.getByText('My active holds (2)',{exact:true}).click({timeout:3500});
+ const holds=scanner.getByRole('region',{name:'My active checkout holds'});
+ const review=holds.getByRole('button',{name:/Review held/});
+ await expect(review).toHaveText(['Review held Bowl · OWN-BOWL','Review held Lamp · OWN-LAMP']);
+ await review.first().click();
+ const add=scanner.getByRole('button',{name:'Add held scanned item'});
+ await expect(add).toBeVisible();
+ await expect(checkout.getByRole('button',{name:'Remove Bowl from basket'})).toHaveCount(0);
+ await page.clock.runFor(15_100);
+ await expect(add).toHaveCount(0);
+ await expect(review).toHaveText(['Review held Lamp · OWN-LAMP']);
+ await review.first().click();
+ await expect(add).toBeFocused();
+ await add.click();
+ await expect(checkout.getByRole('button',{name:'Remove Lamp from basket'})).toBeVisible();
+ await expect(scanner.getByRole('textbox',{name:'Scan or enter checkout tag'})).toBeFocused();
+ await expect(holds.getByText('No eligible unstaged holds.',{exact:true})).toBeVisible();
+ expect(writes).toEqual([]);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

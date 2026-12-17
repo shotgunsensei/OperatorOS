@@ -1,11 +1,15 @@
 'use client';
 
-import {useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord} from './useIndustryRecords';
 import {matchConsignmentTag} from './consignment-label';
 
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+const endOfHold=(item:IndustryRecord)=>typeof item.data.holdUntil==='string'?Date.parse(item.data.holdUntil):NaN;
+const isOwnHold=(item:IndustryRecord,now:number)=>item.status==='held'&&item.data.heldByMe===true&&endOfHold(item)>now;
+const validAsking=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=1&&value<=99_999_999;
+const tagKey=(value:unknown)=>typeof value==='string'?value.trim().toUpperCase():'';
 function evidence(item:IndustryRecord) {
   return JSON.stringify([item.id,item.tenantId,item.version,item.status,item.title,item.data.sku,
     item.data.askingPriceCents,item.data.holdUntil,item.data.heldByMe]);
@@ -19,21 +23,51 @@ export default function ConsignmentCheckoutTagScanner({stock,tenantId,canEdit,ba
   const [lookup,setLookup]=useState<{tag:string;basis:string|null}|null>(null);
   const [notice,setNotice]=useState('');
   const [saving,setSaving]=useState(false);
+  const [,tickHoldClock]=useState(0);
   const savingNow=useRef(false);
   const section=useRef<HTMLElement>(null);
   const input=useRef<HTMLInputElement>(null);
+  const addButton=useRef<HTMLButtonElement>(null);
+  const now=Date.now();
+  const skuCounts=new Map<string,number>();
+  for(const record of stock){
+    const key=tagKey(record.data.sku);
+    if(key)skuCounts.set(key,(skuCounts.get(key)??0)+1);
+  }
+  const holds=stock.filter(record=>record.tenantId===tenantId&&isOwnHold(record,now)&&validAsking(record.data.askingPriceCents)&&
+    skuCounts.get(tagKey(record.data.sku))===1&&!basketIds.includes(record.id))
+    .sort((a,b)=>endOfHold(a)-endOfHold(b)||a.id.localeCompare(b.id));
   const matches=lookup?matchConsignmentTag(stock,lookup.tag):[];
   const item=matches.length===1&&matches[0].tenantId===tenantId?matches[0]:null;
   const price=item?.data.askingPriceCents;
-  const validPrice=typeof price==='number'&&Number.isSafeInteger(price)&&price>=1&&price<=99_999_999;
-  const eligible=item&&(item.status==='on_floor'||(item.status==='held'&&item.data.heldByMe===true&&
-    typeof item.data.holdUntil==='string'&&Date.parse(item.data.holdUntil)>Date.now()));
+  const validPrice=validAsking(price);
+  const eligible=item&&(item.status==='on_floor'||isOwnHold(item,now));
   const pinned=!!(item&&lookup?.basis===evidence(item));
   const alreadyIn=!!item&&basketIds.includes(item.id);
   const full=basketIds.length>=8;
+  const earliest=holds[0]?endOfHold(holds[0]):null;
+  useEffect(()=>{
+    if(earliest===null)return;
+    const timer=setTimeout(()=>tickHoldClock(value=>value+1),Math.min(2_147_483_647,Math.max(1,earliest-Date.now()+1)));
+    return ()=>clearTimeout(timer);
+  },[earliest]);
+
+  function reviewHold(record:IndustryRecord){
+    if(!canEdit||savingNow.current||full||basketIds.includes(record.id)||!isOwnHold(record,Date.now()))return;
+    const tag=String(record.data.sku),matches=matchConsignmentTag(stock,tag);
+    if(matches.length!==1||matches[0].tenantId!==tenantId||evidence(matches[0])!==evidence(record))return;
+    const trigger=document.activeElement;
+    setEntered(tag);setLookup({tag,basis:evidence(record)});setNotice('');
+    requestAnimationFrame(()=>{
+      if(document.activeElement===trigger)addButton.current?.focus();
+    });
+  }
 
   async function add() {
     if(!item||!pinned||!eligible||!validPrice||alreadyIn||full||!canEdit||savingNow.current)return;
+    if(item.status==='held'&&!isOwnHold(item,Date.now())){
+      setLookup(null);setNotice('This hold expired. Find the tag again before adding it.');return;
+    }
     savingNow.current=true;
     setSaving(true);
     try {
@@ -75,7 +109,25 @@ export default function ConsignmentCheckoutTagScanner({stock,tenantId,canEdit,ba
           {!eligible?'This item is not available to add.':full?'This basket already has eight items.':null}
         </>}
     </div>}
-    {pinned&&eligible&&validPrice&&!alreadyIn&&!full&&<button type="button" onClick={()=>void add()}
+    {pinned&&eligible&&validPrice&&!alreadyIn&&!full&&<button ref={addButton} type="button" onClick={()=>void add()}
       style={buttonStyles.primary} disabled={!canEdit||saving}>{item?.status==='held'?'Add held scanned item':'Hold and add scanned item'}</button>}
+    <details style={{minWidth:0}}>
+      <summary style={{minHeight:44,alignContent:'center'}}>My active holds ({holds.length})</summary>
+      <section aria-label="My active checkout holds" style={{display:'grid',gap:space.sm}}>
+        <small>Review an existing hold, then add it to this basket. This does not restart the hold or record a tender.</small>
+        {holds.length===0&&<p>No eligible unstaged holds.</p>}
+        {full&&holds.length>0&&<p>This basket already has eight items.</p>}
+        {holds.length>8&&<p>Showing the eight soonest to expire. Scan any other hold by its exact tag.</p>}
+        <ul style={{display:'grid',gap:space.sm,listStyle:'none',padding:0,margin:0}}>
+          {holds.slice(0,8).map(record=><li key={record.id}>
+            <button type="button" disabled={saving||!canEdit||full} onClick={()=>reviewHold(record)}
+              style={{...buttonStyles.secondary,minHeight:44,maxWidth:'100%',whiteSpace:'normal',overflowWrap:'anywhere'}}>
+              Review held {record.title} · {String(record.data.sku)}
+            </button>
+            <br/><small>Expires {new Date(endOfHold(record)).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</small>
+          </li>)}
+        </ul>
+      </section>
+    </details>
   </section>;
 }

@@ -170,6 +170,29 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
       await expect(checkoutTag).toBeFocused();
     }
     await expect(checkout.getByText('Listed item proceeds:', { exact: false })).toContainText('$31.01');
+    // Reopen the desk before tender. Re-adding exact existing holds must not renew them.
+    const beforeHolds = JSON.parse((await api('GET', operationsPath)).body).records as Array<InventoryRecord & {data:{holdUntil:string}}>;
+    const snapshot = beforeHolds.filter(row=>[dishId,vaseId].includes(row.id)).map(row=>[row.id,row.version,row.data.holdUntil]).sort();
+    expect(snapshot).toHaveLength(2);
+    let recoveryWrites=0;
+    const countRecoveryWrites=(req:import('@playwright/test').Request)=>{
+      if(req.url().includes(operationsPath)&&req.method()!=='GET')recoveryWrites++;
+    };
+    page.on('request',countRecoveryWrites);
+    await page.reload();
+    await page.getByRole('button',{name:'Checkout',exact:true}).click();
+    await scanner.getByText('My active holds (2)',{exact:true}).click();
+    const myHolds=scanner.getByRole('region',{name:'My active checkout holds'});
+    for(const title of ['Dish','Vase']){
+      await myHolds.getByRole('button',{name:new RegExp('^Review held '+title)}).click();
+      await scanner.getByRole('button',{name:'Add held scanned item',exact:true}).click();
+      await expect(checkout.getByRole('button',{name:'Remove '+title+' from basket'})).toBeVisible();
+    }
+    await expect(checkout.getByText('Listed item proceeds:',{exact:false})).toContainText('$31.01');
+    const afterHolds = JSON.parse((await api('GET', operationsPath)).body).records as typeof beforeHolds;
+    expect(afterHolds.filter(row=>[dishId,vaseId].includes(row.id)).map(row=>[row.id,row.version,row.data.holdUntil]).sort()).toEqual(snapshot);
+    page.off('request',countRecoveryWrites);
+    expect(recoveryWrites).toBe(0);
     // Returning to Checkout remounts the drawer. Wait for the restored shift ID
     // before editing its quote-bound form so attestation does not target the loading form.
     const linkToDrawer=checkout.getByRole('checkbox',{name:/Link this already accepted cash/});
