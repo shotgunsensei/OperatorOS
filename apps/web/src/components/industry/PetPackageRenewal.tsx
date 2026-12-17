@@ -11,6 +11,11 @@ const stack:CSSProperties={display:'grid',gap:8};
 const input:CSSProperties={minHeight:40,width:'100%',boxSizing:'border-box',padding:8,color:semantic.text,background:semantic.bg,
   border:'1px solid '+semantic.border,borderRadius:7};
 const get=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+function validDay(value:unknown):value is string{
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const utc=Date.parse(value+'T00:00:00Z');
+  return Number.isFinite(utc)&&new Date(utc).toISOString().slice(0,10)===value;
+}
 const labels:Record<string,string>={draft:'Ready for manager review',paused:'Renewal paused · no credits issued',approved:'Approval recorded · verify successor',voided:'Voided draft'};
 
 function CheckRenewalReceipt({pack,row,working}:{pack:Row;row:Row;working:boolean}){
@@ -45,10 +50,13 @@ function CheckRenewalReceipt({pack,row,working}:{pack:Row;row:Row;working:boolea
           setNotice('Original issuance verified. Current balance unavailable because the exact credit history could not be reconciled. No changes made.');
           return;
         }
-        if(balance.state!=='verified'||typeof balance.asOf!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(balance.asOf)||
+        if(balance.state!=='verified'||!validDay(balance.asOf)||!validDay(r.validFrom)||!validDay(r.validThrough)||r.validThrough<r.validFrom||
           ![balance.unallocated,balance.reserved,balance.consumed].every(value=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0))throw new Error();
+        const dateNotice=balance.asOf<r.validFrom?'The successor is not yet valid for visits.':
+          balance.asOf>r.validThrough?'The successor is past its stated validity window.':
+            'This balance does not confirm eligibility for a specific visit.';
         setNotice('Checked '+balance.asOf+' UTC: '+String(r.credits)+' originally issued · '+String(balance.unallocated)+' unallocated · '+
-          String(balance.reserved)+' reserved · '+String(balance.consumed)+' consumed. Not a booking or payment approval.');
+          String(balance.reserved)+' reserved · '+String(balance.consumed)+' consumed. '+dateNotice+' Not a booking or payment approval.');
       }else throw new Error();
     }catch{
       if(!controller.signal.aborted&&getActiveTenantId()===pack.tenantId)

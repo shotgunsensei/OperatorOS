@@ -157,6 +157,7 @@ try {
       'e2e/food-pickup-allocation-exact-host.spec.ts',
       'e2e/permit-unit-price-exact-host.spec.ts',
       'e2e/pet-renewal-exact-host.spec.ts',
+      'e2e/pet-renewal-balance-window.spec.ts',
       'e2e/pet-migration-preview-exact-host.spec.ts',
     ];
     if (runtimeEnv.OPERATOROS_HOA_ADVISORY_POLLS_ENABLED === '1') {
