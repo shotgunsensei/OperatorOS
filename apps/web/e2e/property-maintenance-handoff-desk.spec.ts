@@ -203,3 +203,46 @@ test('390px manager returns exact private evidence, then only the same internal 
  expect(attempts).toBe(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px opens the exact earliest review without searching evidence notes or discarding a draft',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const unitId=randomUUID();
+  const row=(dueOn:string,state:string,yourRole:string)=>({id:randomUUID(),caseId:randomUUID(),unitId,sourceVersion:3,
+    replacesId:null,title:'Synthetic exterior latch',dueOn,state,yourRole,timing:'overdue'});
+  const assigned=row('2026-12-01','evidence_recorded','assigned'),first=row('2026-12-02','evidence_recorded','author'),
+    second=row('2026-12-04','evidence_recorded','author'),later=row('2026-12-06','routed','assigned');
+  let mismatched=true,writes=0;
+  const reads:string[]=[];
+  await installBundle(context,({path,method})=>{
+    if(method!=='GET'){writes++;return {status:400};}
+    if(path==='')return {status:200,body:{sources:[],queue:[assigned,first,second,later],officers:[]}};
+    reads.push(path);
+    if(path==='/'+first.id)return {status:200,body:{handoff:{...first,unitId:mismatched?randomUUID():unitId,
+      scope:'Check the fictional shared latch.',snapshotDigest:'a'.repeat(64)},sourceCurrent:true,canAccept:true,
+      canRecord:false,canSupersede:true,canReplace:false}};
+    return {status:404};
+  });
+  await openFixture(page);
+  const pick=page.getByRole('combobox',{name:'Filter my maintenance handoffs',exact:true});
+  const detail=page.getByRole('region',{name:'Handoff evidence timeline'});
+  await pick.selectOption('review');
+  const select=page.getByRole('combobox',{name:'Open my handoff',exact:true});
+  await expect(select.getByRole('option')).toHaveCount(3);
+  await expect(select.getByRole('option').nth(1)).toContainText(first.caseId.slice(-6));
+  const next=page.getByRole('button',{name:'Open earliest evidence for my review',exact:true});
+  await next.click();
+  await expect(page.getByRole('alert')).toContainText('The exact review changed');
+  await expect(detail).toHaveCount(0);
+  expect(reads).toEqual(['/'+first.id]);
+  mismatched=false;
+  await next.click();
+  await expect(detail.getByText('Check the fictional shared latch.',{exact:true})).toBeVisible();
+  await expect(detail.getByRole('heading',{name:first.title})).toBeFocused();
+  await detail.getByLabel('Accept exact evidence reason',{exact:true}).fill('Reviewed the fictional latch attachment.');
+  await pick.selectOption('assigned');
+  await expect(select.getByRole('option')).toHaveCount(4);
+  await expect(detail.getByLabel('Accept exact evidence reason',{exact:true})).toHaveValue('Reviewed the fictional latch attachment.');
+  expect(reads).toEqual(['/'+first.id,'/'+first.id]);
+  expect(writes).toBe(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

@@ -9,13 +9,21 @@ const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Source={id:string;unitId:string;unitName:string;status:'under_review'|'closed';version:number;digest:string};
 type Status='routed'|'evidence_recorded'|'accepted'|'superseded';
+type QueueFilter='all'|'review'|'assigned';
 type Row={id:string;caseId:string;unitId:string|null;sourceVersion:number;replacesId:string|null;title:string;dueOn:string;
-  state:Status;timing?:'overdue'|'due'|'scheduled'|'accepted'|'superseded';scope?:string;snapshotDigest?:string;sourceDigest?:string;
+  state:Status;yourRole?:'author'|'assigned';timing?:'overdue'|'due'|'scheduled'|'accepted'|'superseded';scope?:string;snapshotDigest?:string;sourceDigest?:string;
   evidenceRef?:string|null;evidenceNote?:string|null;outcomeHash?:string|null;outcomeNote?:string|null};
 type Detail={handoff:Row;sourceCurrent:boolean;canRecord:boolean;canAccept:boolean;canSupersede:boolean;canReplace:boolean;
   canReturnForCorrection?:boolean;correctionEarliestDue?:string;correctedSuccessor?:{id:string;dueOn:string};
   returnedFrom?:{id:string;reason:string}};
 type Overview={sources:Source[];queue:Row[];officers:Array<{id:string;name:string}>};
+const forReview=(row:Row)=>row.yourRole==='author'&&row.state==='evidence_recorded';
+const assignedWork=(row:Row)=>row.yourRole==='assigned'&&(row.state==='routed'||row.state==='evidence_recorded');
+const earliestReview=(rows:Row[])=>rows.filter(forReview).sort((a,b)=>a.dueOn.localeCompare(b.dueOn)||a.id.localeCompare(b.id))[0];
+const sameQueuedReview=(row:Row|undefined,expected:Row)=>!!row&&row.id===expected.id&&!!row.unitId&&row.unitId===expected.unitId&&
+  row.caseId===expected.caseId&&row.sourceVersion===expected.sourceVersion&&row.title===expected.title&&
+  row.dueOn===expected.dueOn&&row.replacesId===expected.replacesId&&row.state==='evidence_recorded';
+
 type Pending={id:string;path:string;expectedUnitId:string|null;expectedCaseId:string;expectedSourceVersion:number}&(
   {kind:'open';body:{caseId:string;sourceVersion:number;sourceDigest:string;replacesId:string|null;title:string;scope:string;
     dueOn:string;assigneeId:string;sourceConfirmed:true}}|
@@ -40,7 +48,7 @@ const labels={routed:'Assigned internally',evidence_recorded:'Evidence ready for
 const timings={overdue:'Overdue',due:'Due today',scheduled:'Scheduled',accepted:'Accepted',superseded:'Superseded'};
 const errors:Record<number,string>={400:'Check the required handoff and evidence fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
   404:'This private maintenance handoff is not available.',409:'The source, evidence or assignment changed. Reload before continuing.'};
-class HandoffError extends Error{constructor(readonly status:number){super(errors[status]??'Could not confirm the operation.');}}
+class HandoffError extends Error{constructor(readonly status:number,description?:string){super(description??errors[status]??'Could not confirm the operation.');}}
 async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw new HandoffError(403);
   const res=await fetch(root+path,{method:body===undefined?'GET':'PUT',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
@@ -59,12 +67,15 @@ function Desk({tenantId}:{tenantId:string}){
   const [overview,setOverview]=useState<Overview|null>(null);
   const [detail,setDetail]=useState<Detail|null>(null);
   const [sourceId,setSourceId]=useState('');
+  const [filter,setFilter]=useState<QueueFilter>('all');
   const [replacing,setReplacing]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
   const [retry,setRetry]=useState<Pending|null>(null);
   const active=useRef<AbortController|null>(null);
+  const focusReview=useRef<string|null>(null);
+  const detailHeading=useRef<HTMLHeadingElement>(null);
   const pending=useRef<Pending|null>(null);
   const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
     if(active.current)return;
@@ -86,13 +97,35 @@ function Desk({tenantId}:{tenantId:string}){
   },[tenantId]);
   const refresh=useCallback(()=>void run(load),[run,load]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  useEffect(()=>{
+    if(detail&&focusReview.current===detail.handoff.id){focusReview.current=null;detailHeading.current?.focus();}
+  },[detail]);
   async function read(id:string,signal:AbortSignal){
     const data=await request<Detail>(tenantId,ref(id),signal);
     if(signal.aborted)return;
     if(data?.handoff?.id!==id){setDetail(null);throw new HandoffError(409);}
     setDetail(data);
   }
-  function choose(id:string){setDetail(null);setReplacing(null);if(id)void run(signal=>read(id,signal));}
+  function choose(id:string){focusReview.current=null;setDetail(null);setReplacing(null);if(id)void run(signal=>read(id,signal));}
+  function openEarliestReview(){
+    if(active.current||pending.current||detail||replacing||!overview)return;
+    const selected=earliestReview(overview.queue);
+    if(!selected)return;
+    void run(async signal=>{
+      const changed=()=>new HandoffError(409,'The exact review changed. Check the refreshed queue before opening a handoff.');
+      const refreshed=await request<Overview>(tenantId,'',signal);
+      if(signal.aborted)return;
+      if(!Array.isArray(refreshed?.queue)||!Array.isArray(refreshed.sources)||!Array.isArray(refreshed.officers))throw changed();
+      setOverview(refreshed);
+      setSourceId(id=>refreshed.sources.some(row=>row.id===id)?id:'');
+      const next=earliestReview(refreshed.queue);
+      if(!sameQueuedReview(next,selected))throw changed();
+      const data=await request<Detail>(tenantId,ref(selected.id),signal);
+      if(signal.aborted)return;
+      if(!sameQueuedReview(data?.handoff,selected)||data.sourceCurrent!==true||data.canAccept!==true)throw changed();
+      focusReview.current=selected.id;setDetail(data);
+    });
+  }
   function save(draft:Pending){
     pending.current=draft;
     void run(async signal=>{
@@ -124,6 +157,11 @@ function Desk({tenantId}:{tenantId:string}){
   }
   const locked=busy||Boolean(retry),source=overview?.sources.find(item=>item.id===sourceId),current=detail?.handoff;
   const returnedFrom=detail?.returnedFrom,correctedSuccessor=detail?.correctedSuccessor;
+  const queue=overview?.queue??[];
+  const visibleQueue=filter==='review'?queue.filter(forReview):filter==='assigned'?queue.filter(assignedWork):queue;
+  const selectedOutside=current&&!visibleQueue.some(row=>row.id===current.id)?current:null;
+  const canOpenNext=filter==='review'&&!!earliestReview(queue)&&!current&&!replacing;
+
   function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(pending.current||!source)return;
     const form=new FormData(event.currentTarget),text=(k:string)=>String(form.get(k)??'').trim();
@@ -175,13 +213,25 @@ function Desk({tenantId}:{tenantId:string}){
       <label><input name="sourceConfirmed" type="checkbox" required disabled={locked}/> I verified the exact reviewed source and sanitized scope.</label>
       <button style={buttonStyles.primary} disabled={locked||!source}>Record private handoff</button>
     </form>}
+    <label style={field}>Filter my maintenance handoffs<select style={{width:'100%',minWidth:0}} value={filter} disabled={locked}
+      onChange={e=>{const value=e.target.value;setFilter(value==='review'||value==='assigned'?value:'all');}}>
+      <option value="all">All loaded handoffs</option><option value="review">Evidence for my review</option>
+      <option value="assigned">Work assigned to me</option>
+    </select></label>
+    {overview&&<p style={{margin:0}}>{visibleQueue.length} of {queue.length} loaded handoffs{selectedOutside?' · Current handoff stays open.':''}</p>}
+    {canOpenNext&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={openEarliestReview}>
+      Open earliest evidence for my review
+    </button>}
     <label style={field}>Open my handoff<select style={{width:'100%',minWidth:0}} value={current?.id??''} disabled={locked}
       onChange={e=>choose(e.target.value)}>
-      <option value="">Select an assigned or recorded handoff</option>{overview?.queue.map(r=><option value={r.id} key={r.id}>
-        {r.title} · {r.timing?timings[r.timing]:labels[r.state]} · {r.dueOn}</option>)}
+      <option value="">Select an assigned or recorded handoff</option>
+      {selectedOutside&&<option value={selectedOutside.id}>{selectedOutside.title} · Currently open</option>}
+      {visibleQueue.map(r=><option value={r.id} key={r.id}>
+        {r.title} · {r.timing?timings[r.timing]:labels[r.state]} · {r.dueOn}
+        {(filter!=='all'||queue.some(other=>other.id!==r.id&&other.title===r.title))&&r.caseId?' · Case '+r.caseId.slice(-6):''}</option>)}
     </select></label>
     {current&&detail&&<section aria-label="Handoff evidence timeline" style={card}>
-      <h3 style={wrap}>{current.title}</h3><p>{labels[current.state]} · Due {current.dueOn}</p>
+      <h3 ref={detailHeading} tabIndex={-1} style={wrap}>{current.title}</h3><p>{labels[current.state]} · Due {current.dueOn}</p>
       <p style={wrap}>Reviewed receipt {current.caseId} · Version {current.sourceVersion}</p><p style={wrap}>{current.scope}</p>
       {!detail.sourceCurrent&&<p>The source changed. No further evidence or acceptance can be recorded under this source version.</p>}
       {current.replacesId&&<p style={wrap}>Replaces prior handoff: {current.replacesId}</p>}

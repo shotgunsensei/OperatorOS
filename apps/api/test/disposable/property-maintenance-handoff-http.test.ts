@@ -120,6 +120,13 @@ test('Maintenance handoff returns exact incomplete proof atomically, preserves h
     const assignedQueue=(await call('GET','',alternate)).json();
     assert.equal(assignedQueue.queue[0].timing,'overdue');
     assert.equal(assignedQueue.queue[0].scope,undefined);
+    assert.equal(assignedQueue.queue[0].yourRole,'assigned');
+    const authorQueue=(await call('GET','',manager)).json();
+    assert.equal(authorQueue.queue[0].yourRole,'author');
+    assert.equal(authorQueue.queue[0].caseId,caseId);
+    assert.equal(authorQueue.queue[0].unitId,source.unitId);
+    assert.equal(authorQueue.queue[0].assigneeId,undefined);
+    assert.equal((await call('GET','',reviewer)).json().queue.length,0);
     const work={reference:'SYNTHETIC-WORK-1',note:'The fictional service notes were retained.'};
     assert.equal((await call('PUT',path+'/evidence',manager,work)).statusCode,404);
     const evidence=await call('PUT',path+'/evidence',alternate,work);

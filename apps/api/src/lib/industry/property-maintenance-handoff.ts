@@ -162,7 +162,7 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
           ORDER BY u.name,u.id LIMIT 100
         `,[actor.tenantId,actor.userId]);
         return {sources:candidates.rows.map(s=>({id:s.case_id,unitId:s.unit_id,unitName:s.unit_name,status:s.status,
-          version:s.version,digest:sourceDigest(s)})),queue:queue.rows.map(r=>({...metadata(r),timing:r.timing})),officers:officers.rows};
+          version:s.version,digest:sourceDigest(s)})),queue:queue.rows.map(r=>({...metadata(r),timing:r.timing,yourRole:r.author_id===actor.userId?'author':'assigned'})),officers:officers.rows};
       });
     },
     read(actor:PropertyActor,id:string){
