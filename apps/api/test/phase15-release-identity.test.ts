@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
+import { DATABASE_RELEASE_CONTRACT, DATABASE_RELEASE_STEPS } from '../src/lib/database-release-contract.js';
 import { fileURLToPath } from 'node:url';
 import { createReleaseMetadata } from '../../../scripts/generate-release-metadata.mjs';
 import { createRuntimeReleaseIdentity, loadReleaseMetadata } from '../src/lib/release-metadata.js';
@@ -69,10 +70,10 @@ test('runtime identity binds the build to deployment time and database release v
       ...metadata,
       deployedAt: '2026-07-29T20:05:00.000Z',
       databaseRelease: {
-        contractVersion: 1,
-        releaseVersion: 69,
-        stepCount: 69,
-        lastStep: 'native_v2_catalog',
+        contractVersion: DATABASE_RELEASE_CONTRACT.contractVersion,
+        releaseVersion: DATABASE_RELEASE_CONTRACT.releaseVersion,
+        stepCount: DATABASE_RELEASE_STEPS.length,
+        lastStep: DATABASE_RELEASE_STEPS.at(-1)!.id,
       },
     },
   );

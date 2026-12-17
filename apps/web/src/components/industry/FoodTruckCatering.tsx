@@ -1,0 +1,138 @@
+'use client';
+
+import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
+import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine} from '@/lib/auth';
+import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
+import FoodTruckCateringCostPlan from './FoodTruckCateringCostPlan';
+import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+
+const panel={...cardStyle,display:'grid',gap:10,padding:'clamp(10px,3vw,20px)',minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
+const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
+const field={display:'block',width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box',padding:8,borderRadius:5,
+  border:'1px solid '+semantic.border,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
+const label={display:'grid',gap:4,minWidth:0} satisfies CSSProperties;
+const laneName={hot:'Hot prep',cold:'Cold prep',pack:'Packing'} as const;
+const val=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+const utc=(input:string)=>{
+  if(!/^20\d\d-\d\d-\d\dT\d\d:\d\d$/.test(input))throw new Error('Enter a date and time in UTC.');
+  const date=new Date(input+':00.000Z');
+  if(!Number.isFinite(date.valueOf())||date.toISOString().slice(0,16)!==input)throw new Error('Enter a valid UTC date and time.');
+  return date.toISOString();
+};
+const whole=(raw:string,min:number,max:number)=>{
+  if(!/^\d{1,7}$/.test(raw)||Number(raw)<min||Number(raw)>max)throw new Error('Use whole numbers in the indicated range.');
+  return Number(raw);
+};
+const money=(cents:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
+const time=(value:string)=><time dateTime={value}>{value.slice(0,16).replace('T',' ')} UTC</time>;
+type Save=()=>Promise<void>;
+
+export default function FoodTruckCatering({tenant}:{tenant:string}){
+  const [page,setPage]=useState<Awaited<ReturnType<typeof api.cateringInquiries>>|null>(null);
+  const [selected,setSelected]=useState<FoodCateringCase|null>(null);
+  const [rowCount,setRowCount]=useState(1);
+  const [pending,setPending]=useState<Save|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [epoch,setEpoch]=useState(0);
+  const lock=useRef(false);
+  const disabled=busy||!!pending;
+  const reload=async(after?:string)=>{
+    const next=await api.cateringInquiries(tenant,after);
+    setPage(old=>({...next,entries:after?[...(old?.entries??[]),...next.entries]:next.entries}));
+  };
+  const open=async(id:string)=>{const next=await api.cateringInquiry(tenant,id);setSelected(next);setRowCount(1);};
+  const run=async(task:Save)=>{
+    if(lock.current)return;
+    lock.current=true;setBusy(true);setError('');
+    try{await task();}catch(e){setError(e instanceof Error?e.message:'Could not confirm the catering action.');}
+    finally{lock.current=false;setBusy(false);}
+  };
+  const save=(operation:Save,after:Save)=>void run(async()=>{
+    const retry=()=>operation().then(()=>{setPending(null);return after();}).catch(e=>{
+      if(e&&typeof e==='object'&&'code' in e&&typeof e.code==='string'&&!e.code.endsWith('_RETRY'))setPending(null);
+      throw e;
+    });
+    setPending(()=>retry);
+    await retry();
+  });
+  function newInquiry(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(disabled)return;
+    try{
+      const form=new FormData(event.currentTarget),id=crypto.randomUUID(),input={
+        reference:val(form,'reference').toUpperCase(),serviceAt:utc(val(form,'serviceAt')),headcount:whole(val(form,'headcount'),1,5000),
+      };
+      if(!/^[A-Z0-9][A-Z0-9-]{1,39}$/.test(input.reference))throw new Error('Use a short reference with letters, numbers or dashes.');
+      save(async()=>{await api.createCateringInquiry(tenant,id,input);},async()=>{setEpoch(i=>i+1);await reload();await open(id);});
+    }catch(e){setError(e instanceof Error?e.message:'Check the inquiry fields.');}
+  }
+  function approve(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!selected||disabled)return;
+    try{
+      const form=new FormData(event.currentTarget),id=selected.inquiry.id;
+      const lines=Array.from({length:rowCount},(_,i):FoodCateringLine=>{
+        const item=val(form,'item'+i),lane=val(form,'lane'+i);
+        if(!item||!['hot','cold','pack'].includes(lane))throw new Error('Enter each prep item and lane.');
+        return {item,lane:lane as FoodCateringLine['lane'],quantity:whole(val(form,'quantity'+i),1,5000),
+          unitCents:whole(val(form,'unitCents'+i),0,999999)};
+      });
+      if(form.get('approve')!=='on')throw new Error('Confirm internal approval before saving.');
+      const input:FoodCateringApproval={requestId:crypto.randomUUID(),prepDueAt:utc(val(form,'prepDueAt')),managerApproved:true,lines};
+      save(async()=>{await api.approveCateringQuote(tenant,id,input);},async()=>{await open(id);await reload();});
+    }catch(e){setError(e instanceof Error?e.message:'Check the quote fields.');}
+  }
+  return <section aria-label="Private catering desk" style={panel}>
+    <h2>Private catering desk</h2>
+    <p>Plan with an internal reference, not a customer name. Quotes and prep briefs stay in this workspace. This does not book the job, contact anyone, invoice, or move money.</p>
+    {error&&<p role="alert">{error}</p>}
+    {pending&&<div><p role="status">The result is unconfirmed. Retry the original action before starting another.</p>
+      <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original catering action</button></div>}
+    <form key={epoch} style={panel} aria-label="Record catering inquiry" onSubmit={newInquiry}>
+      <label style={label}>Internal reference<input style={field} name="reference" required minLength={2} maxLength={40} disabled={disabled}/></label>
+      <label style={label}>Service date and time (UTC)<input style={field} name="serviceAt" type="datetime-local" required disabled={disabled}/></label>
+      <label style={label}>Headcount<input style={field} name="headcount" inputMode="numeric" required disabled={disabled}/></label>
+      <button style={button} disabled={disabled}>Save catering inquiry</button>
+    </form>
+    <button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload())}>{page?'Refresh inquiries':'Load inquiries'}</button>
+    {page?.entries.length===0&&<p>No private catering inquiries yet.</p>}
+    {page?.entries.map(entry=><button key={entry.id} type="button" style={button} disabled={disabled} onClick={()=>void run(()=>open(entry.id))}>
+      {entry.reference} · {entry.approved?'Approved quote':'Inquiry'}
+    </button>)}
+    {page?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload(page.nextCursor??undefined))}>Older inquiries</button>}
+    {selected&&<article key={selected.inquiry.id} style={panel}>
+      <h3>{selected.inquiry.reference}</h3>
+      <p>{selected.inquiry.headcount} guests · Service {time(selected.inquiry.serviceAt)}</p>
+      {!selected.quote&&<form aria-label="Approve catering quote" style={panel} onSubmit={approve}>
+        <label style={label}>Prep deadline (UTC)<input style={field} name="prepDueAt" type="datetime-local" required disabled={disabled}/></label>
+        {Array.from({length:rowCount},(_,i)=><fieldset key={i} style={{...panel,margin:0}}>
+          <legend>Quote line {i+1}</legend>
+          <label style={label}>Prep item<input style={field} name={'item'+i} maxLength={60} required disabled={disabled}/></label>
+          <label style={label}>Prep lane<select style={field} name={'lane'+i} required disabled={disabled}>{Object.entries(laneName).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
+          <label style={label}>Quantity<input style={field} name={'quantity'+i} inputMode="numeric" required disabled={disabled}/></label>
+          <label style={label}>Price each (cents)<input style={field} name={'unitCents'+i} inputMode="numeric" required disabled={disabled}/></label>
+        </fieldset>)}
+        <button type="button" style={button} disabled={disabled||rowCount>=20} onClick={()=>setRowCount(n=>n+1)}>Add quote line</button>
+        {rowCount>1&&<button type="button" style={button} disabled={disabled} onClick={()=>setRowCount(n=>n-1)}>Remove last line</button>}
+        <label><input name="approve" type="checkbox" required disabled={disabled}/> Confirm internal approval. The quote cannot be edited after saving.</label>
+        <button style={button} disabled={disabled}>Approve quote and freeze prep brief</button>
+      </form>}
+      {selected.quote&&<section aria-label="Approved catering quote">
+        <h4>Approved catering quote</h4>
+        {selected.costPlanAvailable&&<FoodTruckCateringCostPlan key={'cost-'+selected.quote.requestId} tenant={tenant} inquiry={selected.inquiry.id} quote={selected.quote.requestId}/>}
+        {selected.depositPlanAvailable&&<FoodTruckCateringDepositPlan key={'deposit-'+selected.quote.requestId} tenant={tenant}
+          inquiry={selected.inquiry.id} quote={selected.quote.requestId} subtotal={selected.quote.subtotalCents}/>}
+        <p>Approved {time(selected.quote.approvedAt)} · Quote subtotal {money(selected.quote.subtotalCents)} before tax or fees</p>
+        <ul>{selected.quote.lines.map((line,i)=><li key={i}>{line.quantity} × {line.item} · {money(line.unitCents)} each</li>)}</ul>
+      </section>}
+      {selected.prepBrief&&<section aria-label="Catering prep brief">
+        <h4>Catering prep brief</h4>
+        <p>Prep due {time(selected.prepBrief.dueAt)}</p>
+        <ul>{selected.prepBrief.lines.map((line,i)=><li key={i}>{laneName[line.lane]}: {line.quantity} × {line.item}</li>)}</ul>
+        <p>Planning only. These items were not added to a station kitchen queue.</p>
+        {selected.quote&&<FoodTruckCateringReadiness key={JSON.stringify([tenant,selected.inquiry.id,selected.quote.requestId])} tenant={tenant}
+          inquiry={selected.inquiry.id} quote={selected.quote.requestId}/>}
+      </section>}
+    </article>}
+  </section>;
+}
