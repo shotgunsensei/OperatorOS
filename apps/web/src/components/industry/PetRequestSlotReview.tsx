@@ -67,13 +67,46 @@ function closedChoices(value:unknown){
   }catch{return [];}
 }
 const checkStatus=(verdict:string)=>verdict==='recorded_checks_passed'?'recorded checks passed':verdict==='blocked'?'blocked':'unknown';
+const exactTime=(value:unknown):value is string=>typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+function exactDate(value:unknown):value is string{
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const date=new Date(value+'T00:00:00Z');
+  return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===value;
+}
+const exactVersion=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
+function passedOnce(review:IndustryRecord,time:string){
+  const matches=results(review.data.results).filter(item=>item.time===time);
+  return matches.length===1&&matches[0].verdict==='recorded_checks_passed'&&
+    matches[0].blocked.length===0&&matches[0].unknown.length===0;
+}
+function matchesAppliedVisit(saved:IndustryRecord,before:IndustryRecord,date:string,time:string){
+  return saved?.tenantId===before.tenantId&&saved.id===before.id&&saved.kind==='service_booking'&&saved.status==='booked'&&
+    saved.title===before.title&&saved.version===before.version+1&&saved.data?.date===date&&saved.data.startTime===time&&
+    [...new Set([...Object.keys(before.data),...Object.keys(saved.data)])]
+      .every(key=>key==='date'||key==='startTime'||saved.data[key]===before.data[key]);
+}
+function matchesMoveReceipt(receipt:IndustryRecord,request:IndustryRecord,reviews:IndustryRecord[]){
+  if(receipt.tenantId!==request.tenantId||receipt.kind!=='request_slot_apply_receipt'||receipt.status!=='recorded')return false;
+  const d=receipt.data,p=request.data;
+  if(d.requestId!==request.id||d.visitId!==p.visitId||!exactVersion(d.requestVersion)||d.requestVersion>request.version||
+    !exactVersion(d.previousVisitVersion)||d.previousVisitVersion!==p.visitVersion||d.appliedVisitVersion!==d.previousVisitVersion+1||
+    !exactVersion(d.slotReviewVersion)||d.originalDate!==p.originalDate||d.originalTime!==p.originalTime||
+    !exactDate(d.originalDate)||!exactTime(d.originalTime)||!exactDate(d.newDate)||!exactTime(d.newTime)||
+    d.newDate!==p.preferredDate||(d.newDate===d.originalDate&&d.newTime===d.originalTime))return false;
+  const tied=reviews.filter(review=>review.id===d.slotReviewId&&review.version===d.slotReviewVersion&&
+    review.data.requestVersion===d.requestVersion&&review.data.visitId===d.visitId&&review.data.visitVersion===d.previousVisitVersion&&
+    review.data.checkedDate===d.newDate);
+  return tied.length===1&&passedOnce(tied[0],d.newTime);
+}
+
 
 export function PetRequestSlotReview({request,store,current,canWrite}:{request:IndustryRecord;store:Store;current:boolean;canWrite:boolean}){
   const [intent,setIntent]=useState<{id:string;first:string;second:string}|null>(null);
   const [selected,setSelected]=useState<{reviewId:string;time:string}|null>(null);
   const [applied,setApplied]=useState('');
+  const [applyError,setApplyError]=useState('');
   const [closing,setClosing]=useState(false);
-  const receipts=store.records.filter(row=>row.kind==='request_slot_review'&&row.status==='recorded'&&row.data.requestId===request.id);
+  const receipts=store.records.filter(row=>row.tenantId===request.tenantId&&row.kind==='request_slot_review'&&row.status==='recorded'&&row.data.requestId===request.id);
   const dated=receipts.flatMap(row=>{
     const value=row.data.checkedAt;
     if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value))return [];
@@ -85,19 +118,27 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
   const latest=dated.filter(({checked})=>checked===newest).sort((a,b)=>a.row.id.localeCompare(b.row.id));
   const booking=store.records.find(row=>row.kind==='service_booking'&&row.id===request.data.visitId&&
     row.version===request.data.visitVersion&&row.status==='booked');
-  const appliedHistory=store.records.filter(row=>row.kind==='request_slot_apply_receipt'&&row.data.requestId===request.id);
+  const matchingReceipts=store.records.filter(row=>matchesMoveReceipt(row,request,receipts));
+  const appliedHistory=matchingReceipts.filter(row=>matchingReceipts.filter(other=>
+    other.data.previousVisitVersion===row.data.previousVisitVersion).length===1);
   const eligible=canWrite&&current&&request.status==='pending'&&typeof booking?.data.workerQualificationId==='string'&&typeof booking.data.roomId==='string'&&dated.length===receipts.length&&latest.length===1;
   function canApply(row:IndustryRecord){
-    return eligible&&row.data.requestVersion===request.version&&row.data.visitVersion===booking?.version&&typeof row.data.checkedDate==='string';
+    return eligible&&row.data.requestVersion===request.version&&row.data.visitId===booking?.id&&row.data.visitVersion===booking?.version&&
+      exactDate(row.data.checkedDate)&&row.data.checkedDate===request.data.preferredDate;
   }
   async function apply(row:IndustryRecord,time:string){
-    if(!booking||!canApply(row)||selected?.reviewId!==row.id||selected.time!==time)return;
+    if(!booking||!canApply(row)||selected?.reviewId!==row.id||selected.time!==time||!exactTime(time)||!passedOnce(row,time)||
+      store.loading||store.working||store.refreshRequired)return;
+    const date=String(row.data.checkedDate);
+    setApplied('');setApplyError('');
     try{
-      await store.update(booking,{data:{date:String(row.data.checkedDate),startTime:time,
-        applyRequestReviewId:row.id,applyRequestReviewVersion:row.version}});
+      await store.update(booking,{data:{date,startTime:time,applyRequestReviewId:row.id,applyRequestReviewVersion:row.version}},
+        saved=>matchesAppliedVisit(saved,booking,date,time));
       setSelected(null);setApplied('The existing appointment was moved internally. No notice was sent.');
       store.reload();
-    }catch{/* The shared workspace explains conflict; don't report a move. */}
+    }catch{
+      setApplyError('Could not verify this exact appointment move. Refresh the appointment and check its timing history before trying again.');
+    }
   }
   async function run(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -139,6 +180,7 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
     {dated.length<receipts.length&&<p role="status">Some saved checks are missing a verified time. Recheck before acting.</p>}
     {latest.length>1&&<p role="status">{latest.length} checks share the most recent recorded time; their order is unknown.</p>}
     {applied&&<p role="status">{applied}</p>}
+    {applyError&&<p role="alert">{applyError}</p>}
     {request.status==='declined'&&typeof request.data.timingOutcome==='string'&&<div aria-label="Recorded timing disposition">
       <p role="status">{request.data.timingOutcome==='alternatives_declined'?'Staff recorded: alternatives declined.':'Staff recorded: request withdrawn.'} Original appointment unchanged.</p>
       <p>Saved review date: {request.data.timingCheckedDate}. {closedChoices(request.data.timingAlternatives).map(choice=>
@@ -166,7 +208,7 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
         <strong>{item.time} · {item.verdict==='blocked'?'Blocked':item.verdict==='unknown'?'Unknown':'Recorded checks passed'}</strong>
         {[...item.blocked,...item.unknown].map(code=><p style={css.quiet} key={code}>{label(code)}</p>)}
         <PackageCoverage value={item.packageCoverage}/>
-        {canApply(row)&&item.verdict==='recorded_checks_passed'&&<>
+        {canApply(row)&&exactTime(item.time)&&passedOnce(row,item.time)&&<>
           {selected?.reviewId!==row.id||selected.time!==item.time?<div><button type="button" style={buttonStyles.secondary} onClick={()=>setSelected({reviewId:row.id,time:item.time})}
             disabled={store.loading||store.working||store.refreshRequired}>Select this timing option</button></div>:
             <div><p>Move the existing appointment to {row.data.checkedDate} at {item.time}? The scheduler checks the worker, room and package again. This does not confirm client acceptance or send a message.</p>

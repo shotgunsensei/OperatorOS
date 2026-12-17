@@ -250,7 +250,9 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
         expect(body.data.date).toBe(review.data.checkedDate);
         delete saved.data.applyRequestReviewId;delete saved.data.applyRequestReviewVersion;
         rows.push(row('new-apply-receipt','request_slot_apply_receipt','Internal timing move','recorded',{
-          requestId:review.data.requestId,originalDate:old.data.date,originalTime:old.data.startTime,newDate:saved.data.date,newTime:saved.data.startTime}));
+          requestId:review.data.requestId,requestVersion:review.data.requestVersion,visitId:old.id,slotReviewId:review.id,
+          slotReviewVersion:review.version,previousVisitVersion:old.version,appliedVisitVersion:saved.version,
+          originalDate:old.data.date,originalTime:old.data.startTime,newDate:saved.data.date,newTime:saved.data.startTime}));
       }
       if(saved.kind==='service_booking'&&body.status==='completed'&&body.data?.trainingGoalId){
         const goal=rows.find(r=>r.id===body.data.trainingGoalId&&r.kind==='training_goal');
@@ -2616,6 +2618,9 @@ test('Pet manager explicitly applies one exact reviewed timing option on a phone
     row('review','request_slot_review','Verified check','recorded',{requestId:'intake',requestVersion:1,visitId:'booking',visitVersion:1,
       checkedDate:'2027-06-12',checkedAt:'2027-06-10T12:00:00.000Z',results:JSON.stringify([
         {time:'13:00',verdict:'blocked',blocked:['room_blocked'],unknown:[]},{time:'14:00',verdict:'recorded_checks_passed',blocked:[],unknown:[]}])}),
+    row('wrong-visit-apply','request_slot_apply_receipt','Unrelated timing receipt','recorded',
+      {requestId:'intake',requestVersion:1,visitId:'different-booking',slotReviewId:'review',slotReviewVersion:1,
+        previousVisitVersion:1,appliedVisitVersion:2,originalDate:'2027-06-10',originalTime:'09:00',newDate:'2027-06-12',newTime:'16:30'}),
   ];
   const actions:{method:string;data:unknown}[]=[];
   page.on('request',request=>{if(request.method()!=='GET')actions.push({method:request.method(),data:request.postDataJSON()});});
@@ -2630,6 +2635,7 @@ test('Pet manager explicitly applies one exact reviewed timing option on a phone
   expect(actions).toEqual([]);
   await choice.getByRole('button',{name:'Apply internal appointment move'}).click();
   await expect(check.getByText(/Internal move recorded: 2027-06-10 at 09:00 → 2027-06-12 at 14:00/)).toBeVisible();
+  await expect(check.getByText(/Internal move recorded:.*16:30/)).toHaveCount(0);
   await expect(desk).toHaveCount(1);
   await expect(page.getByLabel('Private visit contact authorizations')).toHaveCount(1);
   await expect(check.getByRole('button',{name:'Apply internal appointment move'})).toHaveCount(0);
@@ -3498,4 +3504,39 @@ test('390px Pet dispatch checks a mismatched save response without replaying the
   expect(reads).toBe(before+1);
   expect(writes).toBe(1);
   expect(records[1].version).toBe(2);
+});
+
+test('Pet manager does not report an appointment move from a mismatched saved visit on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-12',time='14:00';
+  const records=[
+    row('house','household','Synthetic Household','active',{handoff:'Private household'}),
+    row('pet','pet_profile','Synthetic Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),
+    row('booking','service_booking','Existing appointment','booked',{petId:'pet',date:'2027-06-10',startTime:'09:00',duration:30,
+      staff:'Private worker',location:'Private address',instruction:'Private notes',followUp:'',workerQualificationId:'assigned',roomId:'room'}),
+    row('intake','staff_request_intake','Staff request','pending',{householdId:'house',petId:'pet',visitId:'booking',visitVersion:1,
+      requestType:'alternate_time',source:'in_person_verified',staffVerified:true,preferredDate:date,preferredWindow:'afternoon',
+      originalDate:'2027-06-10',originalTime:'09:00'}),
+    row('review','request_slot_review','Verified check','recorded',{requestId:'intake',requestVersion:1,visitId:'booking',visitVersion:1,
+      checkedDate:date,checkedAt:'2027-06-10T12:00:00.000Z',results:JSON.stringify([
+        {time,verdict:'recorded_checks_passed',blocked:[],unknown:[]}])}),
+  ];
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const writes:unknown[]=[];
+  await page.route('**/industry-operations/booking',async route=>{
+    const req=route.request();
+    expect(req.method()).toBe('PATCH');writes.push(req.postDataJSON());
+    const prior=records.find(item=>item.id==='booking')!;
+    return route.fulfill({json:{...prior,version:2,data:{...prior.data,date,startTime:'14:30',workerQualificationId:'another-worker'}}});
+  });
+  const desk=page.getByLabel('Staff-recorded Pet requests');
+  await desk.getByText('Staff-recorded visit requests',{exact:true}).click();
+  const check=desk.getByRole('region',{name:'Check requested timing alternatives'});
+  const choice=check.getByRole('article',{name:time+' candidate'});
+  await choice.getByRole('button',{name:'Select this timing option'}).click();
+  await choice.getByRole('button',{name:'Apply internal appointment move'}).click();
+  await expect(check.getByRole('alert')).toContainText('Could not verify this exact appointment move',{timeout:3500});
+  await expect(check.getByText(/The existing appointment was moved internally/)).toHaveCount(0);
+  await expect(check.getByText(/Internal move recorded:/)).toHaveCount(0);
+  expect(writes).toEqual([{expectedVersion:1,data:{date,startTime:time,applyRequestReviewId:'review',applyRequestReviewVersion:1}}]);
 });
