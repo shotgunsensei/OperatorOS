@@ -122,6 +122,25 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
    const {observation,...review}=input;
    return preventive.complete(actor,id,dueOn,observation,review);
   },
+  ownInspectionReceipt(actor:PropertyActor,id:string,dueOn:string,input:Omit<ExactMissedReview,'dueOn'>){
+   return managed(actor,async db=>{
+    const plan=await inspect(db,actor.tenantId,id);
+    if(plan.unit_id!==input.unitId||dueOn>=input.asOf||plan.next_due<=dueOn||
+      (input.reviewDue&&input.reviewDue>input.asOf))throw absent();
+    const saved=await db.query<{due_on:string;completed_at:Date;observation:string}>(`
+      SELECT c.due_on::text,c.completed_at,c.observation FROM hoa_preventive_completions c
+      LEFT JOIN hoa_preventive_exceptions e
+        ON e.tenant_id=c.tenant_id AND e.plan_id=c.plan_id AND e.original_due=c.due_on
+      WHERE c.tenant_id=$1 AND c.plan_id=$2 AND c.due_on=$3::date AND c.completed_by=$4
+        AND (c.completed_at AT TIME ZONE 'UTC')::date=$5::date
+        AND e.review_due IS NOT DISTINCT FROM $6::date
+    `,[actor.tenantId,id,dueOn,actor.userId,input.asOf,input.reviewDue]);
+    const receipt=saved.rows[0];
+    if(!receipt)throw absent();
+    return {check:{dueOn:receipt.due_on,completedAt:receipt.completed_at,observation:receipt.observation},
+      plan:{id,unitId:plan.unit_id,nextDue:plan.next_due}};
+   });
+  },
   ownFollowupReceipt(actor:PropertyActor,id:string,originalDue:string,unitId?:string){
    return managed(actor,async db=>{
     const plan=await inspect(db,actor.tenantId,id);

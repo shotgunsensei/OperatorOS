@@ -294,3 +294,43 @@ test('390px HOA manager reads an exact lost follow-up receipt without resubmitti
  await expect(check).toHaveCount(0);
  expect([puts,checks]).toEqual([1,2]);
 });
+
+test('390px HOA manager reads back a performed inspection without repeating its write',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),asOf='2026-02-12',dueOn='2026-02-10';
+ const observation='Checked the courtyard latch. The upper bracket is loose.';
+ let writes=0,reads=0;
+ await installBundle(context,({path,method,headers,body,query})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='/missed-exceptions/queue')return {status:200,body:{asOf,hasMore:false,items:[
+   {planId,unitId,unitLabel:'Synthetic · A-17',assetLabel:'Gate latch',dueOn,reviewDue:null},
+  ]}};
+  if(path===''&&method==='GET')return {status:200,body:{currentDue:dueOn,today:asOf,exceptions:[],inspectionInstructions:'Inspect latch and bracket.'}};
+  if(path==='/'+dueOn+'/inspection-completion'&&method==='PUT'){
+   writes++;expect(body).toEqual({unitId,asOf,reviewDue:null,inspectionPerformed:true,observation});
+   return {status:201,abort:true};
+  }
+  if(path==='/'+dueOn+'/inspection-completion'&&method==='GET'){
+   reads++;
+   expect(Object.fromEntries(query)).toEqual({unitId,asOf,reviewDue:'none'});
+   return {status:200,body:{check:{dueOn,completedAt:asOf+'T11:00:00Z',observation:reads===1?'A different observation':observation},
+    plan:{id:planId,unitId,nextDue:'2026-02-24'}}};
+  }
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ await queue.getByRole('button',{name:'Open review for Gate latch, Synthetic · A-17',exact:true}).click();
+ await queue.getByLabel('Actual inspection observation').fill(observation);
+ await queue.getByRole('checkbox',{name:'I performed this exact inspection.'}).check();
+ await queue.getByRole('button',{name:'Record performed inspection'}).click();
+ const read=queue.getByRole('button',{name:'Check for the saved inspection'});
+ await read.click({timeout:3500});
+ await expect(queue.getByRole('alert')).toContainText('No inspection was resubmitted.');
+ await expect(queue.getByText(/Current next inspection due/)).toHaveCount(0);
+ await expect(queue.getByRole('button',{name:'Refresh overdue reviews'})).toBeDisabled();
+ await read.click();
+ await expect(queue.getByText('Saved inspection for 2026-02-10 verified. Current next inspection due 2026-02-24 UTC.')).toBeVisible();
+ await expect(read).toHaveCount(0);
+ expect(reads).toBe(2);expect(writes).toBe(1);
+});

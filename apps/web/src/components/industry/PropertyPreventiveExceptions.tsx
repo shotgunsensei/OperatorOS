@@ -38,6 +38,7 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
  const [checkedFollowup,setCheckedFollowup]=useState(false);
  const [pendingFollowup,setPendingFollowup]=useState<FollowupDraft|null>(null);
  const [inspected,setInspected]=useState<Inspected|null>(null);
+ const [checkedInspection,setCheckedInspection]=useState(false);
  const [confirmed,setConfirmed]=useState(false);
  const [retryInspection,setRetryInspection]=useState<InspectionDraft|null>(null);
  const sendingInspection=useRef(false);
@@ -110,6 +111,39 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
    }
   }finally{if(!c.signal.aborted)setBusy(false);}
  }
+ function exactInspection(result:Inspected|null,draft:InspectionDraft){
+  if(!expected||!result?.check||!result.plan)return false;
+  const completed=typeof result.check.completedAt==='string'?Date.parse(result.check.completedAt):NaN;
+  const next=result.plan.nextDue;
+  const nextDay=typeof next==='string'&&/^20\d\d-\d\d-\d\d$/.test(next)?Date.parse(next+'T00:00:00Z'):NaN;
+  return result.check.dueOn===expected.dueOn&&result.check.observation===draft.observation&&
+   Number.isFinite(completed)&&new Date(completed).toISOString().slice(0,10)===draft.asOf&&
+   result.plan.id===planId&&result.plan.unitId===draft.unitId&&Number.isFinite(nextDay)&&
+   new Date(nextDay).toISOString().slice(0,10)===next&&next>expected.dueOn;
+ }
+ function showInspection(result:Inspected,checked:boolean){
+  setRetryInspection(null);setDesk(null);setInspected(result);setCheckedInspection(checked);
+  onInspectionPending?.(false);onRecorded?.();
+ }
+ async function checkInspection(){
+  if(!expected||!retryInspection||busy||sendingInspection.current)return;
+  sendingInspection.current=true;
+  const draft=retryInspection,c=begin();
+  try{
+   const query=new URLSearchParams({unitId:draft.unitId,asOf:draft.asOf,reviewDue:draft.reviewDue??'none'});
+   const result=await request<Inspected>(tenantId,c.signal,base+'/'+encodeURIComponent(expected.dueOn)+'/inspection-completion?'+query);
+   if(c.signal.aborted)return;
+   if(!exactInspection(result,draft))throw 409;
+   showInspection(result,true);
+  }catch(status){
+   if(!c.signal.aborted){
+    if(status===401||status===403){setRetryInspection(null);setConfirmed(false);onInspectionPending?.(false);fail(status);}
+    else setError('Could not verify this exact inspection receipt. No inspection was resubmitted.');
+   }
+  }finally{
+   sendingInspection.current=false;if(!c.signal.aborted)setBusy(false);
+  }
+ }
  async function recordInspection(draft:InspectionDraft){
   if(!expected||sendingInspection.current)return;
   sendingInspection.current=true;
@@ -118,18 +152,15 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
   try{
    const result=await request<Inspected>(tenantId,c.signal,base+'/'+encodeURIComponent(expected.dueOn)+'/inspection-completion',draft);
    if(c.signal.aborted)return;
-   if(result.check?.dueOn!==expected.dueOn||result.check.observation!==draft.observation||
-     result.plan?.id!==planId||result.plan.unitId!==expected.unitId||!/^20\d\d-\d\d-\d\d$/.test(result.plan.nextDue)||
-     result.plan.nextDue<=expected.dueOn)throw Error('Inspection receipt could not be verified');
-   setRetryInspection(null);setDesk(null);setInspected(result);
-   onInspectionPending?.(false);onRecorded?.();
+   if(!exactInspection(result,draft))throw Error('Inspection receipt could not be verified');
+   showInspection(result,false);
   }catch(status){
    if(!c.signal.aborted){
     if(typeof status==='number'&&[400,401,403,404,409].includes(status)){
      setRetryInspection(null);setConfirmed(false);onInspectionPending?.(false);fail(status);
     }else{
      setRetryInspection(draft);
-     setError('Could not confirm whether the inspection was recorded. Retry the same observation to recover its receipt.');
+     setError('Could not confirm whether the inspection was recorded. Check for the saved inspection before retrying.');
     }
    }
   }finally{
@@ -151,8 +182,11 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
   {error&&<p role="alert">{error}</p>}
   {recorded&&<p role="status">{checkedFollowup?'Saved follow-up verified for ':'Internal review recorded for '}{recorded.reviewDue}.</p>}
   {pendingFollowup&&<div><button type="button" disabled={busy} onClick={()=>void checkFollowup()}>Check for the saved follow-up</button></div>}
-  {inspected&&<p role="status">Inspection for {inspected.check.dueOn} recorded. Current next inspection due {inspected.plan.nextDue} UTC.</p>}
-  {retryInspection&&<div><button type="button" disabled={busy} onClick={()=>void recordInspection(retryInspection)}>Retry the same inspection observation</button></div>}
+  {inspected&&<p role="status">{checkedInspection?'Saved inspection for ':'Inspection for '}{inspected.check.dueOn}{checkedInspection?' verified.':' recorded.'} Current next inspection due {inspected.plan.nextDue} UTC.</p>}
+  {retryInspection&&<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+   <button type="button" disabled={busy} onClick={()=>void checkInspection()}>Check for the saved inspection</button>
+   <button type="button" disabled={busy} onClick={()=>void recordInspection(retryInspection)}>Retry the same inspection observation</button>
+  </div>}
   {expected&&desk?.inspectionInstructions&&!retryInspection&&<form onSubmit={submitInspection} style={{display:'grid',gap:8}}>
    <h3 style={{margin:0}}>Record an inspection you performed</h3>
    <p style={{margin:0,whiteSpace:'pre-wrap'}}>{desk.inspectionInstructions}</p>

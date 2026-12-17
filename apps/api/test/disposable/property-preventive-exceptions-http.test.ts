@@ -170,6 +170,8 @@ test('signed actual inspection from an exact overdue review records once, preser
 
     assert.equal((await call('PUT','/'+id+'/missed-exceptions/'+days(-1),manager,payload)).statusCode,409);
     const exactInspection=inspectFromReview(alreadyDue,days(-8));
+    const readInspection=exactInspection+'?'+new URLSearchParams({unitId:otherUnit.id,asOf:days(0),reviewDue:days(0)});
+    assert.equal((await call('GET',readInspection,manager)).statusCode,404);
     assert.equal((await call('PUT',exactInspection,manager,{...actual,inspectionPerformed:false})).statusCode,400);
     assert.equal((await call('PUT',exactInspection,vendor,actual)).statusCode,403);
     assert.equal((await call('PUT',exactInspection,resident,actual)).statusCode,403);
@@ -188,6 +190,18 @@ test('signed actual inspection from an exact overdue review records once, preser
     assert.equal(originalDone.created,true);
     assert.deepEqual(originalDone.check,{dueOn:days(-8),completedAt:originalDone.check.completedAt,observation});
     assert.equal(originalDone.plan.nextDue,days(6));
+    const inspectionRead=await call('GET',readInspection,manager);
+    assert.equal(inspectionRead.statusCode,200,inspectionRead.body);
+    assert.equal(inspectionRead.headers['cache-control'],'no-store');
+    assert.deepEqual(inspectionRead.json(),{check:originalDone.check,
+      plan:{id:originalDone.plan.id,unitId:originalDone.plan.unitId,nextDue:originalDone.plan.nextDue}});
+    assert.equal((await call('GET',readInspection+'&observation=private',manager)).statusCode,400);
+    assert.equal((await call('GET',readInspection.replace(otherUnit.id,unit.id),manager)).statusCode,404);
+    assert.equal((await call('GET',readInspection.replace('asOf='+days(0),'asOf='+days(-1)),manager)).statusCode,404);
+    assert.equal((await call('GET',readInspection.replace('reviewDue='+days(0),'reviewDue=none'),manager)).statusCode,404);
+    assert.equal((await call('GET',readInspection,vendor)).statusCode,403);
+    assert.equal((await call('GET',readInspection,resident)).statusCode,403);
+    assert.equal((await call('GET',readInspection,outsider,undefined,outsider.currentTenantId)).statusCode,404);
     const completionHistory=(await call('GET','/'+alreadyDue+'/completions',manager)).json();
     assert.deepEqual(completionHistory.checks,[originalDone.check]);
     const exactHistory=(await call('GET','/'+alreadyDue+'/missed-exceptions',manager)).json();
@@ -205,6 +219,9 @@ test('signed actual inspection from an exact overdue review records once, preser
     assert.equal(count.rows[0].total,1);
 
     assert.equal((await call('PUT',exactInspection,reviewer,actual)).statusCode,409);
+    const notOwner=await call('GET',readInspection,reviewer);
+    assert.equal(notOwner.statusCode,404);
+    assert.ok(!notOwner.body.includes(observation));
     const noReview=randomUUID(),noReviewDue=days(-4);
     assert.equal((await call('PUT','/'+noReview,manager,{...seed,firstDue:noReviewDue})).statusCode,201);
     assert.equal((await call('PUT',inspectFromReview(noReview,noReviewDue),manager,{...actual,unitId:unit.id,reviewDue:null})).statusCode,201);
