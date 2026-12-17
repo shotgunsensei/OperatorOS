@@ -167,10 +167,13 @@ export default function ChurchSmallGroupLeader() {
   const [error,setError]=useState(''),[receipt,setReceipt]=useState(''),[working,setWorking]=useState(false),[pending,setPending]=useState<Command|null>(null);
   const busy=useRef(false);
   const [releasing,setReleasing]=useState(false);
+  const [rosterQuery,setRosterQuery]=useState(''),[attendanceFilter,setAttendanceFilter]=useState('all');
+  const attendanceSearch=useRef<HTMLInputElement>(null);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
       setTenant('');setGroups(null);setSelected(null);setMeetings([]);setView(null);setPending(null);setReceipt('');
+      setRosterQuery('');setAttendanceFilter('all');
       setError('Organization changed. Load your groups again.');
     };
     window.addEventListener('storage',changed);
@@ -196,6 +199,7 @@ export default function ChurchSmallGroupLeader() {
     setSelected(result.group);setMeetings(result.meetings);
   }
   async function openMeeting(groupId:string,meetingId:string) {
+    if(view?.meeting.id!==meetingId){setRosterQuery('');setAttendanceFilter('all');}
     setView(null);
     setView(await api<View>(tenant,'/'+groupId+'/'+meetingId));
   }
@@ -227,6 +231,19 @@ export default function ChurchSmallGroupLeader() {
     await openMeeting(pending.groupId,pending.meetingId);
   }
   const keys=selected&&view?{groupId:selected.id,meetingId:view.meeting.id,meetingVersion:view.meeting.version}:null;
+  const byMember=new Map<string,Evidence[]>();
+  for(const evidence of view?.history??[]){
+    const existing=byMember.get(evidence.memberId);
+    if(existing)existing.push(evidence);else byMember.set(evidence.memberId,[evidence]);
+  }
+  const roster=(view?.members??[]).map(member=>{
+    const history=(byMember.get(member.id)??[]).sort((a,b)=>b.sequence-a.sequence);
+    return {member,history,last:history[0]};
+  });
+  const unmarked=roster.filter(row=>!row.last).length;
+  const rosterTerms=rosterQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const displayed=roster.filter(({member,last})=>(attendanceFilter==='all'||(last?.state??'unmarked')===attendanceFilter)&&
+    rosterTerms.every(term=>member.name.toLowerCase().includes(term)));
   return <main style={{maxWidth:'42rem',padding:'1rem',margin:'auto'}}>
     <h1>My assigned small groups</h1>
     <p><Link href="/church-small-groups/join">Request to join an adult small group</Link></p>
@@ -243,9 +260,19 @@ export default function ChurchSmallGroupLeader() {
     </section>}
     {view&&keys&&<section aria-label="Meeting attendance">
       <h2>{view.meeting.title} attendance</h2><p>{view.meeting.status==='closed'?'Meeting closed':'Meeting open'}</p>
-      {view.members.map(member=>{
-        const history=view.history.filter(row=>row.memberId===member.id).sort((a,b)=>b.sequence-a.sequence);
-        const last=history[0];
+      <div style={{display:'grid',gap:8}}>
+        <label>Find adult on this meeting roster <input type="search" value={rosterQuery} ref={attendanceSearch} maxLength={80}
+          onChange={event=>setRosterQuery(event.target.value)}/></label>
+        <label>Attendance filter <select value={attendanceFilter} onChange={event=>setAttendanceFilter(event.target.value)}>
+          <option value="all">All loaded attendees</option><option value="unmarked">Still unmarked</option>
+          <option value="present">Present</option><option value="absent">Absent</option>
+        </select></label>
+        {(rosterQuery||attendanceFilter!=='all')&&<button type="button" onClick={()=>{
+          setRosterQuery('');setAttendanceFilter('all');attendanceSearch.current?.focus();
+        }}>Clear attendance filters</button>}
+        {(roster.length===0||displayed.length===0)&&<p>{roster.length?'No loaded attendees match these filters.':'No adult roster entries are loaded for this meeting.'}</p>}
+      </div>
+      {displayed.map(({member,history,last})=>{
         return <article key={member.id} aria-label={member.name}>
           <h3>{member.name}</h3><p>{last?.state??'Not marked'}</p>
           {last?<><details><summary>Attendance changes</summary><ol>{history.map(row=><li key={row.id}>{row.state}{row.reason?' · '+row.reason:''}</li>)}</ol></details>
@@ -271,6 +298,7 @@ export default function ChurchSmallGroupLeader() {
     </section>}
     {pending&&<section aria-label="Review small group action">
       <p>{pending.action==='close'?'Unmarked attendance stays unmarked. Closing locks new marks.':pending.action==='correct'?'The original entry will remain in the correction history.':'Record attendance for the selected adult roster entry.'}</p>
+      {pending.action==='close'&&view&&<p>{unmarked} of {roster.length} roster {roster.length===1?'entry':'entries'} {unmarked===1?'is':'are'} still unmarked.</p>}
       <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry exact action':'Confirm '+pending.action}</button>
       {!error&&<button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>}
     </section>}

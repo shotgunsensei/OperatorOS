@@ -11,6 +11,7 @@ test('Adult group phone leader marks, closes and corrects attendance with retain
   const path='/api/modules/church-ops/industry-operations/small-groups';
   const actions:Array<Record<string,unknown>>=[],history:Array<Record<string,unknown>>=[];
   const group={id:'group-a',title:'Synthetic Group A'},member={id:'member-a',name:'Synthetic Adult Member'};
+  const other={id:'member-b',name:'Second Roster Member'};
   const meeting={id:'meeting-a',title:'Synthetic meeting',date:'2027-12-05',time:'09:00',status:'planned',version:1};
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
@@ -27,7 +28,7 @@ test('Adult group phone leader marks, closes and corrects attendance with retain
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     if(url.pathname===path)return route.fulfill({json:{groups:[group]}});
     if(url.pathname===path+'/'+group.id)return route.fulfill({json:{group,members:[member],meetings:[meeting]}});
-    if(url.pathname===path+'/'+group.id+'/'+meeting.id)return route.fulfill({json:{meeting,members:[member],history}});
+    if(url.pathname===path+'/'+group.id+'/'+meeting.id)return route.fulfill({json:{meeting,members:[member,other],history}});
     if(url.pathname===path+'/record'){
       const body=route.request().postDataJSON();actions.push(body);
       if(body.action==='close'){meeting.status='closed';meeting.version=2;}
@@ -45,13 +46,23 @@ test('Adult group phone leader marks, closes and corrects attendance with retain
   await page.getByRole('button',{name:'Load my groups',exact:true}).click();
   await page.getByRole('button',{name:'Synthetic Group A',exact:true}).click();
   await page.getByRole('button',{name:'Synthetic meeting · 2027-12-05 at 09:00',exact:true}).click();
+  const roster=page.getByRole('region',{name:'Meeting attendance'});
+  const search=roster.getByRole('searchbox',{name:'Find adult on this meeting roster'});
+  await search.fill('synthetic adult',{timeout:3000});
+  await expect(roster.getByRole('article',{name:other.name})).toHaveCount(0);
+  await roster.getByLabel('Attendance filter').selectOption('unmarked');
+  expect(actions).toHaveLength(0);
   await page.getByRole('button',{name:'Mark present',exact:true}).click();
   await page.getByRole('button',{name:'Confirm mark',exact:true}).click();
   await expect(page.getByRole('status')).toContainText('receipt-1');
+  await expect(roster.getByText('No loaded attendees match these filters.')).toBeVisible();
   await page.getByRole('button',{name:'Review meeting closure',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Review small group action'})).toContainText('1 of 2 roster entries is still unmarked.');
   await page.getByRole('button',{name:'Confirm close',exact:true}).click();
   await expect(page.getByText('Meeting closed',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Mark absent',exact:true})).toHaveCount(0);
+  await roster.getByRole('button',{name:'Clear attendance filters'}).click();
+  await expect(search).toBeFocused();
   await page.getByLabel('Reason for correction (no sensitive details)',{exact:true}).fill('Roll call error');
   await page.getByRole('button',{name:'Review correction to absent',exact:true}).click();
   await page.getByRole('button',{name:'Confirm correct',exact:true}).click();
