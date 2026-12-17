@@ -845,6 +845,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
 
     await page.goto('https://techdeck.operatoros.net/assets');
     await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+    await expect(page.getByTestId('tenant-messenger-toggle')).toHaveCount(0);
     await page.getByTestId('input-email').fill(identity.email);
     await page.getByTestId('input-password').fill(PASSWORD);
     await Promise.all([
@@ -855,6 +856,19 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(page.getByTestId('techdeck-ops-workspace')).toBeVisible();
     await assertHostOnlySession(context, 'techdeck.operatoros.net');
     await assertNoBrowserCredentialStorage(page);
+
+    const messenger = page.getByTestId('tenant-messenger-toggle');
+    const workspaceMessenger = page.getByTestId('techdeck-module-shell').getByTestId('tenant-messenger-toggle');
+    const messengerPanel = page.getByTestId('tenant-messenger-panel');
+    await expect(messenger).toHaveCount(1);
+    await expect(workspaceMessenger.getByText('Messages', { exact: true })).toBeVisible();
+    await workspaceMessenger.click();
+    await expect(messengerPanel).toBeVisible();
+    const tenantName = await page.getByTestId('techdeck-tenant-badge').locator('strong').innerText();
+    await expect(messengerPanel.getByText(`${tenantName} messages`, { exact: true })).toBeVisible();
+    await messengerPanel.getByRole('button', { name: 'Close messenger' }).click();
+    await expect(messengerPanel).toHaveCount(0);
+    await expect(page).toHaveURL('https://techdeck.operatoros.net/assets');
 
     const suffix = Date.now();
     const firewallName = `E2E Edge Firewall ${suffix}`;
@@ -1018,14 +1032,16 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     expect(persistedWorkspace.body.timeEntries.some((row: { notes: string }) => row.notes === timeNotes)).toBe(true);
 
     await page.setViewportSize({ width: 390, height: 844 });
+    // Legacy mobile bookmarks canonicalize before opening Messages.
     await page.goto('https://techdeck.operatoros.net/m/time');
-    const messenger = page.getByTestId('tenant-messenger-toggle');
+    await expect(page).toHaveURL('https://techdeck.operatoros.net/time');
     await expect(messenger).toHaveCount(1);
-    await expect(page.getByTestId('techdeck-module-shell').getByTestId('tenant-messenger-toggle').getByText('Messages')).toBeVisible();
-    await messenger.click();
-    await expect(page.getByTestId('tenant-messenger-panel')).toBeVisible();
-    await page.getByRole('button', { name: 'Close messenger' }).click();
-    await expect(page).toHaveURL('https://techdeck.operatoros.net/m/time');
+    await expect(workspaceMessenger.getByText('Messages', { exact: true })).toBeVisible();
+    await workspaceMessenger.click();
+    await expect(messengerPanel).toBeVisible();
+    await messengerPanel.getByRole('button', { name: 'Close messenger' }).click();
+    await expect(messengerPanel).toHaveCount(0);
+    await expect(page).toHaveURL('https://techdeck.operatoros.net/time');
     await expect(page.locator('#techdeck-time')).toBeVisible({ timeout: 30_000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await capturePhase20Evidence(page, 'techdeck-completed', { width: 390, height: 844 });
@@ -1494,7 +1510,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     expect((await sessionCookies(context)).some(cookie => cookie.domain === 'torqueshed.operatoros.net')).toBe(false);
   });
 
-  test('TorqueShed canonical payment return shows exactly-once authoritative credits', async ({ page, request }) => {
+  test('TorqueShed posts authoritative credits once with the payment return tab closed', async ({ page, request }) => {
     test.setTimeout(120_000);
     if (!pg) throw new Error('SSO v1 browser database client was not initialized');
     const identity = await registerAndSeed(request, pg);
@@ -1554,15 +1570,25 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     expect(checkoutReply.status, JSON.stringify(checkoutReply.body)).toBe(201);
     const purchase = checkoutReply.body.purchase;
     const purchaseStatusUrl = `https://torqueshed.operatoros.net/billing/credits?diagnostic=${diagnosticReply.body.id}&purchase=${purchase.id}`;
-    await page.goto(purchaseStatusUrl);
-    const credits = page.getByTestId('torqueshed-credits-route');
-    await expect(credits).toBeVisible({ timeout: 30_000 });
-    await expect(credits.getByRole('status')).toContainText('Verifying payment', { timeout: 30_000 });
+    const returnTab = await page.context().newPage();
+    await returnTab.goto(purchaseStatusUrl);
+    const pendingCredits = returnTab.getByTestId('torqueshed-credits-route');
+    await expect(pendingCredits).toBeVisible({ timeout: 30_000 });
+    await expect(pendingCredits.getByRole('status')).toContainText('Verifying payment', { timeout: 30_000 });
     if (process.env.PHASE43_CAPTURE_SCREENSHOTS === '1') {
       const screenshotDirectory = resolve(repoRoot, 'docs/phase-43/screenshots');
       mkdirSync(screenshotDirectory, { recursive: true });
-      await credits.getByRole('status').screenshot({ path: resolve(screenshotDirectory, 'settlement-verifying.png') });
+      await pendingCredits.getByRole('status').screenshot({ path: resolve(screenshotDirectory, 'settlement-verifying.png') });
     }
+    await returnTab.close();
+    const readLedger = () => browserJson<{
+      balance: number;
+      entries: Array<{ entryKind: string; purchaseIntentId?: string }>;
+    }>(page, '/api/modules/torqueshed/token-ledger');
+    const beforePayment = await readLedger();
+    expect(beforePayment.status, JSON.stringify(beforePayment.body)).toBe(200);
+    expect(beforePayment.body.balance).toBe(0);
+    expect(beforePayment.body.entries.some(entry => entry.purchaseIntentId === purchase.id)).toBe(false);
     const event = {
       id: `evt_exact_host_payment_${suffix}`,
       type: 'checkout.session.completed',
@@ -1610,7 +1636,15 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       { 'stripe-signature': 'operatoros-test-signature' },
     );
     expect(credited.status, JSON.stringify(credited.body)).toBe(200);
-    await credits.getByRole('button', { name: 'Refresh status' }).click();
+    // Confirm the authoritative ledger before any browser reopens the return path.
+    const paidWithoutReturn = await readLedger();
+    expect(paidWithoutReturn.status, JSON.stringify(paidWithoutReturn.body)).toBe(200);
+    expect(paidWithoutReturn.body.balance).toBe(25_000);
+    expect(paidWithoutReturn.body.entries.filter(entry =>
+      entry.entryKind === 'credit' && entry.purchaseIntentId === purchase.id,
+    )).toHaveLength(1);
+    await page.goto(purchaseStatusUrl);
+    const credits = page.getByTestId('torqueshed-credits-route');
     await expect(credits.getByTestId('torque-purchase-status')).toContainText('Credits added', { timeout: 30_000 });
     await expect(credits).toContainText('25,000');
     if (process.env.PHASE43_CAPTURE_SCREENSHOTS === '1') {
@@ -1630,10 +1664,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     );
     expect(replay.status, JSON.stringify(replay.body)).toBe(200);
     expect(replay.body.duplicate).toBe(true);
-    const ledger = await browserJson<{
-      balance: number;
-      entries: Array<{ entryKind: string; purchaseIntentId?: string }>;
-    }>(page, '/api/modules/torqueshed/token-ledger');
+    const ledger = await readLedger();
     expect(ledger.status, JSON.stringify(ledger.body)).toBe(200);
     expect(ledger.body.balance).toBe(25_000);
     expect(ledger.body.entries.filter(entry =>

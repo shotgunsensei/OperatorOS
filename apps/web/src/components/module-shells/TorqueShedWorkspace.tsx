@@ -1449,6 +1449,11 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
 
       <article style={cardStyle}>
         <h2 style={{ marginTop: 0 }}>Buy diagnostic credits</h2>
+        {status?.purchaseReadiness.ready && status.purchaseReadiness.providerMode === 'test' && (
+          <p data-testid="torque-credit-test-mode" style={{ color: semantic.accentWarning }}>
+            Test-mode credit packs. No real money will be charged.
+          </p>
+        )}
         <p style={{ color: semantic.textMuted }}>Choose the diagnostic these credits will support. Credits are added only after the payment service confirms payment.</p>
         <label style={label}>
           Diagnostic session

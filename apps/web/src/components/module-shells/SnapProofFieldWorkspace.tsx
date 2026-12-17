@@ -158,8 +158,8 @@ export default function SnapProofFieldWorkspace({
   const [online, setOnline] = useState(typeof navigator === 'undefined' || navigator.onLine);
   const [lastShare, setLastShare] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async ({ keepWorkspace = false } = {}) => {
+    if (!keepWorkspace) setLoading(true);
     setError(null);
     try {
       const tasks: Array<Promise<void>> = [];
@@ -269,12 +269,12 @@ export default function SnapProofFieldWorkspace({
       window.removeEventListener('offline', disconnected);
     };
   }, [reconcile]);
-  async function mutate(task: () => Promise<unknown>) {
+  async function mutate(task: () => Promise<unknown>, options?: { keepWorkspace?: boolean }) {
     setSaving(true);
     setError(null);
     try {
       await task();
-      await load();
+      await load(options);
       await loadDetail();
     } catch (reason) {
       setError(errorText(reason));
@@ -396,9 +396,8 @@ export default function SnapProofFieldWorkspace({
         <Templates
           jobs={jobs}
           templates={templates}
-          onSelect={onSelectJob}
           saving={saving}
-          mutate={mutate}
+          mutate={(task) => void mutate(task, { keepWorkspace: true })}
           canWrite={canWrite}
         />
       )}{' '}
@@ -1262,14 +1261,12 @@ function Costs({
 function Templates({
   jobs,
   templates,
-  onSelect,
   saving,
   mutate,
   canWrite,
 }: {
   jobs: Row[];
   templates: Row[];
-  onSelect: (id: string) => void;
   saving: boolean;
   mutate: (task: () => Promise<unknown>) => void;
   canWrite: boolean;
@@ -1279,6 +1276,7 @@ function Templates({
   const template = templates.find((item) => item.id === templateId);
   const eligibleJobs = jobs.filter((item) => ['draft', 'in_progress'].includes(item.status) && ['draft', 'collecting'].includes(item.proofStatus));
   const target = eligibleJobs.find((item) => item.id === jobId);
+  const attached = Boolean(template && target?.templateId === template.id);
   const icons = { wrench: Wrench, house: House, shield: ShieldCheck, clipboard: ClipboardCheck, camera: Camera };
   return (
     <Section
@@ -1324,17 +1322,16 @@ function Templates({
                   <p style={{ color: colors.muted }}>
                     Applying replaces the job type and any previous guide. Existing evidence stays in place.
                   </p>
-                  <button type="button" disabled={saving || !target || target.templateId === template.id} style={button}
-                    onClick={() => target && void mutate(async () => {
-                      const result = await moduleShellApi.snapproofos.applyTemplate(target.id, template.id);
-                      onSelect(target.id);
-                      return result;
-                    })}>
-                    {target?.templateId === template.id ? 'Already attached' : saving ? 'Applying…' : 'Apply template'}
+                  <button type="button" disabled={saving || !target || attached} style={button}
+                    onClick={() => target && mutate(() => moduleShellApi.snapproofos.applyTemplate(target.id, template.id))}>
+                    {attached ? 'Already attached' : saving ? 'Applying…' : 'Apply template'}
                   </button>
-                  {target?.templateId === template.id && (
-                    <p role="status">Guide attached. Open Mobile Capture for the selected job to see what to collect.</p>
-                  )}
+                  <div role="status" aria-atomic="true">
+                    {attached && target && (
+                      <p>Guide attached: <strong>{template.name}</strong> for <strong>{target.reference} · {target.title}</strong>.
+                        Select this job in Mobile Capture to see what to collect.</p>
+                    )}
+                  </div>
                 </>
               ) : <p style={{ color: colors.muted }}>Create a job before attaching a guide. Closed jobs cannot be changed here.</p>}
             </>
