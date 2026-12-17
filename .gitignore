@@ -41,3 +41,6 @@ build/
 /apps/modules/*/source/**/pnpm-lock*.yaml
 # Local Lunch Break browser evidence; keep screenshots/traces out of source PRs.
 /apps/web/output/playwright/lunch-break/
+
+# Verified static offline pilot bundle generated during the web build.
+/apps/web/public/food-register-offline/pilot.js

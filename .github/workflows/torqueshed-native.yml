@@ -13,6 +13,7 @@ on:
       - 'apps/web/src/components/module-shells/TorqueShed*'
       - 'pnpm-lock.yaml'
       - '.github/workflows/torqueshed-native.yml'
+      - 'scripts/ci/loopback-postgres.sh'
   pull_request:
     paths:
       - 'apps/torqueshed-native/**'
@@ -24,6 +25,7 @@ on:
       - 'apps/web/src/components/module-shells/TorqueShed*'
       - 'pnpm-lock.yaml'
       - '.github/workflows/torqueshed-native.yml'
+      - 'scripts/ci/loopback-postgres.sh'
   workflow_dispatch:
 
 permissions:
@@ -31,21 +33,11 @@ permissions:
 
 jobs:
   contracts:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: phase29_ci_only
-          POSTGRES_DB: operatoros_phase29_ci
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres -d operatoros_phase29_ci"
-          --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      DATABASE_URL: postgresql://postgres:phase29_ci_only@127.0.0.1:5432/operatoros_phase29_ci
+      CI: 'true'
+      DATABASE_URL: postgresql://postgres:phase29_ci_only@127.0.0.1:55441/operatoros_phase29_ci
       PARITY_DATABASE_IS_DISPOSABLE: "1"
       OPERATOROS_DETERMINISTIC_PROVIDER_MODE: "1"
       SESSION_SECRET: phase29-ci-session-secret-only
@@ -64,8 +56,16 @@ jobs:
           pnpm --filter @operatoros/torqueshed-native test
           pnpm --filter @operatoros/torqueshed-native validate:config
           pnpm --filter @operatoros/torqueshed-native export:mobile
+      - name: Start isolated loopback PostgreSQL 16
+        env:
+          PGPASSWORD: phase29_ci_only
+        run: bash scripts/ci/loopback-postgres.sh start 55441 operatoros_phase29_ci
       - name: Opaque auth, tenant, revocation, and static contracts
         run: pnpm --filter @operatoros/api exec tsx --test --test-concurrency=1 test/torqueshed-native-auth.test.ts test/torqueshed-native-static.test.ts
+
+      - name: Stop the isolated PostgreSQL cluster
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55441
 
   android-device:
     runs-on: ubuntu-latest

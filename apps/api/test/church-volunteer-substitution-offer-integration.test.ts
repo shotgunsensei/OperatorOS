@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { and, inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
+
+type Actor=Awaited<ReturnType<typeof createTestUser>>;
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations';
+test('A named replacement may retract conditional availability and only one exact withdrawal or assignment can win',async()=>{
+  await ensureSchemaReady();
+  process.env.SESSION_SECRET ||= 'church-role-qualification-disposable-only';
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=(await import('fastify')).default();
+  const actors:Actor[]=[];
+  const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
+  let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  try {
+    const owner=await actor(),staff=await actor(),outsider=await actor();
+    const tenant=owner.currentTenantId;
+    const module=fixture=await createTestModule(slug);
+    await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
+    await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
+      tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:true,status:'enabled' as const,
+    })));
+    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:staff.id,moduleId:module.id,accessLevel:'user'});
+    const headers=(user:Actor)=>({authorization:'Bearer '+signToken({
+      userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
+    }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
+    await app.register((await import('@fastify/cookie')).default);
+    await registerIndustryOperationsRoutes(app);
+    await app.ready();
+    const post=(kind:string,title:string,data:Record<string,unknown>,user=owner,status?:string)=>
+      app.inject({method:'POST',url:base,headers:headers(user),payload:{kind,title,data,...(status?{status}:{})}});
+    const patch=(record:{id:string;version:number},status:string,user=owner,data?:Record<string,unknown>)=>
+      app.inject({method:'PATCH',url:base+'/'+record.id,headers:headers(user),payload:{status,expectedVersion:record.version,...(data?{data}:{})}});
+    const list=(user=owner)=>app.inject({method:'GET',url:base,headers:headers(user)});
+    function check(r:{statusCode:number;body:string;json:()=>any},status:number) {
+      assert.equal(r.statusCode,status,r.body);return r.json();
+    }
+    const code='AUDIO-DESK';
+    const nextSunday=new Date(Date.now()+14*86_400_000);
+    nextSunday.setUTCDate(nextSunday.getUTCDate()+((7-nextSunday.getUTCDay())%7));
+    const date=nextSunday.toISOString().slice(0,10);
+    const after=(days:number)=>new Date(nextSunday.getTime()+days*86_400_000).toISOString().slice(0,10);
+    const campus=check(await post('church_campus','Eastern fixture campus',{code:'EAST',timeZone:'America/New_York'}),201);
+    const series=check(await post('church_service_series','Synthetic services',{campusId:campus.id}),201);
+    check(await post('church_series_version','Exact version',{seriesId:series.id,effectiveFrom:date,weeklyDay:'0',
+      time:'23:30',durationMinutes:'90',location:'Synthetic hall',serviceName:'Sunday overnight'}),201);
+    const schedule=(path:string,payload:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/campus-schedule'+path,headers:headers(owner),payload});
+    const preview=check(await schedule('/preview',{seriesId:series.id,date}),200).review;
+    const serviceId=check(await schedule('/materialize',{seriesId:series.id,date,digest:preview.digest}),200).serviceId;
+    const roster=(title:string)=>post('volunteer',title,{team:'Audio',roleNotes:'PRIVATE-OFFER-ROSTER'});
+    const source=check(await roster('Original operator'),201),replacement=check(await roster('Replacement operator'),201);
+    const slot=check(await post('coverage','Sound desk',{serviceId,assignment:'',handoff:'PRIVATE-OFFER-HANDOFF',volunteerId:'',qualificationCode:code}),201);
+    for(const [i,person] of [source,replacement].entries()){
+      check(await post('volunteer_qualification','Synthetic role proof',{volunteerId:person.id,code,from:after(-2),through:after(4),
+        proofRef:'QF-PRIVATEOFFER0'+i,adultAttestation:'verified'}),201);
+    }
+    const assigned=check(await patch(slot,'assigned',owner,{assignment:'Original operator',volunteerId:source.id}),200);
+    const confirmed=check(await patch(assigned,'confirmed'),200);
+    const link=await app.inject({method:'POST',url:base+'/volunteer-self/link',headers:headers(owner),payload:{
+      action:'link',userId:staff.id,volunteerId:replacement.id,
+    }});
+    check(link,200);
+    const offers=base+'/volunteer-self/substitution-offers';
+    const call=(user:Actor,path:string,payload?:Record<string,unknown>)=>app.inject({
+      method:payload?'POST':'GET',url:offers+path,headers:headers(user),...(payload?{payload}:{}),
+    });
+    const open={coverageId:slot.id,coverageVersion:confirmed.version,serviceVersion:1,
+      candidateId:replacement.id,candidateVersion:replacement.version,verifiedAdult:true};
+    const row=()=>list().then(r=>check(r,200).records.find((item:{id:string})=>item.id===slot.id));
+    check(await call(staff,'/offer',open),404);
+    check(await call(outsider,'/offer',open),404);
+    const proposed=check(await call(owner,'/offer',open),200).offer;
+    assert.equal((await row()).status,'confirmed');
+    assert.equal((await row()).data.volunteerId,source.id);
+    const direct={offerId:proposed.id,offerVersion:proposed.version};
+    check(await call(owner,'/manage',{...direct,action:'assign'}),409);
+    check(await call(outsider,'/respond',{...direct,decision:'available'}),404);
+    const view=await call(staff,'');
+    assert.equal(view.headers['cache-control'],'private, no-store');
+    assert.equal(check(view,200).offers.length,1);
+    assert.doesNotMatch(view.body,/Original operator|PRIVATE-OFFER|volunteerId|assignment/);
+    const declined=check(await call(staff,'/respond',{...direct,decision:'decline'}),200).offer;
+    check(await call(owner,'/manage',{offerId:declined.id,offerVersion:declined.version,action:'assign'}),409);
+    assert.equal((await row()).data.volunteerId,source.id);
+    const again=check(await call(owner,'/offer',open),200).offer;
+    assert.notEqual(again.id,proposed.id);
+    const available=check(await call(staff,'/respond',{offerId:again.id,offerVersion:again.version,decision:'available'}),200).offer;
+    const finish={offerId:available.id,offerVersion:available.version,action:'assign'};
+    check(await call(staff,'/manage',finish),404);
+    const hold=check(await post('volunteer_blackout','New overnight conflict',{volunteerId:replacement.id,from:after(1),through:after(1)}),201);
+    check(await call(owner,'/manage',finish),409);
+    assert.equal((await row()).data.volunteerId,source.id);
+    const withdraw={offerId:available.id,offerVersion:available.version,decision:'withdraw-availability'};
+    check(await call(outsider,'/respond',withdraw),404);
+    assert.equal(check(await call(staff,''),200).offers[0].id,available.id); // still allows retract during a new blackout
+    const withdrawn=check(await call(staff,'/respond',withdraw),200).offer;
+    assert.equal(withdrawn.status,'availability-withdrawn');
+    assert.deepEqual(check(await call(staff,'/respond',withdraw),200).offer,withdrawn);
+    check(await call(owner,'/manage',finish),409);
+    assert.equal((await row()).data.volunteerId,source.id);
+    assert.equal(check(await call(owner,'/manage/'+slot.id),200).offer,null);
+    assert.deepEqual(check(await call(staff,''),200).offers,[]);
+    check(await patch(hold,'withdrawn'),200);
+    async function freshAvailable(){
+      const offered=check(await call(owner,'/offer',open),200).offer;
+      return check(await call(staff,'/respond',{offerId:offered.id,offerVersion:offered.version,decision:'available'}),200).offer;
+    }
+    const raced=await freshAvailable(),racedPin={offerId:raced.id,offerVersion:raced.version};
+    const [tryRetract,tryAssign]=await Promise.all([
+      call(staff,'/respond',{...racedPin,decision:'withdraw-availability'}),
+      call(owner,'/manage',{...racedPin,action:'assign'}),
+    ]);
+    assert.deepEqual([tryRetract.statusCode,tryAssign.statusCode].sort(),[200,409]);
+    if(tryRetract.statusCode===200) {
+      assert.equal((await row()).data.volunteerId,source.id);
+      const final=await freshAvailable(),command={offerId:final.id,offerVersion:final.version,action:'assign'};
+      const pair=await Promise.all([call(owner,'/manage',command),call(owner,'/manage',command)]);
+      assert.deepEqual(check(pair[0],200),check(pair[1],200));
+    }else{
+      check(await call(staff,'/respond',{...racedPin,decision:'withdraw-availability'}),409);
+    }
+    assert.equal((await row()).data.volunteerId,replacement.id);
+    assert.equal((await row()).status,'assigned');
+    const entries=check(await list(),200).records as Array<{id:string;kind:string;data:Record<string,unknown>}>;
+    assert.equal(entries.filter(row=>row.kind==='coverage_receipt'&&row.data.source==='private-available-substitute'&&row.data.coverageId===slot.id).length,1);
+    assert.ok(!entries.some(row=>row.id===again.id||row.kind==='volunteer_substitution_offer_receipt'));
+    assert.deepEqual(check(await call(staff,''),200).offers,[]);
+  } finally {
+    await app.close();
+    const ids=actors.map(user=>user.currentTenantId);
+    if(ids.length) {
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      if(fixture) {
+        await db.delete(tenantUserModuleAccess).where(and(inArray(tenantUserModuleAccess.tenantId,ids),inArray(tenantUserModuleAccess.moduleId,[fixture.id])));
+        await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),inArray(tenantModules.moduleId,[fixture.id])));
+      }
+    }
+    for(const user of actors.reverse())await cleanupUser(user.id);
+    if(fixture)await cleanupModule(fixture.id);
+  }
+});
