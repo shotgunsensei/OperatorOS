@@ -301,3 +301,61 @@ test('390px prep ticket number lookup is exact, page-scoped and withholds ambigu
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+for(const scenario of ['lost','conflicting','unchanged'])test('390px prep staffing '+scenario,async({page})=>{
+ const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41994';
+ const tenant='synthetic-prep-assignment',station='test-truck',base='/api/modules/food-truck-ops/register/stations/';
+ const commands:unknown[]=[];
+ let reads=0;
+ let assignment:{staffId:string|null;revision:number}={staffId:null,revision:3};
+ const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+   import React from 'react';import {createRoot} from 'react-dom/client';
+   import Kitchen from './src/components/industry/FoodTruckKitchen';
+   localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+   createRoot(document.getElementById('root')!).render(<Kitchen tenant={${JSON.stringify(tenant)}} canManage={true}/>);
+ `},bundle:true,write:false,outfile:'prep-assignment-recovery.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+ define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+ alias:{'@':resolve(web,'src')}});
+ await page.route('**/*',async route=>{
+   const req=route.request(),url=new URL(req.url());
+   if(url.origin!==origin)return route.abort();
+   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+   expect(req.headers()['x-tenant-id']).toBe(tenant);
+   if(url.pathname===base+'kitchen')return route.fulfill({json:{lanes:[{stationId:station,label:'Downtown truck',lane:'hot'}],nextCursor:null}});
+   if(url.pathname===base+'cashiers')return route.fulfill({json:{cashiers:[{id:'worker-abc123',name:'Fixture Cook'}],nextCursor:null}});
+   if(url.pathname===base+station+'/kitchen/hot')return route.fulfill({json:{tickets:[],next:null}});
+   if(url.pathname===base+station+'/kitchen/hot/assignment'){
+     if(req.method()==='GET'){reads++;return route.fulfill({json:assignment});}
+     expect(req.method()).toBe('PUT');
+     const command=req.postDataJSON();commands.push(command);
+     expect(command).toEqual({staffId:'worker-abc123',revision:3,commandId:expect.any(String)});
+     if(scenario==='unchanged'&&commands.length===1)return route.abort('failed');
+     assignment={staffId:scenario==='conflicting'?'different-worker':command.staffId,revision:4};
+     if(scenario!=='lost')return route.fulfill({json:assignment});
+     return route.abort('failed');
+   }
+   return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);
+ await page.addScriptTag({content:code.outputFiles[0].text});
+ await page.getByLabel('Prep lane').selectOption(station+':hot');
+ await page.getByRole('button',{name:'Manage lane staff'}).click();
+ const form=page.getByRole('form',{name:'Lane staff assignment'});
+ await form.getByLabel('Assigned prep staff').selectOption('worker-abc123');
+ await form.getByRole('button',{name:'Save assignment'}).click();
+ if(scenario==='conflicting'){
+   await expect(form.getByRole('alert')).toContainText('The current lane assignment could not be confirmed');
+   await expect(form.getByText('Prep staff assigned.')).toHaveCount(0);
+   await expect(form.getByRole('button',{name:'Retry assignment'})).toHaveCount(0);
+ }else if(scenario==='unchanged'){
+   await expect(form.getByRole('alert')).toContainText('The original assignment is unchanged');
+   expect(commands).toHaveLength(1);
+   await form.getByRole('button',{name:'Retry assignment'}).click();
+   await expect(form.getByText('Prep staff assigned.')).toBeVisible();
+   expect(commands[1]).toEqual(commands[0]);
+ }else{
+   await expect(form.getByText('Verified the current prep staff assignment. No automatic retry was sent.')).toBeVisible();
+   await expect(form.getByLabel('Assigned prep staff')).toHaveValue('worker-abc123');
+ }
+ expect(commands).toHaveLength(scenario==='unchanged'?2:1);expect(reads).toBe(2);
+});

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
-import { foodRegisterApi as api, type FoodKitchenLane, type FoodKitchenCursor, type FoodKitchenAssignment, type FoodKitchenState, type FoodKitchenCommand, type FoodKitchenTicket } from '@/lib/auth';
+import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type FoodKitchenCursor, type FoodKitchenAssignment, type FoodKitchenState, type FoodKitchenCommand, type FoodKitchenTicket } from '@/lib/auth';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 
@@ -269,6 +269,11 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
   </section>;
 }
 
+function validPrepAssignment(value:FoodKitchenAssignment):boolean{
+  return !!value&&Number.isSafeInteger(value.revision)&&value.revision>=0&&
+    (value.staffId===null||(typeof value.staffId==='string'&&value.staffId.length>0));
+}
+
 function PrepAssignment({tenant,active}:{tenant:string;active:FoodKitchenLane}) {
   const [basis,setBasis]=useState<FoodKitchenAssignment|null>(null);
   const [staff,setStaff]=useState('');
@@ -279,6 +284,9 @@ function PrepAssignment({tenant,active}:{tenant:string;active:FoodKitchenLane}) 
   const [busy,setBusy]=useState(false);
   const writing=useRef(false);
   const appendLock=useRef(false);
+  const activeView=useRef(false);
+  useEffect(()=>{activeView.current=true;return ()=>{activeView.current=false;};},[]);
+  const current=()=>activeView.current&&getActiveTenantId()===tenant;
   const [message,setMessage]=useState('');
   const [failure,setFailure]=useState('');
   useEffect(()=>{
@@ -286,6 +294,7 @@ function PrepAssignment({tenant,active}:{tenant:string;active:FoodKitchenLane}) 
     const c=new AbortController();
     void Promise.all([api.kitchenAssignment(tenant,active.stationId,active.lane,c.signal),api.cashiers(tenant,undefined,c.signal)])
       .then(([assignment,eligible])=>{if(!c.signal.aborted){
+        if(getActiveTenantId()!==tenant||!validPrepAssignment(assignment))throw new Error('Unverified lane assignment');
         setBasis(assignment);setStaff(assignment.staffId??'');setList(eligible.cashiers);setCursor(eligible.nextCursor);
       }}).catch(e=>{if(!c.signal.aborted)setFailure(responseText(e,'Could not load lane assignment.'));});
     return ()=>c.abort();
@@ -305,17 +314,37 @@ function PrepAssignment({tenant,active}:{tenant:string;active:FoodKitchenLane}) 
   }
   async function save(event:FormEvent){
     event.preventDefault();
-    if(!basis||writing.current)return;
+    if(!basis||writing.current||!current())return;
     const command=pending??{staffId:staff||null,revision:basis.revision,commandId:crypto.randomUUID()};
+    const exact=(result:FoodKitchenAssignment)=>validPrepAssignment(result)&&
+      result.staffId===command.staffId&&result.revision===command.revision+1;
+    const confirm=(result:FoodKitchenAssignment,recovered:boolean)=>{
+      setBasis(result);setStaff(result.staffId??'');setPending(null);
+      setMessage(recovered?'Verified the current prep staff assignment. No automatic retry was sent.':
+        result.staffId?'Prep staff assigned.':'Prep staff removed.');
+    };
     writing.current=true;setBusy(true);setPending(command);setFailure('');setMessage('');
     try{
       const result=await api.assignKitchen(tenant,active.stationId,active.lane,command);
-      setBasis(result);setStaff(result.staffId??'');setPending(null);
-      setMessage(result.staffId?'Prep staff assigned.':'Prep staff removed.');
+      if(!current())return;
+      if(!exact(result))throw new Error('Unverified assignment result');
+      confirm(result,false);
     }catch(e){
-      setFailure(responseText(e,'Could not confirm the change. Retry the same assignment or reload.'));
-      if(errorCode(e)==='KITCHEN_ASSIGNMENT_CHANGED'){setBasis(null);setPending(null);}
-      else if(errorCode(e)==='KITCHEN_STAFF_NOT_AVAILABLE')setPending(null);
+      if(!current())return;
+      const code=errorCode(e);
+      if(code==='KITCHEN_ASSIGNMENT_CHANGED'||code==='KITCHEN_STAFF_NOT_AVAILABLE'){
+        setFailure(responseText(e,'The assignment changed or this worker is no longer eligible. Reload the lane.'));
+        setBasis(null);setPending(null);return;
+      }
+      const result=await api.kitchenAssignment(tenant,active.stationId,active.lane,AbortSignal.timeout(8000)).catch(()=>null);
+      if(!current())return;
+      if(result&&exact(result)){confirm(result,true);return;}
+      if(result&&validPrepAssignment(result)&&result.staffId===basis.staffId&&result.revision===basis.revision){
+        setFailure('The original assignment is unchanged. You can retry the same reviewed assignment or reload.');
+        return;
+      }
+      setBasis(null);setPending(null);
+      setFailure('The current lane assignment could not be confirmed. Reload it before making another change.');
     }finally{writing.current=false;setBusy(false);}
   }
   if(start===null)return <button type="button" style={button} onClick={reload}>Manage lane staff</button>;
