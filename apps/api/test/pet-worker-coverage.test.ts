@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import {db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers} from '../src/schema.js';
+import {signToken} from '../src/lib/auth.js';
+import {registerIndustryOperationsRoutes} from '../src/routes/industry-operations-routes.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+
+test('signed Pet manager queues only verified current coverage gaps in native dispatch',async()=>{
+  await ensureSchemaReady();
+  const app=fastify();
+  const people:Awaited<ReturnType<typeof createTestUser>>[]=[];
+  const create=async()=>{const user=await createTestUser();people.push(user);return user;};
+  let moduleId:string|undefined;
+  try{
+    const [manager,otherManager,viewer,workerAccount,otherWorker]=await Promise.all([create(),create(),create(),create(),create()]);
+    const tenantId=manager.currentTenantId;
+    const mod=await createTestModule('pet-service-manager');
+    moduleId=mod.id;
+    await db.insert(tenantModules).values([tenantId,otherManager.currentTenantId].map(tenantId=>
+      ({tenantId,moduleId:mod.id,status:'enabled',source:'admin',allowAllMembers:true})));
+    await db.insert(tenantUsers).values([{tenantId,userId:viewer.id,role:'viewer'},
+      {tenantId,userId:workerAccount.id,role:'member'},{tenantId,userId:otherWorker.id,role:'member'}]);
+    await app.register(cookie);await registerIndustryOperationsRoutes(app);
+    const ops='/v1/modules/pet-service-manager/industry-operations';
+    const req=(method:'GET'|'POST'|'PATCH',url:string,actor=manager,payload?:Record<string,unknown>,workspace=tenantId)=>
+      app.inject({method,url,payload,headers:{'x-tenant-id':workspace,authorization:'Bearer '+signToken({
+        userId:actor.id,email:actor.email,role:actor.role,tokenVersion:actor.tokenVersion,sessionType:'platform'})}});
+    const check=(r:{statusCode:number;body:string;json():any},status:number)=>{
+      assert.equal(r.statusCode,status,r.body);return r.json();
+    };
+    const post=async(kind:string,title:string,data:Record<string,unknown>)=>check(await req('POST',ops,manager,{kind,title,data}),201);
+    const patch=async(row:any,payload:Record<string,unknown>)=>check(await req('PATCH',ops+'/'+row.id,manager,{expectedVersion:row.version,...payload}),200);
+    const household=await post('household','Synthetic home',{handoff:'PRIVATE household'});
+    const pet=await post('pet_profile','Synthetic Pet',{householdId:household.id,species:'Dog',handling:'PRIVATE care'});
+    const date='2027-06-10';
+    const worker=await post('worker_qualification','Assigned account',{workerId:workerAccount.id,effectiveFrom:date,validThrough:date});
+    const make=(startTime:string,assigned:boolean)=>post('service_booking','PRIVATE customer appointment',{petId:pet.id,date,startTime,duration:30,
+      staff:assigned?workerAccount.name:'PRIVATE named-only worker',location:'PRIVATE home location',instruction:'PRIVATE visit notes',followUp:'',
+      ...(assigned?{workerQualificationId:worker.id}:{})});
+    const booked=await make('09:00',true);
+    const named=await make('10:00',false);
+    const endpoint=ops+'/worker-coverage';
+    const url=endpoint+'?date='+date;
+    check(await req('GET',url,otherWorker),404);
+    assert.ok([403,404].includes((await req('GET',url,viewer)).statusCode));
+    assert.equal(check(await req('GET',url,otherManager,undefined,otherManager.currentTenantId),200).checked,0);
+    check(await req('GET',endpoint+'?date=2027-02-31'),400);
+    const prior=check(await req('GET',url),200);
+    assert.equal(prior.checked,2);
+    assert.deepEqual(prior.evidence.map((row:any)=>[row.visitId,row.code,row.dispatch]),[[named.id,'named_only','unavailable']]);
+    const revoked=await patch(worker,{status:'revoked'});
+    const coverage=await req('GET',url);
+    assert.equal(coverage.headers['cache-control'],'private, no-store');
+    assert.doesNotMatch(coverage.body,/PRIVATE|workerId|qualificationId|notes|address|email/);
+    const invalid=check(coverage,200).evidence[0];
+    assert.deepEqual(Object.keys(invalid).sort(),['code','date','dispatch','proof','status','time','visitId','visitVersion'].sort());
+    assert.equal(invalid.code,'qualification_revoked');
+    assert.equal(invalid.visitVersion,booked.version);
+    assert.match(invalid.proof,/^[a-f0-9]{64}$/);
+    const createIncident=(coverageProof?:string,actor=manager,id=booked.id)=>req('POST',ops,actor,{
+      kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',data:{visitId:id,incident:'coverage_gap',
+        incidentNote:'should not be copied',...(coverageProof?{coverageProof}:{})}});
+    check(await createIncident(undefined),409);
+    check(await createIncident(invalid.proof,otherWorker),403);
+    check(await createIncident(invalid.proof,manager,named.id),409);
+    await db.update(moduleWorkflowItems).set({version:revoked.version+1}).where(eq(moduleWorkflowItems.id,worker.id));
+    check(await createIncident(invalid.proof),409);
+    const refreshed=check(await req('GET',url),200).evidence[0];
+    assert.notEqual(refreshed.proof,invalid.proof);
+    const issued=await Promise.all([createIncident(refreshed.proof),createIncident(refreshed.proof)]);
+    assert.deepEqual(issued.map(x=>x.statusCode).sort(),[201,409]);
+    const receipt=issued.find(x=>x.statusCode===201)!.json();
+    assert.equal(receipt.data.incident,'coverage_gap');
+    assert.equal(receipt.data.originalBookingVersion,booked.version);
+    assert.doesNotMatch(JSON.stringify(receipt.data),/coverageProof|should not be copied/);
+    const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,booked.id));
+    assert.equal(unchanged.version,booked.version);
+    assert.deepEqual(unchanged.data,booked.data);
+    const final=check(await req('GET',url),200).evidence;
+    assert.equal(final[0].dispatch,'already_open');
+    assert.equal(final[0].proof,null);
+  }finally{
+    await app.close();
+    const ids=people.map(person=>person.currentTenantId);
+    if(ids.length){
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      if(moduleId)await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,moduleId)));
+    }
+    for(const person of people.reverse())await cleanupUser(person.id);
+    if(moduleId)await cleanupModule(moduleId);
+  }
+});

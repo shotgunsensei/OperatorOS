@@ -1,0 +1,256 @@
+import { createHash, randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { databasePool, db } from '../../src/db.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import {applyPropertyBoardFollowthroughSchema,verifyPropertyBoardFollowthroughSchema} from '../../src/lib/industry/property-board-followthrough.js';
+import {applyPropertyBoardMinutesSchema} from '../../src/lib/industry/property-board-minutes.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
+
+const slug='hoa-property-management';
+const base='/v1/modules/'+slug+'/board-followthrough';
+type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
+
+test('HOA independently reviews exact board completion evidence, keeping earlier signed actions and private history', async ()=>{
+  await ensureSchemaReady();
+  const dbTarget=new URL(databasePool.options.connectionString ?? '');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
+  assert.ok(!dbTarget.search && !dbTarget.hash && /(?:^|[-_])(?:test|disposable)(?:[-_]|$)/i.test(dbTarget.pathname.slice(1)));
+  const safety=await databasePool.query<{safe:boolean}>(`
+    SELECT current_database()=$1 AND (inet_server_addr()<<='127.0.0.0/8' OR inet_server_addr()='::1') AS safe
+  `,[dbTarget.pathname.slice(1)]);
+  assert.equal(safety.rows[0]?.safe,true);
+  await applyPropertyCasesSchema(databasePool);
+  await applyPropertyBoardMinutesSchema(databasePool);
+  await applyPropertyBoardFollowthroughSchema(databasePool);
+  await applyPropertyBoardFollowthroughSchema(databasePool);
+  await verifyPropertyBoardFollowthroughSchema(databasePool);
+  process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
+  const users:FixtureUser[]=[];
+  const tenants:string[]=[];
+  const modules:string[]=[];
+  let app:FastifyInstance | undefined;
+  try {
+    for(let index=0;index<6;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,observer]=users;
+    const tenant=manager.currentTenantId;
+    tenants.push(tenant, outsider.currentTenantId);
+    const module = await createTestModule(slug);
+    modules.push(module.id);
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,observer].map(user=>({
+      tenantId:tenant,userId:user.id,role:user===reviewer||user===observer?'admin' as const:'member' as const,
+    })));
+    await db.insert(tenantModules).values(tenants.map(tenantId=>({
+      tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,observer].map(user=>({
+      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
+    })));
+    const [unit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-1'},
+    }).returning();
+    const Fastify=(await import('fastify')).default;
+    const cookie=(await import('@fastify/cookie')).default;
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerModuleShellRoutes}=await import('../../src/routes/module-shell-routes.js');
+    app=Fastify();
+    await app.register(cookie);
+    await registerModuleShellRoutes(app);
+    const {mountPropertyBoardCloseBundleIfEnabled}=await import('../../src/routes/property-board-close-bundle-routes.js');
+    assert.equal(await mountPropertyBoardCloseBundleIfEnabled(app,{OPERATOROS_HOA_BOARD_CLOSE_BUNDLE_ENABLED:'1'}),'registered');
+    await app.ready();
+    const api=app;
+    const signed=(user:FixtureUser,tenantId=tenant)=>({
+      authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+      'x-tenant-id':tenantId,
+    });
+    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
+    const meetingId=randomUUID(),itemId=randomUUID(),baseMinutes='/v1/modules/'+slug+'/board-minutes/'+meetingId;
+    const minutes={meetingOn:'2026-11-16',title:'Synthetic maintenance meeting',expectedRevision:null,correctionReason:null,
+      items:[{id:itemId,topic:'Schedule shared gate maintenance',minutes:'The fictional discussion recorded related maintenance.',
+        decision:'recorded',action:{ownerId:manager.id,description:'Plan a shared gate inspection.',dueOn:'2026-12-03'}}]};
+    const board=(event:string,user:FixtureUser,data:Record<string,unknown>)=>
+      api.inject({method:'PUT',url:baseMinutes+event,headers:signed(user),payload:data});
+    const draft=await board('/drafts/'+randomUUID(),manager,minutes);
+    assert.equal(draft.statusCode,201,draft.body);
+    assert.deepEqual((await call('GET','',manager)).json().current,[]);
+    const signedMinutes=await board('/revisions/1/sign',reviewer,{digest:draft.json().digest,historicalRecordConfirmed:true});
+    assert.equal(signedMinutes.statusCode,200,signedMinutes.body);
+    const available=await call('GET','',manager);
+    assert.equal(available.statusCode,200,available.body);
+    assert.equal(available.headers['cache-control'],'no-store');
+    assert.equal(available.json().current.length,1);
+    const [source]=available.json().current;
+    assert.equal(source.sourceDueOn,'2026-12-03');
+    assert.equal(source.sourceOwnerId,manager.id);
+    assert.equal(source.revision,1);
+    const id=randomUUID();
+    const details={meetingId,itemId,revision:1,sourceDigest:source.sourceDigest,officerId:reviewer.id,dueOn:'2026-12-08',
+      directive:'Write the maintenance follow-through in the operations notebook.'};
+    assert.equal((await call('PUT','/'+id,vendor,details)).statusCode,403);
+    assert.equal((await call('PUT','/'+id,manager,{...details,officerId:resident.id})).statusCode,409);
+    assert.equal((await call('PUT','/'+id,manager,{...details,sourceDigest:'0'.repeat(64)})).statusCode,409);
+    const handoff=await call('PUT','/'+id,manager,details);
+    assert.equal(handoff.statusCode,201,handoff.body);
+    assert.deepEqual((await call('PUT','/'+id,manager,details)).json(),handoff.json());
+    assert.equal((await call('PUT','/'+randomUUID(),manager,details)).statusCode,409);
+    const acknowledgment={sourceDigest:source.sourceDigest,notes:'The fictional gate inspection was entered in the work log.'};
+    assert.equal((await call('PUT','/'+id+'/acknowledge',manager,acknowledgment)).statusCode,404);
+    assert.equal((await call('PUT','/'+id+'/acknowledge',outsider,acknowledgment,outsider.currentTenantId)).statusCode,404);
+    const fixes=await board('/drafts/'+randomUUID(),manager,{...minutes,expectedRevision:1,correctionReason:'The originally recorded due date needed correction.',
+      items:[{...minutes.items[0],action:{...minutes.items[0].action,dueOn:'2026-12-05'}}]});
+    assert.equal(fixes.statusCode,201,fixes.body);
+    assert.equal((await call('GET','',reviewer)).json().current[0].revision,1);
+    const approved=await board('/revisions/2/sign',reviewer,{digest:fixes.json().digest,historicalRecordConfirmed:true});
+    assert.equal(approved.statusCode,200,approved.body);
+    assert.equal((await call('PUT','/'+id+'/acknowledge',reviewer,acknowledgment)).statusCode,409);
+    const updated=(await call('GET','',manager)).json();
+    assert.equal(updated.current[0].sourceDueOn,'2026-12-05');
+    assert.equal(updated.current[0].revision,2);
+    assert.equal(updated.superseded[0].id,id);
+    const newId=randomUUID();
+    const next=await call('PUT','/'+newId,manager,{...details,revision:2,sourceDigest:updated.current[0].sourceDigest});
+    assert.equal(next.statusCode,201,next.body);
+    const newAck={sourceDigest:updated.current[0].sourceDigest,notes:acknowledgment.notes};
+    const finished=await Promise.all([1,2].map(()=>call('PUT','/'+newId+'/acknowledge',reviewer,newAck)));
+    assert.ok(finished.every(r=>r.statusCode===200),finished.map(r=>r.body).join('\n'));
+    assert.deepEqual(finished[0].json(),finished[1].json());
+    assert.ok(finished[0].json().acknowledgedAt);
+    const tracked=(await call('GET','',reviewer)).json().current[0];
+    assert.equal(tracked.timing,'acknowledged'); // Retain the existing API field for older clients.
+    assert.equal(tracked.dueTiming,'overdue'); // Acknowledging never resolves the due date.
+    assert.equal(tracked.followthrough.dueOn,details.dueOn);
+    const evidence={sourceDigest:tracked.sourceDigest,acknowledgmentDigest:tracked.completion?.acknowledgmentDigest??'7'.repeat(64),
+      reviewerId:manager.id,evidenceReference:'OPS-PRIVATE-248',completionSummary:'Inspected the shared gate and entered internal results.',
+      workPerformedConfirmed:true};
+    const complete='/'+newId+'/completion', review=complete+'/verify';
+    assert.equal((await call('PUT',complete,reviewer,{...evidence,workPerformedConfirmed:false})).statusCode,400);
+    assert.equal((await call('PUT',complete,manager,evidence)).statusCode,404);
+    assert.equal((await call('PUT',complete,vendor,evidence)).statusCode,403);
+    assert.equal((await call('PUT',complete,outsider,evidence,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT',complete,reviewer,{...evidence,reviewerId:reviewer.id})).statusCode,409);
+    assert.equal((await call('PUT',complete,reviewer,{...evidence,reviewerId:resident.id})).statusCode,409);
+    assert.equal((await call('PUT',complete,reviewer,{...evidence,acknowledgmentDigest:'1'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT','/'+id+'/completion',reviewer,evidence)).statusCode,409);
+    const pending=await Promise.all([call('PUT',complete,reviewer,evidence),call('PUT',complete,reviewer,evidence)]);
+    assert.deepEqual(pending.map(r=>r.statusCode).sort(),[200,201],pending.map(r=>r.body).join('\n'));
+    assert.deepEqual(pending[0].json(),pending[1].json());
+    assert.equal(pending[0].json().status,'submitted');
+    assert.equal((await call('PUT',complete,reviewer,{...evidence,completionSummary:'Changed witness result.'})).statusCode,409);
+    const savedDigest=pending[0].json().evidenceDigest;
+    const browserWitness=['hoa-board-completion-evidence-v1',tenant,newId,evidence.sourceDigest,evidence.acknowledgmentDigest,
+      reviewer.id,evidence.reviewerId.toLowerCase(),evidence.evidenceReference.trim(),evidence.completionSummary.trim()];
+    assert.equal(savedDigest,createHash('sha256').update(JSON.stringify(browserWitness)).digest('hex'));
+    const awaiting=(await call('GET','',manager)).json().current[0];
+    assert.equal(awaiting.completion.canVerify,true);
+    assert.equal(awaiting.completion.evidenceReference,evidence.evidenceReference);
+    assert.equal(awaiting.completion.completionSummary,evidence.completionSummary);
+    assert.equal(awaiting.followthrough.acknowledgment,acknowledgment.notes);
+    assert.equal(awaiting.completion.status,'submitted');
+    const assignedPath='/my-completion-reviews';
+    const notAssigned=await call('GET','',observer);
+    assert.equal(notAssigned.statusCode,200,notAssigned.body);
+    assert.equal(notAssigned.json().current[0].completion.canVerify,false);
+    assert.ok(!notAssigned.body.includes(evidence.evidenceReference)&&!notAssigned.body.includes(evidence.completionSummary));
+    // Real signed records beyond the general desk's historical meeting cap cannot disappear from a reviewer's work.
+    const laterMeetings=Array.from({length:101},()=>randomUUID());
+    try {
+      for(const fixtureMeeting of laterMeetings){
+        const fixturePath='/v1/modules/'+slug+'/board-minutes/'+fixtureMeeting;
+        const add=await api.inject({method:'PUT',url:fixturePath+'/drafts/'+randomUUID(),headers:signed(manager),
+          payload:{...minutes,meetingOn:'2026-11-17',title:'Other synthetic meeting',items:[{...minutes.items[0],id:randomUUID()}]}});
+        assert.equal(add.statusCode,201,add.body);
+        const sign=await api.inject({method:'PUT',url:fixturePath+'/revisions/1/sign',headers:signed(reviewer),
+          payload:{digest:add.json().digest,historicalRecordConfirmed:true}});
+        assert.equal(sign.statusCode,200,sign.body);
+      }
+      const general=(await call('GET','',manager)).json();
+      assert.ok(!general.current.some((action:{meetingId:string})=>action.meetingId===meetingId));
+      const assigned=await call('GET',assignedPath,manager);
+      assert.equal(assigned.statusCode,200,assigned.body);
+      assert.equal(assigned.headers['cache-control'],'no-store');
+      const inbox=assigned.json();
+      assert.deepEqual(Object.keys(inbox).sort(),['current','more']);
+      assert.equal(inbox.more,false);
+      assert.equal(inbox.current.length,1);
+      assert.equal(inbox.current[0].followthrough.id,newId);
+      assert.equal(inbox.current[0].revision,2);
+      assert.equal(inbox.current[0].sourceDigest,tracked.sourceDigest);
+      assert.deepEqual(inbox.current[0].completion,{status:'submitted',canSubmit:false,canVerify:true,
+        evidenceReference:evidence.evidenceReference,completionSummary:evidence.completionSummary,evidenceDigest:savedDigest});
+      assert.equal((await call('GET',assignedPath+'?reviewerId='+observer.id,manager)).statusCode,400);
+      for(const [actor,selectedTenant] of [[observer,tenant],[reviewer,tenant],[outsider,outsider.currentTenantId]] as const){
+        const other=await call('GET',assignedPath,actor,undefined,selectedTenant);
+        assert.equal(other.statusCode,200,other.body);
+        assert.deepEqual(other.json(),{current:[],more:false});
+        assert.ok(!other.body.includes(evidence.evidenceReference));
+      }
+      assert.equal((await call('GET',assignedPath,vendor)).statusCode,403);
+    } finally {
+      await databasePool.query('DELETE FROM hoa_board_meetings WHERE tenant_id=$1 AND meeting_id=ANY($2::uuid[])',
+        [tenant,laterMeetings]);
+    }
+    const proof={sourceDigest:tracked.sourceDigest,evidenceDigest:savedDigest,evidenceReviewedConfirmed:true};
+    assert.equal((await call('PUT',review,reviewer,proof)).statusCode,404);
+    assert.equal((await call('PUT',review,observer,proof)).statusCode,404);
+    assert.equal((await call('PUT',review,resident,proof)).statusCode,403);
+    assert.equal((await call('PUT',review,manager,{...proof,evidenceDigest:'0'.repeat(64)})).statusCode,409);
+    const formerlyAdmin = reviewer.id;
+    // Revoking the performing officer before verification prevents certification by the assigned reviewer.
+    await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,formerlyAdmin]);
+    assert.equal((await call('PUT',review,manager,proof)).statusCode,409);
+    assert.deepEqual((await call('GET',assignedPath,manager)).json(),{current:[],more:false});
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,formerlyAdmin]);
+    const verified=await Promise.all([call('PUT',review,manager,proof),call('PUT',review,manager,proof)]);
+    assert.deepEqual(verified.map(r=>r.statusCode).sort(),[200,201],verified.map(r=>r.body).join('\n'));
+    assert.deepEqual(verified[0].json(),verified[1].json());
+    assert.equal(verified[0].json().status,'internally-reviewed');
+    assert.deepEqual((await call('GET',assignedPath,manager)).json(),{current:[],more:false});
+    const privateRecords=await databasePool.query<{id:string;data:{evidenceReference:string}}>(`SELECT id,data FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_board_action_completion_v1'`,[tenant,slug]);
+    assert.equal(privateRecords.rows.length,1);
+    assert.equal(privateRecords.rows[0].data.evidenceReference,evidence.evidenceReference);
+    const generic=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
+    assert.equal(generic.statusCode,200,generic.body);
+    assert.ok(!generic.body.includes(evidence.evidenceReference));
+    const legacyWrite=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+privateRecords.rows[0].id,
+      headers:signed(manager),payload:{expectedVersion:2,title:'Not an ordinary work order'}});
+    assert.equal(legacyWrite.statusCode,404,legacyWrite.body);
+    const audit=async(rev:number,seal:string)=>api.inject({method:'GET',headers:signed(manager),
+      url:'/v1/modules/'+slug+'/board-close-bundle/'+meetingId+'/revisions/'+rev+'?digest='+seal});
+    const completedBundle=await audit(2,approved.json().digest);
+    assert.equal(completedBundle.statusCode,200,completedBundle.body);
+    assert.equal(completedBundle.json().items[0].followthrough,'internally-reviewed-completion');
+    assert.ok(!completedBundle.body.includes(evidence.evidenceReference)&&!completedBundle.body.includes(evidence.completionSummary));
+    const secondCorrection=await board('/drafts/'+randomUUID(),manager,{...minutes,expectedRevision:2,
+      correctionReason:'Record a separately corrected date in the historical minutes.',
+      items:[{...minutes.items[0],action:{...minutes.items[0].action,dueOn:'2026-12-11'}}]});
+    const third=await board('/revisions/3/sign',reviewer,{digest:secondCorrection.json().digest,historicalRecordConfirmed:true});
+    assert.equal(third.statusCode,200,third.body);
+    const latest=(await call('GET','',manager)).json();
+    assert.equal(latest.current[0].revision,3);
+    assert.equal(latest.current[0].followthrough,null);
+    assert.ok(latest.superseded.some((record:{id:string;completionStatus:string})=>record.id===newId&&record.completionStatus==='internally-reviewed'));
+    assert.ok(!JSON.stringify(latest.superseded).includes(evidence.evidenceReference));
+    const retained=await audit(2,approved.json().digest);
+    assert.equal(retained.json().signedStatus,'historical-signed-version');
+    assert.equal(retained.json().items[0].followthrough,'internally-reviewed-completion');
+    assert.equal((await call('PUT',review,manager,proof)).statusCode,409);
+  } finally {
+    await app?.close();
+    if(tenants.length){
+      for(const table of ['hoa_board_followthrough','hoa_board_meetings','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+        await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
+      }
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
+    }
+    for(const user of users.reverse())await cleanupUser(user.id);
+    for(const id of modules.reverse())await cleanupModule(id);
+  }
+});

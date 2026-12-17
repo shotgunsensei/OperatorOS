@@ -447,10 +447,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/pulsedesk-mobile-linux.png",
-      "sha256": "ffcb219e60430acf2f33012ff75ce226cc3340fe224cf78b4da4e8c7b77a4210",
+      "sha256": "01dde611bb52d990d006a9805280afbc3d4fe07ee590601e277476bbb38e6e4d",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-09T02:29:00.000Z",
-      "reason": "Reviewed Linux mobile for 63bacf7 against exact hosted generic GitHub artifact 16240219516; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
+      "approvedAt": "2026-12-17T11:18:52.690Z",
+      "reason": "Reviewed exact #381 hosted browser artifact 17103904278 for the intended compact PulseDesk mobile header. Below the header, the 18-pixel shift leaves 22 differing pixels out of 610,740 after alignment. Linux mobile only; Windows, desktop, accessibility and 0.005 screenshot threshold remain unchanged."
     },
     {
       "moduleSlug": "pulsedesk",
