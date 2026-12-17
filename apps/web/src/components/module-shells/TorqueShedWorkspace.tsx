@@ -483,7 +483,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       {route.area === 'community' && <TorqueShedCommunityPanel canWrite={canWriteModule} canManage={canManageModule} />}
       {route.area === 'journal' && <TorqueShedJournalPanel builds={builds} canWrite={canWriteModule} />}
       {route.area === 'live' && <TorqueShedLiveBayPanel vehicles={vehicles} builds={builds} diagnostics={diagnostics} initialBayId={route.recordId} canWrite={canWriteModule} />}
-      {route.kind === 'profile' && <TorqueProfilePanel email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} />}
+      {route.kind === 'profile' && <TorqueProfilePanel email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
       {route.area === 'tools' && route.kind !== 'profile' && <TorqueShedUtilityPanel diagnostics={diagnostics} routeKind={route.kind as 'activity' | 'search' | 'exports' | 'settings'} canWrite={canWriteModule} />}
       {route.area === 'credits' && <TorqueCreditsPanel diagnostics={diagnostics} canWrite={canWriteModule} />}
 
@@ -1229,9 +1229,61 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
 
 type TorqueCreditLedger = Awaited<ReturnType<typeof moduleShellApi.torqueshed.getTokenLedger>>;
 
-function TorqueProfilePanel({ email, organization }: { email: string; organization: string }) {
+const garageStyles = [
+  { name: 'Apex', accent: '#fbbf24' },
+  { name: 'Pit Lane', accent: '#67e8f9' },
+  { name: 'Redline', accent: '#fda4af' },
+] as const;
+const garageStylePreference = 'torqueshed:profile:garage-style:v1';
+
+function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
+  email: string; organization: string; garageHref: string; journalHref: string;
+}) {
+  const [styleName, setStyleName] = useState<string>(garageStyles[0].name);
+  const [styleNotice, setStyleNotice] = useState('');
+  const garageStyle = garageStyles.find((style) => style.name === styleName) ?? garageStyles[0];
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(garageStylePreference);
+      if (saved && garageStyles.some((style) => style.name === saved)) setStyleName(saved);
+    } catch { /* Profile remains usable with storage disabled. */ }
+  }, []);
+
   return (
     <section data-testid="torqueshed-profile-route" className="ts28-grid">
+      <article style={{ ...cardStyle, gridColumn: '1 / -1', overflow: 'hidden', padding: 0 }}>
+        <div style={{
+          minHeight: 250, padding: 'clamp(20px, 5vw, 56px)', display: 'grid', alignContent: 'end',
+          background: 'linear-gradient(90deg,rgba(8,10,12,.97),rgba(8,10,12,.84) 52%,rgba(8,10,12,.57)), url("/media/operatoros/module-torqueshed.jpg") center 52% / cover',
+          borderTop: `5px solid ${garageStyle.accent}`,
+        }}>
+          <p style={{ margin: 0, color: garageStyle.accent, letterSpacing: '.16em', fontWeight: 900 }}>TORQUESHED GARAGE</p>
+          <h2 style={{ margin: '6px 0', fontSize: 'clamp(2rem, 5vw, 4rem)', lineHeight: 1, letterSpacing: '-.05em', color: '#fff' }}>Built, not bought.</h2>
+          <p style={{ color: '#e5e7eb', maxWidth: 390 }}>From the first wrench turn to the last shakedown. Keep the whole build story together.</p>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <Link style={{ ...button, textDecoration: 'none' }} href={garageHref}>Open garage</Link>
+            <Link style={{ ...button, background: '#111315', color: '#fff', border: '1px solid #a8a29e', textDecoration: 'none' }} href={journalHref}>Open build journal</Link>
+          </div>
+        </div>
+        <fieldset style={{ border: 0, margin: 0, padding: 16 }}>
+          <legend style={{ marginLeft: 16, paddingTop: 12, fontWeight: 800 }}>Cover accent</legend>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+            {garageStyles.map(({ name, accent }) => (
+              <label key={name} style={{ display: 'inline-flex', minHeight: 44, alignItems: 'center', gap: 6, color: accent }}>
+                <input type="radio" name="torqueshed-cover-accent" checked={name === garageStyle.name} onChange={() => {
+                  setStyleName(name);
+                  try {
+                    window.localStorage.setItem(garageStylePreference, name);
+                    setStyleNotice('Saved on this browser.');
+                  } catch { setStyleNotice('Preview only. This browser did not save your accent.'); }
+                }} />{name}
+              </label>
+            ))}
+          </div>
+          <small style={{ color: semantic.textMuted }}>This only changes the cover in this browser. It does not publish your garage.</small>
+          {styleNotice && <div role="status" style={{ color: semantic.textMuted, marginTop: 6 }}>{styleNotice}</div>}
+        </fieldset>
+      </article>
       <article style={cardStyle}>
         <h2 style={{ marginTop: 0 }}>Your TorqueShed account</h2>
         <p style={{ color: semantic.textMuted }}>TorqueShed uses your OperatorOS sign-in, so you do not need a second account or password.</p>
@@ -1277,6 +1329,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
   const [selectedDiagnosticId, setSelectedDiagnosticId] = useState(requestedDiagnostic);
   const [status, setStatus] = useState<TorqueAssistStatus | null>(null);
   const [ledger, setLedger] = useState<TorqueCreditLedger | null>(null);
+  const [creditLoadFinished, setCreditLoadFinished] = useState(false);
   const [purchaseStatus, setPurchaseStatus] = useState<TorqueTokenPurchaseStatus | null>(null);
   const [purchaseReference, setPurchaseReference] = useState(searchParams.get('purchase') ?? '');
   const [purchaseKeys, setPurchaseKeys] = useState<Record<string, string>>({});
@@ -1293,6 +1346,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
     if (settled[1].status === 'fulfilled') setLedger(settled[1].value);
     const failure = settled.find((entry) => entry.status === 'rejected');
     if (failure?.status === 'rejected') setError(translateTorqueShedError(failure.reason));
+    setCreditLoadFinished(true);
   }, []);
 
   useEffect(() => { void load(); }, [load]);
@@ -1337,7 +1391,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
   }, [purchaseReference, refreshPurchaseStatus]);
 
   async function purchase(packageKey: string) {
-    if (!canWrite || !selectedDiagnosticId) return;
+    if (!canWrite || !status?.purchaseReadiness.ready || !diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId)) return;
     const purchaseKey = purchaseKeys[packageKey] || key(`token-purchase:${packageKey}`);
     setPurchaseKeys((current) => ({ ...current, [packageKey]: purchaseKey }));
     setBusy(packageKey);
@@ -1367,13 +1421,15 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
     }
   }
 
-  const paymentsDisabled = !canWrite || !status?.purchaseReadiness.ready || !selectedDiagnosticId;
+  const selectedDiagnosticExists = diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId);
+  const paymentsDisabled = !canWrite || !status?.purchaseReadiness.ready || !selectedDiagnosticExists;
+  const creditsLabel = (balance?: number) => balance?.toLocaleString() ?? (creditLoadFinished ? 'Unavailable' : 'Loading…');
   return (
     <section data-testid="torqueshed-credits-route" style={{ display: 'grid', gap: space.lg }}>
       <div className="ts28-stats" aria-label="TorqueShed credit balance">
-        <b>{(ledger?.availableBalance ?? status?.availableBalance ?? 0).toLocaleString()}<small>Available credits</small></b>
-        <b>{(ledger?.reservedUnits ?? status?.reservedUnits ?? 0).toLocaleString()}<small>Credits currently in use</small></b>
-        <b>{(ledger?.ledgerBalance ?? status?.ledgerBalance ?? 0).toLocaleString()}<small>Total credits</small></b>
+        <b>{creditsLabel(ledger?.availableBalance ?? status?.availableBalance)}<small>Available credits</small></b>
+        <b>{creditsLabel(ledger?.reservedUnits ?? status?.reservedUnits)}<small>Credits currently in use</small></b>
+        <b>{creditsLabel(ledger?.ledgerBalance ?? status?.ledgerBalance)}<small>Total credits</small></b>
       </div>
 
       {error && (
@@ -1396,7 +1452,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
         <p style={{ color: semantic.textMuted }}>Choose the diagnostic these credits will support. Credits are added only after the payment service confirms payment.</p>
         <label style={label}>
           Diagnostic session
-          <select aria-label="Diagnostic session for credit purchase" value={selectedDiagnosticId} onChange={(event) => setSelectedDiagnosticId(event.target.value)} style={input}>
+          <select aria-label="Diagnostic session for credit purchase" value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => setSelectedDiagnosticId(event.target.value)} style={input}>
             <option value="">Select a diagnostic</option>
             {diagnostics.map((diagnostic) => <option key={diagnostic.id} value={diagnostic.id}>{diagnostic.title}</option>)}
           </select>
@@ -1411,7 +1467,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
         {!diagnostics.length && <p style={{ color: semantic.accentWarning }}>Start a diagnostic first so the credits are applied to the correct vehicle issue.</p>}
         {!status?.purchaseReadiness.ready && (
           <div style={{ color: semantic.accentDanger, marginTop: space.md }} data-testid="torque-credit-purchase-readiness">
-            <strong>{status?.purchaseReadiness.userMessage ?? 'Credit purchase readiness is being checked. Nothing will be charged.'}</strong>
+            <strong>{status?.purchaseReadiness.userMessage ?? (creditLoadFinished ? 'Credit pricing and checkout are unavailable. Nothing will be charged.' : 'Credit purchase readiness is being checked. Nothing will be charged.')}</strong>
             {status?.purchaseReadiness.administratorAction && <div style={{ color: semantic.textMuted }}>{status.purchaseReadiness.administratorAction}</div>}
             {status?.purchaseReadiness.code && <details style={{ color: semantic.textMuted, marginTop: 6 }}><summary>Technical details</summary><code>{status.purchaseReadiness.code}</code></details>}
           </div>
@@ -1424,14 +1480,14 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
           {ledger?.purchases.slice(0, 10).map((item) => (
             <div key={item.id} className="ts28-row"><div><strong>{status?.packages.find((tokenPackage) => tokenPackage.key === item.packageKey)?.name ?? 'Diagnostic credit package'}</strong><small>{new Date(String(item.createdAt)).toLocaleString()}</small><details><summary>Technical details</summary><code>{String(item.packageKey)}</code></details></div><button type="button" style={{ ...button, minHeight: 34, padding: '6px 9px' }} onClick={() => void refreshPurchaseStatus(String(item.id))}>{String(item.status).replaceAll('_', ' ')}</button></div>
           ))}
-          {!ledger?.purchases.length && <p style={{ color: semantic.textMuted }}>No credit purchases yet.</p>}
+          {ledger && !ledger.purchases.length && <p style={{ color: semantic.textMuted }}>No credit purchases yet.</p>}
         </article>
         <article style={cardStyle}>
           <h2 style={{ marginTop: 0 }}>Credit activity</h2>
           {ledger?.entries.slice(0, 10).map((item) => (
             <div key={item.id} className="ts28-row"><div><strong>{String(item.entryType ?? item.type ?? 'credit activity').replaceAll('_', ' ')}</strong><small>{new Date(String(item.createdAt)).toLocaleString()}</small></div><span>{Number(item.units ?? item.amount ?? 0).toLocaleString()} credits</span></div>
           ))}
-          {!ledger?.entries.length && <p style={{ color: semantic.textMuted }}>No usage or purchase activity yet.</p>}
+          {ledger && !ledger.entries.length && <p style={{ color: semantic.textMuted }}>No usage or purchase activity yet.</p>}
         </article>
       </div>
     </section>

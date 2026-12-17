@@ -44,6 +44,7 @@ import {
 interface TechDeckShellProps {
   baseUrl?: string;
   routePath?: string;
+  contextualMessenger?: React.ReactNode;
 }
 
 function RouteLoading() {
@@ -71,7 +72,7 @@ const overviewRoutes: Array<{ area: TechDeckRouteArea; label: string; summary: s
 const operationsAreas = new Set<TechDeckRouteArea>(['inventory', 'network', 'lifecycle', 'documentation', 'runbooks', 'evidence', 'reports', 'time']);
 const literalAreas = new Set<TechDeckRouteArea>(['calendar', 'portal', 'licenses', 'status', 'compliance', 'webhooks', 'api-tokens']);
 
-export default function TechDeckShell({ routePath }: TechDeckShellProps) {
+export default function TechDeckShell({ routePath, contextualMessenger }: TechDeckShellProps) {
   const pathname = usePathname();
   const { user, loading: authLoading } = useAuth();
   const { activeTenant, activeRole, loading: tenantLoading } = useTenant();
@@ -143,6 +144,7 @@ export default function TechDeckShell({ routePath }: TechDeckShellProps) {
       )}
       organization={{ label: 'Organization', value: tenantLabel, testId: 'techdeck-tenant-badge' }}
       accessContext={{ label: 'Access', value: roleLabel, testId: 'techdeck-role-badge' }}
+      topActions={contextualMessenger}
       utilityActions={[
         { label: 'My Apps', href: DEFAULT_OPERATOROS_NAVIGATION_URLS.appsUrl, icon: Grid2X2, testId: 'techdeck-return-command-center' },
         { label: 'Profile', href: DEFAULT_OPERATOROS_NAVIGATION_URLS.profileUrl, icon: UserRound, testId: 'techdeck-profile' },

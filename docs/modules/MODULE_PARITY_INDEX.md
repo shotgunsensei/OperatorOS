@@ -1,3 +1,7 @@
+## 2026-12-17 - Workspace messaging and Lunch Break navigation
+
+- TechDeck and TradeFlowKit share the existing tenant messenger in their workspace controls, with no new permissions or provider. Secondary Modules no longer lists Operator Pool Hall, while the game and route remain available; NinjaDAW launches from Lunch Break.
+
 ## 2026-12-17 - Catering unreviewed prep counts
 
 - FT-17 partial: managers can reopen the first unreviewed portion count in an approved lane, based on fresh exact prep evidence. The shortcut does not submit a count, dispatch prep, send a notice or approve money.

@@ -120,6 +120,29 @@ test.describe('Phase 32 SnapProofOS field product contract',()=>{
     await expect(page).toHaveURL(target('/jobs/'+created.job.id));
     await expect(jobPane.getByRole('heading',{name:wholeJob,exact:true})).toBeVisible();
 
+    await page.goto(target('/templates'));
+    const templates=await showWorkspace(page,'templates');
+    await templates.getByRole('button',{name:/Warranty repair/}).click();
+    await expect(templates.getByText('Reported fault',{exact:true})).toBeVisible();
+    const apply=templates.getByRole('button',{name:'Apply template',exact:true});
+    await expect(apply).toBeDisabled();
+    await templates.getByLabel('Job to update',{exact:true}).selectOption(created.job.id);
+    const [applied]=await Promise.all([
+      page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname.endsWith('/jobs/'+created.job.id+'/apply-template')),
+      apply.click(),
+    ]);
+    expect(applied.status()).toBe(200);
+    expect(await applied.json()).toMatchObject({job:{id:created.job.id,jobType:'warranty_repair',sourceContext:{
+      templateSections:[{key:'fault'},{key:'repair'},{key:'retest'}],
+    }}});
+    await expect(templates.getByText(/Guide attached/)).toBeVisible();
+
+    await page.goto(target('/capture'));
+    const capture=await showWorkspace(page,'capture');
+    await capture.getByLabel('Job',{exact:true}).selectOption(created.job.id);
+    await capture.getByText('What to capture for this job',{exact:true}).click();
+    await expect(capture.getByText('Reported fault',{exact:true})).toBeVisible();
+
     await page.goto(target('/work'));
     const work=await showWorkspace(page,'work');
     await work.getByLabel('Job',{exact:true}).selectOption(created.job.id);

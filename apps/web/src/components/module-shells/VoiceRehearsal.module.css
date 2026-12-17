@@ -1,0 +1,37 @@
+.rehearsal {
+  display: grid;
+  justify-items: start;
+  gap: .75rem;
+  min-width: 0;
+  margin-block: .75rem;
+  padding: clamp(.85rem, 3vw, 1.25rem);
+  border: 1px solid var(--border, #5c6480);
+  border-radius: .9rem;
+  background: linear-gradient(120deg, rgb(145 126 220 / 14%), transparent);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.rehearsal > :is(h3, p), .rehearsal p { margin: 0; }
+.rehearsal button, .rehearsal select, .rehearsal a {
+  font: inherit;
+  min-height: 44px;
+}
+.rehearsal button, .rehearsal select {
+  color: inherit;
+  padding: .45rem .7rem;
+  border: 1px solid currentColor;
+  border-radius: .55rem;
+  background: transparent;
+}
+.rehearsal select { color-scheme: dark; background: #242237; color: #fff; }
+.rehearsal button { cursor: pointer; text-align: start; }
+.rehearsal button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px currentColor; font-weight: 700; }
+.rehearsal :is(a, button, select):focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.rehearsal a { display: inline-flex; align-items: center; text-decoration: underline; color: inherit; }
+.actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+.route { display: flex; flex-wrap: wrap; gap: .4rem; padding: 0; margin: 0; list-style: none; counter-reset: route; }
+.route li { counter-increment: route; border: 1px solid var(--border, #69718c); border-radius: .5rem; padding: .35rem .55rem; }
+.route li::before { content: counter(route) '. '; font-weight: 700; }
+.select { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.preview { border-inline-start: 3px solid currentColor; padding-inline-start: .55rem; }
+.status { font-size: .9rem; }

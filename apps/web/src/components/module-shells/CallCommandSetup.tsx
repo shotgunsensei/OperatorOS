@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Circle, Loader2, PhoneCall, Sparkles } from 'lucide-react';
 import { moduleShellApi } from '@/lib/auth';
 import styles from './CallCommandSetup.module.css';
+import { CallCommandRehearsal } from './VoiceRehearsal';
 
 type Row = Record<string, any>;
 const api = moduleShellApi.callcommand;
@@ -115,6 +116,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       <p>Tell us about your business, choose your number, and review answering readiness before activation. Your saved setup stays here as you work through each step.</p>
       <ol className={styles.steps}>{['Your business', 'Your number', 'Start answering'].map((label, index) => <li key={label} className={step === index + 1 ? styles.current : undefined} aria-current={step === index + 1 ? 'step' : undefined}>{index + 1}. {label}</li>)}</ol>
     </header>
+    {loaded && step === 1 && <CallCommandRehearsal />}
     {!canAdmin && <p className={styles.notice}>An organization owner or administrator can set up phone service. You can review the saved setup.</p>}
     {error && <div role="alert" className={styles.error}>{error}</div>}
     {notice && <div role="status" className={styles.notice}>{notice}</div>}

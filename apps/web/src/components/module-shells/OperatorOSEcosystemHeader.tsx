@@ -17,10 +17,12 @@ export default function OperatorOSEcosystemHeader({
   moduleName,
   moduleSlug,
   compactWorkspaceContext = false,
+  hideMessenger = false,
 }: {
   moduleName: string;
   moduleSlug: string;
   compactWorkspaceContext?: boolean;
+  hideMessenger?: boolean;
 }) {
   const { user, logoutEverywhere } = useAuth();
   const { activeTenant } = useTenant();
@@ -147,7 +149,7 @@ export default function OperatorOSEcosystemHeader({
             </div>}
           </div>
           <nav className="operatoros-ecosystem-header__nav" aria-label="OperatorOS account">
-            <div className="operatoros-ecosystem-header__messenger-slot"><TenantMessenger /></div>
+            {!hideMessenger && <div className="operatoros-ecosystem-header__messenger-slot"><TenantMessenger /></div>}
             {links.filter(item => item.label === 'My Apps' || item.label === 'Help and support').map(({ label, href, Icon }) => (
               <a key={label} className="operatoros-ecosystem-header__link" href={href}>
                 <Icon size={14} aria-hidden="true" /> {label}

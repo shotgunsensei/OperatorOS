@@ -48,6 +48,13 @@ async function enterModule(page: Page, identity: ParitySession, path: string) {
   await page.getByTestId('button-login').click();
   await expect(page).toHaveURL(`${MODULE}${path}`);
   await expect(page.getByTestId('tradeflowkit-module-shell')).toBeVisible();
+  const messenger = page.getByTestId('tenant-messenger-toggle');
+  await expect(messenger).toHaveCount(1);
+  await expect(page.getByTestId('tradeflowkit-module-shell').getByTestId('tenant-messenger-toggle').getByText('Messages')).toBeVisible();
+  await messenger.click();
+  await expect(page.getByTestId('tenant-messenger-panel')).toBeVisible();
+  await page.getByRole('button', { name: 'Close messenger' }).click();
+  await expect(page).toHaveURL(`${MODULE}${path}`);
   await page.waitForLoadState('networkidle');
   const sessions = (await page.context().cookies()).filter(cookie => cookie.name === 'operatoros_session');
   const session = sessions.find(cookie => cookie.domain === 'tradeflowkit.operatoros.net');

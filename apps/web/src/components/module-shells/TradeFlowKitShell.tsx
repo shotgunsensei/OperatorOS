@@ -58,6 +58,7 @@ import styles from './TradeFlowKitShell.module.css';
 interface TradeFlowKitShellProps {
   baseUrl?: string;
   routePath?: string;
+  contextualMessenger?: React.ReactNode;
 }
 
 type TradeFlowKitScreen =
@@ -252,7 +253,7 @@ function resolveRoute(routePath?: string): RouteState {
   return { screen: 'dashboard' };
 }
 
-export default function TradeFlowKitShell({ routePath }: TradeFlowKitShellProps) {
+export default function TradeFlowKitShell({ routePath, contextualMessenger }: TradeFlowKitShellProps) {
   const { user, loading: authLoading } = useAuth();
   const { activeTenant, activeRole, loading: tenantLoading } = useTenant();
   const pathname = usePathname();
@@ -386,6 +387,7 @@ export default function TradeFlowKitShell({ routePath }: TradeFlowKitShellProps)
       ]}
       topActions={(
         <>
+          {contextualMessenger}
           <Link className={styles.iconButton} href={`${hrefFor('/dashboard')}#tradeflowkit-global-search-input`} aria-label="Open TradeFlowKit search"><Search size={17} /></Link>
           <Link className={styles.iconButton} href={hrefFor('/settings')} aria-label="TradeFlowKit settings"><Settings size={17} /></Link>
           <button className={styles.iconButton} type="button" onClick={toggleTheme} aria-label={`Use ${darkThemeActive ? 'light' : 'dark'} TradeFlowKit theme`} title={`Use ${darkThemeActive ? 'light' : 'dark'} TradeFlowKit theme`}>{darkThemeActive ? <Sun size={17} /> : <Moon size={17} />}</button>

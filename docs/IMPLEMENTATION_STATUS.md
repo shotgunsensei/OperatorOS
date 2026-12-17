@@ -1,3 +1,9 @@
+## 2026-12-17 - Module messaging, Secondary Modules, and Lunch Break links
+
+- TechDeck and TradeFlowKit place the existing organization Messages control in each workspace header, with a visible mobile label and one instance per route. Existing session, tenant isolation, destination, and messaging services are unchanged.
+- Operator Pool Hall is omitted only from the desktop Secondary Modules section. The module and the distinct Lunch Break game link remain available. Lunch Break also links directly to NinjaDAW in a new tab without passing a referrer.
+- Added browser acceptance assertions for both workspace messengers, the retained Pool Hall game, the scoped Secondary Modules change and the NinjaDAW link. No API, schema, or deployment change.
+
 ## 2026-12-17 - Catering leads can jump to the next portion count
 
 - Recheck the exact approved prep brief and open the first unreviewed count in the selected prep lane. The input receives focus, keeps a draft if the same readiness revision comes back, and tells the lead when only already-reviewed lines remain. A different approved match code cannot open a count. No count is submitted automatically.

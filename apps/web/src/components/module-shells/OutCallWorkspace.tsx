@@ -8,6 +8,7 @@ import { moduleShellApi } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
+import { OutCallRehearsal } from './VoiceRehearsal';
 
 type Row = Record<string, any>;
 type Workspace = {
@@ -172,6 +173,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         )}
         {!providerReady && <p style={{ color: '#d29922', marginBottom: 0 }}>{workspace.provider.configured ? 'Calling is configured and awaiting controlled activation. Phone verification, calls, and SMS triggers are unavailable until activation is accepted.' : 'Phone verification and calling are not connected yet. You can prepare a profile; contact support to review service setup.'}</p>}
       </section>
+
+      {view === 'overview' && <OutCallRehearsal nextHref={hrefFor(verified ? '/schedules' : '/verification')} readyForCall={verified} canWrite={canWrite} />}
 
       {view === 'overview' && <section className={styles.nextSteps} aria-label="Prepare your callback">
         <Link href={hrefFor('/verification')}><PhoneCall size={20} aria-hidden="true" /><strong>Verify your mobile</strong><span>Only your independently verified number can receive a call.</span><small>{verified ? 'Review verified destination' : 'Open mobile verification'}</small></Link>

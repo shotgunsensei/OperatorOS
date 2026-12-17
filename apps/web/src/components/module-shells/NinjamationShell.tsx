@@ -225,6 +225,7 @@ export default function NinjamationShell({
     search: '',
     format: '',
     category: '',
+    source: '',
     sort: 'name',
     favoritesOnly: false,
     ownedOnly: false,
@@ -274,8 +275,8 @@ export default function NinjamationShell({
     setWorkspace(value);
     return value;
   }, []);
-  const loadLibrary = useCallback(async () => {
-    const value = (await moduleShellApi.ninjamation.productScripts(query)) as Library;
+  const loadLibrary = useCallback(async (page = 1, filters = query) => {
+    const value = (await moduleShellApi.ninjamation.productScripts({ ...filters, page })) as Library;
     setLibrary(value);
     return value;
   }, [query]);
@@ -318,18 +319,29 @@ export default function NinjamationShell({
         .catch((caught) => setError(errorMessage(caught, 'Could not load administration')));
   }, [active, account, admin, canManage]);
 
-  async function search(event: React.FormEvent) {
-    event.preventDefault();
+  async function browseLibrary(page: number, filters = query) {
     setBusy('search');
     setError(null);
     try {
-      await loadLibrary();
+      await loadLibrary(page, filters);
     } catch (caught) {
       setError(errorMessage(caught, 'Could not search the script library'));
     } finally {
       setBusy(null);
     }
   }
+
+  async function search(event: React.FormEvent) {
+    event.preventDefault();
+    await browseLibrary(1);
+  }
+
+  function chooseLibrarySource(source: string) {
+    const filters = { ...query, source };
+    setQuery(filters);
+    void browseLibrary(1, filters);
+  }
+
   async function toggleFavorite() {
     if (!canWrite || !detail || busy) return;
     setBusy('favorite');
@@ -734,18 +746,18 @@ export default function NinjamationShell({
                     >
                       SCRIPT LIBRARY
                     </span>
-                    <h2>Ready-to-use AutomationPacks</h2>
+                    <h2>Find scripts in AutomationPacks</h2>
                     <p style={{ color: colors.muted, fontSize: 13 }}>
-                      Refresh new and updated scripts while keeping prior working versions available for review and recovery.
+                      Browse the catalog first. Approved versions can be downloaded directly from the library.
                     </p>
                     <details style={{ color: colors.muted, fontSize: 12, marginBottom: 12 }}>
                       <summary style={{ cursor: 'pointer' }}>Technical library source</summary>
                       <p>{workspace?.catalog.repository} · {workspace?.catalog.branch}</p>
                       <code style={{ color: '#bfdbfe', overflowWrap: 'anywhere' }}>{workspace?.catalog.pinnedCommit}</code>
                     </details>
-                    <button style={button} onClick={() => navigateSection('sync')}>
-                      <GitBranch size={15} />
-                      Open sync control
+                    <button style={button} onClick={() => navigateSection('library')}>
+                      <FileCode2 size={15} />
+                      Browse the library
                     </button>
                   </article>
                   <article style={card}>
@@ -802,6 +814,21 @@ export default function NinjamationShell({
               <section id="ninjamation-scripts" style={{ display: 'grid', gap: 14 }}>
                 <span id="ninjamation-library" tabIndex={-1} />
                 <span id="ninjamation-downloads" tabIndex={-1} />
+                <section style={{ ...card, borderColor: '#2997ff66', background: 'linear-gradient(115deg,#10223d,#081020 70%)' }} aria-label="Choose a script library">
+                  <h2 style={{ margin: '0 0 6px' }}>Find a script before writing one</h2>
+                  <p style={{ color: colors.muted, marginTop: 0 }}>
+                    AutomationPacks shows scripts synced from the project repository. Approved versions are ready to download; new and changed versions are available to review.
+                  </p>
+                  <div role="group" aria-label="Library source" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {[['', 'All scripts'], ['automationpacks', 'AutomationPacks']].map(([source, label]) => (
+                      <button key={label} type="button" aria-pressed={query.source === source} disabled={busy === 'search'}
+                        style={query.source === source ? button : secondary} onClick={() => chooseLibrarySource(source)}>
+                        {source ? <GitBranch size={15} /> : <FileCode2 size={15} />}
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
                 <form
                   onSubmit={search}
                   style={{
@@ -927,7 +954,7 @@ export default function NinjamationShell({
                 >
                   <aside style={{ ...card, maxHeight: 780, overflowY: 'auto' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <h2 style={{ marginTop: 0 }}>Script arsenal</h2>
+                      <h2 style={{ marginTop: 0 }}>{query.source ? 'AutomationPacks' : 'Script library'}</h2>
                       <span style={{ color: colors.muted }}>{library?.total ?? 0}</span>
                     </div>
                     {(library?.scripts.length ?? 0) === 0 ? (
@@ -970,7 +997,10 @@ export default function NinjamationShell({
                             <div
                               style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}
                             >
-                              <span style={badge(script.status)}>{script.status}</span>
+                              <span style={badge(script.status)}>{script.status === 'approved' ? 'Ready to download' : script.status === 'review' ? 'In review' : script.status === 'draft' ? 'Needs review' : 'Retired'}</span>
+                              {script.source === 'catalog_import' && script.sourceRepository === workspace?.catalog.repository && (
+                                <span style={badge('AutomationPacks')}>AutomationPacks</span>
+                              )}
                               <span style={badge(script.language)}>{script.language}</span>
                               {script.syncState === 'deprecated' && (
                                 <span style={badge('deprecated')}>deprecated</span>
@@ -982,6 +1012,13 @@ export default function NinjamationShell({
                           </button>
                         ))}
                       </div>
+                    )}
+                    {library && library.totalPages > 1 && (
+                      <nav aria-label="Script library pages" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 12 }}>
+                        <button type="button" style={secondary} disabled={library.page <= 1 || busy === 'search'} onClick={() => void browseLibrary(library.page - 1)}>Previous</button>
+                        <span style={{ color: colors.muted }} aria-live="polite">Page {library.page} of {library.totalPages}</span>
+                        <button type="button" style={secondary} disabled={library.page >= library.totalPages || busy === 'search'} onClick={() => void browseLibrary(library.page + 1)}>Next</button>
+                      </nav>
                     )}
                   </aside>
                   <article id="ninjamation-editor" style={{ ...card, minWidth: 0 }}>
@@ -1099,6 +1136,15 @@ export default function NinjamationShell({
                           id="ninjamation-review"
                           style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}
                         >
+                          {(detail.script.status === 'draft' || detail.script.status === 'review') && (
+                            <p role="status" style={{ color: colors.muted, flexBasis: '100%', margin: '0 0 3px' }}>
+                              {detail.script.status === 'draft'
+                                ? 'Next: send this version for review. Download unlocks after an organization admin approves it.'
+                                : canManage
+                                  ? 'Next: review the source and its safety findings, then approve this exact version or return it for changes.'
+                                  : 'Waiting for an organization admin to review this version. No further action is needed here.'}
+                            </p>
+                          )}
                           {detail.script.status === 'draft' && (
                             <button
                               data-testid="button-ninjamation-submit-review"
@@ -1107,7 +1153,7 @@ export default function NinjamationShell({
                               disabled={!canWrite || Boolean(busy)}
                             >
                               <Send size={14} />
-                              Submit for review
+                              Send for review
                             </button>
                           )}
                           {canManage && detail.script.status === 'review' && (
@@ -1119,7 +1165,7 @@ export default function NinjamationShell({
                                 disabled={Boolean(busy)}
                               >
                                 <ShieldCheck size={14} />
-                                Admin approve
+                                Approve this version
                               </button>
                               <button
                                 data-testid="button-ninjamation-reject"
@@ -1172,9 +1218,9 @@ export default function NinjamationShell({
                               previewItems={[
                                 { label: 'One draft TechDeck runbook', detail: 'Purpose, platform, safety notes, and the approved script in a technician-reviewable procedure.' },
                                 { label: 'One saved revision', detail: 'Keeps the exact approved script in the runbook history for later comparison.' },
-                                { label: 'One protected copy of the approved script file', detail: 'Keeps the approved file and its recorded check with the TechDeck package.' },
+                                { label: 'One checksum evidence record', detail: 'Records the approved version and SHA-256 checksum with the runbook.' },
                               ]}
-        confirmationText="I reviewed what will be created in TechDeck. This creates a draft runbook, its first revision, and a protected copy of the approved script file. It does not execute the script, change an endpoint, or approve the runbook."
+                              confirmationText="Create a draft runbook, its first revision, and a checksum evidence record. This does not execute the script, change an endpoint, or approve the runbook."
                               disabled={!canWrite}
                               disabledReason={!canWrite ? 'You need script edit access to create a TechDeck package.' : undefined}
                               testId="scriptops-techdeck-handoff"

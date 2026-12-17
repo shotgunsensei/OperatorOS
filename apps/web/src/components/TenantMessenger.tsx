@@ -60,17 +60,17 @@ function errorMessage(error: any) {
   return error?.error || error?.message || 'Messenger is temporarily unavailable.';
 }
 
-export default function TenantMessenger() {
+export default function TenantMessenger({ showLabelOnMobile = false }: { showLabelOnMobile?: boolean } = {}) {
   const { user } = useAuth();
   const { activeTenant } = useTenant();
   const tenantId = activeTenant?.id ?? user?.currentTenantId ?? getActiveTenantId();
   // Remount all transient data on an identity/tenant change. Pending responses
   // from the old workspace cannot populate the new workspace's messenger.
   if (!user || !tenantId) return null;
-  return <TenantMessengerWorkspace key={`${user.id}:${tenantId}`} />;
+  return <TenantMessengerWorkspace key={`${user.id}:${tenantId}`} showLabelOnMobile={showLabelOnMobile} />;
 }
 
-function TenantMessengerWorkspace() {
+function TenantMessengerWorkspace({ showLabelOnMobile }: { showLabelOnMobile: boolean }) {
   const { user } = useAuth();
   const { activeTenant } = useTenant();
   const tenantId = activeTenant?.id ?? user?.currentTenantId ?? getActiveTenantId();
@@ -459,7 +459,7 @@ function TenantMessengerWorkspace() {
         data-testid="tenant-messenger-toggle"
       >
         <MessageCircle size={17} aria-hidden="true" />
-        <span className={styles.triggerLabel}>Messages</span>
+        <span className={showLabelOnMobile ? undefined : styles.triggerLabel}>Messages</span>
         {unreadCount > 0 && <span className={styles.badge}>{unreadCount > 99 ? '99+' : unreadCount}</span>}
       </button>
       </Dialog.Trigger>

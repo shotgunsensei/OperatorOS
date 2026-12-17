@@ -46,6 +46,32 @@
 .brief[data-module='tradeflowkit'] .primaryAction,
 .brief[data-module='tradeflowkit'] .setupStep span { color: var(--tfk-primary-foreground, #fff); }
 
+.brief[data-module='tradeflowkit'] .header {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(14px, 3vw, 24px);
+  border: 1px solid var(--workday-border);
+  border-radius: 10px;
+  background: linear-gradient(115deg, var(--workday-surface-raised), var(--workday-surface));
+}
+
+.routeArt {
+  position: absolute;
+  z-index: -1;
+  inset: auto 8% -25px auto;
+  width: min(33%, 240px);
+  color: var(--workday-accent);
+  opacity: .20;
+  pointer-events: none;
+}
+
+.brief[data-module='tradeflowkit'] .primaryAction { box-sizing: border-box; }
+
+.brief[data-module='tradeflowkit'] .actions > li:first-child .action {
+  border-inline-start: 3px solid var(--workday-accent);
+}
+
 .brief[data-module='techdeck'] {
   --workday-accent-strong: #0369a1;
   --workday-surface: #080d16;

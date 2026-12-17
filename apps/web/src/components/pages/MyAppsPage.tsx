@@ -376,7 +376,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
       title: group.title,
       items: cards.filter(card => (group.slugs as readonly string[]).includes(card.registry.slug)),
     })),
-    { title: 'Secondary modules', items: cards.filter(card => !primarySlugs.has(card.registry.slug)) },
+    { title: 'Secondary modules', items: cards.filter(card => !primarySlugs.has(card.registry.slug) && card.registry.slug !== 'ninja-pool-hall') },
   ];
   const [collection, setCollection] = useState('All apps');
   const games = lunchBreakGames();

@@ -1019,6 +1019,13 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('https://techdeck.operatoros.net/m/time');
+    const messenger = page.getByTestId('tenant-messenger-toggle');
+    await expect(messenger).toHaveCount(1);
+    await expect(page.getByTestId('techdeck-module-shell').getByTestId('tenant-messenger-toggle').getByText('Messages')).toBeVisible();
+    await messenger.click();
+    await expect(page.getByTestId('tenant-messenger-panel')).toBeVisible();
+    await page.getByRole('button', { name: 'Close messenger' }).click();
+    await expect(page).toHaveURL('https://techdeck.operatoros.net/m/time');
     await expect(page.locator('#techdeck-time')).toBeVisible({ timeout: 30_000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await capturePhase20Evidence(page, 'techdeck-completed', { width: 390, height: 844 });
@@ -1031,6 +1038,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(reopened.getByTestId('techdeck-module-shell')).toBeVisible({ timeout: 30_000 });
     await reopened.goto(`https://techdeck.operatoros.net/assets/${firewall.id}`);
     await expect(reopened.getByTestId('techdeck-route-record-context')).toContainText(firewallName);
+    await expect(reopened.getByTestId('techdeck-module-shell').getByTestId('tenant-messenger-toggle')).toBeVisible();
     await reopened.goto('https://techdeck.operatoros.net/logout');
     await expect(reopened).toHaveURL(/^https:\/\/operatoros\.net\/signed-out\?signed_out=local$/);
     expect((await sessionCookies(context)).some(cookie => cookie.domain === 'techdeck.operatoros.net')).toBe(false);

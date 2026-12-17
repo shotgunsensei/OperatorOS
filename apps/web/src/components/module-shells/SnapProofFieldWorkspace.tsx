@@ -1,7 +1,7 @@
 'use client';
 
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Link2, Plus, RefreshCw, Upload } from 'lucide-react';
+import { Camera, ClipboardCheck, Download, House, Link2, Plus, RefreshCw, ShieldCheck, Upload, Wrench } from 'lucide-react';
 import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import { useAuth } from '@/components/AuthProvider';
 import { useTenant } from '@/components/TenantProvider';
@@ -396,7 +396,6 @@ export default function SnapProofFieldWorkspace({
         <Templates
           jobs={jobs}
           templates={templates}
-          selectedJobId={selectedJobId}
           onSelect={onSelectJob}
           saving={saving}
           mutate={mutate}
@@ -882,6 +881,7 @@ function Capture({
   const [file, setFile] = useState<File | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const guide = detail?.job?.id === selectedJobId ? detail?.job?.sourceContext?.templateSections : null;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canWrite || capturing || !file || !selectedJobId) return;
@@ -932,6 +932,12 @@ function Capture({
       description="Capture photos, documents, and voice notes from the job. Files are checked before upload, photo location metadata is removed, and offline captures safely resume when the connection returns."
     >
       {captureError && <div role="alert">{captureError}</div>}
+      {Array.isArray(guide) && (
+        <details style={{ ...card, marginBottom: 16 }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 850 }}>What to capture for this job</summary>
+          <TemplateSteps sections={guide} />
+        </details>
+      )}
       {canWrite && <Form onSubmit={(event) => void submit(event)}>
         <Select
           name="Job"
@@ -1256,7 +1262,6 @@ function Costs({
 function Templates({
   jobs,
   templates,
-  selectedJobId,
   onSelect,
   saving,
   mutate,
@@ -1264,47 +1269,96 @@ function Templates({
 }: {
   jobs: Row[];
   templates: Row[];
-  selectedJobId: string | null;
   onSelect: (id: string) => void;
   saving: boolean;
   mutate: (task: () => Promise<unknown>) => void;
   canWrite: boolean;
 }) {
+  const [templateId, setTemplateId] = useState('');
+  const [jobId, setJobId] = useState('');
+  const template = templates.find((item) => item.id === templateId);
+  const eligibleJobs = jobs.filter((item) => ['draft', 'in_progress'].includes(item.status) && ['draft', 'collecting'].includes(item.proofStatus));
+  const target = eligibleJobs.find((item) => item.id === jobId);
+  const icons = { wrench: Wrench, house: House, shield: ShieldCheck, clipboard: ClipboardCheck, camera: Camera };
   return (
     <Section
       title="Job templates"
-      description="Apply a reusable checklist and job type so field teams collect the same required proof every time."
+      description="Choose the proof your crew should collect, then attach the guide to a job."
     >
-      <Select
-        name="Job"
-        value={selectedJobId || ''}
-        set={onSelect}
-        rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
-      />
-      <div style={{ height: 12 }} />
+      <h3>1. Choose a capture guide</h3>
       <div style={grid}>
-        {templates.map((item) => (
-          <article key={item.id} style={card}>
-            <Status value={item.isSystem ? 'system' : 'organization'} />
-            <h3>{item.name}</h3>
-            <p style={{ color: colors.muted }}>{item.description || 'Reusable field workflow'}</p>
-            <p>
-              {item.sections?.length || 0} sections · {item.defaultJobType}
-            </p>
+        {templates.map((item) => {
+          const Icon = icons[item.icon as keyof typeof icons] || ClipboardCheck;
+          const active = templateId === item.id;
+          return (
             <button
-              disabled={!canWrite || saving || !selectedJobId}
-              style={button}
-              onClick={() =>
-                selectedJobId &&
-                void mutate(() => moduleShellApi.snapproofos.applyTemplate(selectedJobId, item.id))
-              }
+              type="button"
+              key={item.id}
+              aria-pressed={active}
+              style={{ ...quiet, ...card, alignItems: 'start', textAlign: 'left', justifyContent: 'start',
+                borderColor: active ? colors.green : colors.line, borderWidth: 2 }}
+              onClick={() => setTemplateId(item.id)}
             >
-              Apply template
+              <Icon size={20} aria-hidden="true" style={{ flexShrink: 0, color: active ? colors.green : colors.muted }} />
+              <span>
+                <strong style={{ display: 'block' }}>{item.name}</strong>
+                <span style={{ display: 'block', marginTop: 6, fontWeight: 500, color: colors.muted }}>
+                  {item.description || 'Reusable field workflow'}
+                </span>
+              </span>
             </button>
-          </article>
-        ))}
+          );
+        })}
       </div>
+      {template && (
+        <div style={{ ...card, marginTop: 16 }}>
+          <h3 style={{ marginTop: 0 }}>2. Preview: {template.name}</h3>
+          <TemplateSteps sections={template.sections} />
+          {canWrite && (
+            <>
+              <h3>3. Attach to a job</h3>
+              {eligibleJobs.length ? (
+                <>
+                  <Select name="Job to update" value={target?.id || ''} set={setJobId}
+                    rows={eligibleJobs.map((item) => [item.id, `${item.reference} · ${item.title}`])} />
+                  <p style={{ color: colors.muted }}>
+                    Applying replaces the job type and any previous guide. Existing evidence stays in place.
+                  </p>
+                  <button type="button" disabled={saving || !target || target.templateId === template.id} style={button}
+                    onClick={() => target && void mutate(async () => {
+                      const result = await moduleShellApi.snapproofos.applyTemplate(target.id, template.id);
+                      onSelect(target.id);
+                      return result;
+                    })}>
+                    {target?.templateId === template.id ? 'Already attached' : saving ? 'Applying…' : 'Apply template'}
+                  </button>
+                  {target?.templateId === template.id && (
+                    <p role="status">Guide attached. Open Mobile Capture for the selected job to see what to collect.</p>
+                  )}
+                </>
+              ) : <p style={{ color: colors.muted }}>Create a job before attaching a guide. Closed jobs cannot be changed here.</p>}
+            </>
+          )}
+        </div>
+      )}
     </Section>
+  );
+}
+function TemplateSteps({ sections }: { sections: unknown }) {
+  const steps = Array.isArray(sections) ? sections.filter(
+    (step): step is { key?: string; label: string; guidance?: string } =>
+      step !== null && typeof step === 'object' && typeof step.label === 'string' && step.label.trim().length > 0,
+  ) : [];
+  if (!steps.length) return <p style={{ color: colors.muted }}>No capture steps are listed for this template.</p>;
+  return (
+    <ol style={{ display: 'grid', gap: 12, paddingLeft: 24 }}>
+      {steps.map((step, index) => (
+        <li key={index}>
+          <strong>{step.label}</strong>
+          {typeof step.guidance === 'string' && <div style={{ color: colors.muted, marginTop: 2 }}>{step.guidance}</div>}
+        </li>
+      ))}
+    </ol>
   );
 }
 function Team({ rows }: { rows: Row[] }) {
