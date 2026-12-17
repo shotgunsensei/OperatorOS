@@ -15,15 +15,17 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
     {id:'permit-one',kind:'permit',title:'Building permit',version:3,state:'blocked',code:'permit_pending',message:'Resolve the permit record.'},
     {id:'punch-two',kind:'field_punch',title:'Repair north bracket',version:2,state:'blocked',code:'punch_pending',message:'Accept the exact punch proof.'},
     {id:'turnover-three',kind:'closeout',title:'Recorded turnover',version:2,state:'ready',code:null,message:null},
+    {id:'inspection-four',kind:'inspection',title:'Bracket inspection',version:2,state:'ready',code:null,message:null},
   ];
   let ready = false, referenceMissing = true;
+  let readMode:'foreign'|'version'|'aggregate'|'authority'|'current'='foreign';
   const bundle = await build({
     stdin:{resolveDir:web,loader:'tsx',contents:`
       import { createRoot } from 'react-dom/client';
       import { ConstructionCloseoutReadiness } from './src/components/industry/ConstructionCloseoutReadiness';
       localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
       createRoot(document.getElementById('root')!).render(<ConstructionCloseoutReadiness
-        tenantId={${JSON.stringify(tenant)}} projectId={${JSON.stringify(project)}} recordsRevision="v1" canWrite
+        tenantId={${JSON.stringify(tenant)}} projectId={${JSON.stringify(project)}} projectVersion={4} recordsRevision="v1" canWrite
         open={r => { document.getElementById('opened')!.textContent = JSON.stringify([r.kind,r.id,r.version]); }}/>);
     `},
     alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
@@ -41,20 +43,30 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
     expect(req.method()).toBe('GET');
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     return route.fulfill({json:{
-      projectId:project,projectVersion:4,
+      projectId:readMode==='foreign'?'another-job':project,projectVersion:readMode==='version'?3:4,
       requirements:ready?rows.map(row=>({...row,state:'ready',code:null,message:null})):rows,
-      counts:ready?{ready:3,blocked:0}:{ready:1,blocked:2},
+      counts:readMode==='aggregate'?{ready:3,blocked:0}:ready?{ready:4,blocked:0}:{ready:2,blocked:2},
       packetIssue:null,packetReady:ready,sourceSha256:ready?'a'.repeat(64):null,
       unreferencedPassingVisits:ready&&referenceMissing?[{id:'visit-four',title:'Recorded north bracket pass',
         version:4,inspectionId:'inspection-four'}]:[],
-      externalAuthorityVerified:false,originalFilesIncluded:0,
+      externalAuthorityVerified:readMode==='authority',originalFilesIncluded:0,
     }});
   });
   await page.setViewportSize({width:390,height:844});
   await page.goto(origin);
   await page.addScriptTag({content:bundle.outputFiles[0].text});
   const section = page.getByRole('region',{name:'Internal closeout readiness'});
-  await expect(section).toContainText('2 blocked · 1 ready');
+  await expect(section.getByRole('alert')).toContainText('Could not verify readiness for this exact job revision',{timeout:3500});
+  await expect(section.getByRole('button',{name:'Open Building permit'})).toHaveCount(0);
+  for(const fault of ['version','aggregate','authority'] as const){
+    readMode=fault;
+    await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
+    await expect(section.getByRole('alert')).toContainText('Could not verify readiness for this exact job revision',{timeout:3500});
+    await expect(section.getByRole('button',{name:'Open Building permit'})).toHaveCount(0);
+  }
+  readMode='current';
+  await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
+  await expect(section).toContainText('2 blocked · 2 ready');
   const blockers = section.getByRole('listitem');
   await expect(blockers).toHaveCount(2);
   await expect(blockers.nth(0)).toContainText('Building permit · Permit record · v3');
@@ -67,7 +79,7 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
   await expect(section.getByText('Recorded turnover',{exact:true})).toBeVisible();
   ready = true;
   await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
-  await expect(section).toContainText('0 blocked · 3 ready');
+  await expect(section).toContainText('0 blocked · 4 ready');
   await expect(section).toContainText('No sign-off or external approval was added');
   await expect(section.getByText('Accept the exact punch proof.')).toHaveCount(0);
   const advisory=section.getByRole('complementary',{name:'Recorded passes without authority references'});
@@ -76,5 +88,5 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
   referenceMissing = false;
   await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
   await expect(advisory).toHaveCount(0);
-  await expect(section).toContainText('0 blocked · 3 ready');
+  await expect(section).toContainText('0 blocked · 4 ready');
 });
