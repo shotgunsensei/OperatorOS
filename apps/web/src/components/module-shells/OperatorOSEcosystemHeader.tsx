@@ -76,6 +76,7 @@ export default function OperatorOSEcosystemHeader({
         .operatoros-ecosystem-header__customer-trigger { justify-content:flex-start; width:max-content; max-width:100%; }
         .operatoros-ecosystem-header__customer-panel { grid-column:1/-1; min-width:0; }
 
+        .operatoros-ecosystem-header__messenger-slot { display:contents; }
         .operatoros-ecosystem-header__nav { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
         .operatoros-ecosystem-header__link { display:inline-flex; align-items:center; gap:5px; min-height:40px; padding:8px 10px; color:#dbe4ee; border:1px solid transparent; border-radius:7px; background:transparent; font:inherit; font-size:12px; font-weight:650; text-decoration:none; cursor:pointer; }
         .operatoros-ecosystem-header__link:hover, .operatoros-ecosystem-header__link:focus-visible { color:#fff; background:#202b38; border-color:#435269; }
@@ -83,6 +84,17 @@ export default function OperatorOSEcosystemHeader({
         .operatoros-ecosystem-header__error { max-width:1320px; margin:8px auto 0; color:#fca5a5; font-size:12px; }
         .operatoros-ecosystem-header__link { min-height:44px; }
         @media (max-width:760px) { .operatoros-ecosystem-header { padding:10px 12px; } .operatoros-ecosystem-header__nav { width:100%; display:flex; justify-content:flex-end; gap:6px; } .operatoros-ecosystem-header__context { flex-basis:100%; } .operatoros-ecosystem-header__link { justify-content:center; white-space:normal; text-align:center; } }
+        @media (max-width:760px) {
+          .operatoros-ecosystem-header[data-stable-mobile-context] .operatoros-ecosystem-header__identity { width:100%; }
+          .operatoros-ecosystem-header[data-stable-mobile-context] .operatoros-ecosystem-header__context { display:none; }
+          .operatoros-ecosystem-header[data-stable-mobile-context] .operatoros-ecosystem-header__compact-context { display:block; flex:0 0 100%; }
+          .operatoros-ecosystem-header[data-stable-mobile-context] .operatoros-ecosystem-header__nav {
+            display:grid; grid-template-columns:44px minmax(0,1fr) minmax(0,1.3fr) minmax(0,1fr); justify-content:stretch;
+          }
+          .operatoros-ecosystem-header[data-stable-mobile-context] .operatoros-ecosystem-header__messenger-slot { display:block; min-height:44px; }
+          .operatoros-ecosystem-header[data-stable-mobile-context] .operatoros-ecosystem-header__nav > button { min-width:0; padding-inline:6px; }
+          .operatoros-ecosystem-header[data-stable-mobile-context] .operatoros-ecosystem-header__nav > a { min-width:0; padding-inline:5px; }
+        }
         @media (max-width:640px) {
           .operatoros-ecosystem-header[data-compact-workspace-context] .operatoros-ecosystem-header__context { display:none; }
           .operatoros-ecosystem-header[data-compact-workspace-context] .operatoros-ecosystem-header__identity,
@@ -90,7 +102,10 @@ export default function OperatorOSEcosystemHeader({
           .operatoros-ecosystem-header[data-compact-workspace-context] .operatoros-ecosystem-header__identity { width:100%; }
           .operatoros-ecosystem-header__workspace-tools { flex:0 0 100%; grid-template-columns:minmax(0,1fr) auto; align-items:start; }
           .operatoros-ecosystem-header__customer-trigger { padding-inline:8px; min-width:0; }
-          .operatoros-ecosystem-header__compact-context { display:block; min-width:0; color:#aeb9c7; font-size:12px; }
+          .operatoros-ecosystem-header[data-compact-workspace-context] .operatoros-ecosystem-header__compact-context { display:block; }
+        }
+        @media (max-width:760px) {
+          .operatoros-ecosystem-header__compact-context { min-width:0; color:#aeb9c7; font-size:12px; }
           .operatoros-ecosystem-header__compact-context summary { min-height:44px; display:flex; align-items:center; gap:5px; cursor:pointer; }
           .operatoros-ecosystem-header__compact-context summary::before { content:'▸'; flex:none; }
           .operatoros-ecosystem-header__compact-context[open] summary::before { content:'▾'; }
@@ -100,7 +115,8 @@ export default function OperatorOSEcosystemHeader({
         }
       `}</style>
       <header className="operatoros-ecosystem-header" style={chromeStyle} data-brand-motif={identity?.motif}
-        data-compact-workspace-context={compactWorkspaceContext ? '' : undefined} data-testid={`${moduleSlug}-ecosystem-header`}>
+        data-compact-workspace-context={compactWorkspaceContext ? '' : undefined}
+        data-stable-mobile-context={moduleSlug === 'pulsedesk' ? '' : undefined} data-testid={`${moduleSlug}-ecosystem-header`}>
         <div className="operatoros-ecosystem-header__row">
           <div className="operatoros-ecosystem-header__identity">
             <a className="operatoros-ecosystem-header__brand" href={PLATFORM_DOMAINS.root} aria-label="OperatorOS home">
@@ -112,6 +128,11 @@ export default function OperatorOSEcosystemHeader({
             <span className="operatoros-ecosystem-header__context">
               Organization: {organization} · Signed in as {signedInAs}
             </span>
+            {moduleSlug === 'pulsedesk' && !compactWorkspaceContext && <details key={activeTenant?.id}
+              className="operatoros-ecosystem-header__compact-context">
+              <summary><span>Organization: {organization}</span></summary>
+              <p>Organization: {organization} · Signed in as {signedInAs}</p>
+            </details>}
             {compactWorkspaceContext && <div className="operatoros-ecosystem-header__workspace-tools">
               <details key={activeTenant?.id} className="operatoros-ecosystem-header__compact-context">
                 <summary><span>Organization: {organization}</span></summary>
@@ -126,7 +147,7 @@ export default function OperatorOSEcosystemHeader({
             </div>}
           </div>
           <nav className="operatoros-ecosystem-header__nav" aria-label="OperatorOS account">
-            <TenantMessenger />
+            <div className="operatoros-ecosystem-header__messenger-slot"><TenantMessenger /></div>
             {links.filter(item => item.label === 'My Apps' || item.label === 'Help and support').map(({ label, href, Icon }) => (
               <a key={label} className="operatoros-ecosystem-header__link" href={href}>
                 <Icon size={14} aria-hidden="true" /> {label}
