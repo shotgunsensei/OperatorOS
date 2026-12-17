@@ -18,12 +18,14 @@ const messages:Record<UpcomingStopMenuStatus,string>={
   overlapping_review:'Another active reviewed stop overlaps at this station. No edition is presented as ready.',
 };
 const utc=(v:string)=>v.slice(0,16).replace('T',' ')+' UTC';
+type Entry=UpcomingStopMenus['entries'][number];
+type Show='all'|'ready'|'attention'|'reviewed';
 const day=(n:number)=>new Date(Date.now()+n*86_400_000).toISOString().slice(0,10);
 
 export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
   const [stations,setStations]=useState<FoodRegisterStation[]|null>(null),[after,setAfter]=useState<string|null>(null);
   const [station,setStation]=useState(''),[from,setFrom]=useState(()=>day(0)),[to,setTo]=useState(()=>day(13));
-  const [report,setReport]=useState<UpcomingStopMenus|null>(null);
+  const [report,setReport]=useState<UpcomingStopMenus|null>(null),[show,setShow]=useState<Show>('all');
   const [editing,setEditing]=useState<{stopId:string;preloaded?:FoodPickupMenuReview}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const request=useRef<AbortController|null>(null),working=useRef(false);
@@ -46,14 +48,24 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
     if(r.stationId!==station||r.from!==from||r.to!==to)throw new Error('The review no longer matches this station and date range.');
     setReport(r);
   };
-  const clear=()=>{request.current?.abort();setReport(null);setEditing(null);};
+  const clear=()=>{request.current?.abort();setReport(null);setEditing(null);setShow('all');};
   function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();if(station)void run(load);}
   // Use the server’s station-local service order, not a device-local re-sort.
-  const next=report?.entries.find(row=>row.status==='unreviewed'&&row.window&&row.candidateMenuId&&Number.isSafeInteger(row.planRevision)&&
-    row.planRevision>0&&report.entries.filter(entry=>entry.stopId===row.stopId).length===1);
-  function openNext(){
-    if(!report||!next?.window||!next.candidateMenuId||editing||working.current)return;
-    const {stopId,planRevision,window,candidateMenuId}=next;
+  const entries=report?.entries??[];
+  function reviewable(row:Entry){
+    return row.status==='unreviewed'&&!!row.window&&!!row.candidateMenuId&&Number.isSafeInteger(row.planRevision)&&
+      row.planRevision>0&&entries.filter(entry=>entry.stopId===row.stopId).length===1;
+  }
+  const group=(row:Entry):Exclude<Show,'all'>=>row.status==='reviewed'?'reviewed':reviewable(row)?'ready':'attention';
+  const ready=entries.filter(row=>group(row)==='ready');
+  const reviewed=entries.filter(row=>group(row)==='reviewed').length;
+  const shown=entries.filter(row=>show==='all'||group(row)===show);
+  // A filter changes only the list, never the currently open review.
+  const visible=entries.filter(row=>shown.includes(row)||row.stopId===editing?.stopId);
+  const next=ready[0];
+  function openReview(row:Entry|undefined){
+    if(!report||!row||!reviewable(row)||!row.window||!row.candidateMenuId||editing||working.current)return;
+    const {stopId,planRevision,window,candidateMenuId}=row;
     const stationId=report.stationId;
     void run(async()=>{
       request.current?.abort();
@@ -89,22 +101,32 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
       {report&&<>
         <h4>{report.stationLabel}</h4>
         {report.truncated&&<p>Showing the first 12 matching plans. Narrow the dates to inspect the rest.</p>}
-        {next&&!editing&&<div>
-          <button type="button" style={button} disabled={busy} onClick={openNext}>Check next menu to review</button>
+        {!!entries.length&&<label>Show stops<select style={field} value={show} onChange={e=>setShow(e.target.value as Show)}>
+          <option value="all">All loaded stops ({entries.length})</option>
+          <option value="ready">Ready to review ({ready.length})</option>
+          <option value="attention">Needs attention ({entries.length-ready.length-reviewed})</option>
+          <option value="reviewed">Already reviewed ({reviewed})</option>
+        </select></label>}
+        {next&&!editing&&(show==='all'||show==='ready')&&<div>
+          <button type="button" style={button} disabled={busy} onClick={()=>openReview(next)}>Check next menu to review</button>
           <p>First reviewable stop in these results: {next.title}. Checking does not confirm or publish it.</p>
         </div>}
         {!report.entries.length&&<p>No active stops with pickup plans for this station in those dates.</p>}
-        {report.entries.map(row=><article key={row.stopId} style={pane}>
+        {!!entries.length&&!shown.length&&<p>No loaded stops match this view.</p>}
+        {visible.map(row=><article key={row.stopId} style={pane}>
           <h5>{row.title}</h5><p>{row.date} · {row.localStart} local ({row.timezone}) · Plan revision {row.planRevision}</p>
           <p>{messages[row.status]}</p>
           {row.window&&<p>Exact pickup window {utc(row.window.start)} to {utc(row.window.end)}</p>}
           {row.menu&&<p>{row.menu.label} · {row.menu.itemCount} items · Edition <code>{row.menu.id}</code></p>}
           {!row.menu&&row.priorReviewMenuId&&<p>Prior edition <code>{row.priorReviewMenuId}</code> (not current evidence)</p>}
-          {row.status==='unreviewed'&&<button type="button" style={button} disabled={busy||editing?.stopId===row.stopId} onClick={()=>setEditing({stopId:row.stopId})}>
+          {reviewable(row)&&<button type="button" style={button} disabled={busy||!!editing} onClick={()=>openReview(row)}>
             Open menu review for {row.title}</button>}
-          {editing?.stopId===row.stopId&&row.status==='unreviewed'&&<FoodTruckPickupMenu key={row.stopId+':'+row.planRevision}
-            tenant={tenant} stop={row.stopId} station={station} revision={row.planRevision} initialReview={editing.preloaded} canManage
-            onConfirmed={()=>void run(load)}/>}
+          {editing?.stopId===row.stopId&&row.status==='unreviewed'&&<>
+            {!shown.includes(row)&&<p>Current review stays open while filtered.</p>}
+            <FoodTruckPickupMenu key={row.stopId+':'+row.planRevision}
+              tenant={tenant} stop={row.stopId} station={station} revision={row.planRevision} initialReview={editing.preloaded} canManage
+              onConfirmed={()=>void run(load)}/>
+          </>}
         </article>)}
       </>}
     </section>

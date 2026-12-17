@@ -17,8 +17,9 @@ test('390px manager previews the next eligible stop only after its exact menu re
     {...plan,stopId:'paused',title:'Paused earlier stop',status:'paused',window:null},
     {...plan,stopId:'sample',title:'Next eligible stop',status:'unreviewed',window,candidateMenuId},
     {...plan,stopId:'later',title:'Another eligible stop',status:'unreviewed',candidateMenuId:'menu-two',window:{start:'2090-10-20T21:15:00.000Z',end:'2090-10-20T21:45:00.000Z'}},
+    {...plan,stopId:'done',title:'Verified evening stop',status:'reviewed',window,menu:{id:'menu-reviewed',label:'Summer dinner',itemCount:4,reviewedAt:window.start}},
   ]};
-  let reviewReads=0;
+  let reviewReads=0,reportReads=0;
   const writes:string[]=[];
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
@@ -37,7 +38,7 @@ test('390px manager previews the next eligible stop only after its exact menu re
     if(url.pathname===prefix+'/stations')return handler.fulfill({json:{stations:[{id:station,label:'Truck one',assignedToYou:true,activeDrawer:null}],nextCursor:null}});
     if(url.pathname===prefix+'/stations/'+station+'/upcoming-stop-menus'){
       expect(Object.fromEntries(url.searchParams)).toEqual({from,to});
-      return handler.fulfill({json:report});
+      reportReads++;return handler.fulfill({json:report});
     }
     if(url.pathname===prefix+'/stops/sample/stations/'+station+'/pickup-plan/menu-review'){
       reviewReads++;
@@ -60,7 +61,18 @@ test('390px manager previews the next eligible stop only after its exact menu re
   const next=desk.getByRole('button',{name:'Check next menu to review',exact:true});
   await expect(next).toBeVisible();
   await expect(desk.getByText(/Edition menu-one/)).toHaveCount(0);
-  await next.click();
+  const filter=desk.getByLabel('Show stops');
+  await expect(filter.locator('option')).toHaveText(['All loaded stops (4)','Ready to review (2)','Needs attention (1)','Already reviewed (1)']);
+  await filter.selectOption('attention');
+  await expect(desk.getByRole('heading',{name:'Paused earlier stop'})).toBeVisible();
+  await expect(next).toHaveCount(0);
+  await expect(desk.getByRole('heading',{name:'Next eligible stop'})).toHaveCount(0);
+  await filter.selectOption('reviewed');
+  await expect(desk.getByRole('heading',{name:'Verified evening stop'})).toBeVisible();
+  await expect(desk.getByRole('heading',{name:'Paused earlier stop'})).toHaveCount(0);
+  await filter.selectOption('ready');
+  expect(reportReads).toBe(1);
+  await desk.getByRole('button',{name:'Open menu review for Next eligible stop'}).click();
   await expect(desk.getByRole('alert')).toContainText('This stop changed before review. Compare station menus again.');
   await expect(desk.getByRole('region',{name:'Pickup menu review'})).toHaveCount(0);
   await expect(next).toHaveCount(0);
@@ -76,9 +88,15 @@ test('390px manager previews the next eligible stop only after its exact menu re
   const inline=desk.getByRole('region',{name:'Pickup menu review'});
   await expect(inline.getByText('Fixture tacos · Regular',{exact:true})).toBeVisible();
   await expect(inline.getByRole('checkbox')).not.toBeChecked();
+  await filter.selectOption('attention');
+  await expect(inline).toBeVisible();
+  await expect(desk.getByText('Current review stays open while filtered.')).toBeVisible();
+  await expect(desk.getByRole('heading',{name:'Another eligible stop',exact:true})).toHaveCount(0);
+  await filter.selectOption('all');
   const later=desk.getByRole('article').filter({has:page.getByRole('heading',{name:'Another eligible stop',exact:true})});
   await expect(later).toHaveCount(1);
   await expect(later.getByRole('region',{name:'Pickup menu review'})).toHaveCount(0);
   expect(reviewReads).toBe(3);
+  expect(reportReads).toBe(3);
   expect(writes).toEqual([]);
 });
