@@ -2864,6 +2864,8 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
     const req=route.request(),url=new URL(req.url());reads++;
     expect(req.method()).toBe('GET');
     expect(Object.fromEntries(url.searchParams)).toEqual({date});
+    if(reads===1)return route.fulfill({json:{state:'checked',date,checked:0,evidence:[{
+      visitId:'covered-check',visitVersion:1,date,time:'10:00',status:'booked',code:'qualification_revoked',proof,dispatch:'ready'}]}});
     return route.fulfill({json:{state:'checked',date,checked:4,evidence:[
       {visitId:'covered-check',visitVersion:1,date,time:'10:00',status:'booked',code:'qualification_revoked',proof,dispatch:'ready'},
       {visitId:'open-check',visitVersion:1,date,time:'12:00',status:'booked',code:'qualification_revoked',proof:null,dispatch:'already_open'},
@@ -2877,6 +2879,9 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
   await queue.getByText('Worker coverage exceptions',{exact:true}).click();
   await queue.getByLabel('Coverage date').fill(date);
   await queue.getByRole('button',{name:'Check worker coverage'}).click();
+  await expect(queue.getByRole('alert')).toContainText('Could not verify worker coverage',{timeout:3000});
+  await expect(queue.getByRole('article')).toHaveCount(0);
+  await queue.getByRole('button',{name:'Check worker coverage'}).click();
   const known=queue.getByRole('article',{name:'Coverage exception at 10:00'});
   const unknown=queue.getByRole('article',{name:'Coverage exception at 11:00'});
   await expect(known).toContainText('qualification was revoked');
@@ -2884,6 +2889,16 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
   await expect(unknown.getByRole('button')).toHaveCount(0);
   await expect(queue).not.toContainText(/Private worker|Private address/);
   expect(writes).toHaveLength(0);
+  const filter=queue.getByLabel('Filter coverage exceptions');
+  await filter.selectOption('open');
+  await expect(queue.getByText('1 of 4 exceptions shown.')).toBeVisible();
+  await expect(known).toHaveCount(0);
+  await expect(unknown).toHaveCount(0);
+  await expect(queue.getByRole('article',{name:'Coverage exception at 13:00'})).toHaveCount(0);
+  await filter.selectOption('review');
+  await expect(unknown).toBeVisible();
+  await expect(queue.getByRole('article',{name:'Coverage exception at 13:00'})).toBeVisible();
+  await filter.selectOption('all');
   const existing=queue.getByRole('article',{name:'Coverage exception at 12:00'});
   const stale=queue.getByRole('article',{name:'Coverage exception at 13:00'});
   await expect(stale.getByRole('button',{name:'Review open dispatch incident'})).toHaveCount(0);
@@ -2891,10 +2906,10 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
   const exactIncident=page.getByRole('article',{name:date+' dispatch'}).filter({hasText:'Exact existing incident note'});
   await expect(exactIncident).toBeFocused();
   expect(writes).toHaveLength(0);
-  expect(reads).toBe(1);
+  expect(reads).toBe(2);
   await known.getByRole('button',{name:'Open coverage incident'}).click();
   await expect(queue.getByRole('status')).toHaveText('Dispatch incident opened. The appointment and its assigned worker were not changed.');
-  expect(reads).toBe(1);
+  expect(reads).toBe(2);
   expect(writes).toEqual([{kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',data:{
     visitId:'covered-check',incident:'coverage_gap',incidentNote:'Verified coverage review',coverageProof:proof}}]);
   expect(records.find(row=>row.id==='covered-check')).toMatchObject({status:'booked',version:1});

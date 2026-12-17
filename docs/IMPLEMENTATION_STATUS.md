@@ -1,3 +1,8 @@
+## 2026-12-17 - Pet managers can sort coverage exceptions by the next available action
+
+- A coverage scan validates the exact date, totals, unique visits and permitted action evidence before showing results. Managers can see the loaded exceptions where they can open an incident, where a current exact incident is already available, or where manual review is needed. A stale linked incident cannot open a different dispatch, and changing filters does not make another request.
+- Evidence: routed phone dispatch/coverage 6/6; baseline accepted contradictory count evidence, fixed scan refused it before an exact valid scan, one selected incident write and no booking change. Signed disposable PostgreSQL coverage workflow 1/1, scoped ESLint, web types and diff passed. No API, schema, provider or deployment change.
+
 ## 2026-12-17 - Permit managers can review a shift across jobs
 
 - Managers can narrow the already-loaded crew agenda to a UTC shift without making another request. Overnight carryover appears only if it overlaps the shift; work touching an endpoint without overlap is excluded. The filter combines with blocked/unverified-assignee review, and the count of saved appointments that could not be verified remains separate.

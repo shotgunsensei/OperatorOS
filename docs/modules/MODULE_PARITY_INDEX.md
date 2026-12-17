@@ -1,3 +1,7 @@
+## 2026-12-17 - Pet coverage triage and response integrity
+
+- PET-08 verified draft scope extends to scan integrity and local next-action filters. Unavailable or stale evidence remains visible under manual review and cannot change staffing. No live activation or customer notice.
+
 ## 2026-12-17 - Permit cross-job crew shift review
 
 - PW-18 partial: verified loaded crew appointments can be narrowed to an exact UTC shift, including true overnight overlap, without dismissing incomplete-evidence counts. This review does not reassign workers, resolve conflicts, or assert live availability.
