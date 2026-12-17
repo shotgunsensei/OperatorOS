@@ -3,8 +3,13 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 
-type State={stockId:string;stage:'donated'|'picked_up';version:number;originalOn:string|null;report:{id:string;observedOn:string;reference:string;canConfirm:boolean}|null;
+type State={stockId:string;stage:'donated'|'picked_up';version:number;originalOn:string|null;report:{id:string;observedOn:string;reference:string;reason:string;canConfirm:boolean}|null;
  closure:{id:string;outcome:'witnessed_physical_handback'|'verified_donation_documentation'|'cannot_verify';reference:string;confirmedOn:string}|null};
+function validDay(value:unknown){
+ if(typeof value!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(value))return false;
+ const now=Date.parse(value+'T00:00:00Z');
+ return Number.isFinite(now)&&new Date(now).toISOString().slice(0,10)===value;
+}
 const pane={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 export default function ConsignmentPhysicalHandback({tenantId,stockId,canEdit,donation=false}:{tenantId:string;stockId:string;canEdit:boolean;donation?:boolean}){
  const [state,setState]=useState<State|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -13,24 +18,57 @@ export default function ConsignmentPhysicalHandback({tenantId,stockId,canEdit,do
  async function load(event?:FormEvent<HTMLFormElement>){
    event?.preventDefault();
    if(request.current||event&&(!state||!canEdit||state.closure||state.report&&!state.report.canConfirm))return;
+   if(getActiveTenantId()!==tenantId){setState(null);setError('Reselect this shop before opening pickup evidence.');return;}
    const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
    const form=event?.currentTarget,data=form?new FormData(form):null;
+   const original=state;
+   const attempt=data&&original?{action:original.report?'confirm':'report',expectedVersion:original.version,
+     reportId:original.report?.id??null,observedOn:original.report?null:data.get('observedOn'),reference:data.get('reference'),
+     reason:original.report?data.get('outcome'):donation?'reported_donation_documentation_gap':'reported_physical_return',
+     reviewed:data.get('reviewed')==='on'}:null;
    setState(null);
-   try{
-     if(getActiveTenantId()!==tenantId)throw new Error('Reselect this shop before opening pickup evidence.');
-     const result=await fetch('/api/modules/consignment/industry-operations/physical-handbacks/'+encodeURIComponent(stockId),{
+   const current=()=>!ctl.signal.aborted&&getActiveTenantId()===tenantId;
+   let ambiguous=false;
+   const path='/api/modules/consignment/industry-operations/physical-handbacks/'+encodeURIComponent(stockId);
+   async function read(mutation=false):Promise<State>{
+     if(!current())throw new Error('Reselect this shop before opening pickup evidence.');
+     if(mutation)ambiguous=true;
+     const result=await fetch(path,{
        credentials:'same-origin',cache:'no-store',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},
-       ...(data&&state?{method:'POST',body:JSON.stringify({action:state.report?'confirm':'report',expectedVersion:state.version,
-         reportId:state.report?.id??null,observedOn:state.report?null:data.get('observedOn'),reference:data.get('reference'),
-         reason:state.report?data.get('outcome'):donation?'reported_donation_documentation_gap':'reported_physical_return',reviewed:data.get('reviewed')==='on'})}:{})});
+       ...(mutation?{method:'POST',body:JSON.stringify(attempt)}:{})});
+     if(mutation&&result.status>=400&&result.status<500&&result.status!==408)ambiguous=false;
      const body=await result.json();
-     if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
-     if(!result.ok)throw new Error(typeof body.error==='string'?body.error:'Could not load physical handback.');
+     if(!result.ok)throw new Error(typeof body?.error==='string'?body.error:'Could not load physical handback.');
      if(body?.stockId!==stockId||body?.stage!==(donation?'donated':'picked_up'))throw new Error(
        donation?'The result did not match this completed donation.':'The result did not match this recorded pickup.');
-     form?.reset();setState(body);
-   }catch(e){if(!ctl.signal.aborted)setError(e instanceof Error?e.message:'Could not open physical handback.');}
-   finally{if(request.current===ctl){request.current=null;if(!ctl.signal.aborted)setBusy(false);}}
+     return body as State;
+   }
+   function matches(body:State){
+     if(!attempt||!original||body.version!==attempt.expectedVersion||body.originalOn!==original.originalOn||
+       typeof body.report?.id!=='string'||!body.report.id)return false;
+     if(attempt.action==='report')return body.report.reference===attempt.reference&&body.report.observedOn===attempt.observedOn&&
+       body.report.reason===attempt.reason;
+     return body.report.id===attempt.reportId&&body.report.reference===original.report?.reference&&
+       body.report.observedOn===original.report?.observedOn&&body.report.reason===original.report?.reason&&
+       typeof body.closure?.id==='string'&&!!body.closure.id&&body.closure.reference===attempt.reference&&
+       body.closure.outcome===attempt.reason&&validDay(body.closure.confirmedOn);
+   }
+   try{
+     const next=await read(Boolean(attempt));
+     if(!current())return;
+     if(attempt&&!matches(next))throw new Error('The result did not match this exact custody review.');
+     form?.reset();setState(next);
+   }catch(e){
+     if(!current())return;
+     if(attempt&&ambiguous){
+       try{
+         const next=await read();
+         if(!current())return;
+         if(matches(next)){setState(next);return;}
+       }catch{/* An unavailable or different read cannot confirm this submission. */}
+       if(current())setError('Could not verify this exact custody review. Load the current evidence before submitting again.');
+     }else setError(e instanceof Error?e.message:'Could not open physical handback.');
+   }finally{if(request.current===ctl){request.current=null;if(!ctl.signal.aborted)setBusy(false);}}
  }
  return <details style={pane}>
    <summary>{donation?'Completed donation documentation review':'Physical handback discrepancy'}</summary>

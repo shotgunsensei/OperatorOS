@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-for(const donation of [false,true])test('different logged-in manager closes '+(donation?'completed donation documentation':'physical handback')+' review on phone',async({page})=>{
+for(const donation of [false,true])for(const mode of ['direct','readback','different'] as const)test('different logged-in manager closes '+(donation?'completed donation documentation':'physical handback')+' review on phone ('+mode+')',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:[
   "import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentPhysicalHandback';",
@@ -12,7 +12,7 @@ for(const donation of [false,true])test('different logged-in manager closes '+(d
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  const js=built.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
  const css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.text;
- let first=true,reported=false,closed=false,wrongScope=true,wrongStage=false;
+ let first=true,reported=false,closed=false,wrongScope=true,wrongStage=false,conflict=false,dropPost=false,readbacks=0,posts=0;
  const result=donation?'verified_donation_documentation':'witnessed_physical_handback';
  const day=new Date().toISOString().slice(0,10);
  const evidence='00000000-0000-4000-8000-000000000001',independent='00000000-0000-4000-8000-000000000002';
@@ -21,13 +21,19 @@ for(const donation of [false,true])test('different logged-in manager closes '+(d
    if(url.pathname==='/fixture')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
    if(!url.pathname.endsWith('/physical-handbacks/fixture-pickup'))return route.abort();
    expect(route.request().headers()['x-tenant-id']).toBe('shop-fixture');
-   if(route.request().method()==='POST'){
+   const posting=route.request().method()==='POST';
+   if(posting){
+     posts++;
+
      const data=route.request().postDataJSON();
      if(first){expect(data).toMatchObject({action:'report',observedOn:day,reference:evidence,expectedVersion:2,reviewed:true,reason:donation?'reported_donation_documentation_gap':'reported_physical_return'});reported=true;}
      else{expect(data).toMatchObject({action:'confirm',reportId:'case-1',reference:independent,reason:result,expectedVersion:2,reviewed:true});closed=true;}
    }
-   return route.fulfill({json:{stockId:wrongScope?'other-fixture':'fixture-pickup',stage:donation!==wrongStage?'donated':'picked_up',version:2,originalOn:day,report:reported?{id:'case-1',observedOn:day,reference:evidence,canConfirm:!first&&!closed}:null,
-     closure:closed?{id:'final',outcome:result,reference:independent,confirmedOn:day}:null}});
+   if(closed&&posting&&mode==='readback')return route.abort('connectionreset');
+   if(closed&&posting&&mode==='different')dropPost=true;
+   if(closed&&!posting){readbacks++;conflict=mode==='different';}
+   return route.fulfill({json:{stockId:wrongScope?'other-fixture':'fixture-pickup',stage:donation!==wrongStage?'donated':'picked_up',version:2,originalOn:day,report:reported?{id:'case-1',observedOn:day,reference:evidence,reason:donation?'reported_donation_documentation_gap':'reported_physical_return',canConfirm:!first&&!closed}:null,
+     closure:closed?{id:'final',outcome:result,reference:dropPost||conflict?evidence:independent,confirmedOn:day}:null}});
  });
  async function open(){
    await page.goto('https://desk.invalid/fixture');
@@ -61,6 +67,13 @@ for(const donation of [false,true])test('different logged-in manager closes '+(d
  await page.getByLabel('Opaque evidence UUID').fill(independent);
  await page.getByRole('checkbox').check();
  await page.getByRole('button',{name:'Close with independent evidence'}).click();
- await expect(page.getByRole('status')).toContainText(donation?'Independently checked original donation evidence':'Independently witnessed handback');
+ if(mode==='different'){
+   await expect(page.getByRole('alert')).toContainText('Could not verify this exact custody review',{timeout:3500});
+   await expect(page.getByRole('status')).toHaveCount(0);
+ }else{
+   await expect(page.getByRole('status')).toContainText(donation?'Independently checked original donation evidence':'Independently witnessed handback',{timeout:3500});
+   await expect(page.getByRole('status')).toContainText(independent);
+ }
+ expect(posts).toBe(2);expect(readbacks).toBe(mode==='direct'?0:1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
