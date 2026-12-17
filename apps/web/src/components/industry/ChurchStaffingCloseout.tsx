@@ -22,16 +22,20 @@ type Handoff={ownerChoice?:OwnerChoice;id:string;roleId:string;roleVersion:numbe
 const sameChoice=(a:OwnerChoice|undefined,b:OwnerChoice)=>a?.linkId===b.linkId&&a.linkVersion===b.linkVersion&&a.rosterVersion===b.rosterVersion;
 const ownerPin=({linkId,linkVersion,rosterVersion}:OwnerOption):OwnerChoice=>({linkId,linkVersion,rosterVersion});
 const identified=(value:unknown)=>typeof value==='string'&&value.length>0&&value.length<=128;
-function sameCloseout(current:Sealed|undefined,original:Sealed){
-  const v=current?.summary,p=original.summary;
-  return current?.id===original.id&&current.digest===original.digest&&current.sealedAt===original.sealedAt&&!!v&&
-    v.serviceId===p.serviceId&&v.serviceVersion===p.serviceVersion&&v.archiveId===p.archiveId&&v.sourceDigest===p.sourceDigest&&
-    v.title===p.title&&v.date===p.date&&v.time===p.time&&v.closedAt===p.closedAt&&v.orphanedReceiptCount===p.orphanedReceiptCount&&
-    Array.isArray(v.rows)&&v.rows.length===p.rows.length&&v.rows.every((row,i)=>{
-      const before=p.rows[i];
-      return !!row&&row.roleId===before.roleId&&row.roleVersion===before.roleVersion&&row.role===before.role&&
+function sameStaffingEvidence(current:Summary|undefined,original:Summary){
+  return !!current&&current.serviceId===original.serviceId&&current.serviceVersion===original.serviceVersion&&
+    current.archiveId===original.archiveId&&current.sourceDigest===original.sourceDigest&&current.title===original.title&&
+    current.date===original.date&&current.time===original.time&&current.closedAt===original.closedAt&&
+    current.orphanedReceiptCount===original.orphanedReceiptCount&&Array.isArray(current.rows)&&Array.isArray(original.rows)&&
+    current.rows.length===original.rows.length&&current.rows.every((row,i)=>{
+      const before=original.rows[i];
+      return !!row&&!!before&&row.roleId===before.roleId&&row.roleVersion===before.roleVersion&&row.role===before.role&&
         row.state===before.state&&row.arrivalId===before.arrivalId;
     });
+}
+function sameCloseout(current:Sealed|undefined,original:Sealed){
+  return current?.id===original.id&&current.digest===original.digest&&current.sealedAt===original.sealedAt&&
+    sameStaffingEvidence(current.summary,original.summary);
 }
 function matchesAssignment(value:Handoff|undefined,line:Summary['rows'][number],due:string,choice:OwnerChoice|null,ownerUserId:string){
   return identified(value?.id)&&!!value&&value.roleId===line.roleId&&value.roleVersion===line.roleVersion&&
@@ -84,7 +88,7 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     const basis=review;
     setReview(null);setCheck(false);
     function confirm(receipt:Sealed|undefined){
-      if(!receipt?.id||!receipt.summary||receipt.summary.archiveId!==basis.summary.archiveId||
+      if(!identified(receipt?.id)||!receipt||!sameStaffingEvidence(receipt.summary,basis.summary)||
         !/^[a-f0-9]{64}$/.test(receipt.digest)||!Number.isFinite(Date.parse(receipt.sealedAt)))
         throw new Error('The result does not match the reviewed staffing evidence.');
       validate(receipt.summary);

@@ -6,13 +6,13 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-type SealOutcome='normal'|'lost'|'wrong-proof'|'refused';
+type SealOutcome='normal'|'lost'|'wrong-proof'|'wrong-summary'|'wrong-direct-recovered'|'refused';
 
 test('Phone manager seals service staffing evidence without treating missing arrival as no-show',async({page})=>{
   await checkStaffingSeal(page,'normal');
 });
 
-for(const outcome of ['lost','wrong-proof','refused'] as const){
+for(const outcome of ['lost','wrong-proof','wrong-summary','wrong-direct-recovered','refused'] as const){
   test('Phone manager checks an uncertain or refused staffing seal ('+outcome+')',async({page})=>{
     await checkStaffingSeal(page,outcome);
   });
@@ -29,6 +29,9 @@ async function checkStaffingSeal(page:Page,recovery:SealOutcome){
       {roleId:'room',roleVersion:3,role:'Stage manager',state:'no-arrival-record',arrivalId:null},
     ]};
   const digest='f'.repeat(64),final={id:'sealed-staffing',summary,digest:'e'.repeat(64),sealedAt:'2027-12-05T15:01:00Z'};
+  const wrongSummary={...final,summary:{...summary,rows:[
+    summary.rows[0],{...summary.rows[1],state:'matched-arrival',arrivalId:'unrelated-arrival'},
+  ]}};
   let saved=false,commits=0,ownerReads=0,recoveryReads=0;
   const writes:unknown[]=[];
   const owner={linkId:'active-roster-link',linkVersion:2,rosterVersion:3,name:'Synthetic AV lead',team:'Audio'};
@@ -59,6 +62,8 @@ async function checkStaffingSeal(page:Page,recovery:SealOutcome){
       commits++;
       if(recovery==='refused')return route.fulfill({status:409,json:{error:'Staffing evidence changed.'}});
       saved=true;
+      if(recovery==='wrong-summary'||recovery==='wrong-direct-recovered')
+        return route.fulfill({status:201,json:{receipt:wrongSummary}});
       if(recovery!=='normal')return route.abort('connectionreset');
       return route.fulfill({status:201,json:{receipt:final}});
     }
@@ -67,7 +72,7 @@ async function checkStaffingSeal(page:Page,recovery:SealOutcome){
       expect(route.request().headers()['x-tenant-id']).toBe(tenant);
       expect(Object.fromEntries(url.searchParams)).toEqual({serviceVersion:'4',digest});
       recoveryReads++;
-      return route.fulfill({json:{receipt:final,reviewDigest:recovery==='wrong-proof'?'0'.repeat(64):digest}});
+      return route.fulfill({json:{receipt:recovery==='wrong-summary'?wrongSummary:final,reviewDigest:recovery==='wrong-proof'?'0'.repeat(64):digest}});
     }
     if(url.pathname===path+'/staffing-closeout/held/follow-up-owners'){
       expect(route.request().method()).toBe('GET');
@@ -130,7 +135,7 @@ async function checkStaffingSeal(page:Page,recovery:SealOutcome){
     expect(commits).toBe(1);
     return;
   }
-  if(recovery==='wrong-proof'){
+  if(recovery==='wrong-proof'||recovery==='wrong-summary'){
     await expect(page.getByRole('alert')).toContainText('Could not confirm whether your closeout was sealed');
     await expect(page.getByText('Staffing closeout sealed · Receipt sealed-staffing',{exact:true})).toHaveCount(0);
     await expect(seal).toHaveCount(0);
@@ -139,7 +144,7 @@ async function checkStaffingSeal(page:Page,recovery:SealOutcome){
     return;
   }
   await expect(page.getByText('Staffing closeout sealed · Receipt sealed-staffing',{exact:true})).toBeVisible();
-  expect(recoveryReads).toBe(recovery==='lost'?1:0);
+  expect(recoveryReads).toBe(recovery==='lost'||recovery==='wrong-direct-recovered'?1:0);
   await page.reload();await show();
   await expect(desk).toContainText('Confirmed, no arrival recorded');
   await expect(desk.getByRole('button',{name:'Seal staffing closeout',exact:true})).toHaveCount(0);
