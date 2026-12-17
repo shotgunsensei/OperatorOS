@@ -59,7 +59,12 @@ test('delivery work remains available during revenue outage and billing prioriti
   const brief = page.getByTestId('tradeflowkit-workday-brief');
   await expect(page.getByTestId('tradeflowkit-revenue-unavailable')).toBeVisible();
   await expect(brief.getByRole('link', { name: /Confirm the permit/ })).toHaveAttribute('href', '/trade/tasks/permit');
+  const indicators = brief.getByTestId('tradeflowkit-workday-indicators');
+  await expect(indicators).not.toHaveAttribute('open');
+  await expect(brief.getByText('Delivery blockers')).not.toBeVisible();
+  await indicators.getByText('Workday indicators', { exact: true }).click();
   await expect(brief.getByText('Delivery blockers')).toBeVisible();
+  await indicators.getByText('Workday indicators', { exact: true }).click();
   await expect(brief.getByRole('link', { name: /Review scheduled start.*Unit 4 inspection/ })).toHaveAttribute('href', '/trade/jobs/late-site');
   await expect(brief.getByRole('link', { name: /Unit 7 installation/ })).toHaveAttribute('href', '/trade/jobs/next-site');
   await expect(brief.getByText(/Canceled site visit|Next-day visit/)).toHaveCount(0);
@@ -70,5 +75,34 @@ test('delivery work remains available during revenue outage and billing prioriti
   await expect(page.getByTestId('tradeflowkit-revenue-unavailable')).toHaveCount(0);
   await expect(brief.getByRole('link', { name: /Invoice #42 is overdue/ })).toHaveAttribute('href', '/trade/invoices/open');
   await expect(brief.getByRole('link', { name: /Confirm the permit/ })).toBeVisible();
+  await indicators.getByText('Workday indicators', { exact: true }).click();
   await expect(brief.getByText('Cash waiting')).toBeVisible();
 });
+
+for (const width of [390, 1280]) {
+  test(`priorities lead without hiding delivery links or overflowing at ${width}px`, async ({page}) => {
+    await page.setViewportSize({width, height: 844});
+    await page.clock.setFixedTime(new Date('2026-12-06T14:00:00.000Z'));
+    await page.setContent('<main></main>');
+    await page.addStyleTag({content: css});
+    await page.addScriptTag({content: script});
+    const brief = page.getByTestId('tradeflowkit-workday-brief');
+    const nextActions = brief.getByRole('list', {name: 'Ranked next actions'});
+    const indicators = brief.getByTestId('tradeflowkit-workday-indicators');
+    await expect(nextActions.getByRole('link', {name: /Confirm the permit/})).toBeVisible();
+    await expect(indicators).not.toHaveAttribute('open');
+    expect((await nextActions.boundingBox())!.y).toBeLessThan((await indicators.boundingBox())!.y);
+    const action = brief.getByRole('link', {name: 'Open top delivery priority'});
+    const actionBounds = (await action.boundingBox())!;
+    const headerBounds = (await brief.locator('header').boundingBox())!;
+    expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(headerBounds.x + headerBounds.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await indicators.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    await expect(indicators).toHaveAttribute('open', '');
+    await expect(indicators.getByText('Delivery blockers')).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(indicators).not.toHaveAttribute('open');
+    await page.screenshot({path: test.info().outputPath(`tradeflowkit-workday-${width}.png`), fullPage: true});
+  });
+}

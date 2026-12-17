@@ -1,5 +1,5 @@
 import Image from 'next/image';
-import { ArrowDown, ArrowUpRight, Coffee, Gamepad2, Monitor } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, Coffee, Gamepad2, Headphones, Monitor } from 'lucide-react';
 import type { LunchBreakGame } from '../../../../packages/modules/lunch-break.js';
 import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../packages/modules/navigation.js';
 import styles from './LunchBreakHub.module.css';
@@ -182,6 +182,18 @@ export default function LunchBreakHub({ games }: { games: LunchBreakGame[] }) {
                 </article>
               );
             })}
+          </div>
+        </section>
+        <section className={styles.footnote} aria-labelledby="lunch-break-studio">
+          <Headphones size={23} aria-hidden="true" />
+          <div>
+            <h2 id="lunch-break-studio">Make some music.</h2>
+            <p>Take a creative break in the NinjaDAW browser studio.</p>
+            <a className={styles.gameLink} href="https://shotgunninjas.studio" target="_blank"
+              rel="noopener noreferrer" referrerPolicy="no-referrer">
+              Open NinjaDAW <ArrowUpRight size={18} aria-hidden="true" />
+              <span className={styles.srOnly}> (opens in a new tab)</span>
+            </a>
           </div>
         </section>
         <aside className={styles.footnote}>

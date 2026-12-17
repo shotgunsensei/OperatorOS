@@ -489,6 +489,21 @@ export async function middleware(req: NextRequest) {
 
   // `/modules/<slug>` is a loopback/preview development convenience only.
   // Production root/app requests move to the module's canonical subdomain.
+  // Workflow receipts carry a host-neutral internal path. Script Ops must
+  // cross to TechDeck rather than rewriting it under the Script Ops shell.
+  // Match only the two plain, exact artifact types the server emits here.
+  if (
+    context.surface === 'module' && context.module?.slug === 'ninjamation' &&
+    /^\/modules\/techdeck\/(?:runbooks|evidence)\/[a-zA-Z0-9_-]+$/u.test(pathname)
+  ) {
+    const destinationModule = getModuleById('techdeck');
+    if (destinationModule?.status === 'active') {
+      const destination = new URL(destinationModule.productionBaseUrl);
+      destination.pathname = pathname.slice('/modules/techdeck'.length);
+      return withAuthSecurityHeaders(NextResponse.redirect(destination, 307));
+    }
+  }
+
   const modulePathRedirect = canonicalizeProductionModulePath(req, context);
   if (modulePathRedirect) return modulePathRedirect;
 

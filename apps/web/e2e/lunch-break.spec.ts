@@ -48,6 +48,11 @@ test('public hub shows five observed game websites, free access and no auth requ
     'href',
     'https://operatorpoolhall.operatoros.net/',
   );
+  const studio = page.getByRole('region', { name: 'Make some music.' }).getByRole('link', { name: /Open NinjaDAW/ });
+  await expect(studio).toBeVisible();
+  await expect(studio).toHaveAttribute('href', 'https://shotgunninjas.studio');
+  await expect(studio).toHaveAttribute('target', '_blank');
+  await expect(studio).toHaveAttribute('rel', 'noopener noreferrer');
   await expect(page.getByText('Free for everyone.', { exact: false })).toBeVisible();
   expect(apiRequests).toEqual([]);
 });
@@ -227,9 +232,10 @@ test('ordinary free-user UI exposes Lunch Break and preserves the independent Po
   await expect(navEntry).not.toBeVisible();
   await expect(page.getByTestId('lunch-break-entry')).toBeVisible();
   await expect(
-    page.getByTestId('page-my-apps').getByText('Operator Pool Hall', { exact: true }),
-  ).toBeVisible();
+    desktop.getByRole('region', { name: 'Secondary modules' }).getByText('Operator Pool Hall', { exact: true }),
+  ).toHaveCount(0);
   await page.getByTestId('lunch-break-entry').click();
   await expect(page).toHaveURL(/\/lunch-break$/);
   await expect(page.locator('article')).toHaveCount(5);
+  await expect(page.getByTestId('game-pool-hall').getByRole('link')).toBeVisible();
 });

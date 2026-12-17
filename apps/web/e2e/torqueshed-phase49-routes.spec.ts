@@ -150,6 +150,15 @@ test.describe('Phase 49 TorqueShed route application', () => {
       await noUnlabelledControls(page);
     }
 
+    await page.goto(`${WEB}/profile`);
+    const profile = page.getByTestId('torqueshed-profile-route');
+    await expect(profile.getByRole('link', { name: 'Open garage' })).toHaveAttribute('href', '/garage');
+    await expect(profile.getByRole('link', { name: 'Open build journal' })).toHaveAttribute('href', '/journal');
+    await profile.getByRole('radio', { name: 'Redline' }).check();
+    await expect(profile.getByRole('status')).toHaveText('Saved on this browser.');
+    await page.reload();
+    await expect(profile.getByRole('radio', { name: 'Redline' })).toBeChecked();
+
     await page.goto(`${WEB}/maintenance`);
     await expect(page).toHaveURL(`${WEB}/service`);
     await page.goto(`${WEB}/dashboard`);
@@ -176,6 +185,14 @@ test.describe('Phase 49 TorqueShed route application', () => {
     expect(torqueApiCalls.some(path => /\/builds|\/reminders|\/vendors|\/diagnostic-templates/u.test(path))).toBeFalsy();
     await expect(page.getByRole('button', { name: /Roadside 25,000 credits · \$5\.00/iu })).toBeEnabled();
     await expect(page.getByTestId('torqueshed-route-header')).toContainText('test-mode credit packs');
+
+    await page.goto(`${WEB}/billing/credits?diagnostic=not-in-this-garage`);
+    await expect(page.getByText('That diagnostic is not available. Select a diagnostic from this garage.')).toBeVisible();
+    const roadside = page.getByRole('button', { name: /Roadside 25,000 credits · \$5\.00/iu });
+    await expect(roadside).toBeDisabled();
+    await page.getByRole('combobox', { name: 'Diagnostic session for credit purchase' }).selectOption(String(diagnostic.id));
+    await expect(roadside).toBeEnabled();
+    // No checkout invocation: payment is outside this UI regression test.
 
     for (const path of ['/', `/diagnostics/${diagnostic.id}/assist`, '/billing/credits', '/settings']) {
       await page.goto(`${WEB}${path}`, { waitUntil: 'networkidle' });

@@ -204,6 +204,9 @@ export async function registerNinjamationPhase36Routes(app: FastifyInstance) {
       const query = parseLibraryQuery(request.query), tenantId = tenant(request), userId = actor(request);
       const search = query.search ? `%${query.search}%` : null;
       const offset = (query.page - 1) * query.limit;
+      const librarySource = query.source === 'automationpacks'
+        ? sql`script.source='catalog_import' AND script.source_repository=${NINJAMATION_REPOSITORY}`
+        : sql`(${query.source}::text IS NULL OR script.source=${query.source})`;
       const order = query.sort === 'downloads' ? sql`download_count DESC,display_name`
         : query.sort === 'newest' ? sql`script.created_at DESC,display_name`
           : query.sort === 'updated' ? sql`script.updated_at DESC,display_name`
@@ -223,7 +226,7 @@ export async function registerNinjamationPhase36Routes(app: FastifyInstance) {
           AND (${query.format}::text IS NULL OR script.language=${query.format})
           AND (${query.category}::text IS NULL OR script.category=${query.category})
           AND (${query.status}::text IS NULL OR script.status=${query.status})
-          AND (${query.source}::text IS NULL OR script.source=${query.source})
+          AND (${librarySource})
           AND (NOT ${query.favoritesOnly} OR EXISTS(SELECT 1 FROM ninjamation_favorites favorite WHERE favorite.tenant_id=script.tenant_id AND favorite.script_id=script.id AND favorite.user_id=${userId}))
           AND (NOT ${query.ownedOnly} OR script.owner_user_id=${userId})
           AND (${search}::text IS NULL OR COALESCE(script.source_display_name,script.name) ILIKE ${search} OR COALESCE(script.description,'') ILIKE ${search} OR script.category ILIKE ${search})
@@ -236,7 +239,7 @@ export async function registerNinjamationPhase36Routes(app: FastifyInstance) {
           AND (${query.format}::text IS NULL OR script.language=${query.format})
           AND (${query.category}::text IS NULL OR script.category=${query.category})
           AND (${query.status}::text IS NULL OR script.status=${query.status})
-          AND (${query.source}::text IS NULL OR script.source=${query.source})
+          AND (${librarySource})
           AND (NOT ${query.favoritesOnly} OR EXISTS(SELECT 1 FROM ninjamation_favorites favorite WHERE favorite.tenant_id=script.tenant_id AND favorite.script_id=script.id AND favorite.user_id=${userId}))
           AND (NOT ${query.ownedOnly} OR script.owner_user_id=${userId})
           AND (${search}::text IS NULL OR COALESCE(script.source_display_name,script.name) ILIKE ${search} OR COALESCE(script.description,'') ILIKE ${search} OR script.category ILIKE ${search})

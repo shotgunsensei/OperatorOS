@@ -50,9 +50,25 @@ export default function CoreSuiteWorkdayBrief({
       </Link>
     ))}
   </div>;
+  const metrics = <div className={styles.metrics} aria-label={`${eyebrow} metrics`}>
+    {brief.metrics.map(metric => (
+      <article className={styles.metric} data-severity={metric.severity} key={metric.label}>
+        <span>{metric.label}</span>
+        <strong>{metric.value}</strong>
+        <small>{metric.detail}</small>
+      </article>
+    ))}
+  </div>;
   return (
     <section className={styles.brief} data-module={moduleId} data-guided={guided || undefined} data-state={brief.state} data-testid={`${moduleId}-workday-brief`}>
       <header className={styles.header}>
+        {moduleId === 'tradeflowkit' && <svg className={styles.routeArt} aria-hidden="true" viewBox="0 0 160 105" fill="none">
+          <path d="M8 87h46a24 24 0 0 0 24-24V41a24 24 0 0 1 24-24h47" stroke="currentColor" strokeWidth="2" strokeDasharray="4 6"/>
+          <circle cx="15" cy="87" r="5" stroke="currentColor" strokeWidth="2"/>
+          <rect x="65" y="41" width="26" height="26" rx="8" stroke="currentColor" strokeWidth="2"/>
+          <circle cx="147" cy="17" r="8" stroke="currentColor" strokeWidth="2"/>
+          <path d="m143 17 3 3 5-5" stroke="currentColor" strokeWidth="2"/>
+        </svg>}
         <div className={styles.heading}>
           <span className={styles.eyebrow}>{eyebrow}</span>
           <h2>{brief.title}</h2>
@@ -63,15 +79,7 @@ export default function CoreSuiteWorkdayBrief({
         </Link>
       </header>
 
-      {(!guided || brief.state !== 'setup') && <div className={styles.metrics} aria-label={`${eyebrow} metrics`}>
-        {brief.metrics.map(metric => (
-          <article className={styles.metric} data-severity={metric.severity} key={metric.label}>
-            <span>{metric.label}</span>
-            <strong>{metric.value}</strong>
-            <small>{metric.detail}</small>
-          </article>
-        ))}
-      </div>}
+      {moduleId !== 'tradeflowkit' && brief.state !== 'setup' && metrics}
 
       {brief.state === 'setup' ? (
         <div className={styles.setup} aria-label="Quick start steps">
@@ -91,6 +99,9 @@ export default function CoreSuiteWorkdayBrief({
 
       {guided && brief.actions.length > 3 && <CoreSuiteSection title={`${brief.actions.length - 3} more priorities`} testId={`${moduleId}-more-priorities`}>
         <ol className={styles.actions} start={4} aria-label="More ranked actions">{brief.actions.slice(3).map((action, index) => renderAction(action, index + 3))}</ol>
+      </CoreSuiteSection>}
+      {moduleId === 'tradeflowkit' && brief.state !== 'setup' && <CoreSuiteSection title="Workday indicators" description="See the totals behind today’s priorities." testId="tradeflowkit-workday-indicators">
+        {metrics}
       </CoreSuiteSection>}
       {guided ? <CoreSuiteSection title="Save time on repeat tasks" description="Review recurring work and follow-up options." testId={`${moduleId}-automation-options`}>
         {automationLinks}

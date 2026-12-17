@@ -118,3 +118,21 @@ test('active OutCall deep links start exact-host authentication without enabling
     else process.env.OUTCALL_TEST_ADAPTER = previous;
   }
 });
+
+test('Script Ops workflow receipts cross to the exact TechDeck artifact and retain target-host authentication', async () => {
+  const recordId = '6b01e039-daa2-42ec-a0fa-76d7a98621b5';
+  for (const kind of ['runbooks', 'evidence']) {
+    const path = `/${kind}/${recordId}`;
+    const receipt = await middleware(new NextRequest(`https://scriptops.operatoros.net/modules/techdeck${path}?token=do-not-forward`));
+    assert.equal(receipt.status, 307);
+    assert.equal(receipt.headers.get('location'), `https://techdeck.operatoros.net${path}`);
+
+    const target = await middleware(new NextRequest(receipt.headers.get('location')!, {
+      headers: { host: 'techdeck.operatoros.net', 'x-forwarded-proto': 'https' },
+    }));
+    const auth = new URL(target.headers.get('location')!);
+    assert.equal(auth.origin, 'https://auth.operatoros.net');
+    assert.equal(auth.searchParams.get('redirect_uri'), 'https://techdeck.operatoros.net/sso');
+    assert.equal(new URL(auth.searchParams.get('next')!, 'https://techdeck.operatoros.net').pathname, path);
+  }
+});

@@ -11,13 +11,15 @@ test('taskbar pins persist on reload and never follow another workspace or withd
       import { WorkspaceDesktop } from './src/components/pages/MyAppsPage';
       const trade={registry:{id:'trade',slug:'tradeflowkit'},name:'TradeFlowKit',category:'Operations'};
       const pulse={registry:{id:'pulse',slug:'pulsedesk'},name:'PulseDesk',category:'Operations'};
+      const pool={registry:{id:'pool',slug:'ninja-pool-hall'},name:'Operator Pool Hall',category:'Support'};
+      const secondary={registry:{id:'field',slug:'fieldnode'},name:'FieldNode',category:'Support'};
       function Fixture() {
         const [workspace,setWorkspace]=useState('north');
         const [visible,setVisible]=useState(true);
         return <><button onClick={()=>setWorkspace(x=>x==='north'?'south':'north')}>Switch test workspace</button>
           <button onClick={()=>setVisible(x=>!x)}>Toggle PulseDesk access</button>
           <WorkspaceDesktop key={workspace} pinScope={'tester:'+workspace} organization={workspace}
-            cards={visible?[trade,pulse]:[trade]} recentCards={[trade]} nativeSlugs={['church-ops']}
+            cards={visible?[trade,pulse,pool,secondary]:[trade,pool,secondary]} recentCards={[trade]} nativeSlugs={['church-ops']}
             onLaunch={()=>{}} onControls={()=>{}} onClassic={()=>{}} onBrowse={()=>{}} needsSetup={false}/></>;
       }
       createRoot(document.querySelector('main')).render(<Fixture/>);
@@ -49,6 +51,9 @@ test('taskbar pins persist on reload and never follow another workspace or withd
   await page.setViewportSize({width:1440,height:900});
   await boot();
   if (errors.length) throw new Error(errors.join('; '));
+  const secondary = page.getByRole('region', { name: 'Secondary modules' });
+  await expect(secondary.getByText('FieldNode', { exact: true })).toBeVisible();
+  await expect(secondary.getByText('Operator Pool Hall', { exact: true })).toHaveCount(0);
   const taskbar = page.getByRole('navigation',{name:'Workspace taskbar'});
   const start = taskbar.getByRole('button',{name:'Start'});
   const pin = page.getByRole('button',{name:'Pin PulseDesk to taskbar'});

@@ -10,6 +10,7 @@ import {
 } from '../lib/shared-attachments.js';
 import { appendActivityEvent, listActivityEvents } from '../lib/shared-usage-activity.js';
 import { buildSnapProofExport, validateSnapProofArtifact } from '../lib/snapproofos-exports.js';
+import { findSnapProofStarterTemplate, snapProofStarterTemplates } from '../lib/snapproof-starter-templates.js';
 import { stripJpegExif } from '../lib/snapproofos-media.js';
 import { snapProofCaptureIdentityStatus } from '../lib/snapproof-capture-identity.js';
 import {
@@ -1190,7 +1191,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     const result = await db.execute(
       sql`SELECT * FROM snapproof_templates WHERE (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL ORDER BY is_system DESC,name`,
     );
-    return { templates: list(result.rows) };
+    return { templates: [...list(snapProofStarterTemplates), ...list(result.rows)] };
   });
   app.post(`${base}/templates`, { preHandler: adminGuards }, async (request, reply) => {
     try {
@@ -1214,16 +1215,15 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         const input = body(request);
         const jobId = identifier(request);
         const templateId = text(input.templateId, 'templateId', 36, true)!;
-        const template = await db.execute(
+        const template: Row | undefined = findSnapProofStarterTemplate(templateId) ?? (await db.execute(
           sql`SELECT * FROM snapproof_templates WHERE id=${templateId} AND (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL LIMIT 1`,
-        );
-        if (!template.rows[0])
+        )).rows[0];
+        if (!template)
           return reply
             .code(404)
             .send({ error: 'Template not found', code: 'SNAPPROOF_TEMPLATE_NOT_FOUND' });
-        const sections = (template.rows[0] as Row).sections;
         const result = await db.execute(
-          sql`UPDATE snapproof_cases SET template_id=${templateId},job_type=${(template.rows[0] as Row).default_job_type},source_context=jsonb_set(source_context,'{templateSections}',${JSON.stringify(sections)}::jsonb,TRUE),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${jobId} AND status IN ('draft','collecting') RETURNING *`,
+          sql`UPDATE snapproof_cases SET template_id=${templateId},job_type=${template.default_job_type},source_context=jsonb_set(source_context,'{templateSections}',${JSON.stringify(template.sections)}::jsonb,TRUE),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL AND job_status IN ('draft','in_progress') AND status IN ('draft','collecting') RETURNING *`,
         );
         if (!result.rows[0])
           return reply.code(409).send({
@@ -1235,10 +1235,10 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           'job',
           jobId,
           'template_applied',
-          `Template ${(template.rows[0] as Row).name} applied`,
+          `Template ${template.name} applied`,
           { templateId },
         );
-        return { job: jobView(result.rows[0] as Row), template: camel(template.rows[0]) };
+        return { job: jobView(result.rows[0] as Row), template: camel(template) };
       } catch (error) {
         return fail(reply, error);
       }

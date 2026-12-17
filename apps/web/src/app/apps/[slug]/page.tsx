@@ -31,6 +31,7 @@ import { nativeIndustryShell } from '@/components/module-shells/NativeIndustryBo
 import IndustryExperience, { isIndustryOperationsSlug } from '@/components/industry/IndustryExperience';
 import FieldNodeShell from '@/components/module-shells/FieldNodeShell';
 import OperatorOSEcosystemHeader from '@/components/module-shells/OperatorOSEcosystemHeader';
+import TenantMessenger from '@/components/TenantMessenger';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
 import { useModuleDeepLinkTarget } from './ModuleDeepLinkTarget';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../../packages/modules/navigation.js';
@@ -54,7 +55,7 @@ interface UserModuleSummary {
   module_access_level: ModuleAccessLevel;
 }
 
-const POLISHED_SHELLS: Record<string, React.ComponentType<{ baseUrl?: string; routePath?: string }>> = {
+const POLISHED_SHELLS: Record<string, React.ComponentType<{ baseUrl?: string; routePath?: string; contextualMessenger?: React.ReactNode }>> = {
   'techdeck':         TechDeckShell,
   'pulsedesk':        PulseDeskShell,
   'tradeflowkit':     TradeFlowKitShell,
@@ -247,13 +248,15 @@ function InternalAppContent() {
 
   const Shell = POLISHED_SHELLS[mod.slug];
   if (Shell) {
+    const contextualMessaging = mod.slug === 'techdeck' || mod.slug === 'tradeflowkit';
     return (
       <div className="ops-module-experience">
-        <OperatorOSEcosystemHeader moduleName={mod.name} moduleSlug={mod.slug} compactWorkspaceContext={isIndustryOperationsSlug(mod.slug)} />
+        <OperatorOSEcosystemHeader moduleName={mod.name} moduleSlug={mod.slug} compactWorkspaceContext={isIndustryOperationsSlug(mod.slug)} hideMessenger={contextualMessaging} />
         <ModuleAccessProvider accessLevel={moduleAccessLevel}>
           {isIndustryOperationsSlug(mod.slug)
             ? <IndustryExperience slug={mod.slug} Legacy={Shell} baseUrl={mod.baseUrl ?? undefined} routePath={deepLinkTarget.routePath} />
-            : <Shell baseUrl={mod.baseUrl ?? undefined} routePath={deepLinkTarget.routePath} />}
+            : <Shell baseUrl={mod.baseUrl ?? undefined} routePath={deepLinkTarget.routePath}
+                contextualMessenger={contextualMessaging ? <TenantMessenger showLabelOnMobile /> : undefined} />}
         </ModuleAccessProvider>
       </div>
     );
