@@ -7,14 +7,16 @@ import {
 } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
+// Use the six actual registered workflow contracts, not the generic work-item adapter.
 const SAMPLES = [
-  { slug: 'church-ops', initial: 'planning', data: { serviceDate: '2027-01-03', roleCoverage: 'One usher needed' } },
-  { slug: 'consignment', initial: 'received', data: { consignorReference: 'sample-001', askingPriceCents: 2500 } },
-  { slug: 'permit-warranty', initial: 'open', data: { reference: 'sample permit', scheduledDate: '2027-01-03' } },
-  { slug: 'food-truck-ops', initial: 'planned', data: { reference: 'sample event', scheduledDate: '2027-01-03' } },
-  { slug: 'hoa-property-management', initial: 'reported', data: { reference: 'sample unit', scheduledDate: '2027-01-03' } },
-  { slug: 'pet-service-manager', initial: 'requested', data: { reference: 'sample booking', scheduledDate: '2027-01-03' } },
+  { slug: 'church-ops', kind: 'service', initial: 'planned', data: { date: '2027-01-03', time: '10:00', location: 'Fixture hall', handoff: '' } },
+  { slug: 'consignment', kind: 'consignor', initial: 'active', data: { reference: 'fixture-consignor-001' } },
+  { slug: 'permit-warranty', kind: 'project', initial: 'active', data: { site: 'Fixture site', owner: 'Fixture client', targetDate: '2027-01-03' } },
+  { slug: 'food-truck-ops', kind: 'service_event', initial: 'planned', data: { date: '2027-01-03', startTime: '11:00', location: 'Fixture stop', lead: 'Fixture cashier', brief: '', ordersServed: null, closeout: '' } },
+  { slug: 'hoa-property-management', kind: 'unit', initial: 'active', data: { propertyName: 'Fixture property', unitCode: 'FIX-UNIT' } },
+  { slug: 'pet-service-manager', kind: 'household', initial: 'active', data: { handoff: '' } },
 ] as const;
+const nativePath = (slug: string) => '/v1/modules/' + slug + '/industry-operations';
 
 test('an owned v2 subscription grants exactly the right tenant and seat access to all six native workflows', async (t) => {
   // Existing harness validates the actual PostgreSQL pool's captured connection before DDL or data setup.
@@ -74,31 +76,42 @@ test('an owned v2 subscription grants exactly the right tenant and seat access t
     });
 
     for (const sample of SAMPLES) {
-      const url = '/v1/modules/' + sample.slug + '/work-items';
+      const url = nativePath(sample.slug);
       const create = await app.inject({
         method: 'POST', url, headers: headers(owner, tenantId),
-        payload: { title: 'Disposable ' + sample.slug, data: sample.data },
+        payload: { kind: sample.kind, title: 'Disposable ' + sample.slug, data: sample.data },
       });
       assert.equal(create.statusCode, 201, create.body);
       const created = create.json();
       assert.equal(created.tenantId, tenantId);
       assert.equal(created.status, sample.initial);
-      assert.equal(created.moduleSlug, sample.slug);
+      assert.equal(created.kind, sample.kind);
+      assert.ok(created.id);
       const reopen = await app.inject({ method: 'GET', url, headers: headers(owner, tenantId) });
       assert.equal(reopen.statusCode, 200, reopen.body);
-      assert.deepEqual(reopen.json().items.find((item: { id: string }) => item.id === created.id)?.data, sample.data);
+      const readback = reopen.json().records.find((item: { id: string }) => item.id === created.id);
+      assert.equal(readback?.kind, sample.kind);
+      assert.equal(readback?.status, sample.initial);
+      for (const [field, value] of Object.entries(sample.data)) assert.deepEqual(readback.data[field], value, sample.slug + ' ' + field);
       const overCap = await app.inject({ method: 'GET', url, headers: headers(extra, tenantId) });
       assert.equal(overCap.statusCode, 403, overCap.body);
       assert.equal(overCap.json().code, 'TENANT_SEAT_LIMIT_EXCEEDED');
       const unpaid = await app.inject({ method: 'GET', url, headers: headers(isolated, isolated.currentTenantId) });
       assert.equal(unpaid.statusCode, 403, unpaid.body);
+      const deniedCreate = { kind: sample.kind, title: 'Denied fixture record', data: sample.data };
+      const overCapWrite = await app.inject({ method: 'POST', url, headers: headers(extra, tenantId), payload: deniedCreate });
+      const unpaidWrite = await app.inject({ method: 'POST', url, headers: headers(isolated, isolated.currentTenantId), payload: deniedCreate });
+      assert.equal(overCapWrite.statusCode, 403, sample.slug + ': ' + overCapWrite.body);
+      assert.equal(overCapWrite.json().code, 'TENANT_SEAT_LIMIT_EXCEEDED');
+      assert.equal(unpaidWrite.statusCode, 403, sample.slug + ': ' + unpaidWrite.body);
+      for (const response of [overCap, unpaid, overCapWrite, unpaidWrite]) assert.ok(!response.body.includes(created.id));
     }
 
     // A positive subscription must not override an explicit module denial.
     await db.insert(tenantUserModuleAccess).values({
       tenantId, userId: owner.id, moduleId: fixtureModules[0].id, accessLevel: 'none',
     });
-    const route = '/v1/modules/church-ops/work-items';
+    const route = nativePath('church-ops');
     const denied = await app.inject({ method: 'GET', url: route, headers: headers(owner, tenantId) });
     assert.equal(denied.statusCode, 403, denied.body);
     await db.delete(tenantUserModuleAccess).where(and(
@@ -110,8 +123,10 @@ test('an owned v2 subscription grants exactly the right tenant and seat access t
     assert.equal(fits, false);
     await db.update(subscriptions).set({ currentPeriodEnd: new Date(Date.now() - 1000) })
       .where(eq(subscriptions.id, subId));
-    const expired = await app.inject({ method: 'GET', url: route, headers: headers(owner, tenantId) });
-    assert.equal(expired.statusCode, 403, expired.body);
+    for (const sample of SAMPLES) {
+      const expired = await app.inject({ method: 'GET', url: nativePath(sample.slug), headers: headers(owner, tenantId) });
+      assert.equal(expired.statusCode, 403, sample.slug + ': ' + expired.body);
+    }
   } finally {
     await app?.close();
     const tenantIds = owners.map(u => u.currentTenantId);
