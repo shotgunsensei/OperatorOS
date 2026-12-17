@@ -112,6 +112,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [selected,setSelected]=useState<string|null>(null);
   const [intakeConsignor,setIntakeConsignor]=useState('');
   const [basketIds,setBasketIds]=useState<string[]>([]);
+  const [,setBasketExpiryTick]=useState(0);
   const [checkoutDraft,setCheckoutDraft]=useState<{quote:string;method:string;tax:string}|null>(null);
   const [savedReceipt,setSavedReceipt]=useState('');
   const [recovery,setRecovery]=useState<CheckoutRecoveryAttempt|null>(null);
@@ -258,7 +259,15 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const canLogSale=(record:typeof stock[number])=>record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record));
   const canEdit=canWrite && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
   const basket=stock.filter(r=>basketIds.includes(r.id));
-  const basketReady=basket.length>0&&basket.length===basketIds.length&&basket.every(r=>r.status==='held'&&r.data.heldByMe===true&&!holdExpired(r));
+  const basketExpiry=cashReviewExpiry(basket.map(r=>r.data.holdUntil));
+  const basketCurrent=()=>basketExpiry!==null&&basketExpiry>Date.now()&&basket.length===basketIds.length&&
+    basket.every(r=>r.tenantId===tenantId&&r.status==='held'&&r.data.heldByMe===true);
+  const basketReady=basketCurrent();
+  useEffect(()=>{
+    if(basketExpiry===null||basketExpiry<=Date.now())return;
+    const timer=setTimeout(()=>setBasketExpiryTick(value=>value+1),Math.min(2_147_483_647,Math.max(1,basketExpiry-Date.now()+1)));
+    return ()=>clearTimeout(timer);
+  },[basketExpiry]);
   const listedProceeds=basket.reduce((sum,r)=>sum+Number(r.data.askingPriceCents),0);
   const checkoutQuote=JSON.stringify([tenantId,cashShift?.tenantId===tenantId?cashShift.id:null,
     basket.map(r=>[r.id,r.version,r.data.askingPriceCents,r.data.holdUntil])]);
@@ -530,8 +539,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
         {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
         {cashPreviewReady&&draft.method==='cash'&&<ConsignmentCashChangePreview key={JSON.stringify([checkoutQuote,draft.tax])}
-          proceeds={listedProceeds} tax={draft.tax} expiresAt={cashReviewExpiry(basket.map(r=>r.data.holdUntil))}/>}
+          proceeds={listedProceeds} tax={draft.tax} expiresAt={basketExpiry}/>}
         {canWrite&&basketReady&&!pendingCheckout&&<form key={checkoutQuote} style={field} onSubmit={e=>void run(e,async form=>{
+          // The timer and a React render are not authority when the browser
+          // has throttled a checkout tab. Read the current clock on submit.
+          if(!basketCurrent())throw new Error('A basket hold expired or could not be verified. Refresh the basket. Do not collect another tender.');
           const attach=form.get('attachDrawer')==='on', tenderMethod=text(form,'tenderMethod');
           if(attach&&(tenderMethod!=='cash'||!cashShift||cashShift.tenantId!==tenantId))
             throw new Error('Only already accepted cash can be attributed to your current cash shift. Refresh before retrying.');

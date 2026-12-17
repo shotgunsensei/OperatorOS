@@ -2137,3 +2137,38 @@ test('inline scanner does not stage an item or replay a conflicting hold',async(
  expect(writes).toBe(1);
  expect(rows[0].status).toBe('on_floor');
 });
+
+for(const delayedTimer of [false,true])test(`checkout stops at hold expiry with ${delayedTimer?'a delayed timer':'no cashier input'}`,async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const now=Date.now();
+ await page.clock.install({time:new Date(now)});
+ const rows=[row('stock-cart-a','stock_item','Test dish','on_floor',{sku:'DISH-HOLD',askingPriceCents:1100})];
+ let recorded=0;
+ page.on('request',request=>{
+   if(request.method()==='POST'&&request.url().includes('/industry-operations'))recorded++;
+ });
+ await start(page,'cash-hold-expiry',rows,false);
+ const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ await scan.fill('DISH-HOLD');await scan.press('Enter');
+ await page.getByRole('button',{name:'Hold and add to checkout',exact:true}).click();
+ await expect(page.getByRole('button',{name:'In checkout',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const desk=page.getByRole('region',{name:'Recorded tender checkout'});
+ const submit=desk.getByRole('button',{name:'Record checkout and create receipt',exact:true});
+ await expect(submit).toBeEnabled();
+ await desk.getByLabel('Already accepted tender').selectOption('cash');
+ if(delayedTimer){
+   await desk.getByLabel('External receipt or unique cash drawer reference').fill('EXPIRY-TEST');
+   await desk.getByLabel('Full tender already accepted (USD)').fill('11.00');
+   await desk.getByRole('checkbox',{name:/I verified every held item/}).check();
+   await page.clock.setSystemTime(new Date(now+901_000));
+   await submit.click();
+   await expect(page.getByRole('alert')).toContainText('A basket hold expired');
+ }else{
+   await page.clock.fastForward(901_000);
+   await expect(submit).toHaveCount(0,{timeout:3000});
+   await expect(desk.getByText(/Do not collect another tender/)).toBeVisible();
+ }
+ expect(recorded).toBe(0);
+ expect(rows[0].status).toBe('held');
+});
