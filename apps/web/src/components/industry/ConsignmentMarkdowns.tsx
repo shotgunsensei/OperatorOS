@@ -7,6 +7,12 @@ import type {AgedMarkdownPin} from './ConsignmentStockReport';
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const money=(v:unknown)=>usd.format(Number(v)/100);
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
+const tagKey=(value:unknown)=>typeof value==='string'?value.trim().toUpperCase():'';
+function calendarDay(value:unknown):value is string{
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const at=new Date(value+'T00:00:00.000Z');
+  return Number.isFinite(at.getTime())&&at.toISOString().slice(0,10)===value;
+}
 const inputMoney=(value:string)=>{
   if(!/^\d{1,6}(?:\.\d{1,2})?$/.test(value))throw new Error('Use a USD price with at most two decimal places.');
   const [whole,fraction='']=value.split('.');
@@ -91,6 +97,8 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
   useEffect(()=>{if(initialFloor)heading.current?.focus();},[initialFloor]);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
+  const [tagFilter,setTagFilter]=useState(''),[historyStatus,setHistoryStatus]=useState('all');
+  const tagInput=useRef<HTMLInputElement>(null);
   const item=floor.find(row=>row.id===selected&&(!pinned||row.version===pinned.version&&row.data.sku===pinned.sku&&row.title===pinned.title));
   const plans=ops.records.filter(row=>row.kind==='markdown_plan');
   const events=ops.records.filter(row=>row.kind==='markdown_application');
@@ -103,6 +111,20 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
   const blockers=item?activeFloorPlans(item.id,item.version,item.data.askingPriceCents):[];
   const today=new Date().toISOString().slice(0,10);
   const tomorrow=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
+  const history=plans.map(plan=>{
+    const applied=events.find(event=>event.tenantId===plan.tenantId&&event.data.planId===plan.id);
+    const withdrawn=withdrawals.find(event=>event.tenantId===plan.tenantId&&event.data.planId===plan.id);
+    const matches=stock.filter(row=>row.tenantId===plan.tenantId&&row.id===plan.data.stockId);
+    const current=matches.length===1?matches[0]:undefined;
+    const stale=current?.status!=='on_floor'||current.version!==plan.data.expectedVersion||
+      current.data.askingPriceCents!==plan.data.oldCents||current.data.sku!==plan.data.sku;
+    const date=plan.data.effectiveOn,validDate=calendarDay(date),due=validDate&&date<=today;
+    const overlap=current&&activeFloorPlans(current.id,current.version,current.data.askingPriceCents)
+      .some(other=>other.id!==plan.id&&other.tenantId===plan.tenantId);
+    return {plan,applied,withdrawn,current,stale,validDate,due,overlap,
+      ready:plan.status==='scheduled'&&!applied&&!withdrawn&&!stale&&!overlap&&due};
+  });
+  const shown=history.filter(({plan,ready})=>(!tagFilter||tagKey(plan.data.sku)===tagFilter)&&(historyStatus!=='due'||ready));
   async function schedule(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');setNotice('');onAppliedNotice('');
     if(!item||blockers.length)return;
@@ -162,14 +184,22 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
     {canEdit&&<BatchMarkdowns ops={ops} stock={stock} canEdit={canEdit} tomorrow={tomorrow}/>}
     <section aria-label="Markdown history">
       <h3>Markdown history</h3>
+      {plans.length>0&&<>
+        <form onSubmit={event=>{event.preventDefault();setTagFilter(tagKey(new FormData(event.currentTarget).get('exactTag')));}}>
+          <label>Exact markdown shop tag <input ref={tagInput} name="exactTag" autoComplete="off" maxLength={80}/></label>{' '}
+          <button type="submit" style={buttonStyles.secondary}>Find tag</button>
+        </form>
+        <label>Markdown history status <select value={historyStatus} onChange={event=>setHistoryStatus(event.target.value)}>
+          <option value="all">All loaded markdowns</option>
+          <option value="due">Due with current floor evidence</option>
+        </select></label>
+        {(tagFilter||historyStatus!=='all')&&<button type="button" style={buttonStyles.secondary} onClick={()=>{
+          setTagFilter('');setHistoryStatus('all');if(tagInput.current){tagInput.current.value='';tagInput.current.focus();}
+        }}>Clear markdown history filters</button>}
+        {(tagFilter||historyStatus!=='all')&&<p role="status">{shown.length?`${shown.length} of ${plans.length} loaded markdowns match.`:'No loaded markdowns match these filters.'}</p>}
+      </>}
       {!plans.length&&<p>No markdowns are scheduled.</p>}
-      {plans.map(plan=>{
-        const applied=events.find(event=>event.data.planId===plan.id);
-        const withdrawn=withdrawals.find(event=>event.data.planId===plan.id);
-        const current=stock.find(row=>row.id===plan.data.stockId);
-        const stale=current?.status!=='on_floor'||current?.version!==plan.data.expectedVersion||current?.data.askingPriceCents!==plan.data.oldCents;
-        const due=String(plan.data.effectiveOn)<=today;
-        const overlap=current&&activeFloorPlans(current.id,current.version,current.data.askingPriceCents).some(other=>other.id!==plan.id);
+      {shown.map(({plan,applied,withdrawn,current,stale,validDate,due,overlap})=>{
         return <details key={plan.id} style={panel}>
           <summary>{String(plan.data.reference)} · {String(plan.data.sku)} · {money(plan.data.oldCents)} to {money(plan.data.newCents)}</summary>
           <p>{String(plan.data.stockTitle)} · Effective {String(plan.data.effectiveOn)} UTC</p>
@@ -185,6 +215,8 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
             </>:
             stale?<p>Original floor price or version changed. This plan cannot be applied.</p>:
             overlap?<p>Multiple open markdowns cover this floor price/version. Withdraw overlaps before applying any price.</p>:
+            !validDate?<p>The original effective date is invalid. This plan cannot be applied.</p>:
+            plan.status!=='scheduled'?<p>This plan is not scheduled. No price action is available.</p>:
             due?<form aria-label={'Apply markdown '+String(plan.data.reference)} onSubmit={event=>void apply(event,plan.id)}>
               <label><input type="checkbox" name="reviewed" required/> Apply the reviewed price to current on-floor stock.</label>{' '}
               <button style={buttonStyles.secondary} disabled={!canEdit}>Apply due markdown</button>
