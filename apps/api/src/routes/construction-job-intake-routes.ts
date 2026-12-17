@@ -1,0 +1,56 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {convertIntake,createIntake,IntakeError,listIntake,reviewIntake} from '../lib/industry/construction-job-intake.js';
+
+const base='/v1/modules/permit-warranty/job-intake';
+const uuid=z.string().uuid().transform(s=>s.toLowerCase());
+const id=z.object({id:uuid}).strict();
+const query=z.object({}).strict();
+const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{
+  const d=new Date(s+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s;
+});
+const intake=z.object({requestId:uuid,title:z.string().trim().min(2).max(160),site:z.string().trim().min(1).max(180),
+  contact:z.string().trim().min(1).max(120),targetDate:date,scopeNote:z.string().trim().max(750)}).strict();
+const conversion=z.object({requestId:uuid,reviewToken:z.string().regex(/^[a-f0-9]{64}$/),disposition:z.enum(['new_job','link_existing']),
+  existingJobId:uuid.optional(),reason:z.string().trim().max(750)}).strict();
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_INTAKE_INVALID',error:'Check the job intake request.'});
+const hidden=(reply:FastifyReply)=>reply.code(404).send({code:'PERMIT_INTAKE_NOT_FOUND',error:'Job intake record not found.'});
+const onRequest=async (_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+function scope(r:FastifyRequest) {
+  const request=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
+  return {tenantId:request.tenantContext.tenantId,userId:request.user.id};
+}
+function fail(reply:FastifyReply,e:unknown) {
+  if(!(e instanceof IntakeError))throw e;
+  return reply.code(e.status).send({code:e.status===404?'PERMIT_INTAKE_NOT_FOUND':'PERMIT_INTAKE_STALE',error:e.message});
+}
+export function registerConstructionIntakeRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
+  const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
+  const write=[...read,requireTenantModuleWriteAccess];
+  app.get(base,{onRequest,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    if(!query.safeParse(r.query).success)return invalid(reply);
+    return reply.send(await listIntake(scope(r)));
+  });
+  app.get(base+'/:id',{onRequest,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=id.safeParse(r.params);
+    if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await reviewIntake(scope(r),p.data.id));}catch(e){return fail(reply,e);}
+  });
+  app.post(base,{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const b=intake.safeParse(r.body);
+    if(!b.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await createIntake(scope(r),b.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/:id/convert',{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=id.safeParse(r.params),b=conversion.safeParse(r.body);
+    if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await convertIntake(scope(r),p.data.id,b.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return fail(reply,e);}
+  });
+}

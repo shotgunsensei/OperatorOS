@@ -59,6 +59,10 @@ test('rescan route uses the existing administrator and enabled-module gates', ()
   const source = readFileSync(new URL('../src/routes/shared-platform-routes.ts', import.meta.url), 'utf8');
   const route = source.slice(source.indexOf("app.post('/v1/tenants/:tenantId/shared-platform/attachments/:attachmentId/rescan'"), source.indexOf("app.get('/v1/tenants/:tenantId/shared-platform/overview'"));
   assert.match(route, /preHandler: \[requireTenantAdmin\]/);
-  assert.match(route, /moduleId\(tenantId, String\(body.moduleSlug/);
+  assert.match(route, /const slug\s*=\s*String\(body\.moduleSlug\s*\|\|\s*''\)/);
+  assert.match(route, /if\s*\(slug\s*===\s*propertyModuleSlug\)[\s\S]*await propertyOperations\(request,\s*reply\)[\s\S]*if\s*\(reply\.sent\)\s*return reply/);
+  assert.match(route, /resolvedModuleId\s*=\s*await moduleId\(tenantId,\s*slug\)/);
+  assert.match(route, /if\s*\(!resolvedModuleId\)\s*return reply\.code\(404\)/);
+  assert.match(source, /JOIN tenant_modules access ON access\.module_id = module\.id AND access\.tenant_id = \$\{tenantId\}[\s\S]*module\.slug = \$\{slug\} AND access\.status = 'enabled'/);
   assert.match(route, /moduleId: resolvedModuleId/);
 });
