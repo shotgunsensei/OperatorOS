@@ -1,0 +1,6 @@
+# Pet staff-recorded visit requests
+An authorized Pet manager can record a verified-in-person or already verified staff-record request against an existing booked visit. The server checks the exact tenant, household, pet, booking/version and schedule. Staff can record a date and broad timing preference or a pre-visit safety-review request. The form does not collect names/contacts for the requester, freeform care details, payment information, or health information. Staff attestation is not evidence of a signed owner account.
+
+A new record is **pending staff review**. A separate authorized review can indicate follow-up needed or declined, with the original intent and source retained. If the booking changed, the manager can close the stale request without updating the appointment. Concurrent duplicate requests are rejected under the existing workflow lock; final decisions are immutable. Nothing here books, moves, confirms, bills, sends a message, contacts anyone, changes eligibility, or grants account access.
+
+There is no authoritative account-to-household relationship in this mounted Pet workspace. No parent-facing sign-in, email inference, owner mandate, or generic-member entitlement is added.
