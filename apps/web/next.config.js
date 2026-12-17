@@ -90,7 +90,11 @@ const nextConfig = {
   // additive — real `.js` files still resolve because `.js` stays in the
   // candidate list — and is required for the web app to import the shared
   // ecosystem registry helpers from the SDK.
-  webpack: (config) => {
+  webpack: (config, { dev }) => {
+    // Optional local verification for workspaces that cannot fit the
+    // Webpack pack cache. Optimize and emit the same app; skip only the
+    // reusable cache write, not build, type, lint, or release assertions.
+    if (!dev && process.env.OPERATOROS_LOCAL_LOW_DISK_BUILD === '1') config.cache = false;
     config.resolve = config.resolve || {};
     config.resolve.extensionAlias = {
       ...(config.resolve.extensionAlias || {}),
