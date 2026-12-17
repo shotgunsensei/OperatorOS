@@ -156,3 +156,47 @@ for(const mode of ['connection loss','wrong success receipt'] as const)for(const
  await expect(page.getByRole('button',{name:'Send to internal review'})).toHaveCount(0);
  expect(reads).toBe(2);expect(writes).toBe(1);
 });
+
+
+for(const verification of ['direct','readback','mismatch'] as const)test('390px repair proof confirms exact receipt: '+verification,async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionWarrantyAssignedService} from './src/components/industry/ConstructionWarrantyAssignedService';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionWarrantyAssignedService tenantId="lab-org" projectId="job-a" claimId="claim-syn" canManage={false} canWrite/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-repair-receipt.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';
+ const repairSummary='Replaced the synthetic bracket.',proofReference='SYN-PROOF';
+ const original={id:'visit-syn',version:2,status:'arrived',canSubmit:true,data:{
+  projectId:'job-a',claimId:'claim-syn',assigneeId:'worker-a',arrivedBy:'worker-a',
+  startsAt:'2027-01-01T10:00:00Z',endsAt:'2027-01-01T11:00:00Z',arrivedAt:'2027-01-01T10:05:00Z'}};
+ const saved={...original,version:3,status:'proof_submitted',canSubmit:false,data:{...original.data,
+  proofSubmittedBy:'worker-a',proofSubmittedAt:'2027-01-01T10:25:00Z',repairSummary,proofReference}};
+ let reads=0,writes=0;
+ await page.route('**/*',route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<main></main>'});
+  expect(req.headers()['x-tenant-id']).toBe('lab-org');
+  if(url.pathname===api&&req.method()==='GET'){
+   reads++;
+   return route.fulfill({json:{visits:[!writes?original:verification==='mismatch'?
+    {...saved,data:{...saved.data,proofReference:'SYN-OTHER'}}:saved]}});
+  }
+  if(url.pathname===api+'/visit-syn'&&req.method()==='PATCH'){
+   writes++;
+   expect(req.postDataJSON()).toEqual({action:'submit_proof',expectedVersion:2,repairSummary,proofReference});
+   return route.fulfill({json:{visit:verification==='direct'?saved:{...saved,data:{...saved.data,claimId:'different-claim'}}}});
+  }
+  return route.abort();
+ });
+ await page.goto(origin);
+ await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByLabel('Repair work completed').fill(repairSummary);
+ await page.getByLabel('Repair proof reference').fill(proofReference);
+ await page.getByRole('button',{name:'Submit repair proof'}).click();
+ if(verification==='mismatch'){
+  await expect(page.getByRole('alert')).toContainText('Could not verify this exact repair proof',{timeout:3500});
+  await expect(page.getByRole('status')).toHaveCount(0);
+ }else{
+  await expect(page.getByRole('status')).toHaveText(verification==='direct'?'Repair proof reference submitted for independent review.':
+   'Verified your original repair proof was saved. No second submission was sent.',{timeout:3500});
+ }
+ expect([reads,writes]).toEqual([2,1]);
+});
