@@ -1,0 +1,205 @@
+'use client';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import type {useIndustryRecords} from './useIndustryRecords';
+import type {AgedMarkdownPin} from './ConsignmentStockReport';
+
+const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+const money=(v:unknown)=>usd.format(Number(v)/100);
+const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
+const inputMoney=(value:string)=>{
+  if(!/^\d{1,6}(?:\.\d{1,2})?$/.test(value))throw new Error('Use a USD price with at most two decimal places.');
+  const [whole,fraction='']=value.split('.');
+  return Number(whole)*100+Number(fraction.padEnd(2,'0'));
+};
+type ReviewedLine={tag:string;stockId:string;expectedVersion:number;oldCents:number;newCents:number};
+function BatchMarkdowns({ops,stock,canEdit,tomorrow}:{ops:ReturnType<typeof useIndustryRecords>;stock:ReturnType<typeof useIndustryRecords>['records'];canEdit:boolean;tomorrow:string}){
+  const [size,setSize]=useState(2),[review,setReview]=useState<{lines:ReviewedLine[];effectiveOn:string;reference:string;reason:string}|null>(null);
+  const [result,setResult]=useState(''),[error,setError]=useState(''),[sending,setSending]=useState(false);
+  const locked=!canEdit||ops.working||ops.loading||ops.refreshRequired||sending;
+  function preview(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(locked)return;
+    const f=new FormData(event.currentTarget);
+    setError('');setResult('');
+    try{
+      const refs=new Set<string>();
+      const lines=Array.from({length:size},(_,i)=>{
+        const tag=String(f.get('tag'+i)??'').trim().toUpperCase();
+        const matches=stock.filter(row=>typeof row.data.sku==='string'&&row.data.sku.trim().toUpperCase()===tag);
+        const item=matches[0];
+        if(!tag||matches.length!==1||item.status!=='on_floor'||refs.has(item.id))
+          throw new Error('Choose distinct exact on-floor tags. Unknown, held, sold or ambiguous tags cannot be reviewed.');
+        refs.add(item.id);
+        const oldCents=item.data.askingPriceCents,newCents=inputMoney(String(f.get('price'+i)??'').trim());
+        if(typeof oldCents!=='number'||!Number.isSafeInteger(oldCents)||oldCents>99_999_999||newCents<1||newCents>=oldCents)
+          throw new Error('Each new price must be below the exact listed asking price and above zero.');
+        return {tag,stockId:item.id,expectedVersion:item.version,oldCents,newCents};
+      });
+      const effectiveOn=String(f.get('effectiveOn')??'');
+      if(!/^20\d\d-\d\d-\d\d$/.test(effectiveOn)||effectiveOn<tomorrow)throw new Error('Choose a future UTC date.');
+      setReview({lines,effectiveOn,reference:String(f.get('reference')??'').trim().toUpperCase(),reason:String(f.get('reason')??'').trim()});
+    }catch(cause){setError(cause instanceof Error?cause.message:'Could not verify the selection.');}
+  }
+  async function seal(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(locked||!review||new FormData(event.currentTarget).get('reviewed')!=='on')return;
+    setSending(true);setError('');
+    try{
+      const {lines,effectiveOn,reference,reason}=review;
+      await ops.create({kind:'markdown_batch_plan',title:'Scheduled markdown batch',data:{effectiveOn,reference,reason,reviewed:true,
+        lines:JSON.stringify(lines.map(({stockId,expectedVersion,oldCents,newCents})=>({stockId,expectedVersion,oldCents,newCents})))}});
+      setResult(lines.length+' markdowns scheduled. No prices changed.');
+      setReview(null);setSize(2);ops.reload();
+    }catch(cause){
+      setError((cause instanceof Error?cause.message:'Could not verify the request.')+' Reload and verify this batch reference before changing or resubmitting it.');
+    }finally{setSending(false);}
+  }
+  return <details style={panel}>
+    <summary>Review multiple markdowns</summary>
+    <p>Enter or scan 2–8 shop tags and review every price together. Reviewing does not save a plan. Scheduling requires every exact floor version to still match; the existing due-day action applies prices individually.</p>
+    {error&&<p role="alert">{error}</p>}{result&&<p role="status">{result}</p>}
+    {!review?<form onSubmit={preview} style={{display:'grid',gap:space.sm}}>
+      {Array.from({length:size},(_,i)=><fieldset key={i} style={{display:'grid',gap:space.sm,minWidth:0}}>
+        <legend>Selected item {i+1}</legend>
+        <label>Shop tag {i+1} <input name={'tag'+i} autoComplete="off" maxLength={80} required disabled={locked}/></label>
+        <label>Batch price {i+1} (USD) <input name={'price'+i} inputMode="decimal" maxLength={9} required disabled={locked}/></label>
+      </fieldset>)}
+      {size<8&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n+1)}>Add another tag</button>}
+      {size>2&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n-1)}>Remove last tag</button>}
+      <label>Batch effective date (UTC) <input type="date" name="effectiveOn" min={tomorrow} max="2099-12-31" required disabled={locked}/></label>
+      <label>Batch reference <input name="reference" minLength={3} maxLength={64} pattern="[A-Za-z0-9](?:[A-Za-z0-9_.:]|-){2,63}" autoComplete="off" required disabled={locked}/></label>
+      <label>Batch reason <textarea name="reason" minLength={5} maxLength={180} required disabled={locked}/></label>
+      <button style={buttonStyles.secondary} disabled={locked}>Review selected tags</button>
+    </form>:<section aria-label="Review exact markdown batch" style={panel}>
+      <p>{review.reference} · {review.effectiveOn} UTC · {review.reason}</p>
+      <ul>{review.lines.map(line=><li key={line.stockId}>{line.tag}: {money(line.oldCents)} → {money(line.newCents)}</li>)}</ul>
+      <form onSubmit={seal} style={{display:'grid',gap:space.sm}}>
+        <label><input type="checkbox" name="reviewed" required disabled={locked}/> I reviewed all selected tags and amounts.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Schedule all reviewed markdowns</button>
+      </form>
+      {ops.refreshRequired&&<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={ops.reload}>Reload current inventory and plans</button>}
+      <button type="button" style={buttonStyles.secondary} disabled={sending||ops.working} onClick={()=>{setReview(null);setError('');}}>Discard reviewed selection</button>
+    </section>}
+  </details>;
+}
+export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onAppliedNotice,shelfTagBusy,shelfTagError,onShelfTag,initialFloor}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;appliedNotice:string;onAppliedNotice:(text:string)=>void;
+  initialFloor?:AgedMarkdownPin;shelfTagBusy?:boolean;shelfTagError?:string;onShelfTag?:(record:ReturnType<typeof useIndustryRecords>['records'][number],application:ReturnType<typeof useIndustryRecords>['records'][number])=>void}){
+  const stock=ops.records.filter(row=>row.kind==='stock_item');
+  const floor=stock.filter(item=>item.status==='on_floor');
+  const [selected,setSelected]=useState(initialFloor?.id??'');
+  const [pinned,setPinned]=useState(initialFloor);
+  const heading=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{if(initialFloor)heading.current?.focus();},[initialFloor]);
+  const [notice,setNotice]=useState('');
+  const [error,setError]=useState('');
+  const item=floor.find(row=>row.id===selected&&(!pinned||row.version===pinned.version&&row.data.sku===pinned.sku&&row.title===pinned.title));
+  const plans=ops.records.filter(row=>row.kind==='markdown_plan');
+  const events=ops.records.filter(row=>row.kind==='markdown_application');
+  const withdrawals=ops.records.filter(row=>row.kind==='markdown_withdrawal');
+  const closedPlans=new Set([...events,...withdrawals].map(row=>row.data.planId));
+  const openPlans=plans.filter(plan=>plan.status==='scheduled'&&!closedPlans.has(plan.id));
+  function activeFloorPlans(stockId:string,version:number,price:unknown){
+    return openPlans.filter(plan=>plan.data.stockId===stockId&&plan.data.expectedVersion===version&&plan.data.oldCents===price);
+  }
+  const blockers=item?activeFloorPlans(item.id,item.version,item.data.askingPriceCents):[];
+  const today=new Date().toISOString().slice(0,10);
+  const tomorrow=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
+  async function schedule(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();setError('');setNotice('');onAppliedNotice('');
+    if(!item||blockers.length)return;
+    const form=event.currentTarget, data=new FormData(form);
+    try{
+      const newCents=inputMoney(String(data.get('price')??'').trim()),oldCents=Number(item.data.askingPriceCents);
+      if(newCents<1||newCents>=oldCents)throw new Error('Choose a positive price below the current asking price.');
+      await ops.create({kind:'markdown_plan',title:'Scheduled markdown',data:{
+        stockId:item.id,expectedVersion:item.version,oldCents,newCents,effectiveOn:String(data.get('due')??''),
+        reference:String(data.get('reference')??''),reason:String(data.get('reason')??''),reviewed:data.get('reviewed')==='on',
+      }});
+      form.reset();setPinned(undefined);setSelected('');setNotice('Markdown scheduled. No stock price changed.');
+    }catch(err){setError(err instanceof Error?err.message:'Could not confirm the markdown plan.');}
+  }
+  async function apply(event:FormEvent<HTMLFormElement>,planId:string){
+    event.preventDefault();setError('');setNotice('');onAppliedNotice('');
+    const reviewed=new FormData(event.currentTarget).get('reviewed')==='on';
+    try{
+      await ops.create({kind:'markdown_application',title:'Applied markdown',data:{planId,reviewed}});
+      onAppliedNotice('Markdown applied to the current asking price. No payment or previous sale changed.');
+      ops.reload();
+    }catch(err){setError(err instanceof Error?err.message:'Could not confirm the markdown application.');}
+  }
+  async function withdraw(event:FormEvent<HTMLFormElement>,plan:typeof plans[number]){
+    event.preventDefault();setError('');setNotice('');onAppliedNotice('');
+    const form=new FormData(event.currentTarget);
+    try{
+      await ops.create({kind:'markdown_withdrawal',title:'Withdrawn markdown plan',data:{
+        planId:plan.id,stockId:String(plan.data.stockId),expectedVersion:Number(plan.data.expectedVersion),
+        oldCents:Number(plan.data.oldCents),newCents:Number(plan.data.newCents),effectiveOn:String(plan.data.effectiveOn),
+        reference:String(form.get('reference')??''),reason:String(form.get('reason')??''),reviewed:form.get('reviewed')==='on',
+      }});
+      setNotice('Markdown withdrawn. Stock price and sales history were not changed.');
+    }catch(err){setError(err instanceof Error?err.message:'Could not confirm the markdown withdrawal.');}
+  }
+  return <section aria-label="Inventory markdowns" style={panel}>
+    <h2 ref={heading} tabIndex={-1}>Inventory markdowns</h2>
+    {pinned&&!item&&<p role="alert">This stock changed since the aging review. Select the current item again to continue.</p>}
+    <p>Schedule a lower price for a future UTC date. Nothing changes automatically. Apply a due plan only if the original on-floor price and version are still current.</p>
+    {(notice||appliedNotice)&&<p role="status">{notice||appliedNotice}</p>}
+    {error&&<p role="alert">{error}</p>}
+    {shelfTagError&&<p role="alert">{shelfTagError}</p>}
+    <form aria-label="Schedule markdown" onSubmit={schedule} style={{display:'grid',gap:space.sm}}>
+      <label>On-floor item <select value={pinned&&!item?'':selected} required onChange={event=>{setPinned(undefined);setSelected(event.target.value);}}>
+        <option value="">Choose stock</option>
+        {floor.map(row=><option key={row.id} value={row.id}>{String(row.data.sku)} · {row.title}</option>)}
+      </select></label>
+      {item&&<p>Current asking price: {money(item.data.askingPriceCents)}</p>}
+      {!!blockers.length&&<p>Current floor price already has {blockers.length===1?'an open markdown':'overlapping open markdowns'}. Review {blockers.map(plan=>String(plan.data.reference)).join(', ')} in Markdown history before scheduling another.</p>}
+      <label>New lower price (USD) <input name="price" inputMode="decimal" maxLength={9} required/></label>
+      <label>Effective date (UTC) <input name="due" type="date" min={tomorrow} required/></label>
+      <label>Markdown reference <input name="reference" minLength={3} maxLength={80} required/></label>
+      <label>Why mark this item down? <textarea name="reason" minLength={5} maxLength={180} required/></label>
+      <label><input type="checkbox" name="reviewed" required/> I reviewed the original price, new price and effective date.</label>
+      <button style={buttonStyles.primary} disabled={!canEdit||!item||blockers.length>0}>Schedule reviewed markdown</button>
+    </form>
+    {canEdit&&<BatchMarkdowns ops={ops} stock={stock} canEdit={canEdit} tomorrow={tomorrow}/>}
+    <section aria-label="Markdown history">
+      <h3>Markdown history</h3>
+      {!plans.length&&<p>No markdowns are scheduled.</p>}
+      {plans.map(plan=>{
+        const applied=events.find(event=>event.data.planId===plan.id);
+        const withdrawn=withdrawals.find(event=>event.data.planId===plan.id);
+        const current=stock.find(row=>row.id===plan.data.stockId);
+        const stale=current?.status!=='on_floor'||current?.version!==plan.data.expectedVersion||current?.data.askingPriceCents!==plan.data.oldCents;
+        const due=String(plan.data.effectiveOn)<=today;
+        const overlap=current&&activeFloorPlans(current.id,current.version,current.data.askingPriceCents).some(other=>other.id!==plan.id);
+        return <details key={plan.id} style={panel}>
+          <summary>{String(plan.data.reference)} · {String(plan.data.sku)} · {money(plan.data.oldCents)} to {money(plan.data.newCents)}</summary>
+          <p>{String(plan.data.stockTitle)} · Effective {String(plan.data.effectiveOn)} UTC</p>
+          <p>{String(plan.data.reason)}</p>
+          {withdrawn?<p>Withdrawn {String(withdrawn.data.withdrawnOn)} UTC · {String(withdrawn.data.reference)} · {String(withdrawn.data.reason)} · Audit {withdrawn.id}</p>:
+            applied?<>
+              <p>Applied {String(applied.data.appliedOn)} UTC · Audit {applied.id}</p>
+              {onShelfTag&&canEdit&&(current?.status==='on_floor'&&current.version===applied.data.newVersion&&
+                current.data.askingPriceCents===applied.data.newCents&&applied.data.stockId===current.id&&current.tenantId===applied.tenantId?
+                <button type="button" style={buttonStyles.secondary} disabled={shelfTagBusy||ops.refreshRequired}
+                  onClick={()=>onShelfTag(current,applied)}>Download replacement shelf tag</button>:
+                <p>The applied price is no longer the exact current floor version. Review Inventory before making a replacement shelf tag.</p>)}
+            </>:
+            stale?<p>Original floor price or version changed. This plan cannot be applied.</p>:
+            overlap?<p>Multiple open markdowns cover this floor price/version. Withdraw overlaps before applying any price.</p>:
+            due?<form aria-label={'Apply markdown '+String(plan.data.reference)} onSubmit={event=>void apply(event,plan.id)}>
+              <label><input type="checkbox" name="reviewed" required/> Apply the reviewed price to current on-floor stock.</label>{' '}
+              <button style={buttonStyles.secondary} disabled={!canEdit}>Apply due markdown</button>
+            </form>:<p>Not due yet. No price has changed.</p>}
+          {!withdrawn&&!applied&&!stale&&<details style={panel}>
+            <summary>Withdraw unapplied markdown</summary>
+            <form aria-label={'Withdraw markdown '+String(plan.data.reference)} style={panel} onSubmit={event=>void withdraw(event,plan)}>
+              <label>Withdrawal evidence reference <input name="reference" required minLength={3} maxLength={80}/></label>
+              <label>Why withdraw this plan? <textarea name="reason" required minLength={8} maxLength={180}/></label>
+              <label><input type="checkbox" name="reviewed" required/> I verified the original plan and current asking price. Withdrawal does not change stock price.</label>
+              <button style={buttonStyles.secondary} disabled={!canEdit}>Record markdown withdrawal</button>
+            </form>
+          </details>}
+        </details>;
+      })}
+    </section>
+  </section>;
+}

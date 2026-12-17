@@ -81,16 +81,24 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
       if (code === 'INDUSTRY_VERSION_CONFLICT' || !(err && typeof err === 'object' && 'status' in err)) setReady(false);
       const detail = message(err);
       setMutationError(detail);
-      throw new Error(detail);
+      throw new Error(detail,{cause:err});
     } finally { writing.current = false; setWorking(false); }
   }
 
-  async function create(input: IndustryCreate) {
-    return mutate(() => industryOperationsApi.create(slug, tenantId, input));
+  async function create(input: IndustryCreate, verify?: (saved:IndustryRecord)=>boolean) {
+    return mutate(async () => {
+      const saved=await industryOperationsApi.create(slug, tenantId, input);
+      if(verify&&!verify(saved))throw new Error('The exact saved record could not be verified. Refresh before trying again.');
+      return saved;
+    });
   }
-  async function update(record: IndustryRecord, input: IndustryPatch) {
+  async function update(record: IndustryRecord, input: IndustryPatch, verify?: (saved:IndustryRecord)=>boolean) {
     if (record.tenantId !== tenantId) throw new Error('Record does not belong to this organization.');
-    return mutate(() => industryOperationsApi.patch(slug, tenantId, record.id, { ...input, expectedVersion: record.version }));
+    return mutate(async () => {
+      const saved=await industryOperationsApi.patch(slug, tenantId, record.id, { ...input, expectedVersion: record.version });
+      if(verify&&!verify(saved))throw new Error('The exact saved record could not be verified. Refresh before trying again.');
+      return saved;
+    });
   }
   return { records, loading, error, mutationError, working, canManage, refreshRequired: !loading && !error && !ready, reload, create, update };
 }
