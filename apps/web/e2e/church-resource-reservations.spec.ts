@@ -68,6 +68,11 @@ test('Church room reservation keeps manager approval and release separate from a
     data:{resourceId:'room',date:'2027-12-05',setupStart:'08:00',useStart:'08:05',useEnd:'08:25',resetEnd:'08:45'}};
   records.push(hold);
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await form.getByLabel('Booking title').fill('Unsaved second request');
+  const stage = page.getByLabel('Reservation status', {exact:true});
+  await stage.selectOption('requested');
+  await expect(page.getByText('Earlier hold',{exact:true})).toBeHidden();
+  await expect(form.getByLabel('Booking title')).toHaveValue('Unsaved second request');
   await expect(page.getByText('Approval blocked by loaded approved hold independent-hold v4:',{exact:false})).toBeVisible();
   await expect(page.getByRole('button',{name:'Approve Choir practice'})).toBeDisabled();
   expect(audit).toHaveLength(1);
@@ -75,6 +80,9 @@ test('Church room reservation keeps manager approval and release separate from a
   records=records.map(row=>row.id===hold.id?{...row,status:'completed',version:5}:row);
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
   await expect(page.getByText('Approval blocked by loaded approved hold',{exact:false})).toHaveCount(0);
+  await stage.selectOption('approved');
+  await expect(page.getByText('No reservations match this status.')).toBeVisible();
+  await stage.selectOption('');
   await page.getByRole('button',{name:'Approve Choir practice'}).click();
   await expect(page.getByText('Approved; held',{exact:false})).toBeVisible();
   await page.getByRole('button',{name:'Complete Choir practice',exact:true}).click();

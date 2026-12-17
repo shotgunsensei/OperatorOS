@@ -13,6 +13,8 @@ import { churchEffectiveResourceOutage,churchReservationNextDate,churchResourceO
 const grid={display:'grid',gap:space.sm};
 const pane={...cardStyle,padding:space.lg,overflowWrap:'anywhere' as const};
 const row={display:'flex',flexWrap:'wrap' as const,gap:space.sm,alignItems:'center'};
+const reservationStages=['requested','approved','completed','rejected','cancelled'] as const;
+const stageLabel={requested:'Awaiting review',approved:'Active holds',completed:'Finished',rejected:'Declined',cancelled:'Withdrawn'};
 const statusLabel:Record<string,string>={requested:'Requested; not held',approved:'Approved; held',rejected:'Rejected',
   cancelled:'Cancelled',completed:'Completed; released'};
 const val=(record:IndustryRecord,key:string)=>String(record.data[key]??'');
@@ -216,6 +218,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const [latestMove,setLatestMove]=useState<ReplacementReceipt|null>(null);
   const [date,setDate]=useState(today);
   const [filter,setFilter]=useState('');
+  const [stage,setStage]=useState('');
   const [requestResource,setRequestResource]=useState('');
   const [draftDate,setDraftDate]=useState<string|null>(null);
   const [showResourceForm,setShowResourceForm]=useState(false);
@@ -234,6 +237,12 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const reservations=records.filter(record=>record.kind==='resource_reservation'&&val(record,'date')<=date&&
     (val(record,'resetDate')||val(record,'date'))>=date&&!(date!==val(record,'date')&&val(record,'resetDate')===date&&val(record,'resetEnd')==='00:00')&&
     (!filter||record.data.resourceId===filter)).sort((a,b)=>val(a,'setupStart').localeCompare(val(b,'setupStart'))||a.id.localeCompare(b.id));
+  const visibleReservationCount=stage?reservations.filter(record=>record.status===stage).length:reservations.length;
+  function revealRequest(setup:string) {
+    setDate(setup);
+    setFilter('');
+    setStage(current=>current===''?'':'requested');
+  }
   function addResource(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form=event.currentTarget, fields=new FormData(form);
@@ -252,7 +261,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
     }));
     void run(()=>create({kind:'resource_reservation',status:'requested',title:String(fields.get('title')),
       data:{resourceId:String(fields.get('resourceId')),date:setupDate,setupStart:String(fields.get('setupStart')),
-        useStart:String(fields.get('useStart')),useEnd:String(fields.get('useEnd')),resetEnd:String(fields.get('resetEnd')),...dates}}),()=>{form.reset();setRequestResource('');setDraftDate(null);setDate(setupDate);});
+        useStart:String(fields.get('useStart')),useEnd:String(fields.get('useEnd')),resetEnd:String(fields.get('resetEnd')),...dates}}),()=>{form.reset();setRequestResource('');setDraftDate(null);revealRequest(setupDate);});
   }
   function recordOutage(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -293,6 +302,10 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
           <option value="">All resources</option>
           {resources.map(record=><option key={record.id} value={record.id}>{optionName(record)}</option>)}
         </select></label>
+        <label>Reservation status <select aria-label="Reservation status" value={stage} onChange={event=>setStage(event.target.value)}>
+          <option value="">All statuses ({reservations.length})</option>
+          {reservationStages.map(status=><option key={status} value={status}>{stageLabel[status]} ({reservations.filter(record=>record.status===status).length})</option>)}
+        </select></label>
       </div>
       {displayedOutages.length>0&&<section aria-label="Temporary resource outages">
         <h4>Temporary resource outages</h4>
@@ -308,6 +321,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
           </li>;
         })}</ul>
       </section>}
+      {reservations.length>0&&visibleReservationCount===0&&<p role="status">No reservations match this status.</p>}
       {reservations.length===0 ? <p>No reservations for this date and resource filter.</p> : <ul>
         {reservations.map(record=>{
           const resource=resources.find(item=>item.id===record.data.resourceId);
@@ -315,7 +329,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
           const heldConflict=canWrite&&canManage&&!disabled&&getActiveTenantId()===tenantId
             ?churchLoadedApprovalConflict(tenantId,record,resource,records):null;
           const futureOutages=affected.filter(item=>item.status==='active'&&Number(item.data.endEpoch)>Date.now());
-          return <li key={record.id} style={{marginBlock:space.md}}>
+          return <li key={record.id} hidden={!!stage&&record.status!==stage} style={{marginBlock:space.md}}>
             <strong>{record.title}</strong> · {resource?optionName(resource):'Resource no longer listed'} · {statusLabel[record.status]??record.status}
             <p>Booking window: {val(record,'date')} {val(record,'setupStart')} to {val(record,'resetDate')||val(record,'date')} {val(record,'resetEnd')} · In use: {val(record,'useDate')||val(record,'date')} {val(record,'useStart')} to {val(record,'useEndDate')||val(record,'date')} {val(record,'useEnd')} {resource?.data.campusTimeZone?' · '+String(resource.data.campusTimeZone):''}</p>
             {affected.length>0&&<p>{record.status==='approved'
@@ -346,7 +360,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
                 <FollowOnResourceRequest key={tenantId+':'+record.id+':'+record.version+':'+resource.version}
                   tenantId={tenantId} source={record} resource={resource} today={today} disabled={disabled} create={create} run={run}
                   campus={campuses.find(c=>c.tenantId===tenantId&&c.id===resource.data.campusId)}
-                  completed={target=>{setDate(target);setFilter('');}}/>}
+                  completed={revealRequest}/>}
               {record.status==='approved'&&release(record,'completed','Complete '+record.title)}
               {['requested','approved'].includes(record.status)&&release(record,'cancelled','Cancel '+record.title)}
             </div>}
