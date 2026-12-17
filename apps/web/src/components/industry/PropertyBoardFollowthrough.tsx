@@ -1,0 +1,295 @@
+'use client';
+import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+const root='/api/modules/hoa-property-management/board-followthrough';
+const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
+const field={display:'grid',gap:4,minWidth:0} as const;
+const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+type RecordView={id:string;meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string|null;dueOn:string;directive:string;
+  acknowledgment:string|null;acknowledgedAt:string|null;completionStatus?:CompletionStatus};
+type CompletionStatus='none'|'submitted'|'internally-reviewed'|'unavailable';
+type Officer={id:string;name:string};
+type Completion={status:CompletionStatus;canSubmit:boolean;canVerify:boolean;acknowledgmentDigest?:string;
+  reviewerChoices?:Officer[];evidenceReference?:string;completionSummary?:string;evidenceDigest?:string};
+type DueTiming='overdue'|'due'|'upcoming';
+type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;topic:string;decision:string;sourceOwnerId:string;sourceDueOn:string;
+  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion};
+type Queue={current:Action[];superseded:RecordView[];officers:Officer[];more?:boolean};
+type DeskView='actions'|'assigned-reviews';
+type AssignmentWitness=Pick<RecordView,'id'|'meetingId'|'revision'|'itemId'|'sourceDigest'|'officerId'|'dueOn'|'directive'>;
+type Draft={path:string;body:unknown}&(
+  {kind:'assign';witness:AssignmentWitness}|
+  {kind:'acknowledge';witness:AssignmentWitness;notes:string}|
+  {kind:'complete'}|{kind:'verify';expectedEvidenceDigest:string});
+function sameAssignment(receipt:RecordView|null,witness:AssignmentWitness){
+  return receipt&&receipt.id===witness.id&&receipt.meetingId===witness.meetingId&&receipt.revision===witness.revision&&
+    receipt.itemId===witness.itemId&&receipt.sourceDigest===witness.sourceDigest&&receipt.officerId===witness.officerId&&
+    receipt.dueOn===witness.dueOn&&receipt.directive===witness.directive;
+}
+const trackedCompletion:Record<CompletionStatus,string>={
+ none:'Completion not recorded',submitted:'Completion evidence submitted; independent review pending.',
+ 'internally-reviewed':'Completion evidence independently reviewed for internal tracking.',
+ unavailable:'Completion evidence could not be verified.',
+};
+const actionLabels:Record<Draft['kind'],string>={assign:'assignment',acknowledge:'acknowledgment',complete:'completion evidence',verify:'completion review'};
+const confirmations:Record<Draft['kind'],string>={assign:'Follow-through officer and due date recorded.',acknowledge:'Officer acknowledgment recorded.',
+ complete:'Completion evidence recorded for independent review.',verify:'Independent internal review recorded.'};
+const timing={overdue:'Overdue',due:'Due today',upcoming:'Upcoming'};
+const dateStatus=(action:Action)=>action.dueTiming??(action.timing==='acknowledged'?null:action.timing);
+const lookupText=(value:string)=>value.normalize('NFKC').trim().toLowerCase();
+const acknowledged=(action:Action)=>Boolean(action.followthrough?.acknowledgedAt);
+const dateLabel=(action:Action)=>{const status=dateStatus(action);return status?timing[status]:'Date status unavailable';};
+const stageLabels={
+  unassigned:'Needs follow-through assignment',unacknowledged:'Acknowledgment pending',
+  evidence:'Needs completion evidence',submitted:'Awaiting independent review',
+  'internally-reviewed':'Completion reviewed internally',unavailable:'Evidence unavailable',
+} as const;
+type Stage=keyof typeof stageLabels;
+function stageOf(action:Action):Stage{
+  if(!action.followthrough)return 'unassigned';
+  const status=action.completion?.status;
+  if(!acknowledged(action))return status==='submitted'||status==='internally-reviewed'?'unavailable':'unacknowledged';
+  if(status==='none')return 'evidence';
+  return status==='submitted'||status==='internally-reviewed'?status:'unavailable';
+}
+const messages:Record<number,string>={400:'Check the officer, date and follow-up notes.',401:'Sign in again.',403:'Current HOA manager access is required.',
+  404:'This signed action or assignment is not available.',409:'The signed decision or assignment changed. Reload current signed actions before trying again.'};
+class FollowError extends Error{constructor(readonly status:number){super(messages[status]??'Could not confirm this operation.');}}
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new FollowError(403);
+  const res=await fetch(root+path,{method:body===undefined?'GET':'PUT',signal,credentials:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  if(getActiveTenantId()!==tenantId)throw new FollowError(403);
+  if(!res.ok)throw new FollowError(res.status);
+  return await res.json() as T;
+}
+
+/** Staff-only opt-in desk. A tracking assignment never gives access to this route. */
+export default function PropertyBoardFollowthrough({tenantId}:{tenantId:string}){
+  return <Desk key={tenantId} tenantId={tenantId}/>;
+}
+function Desk({tenantId}:{tenantId:string}){
+  const [queue,setQueue]=useState<Queue|null>(null);
+  const [view,setView]=useState<DeskView>('actions');
+  const [filter,setFilter]=useState<'all'|DueTiming|'acknowledged'|'internally-reviewed'>('all');
+  const [search,setSearch]=useState('');
+  const [stage,setStage]=useState<'all'|Stage>('all');
+  const [error,setError]=useState('');
+  const [message,setMessage]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [retry,setRetry]=useState<Draft|null>(null);
+  const searchInput=useRef<HTMLInputElement>(null);
+  const active=useRef<AbortController|null>(null);
+  const pending=useRef<Draft|null>(null);
+  const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
+    if(active.current)return;
+    const controller=new AbortController();active.current=controller;setBusy(true);setError('');setMessage('');
+    try{await fn(controller.signal);}
+    catch(cause){
+      if(!controller.signal.aborted){
+        if(cause instanceof FollowError&&[401,403,404,409].includes(cause.status))setQueue(null);
+        setError(cause instanceof FollowError?cause.message:'Could not confirm the operation. Retry the same request.');
+      }
+    }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
+  },[]);
+  const load=useCallback(async(next:DeskView,signal:AbortSignal)=>{
+    if(next==='assigned-reviews'){
+      const result=await request<{current:Action[];more:boolean}>(tenantId,'/my-completion-reviews',signal);
+      if(!Array.isArray(result.current)||typeof result.more!=='boolean')throw Error('Unconfirmed assigned reviews');
+      if(!signal.aborted)setQueue({current:result.current,superseded:[],officers:[],more:result.more});
+    }else{
+      const data=await request<Queue>(tenantId,'',signal);
+      if(!signal.aborted)setQueue(data);
+    }
+  },[tenantId]);
+  const refresh=useCallback((next:DeskView)=>void run(async signal=>{
+    setQueue(null);
+    await load(next,signal);
+  }),[run,load]);
+  useEffect(()=>{refresh('actions');return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  function changeView(next:DeskView){
+    if(view===next||active.current||pending.current)return;
+    setQueue(null);setSearch('');setView(next);refresh(next);
+  }
+  function save(draft:Draft){
+    pending.current=draft;
+    void run(async signal=>{
+      try{
+        const response=await request<RecordView&{evidenceDigest?:string;status?:CompletionStatus}>(tenantId,draft.path,signal,draft.body);
+        if(draft.kind==='assign'||draft.kind==='acknowledge'){
+          if(!sameAssignment(response,draft.witness)||
+            (draft.kind==='acknowledge'&&(response.acknowledgment!==draft.notes||
+              typeof response.acknowledgedAt!=='string'||!Number.isFinite(Date.parse(response.acknowledgedAt)))))
+            throw Error('Unconfirmed follow-through receipt');
+        }
+        if(draft.kind==='complete'||draft.kind==='verify'){
+          if(typeof response.evidenceDigest!=='string'||!/^[a-f0-9]{64}$/.test(response.evidenceDigest)||
+            (draft.kind==='verify'&&(response.evidenceDigest!==draft.expectedEvidenceDigest||response.status!=='internally-reviewed'))||
+            (draft.kind==='complete'&&response.status!=='submitted'&&response.status!=='internally-reviewed'))throw Error('Unconfirmed completion evidence');
+        }
+      }catch(cause){
+        if(!signal.aborted){
+          if(cause instanceof FollowError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(null);}
+          else setRetry(draft);
+        }
+        throw cause;
+      }
+      if(signal.aborted)return;
+      pending.current=null;setRetry(null);setQueue(null);
+      setMessage(confirmations[draft.kind]);
+      await load(view,signal);
+    });
+  }
+  function assign(event:FormEvent<HTMLFormElement>,action:Action){
+    event.preventDefault();if(pending.current)return;
+    const data=new FormData(event.currentTarget);
+    const id=crypto.randomUUID(),body={
+      meetingId:action.meetingId,revision:action.revision,itemId:action.itemId,sourceDigest:action.sourceDigest,
+      officerId:String(data.get('officer')??''),dueOn:String(data.get('due')??''),directive:String(data.get('directive')??'').trim(),
+    };
+    save({path:'/'+id,kind:'assign',body,witness:{id,...body}});
+  }
+  function ack(event:FormEvent<HTMLFormElement>,action:Action){
+    event.preventDefault();if(pending.current||!action.followthrough||!action.canAcknowledge)return;
+    const data=new FormData(event.currentTarget);
+    const {id,officerId,dueOn,directive}=action.followthrough;
+    const {meetingId,revision,itemId,sourceDigest}=action;
+    const notes=String(data.get('ack')??'').trim();
+    save({path:'/'+encodeURIComponent(id)+'/acknowledge',kind:'acknowledge',body:{sourceDigest,notes},
+      witness:{id,meetingId,revision,itemId,sourceDigest,officerId,dueOn,directive},notes});
+  }
+  const locked=busy||Boolean(retry);
+  const name=(id:string|null)=>(id&&queue?.officers.find(p=>p.id===id)?.name)||'Previously designated officer';
+  const timingMatches=queue?.current.filter(action=>{
+    if(view==='assigned-reviews')return action.completion?.status==='submitted'&&action.completion.canVerify;
+    if(filter==='all')return true;
+    if(filter==='acknowledged')return acknowledged(action);
+    if(filter==='internally-reviewed')return action.completion?.status==='internally-reviewed';
+    return action.completion?.status!=='internally-reviewed'&&dateStatus(action)===filter;
+  })??[];
+  const stageCounts=new Map<Stage,number>();
+  for(const action of timingMatches){
+    const phase=stageOf(action);stageCounts.set(phase,(stageCounts.get(phase)??0)+1);
+  }
+  const staged=view==='actions'&&stage!=='all'?timingMatches.filter(action=>stageOf(action)===stage):timingMatches;
+  const terms=lookupText(search).split(/\s+/).filter(Boolean);
+  const found=(action:Action)=>{
+    const label=lookupText(action.topic+' '+action.meetingTitle);
+    return terms.every(term=>label.includes(term));
+  };
+  const searchMatches=new Set(staged.filter(found));
+  const noSearchMatches=terms.length>0&&staged.length>0&&searchMatches.size===0;
+  return <section aria-label="Signed board action follow-through" style={card}>
+    <h2 style={{margin:0}}>Signed board action follow-through</h2>
+    <p>Review actions from current signed minutes. Follow-through assignments do not modify the minutes or send notices.</p>
+    {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
+      Retry the same {actionLabels[retry.kind]}</button>}
+    <div role="group" aria-label="Board follow-through views" style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='actions'} disabled={locked}
+        onClick={()=>changeView('actions')}>All current actions</button>
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='assigned-reviews'} disabled={locked}
+        onClick={()=>changeView('assigned-reviews')}>Reviews assigned to me</button>
+    </div>
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>refresh(view)}>
+      {view==='actions'?'Reload current signed actions':'Reload my assigned reviews'}</button>
+    {view==='actions'&&<label style={field}>Action timing<select value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
+      <option value="all">All current signed actions</option><option value="overdue">Overdue</option><option value="due">Due today</option>
+      <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
+      <option value="internally-reviewed">Completion reviewed internally</option>
+    </select></label>}
+    {view==='actions'&&<div style={field}>
+      <label style={field}>Follow-through stage<select value={stage} disabled={!queue||locked} onChange={event=>setStage(event.target.value as typeof stage)}>
+        <option value="all">All follow-through stages{queue?' ('+timingMatches.length+')':''}</option>
+        {(Object.entries(stageLabels) as [Stage,string][]).map(([id,label])=>
+          <option key={id} value={id}>{label}{queue?' ('+(stageCounts.get(id)??0)+')':''}</option>)}
+      </select></label>
+      <small>Counts are for loaded current actions matching the timing filter. Submitted evidence is not completion.</small>
+    </div>}
+    <div style={field}>
+      <label style={field}>Find signed action<input ref={searchInput} type="search" value={search} maxLength={120}
+        disabled={!queue||locked} onChange={event=>setSearch(event.target.value)}/></label>
+      <small>Search the topic and meeting title in the loaded view.</small>
+      {search&&<button type="button" style={buttonStyles.secondary} disabled={!queue||locked} onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear action search</button>}
+    </div>
+    {noSearchMatches&&<p role="status">No loaded actions match this search.</p>}
+    {queue&&!staged.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}
+    {view==='assigned-reviews'&&queue?.more&&<p>More reviews are pending. Finish the earliest reviews and reload for the next items.</p>}
+    {staged.map(action=><article hidden={!searchMatches.has(action)} style={searchMatches.has(action)?card:{display:'none'}} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
+      <h3 style={wrap}>{action.topic}</h3>
+      <p style={wrap}>{action.meetingTitle} · Signed version {action.revision} ·
+        {action.completion?.status==='internally-reviewed'?' Internally reviewed':' '+dateLabel(action)}
+        {acknowledged(action)&&(!action.completion?' · Acknowledged; completion not tracked':' · Acknowledged')}</p>
+      <p style={wrap}>Signed action: {action.sourceAction}</p>
+      <p>{view==='actions'&&<>Original owner: {name(action.sourceOwnerId)} · </>}Original due {action.sourceDueOn}</p>
+      <p style={wrap}>Signed action digest: {action.sourceDigest}</p>
+      {action.followthrough?<>
+        <p style={wrap}>{view==='actions'&&<>{name(action.followthrough.officerId)} · </>}
+          Follow-through due {action.followthrough.dueOn}: {action.followthrough.directive}</p>
+        {action.followthrough.acknowledgment&&<p style={wrap}>Officer acknowledgment: {action.followthrough.acknowledgment}</p>}
+        {action.canAcknowledge&&<form style={field} onSubmit={event=>ack(event,action)}>
+          <label style={field}>Acknowledgment notes<textarea name="ack" required minLength={5} maxLength={600} rows={3} disabled={locked}/></label>
+          <button style={buttonStyles.primary} disabled={locked}>Acknowledge assigned follow-through</button>
+        </form>}
+        {action.completion&&<CompletionDesk key={action.completion.evidenceDigest??action.sourceDigest} action={action} completion={action.completion} locked={locked}
+          onSave={draft=>{if(!pending.current)save(draft);}}/>}
+      </>:view==='actions'&&<form style={field} onSubmit={event=>assign(event,action)}>
+        <label style={field}>Follow-through officer<select name="officer" required defaultValue="" disabled={locked}>
+          <option value="">Select an eligible officer</option>{queue?.officers.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+        </select></label>
+        <label style={field}>Next due date<input name="due" type="date" min="2000-01-01" max="2099-12-31" required disabled={locked}/></label>
+        <label style={field}>Next step<textarea name="directive" required minLength={5} maxLength={600} rows={3} disabled={locked}/></label>
+        <button style={buttonStyles.primary} disabled={locked}>Assign follow-through</button>
+      </form>}
+    </article>)}
+    {!!queue?.superseded.length&&<section aria-label="Superseded follow-through history" style={card}>
+      <h3>Superseded follow-through</h3><p>History only. Review the newer signed minutes before acting.</p>
+      {queue.superseded.map(old=><p key={old.id} style={wrap}>Signed version {old.revision} · Follow-through due {old.dueOn} · {old.directive}
+        {old.acknowledgment&&' · Acknowledgment: '+old.acknowledgment}
+        {old.completionStatus&&' · '+trackedCompletion[old.completionStatus]}</p>)}
+    </section>}
+  </section>;
+}
+
+function CompletionDesk({action,completion,locked,onSave}:{action:Action;completion:Completion;locked:boolean;onSave:(draft:Draft)=>void}){
+  const [attest,setAttest]=useState(false);
+  const [review,setReview]=useState(false);
+  const follow=action.followthrough;
+  if(!follow)return null;
+  const path='/'+encodeURIComponent(follow.id)+'/completion';
+  const canSubmit=completion.canSubmit&&Boolean(completion.acknowledgmentDigest&&completion.reviewerChoices?.length);
+  const canVerify=completion.canVerify&&Boolean(completion.evidenceDigest);
+  return <section aria-label="Internal completion evidence" style={card}>
+    <p style={{margin:0}}>{trackedCompletion[completion.status]??trackedCompletion.unavailable}</p>
+    {!!completion.evidenceReference&&<p style={wrap}>Evidence reference: {completion.evidenceReference}</p>}
+    {!!completion.completionSummary&&<p style={wrap}>Recorded work: {completion.completionSummary}</p>}
+    {canSubmit&&<form style={field} onSubmit={event=>{
+      event.preventDefault();if(!attest||locked)return;
+      const fields=new FormData(event.currentTarget);
+      onSave({path,kind:'complete',body:{sourceDigest:action.sourceDigest,acknowledgmentDigest:completion.acknowledgmentDigest,
+       reviewerId:String(fields.get('reviewOfficer')??''),evidenceReference:String(fields.get('evidenceRef')??'').trim(),
+       completionSummary:String(fields.get('workSummary')??'').trim(),workPerformedConfirmed:true}});
+    }}>
+      <label style={field}>Independent reviewing officer<select name="reviewOfficer" required defaultValue="" disabled={locked}>
+        <option value="">Select a different eligible officer</option>
+        {completion.reviewerChoices?.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+      </select></label>
+      <label style={field}>Internal evidence reference<input name="evidenceRef" required minLength={6} maxLength={120} disabled={locked}/></label>
+      <label style={field}>Actual work recorded<textarea name="workSummary" required minLength={8} maxLength={500} rows={3} disabled={locked}/></label>
+      <label><input type="checkbox" required disabled={locked} checked={attest} onChange={event=>setAttest(event.target.checked)}/>
+        {' '}I performed the signed follow-through and recorded the evidence above.</label>
+      <button style={buttonStyles.primary} disabled={locked||!attest}>Record completion for review</button>
+    </form>}
+    {canVerify&&<form style={field} onSubmit={event=>{
+      event.preventDefault();if(!review||locked||!completion.evidenceDigest)return;
+      onSave({path:path+'/verify',kind:'verify',expectedEvidenceDigest:completion.evidenceDigest,body:{
+       sourceDigest:action.sourceDigest,evidenceDigest:completion.evidenceDigest,evidenceReviewedConfirmed:true}});
+    }}>
+      <label><input type="checkbox" required disabled={locked} checked={review} onChange={event=>setReview(event.target.checked)}/>
+        {' '}I independently checked the exact evidence above.</label>
+      <button style={buttonStyles.primary} disabled={locked||!review}>Verify internal completion evidence</button>
+    </form>}
+  </section>;
+}
