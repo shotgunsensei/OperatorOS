@@ -1,0 +1,173 @@
+import type {Pool,PoolClient} from 'pg';
+import {isPropertyPortalOnly} from './property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {propertyPreventiveService} from './property-preventive.js';
+
+type Query=Pick<PoolClient,'query'>;
+type Receipt={original_due:string;review_due:string;reason:string;recorded_at:Date};
+type ExactMissedReview={unitId:string;dueOn:string;asOf:string;reviewDue:string|null};
+type QueueItem={plan_id:string;unit_id:string;unit_label:string;asset_label:string;due_on:string;review_due:string|null};
+const queueLimit=50;
+export async function applyPropertyPreventiveExceptionsSchema(db:Query){
+ await db.query(`CREATE TABLE IF NOT EXISTS hoa_preventive_exceptions(
+ tenant_id varchar(36) NOT NULL,plan_id uuid NOT NULL,original_due date NOT NULL,review_due date NOT NULL,
+ recorded_by varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+ reason text NOT NULL CHECK(char_length(reason) BETWEEN 8 AND 500),
+ recorded_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(tenant_id,plan_id,original_due),
+ CONSTRAINT hoa_preventive_exception_plan_fk FOREIGN KEY(tenant_id,plan_id) REFERENCES hoa_preventive_plans(tenant_id,plan_id) ON DELETE CASCADE,
+ CONSTRAINT hoa_preventive_exception_order CHECK(review_due>original_due)
+ )`);
+}
+export async function verifyPropertyPreventiveExceptionsSchema(db:Query){
+ const result=await db.query<{total:number}>(`SELECT count(*)::int AS total FROM pg_constraint
+ WHERE conrelid=to_regclass('hoa_preventive_exceptions') AND convalidated AND conname IN
+ ('hoa_preventive_exceptions_pkey','hoa_preventive_exception_plan_fk','hoa_preventive_exception_order',
+ 'hoa_preventive_exceptions_recorded_by_fkey','hoa_preventive_exceptions_reason_check')`);
+ if(result.rows[0]?.total!==5)throw new Error('Incomplete HOA preventive exceptions schema');
+}
+const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const absent=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
+const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
+const view=(r:Receipt)=>({originalDue:r.original_due,reviewDue:r.review_due,reason:r.reason,recordedAt:r.recorded_at});
+export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
+  const preventive=propertyPreventiveService(pool);
+  async function managed<T>(actor:PropertyActor,command:(db:PoolClient)=>Promise<T>){
+    if(!actor.manager)throw noManager();
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const member=await db.query<{role:string}>(`
+        SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+        WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u
+      `,[actor.tenantId,actor.userId]);
+      if(member.rows.length!==1||member.rows[0].role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.userId))throw noManager();
+      if(!['owner','admin'].includes(member.rows[0].role)){
+        const activeGrant=await db.query(`
+          SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+          WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.access_level IN ('manager','module_admin')
+            AND mod.slug='hoa-property-management' AND mod.archived_at IS NULL
+          FOR SHARE OF a
+        `,[actor.tenantId,actor.userId]);
+        if(!activeGrant.rows.length)throw noManager();
+      }
+      const result=await command(db);
+      await db.query('COMMIT');
+      return result;
+    }catch(error){await db.query('ROLLBACK');throw error;}
+    finally{db.release();}
+  }
+  async function activeUnit(db:Query,tenant:string,id:string){
+    const result=await db.query(`
+      SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL
+        AND module_slug='hoa-property-management' AND item_type='industry_v1:unit' AND status='active' FOR SHARE
+    `,[tenant,id]);
+    if(result.rows.length!==1)throw absent();
+  }
+
+ const select='original_due::text,review_due::text,reason,recorded_at';
+ async function inspect(db:PoolClient,tenant:string,id:string){
+   const result=await db.query<{unit_id:string|null;next_due:string;today:string;check_scope:string}>(`SELECT unit_id,next_due::text,check_scope,
+    ((now() AT TIME ZONE 'UTC')::date)::text AS today FROM hoa_preventive_plans
+    WHERE tenant_id=$1 AND plan_id=$2 FOR UPDATE`,[tenant,id]);
+   const row=result.rows[0];
+   if(!row?.unit_id)throw absent();
+   await activeUnit(db,tenant,row.unit_id);
+   return row;
+ }
+ return {
+  access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
+  queue(actor:PropertyActor){
+   return managed(actor,async db=>{
+    const clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
+    const today=clock.rows[0]?.today;
+    if(!today)throw Error('HOA inspection date unavailable');
+    const result=await db.query<QueueItem>(`
+      SELECT p.plan_id,p.unit_id,p.asset_label,p.next_due::text AS due_on,e.review_due::text,
+        COALESCE(NULLIF(concat_ws(' · ',u.data->>'propertyName',u.data->>'unitCode'),''),'Active unit') AS unit_label
+      FROM hoa_preventive_plans p JOIN module_workflow_items u
+        ON u.id=p.unit_id AND u.tenant_id=p.tenant_id AND u.module_slug='hoa-property-management'
+        AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+      LEFT JOIN hoa_preventive_exceptions e ON e.tenant_id=p.tenant_id AND e.plan_id=p.plan_id AND e.original_due=p.next_due
+      WHERE p.tenant_id=$1 AND p.next_due<$2::date AND (e.review_due IS NULL OR e.review_due<=$2::date)
+        AND NOT EXISTS(SELECT 1 FROM hoa_preventive_completions c
+          WHERE c.tenant_id=p.tenant_id AND c.plan_id=p.plan_id AND c.due_on=p.next_due)
+      ORDER BY COALESCE(e.review_due,p.next_due),p.next_due,p.plan_id LIMIT $3
+    `,[actor.tenantId,today,queueLimit+1]);
+    return {asOf:today,hasMore:result.rows.length>queueLimit,items:result.rows.slice(0,queueLimit).map(row=>({
+      planId:row.plan_id,unitId:row.unit_id,unitLabel:row.unit_label,assetLabel:row.asset_label,dueOn:row.due_on,reviewDue:row.review_due,
+    }))};
+   });
+  },
+  history(actor:PropertyActor,id:string,expected?:ExactMissedReview){
+   return managed(actor,async db=>{
+    const plan=await inspect(db,actor.tenantId,id);
+    if(expected){
+      if(plan.unit_id!==expected.unitId||plan.next_due!==expected.dueOn||plan.today!==expected.asOf||plan.next_due>=plan.today)throw conflict();
+      const source=await db.query<{review_due:string|null;completed:boolean}>(`
+        SELECT (SELECT review_due::text FROM hoa_preventive_exceptions WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date) AS review_due,
+          EXISTS(SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date) AS completed
+      `,[actor.tenantId,id,expected.dueOn]);
+      const current=source.rows[0];
+      if(!current||current.completed||current.review_due!==expected.reviewDue||(current.review_due&&current.review_due>plan.today))throw conflict();
+    }
+    const records=await db.query<Receipt>(`SELECT ${select} FROM hoa_preventive_exceptions
+      WHERE tenant_id=$1 AND plan_id=$2 ORDER BY original_due DESC LIMIT 100`,[actor.tenantId,id]);
+    return {currentDue:plan.next_due,today:plan.today,exceptions:records.rows.map(view),
+      ...(expected?{inspectionInstructions:plan.check_scope}:{})};
+   });
+  },
+  completeInspection(actor:PropertyActor,id:string,dueOn:string,
+    input:{unitId:string;asOf:string;reviewDue:string|null;observation:string}){
+   const {observation,...review}=input;
+   return preventive.complete(actor,id,dueOn,observation,review);
+  },
+  ownInspectionReceipt(actor:PropertyActor,id:string,dueOn:string,input:Omit<ExactMissedReview,'dueOn'>){
+   return managed(actor,async db=>{
+    const plan=await inspect(db,actor.tenantId,id);
+    if(plan.unit_id!==input.unitId||dueOn>=input.asOf||plan.next_due<=dueOn||
+      (input.reviewDue&&input.reviewDue>input.asOf))throw absent();
+    const saved=await db.query<{due_on:string;completed_at:Date;observation:string}>(`
+      SELECT c.due_on::text,c.completed_at,c.observation FROM hoa_preventive_completions c
+      LEFT JOIN hoa_preventive_exceptions e
+        ON e.tenant_id=c.tenant_id AND e.plan_id=c.plan_id AND e.original_due=c.due_on
+      WHERE c.tenant_id=$1 AND c.plan_id=$2 AND c.due_on=$3::date AND c.completed_by=$4
+        AND (c.completed_at AT TIME ZONE 'UTC')::date=$5::date
+        AND e.review_due IS NOT DISTINCT FROM $6::date
+    `,[actor.tenantId,id,dueOn,actor.userId,input.asOf,input.reviewDue]);
+    const receipt=saved.rows[0];
+    if(!receipt)throw absent();
+    return {check:{dueOn:receipt.due_on,completedAt:receipt.completed_at,observation:receipt.observation},
+      plan:{id,unitId:plan.unit_id,nextDue:plan.next_due}};
+   });
+  },
+  ownFollowupReceipt(actor:PropertyActor,id:string,originalDue:string,unitId?:string){
+   return managed(actor,async db=>{
+    const plan=await inspect(db,actor.tenantId,id);
+    if(unitId&&plan.unit_id!==unitId)throw absent();
+    const saved=await db.query<Receipt>(`SELECT ${select} FROM hoa_preventive_exceptions
+      WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date AND recorded_by=$4`,
+      [actor.tenantId,id,originalDue,actor.userId]);
+    if(!saved.rows[0])throw absent();
+    return view(saved.rows[0]);
+   });
+  },
+  schedule(actor:PropertyActor,id:string,originalDue:string,reviewDue:string,reason:string){
+   return managed(actor,async db=>{
+    const plan=await inspect(db,actor.tenantId,id);
+    const existing=await db.query<Receipt&{recorded_by:string|null}>(`SELECT ${select},recorded_by FROM hoa_preventive_exceptions
+     WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date`,[actor.tenantId,id,originalDue]);
+    const prior=existing.rows[0];
+    if(prior){
+     if(prior.recorded_by!==actor.userId||prior.review_due!==reviewDue||prior.reason!==reason)throw conflict();
+     return {created:false,exception:view(prior)};
+    }
+    if(plan.next_due!==originalDue||originalDue>=plan.today||reviewDue<=plan.today)throw conflict();
+    const result=await db.query<Receipt>(`INSERT INTO hoa_preventive_exceptions
+      (tenant_id,plan_id,original_due,review_due,reason,recorded_by) VALUES($1,$2,$3::date,$4::date,$5,$6)
+      RETURNING ${select}`,[actor.tenantId,id,originalDue,reviewDue,reason,actor.userId]);
+    return {created:true,exception:view(result.rows[0])};
+   });
+  },
+ };
+}
