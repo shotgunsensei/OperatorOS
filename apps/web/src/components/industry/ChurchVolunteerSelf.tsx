@@ -110,6 +110,8 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
 export default function ChurchVolunteerSelf() {
   const [assignments,setAssignments]=useState<Assignment[]|null>(null);
   const [scope,setScope]=useState('');
+  const [assignmentView,setAssignmentView]=useState<'all'|'assigned'|'confirmed'>('all');
+  const [assignmentLocation,setAssignmentLocation]=useState('');
   const [pending,setPending]=useState<Pending|null>(null);
   const [working,setWorking]=useState(false),[result,setResult]=useState(''),[error,setError]=useState('');
   const [brief,setBrief]=useState<ExactBrief|null>(null);
@@ -119,6 +121,7 @@ export default function ChurchVolunteerSelf() {
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
       setBrief(null);setAssignments(null);setScope('');setPending(null);setResult('');setError('Organization changed. Load assignments again.');
+      setAssignmentView('all');setAssignmentLocation('');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -207,6 +210,13 @@ export default function ChurchVolunteerSelf() {
       throw new Error('The response could not be confirmed. Retry this same response before taking another action.');
     }
   }
+  const locations=[...new Set((assignments??[]).map(row=>row.location).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  const visibleAssignments=assignments?.filter(row=>(assignmentView==='all'||row.status===assignmentView)&&
+    (!assignmentLocation||row.location===assignmentLocation));
+  function changeAssignmentView(view:'all'|'assigned'|'confirmed',location:string) {
+    if(busy.current||pending)return;
+    setAssignmentView(view);setAssignmentLocation(location);setBrief(null);setBriefChecked(false);
+  }
   return <main style={{maxWidth:'42rem',margin:'auto',padding:'1rem'}}>
     <h1>My Church assignments</h1>
     <p>Sign in and choose the organization where your Church Ops manager linked your account to the volunteer roster.</p>
@@ -216,7 +226,25 @@ export default function ChurchVolunteerSelf() {
     {error&&<p role="alert">{error}</p>}
     {result&&<p role="status">{result}</p>}
     {assignments?.length===0&&<p>No current assignments were found for this account.</p>}
-    {assignments?.map(row=><article key={row.coverageId} style={{paddingBlock:'1rem',borderBottom:'1px solid currentColor'}}>
+    {assignments&&(assignments.length>1||assignmentView!=='all'||assignmentLocation)&&<fieldset disabled={working||!!pending} style={{minWidth:0}}>
+      <legend>Find my assignments</legend>
+      <label style={{display:'block'}}>Assignment status <select value={assignmentView} onChange={e=>{
+        const value=e.target.value;
+        if(value==='all'||value==='assigned'||value==='confirmed')changeAssignmentView(value,assignmentLocation);
+      }}>
+        <option value="all">All statuses</option><option value="assigned">Awaiting confirmation</option><option value="confirmed">Confirmed</option>
+      </select></label>
+      <label style={{display:'block'}}>Assignment location <select style={{maxWidth:'100%'}} value={assignmentLocation}
+        onChange={e=>changeAssignmentView(assignmentView,e.target.value)}>
+        <option value="">All locations</option>
+        {assignmentLocation&&!locations.includes(assignmentLocation)&&<option value={assignmentLocation} disabled>Previously selected location</option>}
+        {locations.map(location=><option value={location} key={location}>{location}</option>)}
+      </select></label>
+      <p aria-live="polite">Showing {visibleAssignments?.length??0} of {assignments.length} assignments</p>
+      {(assignmentView!=='all'||assignmentLocation)&&<button type="button" onClick={()=>changeAssignmentView('all','')}>Clear assignment filters</button>}
+      {assignments.length>0&&visibleAssignments?.length===0&&<p>No assignments match these filters.</p>}
+    </fieldset>}
+    {visibleAssignments?.map(row=><article key={row.coverageId} style={{paddingBlock:'1rem',borderBottom:'1px solid currentColor'}}>
       <h2>{row.service}: {row.role}</h2>
       <p>{row.date} at {row.time} · {row.location} · {row.status==='confirmed'?'Confirmed':'Awaiting confirmation'}</p>
       {row.status==='assigned'&&<button type="button" disabled={working||!!pending} onClick={()=>setPending({

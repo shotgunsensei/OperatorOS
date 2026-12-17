@@ -95,6 +95,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [announcement,setAnnouncement]=useState('');
   const [busy,setBusy]=useState(false);
   const [retryReady,setRetryReady]=useState(false);
+  const [receiptStatus,setReceiptStatus]=useState<Status|'all'>('all');
   const [routingFilter,setRoutingFilter]=useState<'unassigned'|'all'>('unassigned');
   const [returnConfirmed,setReturnConfirmed]=useState(false);
   const [returnRetry,setReturnRetry]=useState<ReturnDraft|null>(null);
@@ -155,6 +156,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         if(signal.aborted)return;
         unresolved.current=null;setRetryReady(false);residentForm.current?.reset();
         setOverview(current=>({...current,reports:[saved,...(current?.reports??[]).filter(row=>row.id!==saved.id)].slice(0,100)}));
+        setReceiptStatus('all');
         setAnnouncement('Private report received. Reference '+saved.id);
       } catch(problem) {
         if(!signal.aborted){
@@ -293,6 +295,10 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     });
   }
 
+  const reports=overview?.reports??[];
+  const matchesReceipt=(row:Receipt)=>receiptStatus==='all'||row.status===receiptStatus;
+  // Keep the same keyed row mounted while its follow-up form has focus or a draft.
+  const visibleReports=reports.filter(row=>matchesReceipt(row)||thread?.caseId===row.id);
   const closingWithNotes=reviewStatus==='closed'&&followups&&selected&&thread?.caseId===selected.id&&thread.notes.length>0;
   const mayConfirm=Boolean(closingWithNotes&&selected&&reviewedThread(selected,thread));
   return <section style={{display:'grid',gap:space.md}} aria-label="Private property case workspace">
@@ -332,8 +338,20 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       </form>
       <section style={card} aria-label="Your report receipts">
         <h2 style={{margin:0}}>Your report receipts</h2>
-        {!overview.reports?.length?<p>No report receipts to show.</p>:<ul style={{display:'grid',gap:space.sm,paddingInlineStart:20}}>
-          {overview.reports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
+        {reports.length>0&&<label style={label}>Receipt status
+          <select value={receiptStatus} disabled={busy||retryFollowup||retryReady} style={{minHeight:44,maxWidth:'100%'}}
+            onChange={event=>setReceiptStatus(event.currentTarget.value as Status|'all')}>
+            <option value="all">All statuses</option>
+            <option value="received">Received</option>
+            <option value="under_review">Under review</option>
+            <option value="closed">Closed</option>
+          </select>
+        </label>}
+        {!reports.length?<p>No report receipts to show.</p>:
+          !reports.some(matchesReceipt)&&<p role="status">No receipts match this status.</p>}
+        {visibleReports.length>0&&<ul style={{display:'grid',gap:space.sm,paddingInlineStart:20}}>
+          {visibleReports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
+            {!matchesReceipt(row)&&<p>Open follow-up kept visible</p>}
             <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}
             {followups&&<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup}
               onClick={()=>openFollowups(row.id)}>View follow-ups</button>}

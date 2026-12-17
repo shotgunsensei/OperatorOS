@@ -1,5 +1,6 @@
 import {test,expect, type Page} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 
@@ -166,9 +167,13 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      if(body.kind==='visit_invoice_evidence'){
        const invoice=rows.find(item=>item.id===body.data.invoiceId)!;
        expect(body.data.invoiceVersion).toBe(invoice.version);
+       const referenceDigest=createHash('sha256').update(JSON.stringify([
+         'pet-invoice-ref-v1',invoice.tenantId,String(body.data.externalReference).toLowerCase(),
+       ])).digest('hex');
        delete saved.data.externalReference;
        Object.assign(saved.data,{sequence:rows.filter(item=>item.kind==='visit_invoice_evidence'&&item.data.invoiceId===invoice.id).length,
-         invoiceRevision:invoice.data.invoiceRevision,invoiceTotalCents:invoice.data.totalCents,referenceDigest:'d'.repeat(64)});
+         invoiceRevision:invoice.data.invoiceRevision,invoiceTotalCents:invoice.data.totalCents,referenceDigest,
+         recordedAt:'2026-12-06T09:30:00.000Z'});
      }
      if(body.kind==='visit_invoice'){
        const visit=rows.find(item=>item.id===body.data.visitId)!;
@@ -1161,11 +1166,11 @@ test('Pet manager records linked historical invoice evidence and downloads a red
     row('invoice','visit_invoice','Approved sample','approved',{visitId:'private-visit',visitDate:'2026-12-01',invoiceRevision:1,
       petName:'PRIVATE pet name',lineLabel:'PRIVATE service description',quantity:1,unitCents:10000,subtotalCents:10000,discountCents:0,totalCents:10000}),
     row('original','visit_invoice_evidence','Earlier evidence','recorded',{invoiceId:'invoice',invoiceVersion:1,invoiceRevision:1,invoiceTotalCents:10000,
-      event:'payment',amountCents:6000,externalDate:'2026-12-02',sourcePaymentId:null,sequence:1,referenceDigest:'c'.repeat(64)}),
+      event:'payment',amountCents:6000,externalDate:'2026-12-02',sourcePaymentId:null,sequence:1,referenceDigest:'c'.repeat(64),externalEvidenceVerified:true}),
   ];
   const requests:unknown[]=[];
   page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith('/industry-operations'))requests.push(req.postDataJSON());});
-  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true,secure:true});
   const panel=page.getByLabel('Pet visit invoices');
   await panel.getByText('Visit invoices',{exact:true}).click();
   const evidence=panel.getByRole('region',{name:'Historical external invoice evidence'});
@@ -1835,7 +1840,8 @@ test('pet room planning report distinguishes reserved, turnaround and released s
     row('incomplete','pet_room','Room with incomplete evidence','available',{roomLabel:'Room with incomplete evidence',capacity:1,turnaroundMinutes:0}),
     appointment('booked','booked','09:00',30),appointment('arrived','arrived','09:25',20),
     appointment('completed','completed','09:40',30),appointment('cancelled','cancelled','09:15',30),
-    appointment('noshow','no_show','08:50',20),appointment('unknown','booked','unverified',20,'incomplete','another-pet')];
+    appointment('noshow','no_show','08:50',20),
+    {...appointment('unverified-link','completed','09:05',15,'incomplete','another-pet'),version:Number.NaN},appointment('unknown','booked','unverified',20,'incomplete','another-pet')];
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   const desk=page.getByLabel('Managed room usage report');
   await desk.getByText('Managed room usage',{exact:true}).click();
@@ -1858,7 +1864,17 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await expect(evidence.getByText(/Private staff identity|Private room report note|Private visit address/)).toHaveCount(0);
   const writes:string[]=[];
   page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
-  const petFilter=page.getByRole('region',{name:'Visit agenda'}).getByRole('combobox',{name:'Pet filter',exact:true});
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  const petFilter=agenda.getByRole('combobox',{name:'Pet filter',exact:true});
+  const search=agenda.getByRole('searchbox',{name:'Find a visit',exact:true});
+  // A search-only filter can hide the verified appointment, even after all
+  // structured filters are cleared.
+  await search.fill('unrelated day-care visit');
+  await expect(agenda.getByRole('article',{name:'Private fixture booking booked',exact:true})).toHaveCount(0);
+  await block.getByRole('button',{name:'Inspect in visit agenda'}).click();
+  await expect(search).toHaveValue('');
+  await expect(agenda.getByRole('article',{name:'Private fixture booking booked',exact:true})).toBeFocused();
+
   await petFilter.selectOption('another-pet');
   await block.getByRole('button',{name:'Inspect in visit agenda'}).click();
   await expect(petFilter).toHaveValue('');
@@ -1870,6 +1886,14 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await desk.getByLabel('Report room').selectOption('incomplete');
   await expect(evidence.getByRole('alert')).toHaveText(/Unverified room records: 1/);
   await expect(evidence.getByText(/seat-minutes not reserved/)).toHaveCount(0);
+  await search.fill('keep this filter');
+  await evidence.getByText('2027-06-10 · 15 scheduled · 0 turnaround',{exact:true}).click();
+  const incomplete=evidence.getByRole('article',{name:'Private fixture booking unverified-link room block'});
+  await expect(incomplete).toBeVisible();
+  await expect(incomplete.getByRole('button',{name:'Inspect in visit agenda'})).toHaveCount(0);
+  await expect(search).toHaveValue('keep this filter');
+  await expect(agenda.getByRole('article',{name:'Private fixture booking unverified-link',exact:true})).toHaveCount(0);
+  expect(writes).toEqual([]);
   await openFixture(page,'pet',records,{userId:'synthetic-staff',manager:false});
   await expect(page.getByLabel('Managed room usage report')).toHaveCount(0);
 });
