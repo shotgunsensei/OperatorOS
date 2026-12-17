@@ -221,7 +221,7 @@ test('consignment manager downloads one consignor’s outstanding and recorded s
   await page.getByRole('button',{name:'Open settlements for Apple Workshop'}).click();
   await expect(page.getByText('$9.30 owed across 1 visible sales')).toBeVisible();
   await expect(page.getByText('Birch stool')).toHaveCount(0);
-  const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download settlement summary'}).click()]);
+  const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download current settlement summary',exact:true}).click()]);
   const body=readFileSync((await file.path())!,'utf8');
   expect(body).toContain('OUTSTANDING: $9.30');
   expect(body).toContain('Stoneware mug');
@@ -230,7 +230,7 @@ test('consignment manager downloads one consignor’s outstanding and recorded s
   expect(body).not.toMatch(/Beech Workshop|Birch stool/);
   await page.getByLabel('Show settlements for').selectOption('');
   await expect(page.getByText('Birch stool')).toBeVisible();
-  await expect(page.getByRole('button',{name:'Download settlement summary'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Download current settlement summary',exact:true})).toHaveCount(0);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
