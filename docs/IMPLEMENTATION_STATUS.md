@@ -1,3 +1,8 @@
+## 2026-12-17 - Keep an unconfirmed Food Truck prep action in its lane
+
+- A prep worker stays in the current lane while a ready, recall or offline-review command awaits confirmation. The lane picker, lane refresh, station paging and queue view changes cannot dismiss the original command. A queue refresh remains available; retry is deliberate, on a fresh authorized lane, with the original command ID. Exact success or a definitive refusal releases the controls.
+- Evidence: routed 390px Chromium `food-kitchen-reconnect.spec.ts` 4/4; baseline failed because the lane picker remained enabled after a mismatched reply. The same-command retry and next-ticket focus passed. Scoped ESLint, `corepack pnpm --dir apps/web typecheck` and diff checks passed. No API, schema, payment or deployment change.
+
 ## 2026-12-17 - Church volunteer shortlist checks exact roster revisions
 
 - The volunteer shortlist shows eligibility only when the response matches every selected adult roster entry and revision. Changed selections or roster evidence withhold the earlier result and approval. Coordinators can run a fresh check; they still verify adulthood deliberately, and the existing server rechecks role coverage and volunteer eligibility before saving.

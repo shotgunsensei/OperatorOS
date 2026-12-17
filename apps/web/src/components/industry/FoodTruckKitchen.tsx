@@ -22,6 +22,7 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
   const [lobby,setLobby]=useState<Awaited<ReturnType<typeof api.kitchenLanes>>|null>(null);
   const [after,setAfter]=useState<string>();
   const [selected,setSelected]=useState('');
+  const [pendingLane,setPendingLane]=useState<string|null>(null);
   const [revision,setRevision]=useState(0);
   const [error,setError]=useState('');
   useEffect(()=>{
@@ -32,7 +33,9 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
     return ()=>c.abort();
   },[tenant,after,revision]);
   const active=lobby?.lanes.find(row=>key(row)===selected);
+  const laneLocked=pendingLane===tenant+':'+selected;
   const load=(cursor?:string)=>{
+    if(laneLocked)return;
     setAfter(cursor);setLobby(null);setSelected('');setError('');setRevision(v=>v+1);
   };
   return <section aria-label="Kitchen" style={panel}>
@@ -40,19 +43,21 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
     {error&&<p role="alert">{error}</p>}
     {!lobby&&!error&&<p role="status">Loading prep lanes…</p>}
     {lobby?.lanes.length===0&&<p>No prep lanes are available to your account on this page.</p>}
-    {lobby&&lobby.lanes.length>0&&<label>Prep lane<select style={input} value={active?selected:''} onChange={e=>setSelected(e.currentTarget.value)}>
+    {lobby&&lobby.lanes.length>0&&<label>Prep lane<select style={input} value={active?selected:''} disabled={laneLocked} onChange={e=>setSelected(e.currentTarget.value)}>
       <option value="">Choose a prep lane</option>
       {lobby.lanes.map(lane=><option key={key(lane)} value={key(lane)}>{lane.label} · {team(lane.lane)}</option>)}
     </select></label>}
+    {laneLocked&&<p role="status">Finish confirming the ticket action before changing prep lanes.</p>}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-      <button type="button" style={button} onClick={()=>load()}>Refresh prep lanes</button>
-      {lobby?.nextCursor&&<button type="button" style={button} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
+      <button type="button" style={button} disabled={laneLocked} onClick={()=>load()}>Refresh prep lanes</button>
+      {lobby?.nextCursor&&<button type="button" style={button} disabled={laneLocked} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
     </div>
-    {active&&<Queue key={tenant+':'+key(active)} tenant={tenant} active={active} canManage={canManage}/>}
+    {active&&<Queue key={tenant+':'+key(active)} tenant={tenant} active={active} canManage={canManage}
+      onPendingChange={locked=>setPendingLane(locked?tenant+':'+key(active):null)}/>}
   </section>;
 }
 
-function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;canManage:boolean}) {
+function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:FoodKitchenLane;canManage:boolean;onPendingChange:(locked:boolean)=>void}) {
   const [state,setState]=useState<FoodKitchenState>('active');
   const [allergyOnly,setAllergyOnly]=useState(false);
   const [ticketQuery,setTicketQuery]=useState('');
@@ -157,7 +162,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     if(!request)return;
     const actionGeneration=generation.current;
     const canAdvance=!!trigger&&(document.activeElement===trigger||document.activeElement===document.body);
-    writing.current=true;setBusy(true);setPending(request);setActionError('');setStatus('');
+    writing.current=true;onPendingChange(true);setBusy(true);setPending(request);setActionError('');setStatus('');
     try{
       const receipt=await api.actOnKitchenTicket(tenant,active.stationId,active.lane,request.ticket,request.command);
       const {ticket:{drawerId,orderId},command:{action,commandId,revision}}=request;
@@ -171,7 +176,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         // available for a deliberate, idempotent retry; never advance the lane.
         throw new Error('Mismatched kitchen action receipt');
       }
-      setPending(null);
+      setPending(null);onPendingChange(false);
       setStatus({
         ready:'Ticket marked ready.', recall:'Ticket returned to active prep.',
         'send-offline-to-prep':'Offline ticket sent to active prep.',
@@ -184,19 +189,19 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       const known=['KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT','KITCHEN_LANE_NOT_FOUND',
         'TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_MODULE_ACCESS_REQUIRED','TENANT_WRITE_ACCESS_REQUIRED'].includes(String(errorCode(e)));
       setActionError(known?responseText(e,'This action is no longer available.'):'Could not confirm the ticket change. Retry the original action.');
-      if(known){setPending(null);go(null);}
+      if(known){setPending(null);onPendingChange(false);go(null);}
     }finally{writing.current=false;setBusy(false);}
   }
   return <section aria-label={team(active.lane)+' queue'} style={panel}>
     <header><h3 style={{margin:0}}>{team(active.lane)} queue</h3><span>{active.label}</span></header>
     {canManage&&<PrepAssignment tenant={tenant} active={active}/>}
     <div role="group" aria-label="Ticket status" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-      <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} onClick={()=>pick('active')}>Active tickets</button>
-      <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} onClick={()=>pick('ready')}>Ready tickets</button>
-      <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} onClick={()=>pick('offline-review')}>Offline cash review</button>
+      <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} disabled={!!pending||busy} onClick={()=>pick('active')}>Active tickets</button>
+      <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} disabled={!!pending||busy} onClick={()=>pick('ready')}>Ready tickets</button>
+      <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} disabled={!!pending||busy} onClick={()=>pick('offline-review')}>Offline cash review</button>
     </div>
     {state==='active'&&currentView&&view&&<div>
-      <button type="button" style={button} aria-pressed={allergyOnly} onClick={()=>setAllergyOnly(value=>!value)}>
+      <button type="button" style={button} aria-pressed={allergyOnly} disabled={!!pending||busy} onClick={()=>setAllergyOnly(value=>!value)}>
         Show tickets with allergy notes
       </button>
       {showingAllergyNotes&&<>
@@ -258,8 +263,8 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       </button>}
     </article>)}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-      <button type="button" style={button} onClick={()=>go(null)}>{after?'Back to first page':'Refresh tickets'}</button>
-      {view?.next&&<button type="button" style={button} onClick={()=>go(view.next)}>Next tickets</button>}
+      <button type="button" style={button} onClick={()=>go(pending?after:null)}>{after&&!pending?'Back to first page':'Refresh tickets'}</button>
+      {view?.next&&<button type="button" style={button} disabled={!!pending||busy} onClick={()=>go(view.next)}>Next tickets</button>}
     </div>
   </section>;
 }

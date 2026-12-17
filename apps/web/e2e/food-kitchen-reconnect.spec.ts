@@ -22,7 +22,7 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
-    if(url.pathname===routePath+'kitchen')return route.fulfill({json:{lanes:[{stationId:station,label:'Downtown truck',lane:'hot'}],nextCursor:null}});
+    if(url.pathname===routePath+'kitchen')return route.fulfill({json:{lanes:[{stationId:station,label:'Downtown truck',lane:'hot'}],nextCursor:'more-stations'}});
     if(url.pathname===routePath+station+'/kitchen/hot'){
       const basis=version;
       if(connectedAgain){started++;await held;}
@@ -62,6 +62,12 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await expect(queue.getByText('Ticket marked ready.')).toHaveCount(0);
   await expect(queue.getByRole('heading',{name:'Ticket 222222',exact:true})).toHaveCount(0);
   await expect(queue.getByRole('button',{name:'Mark ready'})).toBeDisabled();
+  const kitchen=page.getByRole('region',{name:'Kitchen',exact:true});
+  await expect(kitchen.getByLabel('Prep lane')).toBeDisabled();
+  await expect(kitchen.getByRole('button',{name:'Refresh prep lanes'})).toBeDisabled();
+  await expect(kitchen.getByRole('button',{name:'More stations'})).toBeDisabled();
+  await expect(kitchen.getByText('Finish confirming the ticket action before changing prep lanes.')).toBeVisible();
+  await expect(queue.getByRole('button',{name:'Ready tickets'})).toBeDisabled();
   expect(writes).toHaveLength(1);
   await queue.getByRole('button',{name:'Retry ticket action',exact:true}).click();
   await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
@@ -70,6 +76,7 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   const lanePicker=page.getByLabel('Prep lane');
   try{
     await expect.poll(()=>savedReady).toBe(2);
+    await expect(lanePicker).toBeEnabled();
     await lanePicker.focus();
     await expect(lanePicker).toBeFocused();
     await expect(queue.getByRole('button',{name:'Mark ready'})).toHaveCount(0);

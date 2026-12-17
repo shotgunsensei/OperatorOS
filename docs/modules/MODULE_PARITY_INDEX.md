@@ -42,6 +42,10 @@ PW-03 stays partial. An assigned worker who receives a definitive refusal can re
 
 - In the manager's cycle-count workflow, invalid references are caught before submission with an example and a focused field. The corrected normalized reference is submitted once with the original observed items. Four focused phone tests passed for the existing workflow; no scope expansion or deployment claimed.
 
+## 2026-12-17 - Food Truck kitchen confirmation continuity
+
+- FT-12 partial: the lane and status controls stay pinned while an exact prep command awaits confirmation. Four routed phone tests passed; existing signed authorization and server idempotency are unchanged. This is not live or physical-device acceptance.
+
 ## 2026-12-16 - Food Truck local kitchen item discovery
 
 - FT-12 kitchen workflow: scoped active-page item/variant lookup is integrated in the existing lane and verified on a 390px routed fixture (including allergy-note composition and full ticket display). It is not a multi-lane count or an allergy inference, and it does not write changes. Hosted and live acceptance are separate.
