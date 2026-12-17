@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useState,type FormEvent} from 'react';
+import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import ConsignmentDrawerRecount from './ConsignmentDrawerRecount';
@@ -27,6 +27,11 @@ function isExactReview(review:Review|null,close:Closed){
     Object.hasOwn(reasons,review.outcome)&&typeof review.reason==='string'&&review.reason.length>=8&&
     typeof review.reference==='string'&&/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(review.reference)&&
     typeof review.reviewedOn==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(review.reviewedOn);
+}
+function drawerReviewStatus(record:Record){
+  if(!record.closed)return 'unverified';
+  if(!record.review)return 'pending';
+  return isExactReview(record.review,record.closed)?'reviewed':'unverified';
 }
 async function request<T>(tenantId:string,tail:string,options:RequestInit={}){
   if(getActiveTenantId()!==tenantId)throw new Error('Reselect the shop before reviewing a closed drawer.');
@@ -90,6 +95,14 @@ export default function ConsignmentDrawerReview({tenantId,canEdit}:{tenantId:str
 }
 function DrawerReviewDesk({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
   const [page,setPage]=useState<Page>(),[offset,setOffset]=useState(0),[refresh,setRefresh]=useState(0),[error,setError]=useState('');
+  const [shiftDate,setShiftDate]=useState(''),[status,setStatus]=useState('all');
+  const shiftDateInput=useRef<HTMLInputElement>(null);
+  const statusId=useId();
+  const filtered=!!shiftDate||status!=='all';
+  function matches(record:Record){
+    return (!shiftDate||record.closed?.shiftOn===shiftDate)&&(status==='all'||drawerReviewStatus(record)===status);
+  }
+  const matchCount=page?.records.filter(matches).length??0;
   useEffect(()=>{
     const ctl=new AbortController();
     setError('');setPage(undefined);
@@ -105,9 +118,35 @@ function DrawerReviewDesk({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
     <button type="button" style={buttonStyles.secondary} onClick={()=>setRefresh(n=>n+1)}>Reload drawer discrepancies</button>
     {error&&<p role="alert">{error}</p>}
     {!page&&!error&&<p role="status">Reading sealed drawer counts.</p>}
+    {page&&page.records.length>0&&<fieldset style={{...panel,margin:0}}>
+      <legend>Find a sealed drawer</legend>
+      <label style={{display:'grid',gap:space.xs}}>Shift date (UTC)
+        <input ref={shiftDateInput} type="date" value={shiftDate} onChange={event=>setShiftDate(event.target.value)} style={{minWidth:0,maxWidth:'100%'}}/>
+      </label>
+      <div style={{display:'grid',gap:space.xs}}>
+        <label htmlFor={statusId}>Drawer review status</label>
+        <select id={statusId} value={status} onChange={event=>setStatus(event.target.value)} style={{minWidth:0,maxWidth:'100%'}}>
+          <option value="all">All statuses</option><option value="pending">Awaiting manager review</option>
+          <option value="reviewed">Verified manager review</option><option value="unverified">Unverified evidence</option>
+        </select>
+      </div>
+      <small>Filters narrow this loaded page only.</small>
+      {filtered&&<button type="button" style={buttonStyles.secondary} onClick={()=>{
+        setShiftDate('');setStatus('all');shiftDateInput.current?.focus();
+      }}>Clear drawer filters</button>}
+      {filtered&&<p role="status">{matchCount
+        ?`${matchCount} of ${page.records.length} loaded drawer discrepancies match.`
+        :'No loaded drawer discrepancies match these filters.'}</p>}
+    </fieldset>}
     {page&&!page.records.length&&<p>No discrepancies on this page.</p>}
-    {page?.records.map(record=><ReviewCard key={record.id+':'+record.closed?.version+':'+record.closed?.receiptDigest} record={record} canEdit={canEdit} tenantId={tenantId}
-      onSaved={review=>setPage(current=>current?{...current,records:current.records.map(row=>row.id===record.id?{...row,review,canReview:false}:row)}:current)}/>)}
+    {page?.records.map(record=><div hidden={!matches(record)} key={record.id+':'+record.closed?.version+':'+record.closed?.receiptDigest}>
+      <ReviewCard record={record} canEdit={canEdit} tenantId={tenantId}
+        onSaved={review=>{
+          setPage(current=>current?{...current,records:current.records.map(row=>row.id===record.id?{...row,review,canReview:false}:row)}:current);
+          // Keep the newly verified evidence visible if the current filter was pending.
+          setStatus(current=>current==='pending'?'all':current);
+        }}/>
+    </div>)}
     <div>
       {offset>0&&<button type="button" style={buttonStyles.secondary} onClick={()=>setOffset(n=>Math.max(0,n-25))}>Previous counts</button>}{' '}
       {page?.nextOffset!=null&&<button type="button" style={buttonStyles.secondary} onClick={()=>setOffset(page.nextOffset??0)}>Next counts</button>}
