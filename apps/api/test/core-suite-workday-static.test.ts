@@ -40,3 +40,11 @@ test('workday presentation has one clear action, accessible states, and no risky
     assert.ok(!combined.toLowerCase().includes(unsafeClaim), unsafeClaim);
   }
 });
+
+test('TradeFlowKit puts one dashboard workday in focus order before the shell hero and help', () => {
+  const shell = read('apps/web/src/components/module-application-shell/ModuleApplicationShell.tsx');
+  const trade = read('apps/web/src/components/module-shells/TradeFlowKitShell.tsx');
+  assert.match(shell, /effectiveState === 'ready' && props\.primaryContent[\s\S]*hero && <div[\s\S]*<ModulePageGuide/);
+  assert.match(trade, /primaryContent=\{route\.screen === 'dashboard' && hasTenantContext && adapter\.tenantId[\s\S]*?<TradeFlowKitOperations[^>]*view="dashboard"/);
+  assert.equal([...trade.matchAll(/view="dashboard"/g)].length, 1);
+});
