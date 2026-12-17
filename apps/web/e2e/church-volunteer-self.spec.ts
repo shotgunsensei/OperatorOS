@@ -6,12 +6,17 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Volunteer phone page retries exact receipt after committed response is lost',async({page})=>{
+test('Volunteer phone filters exact service dates and keeps retry tied to the original response',async({page})=>{
   const origin='http://127.0.0.1:41892',tenant='church-volunteer-fixture';
   const path='/api/modules/church-ops/industry-operations/volunteer-self';
   const audits:unknown[]=[];
+  let scheduleReads=0;
   const row={coverageId:'97e994c7-293e-40e9-b9d9-6d29c919a4fc',coverageVersion:2,serviceVersion:1,role:'Sound',
     service:'Sunday',date:'2027-12-05',time:'09:00',location:'Sanctuary',status:'assigned'};
+  const alternatives=[
+    {...row,coverageId:'other-confirmed',date:'2027-12-12',location:'Sanctuary Annex',status:'confirmed'},
+    {...row,coverageId:'other-assigned',date:'2027-12-19',location:'Sanctuary Annex'},
+  ];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -26,7 +31,10 @@ test('Volunteer phone page retries exact receipt after committed response is los
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     expect(route.request().headers()['x-tenant-id']).toBe(tenant);
-    if(url.pathname===path)return route.fulfill({json:{assignments:audits.length?[{...row,status:'confirmed',coverageVersion:3}]:[row]}});
+    if(url.pathname===path){
+      scheduleReads++;
+      return route.fulfill({json:{assignments:[audits.length?{...row,status:'confirmed',coverageVersion:3}:row,...alternatives]}});
+    }
     if(url.pathname===path+'/respond'){
       audits.push(route.request().postDataJSON());
       if(audits.length===1)return route.abort();
@@ -40,14 +48,41 @@ test('Volunteer phone page retries exact receipt after committed response is los
   await page.goto(origin);
   await page.addScriptTag({content:js.text});
   await page.getByRole('button',{name:'Load my assignments'}).click();
+  const status=page.getByRole('combobox',{name:'Assignment status'});
+  const location=page.getByRole('combobox',{name:'Assignment location'});
+  await expect(page.getByText('Showing 3 of 3 assignments')).toBeVisible();
+  await status.selectOption('assigned');
+  await expect(page.getByText('2027-12-12',{exact:false})).toHaveCount(0);
+  await location.selectOption('Sanctuary');
+  await expect(page.getByText('2027-12-05',{exact:false})).toBeVisible();
+  await expect(page.getByText('2027-12-19',{exact:false})).toHaveCount(0);
+  await status.selectOption('confirmed');
+  await expect(page.getByText('No assignments match these filters.')).toBeVisible();
+  await page.getByRole('button',{name:'Clear assignment filters'}).click();
+  await expect(page.getByText('Showing 3 of 3 assignments')).toBeVisible();
+  expect(scheduleReads).toBe(1);
+  expect(audits).toHaveLength(0);
+  await location.selectOption('Sanctuary');
+  await status.selectOption('assigned');
   await expect(page.getByRole('heading',{name:'Sunday: Sound'})).toBeVisible();
   await page.getByRole('button',{name:'Review acceptance'}).click();
+  await expect(status).toBeDisabled();
   await page.getByRole('button',{name:'Confirm acceptance'}).click();
   await expect(page.getByRole('alert')).toContainText('Retry this same response');
   await expect(page.getByRole('button',{name:'Load my assignments'})).toBeDisabled();
+  await expect(location).toBeDisabled();
   await page.getByRole('button',{name:'Retry same response'}).click();
   await expect(page.getByRole('status')).toContainText('Receipt: one-receipt');
+  await expect(page.getByText('No assignments match these filters.')).toBeVisible();
+  expect(scheduleReads).toBe(2);
+  await status.selectOption('confirmed');
   await expect(page.getByText('2027-12-05 at 09:00 · Sanctuary · Confirmed')).toBeVisible();
   expect(audits).toHaveLength(2);
   expect(audits[0]).toEqual(audits[1]);
+  expect(audits[0]).toMatchObject({coverageId:row.coverageId,coverageVersion:2,serviceVersion:1,response:'accept'});
+  await page.evaluate(()=>dispatchEvent(new StorageEvent('storage',{key:'activeTenantId'})));
+  await expect(status).toHaveCount(0);
+  await expect(page.getByRole('alert')).toContainText('Organization changed');
+  await page.getByRole('button',{name:'Load my assignments'}).click();
+  await expect(page.getByText('Showing 3 of 3 assignments')).toBeVisible();
 });
