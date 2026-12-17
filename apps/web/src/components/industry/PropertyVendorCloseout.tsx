@@ -20,7 +20,11 @@ type Review={id:string;jobId:string;quoteReference:string;quoteCents:number;quot
   invoiceCents:number|null;invoiceAt:string|null;varianceReason:string|null;varianceCents:number|null;approvedAt:string|null;digest:string;
   state:'quoted'|'invoice_recorded'|'reviewed'};
 type Snapshot={review:Review;workAccepted:boolean;canReview:boolean;internalCostReview?:VendorCostReview|null};
-type Draft={id:string;path:string;body:unknown;kind:'quote'|'invoice'|'confirm'};
+type ConfirmDraft={id:string;path:string;jobId:string;body:{digest:string;internalOnlyConfirmed:true};kind:'confirm'};
+type Draft=ConfirmDraft|{id:string;path:string;body:unknown;kind:'quote'|'invoice'};
+const confirms=(record:Review|undefined,draft:ConfirmDraft)=>record?.id===draft.id&&record.jobId===draft.jobId&&
+  record.digest===draft.body.digest&&record.state==='reviewed'&&typeof record.approvedAt==='string'&&Number.isFinite(Date.parse(record.approvedAt));
+const reviewRecorded='Independent internal review recorded. No funds were moved.';
 const messages:Record<number,string>={400:'Check the references and exact dollar amounts.',401:'Sign in again.',
   403:'Current HOA manager access is required.',404:'This work or review is no longer available.',
   409:'This entry changed, is incomplete, or requires an independent manager. Reload the closeout before trying again.'};
@@ -51,6 +55,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [retry,setRetry]=useState<Draft|null>(null);
+  const [mayResendReview,setMayResendReview]=useState(false);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Draft|null>(null);
   const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
@@ -71,27 +76,39 @@ function Desk({tenantId}:{tenantId:string}){
     if(!signal.aborted){setJobs(choices.jobs);setReviews(existing.reviews);}
   }),[run,tenantId]);
   useEffect(()=>{loadOverview();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[loadOverview]);
-  async function open(id:string,signal:AbortSignal){
+  async function open(id:string,signal:AbortSignal,jobId?:string){
     const read=await request<Snapshot>(tenantId,ref(id),signal);
-    if(!signal.aborted){setSnapshot(read);setActual('');}
+    if(signal.aborted)return;
+    if(read?.review?.id!==id||(jobId&&read.review.jobId!==jobId)){
+      setError('Could not verify this exact closeout record.');
+      return;
+    }
+    setSnapshot(read);setActual('');
   }
   function choose(id:string){
     if(pending.current)return;
     setSnapshot(null);setActual('');
-    if(id)void run(signal=>open(id,signal));
+    if(id)void run(signal=>open(id,signal,reviews.find(item=>item.id===id)?.jobId));
   }
   function save(draft:Draft){
-    pending.current=draft;
+    pending.current=draft;setMayResendReview(false);
     void run(async signal=>{
       let record:Review;
       try{
         record=await request<Review>(tenantId,draft.path,signal,draft.body);
+        if(draft.kind==='confirm'&&!confirms(record,draft))throw new Error('Closeout confirmation did not match');
       }catch(cause){
         if(!signal.aborted){
           if(cause instanceof CloseoutError&&[400,401,403,404,409].includes(cause.status)){
             pending.current=null;setRetry(null);
             if([404,409].includes(cause.status)&&draft.kind!=='quote')setSnapshot(null);
-          }else setRetry(draft);
+          }else{
+            setRetry(draft);
+            if(draft.kind==='confirm'){
+              setError('The review response was not confirmed. Check the saved record before retrying.');
+              return;
+            }
+          }
         }
         throw cause;
       }
@@ -99,8 +116,8 @@ function Desk({tenantId}:{tenantId:string}){
       pending.current=null;setRetry(null);setSnapshot(null);
       setReviews(list=>list.some(item=>item.id===record.id)?list.map(item=>item.id===record.id?record:item):[record,...list].slice(0,100));
       setJobs(list=>list.filter(job=>job.id!==record.jobId));
-      setNotice(draft.kind==='quote'?'Quote saved.':draft.kind==='invoice'?'Exact invoice amount recorded.':'Independent internal review recorded. No funds were moved.');
-      await open(draft.id,signal);
+      setNotice(draft.kind==='quote'?'Quote saved.':draft.kind==='invoice'?'Exact invoice amount recorded.':reviewRecorded);
+      await open(draft.id,signal,record.jobId);
     });
   }
   function quote(event:FormEvent<HTMLFormElement>){
@@ -121,7 +138,28 @@ function Desk({tenantId}:{tenantId:string}){
   function confirm(event:FormEvent<HTMLFormElement>,review:Review){
     event.preventDefault();
     if(pending.current||!snapshot?.canReview||new FormData(event.currentTarget).get('internal')!=='on')return;
-    save({id:review.id,path:ref(review.id)+'/confirm',kind:'confirm',body:{digest:review.digest,internalOnlyConfirmed:true}});
+    save({id:review.id,jobId:review.jobId,path:ref(review.id)+'/confirm',kind:'confirm',
+      body:{digest:review.digest,internalOnlyConfirmed:true}});
+  }
+  function checkSavedReview(draft:ConfirmDraft){
+    setMayResendReview(false);
+    void run(async signal=>{
+      const fresh=await request<Snapshot>(tenantId,ref(draft.id),signal);
+      if(signal.aborted||pending.current!==draft)return;
+      const record=fresh?.review;
+      if(!record||record.id!==draft.id||record.jobId!==draft.jobId||record.digest!==draft.body.digest){
+        setError('Could not verify this exact internal review. No review was resent.');
+        return;
+      }
+      if(confirms(record,draft)){
+        pending.current=null;setRetry(null);setSnapshot(fresh);setActual('');
+        setReviews(list=>list.map(item=>item.id===record.id?record:item));
+        setNotice(reviewRecorded);
+      }else if(record.state==='invoice_recorded'&&record.approvedAt===null&&fresh.canReview&&fresh.workAccepted){
+        setMayResendReview(true);
+        setNotice('This exact review is still unrecorded. You can choose to retry the same review.');
+      }else setError('Could not verify this exact internal review. No review was resent.');
+    });
   }
   const review=snapshot?.review;
   const locked=busy||Boolean(retry);
@@ -136,7 +174,7 @@ function Desk({tenantId}:{tenantId:string}){
       if(signal.aborted||getActiveTenantId()!==tenantId)return;
       const packet=fresh.internalCostReview;
       if(!packet||packet.reviewId!==review.id||packet.jobId!==review.jobId||packet.sourceDigest!==review.digest||packet.sourceSeal!==pinned.sourceSeal){
-        setSnapshot(fresh);
+        setSnapshot(fresh?.review?.id===review.id&&fresh.review.jobId===review.jobId?fresh:null);
         setError('The exact reviewed work evidence is no longer available. Nothing was downloaded.');
         return;
       }
@@ -156,7 +194,9 @@ function Desk({tenantId}:{tenantId:string}){
     <p>Compare internal evidence only. No payment, accounting entry, or vendor notice results from this review.</p>
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={loadOverview}>Refresh closeout list</button>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
+    {retry?.kind==='confirm'&&<button type="button" style={buttonStyles.primary} disabled={busy}
+      onClick={()=>checkSavedReview(retry)}>Check saved internal review</button>}
+    {retry&&(retry.kind!=='confirm'||mayResendReview)&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
       Retry the same {retry.kind==='confirm'?'review':retry.kind}
     </button>}
     <form style={card} onSubmit={quote}>

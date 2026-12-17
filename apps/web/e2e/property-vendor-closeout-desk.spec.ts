@@ -55,7 +55,7 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
   let accepted=false;
   let independent=false;
   let approved=0;
-  let withheld=false,overviewReads=0;
+  let withheld=false,overviewReads=0,wrongReview=false;
   const earlier={id:randomUUID(),jobId:randomUUID(),quoteReference:"Previously reviewed quote",state:"reviewed"};
   await installBundle(context,({path,method,body,headers})=>{
     expect(headers['x-tenant-id']).toBe(tenantId);
@@ -80,9 +80,9 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
       expect(body).toEqual({digest:'b'.repeat(64),internalOnlyConfirmed:true});
       approved++;
       view={...view,state:'reviewed',approvedAt:'2026-12-13T04:30:00.000Z'};
-      return {status:200,body:view};
+      return {status:0,abort:true};
     }
-    if(method==='GET'&&view&&path==='/'+view.id)return {status:200,body:{review:view,
+    if(method==='GET'&&view&&path==='/'+view.id)return {status:200,body:{review:wrongReview?{...view,jobId:randomUUID()}:view,
       workAccepted:accepted,canReview:independent&&view.state==='invoice_recorded',
       internalCostReview:!withheld&&view.state==='reviewed'?{reviewId:view.id,jobId,quoteCents:10001,invoiceCents:10789,
         varianceCents:788,reviewedAt:view.approvedAt,sourceDigest:view.digest,sourceSeal:'c'.repeat(64)}:null}};
@@ -119,6 +119,16 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
   await expect(page.getByText('The open closeout stays visible.')).toBeVisible();
   expect(approved).toBe(0);
   await page.getByRole('button',{name:'Confirm internal review',exact:true}).click();
+  const check=page.getByRole('button',{name:'Check saved internal review',exact:true});
+  await expect(check).toBeVisible({timeout:3000});
+  await expect(page.getByRole('button',{name:'Retry the same review',exact:true})).toHaveCount(0);
+  wrongReview=true;
+  await check.click();
+  await expect(page.getByRole('alert')).toContainText('Could not verify this exact internal review.');
+  await expect(page.getByRole('button',{name:'Download printable work-cost review',exact:true})).toHaveCount(0);
+  expect(approved).toBe(1);
+  wrongReview=false;
+  await check.click();
   await expect(page.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Internally reviewed',exact:true})).toBeVisible();
   expect(approved).toBe(1);
@@ -138,4 +148,40 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
   await expect(page.getByRole('alert')).toContainText('Nothing was downloaded.');
   await expect(handoff).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px retries only after a current read confirms the same internal review is unrecorded',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const record={id:randomUUID(),jobId:randomUUID(),quoteReference:'Synthetic original quote',quoteCents:10001,
+    invoiceReference:'Synthetic invoice',invoiceCents:10001,varianceCents:0,varianceReason:null,
+    digest:'d'.repeat(64),state:'invoice_recorded',approvedAt:null};
+  let reviewed=false;
+  const puts:unknown[]=[];
+  await installBundle(context,({path,method,body})=>{
+    if(path==='/work-options')return {status:200,body:{jobs:[]}};
+    if(path==='')return {status:200,body:{reviews:[record]}};
+    const view=()=>reviewed?{...record,state:'reviewed',approvedAt:'2026-12-13T04:30:00.000Z'}:record;
+    if(path==='/'+record.id&&method==='GET')return {status:200,body:{review:view(),workAccepted:true,canReview:!reviewed}};
+    if(path==='/'+record.id+'/confirm'&&method==='PUT'){
+      puts.push(body);
+      if(puts.length===1)return {status:0,abort:true};
+      reviewed=true;
+      return {status:200,body:view()};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption(record.id);
+  await page.getByRole('checkbox',{name:/I independently verified/}).check();
+  await page.getByRole('button',{name:'Confirm internal review',exact:true}).click();
+  const check=page.getByRole('button',{name:'Check saved internal review',exact:true});
+  const resend=page.getByRole('button',{name:'Retry the same review',exact:true});
+  await expect(check).toBeVisible();
+  await expect(resend).toHaveCount(0);
+  await check.click();
+  await expect(resend).toBeVisible();
+  expect(puts).toEqual([{digest:record.digest,internalOnlyConfirmed:true}]);
+  await resend.click();
+  await expect(page.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
+  expect(puts).toEqual([{digest:record.digest,internalOnlyConfirmed:true},{digest:record.digest,internalOnlyConfirmed:true}]);
 });
