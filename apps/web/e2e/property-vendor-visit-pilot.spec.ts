@@ -1,0 +1,92 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:48003';
+const planId=randomUUID();
+const root='/api/modules/hoa-property-management';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyVendorOfferDesk from './PropertyVendorOfferDesk';
+      createRoot(document.getElementById('root')!).render(<PropertyVendorOfferDesk tenantId={${JSON.stringify(tenantId)}} mode="manager"/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root+'/vendor-offers/management')access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+
+
+test('selected 390px offer shows true prerequisites, records hold, and proposes without booking',async({context,page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),offerHash='a'.repeat(64),holdHash='b'.repeat(64),zoneHash='c'.repeat(64);
+ const hold={holdHash},zone={zone:'UTC',zoneHash};
+ let holding=false,exposeProposal=false;
+ let proposal:Record<string,unknown>|null=null;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/vendor-offers/management')return {status:200,body:{jobs:[{id:planId,offerStatus:'acknowledged',state:'dispatched'}],vendors:[]}};
+  if(path==='/vendor-offers/management/'+planId)return {status:200,body:{id:planId,vendorId:null,instructions:'Inspect shared exterior latch.',history:[],canReassign:false,revision:1,declineHash:null}};
+  if(path==='/vendor-visit-handoff/'+planId&&method==='GET')return {status:200,body:{acceptedOffer:{unitId,offerHash,hold:holding?hold:null,unitZone:zone}}};
+  if(path==='/vendor-visit-handoff/'+planId+'/hold'&&method==='PUT'){
+   expect(body).toEqual({offerHash,internalHoldConfirmed:true});holding=true;return {status:201,body:hold};
+  }
+  if(path==='/vendor-visit-proposals/'+planId&&method==='GET'){
+   exposeProposal=holding;
+   return {status:200,body:{source:holding?{offerHash,holdHash,...zone}:null,current:proposal,history:proposal?[proposal]:[],priorHash:proposal?.proposalHash??null}};
+  }
+  if(path.startsWith('/vendor-visit-proposals/'+planId+'/proposals/')&&method==='PUT'){
+   expect(exposeProposal).toBe(true);
+   expect(body).toMatchObject({offerHash,holdHash,zoneHash,internalOnlyConfirmed:true});
+   proposal={...(body as Record<string,unknown>),id:path.split('/').at(-1),zone:'UTC',revision:1,proposalHash:'d'.repeat(64)};
+   return {status:201,body:proposal};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await expect(page.getByRole('heading',{name:'Internal vendor visit planning'})).toHaveCount(0);
+ await page.getByRole('combobox',{name:'Open offer routing record'}).selectOption(planId);
+ await expect(page.getByText(/Scheduling hold missing/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Record proposed window'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Record internal scheduling hold'}).click();
+ await expect(page.getByText(/Scheduling hold recorded/)).toBeVisible();
+ await page.getByLabel('Local start').fill('2027-01-04T09:00');
+ await page.getByLabel('Local end').fill('2027-01-04T10:00');
+ await page.getByRole('checkbox',{name:'Record this as an internal proposal only.'}).check();
+ await page.getByRole('button',{name:'Record proposed window'}).click();
+ await expect(page.getByText('Internal proposal version 1 saved. No visit was booked.')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
