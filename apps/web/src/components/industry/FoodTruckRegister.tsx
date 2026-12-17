@@ -484,6 +484,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const searchBox=useRef<HTMLInputElement>(null);
   const quickPickHint=useId();
   const [quickPickMenu,setQuickPickMenu]=useState<string|null>(null);
+  const [availableMenu,setAvailableMenu]=useState<string|null>(null);
   const [quickPickStatus,setQuickPickStatus]=useState('');
   const [channel,setChannel]=useState<FoodRegisterOrderInput['channel']>('walk-up');
   const [note,setNote]=useState('');
@@ -840,7 +841,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const term=search.trim().toLowerCase();
   const hasQuickPicks=menu?.definition.items.some(item=>item.quickPickBadge);
   const quickPicksOnly=Boolean(hasQuickPicks&&quickPickMenu===menu?.id);
+  const availableOnly=Boolean(menu&&availableMenu===menu.id);
   const matching=menu?.definition.items.filter(item=>(!quickPicksOnly||item.quickPickBadge)&&
+    (!availableOnly||!soldOut.has(item.id))&&
     (item.name.toLowerCase().includes(term)||(item.quickPickBadge&&quickPickName(item.quickPickBadge).toLowerCase()===term)))??[];
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
@@ -926,18 +929,24 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     </div>}
     {composing&&menu&&<div style={{display:'grid',gap:12}}>
       <h3 style={{margin:0}}>{menu.definition.label}</h3>
-      {hasQuickPicks&&<div role="group" aria-label="Register menu view" style={row}>
-        <button type="button" style={quickPicksOnly?button:primary} aria-pressed={!quickPicksOnly}
-          onClick={()=>{setQuickPickMenu(null);setQuickPickStatus('');}}>All menu items</button>
-        <button type="button" style={quickPicksOnly?primary:button} aria-pressed={quickPicksOnly}
-          onClick={()=>{setQuickPickMenu(menu.id);setQuickPickStatus('');}}>Quick picks only</button>
-      </div>}
+      <div role="group" aria-label="Register menu view" style={row}>
+        {hasQuickPicks&&<>
+          <button type="button" style={quickPicksOnly?button:primary} aria-pressed={!quickPicksOnly}
+            onClick={()=>{setQuickPickMenu(null);setQuickPickStatus('');}}>All menu items</button>
+          <button type="button" style={quickPicksOnly?primary:button} aria-pressed={quickPicksOnly}
+            onClick={()=>{setQuickPickMenu(menu.id);setQuickPickStatus('');}}>Quick picks only</button>
+        </>}
+        <button type="button" style={availableOnly?primary:button} aria-pressed={availableOnly}
+          onClick={()=>{setAvailableMenu(availableOnly?null:menu.id);setQuickPickStatus('');}}>Show available items only</button>
+      </div>
       <label>Find a menu item<input ref={searchBox} style={input} type="search" value={search}
         aria-describedby={keypadEnabled?quickPickHint:undefined} onKeyDown={pickFromKeyboard}
         onChange={e=>{setSearch(e.target.value);setQuickPickStatus('');}}/></label>
       {keypadEnabled&&<p id={quickPickHint} style={{margin:0}}>With a keyboard, type a quick pick number or letter here and press Enter.</p>}
       {quickPickStatus&&<p role="status" style={{margin:0}}>{quickPickStatus}</p>}
-      {!sorted.length&&<p>{quickPicksOnly?'No matching quick picks. Show all items to search the full menu.':'No matching items.'}</p>}
+      {availableOnly&&<p style={{margin:0}}>Hides items marked sold out. It doesn’t change your ticket.</p>}
+      {!sorted.length&&<p>{availableOnly?(quickPicksOnly?'No available quick picks match.':'No available menu items match.'):
+        quickPicksOnly?'No matching quick picks. Show all items to search the full menu.':'No matching items.'}</p>}
       <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}}
         aria-label={item.quickPickBadge?['Quick pick '+quickPickName(item.quickPickBadge),item.name,
           soldOut.has(item.id)?'Sold out':null,(item.variants.length>1?'From ':'')+usd(Math.min(...item.variants.map(v=>v.priceCents)))].filter(Boolean).join(' · '):undefined}
