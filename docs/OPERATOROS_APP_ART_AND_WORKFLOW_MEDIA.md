@@ -14,3 +14,7 @@ From `apps/web`, run `pnpm exec playwright test -c playwright.tradeflowkit-workd
 ### CallCommand receptionist rehearsal
 - `choose-scenario.webp` (358 × 108) and `read-transcript.webp` (358 × 279) are real 390px Chromium crops of the fictional **After-hours answering** scenario, from the isolated voice rehearsal Playwright fixture at `a4c4e1e2f5189f3f6d9a91d94c660bac0814ec53`. The first crops the preset group; the second crops the numbered route, transcript toggle and sample transcript. No production account, number, call or provider data is present.
 - The guide is optional and closed on entry. It inserts local screenshot URLs only while open; the visible captions contain the steps independently.
+
+### OutCall callback rehearsal
+- `simulated-ring.webp` (358 × 112) and `end-rehearsal.webp` (358 × 90) are 390px Chromium crops of the synthetic verified-self component fixture at `e0c2a695f19f5b99bf044de0edbc28262d585c72`. They show the simulated ring controls and confirmed practice cancellation beside the existing verification entry point. The fixture uses no real account, phone number, call or provider data.
+- The two local WebP crops load only inside OutCall’s optional guide while expanded; CallCommand retains its own assets. Captions work independently, and the guide never changes verification or routes a call.

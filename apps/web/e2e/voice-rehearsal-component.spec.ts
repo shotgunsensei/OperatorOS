@@ -91,3 +91,53 @@ test('CallCommand optional two-step guide has no network before opening and work
   await expect(toggle).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('OutCall guide waits for keyboard opening and uses only its own media', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mediaRequests: string[] = [];
+  const origin = 'http://localhost:55497';
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin && url.pathname === '/') {
+      return route.fulfill({ body: '<html></html>', contentType: 'text/html' });
+    }
+    if (url.origin === origin && /^\/media\/operatoros\/workflows\/(callcommand|outcall)\/[\w-]+\.webp$/.test(url.pathname)) {
+      mediaRequests.push(url.pathname);
+      return route.fulfill({ path: resolve(import.meta.dirname, '..', 'public', url.pathname.slice(1)), contentType: 'image/webp' });
+    }
+    return route.abort();
+  });
+  await page.goto(origin);
+  await page.setContent('<main id="root" style="max-width:100%;color:white;background:#14161d;font:16px system-ui"></main>');
+  await page.addStyleTag({ content: compiled.outputFiles!.find(file => file.path.endsWith('.css'))!.text });
+  await page.addScriptTag({ content: compiled.outputFiles!.find(file => file.path.endsWith('.js'))!.text });
+
+  const callcommand = page.getByRole('region', { name: 'Rehearse your first call' });
+  const outcall = page.getByRole('region', { name: 'Rehearse a private callback' }).first();
+  const guide = outcall.locator('details').filter({ hasText: 'Show me the callback rehearsal' });
+  const summary = guide.locator('summary');
+  await expect(summary).toBeVisible({ timeout: 2500 });
+  await expect(guide).toHaveJSProperty('open', false);
+  await expect(page.locator('img')).toHaveCount(0);
+  expect(mediaRequests).toEqual([]);
+
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(guide).toHaveJSProperty('open', true);
+  await expect(guide.getByText('Synthetic example only.', { exact: false })).toBeVisible();
+  await expect(guide.getByText('Select Simulate ring', { exact: false })).toBeVisible();
+  await expect(guide.getByText('Verify my mobile', { exact: false })).toBeVisible();
+  await expect.poll(() => guide.locator('img').evaluateAll(images => images.filter(img => (img as HTMLImageElement).naturalWidth > 0).length)).toBe(2);
+  expect(mediaRequests.sort()).toEqual(['/media/operatoros/workflows/outcall/end-rehearsal.webp', '/media/operatoros/workflows/outcall/simulated-ring.webp']);
+  await expect(callcommand.locator('img')).toHaveCount(0);
+
+  await page.keyboard.press('Space');
+  await expect(guide).toHaveJSProperty('open', false);
+  await expect(summary).toBeFocused();
+  await expect(outcall.locator('img')).toHaveCount(0);
+  await callcommand.locator('summary').click();
+  await expect(callcommand.locator('img')).toHaveCount(2);
+  await expect(outcall.locator('img')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+});
