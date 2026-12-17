@@ -126,3 +126,64 @@ test('390px assigned worker rejects a response for a different work-order editio
  expect(writes).toEqual(Array(2).fill({expectedVersion:2,decision:'acknowledged',note,requestId:expect.any(String)}));
  expect(writes[1]).toEqual(writes[0]);
 });
+
+for(const lost of [false,true])test('390px clarification '+(lost?'recovers the retained exact same-worker edition without reposting':'refuses an unrelated successor and keeps the answer draft'),async({page})=>{
+ const bundle=await build({stdin:{loader:'tsx',resolveDir:web,contents:`import {createRoot} from 'react-dom/client';
+   import {ConstructionSubcontractorOrders} from './src/components/industry/ConstructionSubcontractorOrders';
+   localStorage.setItem('activeTenantId', '${tenant}');
+   createRoot(document.querySelector('main')).render(<ConstructionSubcontractorOrders tenantId="${tenant}" projectId="synthetic-job" canManage canWrite/>);`},
+   bundle:true,write:false,outfile:'permit-clarification-receipt.js',format:'iife',platform:'browser',jsx:'automatic',
+   define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+   alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const digest='b'.repeat(64),answer='Use the exact previously approved reinforcement note.';
+ const data={projectId:'synthetic-job',chainId:'chain-one',edition:2,editionSha256:digest,receiptId:'question-one',
+   response:'clarification_requested',responseNote:'Which reinforcement note?',respondedBy:'assigned-one',assigneeId:'assigned-one',
+   due:'2026-12-20',trade:'Synthetic crew',assigneeName:'Assigned worker',workRole:'Fixture work',workArea:'Fixture bay',
+   scope:'Install the fictional gate under the issued plan.',dispatchId:'same-appointment'};
+ const opened={id:'original-question',title:'Fixture gate question',version:4,status:'clarification_requested',data,
+   canWithdraw:true,canReplace:true,canResolveClarification:true,canRespond:false};
+ const {receiptId,response,responseNote,respondedBy,...old}=data;
+ expect([receiptId,response,responseNote,respondedBy]).toHaveLength(4);
+ const edition={id:'retained-next',title:opened.title,version:1,status:'issued',canWithdraw:true,canReplace:true,
+   canResolveClarification:false,canRespond:false,data:{...old,edition:3,editionSha256:'c'.repeat(64),previousId:opened.id,
+     clarificationReceiptId:'question-one',clarificationPriorEditionSha256:digest,clarificationAnswer:answer,clarificationAnsweredBy:'manager-one'}};
+ const history={...opened,version:5,status:'superseded',canWithdraw:false,canReplace:false,canResolveClarification:false,
+   data:{...data,successorId:edition.id}};
+ const writes:Record<string,unknown>[]=[];
+ let reads=0;
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin!==host)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width"><main></main>'});
+  expect(req.headers()['x-tenant-id']).toBe(tenant);
+  if(req.method()==='GET'&&url.pathname===base){
+   reads++;
+   return route.fulfill({json:{eligible:[],orders:writes.length&&lost?[history,edition]:[opened]}});
+  }
+  if(req.method()==='POST'&&url.pathname===base+'/'+opened.id+'/resolve-clarification'){
+   const input=req.postDataJSON();
+   expect(input).toEqual({expectedVersion:4,expectedReceiptId:'question-one',expectedEditionSha256:digest,
+     answer,requestId:expect.stringMatching(/^[a-f0-9-]{36}$/)});
+   writes.push(input);
+   if(lost)return route.abort('failed');
+   return route.fulfill({status:201,json:{workOrder:{...edition,data:{...edition.data,assigneeId:'wrong-worker'}},replayed:false}});
+  }
+  return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});
+ await page.goto(host);await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+ await page.getByText('Answer this exact worker question',{exact:true}).click();
+ await page.getByLabel('Manager clarification answer').fill(answer);
+ await page.getByRole('button',{name:'Issue clarified edition for reacknowledgment'}).click();
+ if(lost){
+  await expect(page.getByRole('status')).toContainText('Verified the retained clarified edition');
+  await expect(page.getByText(/This new edition requires a fresh worker response/)).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+ }else{
+  await expect(page.getByRole('alert')).toContainText('Could not verify the exact clarified edition');
+  await expect(page.getByLabel('Manager clarification answer')).toHaveValue(answer);
+  await expect(page.getByRole('status')).toHaveCount(0);
+ }
+ expect(reads).toBe(2);
+ expect(writes).toHaveLength(1);
+});

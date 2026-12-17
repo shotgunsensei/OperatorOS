@@ -14,6 +14,34 @@ const status:Record<string,string>={issued:'Issued internally',acknowledged:'Ack
 const withdrawalReasons={scope_incorrect:'Scope was incorrect',superseded_direction:'Direction is obsolete',
   work_not_required:'Work is not required',unsafe_instruction:'Instructions should not be followed'} as const;
 const val=(f:FormData,key:string)=>String(f.get(key)??'').trim();
+const positiveVersion=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
+const fingerprint=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+const key=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=128;
+const plain=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const directionFields=['projectId','dispatchId','assigneeId','chainId','scope','workRole','trade','due'] as const;
+const questionFields=['edition','editionSha256','receiptId','response','respondedBy','responseNote'] as const;
+function answerBasis(order:Order,projectId:string){
+  const d=order.data;
+  return order.status==='clarification_requested'&&order.canResolveClarification===true&&key(order.id)&&
+    positiveVersion(order.version)&&d?.projectId===projectId&&key(d.dispatchId)&&key(d.assigneeId)&&key(d.chainId)&&
+    key(d.receiptId)&&d.respondedBy===d.assigneeId&&d.response==='clarification_requested'&&
+    positiveVersion(d.edition)&&d.edition<25&&fingerprint(d.editionSha256);
+}
+function exactClarification(value:unknown,prior:Order,answer:string):value is Order{
+  if(!plain(value)||!plain(value.data)||!key(value.id)||value.id===prior.id||value.title!==prior.title||
+    value.status!=='issued'||value.version!==1||value.canRespond!==false||value.canResolveClarification!==false)return false;
+  const d=value.data,p=prior.data;
+  return directionFields.every(k=>d[k]===p[k])&&d.previousId===prior.id&&
+    positiveVersion(p.edition)&&d.edition===p.edition+1&&fingerprint(d.editionSha256)&&d.editionSha256!==p.editionSha256&&
+    d.clarificationReceiptId===p.receiptId&&d.clarificationPriorEditionSha256===p.editionSha256&&d.clarificationAnswer===answer&&
+    key(d.clarificationAnsweredBy)&&d.clarificationAnsweredBy!==p.assigneeId&&
+    d.receiptId===undefined&&d.response===undefined;
+}
+function exactOrderHistory(value:Order,prior:Order){
+  return value.status==='superseded'&&value.version===prior.version+1&&value.title===prior.title&&
+    value.data&&[...directionFields,...questionFields].every(k=>value.data[k]===prior.data[k]);
+}
+
 
 export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,canWrite}:{
   tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;
@@ -26,6 +54,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
   const [filter,setFilter]=useState('all');
   const controller=useRef<AbortController>();
   const pending=useRef<{key:string;id:string}>();
+  const clarificationPending=useRef<{key:string;id:string}>();
   const busy=useRef(false);
   const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/subcontractor-work-orders';
   function same(){if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the job work orders.');}
@@ -37,7 +66,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     return result as T;
   }
   useEffect(()=>{
-    const ctrl=new AbortController();controller.current=ctrl;pending.current=undefined;busy.current=false;
+    const ctrl=new AbortController();controller.current=ctrl;pending.current=undefined;clarificationPending.current=undefined;busy.current=false;
     setQueue(undefined);setFilter('all');setError('');setMessage('');setWorking(false);
     void (async()=>{
       try{
@@ -92,12 +121,42 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
           facts.response===decision&&facts.responseNote===note&&typeof facts.receiptId==='string'&&!!facts.receiptId;
       },'The exact work-order receipt was not confirmed. Check the recorded response before retrying.');
   }
-  function answer(event:FormEvent<HTMLFormElement>,row:Order){
+  async function answer(event:FormEvent<HTMLFormElement>,row:Order){
     event.preventDefault();
-    const target=event.currentTarget,f=new FormData(target);
-    void post('/'+row.id+'/resolve-clarification',{expectedVersion:row.version,
-      expectedReceiptId:String(row.data.receiptId),expectedEditionSha256:String(row.data.editionSha256),answer:val(f,'answer')},
-      'Clarification answered. The same assigned worker must acknowledge the new edition. No message was sent.',target);
+    if(!controller.current||busy.current||!canWrite||!canManage||!answerBasis(row,projectId))return;
+    const target=event.currentTarget,explanation=val(new FormData(target),'answer');
+    if(explanation.length<4||explanation.length>1500)return;
+    const {signal}=controller.current;
+    const body={expectedVersion:row.version,expectedReceiptId:String(row.data.receiptId),
+      expectedEditionSha256:String(row.data.editionSha256),answer:explanation};
+    const path='/'+encodeURIComponent(row.id)+'/resolve-clarification';
+    const operation=path+JSON.stringify(body);
+    if(clarificationPending.current?.key!==operation)clarificationPending.current={key:operation,id:crypto.randomUUID()};
+    const requestId=clarificationPending.current.id;
+    const cannotVerify='Could not verify the exact clarified edition. The answer draft is kept. Check the current work orders before trying again.';
+    busy.current=true;setWorking(true);setError('');setMessage('');
+    try{
+      same();
+      const result=await api<{workOrder?:unknown}>(path,{signal,redirect:'error',method:'POST',body:JSON.stringify({...body,requestId})})
+        .catch(()=>null);
+      if(signal.aborted)return;
+      const replied=exactClarification(result?.workOrder,row,explanation)?result?.workOrder:null;
+      const current=await api<Queue>('',{signal,redirect:'error'});
+      if(signal.aborted)return;
+      if(!Array.isArray(current?.orders)||!Array.isArray(current.eligible))throw new Error(cannotVerify);
+      const history=current.orders.filter(o=>o.id===row.id);
+      const successors=current.orders.filter(o=>o?.data?.previousId===row.id);
+      if(history.length!==1||successors.length!==1||!exactOrderHistory(history[0],row)||
+        !exactClarification(successors[0],row,explanation)||history[0].data.successorId!==successors[0].id||
+        (replied&&replied.id!==successors[0].id))throw new Error(cannotVerify);
+      clarificationPending.current=undefined;target.reset();setQueue(current);
+      setMessage('Verified the retained clarified edition. The same assigned worker must acknowledge it. No message was sent.');
+    }catch{
+      if(!signal.aborted){
+        if(getActiveTenantId()!==tenantId){setQueue(undefined);clarificationPending.current=undefined;}
+        setError(cannotVerify);
+      }
+    }finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
   }
   function withdraw(event:FormEvent<HTMLFormElement>,row:Order){
     event.preventDefault();
@@ -161,7 +220,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       {o.data.clarificationReceiptId&&<p><strong>Manager clarification:</strong> {String(o.data.clarificationAnswer)}.
         {' '}This new edition requires a fresh worker response.</p>}
       {canWrite&&o.canResolveClarification&&<details><summary>Answer this exact worker question</summary>
-        <form style={formStyle} onSubmit={e=>answer(e,o)}>
+        <form style={formStyle} onSubmit={e=>void answer(e,o)}>
           <p>Answer the open clarification for this edition. The same worker and instructions are kept.</p>
           <label>Manager clarification answer <textarea name="answer" required minLength={4} maxLength={1500}/></label>
           <button style={buttonStyles.secondary} type="submit" disabled={working}>Issue clarified edition for reacknowledgment</button>
