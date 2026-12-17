@@ -1,3 +1,8 @@
+## 2026-12-17 - HOA issue evidence can be verified without submitting it again
+
+- The issue desk confirms an evidence entry only for the original issue, unit, immutable evidence ID, type, reference and notes, on a revision newer than the submitted basis. An ambiguous write keeps the original form and offers a fresh read of the same issue. A wrong or absent entry cannot close the draft. The existing deliberate retry remains bound to the same request.
+- Evidence: routed 390px Chromium `property-issue-cure-desk.spec.ts` 5/5; baseline failed the new mismatched-receipt case, and the fixed case declined another unit before confirming the exact entry with one PUT total. Scoped ESLint, web types and diff checks passed. No API, schema, external notice or deployment change.
+
 ## 2026-12-17 - Keep an unconfirmed Food Truck prep action in its lane
 
 - A prep worker stays in the current lane while a ready, recall or offline-review command awaits confirmation. The lane picker, lane refresh, station paging and queue view changes cannot dismiss the original command. A queue refresh remains available; retry is deliberate, on a fresh authorized lane, with the original command ID. Exact success or a definitive refusal releases the controls.

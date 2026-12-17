@@ -1,3 +1,7 @@
+## 2026-12-17 - HOA issue evidence receipt readback
+
+- HOA-14 partial: internal issue evidence readback is pinned to the original issue, unit, revision basis and immutable entry. No automatic retry, notice, enforcement, assessment or funds movement. Routed phone coverage is not live acceptance.
+
 ## 2026-12-17 - Church verifies the volunteer shortlist
 
 The volunteer shortlist shows eligibility only when the response matches every selected adult roster entry and revision. Changed selections or roster evidence withhold the earlier result and approval. Coordinators can run a fresh check; they still verify adulthood deliberately, and the existing server rechecks role coverage and volunteer eligibility before saving. Phone and signed isolated database verified; not deployed.

@@ -261,3 +261,46 @@ test('390px manager filters duplicate issue names by exact unit and stage withou
  expect(opened).toEqual(['/'+first.id,'/'+next.id]);
  expect(requests).toBe(4);
 });
+
+test('390px issue desk verifies the saved exact evidence without another submission',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const id=randomUUID(),unitId=randomUUID(),otherUnit=randomUUID();
+ const issue={id,unitId,title:'Synthetic walk-through',dueOn:'2026-12-31',revision:2,status:'routed'};
+ const draft={kind:'cure_check',sourceRef:'PHOTO-LOG-1',notes:'Measured after repair.'};
+ let writes=0,reads=0,savedId='';
+ const row=()=>({id:savedId,order:1,...draft});
+ await installBundle(context,({path,method,body,headers})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='/routing-options')return {status:200,body:{units:[{id:unitId,name:'A-17'}],officers:[]}};
+  if(path==='')return {status:200,body:{issues:[issue]}};
+  if(method==='PUT'&&path.startsWith('/'+id+'/evidence/')){
+   writes++;savedId=path.split('/').at(-1)!;expect(body).toEqual({revision:2,...draft});
+   return {status:201,body:{issue:{...issue,revision:3},evidence:{...row(),id:randomUUID()}}};
+  }
+  if(method==='GET'&&path==='/'+id){
+   reads++;
+   return {status:200,body:{current:{...issue,unitId:reads===2?otherUnit:unitId,revision:reads>1?3:2,evidence:savedId?[row()]:[]},
+    canRoute:false,canAdd:true,canResolve:false}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByLabel('Open existing issue').selectOption(id);
+ const timeline=page.getByRole('region',{name:'Selected issue timeline'});
+ await timeline.getByLabel('Evidence type').selectOption(draft.kind);
+ await timeline.getByLabel('Evidence reference').fill(draft.sourceRef);
+ await timeline.getByLabel('Evidence notes').fill(draft.notes);
+ await timeline.getByRole('button',{name:'Record evidence reference'}).click();
+ const verify=page.getByRole('button',{name:'Check whether the exact evidence was saved'});
+ await expect(verify).toBeVisible({timeout:3000});
+ await expect(page.getByText('Immutable evidence reference recorded.')).toHaveCount(0);
+ await verify.click();
+ await expect(page.getByRole('alert')).toContainText('Exact evidence is not confirmed');
+ await expect(timeline.getByLabel('Evidence reference')).toHaveValue(draft.sourceRef);
+ expect(writes).toBe(1);
+ await verify.click();
+ await expect(timeline.getByText(draft.notes,{exact:true})).toBeVisible();
+ await expect(page.getByText('Immutable evidence reference recorded.')).toBeVisible();
+ await expect(verify).toHaveCount(0);
+ expect([writes,reads]).toEqual([1,3]);
+});

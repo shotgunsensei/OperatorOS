@@ -15,7 +15,15 @@ type Row={id:string;unitId:string|null;title:string;dueOn:string;revision:number
 type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection';expectedUnitId?:string};
+type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection';expectedUnitId?:string;
+  evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
+type IssueWriteResult=Row|{issue:Row;evidence?:Evidence};
+function matchesEvidence(draft:Pending,issue:Row|undefined,entry:Evidence|undefined){
+  const expected=draft.evidenceReceipt;
+  return Boolean(expected&&issue&&entry&&issue.id===draft.id&&issue.unitId===draft.expectedUnitId&&
+    Number.isSafeInteger(issue.revision)&&issue.revision>expected.basisRevision&&Number.isSafeInteger(entry.order)&&entry.order>0&&
+    entry.id===expected.id&&entry.kind===expected.kind&&entry.sourceRef===expected.sourceRef&&entry.notes===expected.notes);
+}
 const labels={unrouted:'Awaiting internal assignment',routed:'Assigned for review',reviewed:'Internal review recorded',
   observation:'Observation',cure_check:'Cure check',appeal_record:'Recorded appeal reference'};
 const errors:Record<number,string>={400:'Check the required issue fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
@@ -94,9 +102,11 @@ function Desk({tenantId}:{tenantId:string}){
     setReloadEvidenceIssueId(null);
     pending.current=draft;
     void run(async signal=>{
-      let result:Row|{issue:Row};
+      let result:IssueWriteResult;
       try{
-        result=await request<Row|{issue:Row}>(tenantId,draft.path,signal,draft.body);
+        result=await request<IssueWriteResult>(tenantId,draft.path,signal,draft.body);
+        if(draft.kind==='evidence'&&(!result||!('issue' in result)||!matchesEvidence(draft,result.issue,result.evidence)))
+          throw Error('Unconfirmed evidence receipt');
         if(draft.kind==='reinspection'){
           const successor='issue' in result?result.issue:null;
           if(!successor||successor.id===draft.id||!/^[a-f0-9-]{36}$/i.test(successor.id)||successor.unitId!==draft.expectedUnitId)
@@ -125,6 +135,20 @@ function Desk({tenantId}:{tenantId:string}){
       setNote(({open:'Internal issue opened.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
         resolve:'Independent internal resolution recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
       await read(draft.kind==='reinspection'?item.id:draft.id,signal);
+    });
+  }
+  function checkSavedEvidence(draft:Pending){
+    void run(async signal=>{
+      const data=await request<Detail>(tenantId,ref(draft.id),signal);
+      const entries=data.current?.evidence;
+      const matchingEntries=Array.isArray(entries)?entries.filter(entry=>entry?.id===draft.evidenceReceipt?.id):[];
+      if(matchingEntries.length!==1||!matchesEvidence(draft,data.current,matchingEntries[0]))
+        throw new IssueError(0,'Exact evidence is not confirmed. The original entry is still available.');
+      if(signal.aborted)return;
+      pending.current=null;setRetry(null);setDetails(data);
+      const {id,unitId,title,dueOn,revision,status}=data.current;
+      setList(rows=>rows.map(row=>row.id===id?{id,unitId,title,dueOn,revision,status}:row));
+      setNote('Immutable evidence reference recorded.');
     });
   }
   const locked=busy||Boolean(retry);
@@ -158,15 +182,25 @@ function Desk({tenantId}:{tenantId:string}){
     event.preventDefault();if(!current||pending.current)return;
     const data=new FormData(event.currentTarget),value=(key:string)=>String(data.get(key)??'').trim();
     if(kind==='resolve'&&(!current.digest||data.get('internal')!=='on'))return;
+    if(kind==='evidence'){
+      const evidenceKind=value('kind');
+      if(!current.unitId||!(evidenceKind==='observation'||evidenceKind==='cure_check'||evidenceKind==='appeal_record'))return;
+      const id=crypto.randomUUID();
+      const body={revision:current.revision,kind:evidenceKind,sourceRef:value('ref'),notes:value('notes')};
+      save({id:current.id,path:ref(current.id)+'/evidence'+ref(id),kind,body,expectedUnitId:current.unitId,
+        evidenceReceipt:{id,kind:evidenceKind,sourceRef:body.sourceRef,notes:body.notes,basisRevision:current.revision}});
+      return;
+    }
     const body=kind==='route'?{revision:current.revision,investigatorId:value('investigator'),reviewerId:value('reviewer')}:
-      kind==='evidence'?{revision:current.revision,kind:value('kind'),sourceRef:value('ref'),notes:value('notes')}:
       {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true};
-    save({id:current.id,path:ref(current.id)+'/'+kind+(kind==='evidence'?ref(crypto.randomUUID()):''),kind,body});
+    save({id:current.id,path:ref(current.id)+'/'+kind,kind,body});
   }
   return <section style={card} aria-label="Private issue and cure reviews">
     <h2 style={{margin:0}}>Internal issue and cure review</h2>
     <p>This is an internal timeline only. It does not send notices, decide a legal violation, assess a fine or create a lien.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
+    {retry?.kind==='evidence'&&<button type="button" style={buttonStyles.secondary} disabled={busy}
+      onClick={()=>checkSavedEvidence(retry)}>Check whether the exact evidence was saved</button>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same {retry.kind}</button>}
     {reloadEvidenceIssueId&&<button type="button" style={buttonStyles.secondary} disabled={locked}
       onClick={()=>void run(async signal=>{
@@ -234,7 +268,7 @@ function Desk({tenantId}:{tenantId:string}){
       {!!current.evidence?.length&&<ol style={{paddingInlineStart:20}}>{current.evidence.map(entry=><li key={entry.id} style={wrap}>
         <strong>{labels[entry.kind]}</strong> · {entry.sourceRef}<p>{entry.notes}</p>
       </li>)}</ol>}
-      {details.canAdd&&<form key={current.revision} style={field} onSubmit={e=>command(e,'evidence')}>
+      {details.canAdd&&current.unitId&&<form key={current.revision} style={field} onSubmit={e=>command(e,'evidence')}>
         <label style={field}>Evidence type<select name="kind" defaultValue="observation" disabled={locked}>
           <option value="observation">Observation</option><option value="cure_check">Cure check</option><option value="appeal_record">Recorded appeal reference</option>
         </select></label>
