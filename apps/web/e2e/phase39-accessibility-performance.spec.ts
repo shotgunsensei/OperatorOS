@@ -15,15 +15,45 @@ test('Phase 39 representative module surfaces meet WCAG 2.2 AA and browser budge
   test.setTimeout(900_000);
   await establishParitySession(page.request);
   await page.addInitScript(() => {
-    const state = { lcp: 0, cls: 0 };
+    type Shift = { startTime: number; value: number; targets: Array<{
+      element: string; testId: string | null; classes: string | null;
+      previous: number[]; current: number[];
+    }> };
+    const state = { lcp: 0, cls: 0, shifts: [] as Shift[] };
     (window as typeof window & { __phase39Metrics?: typeof state }).__phase39Metrics = state;
     try {
       new PerformanceObserver(list => {
         for (const entry of list.getEntries()) state.lcp = Math.max(state.lcp, entry.startTime);
       }).observe({ type: 'largest-contentful-paint', buffered: true });
       new PerformanceObserver(list => {
-        for (const entry of list.getEntries() as Array<PerformanceEntry & { hadRecentInput?: boolean; value?: number }>) {
-          if (!entry.hadRecentInput) state.cls += Number(entry.value ?? 0);
+        const bounds = (rect: DOMRectReadOnly) => [rect.x, rect.y, rect.width, rect.height].map(Math.round);
+        type ShiftEntry = PerformanceEntry & {
+          hadRecentInput?: boolean;
+          value?: number;
+          sources?: Array<{ node?: Node | null; previousRect: DOMRectReadOnly; currentRect: DOMRectReadOnly }>;
+        };
+        for (const entry of list.getEntries() as ShiftEntry[]) {
+          if (entry.hadRecentInput) continue;
+          const value = Number(entry.value ?? 0);
+          state.cls += value;
+          // Keep only the largest contributors. No element text or markup.
+          if (value <= 0) continue;
+          state.shifts.push({
+            startTime: Math.round(entry.startTime),
+            value,
+            targets: (entry.sources ?? []).slice(0, 5).map(source => {
+              const node = source.node instanceof Element ? source.node : source.node?.parentElement;
+              return {
+                element: node?.tagName.toLowerCase() ?? 'unknown',
+                testId: node?.getAttribute('data-testid') ?? null,
+                classes: Array.from(node?.classList ?? []).slice(0, 4).join(' ').slice(0, 120) || null,
+                previous: bounds(source.previousRect),
+                current: bounds(source.currentRect),
+              };
+            }),
+          });
+          state.shifts.sort((a, b) => b.value - a.value);
+          state.shifts.splice(5);
         }
       }).observe({ type: 'layout-shift', buffered: true });
     } catch {
@@ -81,7 +111,7 @@ test('Phase 39 representative module surfaces meet WCAG 2.2 AA and browser budge
             height: Math.round(rect.height * 10) / 10,
           };
         });
-        const metrics = (window as typeof window & { __phase39Metrics?: { lcp: number; cls: number } }).__phase39Metrics;
+        const metrics = (window as typeof window & { __phase39Metrics?: { lcp: number; cls: number; shifts: unknown[] } }).__phase39Metrics;
         const javascriptTransferBytes = performance.getEntriesByType('resource')
           .filter(entry => (entry as PerformanceResourceTiming).initiatorType === 'script')
           .reduce((total, entry) => total + Math.max(
@@ -112,6 +142,7 @@ test('Phase 39 representative module surfaces meet WCAG 2.2 AA and browser budge
           undersized,
           lcpMs: metrics?.lcp ?? null,
           cls: metrics?.cls ?? null,
+          largestLayoutShifts: metrics?.shifts ?? [],
           javascriptTransferBytes,
         };
       }, budgets.browser.minimumTouchTargetPixels);
@@ -126,7 +157,7 @@ test('Phase 39 representative module surfaces meet WCAG 2.2 AA and browser budge
       if (typeof layout.lcpMs === 'number' && layout.lcpMs > 0) {
         if (layout.lcpMs > budgets.browser.largestContentfulPaintMs) failures.push(`${context}: LCP ${layout.lcpMs}ms`);
       }
-      if ((layout.cls ?? 0) > budgets.browser.cumulativeLayoutShift) failures.push(`${context}: CLS ${layout.cls}`);
+      if ((layout.cls ?? 0) > budgets.browser.cumulativeLayoutShift) failures.push(`${context}: CLS ${layout.cls} ${JSON.stringify(layout.largestLayoutShifts)}`);
       if (layout.javascriptTransferBytes > budgets.browser.javascriptTransferBytes) {
         failures.push(`${context}: JavaScript transfer ${layout.javascriptTransferBytes} bytes`);
       }
