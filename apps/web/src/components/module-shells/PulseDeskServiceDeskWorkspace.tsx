@@ -390,7 +390,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
     await mutate(`Bulk ${action}`, () => moduleShellApi.pulsedesk.bulkServiceTickets({ action, tickets: rows, ...(toStatus ? { toStatus } : {}) }));
   }
 
-  if (loading) return <div className="pds-loading" role="status" aria-busy="true" data-testid="pulsedesk-service-desk-loading"><RefreshCw className="pds-spin" size={18} /> Loading this PulseDesk route…<style>{css}</style></div>;
+  if (loading) return <div className="pds-loading pulsedesk-route-state" role="status" aria-busy="true" data-testid="pulsedesk-service-desk-loading"><RefreshCw className="pds-spin" size={18} /> Loading this PulseDesk route…<style>{css}</style></div>;
 
   return (
     <section className="pds" data-testid="pulsedesk-service-desk-workspace">

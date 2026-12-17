@@ -194,8 +194,8 @@ function area(path?: string) {
   if (['dashboard', 'home'].includes(root)) return 'overview';
   if (['projects', 'kits'].includes(root)) return 'projects';
   if (root === 'templates') return 'templates';
-  if (['brief', 'brand', 'visual-brief'].includes(root)) return 'brief';
-  if (['deliverables', 'generate'].includes(root)) return 'deliverables';
+  if (['brief', 'builder', 'brand', 'brands', 'visual-brief'].includes(root)) return 'brief';
+  if (['deliverables', 'generate', 'visual-promos'].includes(root)) return 'deliverables';
   if (['review', 'readiness', 'launches', 'plan', 'artifacts'].includes(root)) return 'review';
   if (root === 'exports') return 'exports';
   if (['settings', 'account', 'admin'].includes(root)) return 'settings';
@@ -217,12 +217,29 @@ export default function NinjaLaunchKitRouteShell({
   const canWriteModule = user?.platformRole === 'super_admin' || (activeRole !== 'viewer' && (moduleAccessLevel
     ? moduleAccessLevel === 'user' || moduleAccessLevel === 'manager'
     : Boolean(activeRole)));
-  const current = area(routePath || pathname);
-  const localRoute = pathname.startsWith('/app/') || pathname.startsWith('/modules/');
+  // Exact hosts are internally rewritten to /apps/:slug. The browser pathname
+  // owns subsequent same-document navigation, not the original route prop.
+  const [browserPath, setBrowserPath] = React.useState<string>();
+  React.useEffect(() => {
+    const update = () => setBrowserPath(window.location.pathname);
+    update();
+    window.addEventListener('popstate',update);
+    return () => window.removeEventListener('popstate',update);
+  }, [pathname]);
+  const visiblePath = browserPath && !browserPath.startsWith('/apps/') && !browserPath.startsWith('/app/') &&
+    browserPath !== '/modules/ninja-launch-kit' && browserPath !== '/'
+      ? browserPath : routePath || pathname;
+  const current = area(visiblePath);
+  const localRoute = pathname.startsWith('/app/') || (browserPath ?? pathname).startsWith('/modules/');
   const hrefFor = useCallback(
     (path: string) => (localRoute ? `/modules/ninja-launch-kit${path}` : path),
     [localRoute],
   );
+  const openCampaignView = useCallback((next: '/brief' | '/deliverables') => {
+    const target = hrefFor(next);
+    if (window.location.pathname !== target) window.history.pushState(null, '', target);
+    setBrowserPath(target);
+  }, [hrefFor]);
   const navigation = useMemo(
     () =>
       nav.map((group) => ({
@@ -276,12 +293,13 @@ export default function NinjaLaunchKitRouteShell({
     >
       {tenantId && (
         <Workspace
-          key={`${tenantId}-${current}`}
+          key={`${user?.id ?? ""}-${tenantId}`}
           baseUrl={baseUrl}
-          routePath={routePath || `/${current}`}
+          routePath={visiblePath || `/${current}`}
           embedded
           view={current}
           hrefFor={hrefFor}
+          openCampaignView={openCampaignView}
           canWrite={canWriteModule}
         />
       )}
