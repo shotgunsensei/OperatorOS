@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import TechDeckDocumentEditor from './TechDeckDocumentEditor';
+import TechDeckScriptOpsGuide, { isScriptOpsRunbookDetail } from './TechDeckScriptOpsGuide';
 import { AlertTriangle, BarChart3, CheckCircle2, Clock3, Download, FileCheck2, GitBranch, Network, Plus, RefreshCw, ServerCog, ShieldCheck } from 'lucide-react';
 import {
   directoryApi,
@@ -103,11 +104,12 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
   const [evidence, setEvidence] = useState({ ...blankEvidence });
   const [report, setReport] = useState({ name: 'Managed infrastructure inventory', reportType: 'asset_inventory' });
   const [time, setTime] = useState(initialTimeEntry);
+  const [exactRunbookDetail, setExactRunbookDetail] = useState<TechDeckDocument | null>(null);
   const [requestedRecord, setRequestedRecord] = useState<RequestedRecord | null>(null);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true); setError(null);
+    setLoading(true); setError(null); setExactRunbookDetail(null);
     const requested = requestedRecordFor(area, recordId);
     setRequestedRecord(requested);
     if (requested?.kind === 'report') setSelectedReportId(requested.id);
@@ -128,7 +130,9 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
         merged.configurationItems = prependUnique(workspace.configurationItems, exact.value as TechDeckAsset);
       } else if (exact.value && requested?.kind === 'document') {
         // The detail carries source references and revisions absent from workspace rows.
-        merged.documents = [exact.value as TechDeckDocument, ...workspace.documents.filter(row => row.id !== requested.id)];
+        const exactDocument = exact.value as TechDeckDocument;
+        if (isScriptOpsRunbookDetail(area, recordId, exactDocument)) setExactRunbookDetail(exactDocument);
+        merged.documents = [exactDocument, ...workspace.documents.filter(row => row.id !== requested.id)];
       } else if (exact.value && requested?.kind === 'evidence') {
         merged.evidence = prependUnique(workspace.evidence, exact.value as TechDeckEvidence);
       } else if (exact.value && requested?.kind === 'report') {
@@ -300,6 +304,7 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
       </Panel>}
 
       {(area === 'documentation' || area === 'runbooks') && <Panel id={area === 'runbooks' ? 'techdeck-runbooks' : 'techdeck-documentation'} title={area === 'runbooks' ? 'Runbooks' : 'Documentation'} icon={<FileCheck2 size={17} />}>
+        {isScriptOpsRunbookDetail(area, recordId, exactRunbookDetail) && <TechDeckScriptOpsGuide key={recordId} />}
         {requestedRecord?.kind === 'document' && resolutionHrefFor && data?.documents.filter(row => row.id === requestedRecord.id).map(row => <TechDeckDocumentEditor key={`${row.id}-${row.version}`} document={row} canWrite={canWrite} canApprove={canApprove} hrefFor={resolutionHrefFor} reload={load} />)}
         {canWrite && <form className="td-form td-doc-form" onSubmit={createDocument} data-testid="techdeck-document-create-form">
           <input required aria-label="Document title" placeholder="Document title" value={document.title} onChange={event => setDocument({ ...document, title: event.target.value })} />

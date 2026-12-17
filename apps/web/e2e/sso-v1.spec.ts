@@ -2868,6 +2868,18 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(found).toContainText(scriptName);
     await expect(modulePage.locator(`#techdeck-runbooks [data-record-id="${runbookId}"][data-active="true"]`))
       .toContainText(scriptName);
+    const handoffGuide = modulePage.getByTestId('techdeck-scriptops-guide');
+    const guideSummary = handoffGuide.getByText('How to check this Script Ops handoff', { exact: true });
+    const guideSteps = handoffGuide.getByTestId('techdeck-scriptops-guide-steps');
+    await expect(guideSummary).toBeVisible();
+    await expect(guideSteps).toHaveCount(0);
+    await guideSummary.focus();
+    await modulePage.keyboard.press('Enter');
+    await expect(guideSteps.getByRole('listitem')).toHaveCount(3);
+    await expect(guideSummary).toBeFocused();
+    await modulePage.keyboard.press('Space');
+    await expect(guideSteps).toHaveCount(0);
+
 
     const other = await registerAndSeed(request, pg);
     identities.push(other);
@@ -2885,6 +2897,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       await expect(unavailable).toHaveAttribute('data-found', 'false');
       await expect(unavailable).toContainText('not available in this organization');
       await expect(outsider.getByText(scriptName, { exact: true })).toHaveCount(0);
+      await expect(outsider.getByTestId('techdeck-scriptops-guide')).toHaveCount(0);
     } finally {
       await outsiderContext.close();
     }
