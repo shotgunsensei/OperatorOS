@@ -1,0 +1,4 @@
+# Private reorder worksheet
+Choose a station ingredient under **Stock and recipes** and load the **Private reorder worksheet** desk. When there is a physical count and the current ledger balance is at or below the configured low-stock threshold, enter a whole-unit target above that threshold and a short internal source reference. The worksheet freezes the original physical count, current ledger balance/revision, unit, target, and exact target-minus-balance quantity. Keep contact and personal details out of the private notes.
+
+**Mark worksheet reviewed** confirms that the count, target, unit, and source were checked. It is not a purchase or stock adjustment. A later ledger movement makes that draft or review stale, and a stale draft cannot be marked reviewed. This workflow never contacts a supplier, records a purchase order, pays anyone, guesses a conversion, or changes stock. Stock receipts and physical counts still use the separate stock movement desk.

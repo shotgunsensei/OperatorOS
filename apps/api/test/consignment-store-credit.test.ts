@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {nextCredit,parseCommand,type Entry} from '../src/lib/industry/consignment-store-credit-rules.js';
+const id='11111111-1111-4111-8111-111111111111', ref='22222222-2222-4222-8222-222222222222';
+const issue={kind:'issue',reference:ref,cents:2501,originalId:null,revision:0,reason:'approved_adjustment',reviewed:true};
+test('exact cents, closed reason/input and revision; reversal requires original exact cents and cannot repeat',()=>{
+ const command=parseCommand(issue)!;
+ assert.deepEqual(nextCredit([],command),{delta:2501,balance:2501,revision:1});
+ for(const malformed of [{...issue,cents:25.01},{...issue,name:'never accepted'},{...issue,reviewed:false},{...issue,reference:'email@invalid.test'}])assert.equal(parseCommand(malformed),null);
+ const original:Entry={...command,id,delta:2501,revision:1,recordedAt:'2026-11-22T12:00:00Z'};
+ const redeem=parseCommand({...issue,kind:'redeem',reason:'external_credit_use',cents:1200,revision:1})!;
+ assert.equal(nextCredit([original],{...redeem,cents:2502}),null);
+ assert.equal(nextCredit([original],{...redeem,revision:0}),null);
+ const debit:Entry={...redeem,id:ref,delta:-1200,revision:2,recordedAt:original.recordedAt};
+ const reverse=parseCommand({...issue,kind:'reverse',reason:'recording_error',revision:2,originalId:ref,cents:1200})!;
+ assert.deepEqual(nextCredit([original,debit],reverse),{delta:1200,balance:2501,revision:3});
+ assert.equal(nextCredit([original,debit],{...reverse,cents:1199}),null);
+ assert.equal(nextCredit([original,debit],{...reverse,originalId:id,cents:2501}),null);
+ assert.equal(nextCredit([original,debit,{...reverse,id:'synthetic',revision:3,delta:1200,recordedAt:original.recordedAt}],{...reverse,revision:3}),null);
+});
