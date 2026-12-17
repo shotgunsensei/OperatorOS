@@ -1,3 +1,8 @@
+## 2026-12-17 - Permit managers can review a shift across jobs
+
+- Managers can narrow the already-loaded crew agenda to a UTC shift without making another request. Overnight carryover appears only if it overlaps the shift; work touching an endpoint without overlap is excluded. The filter combines with blocked/unverified-assignee review, and the count of saved appointments that could not be verified remains separate.
+- Evidence: routed 390px cross-job and assigned-crew agenda cases 2/2; baseline lacked the shift filter. Green verified carryover, adjacent boundaries, invalid windows, midnight, review composition, no extra reads and manager-only access. Signed disposable PostgreSQL dispatch 1/1; scoped ESLint, web types and diff checks passed. No appointment, API, schema or deployment change.
+
 ## 2026-12-17 - Church event opening review pins the approved room and exact duty
 
 - The internal opening release checks that the review matches the selected booking, service and duty revisions, the recorded duration and seat limit, and the desk plan. A mismatched or lost release reply no longer shows readiness or permits another submission before a fresh read of the recorded release. This does not change registration, notify anyone, or admit attendees.

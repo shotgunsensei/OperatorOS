@@ -69,6 +69,38 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await triage.uncheck();
   await expect(agenda).toContainText('Warehouse');
 
+  const shift=agenda.getByRole('group',{name:'Filter agenda by UTC shift'});
+  await expect(shift).toBeVisible({timeout:3000});
+  const shiftStart=shift.getByLabel('Shift start (UTC)');
+  const shiftEnd=shift.getByLabel('Shift end (UTC)');
+  await shiftStart.fill('01:30');
+  await expect(agenda).toContainText('Enter both shift times.');
+  await shiftEnd.fill('02:00');
+  await expect(agenda).toContainText('Warehouse');
+  await expect(agenda).not.toContainText('Clinic');
+  await expect(agenda).not.toContainText('Library');
+  await expect(agenda).toContainText('1 of 3 verified appointments match these filters.');
+  await expect(agenda).toContainText('1 saved appointment could not be verified');
+  await shiftStart.fill('02:00');
+  await expect(agenda).toContainText('Shift end must be after shift start');
+  await expect(agenda).not.toContainText('Warehouse');
+  await shiftEnd.fill('10:00');
+  await expect(agenda).toContainText('No verified appointments match these filters.');
+  await expect(agenda).not.toContainText('Clinic');
+  await shiftStart.fill('09:00');
+  await shiftEnd.fill('11:00');
+  await triage.check();
+  await expect(agenda).toContainText('Clinic');
+  await expect(agenda).not.toContainText('Library');
+  await shiftStart.fill('12:00');
+  await shift.getByLabel('End at midnight after this date').check();
+  await expect(shiftEnd).toBeDisabled();
+  await expect(agenda).toContainText('Library');
+  await expect(agenda).not.toContainText('Clinic');
+  await shift.getByRole('button',{name:'Clear shift times'}).click();
+  await expect(agenda).toContainText('Library');
+  expect(reads).toEqual(['2027-04-03']);
+
   await day.fill('2027-04-04');
   await expect(agenda).not.toContainText('Warehouse');
   await agenda.getByRole('button',{name:'Load crew agenda'}).click();

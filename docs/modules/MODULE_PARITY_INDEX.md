@@ -1,3 +1,7 @@
+## 2026-12-17 - Permit cross-job crew shift review
+
+- PW-18 partial: verified loaded crew appointments can be narrowed to an exact UTC shift, including true overnight overlap, without dismissing incomplete-evidence counts. This review does not reassign workers, resolve conflicts, or assert live availability.
+
 ## 2026-12-17 - Church internal event opening release
 
 - CH-08 and CH-10 remain partial: phone readiness review binds exact booking, service and duty revisions and withholds a mismatched release receipt until staff check the saved record. No admission, registration, notices, physical-device or live claims.

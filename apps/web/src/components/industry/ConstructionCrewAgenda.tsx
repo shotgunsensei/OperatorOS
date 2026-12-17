@@ -28,10 +28,22 @@ export function ConstructionCrewAgenda({tenantId}:{tenantId:string}){
   const [date,setDate]=useState(()=>new Date().toISOString().slice(0,10)),[agenda,setAgenda]=useState<Agenda>();
   const [working,setWorking]=useState(false),[error,setError]=useState('');
   const [reviewOnly,setReviewOnly]=useState(false);
+  const [shiftStart,setShiftStart]=useState(''),[shiftEnd,setShiftEnd]=useState('');
+  const [throughMidnight,setThroughMidnight]=useState(false);
+  const clearShift=()=>{setShiftStart('');setShiftEnd('');setThroughMidnight(false);};
+  const shiftActive=Boolean(shiftStart||shiftEnd||throughMidnight);
+  const shiftFrom=shiftStart?Date.parse(date+'T'+shiftStart+':00.000Z'):NaN;
+  const shiftTo=throughMidnight?Date.parse(date+'T00:00:00.000Z')+86_400_000:
+    shiftEnd?Date.parse(date+'T'+shiftEnd+':00.000Z'):NaN;
+  const shiftError=!shiftActive?'':!Number.isFinite(shiftFrom)||!Number.isFinite(shiftTo)?'Enter both shift times.':
+    shiftTo<=shiftFrom?'Shift end must be after shift start on this UTC date.':'';
+
   const appointments=agenda?.appointments??[];
   // An unverified assignee is a review signal, not proof that a job has no crew.
   const needsReview=appointments.filter(row=>row.status==='field_blocked'||row.worker===null);
-  const visible=reviewOnly?needsReview:appointments;
+  const reviewed=reviewOnly?needsReview:appointments;
+  const visible=shiftError?[]:shiftActive?reviewed.filter(row=>
+    Date.parse(row.startsAt)<shiftTo&&Date.parse(row.endsAt)>shiftFrom):reviewed;
   const inFlight=useRef(false);
   async function load(event:FormEvent){
     event.preventDefault();
@@ -55,7 +67,7 @@ export function ConstructionCrewAgenda({tenantId}:{tenantId:string}){
     <p>Review saved crew appointments for one UTC day, including shifts that started the day before. Blocked work stays visible; this does not confirm availability or change an appointment.</p>
     <form onSubmit={load} style={{display:'grid',gap:space.sm,justifyItems:'start'}}>
       <label>Crew date (UTC) <input type="date" min="2000-01-01" max="2099-12-31" value={date} required disabled={working}
-        onChange={event=>{setDate(event.currentTarget.value);setAgenda(undefined);setError('');setReviewOnly(false);}}/></label>
+        onChange={event=>{setDate(event.currentTarget.value);setAgenda(undefined);setError('');setReviewOnly(false);clearShift();}}/></label>
       <button type="submit" style={buttonStyles.secondary} disabled={working||!date}>{working?'Loading crew agenda…':'Load crew agenda'}</button>
     </form>
     {error&&<p role="alert">{error}</p>}
@@ -70,8 +82,19 @@ export function ConstructionCrewAgenda({tenantId}:{tenantId:string}){
         <small>Includes work marked field blocked or whose assignee cannot be verified.</small>
         {reviewOnly&&<p>{needsReview.length} of {appointments.length} verified appointments need review.</p>}
       </div>}
-      {appointments.length===0?<p>No verified crew appointments overlap this day.</p>:visible.length===0?
-        <p>No verified appointments match this review filter.</p>:<ul style={{paddingInlineStart:space.lg}}>
+      {appointments.length>0&&<fieldset aria-label="Filter agenda by UTC shift" style={{display:'grid',gap:space.xs,minWidth:0}}>
+        <legend>Filter agenda by UTC shift</legend>
+        <p>Shows appointments overlapping this time window, including work carried over from the prior day.</p>
+        <label>Shift start (UTC) <input type="time" value={shiftStart} onChange={e=>setShiftStart(e.currentTarget.value)}/></label>
+        <label>Shift end (UTC) <input type="time" value={shiftEnd} disabled={throughMidnight}
+          onChange={e=>setShiftEnd(e.currentTarget.value)}/></label>
+        <label><input type="checkbox" checked={throughMidnight} onChange={e=>setThroughMidnight(e.currentTarget.checked)}/>
+          End at midnight after this date</label>
+        <button type="button" style={buttonStyles.secondary} disabled={!shiftActive} onClick={clearShift}>Clear shift times</button>
+        {shiftError?<p>{shiftError}</p>:shiftActive&&<p>{visible.length} of {appointments.length} verified appointments match these filters.</p>}
+      </fieldset>}
+      {appointments.length===0?<p>No verified crew appointments overlap this day.</p>:shiftError?null:visible.length===0?
+        <p>{shiftActive?'No verified appointments match these filters.':'No verified appointments match this review filter.'}</p>:<ul style={{paddingInlineStart:space.lg}}>
         {visible.map((row,i)=><li key={i} style={{marginBlockEnd:space.sm}}>
           <strong>{row.project} · {row.milestone}</strong><br/>
           {status[row.status]} · {row.worker??'Assignee no longer verified'}<br/>
