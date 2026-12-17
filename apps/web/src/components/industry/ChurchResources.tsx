@@ -217,6 +217,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const [date,setDate]=useState(today);
   const [filter,setFilter]=useState('');
   const [requestResource,setRequestResource]=useState('');
+  const [draftDate,setDraftDate]=useState<string|null>(null);
   const [showResourceForm,setShowResourceForm]=useState(false);
   const [showOutageForm,setShowOutageForm]=useState(false);
   const [decision,setDecision]=useState<Decision|null>(null);
@@ -224,7 +225,8 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const available=resources.filter(record=>record.status==='active');
   const campuses=records.filter(record=>record.kind==='church_campus'&&record.status==='active');
   const resourceClock=available.find(record=>record.id===requestResource)?.data.campusTimeZone;
-  const nextDate=churchReservationNextDate(date);
+  const setupDate=draftDate??date;
+  const nextDate=churchReservationNextDate(setupDate);
   const outages=records.filter(row=>row.kind==='church_resource_outage');
   const displayedOutages=outages.filter(row=>val(row,'startDate')<=date&&val(row,'endDate')>=date&&(!filter||row.data.resourceId===filter));
   const reasonLabel:Record<string,string>={maintenance:'Maintenance','safety-review':'Safety review','equipment-fault':'Equipment fault'};
@@ -243,13 +245,14 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   function propose(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form=event.currentTarget, fields=new FormData(form);
+    if(!setupDate)return;
     const dates=Object.fromEntries(['useDate','useEndDate','resetDate'].flatMap(key=>{
       const value=fields.get(key);
       return typeof value==='string'&&value?[[key,value]]:[];
     }));
     void run(()=>create({kind:'resource_reservation',status:'requested',title:String(fields.get('title')),
-      data:{resourceId:String(fields.get('resourceId')),date,setupStart:String(fields.get('setupStart')),
-        useStart:String(fields.get('useStart')),useEnd:String(fields.get('useEnd')),resetEnd:String(fields.get('resetEnd')),...dates}}),()=>{form.reset();setRequestResource('');});
+      data:{resourceId:String(fields.get('resourceId')),date:setupDate,setupStart:String(fields.get('setupStart')),
+        useStart:String(fields.get('useStart')),useEnd:String(fields.get('useEnd')),resetEnd:String(fields.get('resetEnd')),...dates}}),()=>{form.reset();setRequestResource('');setDraftDate(null);setDate(setupDate);});
   }
   function recordOutage(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -351,7 +354,12 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
         })}
       </ul>}
     </section>
-    {canWrite&&available.length>0&&<form aria-label="Request a resource" style={{...pane,...grid}} onSubmit={propose}>
+    {canWrite&&available.length>0&&<form aria-label="Request a resource" style={{...pane,...grid}} onSubmit={propose}
+      onChange={event=>{
+        const target=event.target;
+        if(draftDate===null&&(target instanceof HTMLInputElement||target instanceof HTMLSelectElement)&&target.name!=='requestSetupDate')
+          setDraftDate(date);
+      }}>
       <h3>Request a resource</h3>
       <p>Requesting does not book it. A manager must approve the selected date and times.</p>
       <label>Booking title <input name="title" required minLength={2} maxLength={160} /></label>
@@ -359,20 +367,22 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
         <option value="">Choose active resource</option>
         {available.map(record=><option key={record.id} value={record.id}>{optionName(record)}</option>)}
       </select></label>
-      <p>Setup date: {date||'Choose a reservation date above'}{resourceClock?' · '+String(resourceClock):''}</p>
-      {resourceClock&&<p>Leave a phase date blank when it stays on the setup date. For an overnight phase, choose the next date.</p>}
+      <label>Request setup date <input name="requestSetupDate" type="date" required value={setupDate} disabled={disabled}
+        onChange={event=>setDraftDate(event.target.value)}/></label>
+      {draftDate!==null&&setupDate!==date&&<p>The schedule is showing another date. This request keeps its own setup date.</p>}
+      {resourceClock&&<p>Campus clock: {String(resourceClock)}. For overnight phases, choose the next date. Changing this request’s setup date clears optional phase dates.</p>}
       <div style={row}>
         <label>Setup starts <input type="time" name="setupStart" required /></label>
         <label>Use starts <input type="time" name="useStart" required /></label>
         <label>Use ends <input type="time" name="useEnd" required /></label>
         <label>Reset ends <input type="time" name="resetEnd" required /></label>
       </div>
-      {resourceClock&&<div style={row} key={date+'-'+requestResource}>
-        <label>Use starts date (optional) <input type="date" name="useDate" min={date} max={nextDate}/></label>
-        <label>Use ends date (optional) <input type="date" name="useEndDate" min={date} max={nextDate}/></label>
-        <label>Reset ends date (optional) <input type="date" name="resetDate" min={date} max={nextDate}/></label>
+      {resourceClock&&<div style={row} key={setupDate+'-'+requestResource}>
+        <label>Use starts date (optional) <input type="date" name="useDate" min={setupDate||undefined} max={nextDate}/></label>
+        <label>Use ends date (optional) <input type="date" name="useEndDate" min={setupDate||undefined} max={nextDate}/></label>
+        <label>Reset ends date (optional) <input type="date" name="resetDate" min={setupDate||undefined} max={nextDate}/></label>
       </div>}
-      <button type="submit" style={buttonStyles.primary} disabled={disabled||!date}>Send reservation for review</button>
+      <button type="submit" style={buttonStyles.primary} disabled={disabled||!setupDate}>Send reservation for review</button>
     </form>}
     <section aria-label="Resource inventory" style={pane}>
       <h3>Resource inventory</h3>

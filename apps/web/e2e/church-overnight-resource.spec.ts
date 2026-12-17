@@ -63,6 +63,18 @@ test('Phone room request retains next-day reset occupancy and exact local phase 
   await form.getByLabel('Reset ends',{exact:true}).fill('01:00');
   await form.getByLabel('Use ends date (optional)',{exact:true}).fill('2027-12-06');
   await form.getByLabel('Reset ends date (optional)',{exact:true}).fill('2027-12-06');
+  await day.fill('2027-12-08');
+  await expect(form.getByLabel('Use ends date (optional)',{exact:true})).toHaveValue('2027-12-06',{timeout:3500});
+  await expect(form.getByLabel('Reset ends date (optional)',{exact:true})).toHaveValue('2027-12-06',{timeout:3500});
+  const setupDate=form.getByLabel('Request setup date',{exact:true});
+  await expect(setupDate).toHaveValue('2027-12-05');
+  await setupDate.fill('2027-12-09');
+  await expect(form.getByLabel('Use ends date (optional)',{exact:true})).toHaveValue('');
+  await expect(form.getByLabel('Setup starts',{exact:true})).toHaveValue('22:30');
+  await setupDate.fill('2027-12-05');
+  await form.getByLabel('Use ends date (optional)',{exact:true}).fill('2027-12-06');
+  await form.getByLabel('Reset ends date (optional)',{exact:true}).fill('2027-12-06');
+  expect(audit).toHaveLength(0);
   await form.getByRole('button',{name:'Send reservation for review',exact:true}).click();
   await expect(page.getByText('Booking window: 2027-12-05 22:30 to 2027-12-06 01:00',{exact:false})).toBeVisible();
   await day.fill('2027-12-06');

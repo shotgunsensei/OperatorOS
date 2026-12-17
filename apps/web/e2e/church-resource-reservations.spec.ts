@@ -56,6 +56,8 @@ test('Church room reservation keeps manager approval and release separate from a
   await form.getByLabel('Room or equipment').selectOption('room');
   for(const [label,value] of [['Setup starts','08:30'],['Use starts','09:00'],['Use ends','09:45'],['Reset ends','10:00']])
     await form.getByLabel(label).fill(value);
+  await page.getByLabel('Reservation date',{exact:true}).fill('2027-12-08');
+  expect(audit).toHaveLength(0);
   await form.getByRole('button',{name:'Send reservation for review'}).click();
   await expect(page.getByText('Requested; not held',{exact:false})).toBeVisible();
   await expect(page.getByRole('button',{name:'Approve Choir practice'})).toHaveCount(0);
