@@ -193,7 +193,7 @@ export async function registerNinjamationPhase36Routes(app: FastifyInstance) {
     return {
       metrics: camel(metrics.rows[0] as Row), categories: categories.rows.map((row) => camel(row as Row)),
       syncRuns: sync.rows.map((row) => camel(row as Row, false)), recentScripts: recent.rows.map((row) => camel(row as Row, false)),
-      access, usage, planUsage: camel((counter.rows[0] ?? { generation_count: 0, download_count: 0 }) as Row),
+      access, usage, aiDraftingProvider: getSharedAiProviderAdapter().status, planUsage: camel((counter.rows[0] ?? { generation_count: 0, download_count: 0 }) as Row),
       execution: { supported: false, webApiProcess: false, runnerGatewayRequired: true, reasonCode: 'NINJAMATION_LIBRARY_ONLY' },
       catalog: { repository: NINJAMATION_REPOSITORY, branch: NINJAMATION_REPOSITORY_BRANCH, pinnedCommit: NINJAMATION_PHASE36_CATALOG_COMMIT },
     };
