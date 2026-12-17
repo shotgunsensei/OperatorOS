@@ -46,6 +46,8 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
 }){
   const [kind,setKind]=useState<''|Kind>('');
   const [deadline,setDeadline]=useState<''|Urgency>('');
+  const [search,setSearch]=useState('');
+  const findInput=useRef<HTMLInputElement>(null);
   const [report,setReport]=useState<Report>();
   const [error,setError]=useState('');
   const [revision,setRevision]=useState(0);
@@ -134,6 +136,14 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
     }finally{if(!signal.aborted){busy.current=false;setLoading(false);}}
   }
   const manager=report?.manager??canManage;
+  const loaded=report?.rows??[];
+  const terms=search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const matches=terms.length?loaded.filter(row=>{
+    const label=[row.title,row.jobTitle,row.sourceReference,categories[row.kind],row.due].join(' ').toLocaleLowerCase();
+    return terms.every(term=>label.includes(term));
+  }):loaded;
+  const emptyFilter=report?.next?'No loaded exceptions match. More may be available on the next page.':
+    'No loaded exceptions match in this deadline view.';
   return <section aria-label="Cross-job exception desk" style={panel}>
     <h3>Cross-job exception desk</h3>
     <p>{manager?'Manager view of real correction, warranty, crew and permit follow-up dates.':'Your assigned inspection corrections across jobs.'}
@@ -147,12 +157,23 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
       <option value="">All scheduled categories</option><option value="correction">Inspection corrections</option>
       <option value="warranty">Warranty follow-ups</option><option value="crew">Crew milestones</option><option value="permit">Permit follow-ups</option>
     </select></label>}
+    <label style={{display:'grid',gap:space.xs,minWidth:0}}>Find in loaded exceptions
+      <input ref={findInput} type="search" maxLength={120} value={search}
+        placeholder="Job, exception, or reference" aria-describedby="permit-exception-search-scope"
+        onChange={event=>setSearch(event.currentTarget.value)}
+        style={{boxSizing:'border-box',width:'100%',minWidth:0,minHeight:44,padding:'6px 8px'}}/>
+    </label>
+    <p id="permit-exception-search-scope">Search only the pages already loaded in this deadline view.</p>
+    {search&&<div><button type="button" style={buttonStyles.secondary} onClick={()=>{setSearch('');findInput.current?.focus();}}>
+      Clear exception search</button></div>}
     {error&&<p role="alert">{error}</p>}
     {loading&&<p role="status">Loading open deadlines…</p>}
     {report&&<p>As of {report.asOf} · Includes deadlines through {report.through}</p>}
-    {report?.rows.length===0&&<p>No open deadlines in this view.</p>}
-    {report?.rows.length?<ol style={{margin:0,paddingInlineStart:space.md,overflowWrap:'anywhere'}}>
-      {report.rows.map(row=><li key={row.id} style={{marginBlock:space.sm}}>
+    {report&&terms.length>0&&<p role="status">{matches.length===0?emptyFilter:
+      matches.length+' of '+loaded.length+' loaded exceptions match.'}</p>}
+    {report&&loaded.length===0&&terms.length===0&&<p>No open deadlines in this view.</p>}
+    {matches.length>0?<ol style={{margin:0,paddingInlineStart:space.md,overflowWrap:'anywhere'}}>
+      {matches.map(row=><li key={row.id} style={{marginBlock:space.sm}}>
         <strong>{urgency[row.urgency]} · {row.due}</strong>
         <h4>{row.title}</h4>
         <p>{row.jobTitle} · {categories[row.kind]} · {stage(row)}</p>

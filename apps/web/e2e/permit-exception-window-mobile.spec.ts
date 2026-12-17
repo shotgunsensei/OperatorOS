@@ -48,7 +48,7 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
       paged++;
       if(params.get('afterId')==='claim'){
         expect(params.get('afterRank')).toBe('2');
-        const crew={...counts,id:'crew',title:'Blocked crew milestone',kind:'crew',due:asOf,urgency:'due_today',status:'blocked'};
+        const crew={...counts,id:'crew',title:'Blocked crew milestone',sourceReference:'SYN-CREW-183',kind:'crew',due:asOf,urgency:'due_today',status:'blocked'};
         return route.fulfill({json:{asOf,through,manager,rows:[crew],next:{due:asOf,rank:3,id:'crew'}}});
       }
       expect(params.get('afterId')).toBe('crew');
@@ -99,7 +99,19 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
   await openWarranty.click();
   await expect(page.locator('body')).toHaveAttribute('data-opened','claim');
   await window.selectOption('');
+  const find=desk.getByRole('searchbox',{name:'Find in loaded exceptions'});
+  await find.fill('syn-crew-183');
+  await expect(desk.getByText('No loaded exceptions match. More may be available on the next page.')).toBeVisible();
+  await expect(desk.getByRole('heading',{name:'Warranty due today'})).toHaveCount(0);
   await desk.getByRole('button',{name:'Load more exceptions'}).click();
+  await expect(desk.getByRole('heading',{name:'Blocked crew milestone'})).toBeVisible();
+  await expect(desk.getByRole('heading',{name:'Warranty due today'})).toHaveCount(0);
+  await find.fill('synthetic warranty');
+  await expect(desk.getByRole('heading',{name:'Warranty due today'})).toBeVisible();
+  await expect(desk.getByRole('heading',{name:'Blocked crew milestone'})).toHaveCount(0);
+  await desk.getByRole('button',{name:'Clear exception search'}).click();
+  await expect(find).toBeFocused();
+  await expect(desk.getByRole('heading',{name:'Blocked crew milestone'})).toBeVisible();
   await desk.getByRole('button',{name:'Open Blocked crew milestone in Synthetic job'}).click();
   await expect(page.locator('body')).toHaveAttribute('data-opened','crew');
   await desk.getByRole('button',{name:'Load more exceptions'}).click();
