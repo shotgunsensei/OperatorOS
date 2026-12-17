@@ -2,11 +2,14 @@ import {expect,test} from '@playwright/test';
 import {build} from 'esbuild';
 import {resolve} from 'node:path';
 
-test('390px a lost safe-drop response survives reload and records exactly once',async({page})=>{
+for(const close of [false,true])test(close?'390px a wrong drawer close can be recovered by reading the original count':'390px a lost safe-drop response survives reload and records exactly once',async({page})=>{
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41996';
   const tenant='synthetic-close-recheck',station='station',drawer='drawer';
   const prefix='/api/modules/food-truck-ops/register/';
   const writes:{path:string;body:unknown}[]=[];
+  let closeReads=0;
+  const closeProof={drawerId:drawer,closedAt:'2026-12-14T00:00:00Z',openingFloatCents:1000,appliedCashCents:300,
+    movementNetCents:-20,refundedCashCents:30,expectedCents:1250,countedCents:1200,varianceCents:-50};
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Register from './src/components/industry/FoodTruckRegister';
@@ -28,6 +31,11 @@ test('390px a lost safe-drop response survives reload and records exactly once',
     if(path==='stations/'+station+'/menus/active'&&method==='GET')return route.fulfill({json:{
       id:'menu',availability:[],definition:{label:'Test menu',items:[],favoriteItemIds:[]}}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
+    if(close&&path==='drawers/'+drawer+'/close'&&method==='PUT')return route.fulfill({status:201,json:{...closeProof,drawerId:'different-drawer'}});
+    if(close&&path==='drawers/'+drawer+'/close'&&method==='GET'){
+      closeReads++;
+      return route.fulfill({json:{...closeProof,varianceCents:closeReads===1?0:-50}});
+    }
     if(path.startsWith('drawers/'+drawer+'/movements/')&&method==='PUT'){
       if(writes.length===1)return route.abort();
       return route.fulfill({json:{
@@ -43,6 +51,25 @@ test('390px a lost safe-drop response survives reload and records exactly once',
   };
   await page.setViewportSize({width:390,height:844});
   await open();
+  if(close){
+    const blind=page.getByRole('form',{name:'Blind cash count'});
+    await blind.getByLabel('Counted cash').fill('12.00');
+    await blind.getByRole('button',{name:'Close drawer',exact:true}).click();
+    await expect(page.getByRole('alert')).toContainText('Could not verify this exact drawer close');
+    await expect(page.getByRole('region',{name:'Drawer reconciliation'})).toHaveCount(0);
+    expect(closeReads).toBe(0);
+    const check=blind.getByRole('button',{name:'Check saved drawer close',exact:true});
+    await check.click();
+    await expect(page.getByRole('alert')).toContainText('Could not verify this exact drawer close');
+    expect(closeReads).toBe(1);
+    await check.click();
+    const saved=page.getByRole('region',{name:'Drawer reconciliation'});
+    await expect(saved.getByText('Short $0.50',{exact:true})).toBeVisible();
+    await expect(saved.getByText('Expected $12.50',{exact:true})).toBeVisible();
+    expect(closeReads).toBe(2);
+    expect(writes).toEqual([{path:'drawers/'+drawer+'/close',body:{countedCents:1200}}]);
+    return;
+  }
   await page.getByText('Cash movements',{exact:true}).click();
   await page.getByLabel('Movement type').selectOption('drop');
   await page.getByLabel('Movement amount').fill('2.75');

@@ -1,3 +1,8 @@
+## 2026-12-17 - Food Truck cashiers can verify a saved drawer close without another submission
+
+- A cashier who receives an unconfirmed drawer close can read the saved count without submitting it again. Both the write response and readback must match the original drawer and count, including the opening float and exact-cent arithmetic. Wrong drawer or inconsistent totals leave the register unconfirmed. The existing exact-count retry remains available if no close was saved.
+- Evidence: routed phone checks 3/3 (wrong drawer was red before the fix); signed-in 390px browser against disposable PostgreSQL 1/1, dropped post-commit response, one PUT and one GET, $35.50 counted against $35.67 expected. Updated its existing receipt selector to distinguish the receipt button from suffix search. Scoped ESLint, web types and diff checks passed. No API route, schema, provider, funds or deployment change.
+
 ## 2026-12-17 - Consignment verifies the exact batch intake receipt
 
 - Batch intake reports success only after the sealed response matches the shop, reference, consignor, frozen split and every ordered item. After an ambiguous response the desk holds the original entries and offers a fresh manager read to verify an existing matching receipt; it does not resubmit stock. An absent, ambiguous or unauthorized read stays unconfirmed.

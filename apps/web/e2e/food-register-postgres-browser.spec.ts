@@ -54,7 +54,7 @@ test.afterAll(async()=>{
 test('signed-in phone recovers the actual persisted receipt after a dropped final cash response',async({page,context})=>{
   await page.setViewportSize({width:390,height:844});
   await context.addCookies([{name:fixture.cookieName,value:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
-  let cashAttempts=0,closeAttempts=0,dropped=false,finalKey='',receiptId='',shiftLookupAttempts=0,misreadNextHeld=false,showStaleHeld=false;
+  let cashAttempts=0,closeAttempts=0,closeReads=0,dropped=false,finalKey='',receiptId='',shiftLookupAttempts=0,misreadNextHeld=false,showStaleHeld=false;
   const tippedHolds:{path:string;body:unknown}[]=[];
   await page.route('**/*',async route=>{
     const request=route.request(), url=new URL(request.url());
@@ -98,11 +98,15 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
         expect(value.receiptId).toBe(receiptId);
       }
     }
-    if(url.pathname.endsWith('/close')) {
+    if(url.pathname.endsWith('/close')&&request.method()==='PUT') {
       closeAttempts++;
       expect(request.postDataJSON()).toEqual({countedCents:3550});
-      expect(response.status()).toBe(closeAttempts===1?201:200);
-      if(closeAttempts===1)return route.abort();
+      expect(response.status()).toBe(201);
+      return route.abort();
+    }
+    if(url.pathname.endsWith('/close')&&request.method()==='GET'){
+      closeReads++;
+      expect(response.status()).toBe(200);
     }
     return route.fulfill({response});
   });
@@ -290,12 +294,13 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await page.getByLabel('Counted cash').fill('35.50');
   await expect(page.getByText('Expected $35.67',{exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Close drawer'}).click();
-  const recoverClose=page.getByRole('button',{name:'Recover closing count'});
+  const recoverClose=page.getByRole('button',{name:'Check saved drawer close'});
   await expect(recoverClose).toBeEnabled();
   await expect(page.getByRole('button',{name:/Taco combo/})).toHaveCount(0);
   await recoverClose.click();
   await expect(page.getByText('Expected $35.67',{exact:true})).toBeVisible();
-  expect(closeAttempts).toBe(2);
+  expect(closeAttempts).toBe(1);
+  expect(closeReads).toBe(1);
   await expect(page.getByText('Short $0.17',{exact:true})).toBeVisible();
   await expect(original).toHaveCount(0);
   await page.getByText('Original receipts',{exact:true}).click();
@@ -363,7 +368,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(history.getByLabel('Receipt or order ID')).toBeEmpty();
   await history.getByRole('button',{name:'View original receipts',exact:true}).click();
   const shiftReceipts=history.getByRole('region',{name:'Original receipts for this closed shift'});
-  await expect(shiftReceipts.getByRole('button')).toHaveCount(1);
+  await expect(shiftReceipts.getByRole('button',{name:/^Receipt /})).toHaveCount(1);
   const copiedRef='Receipt '+receiptId.slice(-6).toUpperCase()+' · $5.67';
   const jump=shiftReceipts.getByRole('button',{name:copiedRef,exact:false});
   const selectedOriginal=history.getByRole('article',{name:'Original receipt details'});

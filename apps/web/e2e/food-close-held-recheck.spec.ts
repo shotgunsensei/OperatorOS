@@ -39,7 +39,8 @@ test('390px drawer close refusal checks exact held tickets without submitting an
     if(path==='drawers/'+drawer+'/close'&&method==='PUT'){
       if(phase==='initial'){phase='blocked';return route.fulfill({status:409,json:{
         code:'REGISTER_DRAWER_ORDERS_PENDING',error:'Resolve the unfinished tickets before closing the drawer.'}});}
-      if(phase==='resolved')return route.fulfill({status:201,json:{countedCents:1000,expectedCents:1000,varianceCents:0}});
+      if(phase==='resolved')return route.fulfill({status:201,json:{drawerId:drawer,closedAt:'2026-12-14T00:00:00Z',openingFloatCents:1000,appliedCashCents:0,movementNetCents:0,
+        refundedCashCents:0,countedCents:1000,expectedCents:1000,varianceCents:0}});
     }
     return route.abort();
   });

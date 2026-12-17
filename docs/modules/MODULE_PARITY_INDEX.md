@@ -1,3 +1,7 @@
+## 2026-12-17 - Food Truck drawer reconciliation recovery
+
+A cashier who receives an unconfirmed drawer close can read the saved count without submitting it again. Both the write response and readback must match the original drawer and count, including the opening float and exact-cent arithmetic. Wrong drawer or inconsistent totals leave the register unconfirmed. The existing exact-count retry remains available if no close was saved. Signed-in phone and disposable PostgreSQL verified; not deployed.
+
 ## 2026-12-17 - Consignment batch intake recovery
 
 Batch intake reports success only after the sealed response matches the shop, reference, consignor, frozen split and every ordered item. After an ambiguous response the desk holds the original entries and offers a fresh manager read to verify an existing matching receipt; it does not resubmit stock. An absent, ambiguous or unauthorized read stays unconfirmed. Phone and isolated signed tests passed; not deployed.

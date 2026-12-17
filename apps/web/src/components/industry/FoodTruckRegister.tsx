@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
-import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
+import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
   type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup } from '@/lib/auth';
 
@@ -749,6 +749,21 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setMovement({pending:null,unreadable:false});form.reset();setNotice('Cash movement recorded.');
     });
   }
+  function showExactDrawerClose(record:FoodRegisterCloseReceipt,count:number){
+    const invalid=()=>new Error('Could not verify this exact drawer close. Check the saved closing count.');
+    if(getActiveTenantId()!==tenant||!record||record.drawerId!==drawer.id||typeof record.closedAt!=='string'||
+      !Number.isFinite(Date.parse(record.closedAt))||record.countedCents!==count||record.openingFloatCents!==drawer.floatCents||
+      ![record.openingFloatCents,record.appliedCashCents,record.movementNetCents,record.refundedCashCents,record.expectedCents,record.varianceCents]
+        .every(Number.isSafeInteger)||record.appliedCashCents<0||record.refundedCashCents<0)throw invalid();
+    const expected=BigInt(record.openingFloatCents)+BigInt(record.appliedCashCents)+BigInt(record.movementNetCents)-BigInt(record.refundedCashCents);
+    if(expected!==BigInt(record.expectedCents)||BigInt(count)-expected!==BigInt(record.varianceCents))throw invalid();
+    setClosing(record);setTicket(null);setClosePending(null);
+  }
+  async function checkSavedClose(){
+    if(closing||closePending===null||getActiveTenantId()!==tenant)return;
+    const count=closePending;
+    await run(async()=>{showExactDrawerClose(await api.savedClose(tenant,drawer.id),count);});
+  }
   async function close(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if(closing||recovery.command||recovery.unreadable||movementBlocked||saveAttempt||
@@ -761,7 +776,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       const count=closePending??amount;
       if(count!==amount)throw new Error('Retry with the original count to recover the closing result.');
       setClosePending(count);
-      try{setClosing(await api.close(tenant,drawer.id,count));setTicket(null);setClosePending(null);}
+      try{showExactDrawerClose(await api.close(tenant,drawer.id,count),count);}
       catch(error){
         if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING'){
           setClosePending(null);
@@ -983,10 +998,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         disabled={busy||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt} maximumCents={999_999_999} onUse={setCountedCash}/>}
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
         value={countedCash} readOnly={closePending!==null} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
-      {closePending!==null&&<p role="status">Closing count unconfirmed. Retry the original amount before taking more orders.</p>}
+      {closePending!==null&&<p role="status">Closing count unconfirmed. Check the saved close before taking more orders.</p>}
       <div style={row}><button style={button} disabled={busy||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt))}>
         {closePending===null?'Close drawer':'Recover closing count'}
       </button>
+      {closePending!==null&&<button type="button" style={button} disabled={busy} onClick={()=>void checkSavedClose()}>Check saved drawer close</button>}
       {closePending===null&&<button type="button" style={button} disabled={busy}
         onClick={()=>void run(async()=>{await reloadHeldOrders();})}>Refresh held tickets</button>}</div>
       {orders.length>0&&<p>Finish held tickets or void an unpaid ticket before closing.</p>}

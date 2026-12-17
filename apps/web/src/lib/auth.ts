@@ -3367,6 +3367,7 @@ export type FoodShiftDiscrepancyReview={drawerId:string;stationId:string;basisDi
 export type FoodShiftDiscrepancy={basisDigest:string;close:FoodShiftDiscrepancyClose;operator:{id:string|null;name:string|null};
   nonzero:boolean;canReview:boolean;revision:number;reviews:FoodShiftDiscrepancyReview[]};
 export interface FoodRegisterClose { countedCents: number; expectedCents: number; varianceCents: number; movementNetCents: number; refundedCashCents:number }
+export interface FoodRegisterCloseReceipt extends FoodRegisterClose {drawerId:string;closedAt:string;openingFloatCents:number;appliedCashCents:number}
 export interface FoodRegisterRefundInput { amountCents:number; reason:string }
 export interface FoodRegisterRefund extends FoodRegisterRefundInput {
   id:string; receiptId:string; recordedAt:string; recordedBy:string|null;
@@ -3743,7 +3744,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<{movements:FoodRegisterMovementAudit[];nextCursor:string|null}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/movements'+registerParams(after)),
   close: (tenant: string, drawer: string, countedCents:number) =>
-    foodRegisterFetch<FoodRegisterClose>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents}),
+    foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents}),
+  savedClose: (tenant:string,drawer:string)=>foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close'),
   move: (tenant: string, drawer: string, id: string, command:FoodRegisterMovementInput) =>
     foodRegisterFetch<FoodRegisterMovementInput&{id:string;movedAt:string}>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id),'PUT',command),
 };
