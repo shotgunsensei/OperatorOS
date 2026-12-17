@@ -1,0 +1,235 @@
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { databasePool, db } from '../../src/db.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import {applyPropertyIssueCureSchema,verifyPropertyIssueCureSchema} from '../../src/lib/industry/property-issue-cure.js';
+import {applyPropertyOwnershipSchema} from '../../src/lib/industry/property-ownership.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
+
+const slug='hoa-property-management';
+const base='/v1/modules/'+slug+'/issue-cure';
+type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
+
+test('HOA insufficient evidence leads to one exact new internal reinspection and independently recorded cure', async ()=>{
+  await ensureSchemaReady();
+  const dbTarget=new URL(databasePool.options.connectionString ?? '');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
+  assert.ok(!dbTarget.search && !dbTarget.hash && /(?:^|[-_])(?:test|disposable)(?:[-_]|$)/i.test(dbTarget.pathname.slice(1)));
+  const safety=await databasePool.query<{safe:boolean}>(`
+    SELECT current_database()=$1 AND (inet_server_addr()<<='127.0.0.0/8' OR inet_server_addr()='::1') AS safe
+  `,[dbTarget.pathname.slice(1)]);
+  assert.equal(safety.rows[0]?.safe,true);
+  await applyPropertyCasesSchema(databasePool);
+  await applyPropertyOwnershipSchema(databasePool);
+  await applyPropertyIssueCureSchema(databasePool);
+  await applyPropertyIssueCureSchema(databasePool);
+  await verifyPropertyIssueCureSchema(databasePool);
+  process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
+  const users:FixtureUser[]=[];
+  const tenants:string[]=[];
+  const modules:string[]=[];
+  let app:FastifyInstance | undefined;
+  try {
+    for(let index=0;index<6;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,alternate]=users;
+    const tenant=manager.currentTenantId;
+    tenants.push(tenant, outsider.currentTenantId);
+    const module = await createTestModule(slug);
+    modules.push(module.id);
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate].map(user=>({
+      tenantId:tenant,userId:user.id,role:user===vendor?'member' as const:'admin' as const,
+    })));
+    await db.insert(tenantModules).values(tenants.map(tenantId=>({
+      tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate].map(user=>({
+      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
+    })));
+    const [unit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-1'},
+    }).returning();
+    const Fastify=(await import('fastify')).default;
+    const cookie=(await import('@fastify/cookie')).default;
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerModuleShellRoutes}=await import('../../src/routes/module-shell-routes.js');
+    app=Fastify();
+    await app.register(cookie);
+    await registerModuleShellRoutes(app);
+    await app.ready();
+    const api=app;
+    const signed=(user:FixtureUser,tenantId=tenant)=>({
+      authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+      'x-tenant-id':tenantId,
+    });
+    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
+    const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,headers:signed(manager),payload:{}});
+    assert.equal(restricted.statusCode,200,restricted.body);
+    const ownerId=randomUUID(),asOf='2026-02-01';
+    const owner=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/primary-owner-ledger/'+unit.id+'/transfers/'+ownerId,
+      headers:signed(manager),payload:{ownerAccountId:resident.id,effectiveOn:'2026-01-01',expectedPriorId:null,sourceConfirmed:true}});
+    assert.equal(owner.statusCode,201,owner.body);
+    const lookup=await call('GET','/designation/'+unit.id+'?asOf='+asOf,manager);
+    assert.equal(lookup.statusCode,200,lookup.body);
+    assert.deepEqual(lookup.json(),{receiptId:ownerId,asOf});
+    assert.equal((await call('GET','/designation/'+unit.id+'?asOf='+asOf,vendor)).statusCode,403);
+    const id=randomUUID(),path='/'+id;
+    const body={unitId:unit.id,title:'Synthetic guard rail observation',summary:'Internal record of a fictional guard rail observation.',
+      dueOn:'2026-12-31',representation:{asOf,receiptId:ownerId,confirmed:true}};
+    assert.equal((await call('PUT',path,manager,{...body,representation:{asOf,receiptId:randomUUID(),confirmed:true}})).statusCode,409);
+    assert.equal((await call('PUT',path,manager,{...body,representation:{...body.representation,confirmed:false}})).statusCode,400);
+    const opened=await call('PUT',path,manager,body);
+    assert.equal(opened.statusCode,201,opened.body);
+    assert.equal(opened.headers['cache-control'],'no-store');
+    assert.deepEqual((await call('PUT',path,manager,body)).json(),opened.json());
+    assert.equal((await call('GET',path,vendor)).statusCode,403);
+    assert.equal((await call('GET',path,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('GET',path,reviewer)).json().current.summary,undefined);
+    const route={revision:1,investigatorId:alternate.id,reviewerId:reviewer.id};
+    assert.equal((await call('PUT',path+'/route',manager,{...route,reviewerId:manager.id})).statusCode,409);
+    assert.equal((await call('PUT',path+'/route',manager,{...route,reviewerId:resident.id})).statusCode,409);
+    assert.equal((await call('PUT',path+'/route',manager,{...route,reviewerId:alternate.id})).statusCode,409);
+    const routed=await call('PUT',path+'/route',manager,route);
+    assert.equal(routed.statusCode,200,routed.body);
+    const ev=path+'/evidence/'+randomUUID();
+    const evidence={kind:'observation',sourceRef:'SYNTHETIC-LOG-1',notes:'Initial observation only, not a completion check.'};
+    assert.equal((await call('PUT',ev,reviewer,evidence)).statusCode,404);
+    assert.equal((await call('PUT',ev,alternate,{...evidence,sourceRef:'https://example.test/private'})).statusCode,400);
+    const pinned={...evidence,revision:routed.json().revision};
+    assert.equal((await call('PUT',ev,alternate,{...pinned,revision:1})).statusCode,409);
+    assert.equal((await call('PUT',ev,reviewer,pinned)).statusCode,404);
+    assert.equal((await call('PUT',ev,outsider,pinned,outsider.currentTenantId)).statusCode,404);
+    const recorded=await call('PUT',ev,alternate,pinned);
+    assert.equal(recorded.statusCode,201,recorded.body);
+    const replay=await call('PUT',ev,alternate,pinned);
+    assert.equal(replay.statusCode,200,replay.body);
+    assert.deepEqual(replay.json(),recorded.json());
+    assert.equal((await call('PUT',ev,alternate,{...evidence,notes:'Attempt to overwrite observation notes.'})).statusCode,409);
+    const before=(await call('GET',path,reviewer)).json().current;
+    const close={revision:before.revision,digest:before.digest,outcome:'cure_recorded',reason:'The fictional unit was rechecked.',internalOnlyConfirmed:true};
+    assert.equal((await call('PUT',path+'/resolve',reviewer,close)).statusCode,409);
+    const cured=await call('PUT',path+'/evidence/'+randomUUID(),alternate,{...evidence,kind:'cure_check',sourceRef:'SYNTHETIC-CHECK-2'});
+    assert.equal(cured.statusCode,201,cured.body);
+    assert.equal((await call('PUT',path+'/resolve',reviewer,close)).statusCode,409);
+    const updated=(await call('GET',path,reviewer)).json().current;
+    assert.equal(updated.ownerReceiptId,ownerId);
+    assert.equal(updated.ownerAccountId,undefined);
+    const fresh={...close,revision:updated.revision,digest:updated.digest};
+    assert.equal((await call('PUT',path+'/resolve',alternate,fresh)).statusCode,404);
+    const reviewed=await Promise.all([1,2].map(()=>call('PUT',path+'/resolve',reviewer,fresh)));
+    assert.ok(reviewed.every(r=>r.statusCode===200),reviewed.map(r=>r.body).join('\n'));
+    assert.deepEqual(reviewed[0].json(),reviewed[1].json());
+    assert.match(reviewed[0].json().resolutionHash,/^[a-f0-9]{64}$/);
+    assert.equal((await call('PUT',path+'/resolve',reviewer,{...fresh,reason:'Attempt to revise the signed receipt.'})).statusCode,409);
+    assert.equal((await call('PUT',path+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,409);
+    assert.equal((await call('GET','',manager)).json().issues[0].summary,undefined);
+    const failedId=randomUUID(),failed='/'+failedId,clock=await databasePool.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
+    const today=clock.rows[0].today,yesterday=new Date(Date.parse(today+'T00:00:00Z')-86_400_000).toISOString().slice(0,10);
+    assert.equal((await call('PUT',failed,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',failed+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',failed+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const unreviewed=(await call('GET',failed,reviewer)).json().current;
+    const marked=await call('PUT',failed+'/resolve',reviewer,{revision:unreviewed.revision,digest:unreviewed.digest,
+      outcome:'insufficient_evidence',reason:'No reliable post-repair measurement is in the record.',internalOnlyConfirmed:true});
+    assert.equal(marked.statusCode,200,marked.body);
+    const beforeReinspection=marked.json();
+    const newPlan='Measure and photograph the fictional guard rail attachment during a fresh internal inspection.';
+    const plan={revision:beforeReinspection.revision,digest:beforeReinspection.digest,resolutionHash:beforeReinspection.resolutionHash,
+      dueOn:today,plan:newPlan,confirmed:true};
+    const command=failed+'/reinspection';
+    assert.equal((await call('PUT',command,manager,{...plan,confirmed:false})).statusCode,400);
+    assert.equal((await call('PUT',command,reviewer,plan)).statusCode,404);
+    assert.equal((await call('PUT',command,vendor,plan)).statusCode,403);
+    assert.equal((await call('PUT',command,outsider,plan,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT',command,manager,{...plan,resolutionHash:'1'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',command,manager,{...plan,digest:'2'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',command,manager,{...plan,dueOn:yesterday})).statusCode,409);
+    assert.equal((await call('PUT',path+'/reinspection',manager,{...plan,revision:fresh.revision,digest:fresh.digest,
+      resolutionHash:reviewed[0].json().resolutionHash})).statusCode,409);
+    const allowed=(await call('GET',failed,manager)).json();
+    assert.deepEqual(allowed.reinspection,{canOpen:true,earliestDue:today,successor:null});
+    assert.equal((await call('GET',failed,reviewer)).json().reinspection,undefined);
+    const reinspection=await Promise.all([call('PUT',command,manager,plan),call('PUT',command,manager,plan)]);
+    assert.deepEqual(reinspection.map(response=>response.statusCode).sort(),[200,201],reinspection.map(response=>response.body).join('\n'));
+    assert.deepEqual(reinspection[0].json(),reinspection[1].json());
+    const created=reinspection[0].json().issue,following='/'+created.id;
+    assert.equal(created.unitId,unit.id);assert.equal(created.status,'unrouted');
+    assert.equal((await call('PUT',command,manager,{...plan,plan:newPlan+' Changed copy.'})).statusCode,409);
+    const preserved=(await call('GET',failed,manager)).json();
+    assert.deepEqual(preserved.current,beforeReinspection);
+    assert.deepEqual(preserved.reinspection.successor,{id:created.id,dueOn:today});
+    assert.equal(preserved.reinspection.canOpen,false);
+    const freshCase=(await call('GET',following,manager)).json();
+    assert.deepEqual(freshCase.predecessor,{id:failedId,resolutionHash:beforeReinspection.resolutionHash});
+    assert.equal(freshCase.current.summary,newPlan);
+    assert.equal(freshCase.current.ownerReceiptId,null);
+    assert.equal(freshCase.current.investigatorId,null);
+    assert.equal(freshCase.current.reviewerId,null);
+    assert.deepEqual(freshCase.current.evidence,[]);
+    assert.equal((await call('GET',following,reviewer)).json().predecessor,undefined);
+    assert.equal((await call('PUT',following+'/route',manager,{...route,reviewerId:resident.id})).statusCode,409);
+    assert.equal((await call('PUT',following+'/route',manager,route)).statusCode,200);
+    const firstRead=(await call('GET',following,reviewer)).json();
+    assert.equal(firstRead.canResolve,false);
+    assert.equal((await call('PUT',following+'/resolve',reviewer,{...fresh,revision:firstRead.current.revision,digest:firstRead.current.digest})).statusCode,409);
+    const newEvidence=await call('PUT',following+'/evidence/'+randomUUID(),alternate,{kind:'cure_check',sourceRef:'SYNTHETIC-RECHECK-301',
+      notes:'Recorded the new attachment check after the first unresolved review.'});
+    assert.equal(newEvidence.statusCode,201,newEvidence.body);
+    const finalBasis=(await call('GET',following,reviewer)).json().current;
+    const found=await call('PUT',following+'/resolve',reviewer,{...fresh,revision:finalBasis.revision,digest:finalBasis.digest});
+    assert.equal(found.statusCode,200,found.body);
+    assert.equal(found.json().outcome,'cure_recorded');
+    assert.deepEqual((await call('GET',failed,manager)).json().current,beforeReinspection);
+    const links=await databasePool.query<{id:string}>(`SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2
+      AND item_type='private_hoa_issue_reinspection_v1' AND data->>'priorIssueId'=$3`,[tenant,slug,failedId]);
+    assert.equal(links.rows.length,1);
+    const generic=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
+    assert.equal(generic.statusCode,200,generic.body);
+    assert.ok(!generic.body.includes(links.rows[0].id)&&!generic.body.includes(newPlan));
+    const genericEdit=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+links.rows[0].id,
+      headers:signed(manager),payload:{expectedVersion:1,title:'Do not alter private lineage'}});
+    assert.equal(genericEdit.statusCode,404,genericEdit.body);
+    const active='/'+randomUUID();
+    assert.equal((await call('PUT',active,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',active+'/route',manager,route)).statusCode,200);
+    const fromTwoSources=[1,2].map(number=>({target:active+'/evidence/'+randomUUID(),
+      observation:{...evidence,revision:2,sourceRef:'SYNTHETIC-CROSSOVER-'+number}}));
+    const attempts=await Promise.all(fromTwoSources.map(({target,observation})=>call('PUT',target,alternate,observation)));
+    assert.deepEqual(attempts.map(response=>response.statusCode).sort(),[201,409]);
+    const winner=fromTwoSources[attempts.findIndex(response=>response.statusCode===201)];
+    const beforeArchive=(await call('GET',active,alternate)).json();
+    assert.equal(beforeArchive.current.revision,3);
+    assert.equal(beforeArchive.current.evidence.length,1);
+    assert.equal(beforeArchive.canAdd,true);
+    await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
+    assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
+    const inactive=(await call('GET',active,alternate)).json();
+    assert.equal(inactive.canAdd,false);
+    assert.deepEqual(inactive.current,beforeArchive.current);
+    const unrelatedReceipt=active+'/evidence/'+randomUUID();
+    assert.equal((await call('PUT',unrelatedReceipt,alternate,{...evidence,revision:3})).statusCode,404);
+    assert.equal((await call('PUT',unrelatedReceipt,alternate,evidence)).statusCode,404);
+    const saved=await call('PUT',winner.target,alternate,winner.observation);
+    assert.equal(saved.statusCode,200,saved.body);
+    assert.equal(saved.json().evidence.sourceRef,winner.observation.sourceRef);
+    assert.equal((await call('PUT',winner.target,alternate,{...winner.observation,sourceRef:'SYNTHETIC-CHANGED'})).statusCode,409);
+    assert.deepEqual((await call('GET',active,alternate)).json().current,inactive.current);
+
+  } finally {
+    await app?.close();
+    if(tenants.length){
+      for(const table of ['hoa_internal_issues','hoa_unit_ownership_events','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+        await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
+      }
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
+    }
+    for(const user of users.reverse())await cleanupUser(user.id);
+    for(const id of modules.reverse())await cleanupModule(id);
+  }
+});
