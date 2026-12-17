@@ -44,8 +44,15 @@ test('portfolio is usable at narrow widths and passes automated accessibility ch
 
 test('keyboard disclosure controls and skip navigation work without client state', async ({ page, baseURL }) => {
   await page.goto(targetUrl('/john', baseURL));
+  const portfolio = page.getByTestId('john-portfolio');
+  const skip = portfolio.getByRole('link', { name: 'Skip to content' });
+  await expect(skip).toBeAttached();
+  // Establish the browser's active document without focusing the link itself.
+  // The real Tab event must still choose the first focusable control.
+  await page.bringToFront();
+  await page.evaluate(() => window.focus());
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
+  await expect(skip).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/#main-content$/);
   const summary = page.getByText('AI usage context', { exact: true });
