@@ -556,3 +556,5 @@
     scroll-behavior: auto;
   }
 }
+
+.studioArt { width: min(120px, 20vw); height: auto; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; }

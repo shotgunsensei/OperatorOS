@@ -186,6 +186,7 @@ export default function LunchBreakHub({ games }: { games: LunchBreakGame[] }) {
         </section>
         <section className={styles.footnote} aria-labelledby="lunch-break-studio">
           <Headphones size={23} aria-hidden="true" />
+          <img className={styles.studioArt} src="/app-brand/ninja-daw-thumbnail.webp" alt="" width={384} height={216} loading="lazy" decoding="async" />
           <div>
             <h2 id="lunch-break-studio">Make some music.</h2>
             <p>Take a creative break in the NinjaDAW browser studio.</p>

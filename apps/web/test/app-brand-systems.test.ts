@@ -21,3 +21,29 @@ test('every canonical app has distinct offline spot art that is not its launcher
   }
   assert.equal(getAppIdentity('pool-hall')?.artwork, getAppIdentity('ninja-pool-hall')?.artwork);
 });
+
+test('33 app identities have distinct local heroes, thumbnails, and a usable mark', () => {
+  const hashes = new Set<string>();
+  const apps = Object.entries(APP_IDENTITIES);
+  assert.equal(apps.length, 33);
+  for (const [slug, app] of apps) {
+    for (const [kind, asset, budget] of [
+      ['hero', app.hero, 180 * 1024], ['thumbnail', app.thumbnail, 44 * 1024],
+    ] as const) {
+      assert.equal(asset, `/app-brand/${slug}-${kind}.webp`);
+      const file = readFileSync(new URL('../public' + asset, import.meta.url));
+      assert.equal(file.subarray(0, 4).toString(), 'RIFF');
+      assert.equal(file.subarray(8, 12).toString(), 'WEBP');
+      assert.ok(file.length <= budget, slug + ' ' + kind + ' byte budget');
+      const sha = createHash('sha256').update(file).digest('hex');
+      assert.ok(!hashes.has(sha), slug + ' has repeated art');
+      hashes.add(sha);
+    }
+    assert.match(app.src, /^\/(?:app-brand|app-logos|brand)\/[\w-]+\.(?:png|svg)$/);
+    const mark = readFileSync(new URL('../public' + app.src, import.meta.url));
+    assert.ok(mark.length > 0);
+    if (app.src.endsWith('.svg')) assert.doesNotMatch(mark.toString(), /<(?:script|image|foreignObject)\b|(?:xlink:)?href\s*=|url\(https?:/i);
+  }
+  assert.equal(getAppIdentity('tradeflowkit')?.src, '/app-logos/tradeflowkit.png');
+  assert.equal(getAppIdentity('techdeck')?.src, '/app-logos/techdeck.png');
+});

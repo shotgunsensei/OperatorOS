@@ -76,7 +76,7 @@ function Experience({ slug, Legacy, tenantId, canWrite, baseUrl, routePath }: {
       <div className={styles.print} aria-hidden="true">
         {/* Local, intrinsically sized SVG with deliberately different art direction for each trade. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={brand.artwork} alt="" width={400} height={168} decoding="async"/>
+        <img src={brand.hero} alt="" width={768} height={432} decoding="async"/>
       </div>
       <a className={styles.skip} href="#industry-desk">Skip to the work area</a>
     </header>

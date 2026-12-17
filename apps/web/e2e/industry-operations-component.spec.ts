@@ -55,8 +55,11 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.hostname !== 'industry.invalid') return route.abort();
-    if (/^\/(?:app-logos|app-art)\/[a-z-]+\.svg$/.test(url.pathname)) {
+    if (/^\/(?:app-logos|app-art|app-brand)\/[a-z-]+\.svg$/.test(url.pathname)) {
       return route.fulfill({ body: readFileSync(resolve(web, 'public' + url.pathname)), contentType: 'image/svg+xml' });
+    }
+    if (/^\/app-brand\/[a-z-]+-hero\.webp$/.test(url.pathname)) {
+      return route.fulfill({ body: readFileSync(resolve(web, 'public' + url.pathname)), contentType: 'image/webp' });
     }
     if (url.pathname === '/app/apps/' + slug) return route.fulfill({
       contentType: 'text/html',
@@ -82,7 +85,7 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
   const main = page.locator('main[data-industry]');
   await expect(main).toHaveAttribute('data-industry', slug);
   await expect.poll(() => main.locator('img').first().evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
-  const artwork = main.locator('header img[src="/app-art/' + slug + '.svg"]');
+  const artwork = main.locator('header img[src="/app-brand/' + slug + '-hero.webp"]');
   await expect.poll(() => artwork.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
   const hero = main.locator(':scope > header');
   await expect.poll(() => hero.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(205);
