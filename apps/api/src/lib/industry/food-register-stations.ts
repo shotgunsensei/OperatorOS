@@ -1,0 +1,105 @@
+import { sql } from 'drizzle-orm';
+import { db } from '../../db.js';
+import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
+
+type Station = { id: string; label: string; cashierId: string | null };
+type Drawer = { id: string; stationId: string; cashierId: string | null; floatCents: number; openedAt: string | Date; closedAt: string | Date | null };
+type Refusal = 'REGISTER_STATION_NOT_FOUND' | 'REGISTER_CASHIER_NOT_FOUND' |
+  'REGISTER_STATION_CONFLICT' | 'REGISTER_DRAWER_CONFLICT' | 'REGISTER_STATION_HAS_OPEN_DRAWER';
+
+function serializeDrawer(drawer: Drawer) {
+  return { ...drawer, openedAt: new Date(drawer.openedAt).toISOString(),
+    closedAt: drawer.closedAt === null ? null : new Date(drawer.closedAt).toISOString() };
+}
+
+export class RegisterStationError extends Error {
+  constructor(readonly code: Refusal) { super(code); }
+}
+
+async function hasRegisterWrite(tenant:string,user:string) {
+  const access=await resolveTenantModuleAccess(user,tenant,'food-truck-ops');
+  return access.hasAccess&&(access.accessLevel==='user'||access.accessLevel==='manager');
+}
+
+export async function readRegisterCashiers(tenant:string,after?:string) {
+  // Paginate candidates first. A page can legitimately contain zero eligible results.
+  // Keep the current entitlement resolver as the source of truth for offerings and seats.
+  const page=await db.execute<{id:string;name:string}>(sql`SELECT DISTINCT u.id,u.name
+    FROM tenant_users m JOIN users u ON u.id=m.user_id
+    WHERE m.tenant_id=${tenant} AND m.role IN ('owner','admin','member') AND u.status='active'
+      AND (${after??null}::varchar IS NULL OR u.id>${after??null}::varchar)
+    ORDER BY u.id LIMIT 13`);
+  const candidates=page.rows.slice(0,12);
+  const eligibility=await Promise.all(candidates.map(user=>hasRegisterWrite(tenant,user.id)));
+  return { cashiers:candidates.filter((_,i)=>eligibility[i]),
+    nextCursor:page.rows.length>12?candidates.at(-1)?.id??null:null };
+}
+
+export async function createRegisterStation(tenant: string, station: string, input: { label: string; cashierId: string }) {
+  if(!await hasRegisterWrite(tenant,input.cashierId)) throw new RegisterStationError('REGISTER_CASHIER_NOT_FOUND');
+  return db.transaction(async tx => {
+    const member = await tx.execute(sql`SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id
+      WHERE m.tenant_id=${tenant} AND m.user_id=${input.cashierId} AND u.status='active'
+      AND m.role IN ('owner','admin','member') FOR SHARE OF m,u`);
+    if (!member.rows.length) throw new RegisterStationError('REGISTER_CASHIER_NOT_FOUND');
+    const inserted = await tx.execute<Station>(sql`INSERT INTO food_register_stations (tenant_id,id,label,cashier_id)
+      VALUES (${tenant},${station},${input.label},${input.cashierId}) ON CONFLICT (tenant_id,id) DO NOTHING
+      RETURNING id,label,cashier_id AS "cashierId"`);
+    if (inserted.rows[0]) return { created: true, value: inserted.rows[0] };
+    const result = await tx.execute<Station>(sql`SELECT id,label,cashier_id AS "cashierId"
+      FROM food_register_stations WHERE tenant_id=${tenant} AND id=${station}`);
+    const saved = result.rows[0];
+    if (saved?.label !== input.label || saved.cashierId !== input.cashierId) {
+      throw new RegisterStationError('REGISTER_STATION_CONFLICT');
+    }
+    return { created: false, value: saved };
+  });
+}
+
+export async function openRegisterDrawer(tenant: string, actor: string, station: string, drawer: string, floatCents: number) {
+  return db.transaction(async tx => {
+    const assigned = await tx.execute(sql`SELECT 1 FROM food_register_stations s
+      JOIN tenant_users u ON u.tenant_id=s.tenant_id AND u.user_id=s.cashier_id
+      WHERE s.tenant_id=${tenant} AND s.id=${station} AND s.cashier_id=${actor}
+        AND u.role IN ('owner','admin','member')
+      FOR UPDATE OF s FOR SHARE OF u`);
+    if (!assigned.rows.length) throw new RegisterStationError('REGISTER_STATION_NOT_FOUND');
+    const readDrawer = async () => (await tx.execute<Drawer>(sql`
+      SELECT id,station_id AS "stationId",cashier_id AS "cashierId",
+        float_cents AS "floatCents",opened_at AS "openedAt",closed_at AS "closedAt"
+      FROM food_register_drawers WHERE tenant_id=${tenant} AND id=${drawer}
+    `)).rows[0];
+    const replay = (prior: Drawer | undefined) => {
+      if (prior?.cashierId !== actor || prior.stationId !== station || prior.floatCents !== floatCents) {
+        throw new RegisterStationError('REGISTER_DRAWER_CONFLICT');
+      }
+      return { created: false, value: serializeDrawer(prior) };
+    };
+    const prior = await readDrawer();
+    if (prior) return replay(prior);
+    const active = await tx.execute(sql`SELECT 1 FROM food_register_drawers
+      WHERE tenant_id=${tenant} AND station_id=${station} AND closed_at IS NULL`);
+    if (active.rows.length) throw new RegisterStationError('REGISTER_STATION_HAS_OPEN_DRAWER');
+    const result = await tx.execute<Drawer>(sql`INSERT INTO food_register_drawers(tenant_id,id,station_id,cashier_id,float_cents)
+      VALUES (${tenant},${drawer},${station},${actor},${floatCents}) ON CONFLICT (tenant_id,id) DO NOTHING
+      RETURNING id,station_id AS "stationId",cashier_id AS "cashierId",
+        float_cents AS "floatCents",opened_at AS "openedAt",closed_at AS "closedAt"`);
+    return result.rows[0] ? { created: true, value: serializeDrawer(result.rows[0]) } : replay(await readDrawer());
+  });
+}
+
+export async function readRegisterStations(tenant: string, actor: string, manager: boolean, after?: string) {
+  const result = await db.execute<Station & { activeDrawer: Drawer | null }>(sql`SELECT s.id,s.label,s.cashier_id AS "cashierId",
+    CASE WHEN d.id IS NOT NULL THEN json_build_object('id',d.id,'stationId',d.station_id,'cashierId',d.cashier_id,
+      'floatCents',d.float_cents,'openedAt',d.opened_at,'closedAt',d.closed_at) ELSE NULL END AS "activeDrawer"
+    FROM food_register_stations s LEFT JOIN food_register_drawers d
+      ON d.tenant_id=s.tenant_id AND d.station_id=s.id AND d.closed_at IS NULL
+      AND (${manager} OR d.cashier_id=${actor})
+    WHERE s.tenant_id=${tenant} AND (${manager} OR s.cashier_id=${actor})
+      AND (${after ?? null}::varchar IS NULL OR s.id > ${after ?? null}::varchar)
+    ORDER BY s.id LIMIT 51`);
+  const stations = result.rows.slice(0,50).map(row => ({
+    ...row, assignedToYou: row.cashierId === actor, activeDrawer: row.activeDrawer ? serializeDrawer(row.activeDrawer) : null,
+  }));
+  return { stations, nextCursor: result.rows.length > 50 ? stations.at(-1)?.id : null };
+}

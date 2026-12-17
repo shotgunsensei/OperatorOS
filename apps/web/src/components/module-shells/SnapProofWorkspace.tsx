@@ -426,7 +426,7 @@ function ReportsPanel({ cases, reports, selectedCaseId, selectedReportId, saving
   const [title, setTitle] = useState('');
   const create = (event: FormEvent) => { event.preventDefault(); if (!canWrite || !selectedCaseId) return; void mutate(async () => { await moduleShellApi.snapproofos.createReport(selectedCaseId, title); setTitle(''); }); };
   const download = (item: SnapProofReport, format: 'json' | 'csv') => void mutate(async () => downloadBlob(await moduleShellApi.snapproofos.downloadReport(item.id, format), `snapproof-${item.id}.${format}`));
-  return <Panel id="snapproofos-reports" title="Approved reports and exports" description="Reports preserve the photos, notes, findings, and costs selected for a case. Only approved reports can create tamper-evident files with a clear creation history.">
+  return <Panel id="snapproofos-case-report-history" title="Approved reports and exports" description="Reports preserve the photos, notes, findings, and costs selected for a case. Only approved reports can create tamper-evident files with a clear creation history.">
     {canWrite && <Form onSubmit={create}><Select label="Case" value={selectedCaseId || ''} onChange={onSelectCase} required options={cases.map(item => [item.id, `${item.reference} · ${item.title}`])} /><Field label="Report title" value={title} onChange={setTitle} required /><Submit saving={saving} label="Create report snapshot" /></Form>}
     <CardGrid>{reports.length ? reports.map(item => {
       const highlighted = item.id === selectedReportId;

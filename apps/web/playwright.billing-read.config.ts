@@ -4,7 +4,7 @@ import { defineConfig } from '@playwright/test';
 // database, session, Stripe account, or external provider is used by this suite.
 export default defineConfig({
   testDir: './e2e',
-  testMatch: 'billing-read-truth.spec.ts',
+  testMatch: ['billing-read-truth.spec.ts', 'v2-sandbox-checkout-lifetime.spec.ts'],
   workers: 1,
   retries: 0,
   timeout: 30_000,
