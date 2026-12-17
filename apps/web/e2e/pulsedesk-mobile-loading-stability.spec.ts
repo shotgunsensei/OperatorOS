@@ -21,9 +21,15 @@ test('PulseDesk mobile keeps workspace context and loading space stable',async({
     await expect(context).toContainText('Phase 21 Parity Tenant');
     const nav=header.getByRole('navigation',{name:'OperatorOS account'});
     const collapsed=await nav.boundingBox();
-    expect(collapsed?.height).toBeLessThanOrEqual(46);
+    expect(await nav.evaluate(node=>{
+      const centers=Array.from(node.children).map(child=>{
+        const rect=child.getBoundingClientRect();
+        return rect.top+rect.height/2;
+      });
+      return Math.max(...centers)-Math.min(...centers);
+    })).toBeLessThanOrEqual(1);
     await context.click();
-    await expect(header.getByText('Organization: Phase 21 Parity Tenant · Signed in as Phase 21 Parity',{exact:true})).toBeVisible();
+    await expect(header.locator('details[open] > p')).toHaveText('Organization: Phase 21 Parity Tenant · Signed in as Phase 21 Parity');
     await context.click();
     await expect.poll(async()=>Math.round((await nav.boundingBox())?.y??-1)).toBe(Math.round(collapsed?.y??-2));
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
