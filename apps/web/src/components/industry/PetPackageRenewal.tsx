@@ -76,26 +76,40 @@ function CheckRenewalReceipt({pack,row,working}:{pack:Row;row:Row;working:boolea
 }
 
 export function PetPackageRenewal({pack,store,canWrite}:{pack:Row;store:Store;canWrite:boolean}){
+  const [draftError,setDraftError]=useState('');
   if(!store.canManage||!pack.data.serviceType||!pack.data.validThrough)return null;
-  const history=store.records.filter(row=>row.kind==='package_renewal'&&row.data.packageId===pack.id);
-  const canDraft=canWrite&&!history.some(row=>['draft','paused','approved'].includes(row.status));
+  const history=store.records.filter(row=>row.tenantId===pack.tenantId&&row.kind==='package_renewal'&&row.data.packageId===pack.id);
+  const end=pack.data.validThrough;
+  const followingDay=validDay(end)?new Date(Date.parse(end+'T00:00:00Z')+86400000).toISOString().split('T')[0]:null;
+  const earliest=validDay(followingDay)?followingDay:null;
+  const canDraft=canWrite&&earliest!==null&&!history.some(row=>['draft','paused','approved'].includes(row.status));
   const disabled=store.working||store.refreshRequired;
-  const earliest=new Date(Date.parse(String(pack.data.validThrough))+86400000).toISOString().slice(0,10);
+  const active=()=>getActiveTenantId()===pack.tenantId&&!disabled&&canWrite;
+  const termsMatch=(row:Row)=>earliest!==null&&row.data.previousValidThrough===end&&
+    validDay(row.data.validFrom)&&validDay(row.data.validThrough)&&row.data.validFrom>=earliest&&row.data.validThrough>=row.data.validFrom;
   async function preview(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
+    if(!active()||!canDraft||earliest===null)return;
     const form=new FormData(event.currentTarget);
+    const validFrom=get(form,'renewalFrom'),validThrough=get(form,'renewalThrough'),credits=Number(get(form,'renewalCredits'));
+    if(!validDay(validFrom)||!validDay(validThrough)||validFrom<earliest||validThrough<validFrom||
+      !Number.isSafeInteger(credits)||credits<1||credits>1000){
+      setDraftError('Choose valid dates after the old cycle, with the end on or after the start, and 1–1,000 credits.');return;
+    }
+    setDraftError('');
     await store.create({kind:'package_renewal',title:'Visit package renewal',status:'draft',data:{packageId:pack.id,
-      successorLabel:get(form,'renewalName'),credits:Number(get(form,'renewalCredits')),
-      validFrom:get(form,'renewalFrom'),validThrough:get(form,'renewalThrough')}}).catch(()=>{});
+      successorLabel:get(form,'renewalName'),credits,validFrom,validThrough}}).catch(()=>{});
   }
   return <details aria-label={'Renew '+pack.title}>
     <summary>Review next package cycle</summary>
     <p>Choose the new cycle’s start, end, and newly issued credits. Service and no-show policy stay the same. The original balance is not transferred, and no payment or notification is made.</p>
+    {earliest===null&&<p role="alert">The previous package end date could not be verified. Review the original package before starting or resuming a renewal.</p>}
     {canDraft&&<form aria-label={'Draft renewal for '+pack.title} style={stack} onSubmit={event=>void preview(event)}>
       <label style={stack}>Next package name<input name="renewalName" maxLength={120} required style={input}/></label>
       <label style={stack}>New cycle credits<input name="renewalCredits" type="number" min={1} max={1000} step={1} required style={input}/></label>
-      <label style={stack}>Next cycle starts<input name="renewalFrom" type="date" min={earliest} required style={input}/></label>
-      <label style={stack}>Next cycle ends<input name="renewalThrough" type="date" min={earliest} required style={input}/></label>
+      <label style={stack}>Next cycle starts<input name="renewalFrom" type="date" min={earliest??undefined} required style={input}/></label>
+      <label style={stack}>Next cycle ends<input name="renewalThrough" type="date" min={earliest??undefined} required style={input}/></label>
+      {draftError&&<p role="alert">{draftError}</p>}
       <div><button style={buttonStyles.secondary} disabled={disabled}>Preview next cycle</button></div>
     </form>}
     {history.map(row=><article key={row.id} style={{...stack,padding:'10px 0'}} aria-label={String(row.data.successorLabel)+' renewal'}>
@@ -105,17 +119,19 @@ export function PetPackageRenewal({pack,store,canWrite}:{pack:Row;store:Store;ca
       {['draft','approved'].includes(row.status)&&<CheckRenewalReceipt
         key={pack.tenantId+':'+row.id+':'+row.version} pack={pack} row={row} working={store.working}/>}
       {canWrite&&['draft','paused'].includes(row.status)&&<div>
-        {row.status==='paused'?<button type="button" style={buttonStyles.secondary} disabled={disabled}
-          onClick={()=>void store.update(row,{status:'draft'}).catch(()=>{})}>Resume renewal review</button>:<>
-        <button type="button" style={buttonStyles.primary} disabled={disabled} onClick={()=>{
-          if(window.confirm('Issue this exact successor package? It will not carry existing credits or charge the customer.'))
+        {!termsMatch(row)&&earliest!==null&&<p>The reviewed dates no longer match this package. Check the original before resuming or issuing credits.</p>}
+        {row.status==='paused'&&termsMatch(row)&&<button type="button" style={buttonStyles.secondary} disabled={disabled}
+          onClick={()=>{if(active())void store.update(row,{status:'draft'}).catch(()=>{});}}>Resume renewal review</button>}
+        {row.status==='draft'&&<>
+        {termsMatch(row)&&<button type="button" style={buttonStyles.primary} disabled={disabled} onClick={()=>{
+          if(active()&&window.confirm('Issue this exact successor package? It will not carry existing credits or charge the customer.'))
             void store.update(row,{status:'approved'}).then(()=>store.reload()).catch(()=>{});
-        }}>Approve and issue successor</button>{' '}
+        }}>Approve and issue successor</button>}{' '}
         <button type="button" style={buttonStyles.secondary} disabled={disabled}
-          onClick={()=>void store.update(row,{status:'paused'}).catch(()=>{})}>Pause renewal</button>
+          onClick={()=>{if(active())void store.update(row,{status:'paused'}).catch(()=>{});}}>Pause renewal</button>
         </>}{' '}
         <button type="button" style={buttonStyles.secondary} disabled={disabled}
-          onClick={()=>void store.update(row,{status:'voided'}).catch(()=>{})}>Void renewal draft</button>
+          onClick={()=>{if(active())void store.update(row,{status:'voided'}).catch(()=>{});}}>Void renewal draft</button>
       </div>}
     </article>)}
   </details>;
