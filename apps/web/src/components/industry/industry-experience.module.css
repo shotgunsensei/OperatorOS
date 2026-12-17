@@ -47,7 +47,7 @@
 .workspace[data-industry] .print{grid-column:2;grid-row:1;border:0;clip-path:none}
 .print img{object-position:56% center}
 .copy{padding:12px}
-.identity{font-size:.63rem;letter-spacing:.07em;gap:7px}
+.workspace[data-industry] .identity{display:none}
 .masthead h1{font-size:clamp(1.38rem,5.3vw,1.9rem);line-height:1.08;margin:6px 0}
 .workspace[data-industry="permit-warranty"] .masthead h1{font-size:clamp(1.38rem,5vw,1.85rem)}
 .copy p{font-size:.82rem;line-height:1.34}

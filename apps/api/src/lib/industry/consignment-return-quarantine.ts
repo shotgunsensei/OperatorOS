@@ -1,0 +1,109 @@
+import type {FastifyInstance} from 'fastify';
+import {and,eq,isNull,or,sql} from 'drizzle-orm';
+import {db} from '../../db.js';
+import {moduleWorkflowItems as items} from '../../schema.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
+import {originalUntaxedReturnLine} from './consignment-checkout-line-return.js';
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Row=typeof items.$inferSelect;
+const module='consignment',lane='consignment-quarantine-custody-private',kind='return_quarantine_handoff_v1';
+const path='/v1/modules/consignment/industry-operations/return-quarantine/:returnId';
+const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+const integer=(v:unknown,min:number,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min&&v<=max;
+const day=(v:unknown):v is string=>typeof v==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(v)&&
+ Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+const scope=(tenantId:string,slug:string)=>[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
+
+export function quarantineReturnStillMatches(source:Pick<Row,'id'|'data'>,stock:Pick<Row,'id'|'data'|'status'|'version'>){
+ const a=source.data,b=stock.data;
+ return a.disposition==='quarantine'&&stock.status==='sale_returned'&&source.id===b.returnReceiptId&&a.stockId===stock.id&&
+   id(b.consignorId)&&id(a.checkoutId)&&a.checkoutId===b.checkoutReceiptId&&a.sku===b.sku&&
+   integer(a.expectedVersion,1,2147483646)&&stock.version===a.expectedVersion+1&&day(a.returnDate)&&a.returnDate===b.returnDate&&
+   typeof a.originalReference==='string'&&a.originalReference===b.checkoutTenderRef&&a.originalReference===b.saleReceiptReference&&
+   typeof a.refundReference==='string'&&a.refundReference===b.refundReceiptReference&&b.returnDisposition==='quarantine'&&
+   integer(a.refundedItemCents,1,99_999_999)&&a.refundedItemCents===b.refundedItemCents&&a.refundedItemCents===b.saleCents&&
+   integer(a.consignorShareReversalCents,0,a.refundedItemCents)&&integer(a.shopShareReversalCents,0,a.refundedItemCents)&&
+   a.refundedItemCents===a.consignorShareReversalCents+a.shopShareReversalCents&&
+   a.consignorShareReversalCents===b.returnConsignorCents&&a.shopShareReversalCents===b.returnShopCents;
+}
+export function maySealQuarantineHandoff(author:string,reviewer:string,originalOn:unknown,handoffOn:unknown,today:string){
+ return author!==reviewer&&day(originalOn)&&day(handoffOn)&&handoffOn>=originalOn&&handoffOn<=today;
+}
+async function load(tx:Tx,tenantId:string,returnId:string){
+ const native=scope(tenantId,module);
+ const [source]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:checkout_line_return'),
+   eq(items.status,'recorded'),eq(items.id,returnId))).limit(1);
+ if(!source||!id(source.data.stockId)||!id(source.data.checkoutId))return null;
+ const [stock]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),
+   eq(items.id,source.data.stockId))).limit(1);
+ if(!stock||!quarantineReturnStillMatches(source,stock))return null;
+ const [checkout]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:recorded_cart'),
+   eq(items.status,'recorded'),eq(items.id,source.data.checkoutId))).limit(1);
+ const line=checkout&&originalUntaxedReturnLine(checkout.data,source.data);
+ if(!line||line.sku!==source.data.sku||line.cents!==source.data.refundedItemCents)return null;
+ const prior=await tx.select().from(items).where(and(...scope(tenantId,lane),eq(items.itemType,kind),
+   sql`${items.data}->>'returnId'=${returnId}`)).limit(2);
+ if(prior.length>1)return null;
+ const receipt=prior[0];
+ if(receipt&&(receipt.status!=='recorded'||receipt.createdByUserId===source.createdByUserId||
+   receipt.data.returnVersion!==source.version||receipt.data.stockVersion!==stock.version||receipt.data.stockId!==stock.id||
+   receipt.data.checkoutId!==source.data.checkoutId||receipt.data.originalConsignorId!==stock.data.consignorId||
+   receipt.data.originalReturnedOn!==source.data.returnDate||!id(receipt.data.reference)||
+   !day(receipt.data.handoffOn)||receipt.data.handoffOn<String(source.data.returnDate)||
+   receipt.data.handoffOn>new Date().toISOString().slice(0,10)))return null;
+ return {source,stock,prior:prior[0]};
+}
+function view(s:NonNullable<Awaited<ReturnType<typeof load>>>,actorId:string,prior:Row|undefined=s.prior){
+ return {returnId:s.source.id,returnVersion:s.source.version,stockVersion:s.stock.version,returnedOn:s.source.data.returnDate,
+   canRecord:!prior&&s.source.createdByUserId!==actorId,
+   handoff:prior?{id:prior.id,handoffOn:prior.data.handoffOn,reference:prior.data.reference,
+     recordedByCurrentManager:prior.createdByUserId===actorId}:null};
+}
+function actor(request:unknown){
+ const r=request as {tenantContext:{tenantId:string};user:{id:string};params:{returnId:string}};
+ return {tenantId:r.tenantContext.tenantId,actorId:r.user.id,returnId:r.params.returnId};
+}
+export function registerConsignmentReturnQuarantine(app:FastifyInstance,isManager:(r:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
+ const guards=[requireTenantMember,requireTenantModuleAccess(module)];
+ app.get(path,{preHandler:guards},async(request,reply)=>{
+   reply.header('Cache-Control','private, no-store');
+   if(!isManager(request))return reply.code(403).send({error:'Quarantine handoff requires a manager.'});
+   const {tenantId,actorId,returnId}=actor(request);
+   const s=id(returnId)?await db.transaction(tx=>load(tx,tenantId,returnId),{isolationLevel:'repeatable read',accessMode:'read only'}):null;
+   return s?view(s,actorId):reply.code(404).send({error:'Exact original quarantined return not found.'});
+ });
+ app.post(path,{preHandler:[...guards,requireTenantModuleWriteAccess],bodyLimit:1200},async(request,reply)=>{
+   reply.header('Cache-Control','private, no-store');
+   if(!isManager(request))return reply.code(403).send({error:'Quarantine handoff requires a manager.'});
+   const {tenantId,actorId,returnId}=actor(request),raw=request.body;
+   if(!id(returnId)||!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==5)
+     return reply.code(400).send({error:'Confirm an exact original quarantined item, verified handoff date and evidence UUID.'});
+   const {returnVersion,stockVersion,handoffOn,reference,reviewed}=raw as Record<string,unknown>;
+   if(!integer(returnVersion,1,2147483647)||!integer(stockVersion,1,2147483647)||!day(handoffOn)||!id(reference)||reviewed!==true)
+     return reply.code(400).send({error:'Confirm an exact original quarantined item, verified handoff date and evidence UUID.'});
+   const result=await db.transaction(async tx=>{
+     await lock(tx,tenantId);
+     const s=await load(tx,tenantId,returnId);
+     if(!s)return {status:404 as const};
+     if(s.source.version!==returnVersion||s.stock.version!==stockVersion||
+       !maySealQuarantineHandoff(s.source.createdByUserId,actorId,s.source.data.returnDate,handoffOn,new Date().toISOString().slice(0,10))||
+       [s.source.data.originalReference,s.source.data.refundReference].some(value=>String(value).trim().toLowerCase()===reference))
+       return {status:409 as const};
+     const data={returnId,returnVersion,stockVersion,handoffOn,reference};
+     const prior=s.prior;
+     if(prior)return prior.createdByUserId===actorId&&Object.entries(data).every(([key,value])=>prior.data[key]===value)?
+       {status:200 as const,payload:view(s,actorId)}:{status:409 as const};
+     const duplicates=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,lane),eq(items.itemType,kind),or(
+       sql`${items.data}->>'reference'=${reference}`,sql`${items.data}->>'stockId'=${s.stock.id}`))).limit(1);
+     if(duplicates.length)return {status:409 as const};
+     const [handoff]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:lane,itemType:kind,status:'recorded',
+       title:'Witnessed quarantined return handoff to original consignor',data:{...data,stockId:s.stock.id,checkoutId:s.source.data.checkoutId,
+         originalConsignorId:s.stock.data.consignorId,originalReturnedOn:s.source.data.returnDate}}).returning();
+     return {status:201 as const,payload:view(s,actorId,handoff)};
+   });
+   if(!('payload' in result))return reply.code(result.status).send({error:result.status===404?'Exact original quarantined return not found.':
+     'The evidence was used, original return changed, or a different manager must verify the completed physical handoff.'});
+   return reply.code(result.status).send(result.payload);
+ });
+}
