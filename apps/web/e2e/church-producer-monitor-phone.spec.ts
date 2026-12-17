@@ -12,7 +12,7 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   const current={id:'cue-a',title:'Opening cue',time:'09:00',version:7,lead:'Private crew name',instruction:'Private cue instruction'};
   const next={id:'cue-b',title:'Reading cue',time:'09:05',version:3,lead:'Private next crew',instruction:'Private next instruction'};
   const first='2027-12-05T13:59:15.000Z',later='2027-12-05T13:59:58.000Z';
-  let mode:'first'|'disconnected'|'reconnected'|'mismatch'|'legacy'|'revoked'='first';
+  let mode:'first'|'disconnected'|'reconnected'|'mismatch'|'legacy'|'rollback'|'duplicate'|'same-version'|'clock-regressed'|'revoked'='first';
   const writes:string[]=[];
   let monitorReads=0;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -38,10 +38,10 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
     monitorReads++;
     if(mode==='disconnected')return route.fulfill({status:503,json:{error:'Fixture temporarily unavailable'}});
     if(mode==='revoked')return route.fulfill({status:404,json:{error:'No exact active source'}});
-    return route.fulfill({json:{serviceId:service.id,serviceRevision:5,controlRevision:mode==='first'?8:9,
-      verifiedAt:mode==='first'?first:later,current:mode==='first'?{id:current.id,title:current.title,revision:current.version}:
+    return route.fulfill({json:{serviceId:service.id,serviceRevision:5,controlRevision:mode==='first'||mode==='rollback'?8:9,
+      verifiedAt:mode==='first'||mode==='clock-regressed'?first:later,current:mode==='first'||mode==='rollback'||mode==='same-version'?{id:current.id,title:current.title,revision:current.version}:
         {id:next.id,title:next.title,revision:next.version},
-      next:mode==='first'?{id:next.id,title:next.title,revision:next.version}:null,held:mode==='reconnected'||mode==='legacy'||mode==='mismatch',
+      next:mode==='first'||mode==='duplicate'?{id:next.id,title:next.title,revision:next.version}:null,held:mode==='reconnected'||mode==='legacy'||mode==='mismatch'||mode==='same-version'||mode==='clock-regressed',
       ...(mode==='reconnected'||mode==='mismatch'?{hold:{cueId:mode==='mismatch'?current.id:next.id,cueRevision:next.version,reason:'safety-check',recordedAt:first}}:{})}});
   });
   await page.setViewportSize({width:390,height:844});
@@ -76,6 +76,22 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   await expect(hold).toContainText('Safety check',{timeout:3500});
   await expect(hold).toContainText('Wait for independent manager clearance.');
   await expect(hold.locator('time')).toHaveAttribute('datetime',first);
+  mode='rollback';
+  await page.clock.fastForward(3600);
+  await expect(monitor.getByRole('status')).toContainText('Disconnected. Cue labels hidden.',{timeout:3500});
+  await expect(monitor.getByRole('heading',{name:/^(Now|Next):/})).toHaveCount(0);
+  mode='duplicate';
+  await page.clock.fastForward(3600);
+  await expect.poll(()=>monitorReads).toBe(5);
+  await expect(monitor.getByRole('status')).toContainText('Disconnected. Cue labels hidden.',{timeout:3500});
+  await expect(monitor.getByRole('heading',{name:/^(Now|Next):/})).toHaveCount(0);
+  for(const [bad,read] of [['same-version',6],['clock-regressed',7]] as const){
+    mode=bad;
+    await page.clock.fastForward(3600);
+    await expect.poll(()=>monitorReads).toBe(read);
+    await expect(monitor.getByRole('status')).toContainText('Disconnected. Cue labels hidden.',{timeout:3500});
+    await expect(monitor.getByRole('heading',{name:/^(Now|Next):/})).toHaveCount(0);
+  }
   mode='mismatch';
   await page.clock.fastForward(3600);
   await expect(monitor.getByRole('status')).toContainText('Disconnected. Cue labels hidden.');
@@ -90,7 +106,7 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   await expect(monitor.locator('time')).toHaveCount(0);
   await expect(monitor.getByRole('heading',{name:/^(Now|Next):/})).toHaveCount(0);
   await page.clock.fastForward(10_000);
-  expect(monitorReads).toBe(6); // definitive denial stops polling
+  expect(monitorReads).toBe(10); // definitive denial stops polling
   expect(writes).toEqual([]);
   await monitor.getByRole('button',{name:'Close monitor',exact:true}).click();
   await expect(page.getByRole('region',{name:'Assigned run sheet',exact:true})).toHaveCount(0);

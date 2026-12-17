@@ -16,18 +16,36 @@ const iso=(value:unknown):value is string=>typeof value==='string'&&Number.isFin
 export function isExactProducerMonitorSnapshot(value:unknown,serviceId:string):value is Snapshot {
   if(!isRecord(value)||value.serviceId!==serviceId||!revision(value.serviceRevision)||!revision(value.controlRevision)||
     !iso(value.verifiedAt)||typeof value.held!=='boolean'||
-    !cue(value.current)||(value.next!==null&&!cue(value.next)))return false;
+    !cue(value.current)||(value.next!==null&&(!cue(value.next)||value.next.id===value.current.id)))return false;
   const hold=value.hold;
   return hold===undefined||(
     value.held&&isRecord(hold)&&hold.cueId===value.current.id&&hold.cueRevision===value.current.revision&&
     typeof hold.reason==='string'&&Object.hasOwn(reasons,hold.reason)&&iso(hold.recordedAt)&&
     Date.parse(hold.recordedAt)<=Date.parse(value.verifiedAt));
 }
+type CueBasis={id:string;revision:number};
+type MonitorBasis={serviceRevision:number;controlRevision:number;verifiedAt:number;current:CueBasis;next:CueBasis|null;held:boolean};
+function monitorBasis(snapshot:Snapshot):MonitorBasis{
+  return {serviceRevision:snapshot.serviceRevision,controlRevision:snapshot.controlRevision,verifiedAt:Date.parse(snapshot.verifiedAt),
+    current:{id:snapshot.current.id,revision:snapshot.current.revision},
+    next:snapshot.next?{id:snapshot.next.id,revision:snapshot.next.revision}:null,held:snapshot.held};
+}
+function sameCue(a:CueBasis|null,b:CueBasis|null){
+  return a===null?b===null:!!b&&a.id===b.id&&a.revision===b.revision;
+}
+function continuous(previous:MonitorBasis|null,next:MonitorBasis){
+  if(!previous)return true;
+  if(next.serviceRevision<previous.serviceRevision||next.controlRevision<previous.controlRevision||
+    next.verifiedAt<previous.verifiedAt)return false;
+  if(next.serviceRevision!==previous.serviceRevision||next.controlRevision!==previous.controlRevision)return true;
+  return sameCue(previous.current,next.current)&&sameCue(previous.next,next.next)&&previous.held===next.held;
+}
 export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tenantId:string;serviceId:string;exit:()=>void}){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null),[recent,setRecent]=useState<string|null>(null);
   const [phase,setPhase]=useState<Phase>('checking');
   useEffect(()=>{
     let disposed=false,revoked=false;
+    let lastBasis:MonitorBasis|null=null;
     let controller:AbortController|null=null,timer:number|undefined,expiry:number|undefined,timeout:number|undefined;
     const clearTimers=()=>{window.clearTimeout(timer);window.clearTimeout(expiry);window.clearTimeout(timeout);};
     function disconnected(){
@@ -37,7 +55,7 @@ export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tena
       clearTimers();controller?.abort();controller=null;
     }
     function unavailable(){
-      revoked=true;stop();setSnapshot(null);setRecent(null);setPhase('unavailable');
+      revoked=true;stop();lastBasis=null;setSnapshot(null);setRecent(null);setPhase('unavailable');
     }
     async function poll(){
       if(disposed||revoked||controller||!navigator.onLine||document.hidden)return;
@@ -55,6 +73,10 @@ export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tena
         if(disposed||controller!==running)return;
         if(getActiveTenantId()!==tenantId){unavailable();return;}
         if(!isExactProducerMonitorSnapshot(value,serviceId))throw Error('Invalid monitor snapshot.');
+        const basis=monitorBasis(value);
+        if(!continuous(lastBasis,basis))throw Error('Out-of-order monitor snapshot.');
+        // Keep only cue IDs, revisions and clock basis across reconnects, never disconnected labels.
+        lastBasis=basis;
         setSnapshot(value);setRecent(value.verifiedAt);setPhase('verified');
         window.clearTimeout(expiry);
         expiry=window.setTimeout(disconnected,6500);
