@@ -75,9 +75,22 @@ test('Church room reservation keeps manager approval and release separate from a
   await expect(form.getByLabel('Booking title')).toHaveValue('Unsaved second request');
   await expect(page.getByText('Approval blocked by loaded approved hold independent-hold v4:',{exact:false})).toBeVisible();
   await expect(page.getByRole('button',{name:'Approve Choir practice'})).toBeDisabled();
+  const openHold=page.getByRole('button',{name:'Show conflicting reservation',exact:true});
+  await expect(openHold).toBeVisible({timeout:3500});
+  await openHold.click();
+  await expect(page.getByText('Earlier hold',{exact:true})).toBeFocused();
+  await expect(page.getByRole('button',{name:'Approve Choir practice'})).toBeHidden();
+  await expect(form.getByLabel('Booking title')).toHaveValue('Unsaved second request');
+  records=records.map(row=>row.id===hold.id?{...row,version:5}:row);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(page.getByText('The selected hold is no longer loaded as the same approved reservation.')).toBeVisible();
+  await page.getByRole('button',{name:'Back to blocked request',exact:true}).click();
+  await expect(page.getByText('Choir practice',{exact:true})).toBeFocused();
+  await expect(stage).toHaveValue('requested');
+  await expect(page.getByRole('button',{name:'Approve Choir practice'})).toBeDisabled();
   expect(audit).toHaveLength(1);
   // Another authorized operator released that hold; refresh before approving.
-  records=records.map(row=>row.id===hold.id?{...row,status:'completed',version:5}:row);
+  records=records.map(row=>row.id===hold.id?{...row,status:'completed',version:6}:row);
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
   await expect(page.getByText('Approval blocked by loaded approved hold',{exact:false})).toHaveCount(0);
   await stage.selectOption('approved');

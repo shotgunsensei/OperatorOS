@@ -4,7 +4,7 @@ import {churchLoadedApprovalConflict} from './church-resource-approval-preview';
 
 import { ChurchReschedule, ChurchRescheduleHistory, ChurchRescheduleSummary, type RescheduleReceipt } from './ChurchResourceReschedule';
 
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, space } from '@/lib/design-tokens';
 import { getActiveTenantId, type IndustryCreate, type IndustryPatch } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
@@ -26,6 +26,8 @@ type Props={
   update:(record:IndustryRecord,change:IndustryPatch)=>Promise<unknown>;
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<void>;
 };
+type ReservationWitness={id:string;version:number;status:'requested'|'approved';resourceId:string};
+type ConflictJump={tenantId:string;source:ReservationWitness;hold:ReservationWitness;date:string;filter:string;stage:string};
 type Decision={id:string;status:'retired'|'cancelled'|'completed'|'released'};
 
 type Alternative={id:string;title:string;code:string;status:'clear'|'unavailable';reason?:string};
@@ -224,6 +226,10 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const [showResourceForm,setShowResourceForm]=useState(false);
   const [showOutageForm,setShowOutageForm]=useState(false);
   const [decision,setDecision]=useState<Decision|null>(null);
+  const [jump,setJump]=useState<ConflictJump|null>(null);
+  const [focusKey,setFocusKey]=useState('');
+  const activeReservation=useRef<HTMLElement|null>(null);
+  useEffect(()=>{if(focusKey)activeReservation.current?.focus();},[focusKey]);
   const resources=records.filter(record=>record.kind==='church_resource').sort((a,b)=>a.title.localeCompare(b.title));
   const available=resources.filter(record=>record.status==='active');
   const campuses=records.filter(record=>record.kind==='church_campus'&&record.status==='active');
@@ -238,7 +244,36 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
     (val(record,'resetDate')||val(record,'date'))>=date&&!(date!==val(record,'date')&&val(record,'resetDate')===date&&val(record,'resetEnd')==='00:00')&&
     (!filter||record.data.resourceId===filter)).sort((a,b)=>val(a,'setupStart').localeCompare(val(b,'setupStart'))||a.id.localeCompare(b.id));
   const visibleReservationCount=stage?reservations.filter(record=>record.status===stage).length:reservations.length;
+  const canInspect=canWrite&&canManage&&!disabled&&getActiveTenantId()===tenantId;
+  function exact(witness:ReservationWitness) {
+    const matching=records.filter(record=>record.tenantId===tenantId&&record.id===witness.id);
+    const record=matching.length===1?matching[0]:null;
+    return record?.kind==='resource_reservation'&&record.version===witness.version&&record.status===witness.status&&
+      record.data.resourceId===witness.resourceId?record:null;
+  }
+  const currentJump=canInspect&&jump?.tenantId===tenantId?jump:null;
+  const matchingHold=currentJump?exact(currentJump.hold):null;
+  function clearJump() {setJump(null);setFocusKey('');}
+  function showConflict(record:IndustryRecord,resource:IndustryRecord|undefined,expected:{id:string;version:number}) {
+    if(!canInspect||!resource||getActiveTenantId()!==tenantId)return;
+    const conflict=churchLoadedApprovalConflict(tenantId,record,resource,records);
+    if(!conflict||conflict.id!==expected.id||conflict.version!==expected.version)return;
+    const hold:ReservationWitness={id:conflict.id,version:conflict.version,status:'approved',resourceId:resource.id};
+    const source:ReservationWitness={id:record.id,version:record.version,status:'requested',resourceId:resource.id};
+    if(!exact(hold)||!exact(source))return;
+    setJump({tenantId,source,hold,date,filter,stage});
+    setDecision(null);
+    setDate(conflict.setupDate);setFilter(resource.id);setStage('approved');setFocusKey(hold.id+':'+hold.version);
+  }
+  function backToRequest() {
+    if(!currentJump||getActiveTenantId()!==tenantId)return;
+    const {source,date,filter,stage}=currentJump;
+    setDecision(null);
+    setDate(date);setFilter(filter);setStage(stage);setJump(null);
+    setFocusKey(exact(source)?source.id+':'+source.version:'');
+  }
   function revealRequest(setup:string) {
+    clearJump();
     setDate(setup);
     setFilter('');
     setStage(current=>current===''?'':'requested');
@@ -297,16 +332,21 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
       {canWrite&&canManage&&latestMove&&<div role="status"><ReplacementReceiptText receipt={latestMove}/></div>}
       <p>Only approved reservations hold a resource, from setup start through reset end. Campus-clock resources support the setup date and following date, with at most 36 elapsed hours and DST validation. Legacy resources use one local date. No external calendar sync.</p>
       <div style={row}>
-        <label>Reservation date <input type="date" value={date} onChange={event=>setDate(event.target.value)} /></label>
-        <label>Resource filter <select value={filter} onChange={event=>setFilter(event.target.value)}>
+        <label>Reservation date <input type="date" value={date} onChange={event=>{clearJump();setDate(event.target.value);}} /></label>
+        <label>Resource filter <select value={filter} onChange={event=>{clearJump();setFilter(event.target.value);}}>
           <option value="">All resources</option>
           {resources.map(record=><option key={record.id} value={record.id}>{optionName(record)}</option>)}
         </select></label>
-        <label>Reservation status <select aria-label="Reservation status" value={stage} onChange={event=>setStage(event.target.value)}>
+        <label>Reservation status <select aria-label="Reservation status" value={stage} onChange={event=>{clearJump();setStage(event.target.value);}}>
           <option value="">All statuses ({reservations.length})</option>
           {reservationStages.map(status=><option key={status} value={status}>{stageLabel[status]} ({reservations.filter(record=>record.status===status).length})</option>)}
         </select></label>
       </div>
+      {currentJump&&<div style={row}>
+        {!matchingHold&&<p role="status">The selected hold is no longer loaded as the same approved reservation.</p>}
+        <button type="button" style={buttonStyles.secondary} onClick={backToRequest}>
+          {exact(currentJump.source)?'Back to blocked request':'Back to previous schedule'}</button>
+      </div>}
       {displayedOutages.length>0&&<section aria-label="Temporary resource outages">
         <h4>Temporary resource outages</h4>
         <ul>{displayedOutages.map(outage=>{
@@ -326,11 +366,13 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
         {reservations.map(record=>{
           const resource=resources.find(item=>item.id===record.data.resourceId);
           const affected=intersectingOutages(record,resource);
-          const heldConflict=canWrite&&canManage&&!disabled&&getActiveTenantId()===tenantId
+          const heldConflict=canInspect
             ?churchLoadedApprovalConflict(tenantId,record,resource,records):null;
           const futureOutages=affected.filter(item=>item.status==='active'&&Number(item.data.endEpoch)>Date.now());
+          const focusThis=canInspect&&record.tenantId===tenantId&&focusKey===record.id+':'+record.version&&
+            (!currentJump||matchingHold===record);
           return <li key={record.id} hidden={!!stage&&record.status!==stage} style={{marginBlock:space.md}}>
-            <strong>{record.title}</strong> · {resource?optionName(resource):'Resource no longer listed'} · {statusLabel[record.status]??record.status}
+            <strong ref={focusThis?activeReservation:undefined} tabIndex={focusThis?-1:undefined}>{record.title}</strong> · {resource?optionName(resource):'Resource no longer listed'} · {statusLabel[record.status]??record.status}
             <p>Booking window: {val(record,'date')} {val(record,'setupStart')} to {val(record,'resetDate')||val(record,'date')} {val(record,'resetEnd')} · In use: {val(record,'useDate')||val(record,'date')} {val(record,'useStart')} to {val(record,'useEndDate')||val(record,'date')} {val(record,'useEnd')} {resource?.data.campusTimeZone?' · '+String(resource.data.campusTimeZone):''}</p>
             {affected.length>0&&<p>{record.status==='approved'
               ?'Approved booking intersects an outage. It stays approved until a manager explicitly changes it.'
@@ -348,9 +390,11 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
               <ReplacementHistory tenantId={tenantId} booking={record} disabled={disabled}/>}
             {canWrite&&canManage&&<div style={row}>
               {record.status==='requested'&&<>
-                {heldConflict&&<p role="status">Approval blocked by loaded approved hold {heldConflict.id} v{heldConflict.version}:
+                {heldConflict&&<><p role="status">Approval blocked by loaded approved hold {heldConflict.id} v{heldConflict.version}:
                   {' '}{heldConflict.setupDate} {heldConflict.setupStart} through {heldConflict.resetDate} {heldConflict.resetEnd}.
-                  Refresh after reviewing or releasing that booking.</p>}
+                  Refresh after reviewing or releasing that booking.</p>
+                  <button type="button" style={buttonStyles.secondary} onClick={()=>showConflict(record,resource,heldConflict)}>
+                    Show conflicting reservation</button></>}
                 <button type="button" style={buttonStyles.primary} disabled={disabled||resource?.status!=='active'||affected.length>0||!!heldConflict}
                   onClick={()=>void run(()=>update(record,{status:'approved'}))}>Approve {record.title}</button>
                 <button type="button" style={buttonStyles.secondary} disabled={disabled}

@@ -79,6 +79,20 @@ test('Phone room request retains next-day reset occupancy and exact local phase 
   await expect(page.getByText('Booking window: 2027-12-05 22:30 to 2027-12-06 01:00',{exact:false})).toBeVisible();
   await day.fill('2027-12-06');
   await expect(page.getByText('Booking window: 2027-12-05 22:30 to 2027-12-06 01:00',{exact:false})).toBeVisible();
+  const blocker={...base,id:'late-rehearsal',kind:'resource_reservation',status:'approved',title:'Previous late rehearsal',
+    data:{resourceId:'room',date:'2027-12-04',setupStart:'22:00',useStart:'23:00',useEnd:'22:45',resetEnd:'23:00',
+      useEndDate:'2027-12-05',resetDate:'2027-12-05'}};
+  records.push(blocker);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await page.getByRole('button',{name:'Show conflicting reservation',exact:true}).click();
+  await expect(day).toHaveValue('2027-12-04');
+  await expect(page.getByText('Previous late rehearsal',{exact:true})).toBeFocused();
+  await page.getByRole('button',{name:'Back to blocked request',exact:true}).click();
+  await expect(day).toHaveValue('2027-12-06');
+  await expect(page.getByText('Overnight sound check',{exact:true})).toBeFocused();
+  expect(audit).toHaveLength(1);
+  records=records.filter(record=>record.id!==blocker.id);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
   await page.getByRole('button',{name:'Approve Overnight sound check',exact:true}).click();
   await expect(page.getByText('Approved; held',{exact:false})).toBeVisible();
   expect(audit).toEqual([{kind:'resource_reservation',status:'requested',title:'Overnight sound check',data:{
