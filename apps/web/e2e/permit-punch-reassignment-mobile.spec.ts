@@ -20,6 +20,8 @@ for(const manager of [true,false]){
       alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
     const writes:unknown[]=[];
     let assigned=false,listReads=0;
+    let respondToAssignment!:()=>void;
+    const assignmentResponse=new Promise<void>(resolve=>{respondToAssignment=resolve;});
     await page.route('**/*',async route=>{
       const request=route.request(),url=new URL(request.url());
       if(url.origin!==origin)return route.abort();
@@ -36,7 +38,7 @@ for(const manager of [true,false]){
         return route.fulfill({json:{records:[item,locked]}});
       }
       if(url.pathname===base+'/punch-list/punch-a'&&request.method()==='PATCH'&&manager){
-        writes.push(request.postDataJSON());assigned=true;
+        writes.push(request.postDataJSON());await assignmentResponse;assigned=true;
         return route.fulfill({json:{id:current.id,version:7}});
       }
       throw new Error('Unexpected action '+request.method()+' '+url.pathname);
@@ -49,6 +51,11 @@ for(const manager of [true,false]){
       await expect(desk.getByText('Reassign open punch work',{exact:true})).toHaveCount(0);
       const linked=desk.getByRole('heading',{name:'Seal the north frame · Returned for rework'});
       await expect(linked).toBeFocused();
+      await desk.getByRole('searchbox',{name:'Find loaded punch items'}).fill('does not match');
+      await expect(linked).toBeVisible();
+      await expect(desk.getByText('No loaded punch items match this search and stage.')).toBeVisible();
+      await desk.getByRole('button',{name:'Clear punch search'}).click();
+      await expect(desk.getByRole('searchbox',{name:'Find loaded punch items'})).toBeFocused();
       await desk.getByLabel('Filter loaded punch items').selectOption('accepted');
       await expect(linked).toBeVisible();
       await expect(desk.getByText(/The linked item also stays visible/)).toBeVisible();
@@ -62,6 +69,18 @@ for(const manager of [true,false]){
     await replacement.selectOption('next-worker');
     const reason=desk.getByLabel('Why this assignment is changing');
     await reason.fill('Crew changed this morning');
+    const search=desk.getByRole('searchbox',{name:'Find loaded punch items'});
+    await search.fill('NORTH   trim Current worker');
+    await expect(reason).toBeVisible();
+    await search.fill('recessed fitting');
+    await expect(desk.getByText('No loaded punch items match this search and stage.')).toBeVisible();
+    await expect(reason).toBeHidden();
+    await search.fill('current-worker');
+    await expect(desk.getByText('No loaded punch items match this search and stage.')).toBeVisible();
+    await desk.getByRole('button',{name:'Clear punch search'}).click();
+    await expect(search).toBeFocused();
+    await expect(reason).toHaveValue('Crew changed this morning');
+    await expect(replacement).toHaveValue('next-worker');
     const filter=desk.getByLabel('Filter loaded punch items');
     await filter.selectOption('ready',{timeout:2000});
     await expect(desk.getByRole('heading',{name:'Seal the north frame · Returned for rework'})).toHaveCount(0);
@@ -74,6 +93,9 @@ for(const manager of [true,false]){
     expect(listReads).toBe(1);
     expect(writes).toEqual([]);
     await desk.getByRole('button',{name:'Confirm exact new assignment'}).click();
+    await expect(search).toBeDisabled();
+    respondToAssignment();
+    await expect(search).toBeEnabled();
     await expect(desk.getByRole('status')).toHaveText('Punch work reassigned. The new worker must record fresh after-work proof.');
     await expect(desk.getByText(/Assigned to Replacement worker/)).toBeVisible();
     await desk.getByText('Assignment history (1)',{exact:true}).click();

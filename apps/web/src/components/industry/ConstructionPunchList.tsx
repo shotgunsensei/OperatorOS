@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -23,6 +23,9 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
 }){
   const [records,setRecords]=useState<Punch[]>();
   const [filter,setFilter]=useState<PunchFilter>('all');
+  const [search,setSearch]=useState('');
+  const searchInput=useRef<HTMLInputElement>(null);
+  const searchScopeId=useId();
   const [team,setTeam]=useState<Team[]>([]);
   const [message,setMessage]=useState('');
   const [error,setError]=useState('');
@@ -38,7 +41,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
 
   useEffect(()=>{
     const ctrl=new AbortController();request.current=ctrl;inFlight.current=false;retry.current=undefined;
-    setRecords(undefined);setFilter('all');setTeam([]);setError('');setMessage('');setWorking(false);
+    setRecords(undefined);setFilter('all');setSearch('');setTeam([]);setError('');setMessage('');setWorking(false);
     async function initial(){
       try{
         const get=async(path:string)=>{
@@ -100,8 +103,16 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
     }finally{if(!signal.aborted){inFlight.current=false;setWorking(false);}}
   }
   if(!canManage&&records?.length===0&&!error)return null;
-  const matched=records?.filter(row=>matches(row,filter)).length??0;
-  const pinned=records?.some(row=>row.id===focusId&&!matches(row,filter))??false;
+  const terms=search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matchIds=new Set(records?.filter(row=>{
+    if(!matches(row,filter))return false;
+    if(!terms.length)return true;
+    const assignee=team.find(person=>person.id===row.data.assigneeId);
+    const visibleFields=[row.title,row.data.location,row.data.trade,assignee?.name]
+      .filter(value=>typeof value==='string').join(' ').toLowerCase();
+    return terms.every(term=>visibleFields.includes(term));
+  }).map(row=>row.id));
+  const pinned=records?.some(row=>row.id===focusId&&!matchIds.has(row.id))??false;
   return <section aria-label="Field punch list" style={desk}>
     <h3>Field punch list</h3>
     <small>Attach references already recorded in this job’s inspection evidence register. The original photos or PDFs are not uploaded here.</small>
@@ -115,8 +126,17 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
         <option value="ready">Ready for acceptance</option>
         <option value="accepted">Accepted</option>
       </select></label>
-      <small aria-live="polite">{matched} of {records.length} loaded items match.{pinned?' The linked item also stays visible.':''}</small>
-      {!matched&&<p>No loaded punch items match this filter.</p>}
+      <label>Find loaded punch items
+        <input ref={searchInput} type="search" value={search} maxLength={120}
+          aria-describedby={searchScopeId} placeholder="Issue, room, or trade"
+          disabled={working} onChange={e=>setSearch(e.target.value)}
+          style={{display:'block',width:'100%',boxSizing:'border-box',minHeight:44}}/>
+      </label>
+      <small id={searchScopeId}>Search this job’s loaded items by issue, location, trade, or a visible worker name.</small>
+      {search&&<div><button type="button" style={buttonStyles.secondary} disabled={working}
+        onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear punch search</button></div>}
+      <small aria-live="polite">{matchIds.size} of {records.length} loaded items match.{pinned?' The linked item also stays visible.':''}</small>
+      {!matchIds.size&&<p>{terms.length?'No loaded punch items match this search and stage.':'No loaded punch items match this filter.'}</p>}
     </div>}
     {canManage&&canWrite&&team.length>0&&(sources.length?<details>
       <summary>Add a punch item</summary>
@@ -136,7 +156,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
     {records?.map(row=>{
       const m=team.find(person=>person.id===row.data.assigneeId);
       const after=sources.filter(src=>src.id!==row.data.beforeEvidenceId&&src.id!==row.data.lastReturnedEvidenceId&&String(src.data.observed)>=String(row.data.beforeObserved));
-      const visible=row.id===focusId||matches(row,filter);
+      const visible=row.id===focusId||matchIds.has(row.id);
       return <article key={row.id} hidden={!visible} style={{...form,display:visible?'grid':'none',paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
         <h4 id={'construction-record-'+row.id} tabIndex={-1}>{row.title} · {stages[row.status]}</h4>
         <p>{String(row.data.location)} · {String(row.data.trade)}{m?' · Assigned to '+m.name:''}</p>
