@@ -18,10 +18,21 @@ type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;
 type Queue={current:Action[];superseded:RecordView[];officers:Officer[];more?:boolean};
 type DeskView='actions'|'assigned-reviews';
 type AssignmentWitness=Pick<RecordView,'id'|'meetingId'|'revision'|'itemId'|'sourceDigest'|'officerId'|'dueOn'|'directive'>;
-type Draft={path:string;body:unknown}&(
-  {kind:'assign';witness:AssignmentWitness}|
-  {kind:'acknowledge';witness:AssignmentWitness;notes:string}|
-  {kind:'complete'}|{kind:'verify';expectedEvidenceDigest:string});
+type CompletionInput={sourceDigest:string;acknowledgmentDigest:string;reviewerId:string;evidenceReference:string;
+  completionSummary:string;workPerformedConfirmed:true};
+type Draft={path:string}&(
+  {kind:'assign';witness:AssignmentWitness;body:unknown}|
+  {kind:'acknowledge';witness:AssignmentWitness;notes:string;body:unknown}|
+  {kind:'complete';followId:string;recorderId:string;body:CompletionInput}|
+  {kind:'verify';expectedEvidenceDigest:string;body:unknown});
+async function expectedCompletionDigest(tenantId:string,draft:Extract<Draft,{kind:'complete'}>){
+  const {sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary}=draft.body;
+  // Match the narrow native receipt without asking it to expose private evidence.
+  const input=JSON.stringify(['hoa-board-completion-evidence-v1',tenantId,draft.followId,sourceDigest,acknowledgmentDigest,
+    draft.recorderId,reviewerId.toLowerCase(),evidenceReference.trim(),completionSummary.trim()]);
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+}
 function sameAssignment(receipt:RecordView|null,witness:AssignmentWitness){
   return receipt&&receipt.id===witness.id&&receipt.meetingId===witness.meetingId&&receipt.revision===witness.revision&&
     receipt.itemId===witness.itemId&&receipt.sourceDigest===witness.sourceDigest&&receipt.officerId===witness.officerId&&
@@ -114,9 +125,14 @@ function Desk({tenantId}:{tenantId:string}){
     setQueue(null);setSearch('');setView(next);refresh(next);
   }
   function save(draft:Draft){
+    if(draft.kind==='complete'&&!globalThis.crypto?.subtle){
+      setError('A secure connection is required to confirm completion evidence. Nothing was submitted.');return;
+    }
     pending.current=draft;
     void run(async signal=>{
       try{
+        const expected=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):null;
+        if(signal.aborted)return;
         const response=await request<RecordView&{evidenceDigest?:string;status?:CompletionStatus}>(tenantId,draft.path,signal,draft.body);
         if(draft.kind==='assign'||draft.kind==='acknowledge'){
           if(!sameAssignment(response,draft.witness)||
@@ -127,7 +143,8 @@ function Desk({tenantId}:{tenantId:string}){
         if(draft.kind==='complete'||draft.kind==='verify'){
           if(typeof response.evidenceDigest!=='string'||!/^[a-f0-9]{64}$/.test(response.evidenceDigest)||
             (draft.kind==='verify'&&(response.evidenceDigest!==draft.expectedEvidenceDigest||response.status!=='internally-reviewed'))||
-            (draft.kind==='complete'&&response.status!=='submitted'&&response.status!=='internally-reviewed'))throw Error('Unconfirmed completion evidence');
+            (draft.kind==='complete'&&(response.evidenceDigest!==expected||
+              (response.status!=='submitted'&&response.status!=='internally-reviewed'))))throw Error('Unconfirmed completion evidence');
         }
       }catch(cause){
         if(!signal.aborted){
@@ -259,16 +276,18 @@ function CompletionDesk({action,completion,locked,onSave}:{action:Action;complet
   const follow=action.followthrough;
   if(!follow)return null;
   const path='/'+encodeURIComponent(follow.id)+'/completion';
-  const canSubmit=completion.canSubmit&&Boolean(completion.acknowledgmentDigest&&completion.reviewerChoices?.length);
+  const canSubmit=completion.canSubmit&&Boolean(follow.officerId&&completion.acknowledgmentDigest&&completion.reviewerChoices?.length);
   const canVerify=completion.canVerify&&Boolean(completion.evidenceDigest);
   return <section aria-label="Internal completion evidence" style={card}>
     <p style={{margin:0}}>{trackedCompletion[completion.status]??trackedCompletion.unavailable}</p>
     {!!completion.evidenceReference&&<p style={wrap}>Evidence reference: {completion.evidenceReference}</p>}
     {!!completion.completionSummary&&<p style={wrap}>Recorded work: {completion.completionSummary}</p>}
     {canSubmit&&<form style={field} onSubmit={event=>{
-      event.preventDefault();if(!attest||locked)return;
+      event.preventDefault();
+      if(!attest||locked||!follow.officerId||!completion.acknowledgmentDigest)return;
       const fields=new FormData(event.currentTarget);
-      onSave({path,kind:'complete',body:{sourceDigest:action.sourceDigest,acknowledgmentDigest:completion.acknowledgmentDigest,
+      onSave({path,kind:'complete',followId:follow.id,recorderId:follow.officerId,
+       body:{sourceDigest:action.sourceDigest,acknowledgmentDigest:completion.acknowledgmentDigest,
        reviewerId:String(fields.get('reviewOfficer')??''),evidenceReference:String(fields.get('evidenceRef')??'').trim(),
        completionSummary:String(fields.get('workSummary')??'').trim(),workPerformedConfirmed:true}});
     }}>

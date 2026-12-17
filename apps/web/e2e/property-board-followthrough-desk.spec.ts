@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const origin='http://127.0.0.1:47881';
 const root='/api/modules/hoa-property-management/board-followthrough';
@@ -128,8 +128,13 @@ test('390px follow-through desk records a separately assigned action and keeps s
 test('390px board action records actual completion privately and an independent assigned manager verifies it',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
  const performer={id:randomUUID(),name:'Synthetic Performer'},reviewer={id:randomUUID(),name:'Independent Officer'};
- const followId=randomUUID(),sourceDigest='a'.repeat(64),acknowledgmentDigest='b'.repeat(64),evidenceDigest='c'.repeat(64);
+ const followId=randomUUID(),sourceDigest='a'.repeat(64),acknowledgmentDigest='b'.repeat(64);
  const reference='OPS-PRIVATE-248',summary='The actual internal gate checklist was recorded.';
+ const evidenceDigest=createHash('sha256').update(JSON.stringify(['hoa-board-completion-evidence-v1',tenantId,followId,
+   sourceDigest,acknowledgmentDigest,performer.id,reviewer.id,reference,summary])).digest('hex');
+ const unrelatedDigest=createHash('sha256').update(JSON.stringify(['hoa-board-completion-evidence-v1',tenantId,followId,
+   sourceDigest,acknowledgmentDigest,performer.id,reviewer.id,reference,'Different recorded work.'])).digest('hex');
+ const attempts:unknown[]=[];
  const source={meetingId:randomUUID(),meetingTitle:'Synthetic board session',revision:1,itemId:randomUUID(),topic:'Shared gate follow-through',
   decision:'recorded',sourceOwnerId:performer.id,sourceDueOn:'2026-12-10',sourceAction:'Arrange a fictional gate inspection.',
   signedAt:'2026-12-11T00:00:00.000Z',sourceDigest,canAcknowledge:false,timing:'acknowledged',dueTiming:'overdue'};
@@ -146,7 +151,12 @@ test('390px board action records actual completion privately and an independent 
   if(path==='/'+followId+'/completion'&&method==='PUT'){
    writes++;expect(currentRole).toBe('performer');
    expect(body).toEqual({sourceDigest,acknowledgmentDigest,reviewerId:reviewer.id,evidenceReference:reference,completionSummary:summary,workPerformedConfirmed:true});
-   state='submitted';return {status:201,body:{status:state,evidenceDigest}};
+   attempts.push(body);
+   if(attempts.length===1){
+    state='submitted';
+    return {status:201,body:{status:state,evidenceDigest:unrelatedDigest}};
+   }
+   return {status:200,body:{status:state,evidenceDigest}};
   }
   if(path==='/'+followId+'/completion/verify'&&method==='PUT'){
    writes++;expect(currentRole).toBe('reviewer');
@@ -164,7 +174,13 @@ test('390px board action records actual completion privately and an independent 
  await action.getByLabel('Actual work recorded').fill(summary);
  await action.getByRole('checkbox',{name:'I performed the signed follow-through and recorded the evidence above.'}).check();
  await submit.click();
+ await expect(page.getByRole('alert')).toContainText('Could not confirm');
+ await expect(page.getByText('Completion evidence recorded for independent review.',{exact:true})).toHaveCount(0);
+ await expect(action.getByText('Completion evidence submitted; independent review pending.')).toHaveCount(0);
+ expect(attempts).toHaveLength(1);
+ await page.getByRole('button',{name:'Retry the same completion evidence',exact:true}).click();
  await expect(action.getByText('Completion evidence submitted; independent review pending.')).toBeVisible();
+ expect(attempts).toEqual([attempts[0],attempts[0]]);
  await expect(action.getByRole('button',{name:'Verify internal completion evidence'})).toHaveCount(0);
  currentRole='other';
  await page.getByRole('button',{name:'Reload current signed actions'}).click();
@@ -183,7 +199,7 @@ test('390px board action records actual completion privately and an independent 
  await expect(action).toHaveCount(0);
  await page.getByRole('combobox',{name:'Action timing'}).selectOption('internally-reviewed');
  await expect(action).toBeVisible();
- expect(writes).toBe(2);
+ expect(writes).toBe(3);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 

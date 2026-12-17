@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inArray } from 'drizzle-orm';
@@ -144,6 +144,9 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal(pending[0].json().status,'submitted');
     assert.equal((await call('PUT',complete,reviewer,{...evidence,completionSummary:'Changed witness result.'})).statusCode,409);
     const savedDigest=pending[0].json().evidenceDigest;
+    const browserWitness=['hoa-board-completion-evidence-v1',tenant,newId,evidence.sourceDigest,evidence.acknowledgmentDigest,
+      reviewer.id,evidence.reviewerId.toLowerCase(),evidence.evidenceReference.trim(),evidence.completionSummary.trim()];
+    assert.equal(savedDigest,createHash('sha256').update(JSON.stringify(browserWitness)).digest('hex'));
     const awaiting=(await call('GET','',manager)).json().current[0];
     assert.equal(awaiting.completion.canVerify,true);
     assert.equal(awaiting.completion.evidenceReference,evidence.evidenceReference);
