@@ -53,3 +53,41 @@ test('voice rehearsal works at phone width without calling, messaging or writing
   expect(await page.evaluate(() => [localStorage.length,sessionStorage.length])).toEqual([0,0]);
   expect(requests).toEqual([]);
 });
+
+test('CallCommand optional two-step guide has no network before opening and works by keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mediaRequests: string[] = [];
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin === 'http://localhost:55497' && url.pathname === '/') {
+      return route.fulfill({ body: '<html></html>', contentType: 'text/html' });
+    }
+    if (url.origin === 'http://localhost:55497' && url.pathname.startsWith('/media/operatoros/workflows/callcommand/')) {
+      mediaRequests.push(url.pathname);
+      return route.fulfill({ path: resolve(import.meta.dirname, '..', 'public', url.pathname.slice(1)), contentType: 'image/webp' });
+    }
+    return route.abort();
+  });
+  await page.goto('http://localhost:55497/');
+  await page.setContent('<main id="root" style="max-width:100%;color:white;background:#14161d;font:16px system-ui"></main>');
+  await page.addStyleTag({ content: compiled.outputFiles!.find(file => file.path.endsWith('.css'))!.text });
+  await page.addScriptTag({ content: compiled.outputFiles!.find(file => file.path.endsWith('.js'))!.text });
+  const guide = page.locator('details').filter({ hasText: 'Show me the rehearsal' });
+  const toggle = guide.locator('summary');
+  await expect(toggle).toBeVisible({ timeout: 2500 });
+  await expect(guide).toHaveJSProperty('open', false);
+  await expect(guide.locator('img')).toHaveCount(0);
+  expect(mediaRequests).toEqual([]);
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(guide).toHaveJSProperty('open', true);
+  await expect(guide.getByText('Synthetic example only')).toBeVisible();
+  await expect(guide.getByText('Select After-hours answering', { exact: false })).toBeVisible();
+  await expect(guide.getByText('Select Play sample scenario', { exact: false })).toBeVisible();
+  await expect.poll(() => guide.locator('img').evaluateAll(images => images.filter(img => (img as HTMLImageElement).naturalWidth > 0).length)).toBe(2);
+  expect(mediaRequests.sort()).toEqual(['/media/operatoros/workflows/callcommand/choose-scenario.webp', '/media/operatoros/workflows/callcommand/read-transcript.webp']);
+  await page.keyboard.press('Space');
+  await expect(guide).toHaveJSProperty('open', false);
+  await expect(toggle).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
