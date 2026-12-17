@@ -60,20 +60,39 @@ test.describe('Deploy Ops exact-host product (stable Phase 34 API contract)', ()
     await page.goto(`${WEB}${prefix}/templates`, { waitUntil: 'networkidle' });
     await expect(page.getByTestId('shell-ninja-launch-kit-complete')).toBeVisible();
     await expect(page.getByText('All 20 niche templates')).toBeVisible();
-    await expect(page.getByText('Complete launch builder')).toBeVisible();
+    const builder = page.getByRole('heading', { name: 'Complete launch builder' });
+    const name = page.getByLabel('Business name');
+    await expect(builder).toBeHidden();
+    await page.evaluate(() => { (window as Window & { phase34Marker?: string }).phase34Marker = 'same-document'; });
     await page.getByRole('button', { name: 'Use in builder' }).first().click();
+    await expect(page).toHaveURL(WEB + prefix + '/brief');
+    await expect(builder).toBeVisible();
+    await expect(name).not.toHaveValue('');
+    await expect(name).toBeFocused();
+    await name.fill('Synthetic Phase 34 Campaign');
+    await page.goBack();
+    await expect(page).toHaveURL(WEB + prefix + '/templates');
+    await expect(builder).toBeHidden();
+    await page.goForward();
+    await expect(page).toHaveURL(WEB + prefix + '/brief');
+    await expect(name).toHaveValue('Synthetic Phase 34 Campaign');
+    expect(await page.evaluate(() => (window as Window & { phase34Marker?: string }).phase34Marker)).toBe('same-document');
     await page.getByLabel('Generation policy').selectOption('deterministic');
     await page.getByRole('button', { name: 'Preview without usage' }).click();
     await expect(page.getByText(/9 visual brief\(s\) unlocked/)).toBeVisible();
     await page.getByRole('button', { name: 'Generate and persist full kit' }).click();
-    await expect(page.getByText('Generated campaign assets')).toBeVisible();
-    await expect(page.locator('#launchkit-visual-promos article')).toHaveCount(9);
-    const download = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'JSON' }).click();
-    expect((await download).suggestedFilename()).toMatch(/ninja-launch-kit-.*\.json/);
+    await expect(page).toHaveURL(WEB + prefix + '/deliverables');
+    await expect(page.getByRole('heading', { name: 'Campaign copy and production briefs' })).toBeVisible();
+    await expect(page.locator('#launchkit-visual-promos article:visible')).toHaveCount(9);
+    await page.getByRole('link', { name: 'Export history', exact: true }).click();
+    await expect(page).toHaveURL(WEB + prefix + '/exports');
     await expect(page.locator('#launchkit-exports')).toBeVisible();
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'JSON', exact: true }).click();
+    expect((await download).suggestedFilename()).toMatch(/ninja-launch-kit-.*\.json/);
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.locator('#launchkit-builder')).toBeVisible();
+    await page.goto(WEB + prefix + '/brief');
+    await expect(builder).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     const overflowElements = await page.locator('body *').evaluateAll((elements) => elements.flatMap((element) => {
       const box = element.getBoundingClientRect();
@@ -85,8 +104,15 @@ test.describe('Deploy Ops exact-host product (stable Phase 34 API contract)', ()
     await noUnlabelledControls(page);
     for (const route of ['/kits','/brands','/exports','/account','/admin','/launches','/plan','/artifacts','/readiness']) {
       await page.goto(`${WEB}${prefix}${route}`, { waitUntil: 'networkidle' });
-      await expect(page.getByTestId('shell-ninja-launch-kit-complete')).toBeVisible();
-      if (['/launches','/plan','/artifacts','/readiness'].includes(route)) await expect(page.locator('#launchkit-execution')).toHaveAttribute('open', '');
+      if (['/launches','/plan','/artifacts','/readiness'].includes(route)) {
+        await expect(page.getByTestId('shell-ninja-launch-kit')).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Campaign launch workspaces' })).toBeVisible();
+      } else {
+        await expect(page.getByTestId('shell-ninja-launch-kit-complete')).toBeVisible();
+        const section: Record<string,string> = { '/kits':'#launchkit-kits','/brands':'#launchkit-brands','/exports':'#launchkit-exports',
+          '/account':'#launchkit-account','/admin':'#launchkit-account' };
+        await expect(page.locator(section[route])).toBeVisible();
+      }
     }
   });
 

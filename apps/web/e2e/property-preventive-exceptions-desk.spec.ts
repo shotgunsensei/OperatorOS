@@ -1,0 +1,296 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47994';
+const planId=randomUUID();
+const root='/api/modules/hoa-property-management/preventive-maintenance/'+planId+'/missed-exceptions';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;query:URLSearchParams;
+})=>{status:number;body?:unknown;abort?:boolean}, screen:'review'|'queue'='review') {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyPreventiveExceptions, {PropertyPreventiveExceptionQueue} from './PropertyPreventiveExceptions';
+      createRoot(document.getElementById('root')!).render(${screen==='queue'
+       ? '<PropertyPreventiveExceptionQueue tenantId={'+JSON.stringify(tenantId)+'}/>'
+       : '<PropertyPreventiveExceptions tenantId={'+JSON.stringify(tenantId)+'} planId={'+JSON.stringify(planId)+'}/>'});`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/')&&!url.pathname.startsWith('/api/modules/hoa-property-management/preventive-maintenance/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const path=url.pathname.startsWith(root)?url.pathname.slice(root.length):url.pathname.split('/preventive-maintenance')[1];
+    const result=fixture({path,method:req.method(),headers:req.headers(),body,query:url.searchParams});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root)access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+
+test('390px manager records an internal follow-up without replacing original due date',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ let saved=false;
+ const receipt={originalDue:'2026-02-10',reviewDue:'2026-02-14',reason:'Review the delayed courtyard gate inspection.',recordedAt:'2026-02-12T13:00:00Z'};
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path===''&&method==='GET')return {status:200,body:{currentDue:receipt.originalDue,today:'2026-02-12',exceptions:saved?[receipt]:[]}};
+  if(path==='/2026-02-10'&&method==='PUT'){
+   expect(body).toEqual({reviewDue:receipt.reviewDue,reason:receipt.reason});saved=true;
+   return {status:201,body:receipt};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByLabel('Internal follow-up due date').fill(receipt.reviewDue);
+ await page.getByLabel('Reason for missed inspection').fill(receipt.reason);
+ await page.getByRole('button',{name:'Record internal follow-up'}).click();
+ await expect(page.getByRole('status')).toHaveText('Internal review recorded for 2026-02-14.');
+ await page.reload();
+ await expect(page.getByText('Current inspection due: 2026-02-10 (UTC)')).toBeVisible();
+ await expect(page.getByText(/internal follow-up 2026-02-14/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('390px manager refreshes cross-unit overdue reviews and only opens the same current signed occurrence',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitA=randomUUID(),unitB=randomUUID(),secondPlan=randomUUID();
+ const asOf='2026-02-12',original='2026-02-10';
+ let reads=0,stale=false;
+ await installBundle(context,({path,method,headers,query})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  expect(method).toBe('GET');
+  if(path==='/missed-exceptions/queue'){
+   reads++;
+   return {status:200,body:{asOf,hasMore:false,items:[
+    {planId,unitId:unitA,unitLabel:'Synthetic · A-17',assetLabel:'Gate latch',dueOn:original,reviewDue:null},
+    {planId:secondPlan,unitId:unitB,unitLabel:'Synthetic · B-18',assetLabel:'Walkway lighting',dueOn:'2026-02-08',reviewDue:asOf},
+   ]}};
+  }
+  if(path===''){
+   expect(Object.fromEntries(query)).toEqual({unitId:unitA,dueOn:original,asOf,reviewDue:'none'});
+   return stale?{status:409}:{status:200,body:{currentDue:original,today:asOf,exceptions:[]}};
+  }
+  if(path==='/'+secondPlan+'/missed-exceptions'){
+   expect(Object.fromEntries(query)).toEqual({unitId:unitB,dueOn:'2026-02-08',asOf,reviewDue:asOf});
+   return {status:200,body:{currentDue:'2026-02-08',today:asOf,exceptions:[
+    {originalDue:'2026-02-08',reviewDue:asOf,reason:'Reviewed from the same current occurrence.',recordedAt:asOf+'T09:00:00Z'},
+   ]}};
+  }
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ const refresh=queue.getByRole('button',{name:'Refresh overdue reviews'});
+ await expect(queue.getByText('As of 2026-02-12 UTC.')).toBeVisible();
+ expect(reads).toBe(1);
+ await expect(queue.getByText('No internal follow-up set.')).toBeVisible();
+ await expect(queue.getByText('Internal follow-up due 2026-02-12 UTC.')).toBeVisible();
+ await queue.getByRole('button',{name:'Open review for Gate latch, Synthetic · A-17',exact:true}).click();
+ await expect(queue.getByLabel('Internal follow-up due date')).toBeVisible();
+ await queue.getByRole('button',{name:'Open review for Walkway lighting, Synthetic · B-18',exact:true}).click();
+ await expect(queue.getByText('Reviewed from the same current occurrence.',{exact:false})).toBeVisible();
+ await expect(queue.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
+ stale=true;
+ await refresh.click();
+ await queue.getByRole('button',{name:'Open review for Gate latch, Synthetic · A-17',exact:true}).click();
+ await expect(queue.getByRole('alert')).toContainText('The occurrence or follow-up changed');
+ await expect(queue.getByLabel('Internal follow-up due date')).toHaveCount(0);
+ expect(reads).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px manager records a performed inspection from the exact overdue review and retries a lost receipt once',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),asOf='2026-02-12',dueOn='2026-02-10';
+ const observation='Observed a loose bracket; inspection performed, repair remains needed.';
+ let puts=0,done=false;
+ await installBundle(context,({path,method,headers,body,query})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='/missed-exceptions/queue'){
+   expect(method).toBe('GET');
+   return {status:200,body:{asOf,hasMore:false,items:done?[]:[
+    {planId,unitId,unitLabel:'Synthetic · A-17',assetLabel:'Gate latch',dueOn,reviewDue:asOf},
+   ]}};
+  }
+  if(path===''&&method==='GET'){
+   expect(Object.fromEntries(query)).toEqual({unitId,dueOn,asOf,reviewDue:asOf});
+   return {status:200,body:{currentDue:dueOn,today:asOf,inspectionInstructions:'Inspect all brackets and the latch.',
+    exceptions:[{originalDue:dueOn,reviewDue:asOf,reason:'Retain the original missed-inspection receipt.',recordedAt:asOf+'T05:00:00Z'}]}};
+  }
+  if(path==='/'+dueOn+'/inspection-completion'&&method==='PUT'){
+   puts++;
+   expect(body).toEqual({unitId,asOf,reviewDue:asOf,inspectionPerformed:true,observation});
+   done=true;
+   if(puts===1)return {status:201,abort:true};
+   return {status:200,body:{created:false,check:{dueOn,completedAt:asOf+'T11:00:00Z',observation},plan:{id:planId,unitId,nextDue:'2026-02-24'}}};
+  }
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ const refresh=queue.getByRole('button',{name:'Refresh overdue reviews'});
+ await queue.getByRole('button',{name:'Open review for Gate latch, Synthetic · A-17',exact:true}).click();
+ await expect(queue.getByText('Inspect all brackets and the latch.')).toBeVisible();
+ const confirm=queue.getByRole('checkbox',{name:'I performed this exact inspection.'});
+ const save=queue.getByRole('button',{name:'Record performed inspection'});
+ await expect(save).toBeDisabled();
+ await queue.getByLabel('Actual inspection observation').fill(observation);
+ await expect(save).toBeDisabled();
+ expect(puts).toBe(0);
+ await confirm.check();
+ await save.click();
+ await expect(queue.getByRole('alert')).toContainText('Could not confirm whether the inspection was recorded');
+ await expect(refresh).toBeDisabled();
+ await expect(queue.getByLabel('Show overdue reviews')).toBeDisabled();
+ await queue.getByRole('button',{name:'Retry the same inspection observation'}).click();
+ await expect(queue.getByText('Inspection for 2026-02-10 recorded. Current next inspection due 2026-02-24 UTC.')).toBeVisible();
+ await expect(queue.getByLabel('Actual inspection observation')).toHaveCount(0);
+ await refresh.click();
+ await expect(queue.getByText('No current overdue reviews to act on.')).toBeVisible();
+ expect(puts).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px HOA follow-up refuses an acknowledgement for a different occurrence',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const originalDue='2026-02-10',today='2026-02-12',reviewDue='2026-02-14';
+ const reason='Review the exact delayed courtyard gate inspection.';
+ let reads=0,puts=0;
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path===''&&method==='GET'){reads++;return {status:200,body:{currentDue:originalDue,today,exceptions:[]}};}
+  if(path==='/'+originalDue&&method==='PUT'){
+   puts++;expect(body).toEqual({reviewDue,reason});
+   return {status:201,body:{originalDue:'2026-02-09',reviewDue,reason,recordedAt:today+'T12:30:00Z'}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByLabel('Internal follow-up due date').fill(reviewDue);
+ await page.getByLabel('Reason for missed inspection').fill(reason);
+ await page.getByRole('button',{name:'Record internal follow-up'}).click();
+ await expect(page.getByRole('alert')).toHaveText('Could not verify this exact follow-up receipt. Refresh this inspection before submitting again.');
+ await expect(page.getByRole('status')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
+ await expect(page.getByText(/Inspection 2026-02-09;/)).toHaveCount(0);
+ expect([reads,puts]).toEqual([1,1]);
+ await page.getByRole('button',{name:'Refresh review'}).click();
+ await expect(page.getByLabel('Reason for missed inspection')).toHaveValue('');
+ expect([reads,puts]).toEqual([2,1]);
+});
+
+test('390px manager separates unset follow-ups from due reviews without rereading or closing an open inspection',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),secondPlan=randomUUID(),asOf='2026-02-12',dueOn='2026-02-10';
+ const calls:string[]=[];
+ let denied=false;
+ await installBundle(context,({path,method,query})=>{
+  calls.push(method+' '+path);
+  expect(method).toBe('GET');
+  if(path==='/missed-exceptions/queue'){
+   if(denied)return {status:403};
+   return {status:200,body:{asOf,hasMore:true,items:[
+    {planId,unitId,unitLabel:'Unit A',assetLabel:'Gate latch',dueOn,reviewDue:null},
+    {planId:secondPlan,unitId:randomUUID(),unitLabel:'Unit B',assetLabel:'Sidewalk lights',dueOn,reviewDue:asOf},
+   ]}};
+  }
+  if(path===''){
+   expect(Object.fromEntries(query)).toEqual({unitId,dueOn,asOf,reviewDue:'none'});
+   return {status:200,body:{currentDue:dueOn,today:asOf,exceptions:[]}};
+  }
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ const filter=queue.getByLabel('Show overdue reviews');
+ const gate=queue.getByRole('button',{name:'Open review for Gate latch, Unit A',exact:true});
+ const lights=queue.getByRole('button',{name:'Open review for Sidewalk lights, Unit B',exact:true});
+ await expect(gate).toBeVisible();
+ await expect(lights).toBeVisible();
+ await expect(filter).toHaveValue('all');
+ await filter.focus();
+ await page.keyboard.press('ArrowDown');
+ await expect(filter).toHaveValue('unset');
+ await expect(gate).toBeVisible();
+ await expect(lights).toHaveCount(0);
+ expect(calls).toEqual(['GET /missed-exceptions/queue']);
+ await gate.click();
+ const reason=queue.getByLabel('Reason for missed inspection');
+ await reason.fill('Keep this draft observation when the list is filtered.');
+ await filter.selectOption('scheduled');
+ await expect(lights).toBeVisible();
+ await expect(gate).toHaveCount(0);
+ await expect(reason).toHaveValue('Keep this draft observation when the list is filtered.');
+ await expect(queue.getByText('Your open inspection is outside this filter.')).toBeVisible();
+ await expect(queue.getByText(/first 50 actionable rows/)).toBeVisible();
+ expect(calls).toEqual(['GET /missed-exceptions/queue','GET ']);
+ denied=true;
+ await queue.getByRole('button',{name:'Refresh overdue reviews'}).click();
+ await expect(queue.getByRole('alert')).toContainText('Current HOA manager access is required.');
+ await expect(filter).toHaveCount(0);
+ await expect(reason).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('390px HOA manager reads an exact lost follow-up receipt without resubmitting',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const originalDue='2026-02-10',today='2026-02-12',reviewDue='2026-02-14';
+ const receipt={originalDue,reviewDue,reason:'Check this exact courtyard gate after parts arrive.',recordedAt:today+'T12:30:00Z'};
+ let puts=0,checks=0,saved=false;
+ await installBundle(context,({path,method,headers,body,query})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  expect([...query]).toEqual([]);
+  if(path===''&&method==='GET')return {status:200,body:{currentDue:originalDue,today,exceptions:saved?[receipt]:[]}};
+  if(path==='/'+originalDue&&method==='PUT'){
+   puts++;expect(body).toEqual({reviewDue,reason:receipt.reason});saved=true;
+   return {status:201,abort:true};
+  }
+  if(path==='/'+originalDue&&method==='GET'){
+   checks++;
+   return {status:200,body:checks===1?{...receipt,reason:'Different saved reason from another request.'}:receipt};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByLabel('Internal follow-up due date').fill(reviewDue);
+ await page.getByLabel('Reason for missed inspection').fill(receipt.reason);
+ await page.getByRole('button',{name:'Record internal follow-up'}).click();
+ const check=page.getByRole('button',{name:'Check for the saved follow-up'});
+ await expect(check).toBeVisible();
+ expect([puts,checks]).toEqual([1,0]);
+ await check.click();
+ await expect(page.getByRole('alert')).toContainText('Could not verify this exact follow-up receipt');
+ await expect(page.getByText('Different saved reason from another request.')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
+ await check.click();
+ await expect(page.getByRole('status')).toHaveText('Saved follow-up verified for 2026-02-14.');
+ await expect(check).toHaveCount(0);
+ expect([puts,checks]).toEqual([1,2]);
+});

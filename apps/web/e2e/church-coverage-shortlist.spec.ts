@@ -1,0 +1,94 @@
+import { expect, test } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+
+const web=resolve(import.meta.dirname,'..');
+const require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+
+test('Phone manager compares exact volunteers and records an assignment pending volunteer acceptance',async({page})=>{
+  const tenantId='fictional-qualification-church',origin='http://127.0.0.1:41933';
+  const path='/api/modules/church-ops/industry-operations';
+  const base={tenantId,version:1,updatedAt:'2026-12-12T15:00:00Z'};
+  const records:Array<Record<string,unknown>>=[
+    {...base,id:'service',kind:'service',status:'planned',title:'Sunday overnight',data:{date:'2027-01-17',time:'23:30',durationMinutes:'90',location:'Main',handoff:'',recurringCampusId:'campus'}},
+    {...base,id:'campus',kind:'church_campus',status:'active',title:'East campus',data:{code:'EAST',timeZone:'America/New_York'}},
+    {...base,id:'one',kind:'volunteer',status:'active',title:'Taylor Example',data:{team:'Audio',roleNotes:''}},
+    {...base,id:'two',kind:'volunteer',status:'active',title:'Riley Example',data:{team:'Audio',roleNotes:''}},
+    {...base,id:'slot',kind:'coverage',status:'open',title:'Sound desk',data:{serviceId:'service',assignment:'',volunteerId:'',handoff:'',qualificationCode:'AUDIO-DESK'}},
+    {...base,id:'expired',kind:'volunteer_qualification',status:'verified',title:'Verified operational role qualification',
+      data:{volunteerId:'one',code:'AUDIO-DESK',from:'2027-01-01',through:'2027-01-17',proofRef:'QF-OLD001'}},
+    {...base,id:'valid',kind:'volunteer_qualification',status:'verified',title:'Verified operational role qualification',
+      data:{volunteerId:'two',code:'AUDIO-DESK',from:'2027-01-01',through:'2027-01-18',proofRef:'QF-NEW001'}},
+  ];
+  let mode:string='manager';
+  let reviewed=0,assigned=0;
+  const basis={serviceId:'service',serviceVersion:1,coverageId:'slot',coverageVersion:1},digest='a'.repeat(64);
+  const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import Church from './src/components/industry/ChurchOperations';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenantId)});
+    createRoot(document.getElementById('root')!).render(<Church tenantId={${JSON.stringify(tenantId)}} canWrite />);
+  `},bundle:true,write:false,outfile:'church-coverage-review.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    const method=route.request().method();
+    const manager=mode==='manager';
+    if(url.pathname===path&&method==='GET')return route.fulfill({json:{records:manager?records:records.filter(row=>row.kind!=='volunteer_qualification'),
+      nextCursor:null,capabilities:{manager}}});
+    if(url.pathname===path+'/coverage-shortlist/review'){
+      expect(route.request().headers()['x-tenant-id']).toBe(tenantId);
+      expect(manager).toBe(true);
+      expect(route.request().postDataJSON()).toEqual({...basis,candidates:[
+        {candidateId:'one',candidateVersion:1},{candidateId:'two',candidateVersion:1},
+      ]});
+      reviewed++;
+      return route.fulfill({json:{candidates:[
+        {candidateId:'one',candidateVersion:1,eligible:false,reason:'Not eligible for this exact service window.'},
+        {candidateId:'two',candidateVersion:1,eligible:true,name:'Riley Example',digest},
+      ]}});
+    }
+    if(url.pathname===path+'/coverage-shortlist/assign'){
+      expect(manager).toBe(true);
+      expect(route.request().postDataJSON()).toEqual({...basis,candidateId:'two',candidateVersion:1,digest,
+        confirmed:true,verifiedAdult:true});
+      assigned++;
+      const slot=records.find(row=>row.id==='slot')!;
+      Object.assign(slot,{status:'assigned',version:2,data:{...(slot.data as object),assignment:'Riley Example',volunteerId:'two'}});
+      return route.fulfill({json:{receiptId:'shortlist-verified-receipt',state:'recorded-awaiting-volunteer-confirmation'}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  const js=result.outputFiles.find(file=>file.path.endsWith('.js'));
+  if(!js)throw new Error('Missing Church fixture script');
+  await page.goto(origin);
+  await page.addScriptTag({content:js.text});
+  await page.getByText('Compare eligible volunteers',{exact:true}).click();
+  const options=page.getByRole('group',{name:'Candidates',exact:true});
+  await options.getByRole('checkbox',{name:'Taylor Example',exact:true}).check();
+  await options.getByRole('checkbox',{name:'Riley Example',exact:true}).check();
+  await page.getByRole('button',{name:'Check shortlist for this service'}).click();
+  const checks=page.getByRole('list',{name:'Eligibility checks'});
+  await expect(checks).toContainText('Taylor Example · Not eligible for this exact service window.');
+  await expect(checks.getByRole('button',{name:'Choose Taylor Example'})).toHaveCount(0);
+  await checks.getByRole('button',{name:'Choose Riley Example'}).click();
+  const review=page.getByRole('region',{name:'Review exact staffing assignment'});
+  await expect(review).toContainText('role still needs the volunteer’s confirmation');
+  await expect(review.getByRole('button',{name:'Assign reviewed volunteer'})).toBeDisabled();
+  await review.getByRole('checkbox',{name:'I verified this is an adult volunteer'}).check();
+  await review.getByRole('button',{name:'Assign reviewed volunteer'}).click();
+  await expect(page.getByRole('status').filter({hasText:'shortlist-verified-receipt'})).toContainText('awaiting volunteer confirmation');
+  expect(reviewed).toBe(1);
+  expect(assigned).toBe(1);
+  mode='staff';
+  await page.reload();
+  await page.addScriptTag({content:js.text});
+  await expect(page.getByText('Compare eligible volunteers',{exact:true})).toHaveCount(0);
+});
