@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Request } from '@playwright/test';
 import { establishParitySession } from './parity-auth';
 
 const WEB = process.env.E2E_PRODUCTION_HOSTS === '1'
@@ -19,7 +19,13 @@ test('every module critical route has live controls and no page, console, networ
   const testOrigin = new URL(WEB).origin;
   page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
   page.on('pageerror', error => pageErrors.push(error.message));
+  const staticInFlight = new Set<Request>();
+  page.on('request', request => {
+    if (['stylesheet', 'script', 'image', 'font'].includes(request.resourceType())) staticInFlight.add(request);
+  });
+  page.on('requestfinished', request => staticInFlight.delete(request));
   page.on('requestfailed', request => {
+    staticInFlight.delete(request);
     const failure = request.failure()?.errorText ?? '';
     const url = new URL(request.url());
     // Next cancels speculative RSC prefetches when this contract immediately
@@ -46,7 +52,8 @@ test('every module critical route has live controls and no page, console, networ
 
   for (const contract of contracts.modules) {
     advancingToNextContract = true;
-    const response = await page.goto(`${WEB}${contract.criticalRoute}`, { waitUntil: 'domcontentloaded' });
+    // Load waits for document assets; hydrated or lazy assets can start later.
+    const response = await page.goto(`${WEB}${contract.criticalRoute}`, { waitUntil: 'load' });
     advancingToNextContract = false;
     expect(response?.status(), contract.moduleSlug).toBeLessThan(400);
     await expect(page.locator('body')).toContainText(contract.moduleName);
@@ -67,6 +74,13 @@ test('every module critical route has live controls and no page, console, networ
     expect(visibleControls.length, `${contract.moduleSlug} must expose a visible control`).toBeGreaterThan(0);
     expect(visibleControls.filter(control => !control.name), `${contract.moduleSlug} controls need accessible names`).toEqual([]);
     expect(visibleControls.filter(control => control.tag === 'A' && (!control.href || /#$|javascript:/i.test(control.href))), `${contract.moduleSlug} anchors need valid targets`).toEqual([]);
+    // Do not manufacture errors by replacing a document while its assets load.
+    // A genuine static failure remains recorded above, and a hung asset fails
+    // this bounded wait. API polling and speculative RSC reads do not hold it.
+    await expect.poll(() => [...staticInFlight].map(request => request.url()), {
+      message: `${contract.moduleSlug} static requests must settle before the next route`,
+      timeout: 10_000,
+    }).toEqual([]);
   }
   expect(consoleErrors, 'browser console errors').toEqual([]);
   expect(pageErrors, 'browser page errors').toEqual([]);

@@ -1,0 +1,4 @@
+# Food Truck register: closed drawer CSV
+From Shift history and receipt lookup, load closed shifts and choose **Download drawer close CSV** for a particular drawer. The authenticated station and drawer must match. The cashier can download their own closed drawer; a module manager can download their tenant's closed drawers. An open drawer has no export.
+
+One row contains only station/drawer references, opening and closing times (UTC), and signed integer cents from the immutable drawer close. Expected = opening float + applied cash + net cash movements − recorded refunds. Variance = counted − expected. A negative variance is a shortage. The CSV excludes employee identity, individual receipts, customer data, movement reasons, estimated costs, and provider/settlement details. It is a closing reconciliation, not a sales ledger or a profit report.

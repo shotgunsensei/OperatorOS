@@ -1,0 +1,202 @@
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { databasePool, db } from '../../src/db.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import {applyPropertyPolicyRecordsSchema,verifyPropertyPolicyRecordsSchema} from '../../src/lib/industry/property-policy-records.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
+
+const slug='hoa-property-management';
+const base='/v1/modules/'+slug+'/policy-records';
+type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
+
+test('HOA private policy index supersedes versions and distinct people control request status and withdrawal', async ()=>{
+  await ensureSchemaReady();
+  const dbTarget=new URL(databasePool.options.connectionString ?? '');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
+  assert.ok(!dbTarget.search && !dbTarget.hash && /(?:^|[-_])(?:test|disposable)(?:[-_]|$)/i.test(dbTarget.pathname.slice(1)));
+  const safety=await databasePool.query<{safe:boolean}>(`
+    SELECT current_database()=$1 AND (inet_server_addr()<<='127.0.0.0/8' OR inet_server_addr()='::1') AS safe
+  `,[dbTarget.pathname.slice(1)]);
+  assert.equal(safety.rows[0]?.safe,true);
+  await applyPropertyCasesSchema(databasePool);
+  await applyPropertyPolicyRecordsSchema(databasePool);
+  await applyPropertyPolicyRecordsSchema(databasePool);
+  await verifyPropertyPolicyRecordsSchema(databasePool);
+  process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
+  const users:FixtureUser[]=[];
+  const tenants:string[]=[];
+  const modules:string[]=[];
+  let app:FastifyInstance | undefined;
+  try {
+    for(let index=0;index<5;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider]=users;
+    const tenant=manager.currentTenantId;
+    tenants.push(tenant, outsider.currentTenantId);
+    const module = await createTestModule(slug);
+    modules.push(module.id);
+    await db.insert(tenantUsers).values([resident,reviewer,vendor].map(user=>({
+      tenantId:tenant,userId:user.id,role:user===vendor?'member' as const:'admin' as const,
+    })));
+    await db.insert(tenantModules).values(tenants.map(tenantId=>({
+      tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor].map(user=>({
+      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
+    })));
+    const [unit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-1'},
+    }).returning();
+    const Fastify=(await import('fastify')).default;
+    const cookie=(await import('@fastify/cookie')).default;
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerModuleShellRoutes}=await import('../../src/routes/module-shell-routes.js');
+    app=Fastify();
+    await app.register(cookie);
+    await registerModuleShellRoutes(app);
+    await app.ready();
+    const api=app;
+    const signed=(user:FixtureUser,tenantId=tenant)=>({
+      authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+      'x-tenant-id':tenantId,
+    });
+    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
+    const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
+      headers:signed(manager),payload:{}});
+    assert.equal(restricted.statusCode,200,restricted.body);
+    const documentId=randomUUID(),v1=randomUUID(),docPath='/documents/'+documentId;
+    const body={title:'Synthetic common area policy',sourceRef:'PRIVATE-RECORD-100',note:'Indexed the fictional verified source.',expectedRevision:null};
+    assert.equal((await call('PUT',docPath+'/versions/'+v1,vendor,body)).statusCode,403);
+    assert.equal((await call('PUT',docPath+'/versions/'+v1,manager,{...body,sourceRef:'https://example.test/private'})).statusCode,400);
+    const first=await call('PUT',docPath+'/versions/'+v1,manager,body);
+    assert.equal(first.statusCode,201,first.body);
+    assert.equal(first.headers['cache-control'],'no-store');
+    assert.deepEqual((await call('PUT',docPath+'/versions/'+v1,manager,body)).json(),first.json());
+    assert.equal((await call('PUT',docPath+'/versions/'+randomUUID(),reviewer,{...body,expectedRevision:1,sourceRef:'OTHER-REFERENCE'})).statusCode,404);
+    const firstRequest=randomUUID(),secondRequest=randomUUID();
+    const req=(id:string)=>'/requests/'+id;
+    const open={documentId,revision:1,digest:first.json().digest,officerId:reviewer.id,purpose:'Confirm the historical synthetic reference.'};
+    assert.equal((await call('PUT',req(firstRequest),manager,{...open,officerId:manager.id})).statusCode,409);
+    assert.equal((await call('PUT',req(firstRequest),manager,{...open,digest:'0'.repeat(64)})).statusCode,409);
+    const requested=await call('PUT',req(firstRequest),manager,open);
+    assert.equal(requested.statusCode,201,requested.body);
+    assert.equal((await call('GET',req(firstRequest),resident)).statusCode,404);
+    assert.equal((await call('GET',req(firstRequest),outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    assert.deepEqual((await call('GET','',resident)).json().requests,[]);
+    const v2=await call('PUT',docPath+'/versions/'+randomUUID(),manager,{...body,expectedRevision:1,sourceRef:'PRIVATE-RECORD-200'});
+    assert.equal(v2.statusCode,201,v2.body);
+    assert.equal((await call('GET',docPath,reviewer)).json().versions[1].sourceRef,'PRIVATE-RECORD-100');
+    const stillOld=await call('GET',req(firstRequest),reviewer);
+    assert.equal(stillOld.statusCode,200,stillOld.body);
+    assert.equal(stillOld.json().document.revision,1);
+    assert.equal(stillOld.json().document.sourceRef,'PRIVATE-RECORD-100');
+    assert.equal(stillOld.json().requestedVersionSuperseded,true);
+    const queue=await call('GET','',reviewer);
+    assert.equal(queue.statusCode,200,queue.body);
+    assert.deepEqual(queue.json().preparationQueue,[{id:firstRequest,documentId,title:body.title,requestedRevision:1,
+      requestedDigest:first.json().digest,state:'open',version:1,superseded:true}]);
+    assert.doesNotMatch(JSON.stringify(queue.json().preparationQueue),/purpose|responseRef|sourceRef|officerId|requesterId/);
+    assert.deepEqual((await call('GET','',resident)).json().preparationQueue,[]);
+    assert.deepEqual((await call('GET','',manager)).json().preparationQueue,[]);
+    assert.deepEqual((await call('GET','',outsider,undefined,outsider.currentTenantId)).json().preparationQueue,[]);
+    const state=(id:string,key:string,actor:FixtureUser,detail:Record<string,unknown>)=>call('PUT',req(id)+'/events/'+key,actor,detail);
+    const start={expectedVersion:1,state:'working',note:'Began internal preparation.',responseRef:null};
+    const startKey=randomUUID();
+    assert.equal((await state(firstRequest,startKey,manager,start)).statusCode,409);
+    const started=await state(firstRequest,startKey,reviewer,start);
+    assert.equal(started.statusCode,201,started.body);
+    assert.deepEqual((await state(firstRequest,startKey,reviewer,start)).json(),started.json());
+    assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue.map((row:{state:string;version:number})=>[row.state,row.version]),[['working',2]]);
+    const withdraw={expectedVersion:2,state:'withdrawn',note:'Internal follow-up is no longer needed.',responseRef:null};
+    assert.equal((await state(firstRequest,randomUUID(),reviewer,withdraw)).statusCode,409);
+    assert.equal((await state(firstRequest,randomUUID(),manager,{...withdraw,expectedVersion:1})).statusCode,409);
+    const withdrawKey=randomUUID();
+    const withdrawn=await state(firstRequest,withdrawKey,manager,withdraw);
+    assert.equal(withdrawn.statusCode,201,withdrawn.body);
+    const replay=await state(firstRequest,withdrawKey,manager,withdraw);
+    assert.equal(replay.statusCode,200,replay.body);
+    assert.deepEqual(replay.json(),withdrawn.json());
+    const ownerHistory=await call('GET',req(firstRequest),manager);
+    assert.equal(ownerHistory.statusCode,200,ownerHistory.body);
+    assert.deepEqual(ownerHistory.json().events.map((event:{state:string})=>event.state),['working','withdrawn']);
+    assert.equal(ownerHistory.json().canWithdraw,false);
+    const revoked=await call('GET',req(firstRequest),reviewer);
+    assert.equal(revoked.statusCode,404,revoked.body);
+    assert.doesNotMatch(revoked.body,/historical synthetic reference|Began internal preparation|Internal follow-up/);
+    assert.equal((await state(firstRequest,startKey,reviewer,start)).statusCode,404);
+    assert.deepEqual((await call('GET','',reviewer)).json().requests,[]);
+    assert.equal((await call('GET','',manager)).json().requests[0].canWithdraw,false);
+    assert.equal((await call('PUT',req(secondRequest),manager,{...open,revision:2,digest:v2.json().digest})).statusCode,201);
+    assert.equal((await state(secondRequest,randomUUID(),reviewer,start)).statusCode,201);
+    const close={expectedVersion:2,state:'closed',note:'Prepared an internal reference for this exact version.',responseRef:'PREPARED-RECORD-2'};
+    const closes=await Promise.all([1,2].map(()=>state(secondRequest,randomUUID(),reviewer,close)));
+    assert.deepEqual(closes.map(r=>r.statusCode).sort(),[201,409],closes.map(r=>r.body).join('\n'));
+    const closed=(await call('GET',req(secondRequest),manager)).json();
+    assert.equal(closed.request.state,'closed');
+    assert.equal(closed.document.revision,2);
+    assert.equal(closed.events[1].responseRef,'PREPARED-RECORD-2');
+    const receiptPath=(id:string,version=3)=>req(id)+'/preparation-receipt?expectedVersion='+version;
+    const receipt=await call('GET',receiptPath(secondRequest),manager);
+    assert.equal(receipt.statusCode,200,receipt.body);
+    assert.equal(receipt.headers['cache-control'],'no-store');
+    assert.deepEqual(receipt.json(),{
+      schemaVersion:1,state:'internal-preparation-closed',requestId:secondRequest,requestVersion:3,
+      documentId,documentRevision:2,documentDigest:v2.json().digest,
+      closedEventId:closed.events[1].id,closedAt:closed.events[1].occurredAt,
+    });
+    assert.equal((await call('GET',receiptPath(secondRequest),reviewer)).body,receipt.body);
+    assert.equal((await call('GET',receiptPath(firstRequest),manager)).statusCode,409);
+    assert.equal((await call('GET',receiptPath(secondRequest,2),manager)).statusCode,409);
+    assert.equal((await call('GET',receiptPath(secondRequest)+'&other=1',manager)).statusCode,400);
+    assert.equal((await call('GET',receiptPath(secondRequest),resident)).statusCode,404);
+    assert.equal((await call('GET',receiptPath(secondRequest),vendor)).statusCode,403);
+    assert.equal((await call('GET',receiptPath(secondRequest),outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const v3=await call('PUT',docPath+'/versions/'+randomUUID(),manager,{...body,expectedRevision:2,sourceRef:'PRIVATE-RECORD-300'});
+    assert.equal(v3.statusCode,201,v3.body);
+    assert.equal((await call('GET',receiptPath(secondRequest),manager)).body,receipt.body);
+    const originals=await databasePool.query<{count:number}>('SELECT count(*)::int FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2',[tenant,secondRequest]);
+    assert.equal(originals.rows[0].count,2);
+    await databasePool.query('UPDATE hoa_internal_record_events SET actor_id=$3 WHERE tenant_id=$1 AND request_id=$2 AND to_state=$4',
+      [tenant,secondRequest,manager.id,'closed']);
+    assert.equal((await call('GET',receiptPath(secondRequest),manager)).statusCode,409);
+
+    assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue,[]);
+    const corrupt=randomUUID();
+    assert.equal((await call('PUT',req(corrupt),manager,open)).statusCode,201);
+    await databasePool.query('UPDATE hoa_internal_record_requests SET requested_digest=$3 WHERE tenant_id=$1 AND request_id=$2',
+      [tenant,corrupt,'f'.repeat(64)]);
+    const unable=await call('GET','',reviewer);
+    assert.equal(unable.json().queueWithheld,true);
+    assert.deepEqual(unable.json().preparationQueue,[]);
+    assert.equal((await call('GET',req(corrupt),reviewer)).statusCode,409);
+    const noActions=await Promise.all([state(corrupt,randomUUID(),reviewer,start),state(corrupt,randomUUID(),reviewer,start)]);
+    assert.deepEqual(noActions.map(reply=>reply.statusCode),[409,409]);
+    const count=await databasePool.query<{count:number}>('SELECT count(*)::int FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2',[tenant,corrupt]);
+    assert.equal(count.rows[0].count,0);
+    const requesterQueue=(await call('GET','',manager)).json().requests;
+    assert.equal(requesterQueue.find((row:{id:string})=>row.id===corrupt).canWithdraw,true);
+    assert.equal((await call('GET',req(corrupt),manager)).statusCode,409);
+    const revokedBadSource=await state(corrupt,randomUUID(),manager,{...withdraw,expectedVersion:1});
+    assert.equal(revokedBadSource.statusCode,201,revokedBadSource.body);
+    assert.equal(revokedBadSource.json().request.state,'withdrawn');
+    assert.equal(revokedBadSource.json().request.requestedDigest,'f'.repeat(64));
+    assert.equal((await call('GET',req(corrupt),reviewer)).statusCode,404);
+    assert.ok(!(await call('GET','',reviewer)).json().requests.some((row:{id:string})=>row.id===corrupt));
+  } finally {
+    await app?.close();
+    if(tenants.length){
+      for(const table of ['hoa_policy_index','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+        await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
+      }
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
+    }
+    for(const user of users.reverse())await cleanupUser(user.id);
+    for(const id of modules.reverse())await cleanupModule(id);
+  }
+});
