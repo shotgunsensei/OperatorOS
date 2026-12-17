@@ -1,0 +1,85 @@
+import {z} from 'zod';
+import {estimateComponentCost} from './food-register-cost-estimate.js';
+
+const id=z.string().regex(/^[A-Za-z0-9_-]{1,48}$/);
+const name=z.string().min(1).max(200);
+const money=z.number().int().min(0).max(999_999_999);
+const quantity=z.number().int().min(1).max(999_999_999);
+const unit=z.enum(['g','mL','each']);
+const line=z.object({itemId:id,variantId:id,name,variantName:name,quantity,lineCents:money});
+const quoteShape=z.object({lines:z.array(line).min(1).max(50),subtotalCents:money,discountCents:money,taxableCents:money,
+  taxCents:money,tipCents:money,totalCents:money,compLineIndex:z.number().int().min(0).max(49).optional()});
+const requirement=z.object({ingredientId:z.string().uuid(),unit,quantity});
+const plans=z.array(z.object({expected:z.object({itemId:id,variantId:id,quantity,recipeId:z.string().uuid(),recipeRevision:quantity}),
+  ingredients:z.array(requirement).min(1).max(25)})).min(1).max(50);
+const evidenceShape=z.array(requirement.extend({evidence:z.object({unit,netCents:money,netQuantity:quantity,sourceDateOK:z.literal(true)}).nullable()})).max(1250);
+
+type Group={itemId:string;variantId:string;name:string;variantName:string;quantity:number;revenue:bigint|null;cost:bigint|null};
+export type ItemTraceReceipt={quote:unknown;plans:unknown;components:unknown;coverage:string|null;paidCents:number};
+const keyFor=(l:{itemId:string;variantId:string})=>l.itemId+':'+l.variantId;
+
+// Floors are assigned first. The highest fractional remainders receive the leftover
+// pennies, with a stable identifier tie-break; each ingredient's original rounded
+// receipt cost is conserved exactly across every item that used it.
+export function distributeCost(netCents:number,netQuantity:number,groups:Map<string,bigint>,quantity:number){
+  const denominator=BigInt(netQuantity),net=BigInt(netCents);
+  const total=estimateComponentCost({quantity,netCents,netQuantity});
+  const weights=[...groups].map(([key,units])=>({key,floor:(units*net)/denominator,remainder:(units*net)%denominator}));
+  let left=total-weights.reduce((sum,w)=>sum+w.floor,0n);
+  if(left<0n||left>BigInt(weights.length))throw new Error('Cannot reconcile integer ingredient allocation');
+  weights.sort((a,b)=>a.remainder===b.remainder?(a.key<b.key?-1:a.key>b.key?1:0):a.remainder>b.remainder?-1:1);
+  return weights.map(row=>({key:row.key,cents:row.floor+(left>0n?(left--,1n):0n)}));
+}
+
+export function traceReceiptItems(input:ItemTraceReceipt):{groups:Group[];tax:number;tip:number}|null{
+  const parsed=quoteShape.safeParse(input.quote);
+  if(!parsed.success)return null;
+  const q=parsed.data;
+  if(q.lines.reduce((sum,line)=>sum+line.lineCents,0)!==q.subtotalCents||q.subtotalCents-q.discountCents!==q.taxableCents||
+    q.taxableCents+q.taxCents+q.tipCents!==q.totalCents||q.totalCents!==input.paidCents)return null;
+  const groups=new Map<string,Group>();
+  for(const l of q.lines){
+    const key=keyFor(l), prior=groups.get(key);
+    if(prior&&(prior.name!==l.name||prior.variantName!==l.variantName))return null;
+    groups.set(key,{itemId:l.itemId,variantId:l.variantId,name:l.name,variantName:l.variantName,
+      quantity:(prior?.quantity??0)+l.quantity,revenue:(prior?.revenue??0n)+BigInt(l.lineCents),cost:null});
+  }
+  if(q.compLineIndex!==undefined){
+    const comp=q.lines[q.compLineIndex];
+    if(!comp||comp.quantity!==1||q.discountCents<=0||q.discountCents!==comp.lineCents)return null;
+    const group=groups.get(keyFor(comp))!;group.revenue=(group.revenue??0n)-BigInt(q.discountCents);
+  }else if(q.discountCents>0){
+    if(groups.size===1){const group=[...groups.values()][0];group.revenue=(group.revenue??0n)-BigInt(q.discountCents);}
+    else for(const g of groups.values())g.revenue=null;
+  }
+  const unavailable=()=>({groups:[...groups.values()],tax:q.taxCents,tip:q.tipCents});
+  if(input.coverage!=='deducted')return unavailable();
+  const frozen=plans.safeParse(input.plans),actual=evidenceShape.safeParse(input.components);
+  if(!frozen.success||!actual.success||frozen.data.length!==q.lines.length||!actual.data.length)return unavailable();
+  const required=new Map<string,{unit:z.infer<typeof unit>;parts:Map<string,bigint>}>();
+  for(let index=0;index<q.lines.length;index++){
+    const priced=q.lines[index], plan=frozen.data[index],key=keyFor(priced);
+    if(key!==keyFor(plan.expected)||priced.quantity!==plan.expected.quantity||
+      new Set(plan.ingredients.map(i=>i.ingredientId)).size!==plan.ingredients.length)return unavailable();
+    for(const component of plan.ingredients){
+      const row=required.get(component.ingredientId)??{unit:component.unit,parts:new Map<string,bigint>()};
+      if(row.unit!==component.unit)return unavailable();
+      row.parts.set(key,(row.parts.get(key)??0n)+BigInt(component.quantity)*BigInt(priced.quantity));
+      required.set(component.ingredientId,row);
+    }
+  }
+  if(required.size!==actual.data.length||new Set(actual.data.map(row=>row.ingredientId)).size!==actual.data.length)return unavailable();
+  const accumulated=new Map<string,bigint>();
+  for(const row of actual.data){
+    const need=required.get(row.ingredientId),basis=row.evidence;
+    if(!need||!basis||need.unit!==basis.unit||row.unit!==need.unit||
+      [...need.parts.values()].reduce((sum,value)=>sum+value,0n)!==BigInt(row.quantity))return unavailable();
+    for(const part of distributeCost(basis.netCents,basis.netQuantity,need.parts,row.quantity))
+      accumulated.set(part.key,(accumulated.get(part.key)??0n)+part.cents);
+  }
+  for(const [key,group] of groups)group.cost=accumulated.get(key)??null;
+  return unavailable();
+}
+
+export const canShowItemContribution=(reviewed:boolean,refundCents:number|null,unknownReceipts:number)=>
+  reviewed&&refundCents===0&&unknownReceipts===0;
