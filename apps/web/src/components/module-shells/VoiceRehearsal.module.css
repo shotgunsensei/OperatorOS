@@ -35,3 +35,10 @@
 .select { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .preview { border-inline-start: 3px solid currentColor; padding-inline-start: .55rem; }
 .status { font-size: .9rem; }
+.guide { width: 100%; min-width: 0; border-block-start: 1px solid var(--border, #5c6480); }
+.guide summary { box-sizing: border-box; min-height: 44px; padding-block: .65rem; cursor: pointer; text-decoration: underline; }
+.guide summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.guide ol { margin-block: .55rem 0; padding-inline-start: 1.4rem; }
+.guide li + li { margin-block-start: .65rem; }
+.guide figure { margin: 0; }
+.guide img { display: block; max-width: 100%; height: auto; border-radius: .4rem; margin-block-start: .3rem; }

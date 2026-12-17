@@ -8,6 +8,10 @@ const scenarios = {
   message: { label: 'Take a message', route: ['Incoming call', 'Business greeting', 'Message for staff'], caller: 'Can someone call me about an appointment?', reply: 'I can take a message for the team. What would you like them to know?' },
   closed: { label: 'After-hours answering', route: ['Incoming call', 'Closed hours', 'Next-business-day follow-up'], caller: 'Can I still reach the office?', reply: 'The office is closed. I can take a message for the team to review when it reopens.' },
 } as const;
+const guideSteps = [
+  { image: 'choose-scenario', height: 108, instruction: 'Select After-hours answering in the rehearsal above.' },
+  { image: 'read-transcript', height: 279, instruction: 'Select Play sample scenario. Read the numbered route, then compare what the caller asks with what the receptionist says.' },
+] as const;
 const messages = { checkIn: 'Hi, this is your check-in call.', reminder: 'This is your scheduled reminder.' } as const;
 
 export function CallCommandRehearsal() {
@@ -15,6 +19,7 @@ export function CallCommandRehearsal() {
   const controlsId = useId();
   const [preset, setPreset] = useState<keyof typeof scenarios>('message');
   const [shown, setShown] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const example = scenarios[preset];
   return <section aria-labelledby={titleId} className={styles.rehearsal}>
     <h3 id={titleId}>Rehearse your first call</h3>
@@ -33,6 +38,22 @@ export function CallCommandRehearsal() {
       <p><strong>Caller:</strong> {example.caller}</p>
       <p><strong>Receptionist:</strong> {example.reply}</p>
     </div>
+    <details className={styles.guide} onToggle={event => setGuideOpen(event.currentTarget.open)}>
+      <summary>Show me the rehearsal</summary>
+      <p><strong>Synthetic example only.</strong> No calls or messages are sent, and no provider, number or payment setup is required.</p>
+      <ol>
+        {guideSteps.map(step => <li key={step.image}>
+          <figure>
+            <figcaption>{step.instruction}</figcaption>
+            {guideOpen && (
+              // Sized screenshot crops; captions contain the instructions independently.
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={`/media/operatoros/workflows/callcommand/${step.image}.webp`} width={358} height={step.height} alt="" loading="lazy" decoding="async" />
+            )}
+          </figure>
+        </li>)}
+      </ol>
+    </details>
   </section>;
 }
 
