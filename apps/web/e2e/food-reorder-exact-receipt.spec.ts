@@ -1,5 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
+import {readFile} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
 let script='';
@@ -80,4 +81,55 @@ test('Food Truck reorder receipt never confirms a different review ('+outcome+')
  }
  expect(puts).toHaveLength(2);
  expect(reads).toBe(3);
+});
+
+for(const outcome of ['current','changed-stock','changed-review','changed-workspace'] as const)
+test('390px downloads only the exact current reviewed reorder plan ('+outcome+')',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const row={worksheetId:'private-worksheet-id',status:'reviewed',reviewId:'private-review-id',reviewedAt,
+   reviewReason:'PRIVATE manager review',ingredientLabel:'Synthetic cups',unit:'each',physicalCountId:'private-count-id',
+   countedAt,countedQuantity:7,stockRevision:4,onHand:4,lowStockAt:5,targetQuantity:20,reorderQuantity:16,
+   sourceRef:'PRIVATE source',note:'PRIVATE planning note',createdAt};
+ let reads=0,writes=0,downloads=0;
+ page.on('download',()=>downloads++);
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin!==orig)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+  expect(url.pathname).toBe(base);
+  expect(req.headers()['x-tenant-id']).toBe('reorder-tenant');
+  if(req.method()!=='GET'){writes++;return route.fulfill({status:500});}
+  reads++;
+  const refresh=reads===2;
+  if(refresh&&outcome==='changed-workspace')await page.evaluate(()=>localStorage.setItem('activeTenantId','different-tenant'));
+  const changed=refresh&&outcome==='changed-stock';
+  const refreshed=refresh&&outcome==='changed-review'?{...row,reviewId:'different-review'}:row;
+  return route.fulfill({json:{current:{unit:'each',name:'Synthetic cups',onHand:changed?5:4,lowStockAt:5,revision:changed?5:4},
+    eligible:true,basis:{id:'private-count-id',countedAt,countedQuantity:7},more:false,worksheets:[refreshed]}});
+ });
+ await page.goto(orig);await page.addScriptTag({content:script});
+ await page.getByText('Private reorder worksheet',{exact:true}).first().click();
+ const desk=page.getByRole('region',{name:'Private reorder worksheet'});
+ await desk.getByRole('button',{name:'Load reorder worksheets'}).click();
+ const action=desk.getByRole('button',{name:'Download reviewed reorder plan'});
+ await expect(action).toBeVisible({timeout:1500});
+ expect(reads).toBe(1);expect(downloads).toBe(0);
+ if(outcome==='current'){
+  const [download]=await Promise.all([page.waitForEvent('download'),action.click()]);
+  expect(download.suggestedFilename()).toBe('reviewed-reorder-plan.txt');
+  const file=await readFile((await download.path())!,'utf-8');
+  expect(file).toContain('Synthetic cups');
+  expect(file).toContain('Latest physical count: 7 each');
+  expect(file).toContain('Current on hand: 4 each');
+  expect(file).toContain('Target: 20 each');
+  expect(file).toContain('Planned replenishment: 16 each');
+  expect(file).toContain('Not a purchase order');
+  expect(file).not.toMatch(/PRIVATE|private-(worksheet|review|count)-id/);
+ }else{
+  await action.click();
+  await expect(desk.getByRole('alert')).toContainText('No file was downloaded.');
+  expect(downloads).toBe(0);
+ }
+ expect(reads).toBe(2);expect(writes).toBe(0);
+ expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
