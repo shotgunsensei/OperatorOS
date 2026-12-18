@@ -24,7 +24,7 @@ test.beforeAll(async () => {
         tab: 'capture', selectedJobId: 'job-a', onSelectJob: window.selectJob, canWrite: true,
       }));
     ` },
-    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
+    bundle: true, write: false, outfile: 'snapproof-synthetic.js', platform: 'browser', format: 'iife', jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"test"' },
     nodePaths: [resolve(assets, 'node_modules'), resolve(assets, '../../node_modules')],
     alias: { '@': resolve(web, 'src'), react: dirname(require.resolve('react')), 'react-dom': dirname(require.resolve('react-dom')) },
@@ -38,7 +38,7 @@ test.beforeAll(async () => {
       }));
     } }],
   });
-  script = result.outputFiles[0].text;
+  script = result.outputFiles.find(file => file.path.endsWith('.js'))!.text;
 });
 
 async function setup(page: Page) {
@@ -65,7 +65,10 @@ async function setup(page: Page) {
         if (w.switchAtPost) { w.serverUser = { id: 'other', currentTenantId: 'tenant-a' }; w.switchAtPost = false; }
         const identity = w.captureIdentityStatus(payload, { userId: w.serverUser.id, tenantId: w.serverUser.currentTenantId });
         if (identity !== 'match') throw { status: identity === 'mismatch' ? 409 : 400, code: 'SNAPPROOF_CAPTURE_IDENTITY_CHANGED' };
-        w.uploads.push({ jobId, payload }); return {};
+        w.uploads.push({ jobId, payload });
+        const file = { id: 'stored-evidence', attachmentId: 'stored-attachment', caseId: jobId,
+          createdByUserId: w.serverUser.id, clientMutationId: payload.clientMutationId, attachmentSha256: 'a'.repeat(64), deletedAt: null };
+        return { file: w.wrongFileReceipt ? { ...file, caseId: 'job-other' } : file };
       },
     };
     w.capture = (id: string) => ({ id, jobId: 'job-a', payload: { title: `Private ${id}`, contentBase64: 'cHJpdmF0ZQ==', clientMutationId: id }, createdAt: '2026-11-09T00:00:00.000Z' });
@@ -283,4 +286,30 @@ test('a capture enqueued mid-flush stays saved and visible for the next retry', 
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).uploads.length)).toBe(2);
   await expect(page.getByText('1 capture waiting to upload')).toHaveCount(0);
+});
+
+test('mobile capture retains immutable bytes until the receipt matches the exact job and capture', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(async () => {
+    const w = window as any;
+    await w.queue.queueSnapProofCapture(w.capture('exact-capture'), w.scope);
+    w.wrongFileReceipt = true;
+    w.renderFixture();
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).uploadRequests.length)).toBe(1);
+  await expect(page.getByRole('alert')).toContainText('Upload not confirmed. Your original capture is still saved on this device.');
+  await expect(page.getByText('1 capture waiting to upload')).toBeVisible();
+  expect(await page.evaluate(async () => {
+    const w = window as any;
+    return (await w.queue.listSnapProofCaptures(w.scope)).items[0]?.payload;
+  })).toMatchObject({ clientMutationId: 'exact-capture', contentBase64: 'cHJpdmF0ZQ==' });
+  await page.evaluate(() => { (window as any).wrongFileReceipt = false; });
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.poll(() => page.evaluate(async () => {
+    const w = window as any;
+    return (await w.queue.listSnapProofCaptures(w.scope)).items.length;
+  })).toBe(0);
+  const requests = await page.evaluate(() => (window as any).uploadRequests);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toEqual(requests[1]);
 });
