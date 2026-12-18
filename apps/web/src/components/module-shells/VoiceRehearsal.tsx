@@ -42,15 +42,20 @@ function RehearsalGuide({ title, product, steps }: {
   </details>;
 }
 
-export function CallCommandRehearsal() {
+export function CallCommandRehearsal({ businessName = '', draftGreeting = '' }: {
+  businessName?: string;
+  draftGreeting?: string;
+} = {}) {
   const titleId = useId();
   const controlsId = useId();
   const [preset, setPreset] = useState<keyof typeof scenarios>('message');
   const [shown, setShown] = useState(false);
   const example = scenarios[preset];
+  const name = businessName.trim();
+  const greeting = draftGreeting.trim() || (name ? `Thank you for calling ${name}. I'm your AI receptionist. How can I help?` : '');
   return <section aria-labelledby={titleId} className={styles.rehearsal}>
     <h3 id={titleId}>Rehearse your first call</h3>
-    <p>See how a receptionist could answer before you choose a number. These fictional examples don’t change your setup.</p>
+    <p>Preview the opening words and a sample response before choosing a number. This rehearsal does not save, send, or place a call.</p>
     <div className={styles.actions} role="group" aria-label="Receptionist example">
       {Object.entries(scenarios).map(([key, item]) =>
         <button key={key} type="button" aria-pressed={key === preset} onClick={() => { setPreset(key as keyof typeof scenarios); setShown(false); }}>{item.label}</button>,
@@ -62,6 +67,7 @@ export function CallCommandRehearsal() {
     <button type="button" aria-controls={controlsId} aria-expanded={shown} onClick={() => setShown(!shown)}>{shown ? 'Hide sample transcript' : 'Play sample scenario'}</button>
     <div id={controlsId} hidden={!shown}>
       <p role="status" className={styles.status}>{shown ? 'Sample transcript shown. No call was placed.' : ''}</p>
+      {greeting && <p className={styles.preview}><strong>Opening greeting from your draft:</strong> {greeting}</p>}
       <p><strong>Caller:</strong> {example.caller}</p>
       <p><strong>Receptionist:</strong> {example.reply}</p>
     </div>

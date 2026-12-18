@@ -116,7 +116,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   }, [canAdmin, loaded, order, error, pollCount, continueOrder]);
 
   async function saveReceptionist() {
-    const result = await api.setupReceptionist({ ...business, profileId: profileId || undefined, flowId: flowId || undefined }) as Row;
+    const result = await api.setupReceptionist({ ...business, greeting: business.greeting.trim(), profileId: profileId || undefined, flowId: flowId || undefined }) as Row;
     setProfileId(result.profileId); setFlowId(result.flowId); await refresh(); setStep(2);
   }
   function clearInventory() {
@@ -172,7 +172,6 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       <p>Tell us about your business, choose your number, and review answering readiness before activation. Your saved setup stays here as you work through each step.</p>
       <ol className={styles.steps}>{['Your business', 'Your number', 'Start answering'].map((label, index) => <li key={label} className={step === index + 1 ? styles.current : undefined} aria-current={step === index + 1 ? 'step' : undefined}>{index + 1}. {label}</li>)}</ol>
     </header>
-    {loaded && step === 1 && <CallCommandRehearsal />}
     {!canAdmin && <p className={styles.notice}>An organization owner or administrator can set up phone service. You can review the saved setup.</p>}
     {error && <div role="alert" className={styles.error}>{error}</div>}
     {notice && <div role="status" className={styles.notice}>{notice}</div>}
@@ -186,6 +185,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
         <label className={styles.field}>What should callers know?<textarea required maxLength={2000} value={business.businessDescription} placeholder="What you do, your opening hours, services, and what callers usually need help with." onChange={e => setBusiness({ ...business, businessDescription: e.target.value })}/></label>
         <label className={styles.field}>Greeting <span className={styles.muted}>Optional — we will write one using your business name.</span><input maxLength={1000} value={business.greeting} onChange={e => setBusiness({ ...business, greeting: e.target.value })}/></label>
       </div>
+      <CallCommandRehearsal businessName={business.businessName} draftGreeting={business.greeting} />
       <div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !business.businessName.trim() || !business.businessDescription.trim()}><Sparkles size={18}/>{busy || 'Save and choose a number'}</button></div>
     </form> : step === 2 ? <section className={styles.panel}>
       <h3>2. Choose your business number</h3>
