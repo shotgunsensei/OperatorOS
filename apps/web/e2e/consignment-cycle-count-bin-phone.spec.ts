@@ -4,7 +4,7 @@ import {dirname,resolve} from 'node:path';
 
 const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
-async function openCount(page:Page){
+async function openCount(page:Page, mismatch=false){
   await page.setViewportSize({width:390,height:844});
   const bundle=await(require('esbuild') as typeof import('esbuild')).build({
     stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -19,7 +19,20 @@ async function openCount(page:Page){
         ...Array.from({length:13},(_,i)=>stock('bulk'+i,'Bulk '+i,'BULK-'+i,'BIG-01'))];
       window.witness=[];
       createRoot(document.getElementById('root')).render(<Count canEdit ops={{
-        records,working:false,create:async record=>{window.witness.push(record);}
+        records,working:false,create:async (record,verify)=>{window.witness.push(record);
+          const lines=JSON.parse(record.data.selection).map(([id,version,observation])=>{
+            const item=records.find(row=>row.id===id);
+            return {id,version,observation,sku:item.data.sku,title:item.title};
+          });
+          const seen=lines.filter(line=>line.observation==='seen').length;
+          const saved={id:'sealed-fixture',kind:record.kind,status:'recorded',data:{
+            reference:record.data.reference,discrepancy:record.data.discrepancy.trim(),sealedByMe:true,
+            expectedCount:lines.length,seenCount:seen,missingCount:lines.length-seen,lines:JSON.stringify(
+              ${mismatch} ? lines.map((line,i)=>i===0?{...line,version:line.version+1}:line):lines),
+          }};
+          if(verify&&!verify(saved))throw Error('The exact saved record could not be verified. Refresh before trying again.');
+          return saved;
+        }
       }}/>);
     `},bundle:true,write:false,outfile:'consignment-cycle-count-bin.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
@@ -160,4 +173,22 @@ test('phone counter can focus on unchecked tags and undo a mistaken scan without
   await scanner.fill('TAG-A');await scanner.press('Enter');
   await expect(page.getByText('Expected 2 · Present 1 · Missing 0')).toBeVisible();
   expect(await page.evaluate(()=>Reflect.get(window,'witness'))).toEqual([]);
+});
+
+
+test('phone manager keeps a reviewed count open when the receipt contains a different stock revision',async({page})=>{
+  await openCount(page,true);
+  await page.getByRole('checkbox',{name:'TAG-A · Jacket'}).check();
+  await page.getByRole('button',{name:'Begin selected count'}).click();
+  const scanner=page.getByRole('textbox',{name:'Scan exact count tag'});
+  await scanner.fill('TAG-A');await scanner.press('Enter');
+  const seal=page.getByRole('form',{name:'Seal cycle count'});
+  await seal.getByRole('textbox',{name:'Count reference'}).fill('COUNT-EXACT');
+  await seal.getByRole('checkbox').check();
+  await seal.getByRole('button',{name:'Seal reviewed count'}).click();
+  await expect(page.getByRole('alert')).toContainText('The exact saved record could not be verified',{timeout:2000});
+  await expect(seal.getByRole('textbox',{name:'Count reference'})).toHaveValue('COUNT-EXACT');
+  await expect(seal.getByRole('checkbox')).toBeChecked();
+  await expect(page.getByText('Expected 1 · Present 1 · Missing 0')).toBeVisible();
+  expect(await page.evaluate(()=>Reflect.get(window,'witness'))).toHaveLength(1);
 });

@@ -435,7 +435,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       expect(d.data.reference).toBe('COUNT-ISSUE-071');
       expect(JSON.parse(d.data.selection)).toEqual(rows.map((item,i)=>[item.id,item.version,i?'missing':'seen']));
       const record=row('fixture-cycle-071','cycle_count','Inventory cycle count','recorded',{
-        reference:d.data.reference,discrepancy:d.data.discrepancy,expectedCount:2,seenCount:1,missingCount:1,
+        reference:d.data.reference,discrepancy:d.data.discrepancy,expectedCount:2,seenCount:1,missingCount:1,sealedByMe:true,
         lines:JSON.stringify(rows.map((item,i)=>({id:item.id,sku:item.data.sku,title:item.title,version:item.version,observation:i?'missing':'seen'}))),
       });
       rows.push(record);return r.fulfill({status:201,json:record});

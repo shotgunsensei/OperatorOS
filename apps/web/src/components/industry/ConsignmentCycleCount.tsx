@@ -131,13 +131,21 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
       referenceInput.current?.focus();
       return;
     }
+    if(!canEdit||ops.working||!selected.length||selected.some(row=>!row.observation)||form.get('reviewed')!=='on')return;
+    const discrepancy=missing?String(form.get('discrepancy')??'').trim():'';
+    const selection=selected.map(row=>[row.item.id,row.item.version,row.observation] as const);
     try{
       await ops.create({kind:'cycle_count',title:'Inventory cycle count',data:{
-        reference,
-        discrepancy:missing?String(form.get('discrepancy')??''):'',
-        selection:JSON.stringify(selected.map(row=>[row.item.id,row.item.version,row.observation])),
-        reviewed:form.get('reviewed')==='on',
-      }});
+        reference,discrepancy,selection:JSON.stringify(selection),reviewed:true,
+      }},saved=>{
+        const lines=savedLines(saved.data.lines);
+        return !!saved.id&&saved.kind==='cycle_count'&&saved.status==='recorded'&&saved.data.sealedByMe===true&&
+          saved.data.reference===reference&&saved.data.discrepancy===discrepancy&&
+          saved.data.expectedCount===selection.length&&saved.data.missingCount===missing&&
+          saved.data.seenCount===selection.length-missing&&lines.length===selection.length&&
+          new Set(lines.map(line=>line.id)).size===lines.length&&
+          selection.every(([id,version,observation])=>lines.some(line=>line.id===id&&line.version===version&&line.observation===observation));
+      });
       reset();setNotice('Count recorded. No inventory or balances were changed.');
     }catch(err){
       setError(err instanceof Error?err.message:'Could not confirm the count. Refresh records before retrying.');
@@ -221,7 +229,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
         <small id="cycle-count-reference-help">{countReferenceHelp}</small>
         {missing>0&&<label>Discrepancy or follow-up note <textarea name="discrepancy" minLength={5} maxLength={240} required/></label>}
         <label><input type="checkbox" name="reviewed" required/> I reviewed each selected item and this does not change stock.</label>
-        <div><button style={buttonStyles.primary} disabled={!canEdit||selected.some(row=>!row.observation)}>Seal reviewed count</button>{' '}
+        <div><button style={buttonStyles.primary} disabled={!canEdit||ops.working||ops.refreshRequired||selected.some(row=>!row.observation)}>Seal reviewed count</button>{' '}
         <button type="button" style={buttonStyles.secondary} disabled={ops.working} onClick={reset}>Discard this count</button></div>
       </form>
     </>}
