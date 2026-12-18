@@ -627,7 +627,7 @@ function JobEditor({ job, settings, pending, canWrite, activeTaskCount, run, rou
 
 function TaskRow({ task, selected, pending, canWrite, run, routePrefix }: {
   task: TradeFlowKitTask; selected: boolean; pending: boolean; canWrite: boolean;
-  run: (operation: () => Promise<unknown>) => Promise<void>; routePrefix: string;
+  run: (operation: () => Promise<unknown>, onSuccess?: () => void) => Promise<void>; routePrefix: string;
 }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(task.title);
@@ -645,19 +645,32 @@ function TaskRow({ task, selected, pending, canWrite, run, routePrefix }: {
   }, [task]);
 
   const Icon = task.status === 'completed' ? CheckCircle2 : task.status === 'in_progress' ? Clock3 : Circle;
-  if (editing) {
+  if (editing && canWrite) {
     return <form className={`tfk-record-editor ${selected ? 'selected' : ''}`} data-testid={`tradeflowkit-task-editor-${task.id}`} onSubmit={event => {
       event.preventDefault();
+      if (pending) return;
+      const originalDate = task.dueAt?.slice(0, 10) ?? '';
+      const changedDate = dueAt !== originalDate;
       void run(async () => {
-        await moduleShellApi.tradeflowkit.updateTask(task.id, { expectedVersion: task.version, title, description, status, priority, dueAt: dueAt || undefined });
-        setEditing(false);
-      });
+        const updated = await moduleShellApi.tradeflowkit.updateTask(task.id, {
+          expectedVersion: task.version, title, description, status, priority,
+          ...(changedDate ? { dueAt: dueAt || null } : {}),
+        });
+        const dueMatches = !changedDate || (dueAt ? updated?.dueAt?.slice(0, 10) === dueAt : updated?.dueAt === null);
+        if (updated?.id !== task.id || updated.jobId !== task.jobId || updated.version !== task.version + 1 ||
+          updated.title !== title.trim() || updated.status !== status || updated.priority !== priority || !dueMatches) {
+          throw new Error('The task update could not be confirmed. Your edits are still here.');
+        }
+      }, () => setEditing(false));
     }}>
       <div className="tfk-editor-grid task">
         <label>Task title<input required minLength={2} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} /></label>
         <label>Status<select value={status} onChange={event => setStatus(event.target.value as TradeFlowKitTask['status'])}><option value="todo">To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="completed">Completed</option><option value="canceled">Canceled</option></select></label>
         <label>Priority<select value={priority} onChange={event => setPriority(event.target.value as TradeFlowKitTask['priority'])}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label>
-        <label>Due date<input type="date" value={dueAt} onChange={event => setDueAt(event.target.value)} /></label>
+        <div className="tfk-task-date">
+          <label>Due date<input type="date" disabled={pending} value={dueAt} onChange={event => setDueAt(event.target.value)} /></label>
+          {dueAt && <button type="button" disabled={pending} onClick={() => setDueAt('')}>Clear due date</button>}
+        </div>
       </div>
       <label>Description<textarea maxLength={4000} rows={2} value={description} onChange={event => setDescription(event.target.value)} /></label>
       <div className="tfk-record-actions"><button type="button" className="secondary" disabled={pending} onClick={() => setEditing(false)}><X size={14} /> Cancel</button><button disabled={pending || title.trim().length < 2}><Save size={14} /> Save task</button></div>
@@ -721,6 +734,7 @@ const css = `
   .tfk-task-form { display:grid; grid-template-columns:minmax(0,1fr) 130px auto; gap:8px; margin-top:13px; }
   .tfk-task-list { display:grid; gap:7px; margin-top:12px; }.tfk-task { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:9px; align-items:center; background:white; border:1px solid color-mix(in srgb, var(--tfk-primary) 13%, transparent); border-radius:7px; padding:10px; }.tfk-task.selected,.tfk-record-editor.selected { border-color:var(--tfk-primary); box-shadow:inset 3px 0 var(--tfk-primary); background:var(--tfk-primary-soft); }.tfk-task > div { display:grid; gap:2px; }.tfk-task span { color:#6d847c; font-size:11px; }.tfk-task-completed strong { text-decoration:line-through; color:#6d847c; }.tfk-task-completed > svg { color:var(--tfk-primary); }
   .tfk-record-actions { display:flex; gap:6px; align-items:center; justify-content:flex-end; flex-wrap:wrap; }.tfk-record-actions a { color:#0369a1; font-size:11px; font-weight:800; }.tfk-record-actions button { border:0; border-radius:6px; padding:7px 9px; background:var(--tfk-primary-hover); color:white; font-weight:800; display:inline-flex; gap:5px; align-items:center; cursor:pointer; }.tfk-record-actions button.edit { background:#b7791f; }.tfk-record-actions button.danger { background:#dc2626; }.tfk-record-actions button.secondary { background:#64748b; }
+  .tfk-task-date button { min-height:44px; padding:0 8px; border:0; background:transparent; color:var(--tfk-primary-hover); font-weight:800; cursor:pointer; text-decoration:underline; }
   .tfk-record-editor { border:1px solid color-mix(in srgb, var(--tfk-primary) 18%, transparent); border-radius:8px; background:white; padding:11px; display:grid; gap:9px; }.tfk-record-editor label { color:#587067; font-size:11px; font-weight:700; display:grid; gap:4px; }.tfk-record-editor textarea { box-sizing:border-box; width:100%; border:1px solid color-mix(in srgb, var(--tfk-primary) 20%, transparent); border-radius:7px; padding:9px 10px; background:white; color:#10231d; font:inherit; font-size:13px; resize:vertical; }.tfk-editor-grid { display:grid; grid-template-columns:minmax(200px,2fr) minmax(130px,1fr) minmax(120px,1fr); gap:8px; }.tfk-editor-grid.task { grid-template-columns:minmax(180px,2fr) repeat(3,minmax(115px,1fr)); }
   .tfk-task-empty,.tfk-ops-state { min-height:90px; display:flex; align-items:center; justify-content:center; gap:9px; color:#587067; border:1px dashed color-mix(in srgb, var(--tfk-primary) 20%, transparent); border-radius:7px; margin-top:12px; }.tfk-ops-state div { display:grid; gap:3px; }.tfk-ops-state span { font-size:12px; }
   .tfk-settings { border-top:1px solid color-mix(in srgb, var(--tfk-primary) 14%, transparent); padding-top:15px; display:grid; grid-template-columns:1.4fr repeat(3,minmax(100px,1fr)); gap:9px; align-items:end; }.tfk-settings > div { display:flex; gap:8px; align-items:start; }.tfk-settings > div div { display:grid; }.tfk-settings > div span,.tfk-settings label { color:#587067; font-size:11px; }.tfk-settings label { display:grid; gap:4px; }.tfk-settings button { grid-column:4; }

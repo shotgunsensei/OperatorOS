@@ -26,7 +26,15 @@ test.beforeAll(async () => {
         if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function UnusedOutcome(){return null}' };
         return { contents: `
           let revenueReads = location.hash === '#empty-workspace' ? 1 : 0;
+          let editableTask = {id:'task-calendar',jobId:'late-site',title:'Confirm site access',description:null,status:'todo',priority:'normal',dueAt:'2026-12-06T00:00:00.000Z',version:4};
           export const moduleShellApi={tradeflowkit:{
+            updateTask: async (id, input) => {
+              const requests = window.fixtureTaskRequests ??= [];
+              requests.push(JSON.parse(JSON.stringify({id,input})));
+              if (requests.length === 1) return {...editableTask, id:'different-task', version:5};
+              editableTask = {...editableTask,...input,version:5};
+              return editableTask;
+            },
             operations: async () => location.hash === '#empty-workspace' ? ({ jobs:[], tasks:[], payments:[], settings:null, metrics:{leads:0,jobs:0,tasks:0,completed_tasks:0,invoiced_cents:'0',collected_cents:'0',outstanding_cents:'0'}, pagination:{limit:50,offset:0,returned:0} }) : ({
               jobs:[
                 {id:'late-site',title:'Unit 4 inspection',status:'scheduled',scheduledStart:'2026-12-06T12:00:00.000Z'},
@@ -34,7 +42,7 @@ test.beforeAll(async () => {
                 {id:'canceled-site',title:'Canceled site visit',status:'canceled',scheduledStart:'2026-12-06T16:00:00.000Z'},
                 {id:'tomorrow-site',title:'Next-day visit',status:'scheduled',scheduledStart:'2026-12-07T17:00:00.000Z'}
               ], payments:[], settings:null,
-              tasks:[{id:'permit',jobId:'roof',title:'Confirm the permit',jobTitle:'Roof inspection',status:'blocked',priority:'urgent',dueAt:'2026-08-15T12:00:00.000Z'}],
+              tasks:location.hash === '#jobs-clear-due' ? [editableTask] : [{id:'permit',jobId:'roof',title:'Confirm the permit',jobTitle:'Roof inspection',status:'blocked',priority:'urgent',dueAt:'2026-08-15T12:00:00.000Z'}],
               metrics:{leads:1,jobs:1,tasks:1,completed_tasks:0,invoiced_cents:'80000',collected_cents:'0',outstanding_cents:'80000'},
               pagination:{limit:50,offset:0,returned:1}
             }),
@@ -231,7 +239,10 @@ test('a proof-file handoff puts the highlighted job file before work steps', asy
   await expect(file).toHaveAttribute('aria-current','true');
   await expect(file.getByText('Inspection proof.pdf')).toBeVisible();
   const steps = page.getByRole('region',{name:'Work steps'});
-  expect((await file.boundingBox())!.y).toBeLessThan((await steps.boundingBox())!.y);
+  const stepNode = await steps.elementHandle();
+  // Read both positions in one browser turn while the deep link scrolls.
+  expect(await file.evaluate((node, workSteps) =>
+    node.getBoundingClientRect().top < workSteps.getBoundingClientRect().top, stepNode)).toBe(true);
 });
 
 
@@ -262,4 +273,27 @@ test('an exact proof link reports unavailability when a successful job file list
   await expect(files.getByRole('status')).toContainText('The requested file is not attached to this job or is no longer available.');
   await expect(files.getByRole('alert')).toHaveCount(0);
   await expect(files.getByRole('button',{name:'Download'})).toHaveCount(0);
+});
+
+test('mobile task can clear a date without losing its draft on an unrelated save response', async ({page}) => {
+  await mountJobs(page,'#jobs-clear-due');
+  const task = page.getByTestId('tradeflowkit-task-task-calendar');
+  await expect(task).toContainText('Confirm site access');
+  await task.getByRole('button',{name:'Edit',exact:true}).click();
+  const editor = page.getByTestId('tradeflowkit-task-editor-task-calendar');
+  const due = editor.getByLabel('Due date');
+  await expect(due).toHaveValue('2026-12-06');
+  await editor.getByRole('button',{name:'Clear due date',exact:true}).click();
+  await expect(due).toHaveValue('');
+  await editor.getByRole('button',{name:'Save task',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('The task update could not be confirmed');
+  await expect(editor.getByLabel('Task title')).toHaveValue('Confirm site access');
+  await expect(due).toHaveValue('');
+  await editor.getByRole('button',{name:'Save task',exact:true}).click();
+  await expect(editor).toHaveCount(0);
+  await expect(task).not.toContainText('due');
+  const writes = await page.evaluate(() => (window as Window & { fixtureTaskRequests?: unknown[] }).fixtureTaskRequests);
+  expect(writes).toHaveLength(2);
+  expect(writes?.[0]).toEqual(writes?.[1]);
+  expect(writes?.[1]).toMatchObject({id:'task-calendar',input:{expectedVersion:4,dueAt:null}});
 });
