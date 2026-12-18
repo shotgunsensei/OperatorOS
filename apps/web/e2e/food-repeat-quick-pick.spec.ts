@@ -107,6 +107,18 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(marks).toHaveAttribute('aria-pressed','true');
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toHaveCount(0);
   await expect(page.getByText('No available quick picks match.')).toBeVisible();
+  const resetFilters=page.getByRole('button',{name:'Reset menu filters',exact:true});
+  await resetFilters.tap();
+  await expect(quick).toBeFocused();
+  await expect(quick).toHaveValue('');
+  await expect(marks).toHaveAttribute('aria-pressed','false');
+  await expect(available).toHaveAttribute('aria-pressed','false');
+  await expect(menuTiles.getByRole('button',{name:/Cookie/})).toBeVisible();
+  await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeDisabled();
+  await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(2);
+  await expect(draft.getByRole('button',{name:/Remove Wrap/})).toHaveCount(1);
+  expect(held).toBeUndefined();
+  await marks.tap();await available.tap();
   await quick.fill('7');await quick.press('Enter');
   await expect(page.getByText('Sweet tea is sold out. Nothing was added.')).toBeVisible();
   await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(2);
