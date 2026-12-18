@@ -42,6 +42,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
   const [notice,setNotice]=useState('');
   const [retry,setRetry]=useState(false);
   const [proofNeedsRefresh,setProofNeedsRefresh]=useState<ReadonlySet<string>>(()=>new Set());
+  const [pendingRevocations,setPendingRevocations]=useState<ReadonlyMap<string,Work>>(()=>new Map());
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Dispatch|null>(null);
   const form=useRef<HTMLFormElement|null>(null);
@@ -155,16 +156,56 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       }
     });
   }
-  function action(id:string,kind:'accept'|'revoke',body:Record<string,string>={}){
+  function exactRevocation(next:Work|undefined|null,original:Work):next is Work{
+    return !!next&&next.id===original.id&&next.unitId===original.unitId&&next.vendorId===original.vendorId&&
+      next.instructions===original.instructions&&typeof next.dispatchedAt==='string'&&
+      next.dispatchedAt===original.dispatchedAt&&Object.hasOwn(statuses,next.state)&&typeof next.revokedAt==='string'&&
+      Date.parse(next.revokedAt)>=Date.parse(next.dispatchedAt);
+  }
+  function confirmRevocation(next:Work,readback:boolean){
+    setPendingRevocations(current=>{const remaining=new Map(current);remaining.delete(next.id);return remaining;});
+    update(next);setNotice(readback?'Confirmed vendor access was revoked. Work history is retained.':
+      'Vendor access revoked; work history retained.');
+  }
+  async function readRevocation(original:Work,signal:AbortSignal){
+    const unverified='Could not confirm the original revocation. Check its saved status before taking another action.';
+    try{
+      const overview=await request<{work:Work[]}>(tenantId,'/routing',signal);
+      if(signal.aborted)return;
+      const exact=Array.isArray(overview?.work)?overview.work.filter(row=>row?.id===original.id):[];
+      if(exact.length!==1||!exactRevocation(exact[0],original))throw new ProofUnconfirmedError(unverified);
+      confirmRevocation(exact[0],true);
+    }catch(cause){
+      if(cause instanceof WorkError&&[401,403,404].includes(cause.status))throw cause;
+      throw new ProofUnconfirmedError(unverified);
+    }
+  }
+  function revoke(row:Work){
+    if(mode!=='manager'||active.current||row.revokedAt||pendingRevocations.has(row.id))return;
     void run(async signal=>{
       try{
-        const next=await request<Work>(tenantId,'/'+encodeURIComponent(id)+'/'+kind,signal,body);
+        const next=await request<Work>(tenantId,'/'+encodeURIComponent(row.id)+'/revoke',signal,{});
         if(signal.aborted)return;
-        if(kind==='accept'&&(next.id!==id||next.state!=='accepted'||next.proofDigest!==body.proofDigest))
+        if(!exactRevocation(next,row))throw new ProofUnconfirmedError('Could not confirm the original revocation.');
+        confirmRevocation(next,false);
+      }catch(cause){
+        if(signal.aborted)return;
+        if(cause instanceof WorkError&&cause.status>=400&&cause.status<500&&![408,409].includes(cause.status))throw cause;
+        setPendingRevocations(current=>new Map([...current,[row.id,row]]));
+        await readRevocation(row,signal);
+      }
+    });
+  }
+  function accept(id:string,body:{proofDigest:string}){
+    void run(async signal=>{
+      try{
+        const next=await request<Work>(tenantId,'/'+encodeURIComponent(id)+'/accept',signal,body);
+        if(signal.aborted)return;
+        if(next.id!==id||next.state!=='accepted'||next.proofDigest!==body.proofDigest)
           throw new WorkError(409,'Could not confirm this exact acceptance. Refresh work.');
-        update(next);setNotice(kind==='accept'?'Reviewed work accepted.':'Vendor access revoked; work history retained.');
+        update(next);setNotice('Reviewed work accepted.');
       }catch(error){
-        if(!signal.aborted&&kind==='accept'&&error instanceof WorkError&&error.status===409){
+        if(!signal.aborted&&error instanceof WorkError&&error.status===409){
           setRows(rows=>rows.filter(row=>row.id!==id));
         }
         throw error;
@@ -172,9 +213,9 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     });
   }
   function acceptReviewed(row:Work){
-    if(mode!=='manager'||busy||row.revokedAt||row.state!=='proof_submitted'||!row.proof||
+    if(mode!=='manager'||busy||pendingRevocations.has(row.id)||row.revokedAt||row.state!=='proof_submitted'||!row.proof||
       !row.proofDigest||!(/^[a-f0-9]{64}$/).test(row.proofDigest))return;
-    action(row.id,'accept',{proofDigest:row.proofDigest});
+    accept(row.id,{proofDigest:row.proofDigest});
   }
   return <section aria-label={mode==='manager'?'Dispatch vendor work':'Your assigned vendor work'} style={card}>
     <h2>{mode==='manager'?'Private vendor dispatch':'Your assigned work'}</h2>
@@ -218,10 +259,13 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       </form>}
       {mode==='manager'&&!row.revokedAt&&<>
         {row.state==='proof_submitted'&&(row.proof&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)
-          ? <button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
+          ? <button type="button" style={buttonStyles.primary} disabled={busy||pendingRevocations.has(row.id)} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
           : <p>Refresh work before accepting this proof.</p>)}
         <details><summary>Revoke vendor access</summary><p>The vendor will no longer see this assignment. Work history is kept.</p>
-          <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>action(row.id,'revoke')}>Confirm revocation</button>
+          <button type="button" style={buttonStyles.secondary} disabled={busy||pendingRevocations.has(row.id)} onClick={()=>revoke(row)}>Confirm revocation</button>
+          {pendingRevocations.has(row.id)&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{
+            const original=pendingRevocations.get(row.id);if(original)void run(signal=>readRevocation(original,signal));
+          }}>Check saved revocation</button>}
         </details>
       </>}
     </article>)}
