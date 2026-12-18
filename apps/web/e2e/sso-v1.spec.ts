@@ -2871,7 +2871,13 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
 
     const other = await registerAndSeed(request, pg);
     identities.push(other);
-    const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    // A separately created context does not inherit the scenario context's
+    // private test-edge address. Model this second user from its own fixture IP
+    // instead of exhausting the shared loopback login bucket in the full gate.
+    const outsiderContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      extraHTTPHeaders: { 'x-forwarded-for': '10.77.1.27' },
+    });
     try {
       const outsider = await outsiderContext.newPage();
       await outsider.goto(destination);

@@ -838,17 +838,20 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       if(response.request().method()==='PUT'&&movement.test(new URL(response.url()).pathname))statuses.push(response.status());
     };
     page.on('request',record);page.on('response',result);
-    await page.evaluate(pattern=>{
-      const native=window.fetch;
-      window.fetch=async(input,init)=>{
-        const target=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin);
-        if(target.origin!==location.origin||!new RegExp(pattern).test(target.pathname)||init?.method!=='PUT')return native(input,init);
-        window.fetch=native;
-        const saved=await native(input,init);
-        if(saved.status!==201)return saved;
-        throw new TypeError('Synthetic response lost after the signed local cash movement committed');
-      };
-    },movement.source);
+    let committedStatus:number|undefined;
+    const loseCommittedResponse=async(route:import('@playwright/test').Route)=>{
+      const request=route.request();
+      if(request.method()!=='PUT'||committedStatus!==undefined)return route.continue();
+      const path=new URL(request.url()).pathname;
+      const saved=await route.fetch({url:webUrl+path,maxRedirects:0,headers:{
+        ...await request.allHeaders(),host:'app.operatoros.net',
+        'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+      }});
+      committedStatus=saved.status();
+      if(committedStatus!==201)return route.fulfill({response:saved});
+      return route.abort('failed');
+    };
+    await page.route(movement,loseCommittedResponse);
     try{
       await page.getByText('Cash movements',{exact:true}).click();
       await page.getByLabel('Movement type').selectOption('drop');
@@ -865,7 +868,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await page.getByLabel('Movement reason').fill('Deposited in shift safe');
       await page.getByRole('button',{name:'Retry original cash movement'}).click();
       await expect(page.getByText('Cash movement recorded.')).toBeVisible();
-      expect(writes).toHaveLength(2); expect(writes[1]).toEqual(writes[0]);expect(statuses).toEqual([201,200]);
+      expect(writes).toHaveLength(2); expect(writes[1]).toEqual(writes[0]);expect(committedStatus).toBe(201);expect(statuses).toEqual([200]);
       const scope=new Client({connectionString:database.url});await scope.connect();
       try{
         const drawerId=new URL(writes[0].path,'https://app.operatoros.net').pathname.split('/').at(-3);
@@ -874,7 +877,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
           [actor.tenant_id,drawerId]);
         expect(result.rows).toEqual([{kind:'drop',amount_cents:100,reason:'Deposited in shift safe'}]);
       }finally{await scope.end();}
-    }finally{page.off('request',record);page.off('response',result);}
+    }finally{await page.unroute(movement,loseCommittedResponse);page.off('request',record);page.off('response',result);}
   });
   await page.getByText('Shift history and receipt lookup', { exact: true }).click();
   const managerDesk=page.getByRole('region',{name:'Shift history and receipt lookup'});
