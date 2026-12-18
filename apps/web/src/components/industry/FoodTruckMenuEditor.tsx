@@ -3,6 +3,7 @@
 import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
 import { foodRegisterApi as api,type FoodRegisterItem,type FoodRegisterMenuDefinition,type FoodRegisterPrepLane,type FoodModifierReview,type FoodQuickPickBadge } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
+import {registerMenuDefinition} from '@operatoros/sdk/food-register-pricing';
 import {foodQuickPickIcons} from './FoodTruckQuickPick';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
@@ -33,6 +34,19 @@ function message(error:unknown) {
     'Could not confirm the menu revision. Retry without changing the draft.';
 }
 const code=(e:unknown)=>e&&typeof e==='object'&&'code'in e?e.code:null;
+function isoTime(value:unknown){
+  if(typeof value!=='string')return false;
+  const ms=Date.parse(value);
+  return Number.isFinite(ms)&&new Date(ms).toISOString()===value;
+}
+function confirmsMenu(result:Awaited<ReturnType<typeof api.publishMenu>>,draftId:string,station:string,definition:FoodRegisterMenuDefinition){
+  if(!result||typeof result!=='object'||result.id!==draftId||!('stationId' in result)||result.stationId!==station||
+    !isoTime(result.effectiveAt)||!('publishedAt' in result)||!isoTime(result.publishedAt)||
+    (definition.effectiveAt!==null&&result.effectiveAt!==definition.effectiveAt))return false;
+  // The shared parser normalizes key order from JSONB but preserves item, variant and modifier order.
+  const expected=registerMenuDefinition.safeParse(definition),actual=registerMenuDefinition.safeParse(result.definition);
+  return expected.success&&actual.success&&JSON.stringify(expected.data)===JSON.stringify(actual.data);
+}
 function reorder(list:string[],target:string,delta:number) {
   const at=list.indexOf(target), to=at+delta;
   if(at<0||to<0||to>=list.length)return list;
@@ -129,6 +143,10 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
       if(!command.review.canPublishReviewed)return;
       setInspected(null);setPending(command);
       const result=await api.publishMenu(tenant,station,command.id,command.base,command.definition,command.review.digest);
+      if(!confirmsMenu(result,command.id,station,command.definition)){
+        setError('The exact menu revision could not be confirmed. Retry publishing to check the same draft.');
+        return;
+      }
       setPending(null);
       if(command.definition.effectiveAt) setStatus('Scheduled for '+new Date(result.effectiveAt).toLocaleString()+'. The active menu is unchanged.');
       else {setBasis(result.id);setStatus('Active menu published. Existing tickets keep their original price.');updated();}
