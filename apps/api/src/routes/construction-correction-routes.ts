@@ -1,13 +1,13 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {commandConstructionCorrection,CorrectionError,listConstructionCorrections,listCorrectionTeam,readWorkerCorrectionAttachmentProgress} from '../lib/industry/construction-correction-store.js';
+import {commandConstructionCorrection,CorrectionError,deliverWorkerCorrectionAttachment,listConstructionCorrections,listCorrectionTeam,readWorkerCorrectionAttachmentProgress} from '../lib/industry/construction-correction-store.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/inspection-corrections';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
 const project=z.object({projectId:uuid}).strict();
 const change=project.extend({id:uuid});
-const progressPath=change.extend({revision:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).refine(value=>value<=2147483647)});
+const workerRevisionPath=change.extend({revision:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).refine(value=>value<=2147483647)});
 const assign=z.object({action:z.literal('assign'),failureId:uuid,assigneeId:uuid,instructions:z.string().trim().min(1).max(750)}).strict();
 const version=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const update=z.discriminatedUnion('action',[
@@ -23,13 +23,14 @@ function failure(reply:FastifyReply,error:unknown) {
   return reply.code(error.status).send({code:'INSPECTION_CORRECTION_REJECTED',error:error.message});
 }
 const query=z.object({}).strict();
+const downloadModifiers=['range','if-range','if-match','if-none-match','if-modified-since','if-unmodified-since'] as const;
 const bad=(reply:FastifyReply)=>reply.code(400).send({code:'INSPECTION_CORRECTION_INVALID',error:'Check the correction request.'});
 const onRequest=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 
 export function registerConstructionCorrectionRoutes(
   app:FastifyInstance,
   manager:(r:unknown)=>boolean,
-  options:{workerAttachmentProgress?:true}={},
+  options:{workerAttachmentProgress?:true;workerAttachmentDelivery?:true}={},
 ) {
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
   const write=[...read,requireTenantModuleWriteAccess];
@@ -60,7 +61,7 @@ export function registerConstructionCorrectionRoutes(
       onRequest:async(r,reply)=>{await onRequest(r,reply);reply.header('X-Content-Type-Options','nosniff');},
       preHandler:read,
     },async(r,reply)=>{
-      const parsed=progressPath.safeParse(r.params);
+      const parsed=workerRevisionPath.safeParse(r.params);
       if(!parsed.success||!query.safeParse(r.query).success)return bad(reply);
       const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string}};
       const {projectId,id,revision}=parsed.data;
@@ -70,6 +71,33 @@ export function registerConstructionCorrectionRoutes(
         });
         if(!result)return reply.code(404).send({code:'PRIVATE_CORRECTION_PROGRESS_NOT_FOUND',error:'No status is available for this correction.'});
         return reply.send({state:result.state});
+      }catch(err){return failure(reply,err);}
+    });
+  }
+  // Explicit test-harness opt-in only. Ordinary bootstrap provides no option
+  // that would mount this protected download in the live application.
+  if(options.workerAttachmentDelivery===true){
+    app.get(base+'/:id/revisions/:revision/private-file-download',{
+      exposeHeadRoute:false,
+      onRequest:async(r,reply)=>{
+        await onRequest(r,reply);
+        reply.header('X-Content-Type-Options','nosniff').header('Cross-Origin-Resource-Policy','same-origin');
+      },
+      preHandler:read,
+    },async(r,reply)=>{
+      const parsed=workerRevisionPath.safeParse(r.params);
+      if(!parsed.success||!query.safeParse(r.query).success||downloadModifiers.some(key=>r.headers[key]!==undefined))return bad(reply);
+      const {projectId,id,revision}=parsed.data;
+      const actor=scope(r,projectId);
+      try{
+        const result=await deliverWorkerCorrectionAttachment({
+          tenantId:actor.tenantId,actorId:actor.actorId,projectId,correctionId:id,revision,
+        });
+        if(!result)return reply.code(404).send({code:'PRIVATE_CORRECTION_DELIVERY_NOT_FOUND',error:'No file is available for this correction.'});
+        const extension=result.mime==='image/jpeg'?'jpg':'png';
+        return reply.type('application/octet-stream')
+          .header('Content-Disposition','attachment; filename="correction-proof.'+extension+'"')
+          .send(result.content);
       }catch(err){return failure(reply,err);}
     });
   }
