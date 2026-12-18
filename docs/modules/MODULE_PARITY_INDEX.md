@@ -1,3 +1,7 @@
+## 2026-12-18 - TradeFlowKit job-file handoff recovery
+
+TradeFlowKit's existing Jobs workflow can retry the current job-file read without reloading work steps. Phone fixtures verify draft retention and distinguish a failed lookup from a linked file missing after a successful lookup. Permissions, file contents and hosted readiness are unchanged.
+
 ## 2026-12-17 - Workspace messaging and Lunch Break navigation
 
 - TechDeck and TradeFlowKit share the existing tenant messenger in their workspace controls, with no new permissions or provider. Secondary Modules no longer lists Operator Pool Hall, while the game and route remain available; NinjaDAW launches from Lunch Break.

@@ -1,3 +1,8 @@
+## 2026-12-18 - Recover a TradeFlowKit job-file handoff without losing work
+
+- On the Job files card, a failed read offers a retry of only that job's files. It keeps unfinished work-step input, distinguishes an unavailable service from a successful empty list, and highlights the exact linked file if it returns. An empty or nonmatching successful list explains that the linked file cannot be found. A malformed list fails closed. No API, permissions, schema, or provider changed.
+- Evidence: `OPOS_TEST_CHROMIUM=/tmp/operatoros-chromium149 ./node_modules/.bin/playwright test -c playwright.tradeflowkit-workday.config.ts` from `apps/web`: 9 passed, zero failed or skipped. The two new phone cases reproduced missing retry and missing empty-list guidance on the baseline. Scoped zero-warning ESLint, web TypeScript, and Git diff checks passed. Hosted and deployment verification pending.
+
 ## 2026-12-17 - Teach the Food Truck reorder handoff without taking over the workflow
 
 - The reviewed worksheet keeps Download first, then offers an optional two-frame guide. The guide shows an actual synthetic worksheet and the corresponding exported text, explaining why a recorded count of 7 and the later balance of 4 lead to 16 to replenish against a target of 20. Captions supply equivalent text. The guide does not place an order, send a message, change inventory or download anything.
