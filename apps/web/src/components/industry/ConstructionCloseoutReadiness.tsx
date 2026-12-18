@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Kind='permit'|'inspection'|'assigned_correction'|'field_punch'|'crew_milestone'|'closeout';
@@ -10,6 +10,9 @@ type Checklist={projectId:string;projectVersion:number;requirements:CloseoutRequ
   packetReady:boolean;packetIssue:string|null;sourceSha256:string|null;externalAuthorityVerified:false;originalFilesIncluded:0};
 const names:Record<Kind,string>={permit:'Permit record',inspection:'Inspection result',assigned_correction:'Assigned correction',
   field_punch:'Punch item',crew_milestone:'Crew proof',closeout:'Turnover sign-off'};
+const nextStep:Record<Kind,string>={permit:'Check the current permit record.',inspection:'Verify the exact recorded inspection result.',
+  assigned_correction:'Review outstanding corrections with the assigned crew.',field_punch:'Review the open items and their field proof.',
+  crew_milestone:'Collect the missing milestone evidence.',closeout:'Review the missing turnover sign-off.'};
 const readinessIssue='Could not verify readiness for this exact job revision. Refresh the job before reopening a requirement.';
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const version=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
@@ -59,13 +62,17 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
   tenantId:string;projectId:string;projectVersion:number;canWrite:boolean;recordsRevision:string;open:(item:CloseoutRequirement)=>void;
 }){
   const [evidence,setCheck]=useState<{basis:string;checklist:Checklist}>(),[failure,setFailure]=useState(''),[revision,setRevision]=useState(0);
-  const basis=JSON.stringify([tenantId,projectId,projectVersion,recordsRevision,revision]);
+  const [exporting,setExporting]=useState(false);
+  const exportLock=useRef(false),activeBasis=useRef<string|null>(null);
+  const basis=JSON.stringify([tenantId,projectId,projectVersion,recordsRevision,revision,canWrite]);
+  useLayoutEffect(()=>{activeBasis.current=basis;return ()=>{activeBasis.current=null;};},[basis]);
+  const readinessUrl='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/closeout-packets/readiness';
   useEffect(()=>{
     const ctrl=new AbortController();setCheck(undefined);setFailure('');
     void (async()=>{
       try{
         if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this job.');
-        const r=await fetch('/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/closeout-packets/readiness',
+        const r=await fetch(readinessUrl,
           {signal:ctrl.signal,credentials:'include',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':tenantId}});
         const body=await r.json();
         if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this job.');
@@ -75,8 +82,40 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
       }catch(e){if(!ctrl.signal.aborted)setFailure(e instanceof Error?e.message:'Readiness could not be checked.');}
     })();
     return ()=>ctrl.abort();
-  },[tenantId,projectId,projectVersion,basis]);
+  },[tenantId,projectId,projectVersion,basis,readinessUrl]);
   const check=evidence?.basis===basis&&getActiveTenantId()===tenantId?evidence.checklist:undefined;
+  async function downloadBlockers(){
+    if(!canWrite||!check?.counts.blocked||exportLock.current||getActiveTenantId()!==tenantId)return;
+    const current=()=>activeBasis.current===basis&&getActiveTenantId()===tenantId;
+    const snapshot=(value:Checklist)=>JSON.stringify([value.counts.ready,value.counts.blocked,value.packetIssue,value.packetReady,
+      value.requirements.map(r=>[r.id,r.kind,r.title,r.version,r.state,r.code,r.message]),
+      value.unreferencedPassingVisits?.map(v=>[v.id,v.title,v.version,v.inspectionId])??[]]);
+    exportLock.current=true;setExporting(true);setFailure('');
+    try{
+      const response=await fetch(readinessUrl,{credentials:'include',cache:'no-store',redirect:'error',headers:{'X-Tenant-Id':tenantId}});
+      const latest:unknown=await response.json();
+      if(!response.ok||!current()||!exactChecklist(latest,projectId,projectVersion)||snapshot(latest)!==snapshot(check))
+        throw new Error('Closeout changed or could not be verified.');
+      const groups=(Object.keys(names) as Kind[]).flatMap(kind=>{
+        const count=latest.requirements.filter(r=>r.kind===kind&&r.state==='blocked').length;
+        return count?[names[kind]+': '+count+' — '+nextStep[kind]]:[];
+      });
+      const output=['Field blocker handoff','Internal reference only. No sign-off or authority approval.',
+        'Project record v'+latest.projectVersion,'Checked (UTC): '+new Date().toISOString(),
+        latest.counts.blocked+' blocked · '+latest.counts.ready+' ready','',...groups,'',
+        'Open the original job to confirm the exact records before acting. No source files or private notes are included.',''].join('\n');
+      const href=URL.createObjectURL(new Blob([output],{type:'text/plain;charset=utf-8'}));
+      const link=document.createElement('a');link.href=href;link.download='internal-closeout-blockers.txt';link.click();
+      window.setTimeout(()=>URL.revokeObjectURL(href),1000);
+    }catch{
+      if(activeBasis.current===basis){
+        setCheck(undefined);
+        setFailure('Closeout changed or could not be verified. No file was downloaded. Refresh closeout readiness.');
+      }
+    }finally{
+      exportLock.current=false;setExporting(false);
+    }
+  }
   const show=(rows:CloseoutRequirement[])=><ul>{rows.map(r=><li key={r.kind+':'+(r.id??'missing')} style={{marginBlock:space.sm}}>
     <strong>{r.title}</strong> · {names[r.kind]}{r.version!==null?' · v'+r.version:''}
     {r.message&&<p>{r.message}</p>}
@@ -85,7 +124,7 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
   return <section aria-label="Internal closeout readiness" style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
     <h3>Internal closeout readiness</h3>
     <p>One job’s actual requirements that must pass before the internal packet can be attested. This view does not include files or certify an authority decision.</p>
-    <button type="button" style={buttonStyles.secondary} onClick={()=>setRevision(n=>n+1)}>Refresh closeout readiness</button>
+    <button type="button" style={buttonStyles.secondary} disabled={exporting} onClick={()=>setRevision(n=>n+1)}>Refresh closeout readiness</button>
     {failure&&<p role="alert">{failure}</p>}
     {!check&&!failure&&<p>Checking all job requirements…</p>}
     {check&&<>
@@ -96,6 +135,8 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
         <p>Follow up for the original authority record before sharing the packet. The stored visit is unchanged. Do not record a second visit unless one actually occurred.</p>
       </aside>}
       {check.packetIssue&&<p role="alert">{check.packetIssue}</p>}
+      {canWrite&&check.counts.blocked>0&&<button type="button" style={buttonStyles.secondary}
+        disabled={exporting} onClick={()=>void downloadBlockers()}>Download field blocker handoff</button>}
       {check.packetReady?<p>The exact source is ready for a manager to review and attest below. No sign-off or external approval was added by this check.</p>:
         show(check.requirements.filter(r=>r.state==='blocked'))}
       {check.counts.ready>0&&<details><summary>Ready internal requirements</summary>{show(check.requirements.filter(r=>r.state==='ready'))}</details>}
