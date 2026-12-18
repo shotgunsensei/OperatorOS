@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,useSyncExternalStore,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord} from './useIndustryRecords';
@@ -80,9 +80,32 @@ export function PetContactManager({tenantId,households,pets,ready}:{
     </section>)}
   </details>;
 }
-export function PetVisitContactReveal({tenantId,visitId,version,ready}:{
-  tenantId:string;visitId:string;version:number;ready:boolean;
-}){
+type VisitContactScope={tenantId:string;visitId:string;version:number;ready:boolean};
+function subscribeToContactScope(notify:()=>void){
+  window.addEventListener('storage',notify);
+  window.addEventListener('focus',notify);
+  document.addEventListener('visibilitychange',notify);
+  return ()=>{
+    window.removeEventListener('storage',notify);
+    window.removeEventListener('focus',notify);
+    document.removeEventListener('visibilitychange',notify);
+  };
+}
+function contactTenant(){
+  try{return getActiveTenantId();}catch{return null;}
+}
+const serverContactTenant=()=>null;
+const contactTabHidden=()=>document.visibilityState==='hidden';
+export function PetVisitContactReveal(props:VisitContactScope){
+  const selected=useSyncExternalStore(subscribeToContactScope,contactTenant,serverContactTenant);
+  if(!props.ready||selected!==props.tenantId)return <section aria-label="As-needed visit contacts" style={panel}>
+    <strong>As-needed visit contacts</strong>
+    <p style={quiet}>Verify the current visit before revealing a contact.</p>
+    {purposes.map(purpose=><button key={purpose} type="button" style={buttonStyles.secondary} disabled>{labels[purpose]}</button>)}
+  </section>;
+  return <ScopedVisitContactReveal key={JSON.stringify([props.tenantId,props.visitId,props.version])} {...props}/>;
+}
+function ScopedVisitContactReveal({tenantId,visitId,version,ready}:VisitContactScope){
   const [chosen,setChosen]=useState<Purpose|null>(null),[visible,setVisible]=useState<{purpose:Purpose;phone:string}|null>(null),
     [busy,setBusy]=useState(false),[error,setError]=useState('');
   const pending=useRef<AbortController|null>(null),timer=useRef<number|null>(null);
@@ -105,7 +128,7 @@ export function PetVisitContactReveal({tenantId,visitId,version,ready}:{
     setVisible(null);
   }
   async function reveal(){
-    if(!ready||!chosen||pending.current||getActiveTenantId()!==tenantId)return;
+    if(!ready||!chosen||pending.current||contactTabHidden()||contactTenant()!==tenantId)return;
     const controller=new AbortController();pending.current=controller;
     setBusy(true);setError('');hide();
     try{
@@ -114,7 +137,7 @@ export function PetVisitContactReveal({tenantId,visitId,version,ready}:{
       const next=await res.json() as {purpose:Purpose;phone:string;visibleMs:number};
       if(next.purpose!==chosen||!/^\+[1-9][0-9]{7,14}$/.test(next.phone)||
         !Number.isSafeInteger(next.visibleMs)||next.visibleMs<1||next.visibleMs>30000)throw new Error('Contact could not be verified.');
-      if(!controller.signal.aborted&&document.visibilityState!=='hidden'&&getActiveTenantId()===tenantId){
+      if(!controller.signal.aborted&&!contactTabHidden()&&contactTenant()===tenantId){
         setVisible({purpose:chosen,phone:next.phone});setChosen(null);
         timer.current=window.setTimeout(()=>setVisible(null),next.visibleMs);
       }
