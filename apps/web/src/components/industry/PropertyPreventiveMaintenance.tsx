@@ -85,6 +85,15 @@ function Desk({tenantId,onOpenOrder}:Props){
       try{
         if(draft.kind==='create'){
           const plan=await request<Plan>(tenantId,reference(draft.id),signal,draft.body);
+          // A replay may return a newer next due date, but never a different schedule.
+          const requested=draft.body,nextDue=plan?.nextDue;
+          const nextDate=typeof nextDue==='string'?Date.parse(nextDue+'T00:00:00Z'):NaN;
+          if(plan?.id!==draft.id||plan.unitId!==requested.unitId||
+            plan.assetLabel!==requested.assetLabel.trim()||plan.checkScope!==requested.checkScope.trim()||
+            plan.intervalDays!==requested.intervalDays||plan.firstDue!==requested.firstDue||
+            !Number.isFinite(nextDate)||new Date(nextDate).toISOString().slice(0,10)!==nextDue||nextDue<requested.firstDue){
+            throw new Error('Mismatched preventive schedule receipt.');
+          }
           if(!signal.aborted){setNotice('Schedule created. First inspection due '+plan.firstDue+'.');form.current?.reset();}
         }else{
           const result=await request<{check:Check;plan:Plan}>(tenantId,reference(draft.id)+'/completions/'+encodeURIComponent(draft.dueOn),
