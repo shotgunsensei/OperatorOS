@@ -16,6 +16,36 @@ const immutable=['worksheetId','ingredientLabel','unit','physicalCountId','count
   'stockRevision','onHand','lowStockAt','targetQuantity','reorderQuantity','sourceRef','note','createdAt'] as const;
 const verifiedTime=(value:unknown)=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 
+const guideFrames=[
+  {name:'worksheet',height:485,title:'Read the reviewed numbers',
+    caption:'Counted 7 at the last physical count. The ledger now shows 4 on hand; use that current balance for the plan. A target of 20 minus 4 on hand means 16 to replenish.'},
+  {name:'export',height:299,title:'Keep the plan as a reference',
+    caption:'Download reviewed reorder plan rechecks the worksheet against current stock before saving a plain-text file. It does not place an order, send anything, or change inventory.'},
+] as const;
+
+function ReviewedReorderGuide(){
+  const [open,setOpen]=useState(false);
+  return <details style={{...panel,background:semantic.bg,color:semantic.text}}
+    onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary style={{minHeight:44,alignContent:'center',cursor:'pointer',fontWeight:600}}>Show me how to read the reorder plan</summary>
+    {open&&<>
+      <p>Synthetic training example</p>
+      <ol style={{display:'grid',gap:16,paddingInlineStart:'1.3rem'}}>
+        {guideFrames.map(frame=><li key={frame.name} style={{minWidth:0}}>
+          <figure style={{margin:0}}>
+            <figcaption style={{display:'grid',gap:4}}><strong>{frame.title}</strong><span>{frame.caption}</span></figcaption>
+            {/* Captions supply the text equivalent for these synthetic workflow screenshots. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={'/media/operatoros/workflows/food-truck-ops/reviewed-reorder-'+frame.name+'.webp'}
+              width={350} height={frame.height} alt="" loading="lazy" decoding="async"
+              style={{display:'block',marginBlockStart:8,maxWidth:'100%',height:'auto',borderRadius:8}}/>
+          </figure>
+        </li>)}
+      </ol>
+    </>}
+  </details>;
+}
+
 export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{tenant:string;station:string;ingredient:string}){
   const [desk,setDesk]=useState<FoodReorderDesk|null>(null);
   const [target,setTarget]=useState('');
@@ -175,6 +205,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
             <button style={button} disabled={disabled}>Mark worksheet reviewed</button>
           </form>}
         </article>)}
+        {desk.worksheets.some(row=>row.status==='reviewed')&&<ReviewedReorderGuide/>}
       </>}
     </section>
   </details>;

@@ -1,3 +1,8 @@
+## 2026-12-17 - Teach the Food Truck reorder handoff without taking over the workflow
+
+- The reviewed worksheet keeps Download first, then offers an optional two-frame guide. The guide shows an actual synthetic worksheet and the corresponding exported text, explaining why a recorded count of 7 and the later balance of 4 lead to 16 to replenish against a target of 20. Captions supply equivalent text. The guide does not place an order, send a message, change inventory or download anything.
+- Evidence: Chromium 149 at 390px, `corepack pnpm --dir apps/web exec playwright test -c playwright.local-food-guide-root.config.ts` with a disposable component-only config for `e2e/food-reorder-exact-receipt.spec.ts`: 6 passed, zero failures or skips. The work action remains reachable, Tab/Enter/Space work, both images load only after opening, and opening does not re-read stock. Changed stock, review, or workspace still produce no exported file. Added this same spec to the exact-host release runner. Scoped ESLint, Web TypeScript and diff checks passed. The focused component check does not establish signed-host acceptance, and no API, schema, provider or deployment changed.
+
 ## 2026-12-17 - Distinguish same-name pets when adding them to class
 
 - Class registration, waitlist and drop-in choices use the recorded household for same-name pets. If the loaded records still cannot distinguish a pet's household, that selection is disabled. Unique labels stay unchanged. Class and waitlist authority remains server-side.
