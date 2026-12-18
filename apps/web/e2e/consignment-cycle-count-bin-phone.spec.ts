@@ -135,3 +135,29 @@ test('phone manager stages every eligible tag in one small named bin without cou
   expect(JSON.parse(calls[0].data.selection)).toEqual([['u',2,'seen'],['c',2,'seen'],['d',2,'missing']]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('phone counter can focus on unchecked tags and undo a mistaken scan without changing stock',async({page})=>{
+  await openCount(page);
+  const expected=page.getByRole('group',{name:'Expected on-floor items',exact:true});
+  await expected.getByRole('checkbox',{name:'TAG-A · Jacket',exact:true}).check();
+  await expected.getByRole('checkbox',{name:'TAG-B · Boots',exact:true}).check();
+  await page.getByRole('button',{name:'Begin selected count'}).click();
+  const scanner=page.getByRole('textbox',{name:'Scan exact count tag'});
+  await scanner.fill('TAG-A');await scanner.press('Enter');
+  await expect(page.getByText('Expected 2 · Present 1 · Missing 0')).toBeVisible();
+  const filter=page.getByRole('checkbox',{name:'Show unchecked items only',exact:true});
+  await filter.check({timeout:3000});
+  await expect(page.getByText(/TAG-A · Jacket · Present/)).toHaveCount(0);
+  await expect(page.getByText(/TAG-B · Boots · Not checked/)).toBeVisible();
+  await expect(page.getByText('Expected 2 · Present 1 · Missing 0')).toBeVisible();
+  await filter.uncheck();
+  await page.getByRole('button',{name:'Undo present: Jacket',exact:true}).click();
+  await expect(scanner).toBeFocused();
+  await expect(page.getByRole('status')).toContainText('Jacket returned to unchecked.');
+  await expect(page.getByText('Expected 2 · Present 0 · Missing 0')).toBeVisible();
+  await expect(page.getByText(/TAG-A · Jacket · Not checked/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Seal reviewed count'})).toBeDisabled();
+  await scanner.fill('TAG-A');await scanner.press('Enter');
+  await expect(page.getByText('Expected 2 · Present 1 · Missing 0')).toBeVisible();
+  expect(await page.evaluate(()=>Reflect.get(window,'witness'))).toEqual([]);
+});
