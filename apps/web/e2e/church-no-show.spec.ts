@@ -6,8 +6,9 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-for(const scenario of ['normal','arrival','candidate changes'] as const)test(scenario==='arrival'?'Phone no-show desk honors exact verified arrival after backup review':
+for(const scenario of ['normal','arrival','candidate changes','candidate filter'] as const)test(scenario==='arrival'?'Phone no-show desk honors exact verified arrival after backup review':
   scenario==='candidate changes'?'Phone no-show desk discards confirmation when a different backup is reviewed':
+  scenario==='candidate filter'?'Phone no-show desk finds another adult without approving the previously saved backup':
   'Phone coordinator saves, reviews and assigns an exact eligible adult backup',async({page})=>{
   const tenantId='fictional-no-show',origin='http://church-no-show.invalid';
   const path='/api/modules/church-ops/industry-operations';
@@ -16,7 +17,7 @@ for(const scenario of ['normal','arrival','candidate changes'] as const)test(sce
     {...base,id:'service',kind:'service',status:'planned',title:'Sunday Worship',data:{date:'2027-01-17',time:'09:15',location:'Main campus',handoff:''}},
     {...base,id:'absent',kind:'volunteer',status:'active',title:'First Operator',data:{team:'Audio',roleNotes:''}},
     {...base,id:'backup',kind:'volunteer',status:'active',title:'Backup Operator',data:{team:'Audio',roleNotes:''}},
-    {...base,id:'other',kind:'volunteer',status:'active',title:'Other Operator',data:{team:'Audio',roleNotes:''}},
+    {...base,id:'other',kind:'volunteer',status:'active',title:'Other Operator',data:{team:scenario==='candidate filter'?'Video':'Audio',roleNotes:''}},
     {...base,id:'slot',kind:'coverage',version:5,status:'confirmed',title:'Sound desk',data:{serviceId:'service',assignment:'First Operator',volunteerId:'absent',handoff:''}},
   ];
   const commands:unknown[]=[];
@@ -46,7 +47,7 @@ for(const scenario of ['normal','arrival','candidate changes'] as const)test(sce
       const next={...current,status:command.status??current.status,version:Number(current.version)+1,
         data:{...current.data as Record<string,unknown>,...command.data}};
       records=records.map(row=>row.id==='case'?next:command.status==='backup-assigned'&&row.id==='slot'?
-        {...row,status:'assigned',version:6,data:{...row.data as Record<string,unknown>,volunteerId:'backup',assignment:'Backup Operator'}}:row);
+        {...row,status:'assigned',version:6,data:{...row.data as Record<string,unknown>,volunteerId:scenario==='candidate filter'?'other':'backup',assignment:scenario==='candidate filter'?'Other Operator':'Backup Operator'}}:row);
       return route.fulfill({json:next});
     }
     return route.abort();
@@ -76,6 +77,33 @@ for(const scenario of ['normal','arrival','candidate changes'] as const)test(sce
     return;
   }
   await page.getByRole('button',{name:'Review assigning backup',exact:true}).click();
+  if(scenario==='candidate filter'){
+    const dialog=page.getByRole('region',{name:'Confirm no-show decision'});
+    await expect(dialog).toContainText('Backup Operator');
+    const search=page.getByRole('searchbox',{name:'Filter active backup adults'});
+    const picker=page.getByRole('combobox',{name:'Exact backup adult roster entry',exact:true});
+    await search.fill(' video ');
+    await expect(picker.getByRole('option')).toHaveText(['No backup selected','Other Operator · Video · other']);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Review assigning backup',exact:true})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Check and save exact backup',exact:true})).toBeDisabled();
+    await picker.selectOption('other');
+    await expect(page.getByText('Save the new backup choice before reviewing the assignment.')).toBeVisible();
+    expect(commands).toHaveLength(2);
+    await page.getByRole('button',{name:'Check and save exact backup',exact:true}).click();
+    await expect(page.getByText('Reviewed candidate: Other Operator.',{exact:false})).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('button',{name:'Review assigning backup',exact:true}).click();
+    await expect(dialog).toContainText('Other Operator');
+    await expect(dialog).not.toContainText('Backup Operator');
+    expect(commands).toHaveLength(3);
+    await dialog.getByRole('button',{name:'Confirm backup assignment',exact:true}).click();
+    await expect(page.getByText('Awaiting confirmation · Other Operator',{exact:true})).toBeVisible();
+    expect(commands.at(-2)).toEqual({expectedVersion:2,data:{backupVolunteerId:'other'}});
+    expect(commands.at(-1)).toEqual({expectedVersion:3,status:'backup-assigned'});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+    return;
+  }
   if(scenario==='candidate changes'){
     const dialog=page.getByRole('region',{name:'Confirm no-show decision'});
     await page.getByRole('combobox',{name:'Exact backup adult roster entry',exact:true}).selectOption('other');
