@@ -8,6 +8,7 @@ import ConsignmentBinCorrection from './ConsignmentBinCorrection';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
+const historyPageSize=20;
 
 type ReviewedMove={stockId:string;expectedVersion:number;expectedFrom:string|null;destination:string;sku:string;
   reference:string;reason:string;reviewed:true};
@@ -54,10 +55,22 @@ export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNoti
   const pending=useRef(false);
   const input=useRef<HTMLInputElement>(null);
   const [error,setError]=useState('');
+  const [historyFilter,setHistoryFilter]=useState('');
+  const [historyOffset,setHistoryOffset]=useState(0);
+  const historyInput=useRef<HTMLInputElement>(null);
   const stock=ops.records.filter(item=>item.kind==='stock_item'&&item.tenantId===tenantId);
   const selected=pin?currentBinMoveStock(tenantId,scan,pin,stock):null;
   const locked=!canEdit||ops.loading||ops.working||ops.refreshRequired||busy;
-  const history=ops.records.filter(item=>item.kind==='bin_transfer');
+  const historyCurrent=!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
+  const query=historyFilter.trim().toUpperCase();
+  const exactKey=(value:unknown)=>typeof value==='string'?value.trim().toUpperCase():'';
+  const history=historyCurrent?ops.records
+    .filter(item=>item.kind==='bin_transfer'&&item.tenantId===tenantId&&item.status==='recorded'&&
+      (!query||[item.data.sku,item.data.reference].some(value=>exactKey(value)===query)))
+    .sort((left,right)=>right.updatedAt.localeCompare(left.updatedAt)||left.id.localeCompare(right.id)):[];
+  const historyStart=Math.min(historyOffset,Math.max(0,(Math.ceil(history.length/historyPageSize)-1)*historyPageSize));
+  const historyEnd=Math.min(historyStart+historyPageSize,history.length);
+  function changeHistory(value:string){setHistoryFilter(value);setHistoryOffset(0);}
   function find(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(locked||pending.current)return;
     onNotice('');setError('');setPin(undefined);
@@ -138,15 +151,31 @@ export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNoti
       <label><input type="checkbox" name="reviewed" required/> I verified the source and placed the item in the destination bin.</label>
       <button disabled={locked} style={buttonStyles.primary}>Record reviewed bin move</button>
     </form>}
-    <section aria-label="Stock movement history">
+    <section aria-label="Stock movement history" style={{display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere'}}>
       <h3>Stock movement history</h3>
-      {!history.length&&<p>No bin moves are recorded.</p>}
-      {history.map(item=><details key={item.id} style={panel}>
-        <summary>{String(item.data.reference)} · {String(item.data.sku)} · {String(item.data.expectedFrom??'Unassigned')} to {String(item.data.destination)}</summary>
-        <p>{String(item.data.stockTitle)} · {String(item.data.reason)}</p>
-        <p>Movement {item.id}</p>
-        <ConsignmentBinCorrection receipt={item} tenantId={tenantId} ops={ops} canEdit={canEdit} onNotice={onNotice}/>
-      </details>)}
+      {!historyCurrent?<p role="status">Refresh or reselect this shop to view current stock movements.</p>:<>
+        <label style={{display:'grid',gap:space.xs}}>Find exact stock tag or movement reference
+          <input ref={historyInput} type="search" value={historyFilter} maxLength={80} autoComplete="off" autoCapitalize="characters"
+            spellCheck={false} onChange={event=>changeHistory(event.currentTarget.value)}
+            style={{width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box'}}/>
+        </label>
+        {historyFilter&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
+          onClick={()=>{changeHistory('');historyInput.current?.focus();}}>Clear movement filter</button>}
+        {!history.length?<p role="status">{query?'No exact matches in loaded movement history.':'No bin moves are recorded.'}</p>:
+          <p role="status">Showing {historyStart+1}–{historyEnd} of {history.length} loaded movements.</p>}
+        {history.slice(historyStart,historyEnd).map(item=><details key={item.id} style={panel}>
+          <summary>{String(item.data.reference)} · {String(item.data.sku)} · {String(item.data.expectedFrom??'Unassigned')} to {String(item.data.destination)}</summary>
+          <p>{String(item.data.stockTitle)} · {String(item.data.reason)}</p>
+          <p>Movement {item.id}</p>
+          <ConsignmentBinCorrection receipt={item} tenantId={tenantId} ops={ops} canEdit={canEdit} onNotice={onNotice}/>
+        </details>)}
+        {(historyStart>0||historyEnd<history.length)&&<div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
+          {historyStart>0&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+            onClick={()=>setHistoryOffset(historyStart-historyPageSize)}>Previous movements</button>}
+          {historyEnd<history.length&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+            onClick={()=>setHistoryOffset(historyEnd)}>More movements</button>}
+        </div>}
+      </>}
     </section>
   </section>;
 }
