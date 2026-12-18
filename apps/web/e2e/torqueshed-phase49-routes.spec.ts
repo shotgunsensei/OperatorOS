@@ -158,6 +158,20 @@ test.describe('Phase 49 TorqueShed route application', () => {
     await expect(profile.getByRole('status')).toHaveText('Saved on this browser.');
     await page.reload();
     await expect(profile.getByRole('radio', { name: 'Redline' })).toBeChecked();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const workshopCover = profile.getByRole('radio', { name: 'The Workshop' });
+    const detailCover = profile.getByRole('radio', { name: 'Under the Hood' });
+    await expect(workshopCover).toBeChecked();
+    await workshopCover.focus();
+    await workshopCover.press('ArrowRight');
+    await expect(detailCover).toBeChecked();
+    await expect(profile.getByTestId('torqueshed-profile-cover')).toHaveCSS('background-image', /torqueshed-garage-detail-hero\.webp/u);
+    await expect(profile.getByText('Cover choices stay in this browser. Nothing is published or synced.')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await page.reload();
+    await expect(detailCover).toBeChecked();
+    await expect(profile.getByRole('radio', { name: 'Redline' })).toBeChecked();
+    await page.setViewportSize({ width: 1440, height: 1000 });
 
     await page.goto(`${WEB}/maintenance`);
     await expect(page).toHaveURL(`${WEB}/service`);

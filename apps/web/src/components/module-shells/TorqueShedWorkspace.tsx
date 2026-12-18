@@ -1234,27 +1234,43 @@ const garageStyles = [
   { name: 'Pit Lane', accent: '#67e8f9' },
   { name: 'Redline', accent: '#fda4af' },
 ] as const;
+const garageCovers = [
+  { id: 'shop', name: 'The Workshop', image: '/app-brand/torqueshed-hero.webp', position: 'center 52%' },
+  { id: 'detail', name: 'Under the Hood', image: '/app-brand/torqueshed-garage-detail-hero.webp', position: 'center 50%' },
+] as const;
+const garageCoverPreference = 'torqueshed:profile:garage-cover:v1';
 const garageStylePreference = 'torqueshed:profile:garage-style:v1';
 
 function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
   email: string; organization: string; garageHref: string; journalHref: string;
 }) {
   const [styleName, setStyleName] = useState<string>(garageStyles[0].name);
+  const [coverId, setCoverId] = useState<string>(garageCovers[0].id);
   const [styleNotice, setStyleNotice] = useState('');
   const garageStyle = garageStyles.find((style) => style.name === styleName) ?? garageStyles[0];
+  const cover = garageCovers.find(({ id }) => id === coverId) ?? garageCovers[0];
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(garageStylePreference);
+      const savedCover = window.localStorage.getItem(garageCoverPreference);
+      if (savedCover && garageCovers.some(({ id }) => id === savedCover)) setCoverId(savedCover);
       if (saved && garageStyles.some((style) => style.name === saved)) setStyleName(saved);
     } catch { /* Profile remains usable with storage disabled. */ }
   }, []);
 
+  function saveCoverPreference(key: string, value: string) {
+    try {
+      window.localStorage.setItem(key, value);
+      setStyleNotice('Saved on this browser.');
+    } catch { setStyleNotice('Preview only. This browser did not save your choice.'); }
+  }
+
   return (
     <section data-testid="torqueshed-profile-route" className="ts28-grid">
       <article style={{ ...cardStyle, gridColumn: '1 / -1', overflow: 'hidden', padding: 0 }}>
-        <div style={{
+        <div data-testid="torqueshed-profile-cover" style={{
           minHeight: 250, padding: 'clamp(20px, 5vw, 56px)', display: 'grid', alignContent: 'end',
-          background: 'linear-gradient(90deg,rgba(8,10,12,.97),rgba(8,10,12,.84) 52%,rgba(8,10,12,.57)), url("/app-brand/torqueshed-hero.webp") center 52% / cover',
+          background: `linear-gradient(90deg,rgba(8,10,12,.97),rgba(8,10,12,.84) 52%,rgba(8,10,12,.57)), url("${cover.image}") ${cover.position} / cover #080a0c`,
           borderTop: `5px solid ${garageStyle.accent}`,
         }}>
           <p style={{ margin: 0, color: garageStyle.accent, letterSpacing: '.16em', fontWeight: 900 }}>TORQUESHED GARAGE</p>
@@ -1265,22 +1281,45 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
             <Link style={{ ...button, background: '#111315', color: '#fff', border: '1px solid #a8a29e', textDecoration: 'none' }} href={journalHref}>Open build journal</Link>
           </div>
         </div>
-        <fieldset style={{ border: 0, margin: 0, padding: 16 }}>
+        <fieldset aria-describedby="torqueshed-cover-privacy" style={{ border: 0, margin: 0, minWidth: 0, padding: 16 }}>
+          <legend style={{ marginLeft: 16, paddingTop: 12, fontWeight: 800 }}>Cover photo</legend>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
+            {garageCovers.map(({ id, name, image, position }) => {
+              const selected = id === cover.id;
+              return (
+                <label key={id} style={{
+                  display: 'grid', gap: 8, padding: 8, borderRadius: 8, minWidth: 0, cursor: 'pointer',
+                  border: `2px solid ${selected ? garageStyle.accent : semantic.border}`,
+                }}>
+                  <span aria-hidden="true" style={{
+                    display: 'block', height: 'clamp(60px, 16vw, 110px)', borderRadius: 4,
+                    background: `url("${image}") ${position} / cover #080a0c`,
+                  }} />
+                  <span style={{ minHeight: 44, display: 'flex', alignItems: 'center', gap: 6, overflowWrap: 'anywhere' }}>
+                    <input type="radio" name="torqueshed-cover-photo" checked={selected} onChange={() => {
+                      setCoverId(id);
+                      saveCoverPreference(garageCoverPreference, id);
+                    }} />
+                    {name}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+        <fieldset aria-describedby="torqueshed-cover-privacy" style={{ border: 0, margin: 0, minWidth: 0, padding: 16 }}>
           <legend style={{ marginLeft: 16, paddingTop: 12, fontWeight: 800 }}>Cover accent</legend>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             {garageStyles.map(({ name, accent }) => (
               <label key={name} style={{ display: 'inline-flex', minHeight: 44, alignItems: 'center', gap: 6, color: accent }}>
                 <input type="radio" name="torqueshed-cover-accent" checked={name === garageStyle.name} onChange={() => {
                   setStyleName(name);
-                  try {
-                    window.localStorage.setItem(garageStylePreference, name);
-                    setStyleNotice('Saved on this browser.');
-                  } catch { setStyleNotice('Preview only. This browser did not save your accent.'); }
+                  saveCoverPreference(garageStylePreference, name);
                 }} />{name}
               </label>
             ))}
           </div>
-          <small style={{ color: semantic.textMuted }}>This only changes the cover in this browser. It does not publish your garage.</small>
+          <small id="torqueshed-cover-privacy" style={{ color: semantic.textMuted }}>Cover choices stay in this browser. Nothing is published or synced.</small>
           {styleNotice && <div role="status" style={{ color: semantic.textMuted, marginTop: 6 }}>{styleNotice}</div>}
         </fieldset>
       </article>
