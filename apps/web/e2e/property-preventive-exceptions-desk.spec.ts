@@ -334,3 +334,37 @@ test('390px HOA manager reads back a performed inspection without repeating its 
  await expect(read).toHaveCount(0);
  expect(reads).toBe(2);expect(writes).toBe(1);
 });
+
+test('390px manager finds a loaded overdue inspection by unit and asset without writes',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),asOf='2026-02-12',dueOn='2026-02-10';
+ let queueReads=0;
+ await installBundle(context,({path,method,query})=>{
+  expect(method).toBe('GET');
+  if(path==='/missed-exceptions/queue'){
+   queueReads++;
+   return {status:200,body:{asOf,hasMore:true,items:[
+    {planId,unitId,unitLabel:'Courtyard A-17',assetLabel:'Gate latch',dueOn,reviewDue:null},
+    {planId:randomUUID(),unitId:randomUUID(),unitLabel:'Courtyard B-18',assetLabel:'Gate latch',dueOn,reviewDue:null},
+   ]}};
+  }
+  expect(path).toBe('');
+  expect(Object.fromEntries(query)).toEqual({unitId,dueOn,asOf,reviewDue:'none'});
+  return {status:200,body:{currentDue:dueOn,today:asOf,exceptions:[]}};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ const search=queue.getByRole('searchbox',{name:'Search loaded reviews'});
+ await search.fill('B-19');
+ await expect(queue.getByText('No loaded reviews match this search and filter.')).toBeVisible();
+ await expect(queue.getByText(/first 50 actionable rows/)).toBeVisible();
+ await search.fill(' a-17  LATCH ');
+ await expect(queue.getByRole('button',{name:/Open review for/})).toHaveCount(1);
+ await queue.getByRole('button',{name:'Open review for Gate latch, Courtyard A-17',exact:true}).click();
+ await expect(queue.getByLabel('Internal follow-up due date')).toBeVisible();
+ await queue.getByRole('button',{name:'Clear review search'}).click();
+ await expect(search).toBeFocused();
+ await expect(queue.getByRole('button',{name:/Open review for/})).toHaveCount(2);
+ expect(queueReads).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

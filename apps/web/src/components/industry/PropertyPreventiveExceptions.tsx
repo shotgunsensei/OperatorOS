@@ -214,6 +214,8 @@ export function PropertyPreventiveExceptionQueue({tenantId}:{tenantId:string}){
 function QueueDesk({tenantId}:{tenantId:string}){
  const [queue,setQueue]=useState<QueueSnapshot|null>(null);
  const [filter,setFilter]=useState<QueueFilter>('all');
+ const [search,setSearch]=useState('');
+ const searchInput=useRef<HTMLInputElement|null>(null);
  const [selection,setSelection]=useState<(QueueItem&{asOf:string})|null>(null);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
@@ -234,7 +236,12 @@ function QueueDesk({tenantId}:{tenantId:string}){
   }
  },[tenantId]);
  useEffect(()=>{void refresh();return()=>active.current?.abort();},[refresh]);
- const visibleItems=queue?.items.filter(item=>filter==='all'||(filter==='unset'?item.reviewDue===null:item.reviewDue!==null))??[];
+ const terms=search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+ const visibleItems=queue?.items.filter(item=>{
+  const matchesFilter=filter==='all'||(filter==='unset'?item.reviewDue===null:item.reviewDue!==null);
+  const label=(item.unitLabel+' '+item.assetLabel).toLowerCase();
+  return matchesFilter&&terms.every(term=>label.includes(term));
+ })??[];
  const openOutsideFilter=queue&&selection&&!visibleItems.some(item=>item.planId===selection.planId);
  return <section aria-label="Cross-unit missed inspection queue" style={{display:'grid',gap:12,minWidth:0,overflowWrap:'anywhere'}}>
   <h3 style={{margin:0}}>Cross-unit missed inspection queue</h3>
@@ -244,6 +251,14 @@ function QueueDesk({tenantId}:{tenantId:string}){
   {needsRefresh&&<p role="status">The inspection review changed. Refresh to see the current queue.</p>}
   {queue&&<>
    <p>As of {queue.asOf} UTC.</p>
+   {queue.items.length>0&&<div style={{display:'flex',flexWrap:'wrap',alignItems:'end',gap:8}}>
+    <label style={{display:'grid',gap:4,minWidth:0}}>Search loaded reviews
+     <input type="search" ref={searchInput} placeholder="Unit or asset" value={search} disabled={inspectionPending}
+       onChange={event=>setSearch(event.target.value)} style={{minHeight:44,maxWidth:'100%',boxSizing:'border-box'}}/>
+    </label>
+    {search&&<button type="button" disabled={inspectionPending} style={{minHeight:44}}
+      onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear review search</button>}
+   </div>}
    {queue.items.length>0&&<label style={{display:'grid',gap:4,justifyItems:'start'}}>Show overdue reviews
     <select value={filter} disabled={inspectionPending} onChange={event=>setFilter(event.target.value as QueueFilter)}>
      <option value="all">All loaded reviews</option>
@@ -253,7 +268,7 @@ function QueueDesk({tenantId}:{tenantId:string}){
    </label>}
    {openOutsideFilter&&<p role="status">Your open inspection is outside this filter.</p>}
    {!queue.items.length?<p>No current overdue reviews to act on.</p>:!visibleItems.length?
-    <p role="status">No loaded reviews match this filter.</p>:<ul style={{display:'grid',gap:12,paddingInlineStart:20}}>
+    <p role="status">{terms.length?'No loaded reviews match this search and filter.':'No loaded reviews match this filter.'}</p>:<ul style={{display:'grid',gap:12,paddingInlineStart:20}}>
     {visibleItems.map(item=><li key={item.planId}>
      <strong>{item.assetLabel}</strong> · {item.unitLabel}
      <div>Original inspection due {item.dueOn} UTC.</div>
