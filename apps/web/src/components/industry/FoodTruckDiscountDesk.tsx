@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef,useState,type FormEvent } from 'react';
-import { foodRegisterApi as api,type FoodRegisterDiscountAudit,type FoodRegisterDiscountCommand } from '@/lib/auth';
+import { foodRegisterApi as api,getActiveTenantId,type FoodRegisterDiscountAudit,type FoodRegisterDiscountCommand } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const button={...buttonStyles.secondary,minHeight:46} as const;
@@ -10,9 +10,26 @@ const field={boxSizing:'border-box',width:'100%',minHeight:44,padding:8,backgrou
 const panel={...cardStyle,display:'grid',gap:8,padding:12,minWidth:0} as const;
 const money=(value:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value/100);
 const message=(error:unknown)=>error&&typeof error==='object'&&'error' in error&&typeof error.error==='string'
-  ?error.error:'Could not confirm the discount. Retry the original reference.';
+  ?error.error:error instanceof Error&&error.message==='Could not verify this exact discount approval.'
+    ?error.message:'Could not confirm the discount. Retry the original reference.';
 const known=(error:unknown)=>error&&typeof error==='object'&&'code' in error&&typeof error.code==='string'&&!error.code.endsWith('_RETRY');
-type Attempt={orderId:string;id:string;command:FoodRegisterDiscountCommand};
+type Attempt={orderId:string;id:string;command:FoodRegisterDiscountCommand;amountCents:number;
+  subtotalCents:number;originalTaxCents:number;originalTotalCents:number};
+function exactApproval(saved:FoodRegisterDiscountAudit,attempt:Attempt){
+  const {command,amountCents,subtotalCents}=attempt,compIndex='compLineIndex' in command?command.compLineIndex:undefined;
+  const original=saved?.originalQuote,discounted=saved?.discountedQuote;
+  if(!original||!discounted||saved.id!==attempt.id||saved.orderId!==attempt.orderId||
+    saved.expectedVersion!==command.expectedVersion||saved.version!==command.expectedVersion+1||
+    saved.reason!==command.reason||saved.amountCents!==amountCents||discounted.discountCents!==amountCents||
+    discounted.compLineIndex!==compIndex||original.totalCents!==attempt.originalTotalCents||
+    original.taxCents!==attempt.originalTaxCents||original.tipCents!==discounted.tipCents||
+    !Number.isSafeInteger(discounted.taxCents)||discounted.taxCents<0||discounted.taxCents>original.taxCents||
+    original.totalCents!==subtotalCents+original.taxCents+original.tipCents||
+    discounted.totalCents!==subtotalCents-amountCents+discounted.taxCents+discounted.tipCents)return false;
+  return Array.isArray(original.lines)&&Array.isArray(discounted.lines)&&
+    JSON.stringify(original.lines)===JSON.stringify(discounted.lines)&&
+    (compIndex===undefined||original.lines[compIndex]?.lineCents===amountCents);
+}
 
 export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
   tenant:string;drawer:string;onApplied?:(approval:FoodRegisterDiscountAudit)=>void;
@@ -41,7 +58,7 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
   });
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!pending&&!chosen)return;
+    if(getActiveTenantId()!==tenant||!pending&&!chosen)return;
     const form=new FormData(event.currentTarget);
     const amount=/^(\d{1,2})(?:\.(\d{1,2}))?$/.exec(String(form.get('amount')??'').trim());
     const amountCents=amount?Number(amount[1])*100+Number((amount[2]??'').padEnd(2,'0')):0;
@@ -52,12 +69,15 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
       setError(approvalType==='comp'?'Choose one eligible item and enter a reason.':'Enter a positive discount within the ticket limit and a reason.');return;
     }
     const request=pending??(chosen?{id:crypto.randomUUID(),orderId:chosen.orderId,
+      amountCents:compLine?.amountCents??amountCents,subtotalCents:chosen.subtotalCents,
+      originalTaxCents:chosen.taxCents,originalTotalCents:chosen.totalCents,
       command:{...(compLine?{compLineIndex:compLine.index}:{amountCents}),expectedVersion:chosen.version,reason}}:null);
     if(!request)return;
     void run(async()=>{
       setPending(request);setApproved(null);
       try{
         const saved=await api.approveDiscount(tenant,drawer,request.orderId,request.id,request.command);
+        if(getActiveTenantId()!==tenant||!exactApproval(saved,request))throw new Error('Could not verify this exact discount approval.');
         setPending(null);setApproved(saved);setOrderId('');setApprovalType('discount');onApplied?.(saved);
         setPage(data=>data?{...data,tickets:data.tickets.filter(ticket=>ticket.orderId!==request.orderId)}:data);
       }catch(err){if(known(err)){setPending(null);setPage(null);setOrderId('');}throw err;}
