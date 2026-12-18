@@ -12,6 +12,7 @@ export default function ConsignmentCloseCoverage({tenantId,statements,onInspect}
   tenantId:string;statements:IndustryRecord[];onInspect:(id:string)=>void
 }){
   const [month,setMonth]=useState('');
+  const [query,setQuery]=useState('');
   const [selected,setSelected]=useState<string[]>([]);
   const [result,setResult]=useState<{key:string;verified:boolean[]}>();
   const [working,setWorking]=useState(false);
@@ -22,6 +23,17 @@ export default function ConsignmentCloseCoverage({tenantId,statements,onInspect}
   const months=[...new Set(scoped.flatMap(row=>typeof row.data.month==='string'&&/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(row.data.month)?[row.data.month]:[]))].sort().reverse();
   const pairs=rows.flatMap(row=>{const pin=pinArchive(row);return pin?[{row,pin}]:[]});
   const unique=pairs.filter(({pin})=>rows.filter(row=>row.data.consignorId===pin.consignorId).length===1);
+  const suffixCounts=new Map<string,number>();
+  for(const {pin} of unique){
+    const suffix=pin.id.slice(-8);
+    suffixCounts.set(suffix,(suffixCounts.get(suffix)??0)+1);
+  }
+  const archiveRef=(id:string)=>suffixCounts.get(id.slice(-8))===1?id.slice(-8):id;
+  const term=query.trim().toLowerCase();
+  const matches=unique.filter(({row,pin})=>!term||String(row.data.consignorTitle??'Consignor').toLowerCase().includes(term)||
+    pin.id===term||(/^[a-f0-9]{6,12}$/.test(term)&&pin.id.endsWith(term)));
+  const matchedIds=new Set(matches.map(({pin})=>pin.id));
+  const visible=unique.filter(({pin})=>matchedIds.has(pin.id)||selected.includes(pin.id));
   const pins=selected.flatMap(id=>{const hit=unique.find(({pin})=>pin.id===id);return hit?[hit.pin]:[]});
   const key=JSON.stringify([tenantId,month,pins]);
   const currentKey=useRef(key);currentKey.current=key;
@@ -53,16 +65,23 @@ export default function ConsignmentCloseCoverage({tenantId,statements,onInspect}
     <summary>Compare archived closes across consignors</summary>
     <section aria-label="Selected archived close coverage">
       <p>Verify 2–8 distinct consignors for one closed month. This checks only the selected archives, not current amounts due, holds, or payout authority.</p>
-      <label>Month for close coverage <select value={month} onChange={e=>{setMonth(e.target.value);setSelected([]);setResult(undefined);}}>
+      <label>Month for close coverage <select value={month} onChange={e=>{setMonth(e.target.value);setQuery('');setSelected([]);setResult(undefined);}}>
         <option value="">Choose a month</option>{months.map(value=><option key={value}>{value}</option>)}
       </select></label>
       {month&&<>
         <p>{rows.length} loaded archives in this month; {rows.length-unique.length} have missing or conflicting archive evidence and cannot be selected.</p>
+        <label style={{display:'grid',gap:4,maxWidth:420}}>Find archived closes
+          <input type="search" value={query} maxLength={120} onChange={e=>setQuery(e.target.value)} placeholder="Consignor name or archive reference"
+            style={{minHeight:44,minWidth:0,maxWidth:'100%'}}/>
+        </label>
+        <p role="status">{matches.length===0?'No matching archives in this month.':`${matches.length} matching ${matches.length===1?'archive':'archives'}`}{' '}Selected archives stay visible when filtered.</p>
         <fieldset><legend>Select archived closes</legend>
-          {unique.map(({row})=><label key={row.id} style={{display:'block',overflowWrap:'anywhere'}}>
+          {visible.map(({row})=><label key={row.id} style={{display:'flex',alignItems:'center',gap:8,minHeight:44,overflowWrap:'anywhere'}}>
             <input type="checkbox" checked={selected.includes(row.id)} disabled={selected.length>=8&&!selected.includes(row.id)}
               onChange={e=>{const checked=e.target.checked;setResult(undefined);setSelected(old=>checked?[...old,row.id]:old.filter(id=>id!==row.id));}}/>
-            {String(row.data.consignorTitle??'Consignor')}
+            <span style={{minWidth:0}}>{String(row.data.consignorTitle??'Consignor')} · Archive {archiveRef(row.id)}
+              {!matchedIds.has(row.id)&&<small style={{display:'block'}}>Selected outside this filter</small>}
+            </span>
           </label>)}
         </fieldset>
         {pins.length!==selected.length&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setSelected([]);setResult(undefined);}}>Clear changed selection</button>}
@@ -80,7 +99,7 @@ export default function ConsignmentCloseCoverage({tenantId,statements,onInspect}
         </ul>:<p>Combined amounts withheld: not all selected evidence could support an exact total.</p>}
         <ul>{pins.map((pin,index)=><li key={pin.id}>
           {String(rows.find(row=>row.id===pin.id)?.data.consignorTitle??'Consignor')}: {result.verified[index]?'Verified archive':'Unknown evidence'}
-          {' '}<button type="button" style={buttonStyles.secondary} onClick={()=>onInspect(pin.id)}>Inspect statement sources</button>
+          {' '}<button type="button" style={buttonStyles.secondary} aria-label={`Inspect statement sources for archive ${archiveRef(pin.id)}`} onClick={()=>onInspect(pin.id)}>Inspect statement sources <small>{archiveRef(pin.id)}</small></button>
         </li>)}</ul>
       </>}
     </section>

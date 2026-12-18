@@ -1,3 +1,8 @@
+## 2026-12-18 - Find exact Consignment archives during monthly reconciliation
+
+- The archived-close comparison finds consignors by name and specific archived statements by full reference or the trailing six to twelve hexadecimal characters. Visible archive references distinguish matching names, using the full reference when short identifiers collide. Previously selected records stay visible and checked while searching for the next archive. Checking proof still requires a deliberate click and makes read-only requests for those statements. Unverified evidence still withholds combined amounts.
+- Evidence: Chromium at 390px, `playwright test -c playwright.consignment-archive-local.config.ts -g 'phone manager finds same-name archives|manager sees archived payable cents'` from `apps/web` using the disposable component fixture: 2 passed, zero failures or skips. The new picker failed on the original source. Native browser gate contract tests 4/4; unchanged authentication budget. Scoped ESLint, web TypeScript and diff passed. Hosted release gate pending; no deployment, schema change or payments.
+
 ## 2026-12-18 - Recover a TradeFlowKit job-file handoff without losing work
 
 - On the Job files card, a failed read offers a retry of only that job's files. It keeps unfinished work-step input, distinguishes an unavailable service from a successful empty list, and highlights the exact linked file if it returns. An empty or nonmatching successful list explains that the linked file cannot be found. A malformed list fails closed. No API, permissions, schema, or provider changed.

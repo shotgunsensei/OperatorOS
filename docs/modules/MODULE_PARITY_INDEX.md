@@ -1,3 +1,7 @@
+## 2026-12-18 - Consignment exact archived-close selection
+
+Consignment monthly reconciliation can distinguish same-name consignors by archived-statement reference and retain exact selections across search. The phone proof checks only selected archival records and withholds combined totals if a receipt cannot be verified. This does not change current payables, authorize payments, or establish hosted readiness.
+
 ## 2026-12-18 - TradeFlowKit job-file handoff recovery
 
 TradeFlowKit's existing Jobs workflow can retry the current job-file read without reloading work steps. Phone fixtures verify draft retention and distinguish a failed lookup from a linked file missing after a successful lookup. Permissions, file contents and hosted readiness are unchanged.
