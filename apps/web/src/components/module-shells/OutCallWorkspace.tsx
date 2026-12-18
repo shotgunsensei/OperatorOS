@@ -109,7 +109,14 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const accepted = !!workspace.settings?.disclaimerAcceptedAt;
   const verified = !!workspace.settings?.phoneVerifiedAt;
   const providerReady = workspace.provider.ready;
-  const completedChecks = [accepted, verified, workspace.profiles.length > 0, providerReady].filter(Boolean).length;
+  const hasProfile = workspace.profiles.length > 0;
+  const completedChecks = [accepted, verified, hasProfile, providerReady].filter(Boolean).length;
+  const prepareProfile = { href: hrefFor('/contacts'), label: 'Prepare a private profile' };
+  const nextAction = !accepted ? { href: '#outcall-readiness', label: 'Review safety acknowledgement' }
+    : !providerReady ? (hasProfile ? { href: '#outcall-readiness', label: 'See what is blocking calling' } : prepareProfile)
+      : !verified ? { href: hrefFor('/verification'), label: 'Verify my mobile' }
+        : !hasProfile ? prepareProfile
+          : { href: hrefFor('/schedules'), label: 'Open verified-self call setup' };
   const calls = [...workspace.calls, ...olderCalls.filter(row => !workspace.calls.some(current => current.id === row.id))];
   const selectedCall = calls.find(item => item.id === recordId) ?? null;
 
@@ -207,7 +214,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         {!providerReady && <p style={{ color: '#d29922', marginBottom: 0 }}>{workspace.provider.configured ? 'Calling is configured and awaiting controlled activation. Phone verification, calls, and SMS triggers are unavailable until activation is accepted.' : 'Phone verification and calling are not connected yet. You can prepare a profile; contact support to review service setup.'}</p>}
       </section>
 
-      {view === 'overview' && <OutCallRehearsal nextHref={hrefFor(verified ? '/schedules' : '/verification')} readyForCall={verified} canWrite={canWrite} />}
+      {view === 'overview' && <OutCallRehearsal nextAction={nextAction} canWrite={canWrite} />}
 
       {view === 'overview' && <section className={styles.nextSteps} aria-label="Prepare your callback">
         <Link href={hrefFor('/verification')}><PhoneCall size={20} aria-hidden="true" /><strong>Verify your mobile</strong><span>Only your independently verified number can receive a call.</span><small>{verified ? 'Review verified destination' : 'Open mobile verification'}</small></Link>
