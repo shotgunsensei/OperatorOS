@@ -270,6 +270,7 @@ try {
       'e2e/permit-trade-bids-mobile.spec.ts',
       'e2e/permit-estimate-revision-compare.spec.ts',
       'e2e/permit-recorded-visit-focus.spec.ts',
+      'e2e/permit-inspection-windows.spec.ts',
       'e2e/consignment-physical-handback.spec.ts',
       'e2e/property-private-exact-host.spec.ts',
       'e2e/permit-submission-exact-host.spec.ts',
