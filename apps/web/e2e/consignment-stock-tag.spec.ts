@@ -1308,8 +1308,10 @@ test('manager records external custody terms on a phone and inspects the frozen 
  expect(rows.find(record=>record.id===stock.id)).toEqual(stock);
 });
 
-for(const variant of ['normal','wrong-case','wrong-window','wrong-source'] as const)
-test('manager verifies the exact dated pickup work-list receipt on a phone ('+variant+')',async({page})=>{
+test('390px consignment attestation stays with the exact selected pickup cases',async({page})=>verifyPickupReview(page,'normal'));
+for(const variant of ['wrong-case','wrong-window','wrong-source'] as const)
+test('manager verifies the exact dated pickup work-list receipt on a phone ('+variant+')',async({page})=>verifyPickupReview(page,variant));
+async function verifyPickupReview(page:Page,variant:'normal'|'wrong-case'|'wrong-window'|'wrong-source'){
  await page.setViewportSize({width:390,height:844});
  const rows:Row[]=[];
  await start(page,'pickup-worklist-phone-'+variant,rows);
@@ -1327,13 +1329,23 @@ test('manager verifies the exact dated pickup work-list receipt on a phone ('+va
  await seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'}).check();
  if(variant==='normal'){
   const tag=seal.getByRole('searchbox',{name:'Filter by exact pickup tag'});
+  const attestation=seal.getByRole('checkbox',{name:/reviewed these exact outstanding cases/i});
+  const sealButton=seal.getByRole('button',{name:'Seal dated work-list review'});
+  await seal.getByLabel('Work-list evidence reference').fill('DRAFT-EXACT-SET');
+  await seal.getByLabel('What remains unresolved?').fill('Original pickup needs an internal follow-up.');
+  await attestation.check();
+  await expect(sealButton).toBeEnabled();
   await tag.fill('WINDOW');
+  await expect(attestation).toBeChecked();
   await expect(seal.getByText('No loaded pickups match these filters.')).toBeVisible();
   await tag.fill(' window-lamp ');
   await expect(seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'})).toBeVisible();
   await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).toHaveCount(0);
   await expect(seal.getByText('1 case selected · 1 hidden by filters')).toBeVisible();
   await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).check();
+  await expect(attestation).not.toBeChecked({timeout:1000});
+  await expect(sealButton).toBeDisabled();
+  await expect(seal.getByLabel('Work-list evidence reference')).toHaveValue('DRAFT-EXACT-SET');
   await seal.getByRole('button',{name:'Clear pickup filters'}).click();
   await expect(tag).toBeFocused();
   await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).toBeChecked();
@@ -1342,6 +1354,11 @@ test('manager verifies the exact dated pickup work-list receipt on a phone ('+va
   await expect(seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'})).toBeChecked();
   await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).toHaveCount(0);
   await expect(seal.getByText('2 cases selected · 1 hidden by filters')).toBeVisible();
+  await attestation.check();
+  await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).uncheck();
+  await expect(attestation).not.toBeChecked();
+  await expect(sealButton).toBeDisabled();
+  await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).check();
   expect(rows.filter(row=>row.kind==='pickup_window_receipt')).toHaveLength(0);
  }else await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).check();
  await seal.getByLabel('Work-list evidence reference').fill(' window-phone-01 ');
@@ -1365,7 +1382,7 @@ test('manager verifies the exact dated pickup work-list receipt on a phone ('+va
  await expect(recent.getByText(/Two dated original pickups still need follow-up\./)).toBeVisible();
  await expect(recent.getByText(/WINDOW-CHAIR · Fixture chair · Awaiting handoff · Version 3/)).toBeVisible();
  expect(rows.filter(row=>row.kind==='pickup_window_receipt')).toHaveLength(1);
-});
+}
 
 test('manager works the pickup deadline queue, records an internal check and opens the original custody case',async({page})=>{
  await page.setViewportSize({width:390,height:844});

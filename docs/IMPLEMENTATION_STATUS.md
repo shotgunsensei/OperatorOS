@@ -131,6 +131,12 @@ Open Crew across jobs in the Project Control Desk and choose a UTC date. The pri
 
 Signed disposable PostgreSQL 17.12 `node --import tsx --test --test-concurrency=1 test/permit-crew-dispatch-routes.test.ts` passed, including two project sources, midnight boundaries, blocked work, missing worker membership, over-limit refusal and role/tenant isolation. Local Chromium routed 390 px cross-job and original per-job agenda workflows passed (2/2). No migration, provider action or production change.
 
+## 2026-12-18 - Consignment requires a fresh pickup review when the selected cases change
+
+Adding or removing a case clears the review confirmation and disables Seal until the manager confirms the new set. Tag and evidence filters preserve selection and confirmation, while the case count continues to show hidden selections. Draft reference and reason stay intact. The existing saved-receipt verification still protects date, case/version, previous review, and source evidence; no custody, inventory, API, or schema change.
+
+390 px routed Chromium reproduced the stale checkbox on the previous revision, then passed five Consignment pickup cases after the fix. The final selected-case test is registered by exact title in the hosted browser gate. Four registration tests, scoped ESLint, web TypeScript, and git diff checks passed locally; hosted and live acceptance are separate.
+
 ## 2026-12-16 - Consignment verifies the saved dated pickup review before showing success
 
 The pre-deadline pickup desk confirms the returned native receipt matches the exact date window, selected stock versions and latest-review IDs, and normalized reference and reason. Both the saved request pins and sealed case snapshot must match, regardless of row order. A mismatched or unconfirmed reply clears the submission and requires a fresh read; no retry is sent automatically and no custody, deadline, notice, inventory or balance changes.

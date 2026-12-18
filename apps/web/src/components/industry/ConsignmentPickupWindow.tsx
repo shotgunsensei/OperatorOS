@@ -58,6 +58,7 @@ function CaseEvidence({item}:{item:Case}){
 export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
   const [data,setData]=useState<Snapshot>(),[selected,setSelected]=useState<string[]>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
+  const [attested,setAttested]=useState(false);
   const [tag,setTag]=useState(''),[evidence,setEvidence]=useState<'all'|'needs-evidence'>('all');
   const inFlight=useRef(false),tagInput=useRef<HTMLInputElement>(null);
   const exactTag=tag.trim().toUpperCase();
@@ -69,7 +70,7 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
   function clearFilters(){setTag('');setEvidence('all');}
   async function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(inFlight.current)return;
-    inFlight.current=true;setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);clearFilters();
+    inFlight.current=true;setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);setAttested(false);clearFilters();
     try{
       const form=new FormData(event.currentTarget);
       setData(await request<Snapshot>(tenantId,'?'+new URLSearchParams({through:String(form.get('through')??'')})));
@@ -78,7 +79,7 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
   }
   async function seal(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!data||!canEdit||inFlight.current)return;
+    if(!data||!canEdit||!attested||inFlight.current)return;
     const form=event.currentTarget,details=new FormData(form);
     const submission:Submission={
       ...data.window,cases:data.cases.filter(item=>selected.includes(item.id)).map(item=>[item.id,item.version,item.latest?.id??null]),
@@ -92,9 +93,9 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
       const receipt=await request<Receipt>(tenantId,'',submission);
       if(!matchesReview(receipt,submission))throw new Error('Could not verify the receipt for these exact cases.');
       setData({...data,recentReceipts:[receipt,...data.recentReceipts.filter(row=>row.id!==receipt.id)].slice(0,10)});
-      setSelected([]);form.reset();setStatus('Work-list review recorded. No handoff, notice, stock or ownership changed.');
+      setSelected([]);setAttested(false);form.reset();setStatus('Work-list review recorded. No handoff, notice, stock or ownership changed.');
     }catch(err){
-      setData(undefined);setSelected([]);
+      setData(undefined);setSelected([]);setAttested(false);
       setError((err instanceof Error?err.message:'Could not confirm review.')+' Reload the dated work list before trying again.');
     }finally{inFlight.current=false;setBusy(false);}
   }
@@ -131,15 +132,17 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
         {hiddenCount>0&&<p>Hidden selections are still included in the review. Clear the filters to see them.</p>}
         {visible.map(item=><article key={item.id} style={panel}>
           <label><input type="checkbox" checked={selectedIds.has(item.id)} disabled={busy||!canEdit||selected.length>=8&&!selectedIds.has(item.id)}
-            onChange={e=>{const yes=e.target.checked;setSelected(rows=>yes?[...rows,item.id]:rows.filter(id=>id!==item.id));}}/>
+            onChange={e=>{const yes=e.target.checked;setAttested(false);setSelected(rows=>yes?[...rows,item.id]:rows.filter(id=>id!==item.id));}}/>
             Review {item.sku??item.title}
           </label>
           <CaseEvidence item={item}/>
         </article>)}
         <label>Work-list evidence reference <input name="reference" minLength={3} maxLength={80} disabled={busy||!canEdit} required/></label>
         <label>What remains unresolved? <textarea name="reason" minLength={8} maxLength={240} disabled={busy||!canEdit} required/></label>
-        <label><input name="reviewed" type="checkbox" disabled={busy||!canEdit} required/> I reviewed these exact outstanding cases and their original evidence.</label>
-        <button style={buttonStyles.primary} disabled={!selected.length||busy||!canEdit}>Seal dated work-list review</button>
+        <label><input name="reviewed" type="checkbox" checked={attested} disabled={busy||!canEdit||!selected.length}
+          onChange={e=>setAttested(e.target.checked)} required/> I reviewed these exact outstanding cases and their original evidence.</label>
+        <p>Changing the selected cases clears your confirmation. Filtering the list does not change your selection.</p>
+        <button style={buttonStyles.primary} disabled={!selected.length||!attested||busy||!canEdit}>Seal dated work-list review</button>
       </form>}
       <section aria-label="Reviewed pickup work lists">
         <h3>Recent sealed reviews</h3>
