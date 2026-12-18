@@ -26,7 +26,7 @@ function fixtureEligibilityThrough(url:URL,start:string){
   return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
 }
 
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'; reminderReviewWrongVersion?:boolean}){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
@@ -168,6 +168,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
          visitDate:visit.data.date,visitTime:visit.data.startTime,decision,preview:decision==='reviewed_no_send'?
            String(template.data.body).replace('{{pet}}',pet.title).replace('{{date}}',String(visit.data.date)).replace('{{time}}',String(visit.data.startTime)):''});
      }
+     if(body.kind==='reminder_review'&&session?.reminderReviewWrongVersion)
+       return r.fulfill({status:201,json:{...saved,data:{...saved.data,visitVersion:Number(saved.data.visitVersion)+1,preview:'Unverified reminder response'}}});
      if(body.kind==='visit_invoice_evidence'){
        const invoice=rows.find(item=>item.id===body.data.invoiceId)!;
        expect(body.data.invoiceVersion).toBe(invoice.version);
@@ -1387,6 +1389,27 @@ test('pet reminder review books no sends and records channel opt-out evidence',a
   await expect(desk.getByText('Excluded · household declined this channel')).toBeVisible();
   expect(records.filter(item=>item.kind==='reminder_review').map(item=>item.data.decision))
     .toEqual(['excluded_no_preference','reviewed_no_send','excluded_opt_out']);
+});
+
+test('pet no-send reminder withholds a mismatched review receipt and preserves the selected appointment',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('visit','service_booking','Training','booked',{petId:'pet',date:'2027-06-09',startTime:'09:00',duration:45}),
+    row('wording','reminder_template','Reminder wording','approved',{channel:'email',revision:1,body:'Reminder for {{pet}}.'})];
+  await openFixture(page,'pet',records,{userId:'manager-fixture',manager:true,reminderReviewWrongVersion:true});
+  const desk=page.getByLabel('Private reminder review');
+  await desk.getByText('Private reminder review',{exact:true}).click();
+  const form=desk.getByRole('form',{name:'Review an appointment reminder'});
+  await form.getByLabel('Reminder visit').selectOption('visit');
+  await form.getByLabel('Approved wording').selectOption('wording');
+  await form.getByRole('button',{name:'Record no-send review'}).click();
+  await expect(page.getByText('The exact saved record could not be verified. Refresh before trying again.')).toBeVisible();
+  await expect(desk.getByText('Unverified reminder response')).toHaveCount(0);
+  await expect(form.getByLabel('Reminder visit')).toHaveValue('visit');
+  await expect(form.getByLabel('Approved wording')).toHaveValue('wording');
+  await expect(form.getByRole('button',{name:'Record no-send review'})).toBeDisabled();
+  expect(records.filter(item=>item.kind==='reminder_review')).toHaveLength(1);
 });
 
 test('pet interrupted care choices stay only in tab and require explicit live recovery',async({page})=>{
