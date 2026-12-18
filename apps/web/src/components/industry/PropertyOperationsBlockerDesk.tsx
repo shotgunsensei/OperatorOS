@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 type Receipt={id:string;workVersion:number;sourceDigest:string;kind:string;receiptHash:string;clearanceHash:string|null;
- operationalEvidenceOnly?:boolean;recordedAt?:string};
+ operationalEvidenceOnly?:boolean;recordedAt?:string;reviewedAt?:string|null};
 type Desk={workVersion:number;sourceDigest:string|null;canRecord:boolean;current:Receipt|null;canClear:boolean;history:Receipt[];more:boolean};
 const kinds:Record<string,string>={'scope-confirmation':'Scope needs confirmation','site-readiness':'Site readiness not verified',
  'schedule-confirmation':'Schedule not confirmed','work-evidence':'Work evidence incomplete'};
@@ -15,6 +15,12 @@ const matches=(row:Receipt|undefined,basis:Witness):row is Receipt=>Boolean(row&
  (sha(row.clearanceHash)||(!basis.clearing&&row.clearanceHash===null)));
 const retainedFiling=(row:Receipt|undefined,basis:Witness)=>matches(row,basis)&&
  row.operationalEvidenceOnly===true&&typeof row.recordedAt==='string'&&Number.isFinite(Date.parse(row.recordedAt));
+function retainedClearance(desk:Desk,row:Receipt|undefined,basis:Witness){
+ const current=desk?.current;
+ return basis.clearing&&!!basis.receiptHash&&desk?.workVersion===basis.workVersion&&desk?.sourceDigest===basis.sourceDigest&&
+   matches(row,basis)&&matches(current??undefined,basis)&&row.operationalEvidenceOnly===true&&current?.operationalEvidenceOnly===true&&
+   !!row.reviewedAt&&Number.isFinite(Date.parse(row.reviewedAt))&&current.reviewedAt===row.reviewedAt&&current.clearanceHash===row.clearanceHash;
+}
 class UnverifiedBlockerReceipt extends Error {}
 
 export default function PropertyOperationsBlockerDesk({tenantId,unitId,workId}:Props){
@@ -33,15 +39,16 @@ export default function PropertyOperationsBlockerDesk({tenantId,unitId,workId}:P
  async function run(path?:string,body?:unknown,message?:string,witness?:Witness){
   active.current?.abort();const c=new AbortController();active.current=c;setBusy(true);setError('');setNotice('');
   try{
-   let written:Receipt|undefined,recoverFiling=false;
+   let written:Receipt|undefined,recoverFiling=false,recoverClearance=false;
    if(path){
     try{
      written=await request<Receipt>(AbortSignal.any([c.signal,AbortSignal.timeout(12_000)]),path,body);
      recoverFiling=Boolean(witness&&!witness.clearing&&!matches(written,witness));
     }catch(status){
      const uncertain=typeof status!=='number'||status>=500||status===408;
-     if(c.signal.aborted||!witness||witness.clearing||!uncertain)throw status;
-     recoverFiling=true;
+     if(c.signal.aborted||!witness||!uncertain)throw status;
+     recoverClearance=witness.clearing;
+     recoverFiling=!witness.clearing;
     }
    }
    const snapshot=await request<Desk>(c.signal);
@@ -50,14 +57,17 @@ export default function PropertyOperationsBlockerDesk({tenantId,unitId,workId}:P
    if(witness){
     const history=Array.isArray(snapshot?.history)?snapshot.history.filter(row=>row?.id===witness.id):[];
     const persisted=history.length===1?history[0]:undefined;
-    if(recoverFiling){
+    if(recoverClearance){
+     if(!retainedClearance(snapshot,persisted,witness))throw new UnverifiedBlockerReceipt();
+    }else if(recoverFiling){
      if(!retainedFiling(persisted,witness))throw new UnverifiedBlockerReceipt();
     }else if(!matches(written,witness)||!matches(persisted,witness)||persisted.receiptHash!==written.receiptHash||
       (written.clearanceHash!==null&&persisted.clearanceHash!==written.clearanceHash))
       throw new UnverifiedBlockerReceipt();
    }
    setDesk(snapshot);
-   if(path){pending.current=null;setNotice(recoverFiling?'Verified the retained blocker for this exact version. The work order did not change.':message??'Recorded.');}
+   if(path){pending.current=null;setNotice(recoverClearance?'An independent clearance is on record for this exact work version. No second clearance was sent.':
+    recoverFiling?'Verified the retained blocker for this exact version. The work order did not change.':message??'Recorded.');}
   }catch(status){
    if(c.signal.aborted)return;
    if(status===401||status===403||status===404){setDesk(null);pending.current=null;}
