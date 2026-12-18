@@ -59,6 +59,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [olderCalls, setOlderCalls] = useState<Row[]>([]);
   const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [uncheckedCancellation, setUncheckedCancellation] = useState<string | null>(null);
+  const confirmedCancellations = useRef(new Set<string>());
 
   const load = useCallback(async () => {
     try {
@@ -67,7 +69,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
         setOlderCalls([record.call]);
       }
-      setWorkspace(next);
+      setWorkspace({ ...next, calls: next.calls.map(call => call.status === 'scheduled' && confirmedCancellations.current.has(call.id) ? { ...call, status: 'canceled' } : call) });
       setError('');
     } catch (e) {
       setError(errorMessage(e));
@@ -111,6 +113,37 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const calls = [...workspace.calls, ...olderCalls.filter(row => !workspace.calls.some(current => current.id === row.id))];
   const selectedCall = calls.find(item => item.id === recordId) ?? null;
 
+  function reflectCallStatus(call: Row) {
+    if (call.status === 'canceled') confirmedCancellations.current.add(call.id);
+    const update = (row: Row) => row.id === call.id ? { ...row, status: call.status, providerStatus: call.providerStatus, failureCode: call.failureCode } : row;
+    setWorkspace(current => current ? { ...current, calls: current.calls.map(update) } : current);
+    setOlderCalls(current => current.map(update));
+  }
+
+  async function cancelOrCheck(row: Row, checkOnly: boolean) {
+    if (!canWrite || busy || (checkOnly ? uncheckedCancellation !== row.id : uncheckedCancellation !== null)) return;
+    setBusy(`cancel-${row.id}`); setError(''); setNotice('');
+    try {
+      const result = (checkOnly
+        ? await moduleShellApi.outcall.callRecord(row.id)
+        : await moduleShellApi.outcall.cancel(row.id)) as { call?: Row } | null;
+      const call = result?.call;
+      if (!call || call.id !== row.id || !['scheduled', 'processing', 'completed', 'failed', 'canceled'].includes(call.status) || (call.status === 'canceled' && !Number.isFinite(Date.parse(call.canceledAt))) || (!checkOnly && call.status !== 'canceled')) {
+        throw new Error('The exact call status could not be verified.');
+      }
+      reflectCallStatus(call);
+      setUncheckedCancellation(null);
+      setNotice(call.status === 'canceled' ? 'Scheduled call canceled.'
+        : call.status === 'scheduled' ? 'This call is still scheduled. You can choose Cancel call again.'
+          : `This call was not canceled. Current status: ${callStatus(call)}.`);
+    } catch {
+      setUncheckedCancellation(row.id);
+      setNotice(checkOnly ? 'The exact call status could not be verified.' : 'Cancellation not confirmed. Check the call before taking another action.');
+    } finally {
+      setBusy('');
+    }
+  }
+
   async function loadOlderCalls() {
     if (loadingOlder || !calls.length) return;
     setLoadingOlder(true);
@@ -145,7 +178,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   return (
     <section className={styles.workspace} style={{ minWidth: 0, color: semantic.text }} data-testid={`outcall-${view}-route`} data-outcall-view={view}>
       {(error || notice) && (
-        <div role={error ? 'alert' : 'status'} style={{ ...cardStyle, marginBottom: space.lg, borderColor: error ? semantic.accentDanger : semantic.accentSuccess }}>
+        <div role={error ? 'alert' : 'status'} style={{ ...cardStyle, marginBottom: space.lg, borderColor: error ? semantic.accentDanger : uncheckedCancellation ? semantic.accentWarning : semantic.accentSuccess }}>
           {error || notice}
         </div>
       )}
@@ -271,7 +304,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
           <p style={{ color: semantic.textMuted }}>Calls can only go to your verified number.</p>
           {['schedules', 'reminders'].includes(view) && <><label>When to call (optional)<input type="datetime-local" style={{ ...input, marginBottom: 10 }} value={runAt} onChange={event => setRunAt(event.target.value)} disabled={!canWrite || scheduleUnresolved} /></label>
           <button data-testid="button-outcall-schedule" style={button}
-            disabled={!canWrite || !verified || !providerReady || workspace.profiles.length === 0 || !!busy}
+            disabled={!canWrite || !verified || !providerReady || workspace.profiles.length === 0 || !!busy || uncheckedCancellation !== null}
             onClick={() => run('call', async () => {
               const retry = pendingSchedule.current !== null;
               pendingSchedule.current ??= {
@@ -301,12 +334,11 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
           {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it.</small></article>}
           <ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
             secondaryActionLabel="Open call record" onSecondaryAction={row => router.push(hrefFor(`/calls/${row.id}`))}
-            actionLabel="Cancel call" actionWhen={row => row.status === 'scheduled'}
-            actionEnabled={canWrite}
-            onAction={row => run(`call-${row.id}`, async () => {
-              await moduleShellApi.outcall.cancel(row.id);
-              setOlderCalls(previous => previous.map(call => call.id === row.id ? { ...call, status: 'canceled' } : call));
-            }, 'Scheduled call canceled.')} />
+            actionLabel="Cancel call" actionWhen={row => row.status === 'scheduled' && row.id !== uncheckedCancellation}
+            actionEnabled={canWrite && !busy && uncheckedCancellation === null}
+            onAction={row => void cancelOrCheck(row, false)}
+            extra={row => row.id === uncheckedCancellation && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck(row, true)}>Check cancellation</button>} />
+          {uncheckedCancellation && !calls.some(row => row.id === uncheckedCancellation) && <button type="button" style={{ ...button, marginTop: 6 }} disabled={!canWrite || !!busy} onClick={() => void cancelOrCheck({ id: uncheckedCancellation }, true)}>Check cancellation</button>}
           {(olderHasMore ?? workspace.callsHasMore) && <button type="button" style={{ ...button, marginTop: 12 }} disabled={loadingOlder} onClick={() => void loadOlderCalls()}>{loadingOlder ? 'Loading older calls…' : 'Load older calls'}</button>}
         </section>}
       </div>
@@ -361,6 +393,7 @@ function ActionList({
   onSecondaryAction,
   actionEnabled = true,
   secondaryActionEnabled = true,
+  extra,
 }: {
   rows: Row[];
   empty: string;
@@ -372,6 +405,7 @@ function ActionList({
   onSecondaryAction?: (row: Row) => void;
   actionEnabled?: boolean;
   secondaryActionEnabled?: boolean;
+  extra?: (row: Row) => React.ReactNode;
 }) {
   if (!rows.length) return <p style={{ color: semantic.textMuted }}>{empty}</p>;
   return <ul style={{ paddingLeft: 20, color: semantic.textMuted }}>{rows.map(row => <li key={row.id} style={{ marginTop: 8 }}>
@@ -383,6 +417,7 @@ function ActionList({
     {(!actionWhen || actionWhen(row)) && <button type="button" aria-label={actionLabel} disabled={!actionEnabled} onClick={() => onAction(row)}
       style={{ border: 0, background: 'transparent', color: semantic.accentDanger, cursor: 'pointer', fontWeight: 700 }}>
       {actionLabel}
-    </button>}
+    </button>}{' '}
+    {extra?.(row)}
   </li>)}</ul>;
 }
