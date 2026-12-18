@@ -402,8 +402,17 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     expect(vendorDeniedCloseout).toMatchObject({status:403});
     await expect(vendorPage.getByRole('button',{name:'Vendor closeout review',exact:true})).toHaveCount(0);
 
-    const revoked=await requestJson(page,tenant,vendorRoute+'/'+id+'/revoke','PUT',{});
-    expect(revoked.status,JSON.stringify(revoked.body)).toBe(200);
+    await revealPropertyTools(page);
+    await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
+    await workCard.getByText('Revoke vendor access',{exact:true}).click();
+    const revokeResponse=page.waitForResponse(response=>new URL(response.url()).pathname===vendorRoute+'/'+id+'/revoke'
+      &&response.request().method()==='PUT');
+    await workCard.getByRole('button',{name:'Confirm revocation',exact:true}).click();
+    const revoked=await revokeResponse;
+    expect(revoked.status()).toBe(200);
+    expect(await revoked.json()).toMatchObject({id,revokedAt:expect.any(String)});
+    await expect(workCard.getByText('Vendor access revoked',{exact:true})).toBeVisible();
+    await expect(workCard.getByText(proof,{exact:false})).toBeVisible();
 
     // Same already-issued SSO cookie: a refresh should remove the sensitive work from its live view.
     await vendorPage.getByRole('button',{name:'Refresh work',exact:true}).click();
