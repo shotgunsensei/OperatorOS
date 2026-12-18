@@ -45,8 +45,8 @@ test('inspection manager compares two internal UTC alternatives and editing clea
  await page.getByLabel('Permit worker').selectOption('worker-syn');
  await page.getByLabel('First window start').fill('2027-01-06T10:00');
  await page.getByLabel('First window end').fill('2027-01-06T11:00');
- await page.getByLabel('Second window start').fill('2027-01-06T11:00');
- await page.getByLabel('Second window end').fill('2027-01-06T12:00');
+ await page.getByLabel('Second window start').fill('2027-01-07T11:00');
+ await page.getByLabel('Second window end').fill('2027-01-07T12:00');
  const compare=page.getByRole('button',{name:'Compare windows'});
  for(let i=0;i<5;i++){
   await compare.click();
@@ -56,8 +56,21 @@ test('inspection manager compares two internal UTC alternatives and editing clea
  await compare.click();
  await expect(page.getByRole('status')).toContainText('Recorded overlap: 1 crew');
  await expect(page.getByRole('status')).toContainText('No overlap found');
- await page.getByLabel('Second window end').fill('2027-01-06T12:30');
- await expect(page.getByRole('status')).toHaveCount(0);
+ const handoff=page.getByRole('button',{name:'Use January 7, 2027 in move draft'});
+ await expect(page.getByRole('button',{name:'Use January 6, 2027 in move draft'})).toHaveCount(0);
+ const reason=page.getByLabel('Reason for moving the slot');
+ const review=page.getByRole('checkbox',{name:/reviewed the existing date/});
+ await reason.fill('Keep this reason in my draft.');
+ await review.check();
+ await handoff.click();
+ await expect(page.getByLabel('New internal inspection date')).toHaveValue('2027-01-07');
+ await expect(reason).toHaveValue('Keep this reason in my draft.');
+ await expect(review).not.toBeChecked();
+ await expect(page.getByLabel('New internal inspection date')).toBeFocused();
+ expect(moves).toBe(0);
+ await page.getByLabel('Second window end').fill('2027-01-07T12:30');
+ await expect(handoff).toHaveCount(0);
+ await expect(page.getByText(/Checked at/)).toHaveCount(0);
  expect(calls).toBe(6);
  expect(moves).toBe(0);
 });

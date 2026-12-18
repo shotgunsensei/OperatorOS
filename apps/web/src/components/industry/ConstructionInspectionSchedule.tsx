@@ -11,6 +11,7 @@ type Report={current:State;history:Move[]};
 type CapacityScope={projectId:string;inspectionId:string;assigneeId:string;inspectionVersion:number;permitVersion:number;
   authorityAttemptId:string|null;authorityAttemptVersion:number|null};
 type Window={startsAt:string|null;endsAt:string|null};
+const dateLabel=new Intl.DateTimeFormat('en-US',{year:'numeric',month:'long',day:'numeric',timeZone:'UTC'});
 type Capacity={checkedAt:string;currentDate:string;authorityBookingVerified:false;holdsCreated:0;scope:CapacityScope;
   windows:{startsAt:string;endsAt:string;crew:number;warranty:number;unknown:boolean;status:'overlap'|'unknown'|'no_recorded_overlap'}[]};
 function matchesCapacity(result:Capacity,scope:CapacityScope,date:string,windows:Window[]){
@@ -51,6 +52,7 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(restoreNotice??'');
   const [team,setTeam]=useState<Worker[]>([]),[capacity,setCapacity]=useState<Capacity>(),[capacityError,setCapacityError]=useState(''),[checking,setChecking]=useState(false);
   const compareRequest=useRef<AbortController>();
+  const moveDate=useRef<HTMLInputElement>(null), moveReview=useRef<HTMLInputElement>(null);
   function clearComparison(){
     compareRequest.current?.abort();compareRequest.current=undefined;setCapacity(undefined);setCapacityError('');setChecking(false);
   }
@@ -131,6 +133,20 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     }catch(e){setError(e instanceof Error?e.message:'Reload or retry the exact same move.');}
     finally{setWorking(false);busy.current=false;}
   }
+  const canCarryDate=canWrite&&report?.current.canMove&&capacity?.scope.inspectionVersion===report.current.version
+    &&capacity.scope.permitVersion===report.current.permitVersion&&capacity.currentDate===report.current.date;
+  const carryDates=canCarryDate?[...new Set(capacity.windows
+    .filter(row=>row.status==='no_recorded_overlap'&&!row.unknown)
+    .map(row=>row.startsAt.slice(0,10)).filter(day=>validDay(day)&&day!==report.current.date))]:[];
+  function clearMoveReview(){
+    if(moveReview.current)moveReview.current.checked=false;
+  }
+  function carryDate(day:string){
+    if(working||checking||getActiveTenantId()!==tenantId||!carryDates.includes(day)||!moveDate.current)return;
+    moveDate.current.value=day;
+    clearMoveReview();
+    moveDate.current.focus();
+  }
   return <details open={opened} style={{...cardStyle,padding:space.sm,overflowWrap:'anywhere'}} onToggle={e=>{
     const next=e.currentTarget.open;setOpened(next);
     if(!next){setNotice('');onClose();}
@@ -146,9 +162,9 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
         {' '}{report.current.authorityRecord.date} · {report.current.authorityRecord.reference} · {report.current.authorityRecord.outcome.replaceAll('_',' ')}.</p>
         :<p>No authority attempt reference is recorded on this inspection.</p>}
       {canWrite&&report.current.canMove&&<form key={report.current.version} style={{display:'grid',gap:space.sm,maxWidth:'34rem'}} onSubmit={e=>void save(e)}>
-        <label>New internal inspection date <input name="next" type="date" required/></label>
+        <label>New internal inspection date <input ref={moveDate} name="next" type="date" required onChange={clearMoveReview}/></label>
         <label>Reason for moving the slot <textarea name="reason" required minLength={6} maxLength={750}/></label>
-        <label><input type="checkbox" required/> I reviewed the existing date and authority reference. The new date is internal only.</label>
+        <label><input ref={moveReview} type="checkbox" required/> I reviewed the existing date and authority reference. The new date is internal only.</label>
         <button style={buttonStyles.primary} disabled={working}>Move internal inspection slot</button>
       </form>}
       {canWrite&&report.current.canMove&&<section aria-label="Compare internal inspection windows">
@@ -168,6 +184,12 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
           <ol>{capacity.windows.map(w=><li key={w.startsAt+':'+w.endsAt}>{w.startsAt} to {w.endsAt} · {w.status==='overlap'?
             'Recorded overlap: '+w.crew+' crew, '+w.warranty+' warranty':w.status==='unknown'?'Some assignment times could not be verified':'No overlap found in recorded internal work'}
             {w.status==='overlap'&&w.unknown?' (some other assignment times could not be verified)':''}</li>)}</ol></div>}
+        {!!carryDates.length&&<div style={{display:'grid',gap:space.sm}}>
+          <small>Copy only a checked date into the internal move draft. This does not assign the worker, reserve the window, or move the slot.</small>
+          {carryDates.map(day=><button key={day} type="button" style={buttonStyles.secondary} disabled={working||checking} onClick={()=>carryDate(day)}>
+            Use {dateLabel.format(new Date(day+'T00:00:00Z'))} in move draft
+          </button>)}
+        </div>}
       </section>}
       {!report.current.canMove&&<p>This slot cannot be moved because it is no longer an eligible scheduled visit.</p>}
       {!!report.history.length&&<ol>{report.history.map(m=><li key={m.id}>
