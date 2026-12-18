@@ -2416,3 +2416,34 @@ test('phone does not confirm or retry a stale bin response with conflicting reta
  await expect(review).toHaveCount(0);
  expect(posts).toBe(1);
 });
+
+test('phone movement history paginates and finds only the exact tag or correction reference',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=Array.from({length:23},(_,i)=>row('movement-'+i,'bin_transfer','Reviewed bin transfer','recorded',{
+   reference:'BIN-HIST-'+String(i).padStart(2,'0'),sku:i===22?'LAMP-01':i===21?'LAMP-010':'SHELF-'+i,
+   stockTitle:'Synthetic physical item',expectedFrom:'SHOP/A1',destination:'SHOP/Z9',reason:'Verified in the shop',
+   ...(i===22?{correctsId:'movement-original'}:{}),
+ }));
+ const writes:string[]=[];
+ page.on('request',request=>{if(['POST','PATCH','PUT','DELETE'].includes(request.method()))writes.push(request.url());});
+ await start(page,'bin-history',rows);
+ await page.getByRole('button',{name:'Stock bins',exact:true}).click();
+ const history=page.getByRole('region',{name:'Stock movement history'});
+ await expect(history.locator(':scope > details > summary')).toHaveCount(20);
+ await expect(history.getByText('Showing 1–20 of 23 loaded movements.')).toBeVisible();
+ await history.getByRole('button',{name:'More movements'}).click();
+ await expect(history.locator(':scope > details > summary')).toHaveCount(3);
+ const filter=history.getByRole('searchbox',{name:'Find exact stock tag or movement reference'});
+ await filter.fill(' lamp-01 ');
+ await expect(history.locator(':scope > details > summary')).toHaveText(['BIN-HIST-22 · LAMP-01 · SHOP/A1 to SHOP/Z9']);
+ await expect(history.getByText(/LAMP-010/)).toHaveCount(0);
+ await filter.fill('bin-hist-21');
+ await expect(history.locator(':scope > details > summary')).toHaveText(['BIN-HIST-21 · LAMP-010 · SHOP/A1 to SHOP/Z9']);
+ await filter.fill('missing');
+ await expect(history.getByText('No exact matches in loaded movement history.')).toBeVisible();
+ await history.getByRole('button',{name:'Clear movement filter'}).click();
+ await expect(filter).toBeFocused();
+ await expect(history.locator(':scope > details > summary')).toHaveCount(20);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+ expect(writes).toEqual([]);
+});
