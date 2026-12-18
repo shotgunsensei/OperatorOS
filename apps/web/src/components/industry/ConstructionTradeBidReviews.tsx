@@ -7,6 +7,7 @@ type Bid={reference:string;amountCents:number;scope:string;exclusions:string;spr
 type Review={id:string;recordedAt:string;projectId:string;estimateId:string;estimateVersion:number;trade:string;note:string;bids:Bid[]};
 type List={estimateVersion:number;reviews:Review[];hasEarlier:boolean};
 type Submitted={estimateVersion:number;trade:string;note:string;confirmedReceived:boolean;bids:Omit<Bid,'spreadCents'>[];requestId:string};
+const referenceKey=(value:string)=>value.normalize('NFKC').trim().toUpperCase();
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
 class BidRequestFailure extends Error {
   constructor(readonly status:number,message:string){super(message);}
@@ -29,7 +30,7 @@ export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWr
 }){
   const [entryCount,setEntryCount]=useState(2),[ledger,setLedger]=useState<List|null>(null);
   const [message,setMessage]=useState(''),[error,setError]=useState(''),[working,setWorking]=useState(false);
-  const [awaitingReceipt,setAwaitingReceipt]=useState(false);
+  const [awaitingReceipt,setAwaitingReceipt]=useState(false),[reference,setReference]=useState('');
   const pending=useRef(false),retry=useRef<Submitted>();
   const api='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/estimates/'+encodeURIComponent(estimateId)+'/cost-controls/bid-reviews';
   async function request<T>(body?:object):Promise<T>{
@@ -47,7 +48,17 @@ export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWr
     try{await action();}catch(e){setLedger(null);setError(e instanceof Error?e.message:'The comparison is unavailable.');}
     finally{pending.current=false;setWorking(false);}
   }
-  const reload=async ()=>{setLedger(null);setLedger(await request<List>());};
+  const reload=async ()=>{
+    setLedger(null);
+    const history=await request<List>();
+    if(!history||!Number.isSafeInteger(history.estimateVersion)||typeof history.hasEarlier!=='boolean'||!Array.isArray(history.reviews)||
+      history.reviews.some(row=>!row||row.projectId!==projectId||row.estimateId!==estimateId||
+        typeof row.id!=='string'||!row.id.trim()||typeof row.recordedAt!=='string'||!Number.isFinite(Date.parse(row.recordedAt))||
+        !Number.isSafeInteger(row.estimateVersion)||!Array.isArray(row.bids)||row.bids.some(bid=>!bid||typeof bid.reference!=='string'))){
+      throw new Error('History could not be verified for this job and estimate. Reload the comparison history.');
+    }
+    setLedger(history);
+  };
   async function sendSavedInput(){
     if(!canWrite||!retry.current)return;
     if(getActiveTenantId()!==tenantId)throw new Error('The organization changed. Return to the original organization before retrying.');
@@ -85,6 +96,9 @@ export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWr
       await sendSavedInput();
     });
   }
+  const key=referenceKey(reference);
+  const matches=ledger?.reviews.filter(review=>!key||referenceKey(review.id)===key||
+    review.bids.some(bid=>referenceKey(bid.reference)===key));
   return <details style={layout}>
     <summary>Compare received trade bids</summary>
     <p>Compare two to four received quotes for one trade on this exact estimate. Review scope and exclusions before sealing. No bid is selected, nothing is sent, and no purchase order or commitment is created.</p>
@@ -93,8 +107,14 @@ export function ConstructionTradeBidReviews({tenantId,projectId,estimateId,canWr
     {working&&<p role="status">Checking bid evidence…</p>}
     {error&&<p role="alert">{error}</p>}
     {message&&<p role="status">{message}</p>}
-    {ledger?.reviews.map(review=><details key={review.id} style={layout}>
-      <summary>{review.trade} · {review.recordedAt.slice(0,10)} UTC · {review.bids.length} quotes</summary>
+    {!!ledger?.reviews.length&&<label>Find a quote or comparison reference
+      <input type="search" value={reference} onChange={event=>setReference(event.target.value)} autoComplete="off"/>
+    </label>}
+    {key&&matches&&<p role="status">{matches.length
+      ? matches.length+' exact '+(matches.length===1?'match':'matches')+' in loaded history'
+      : 'No exact reference in the loaded comparisons.'+(ledger?.hasEarlier?' Older comparisons are not searched.':'')}</p>}
+    {matches?.map(review=><details key={review.id} style={layout}>
+      <summary>{review.trade} · {review.recordedAt.slice(0,10)} UTC · {review.bids.length} quotes{key?' · '+review.id+' · estimate v'+review.estimateVersion:''}</summary>
       <p>{review.note}</p>
       <ul>{review.bids.map(bid=><li key={bid.reference}>
         <strong>{bid.reference}: {money(bid.amountCents)}</strong> · {money(bid.spreadCents)} above lowest recorded price

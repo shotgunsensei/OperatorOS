@@ -2,16 +2,19 @@ import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-for(const response of ['lost','wrong-estimate','wrong-spread'] as const)test('390px manager verifies the exact private trade quote receipt after a '+response+' response',async({page})=>{
-  const origin='https://desk.invalid',tenant='permit-bid-fixture';
-  const bundle=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
+async function buildBidFixture(tenant:string,canWrite=true){
+  return await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import {createRoot} from 'react-dom/client';
     import {ConstructionTradeBidReviews} from './src/components/industry/ConstructionTradeBidReviews';
     localStorage.setItem('activeTenantId','${tenant}');
-    createRoot(document.getElementById('root')!).render(<ConstructionTradeBidReviews tenantId="${tenant}" projectId="job" estimateId="estimate" canWrite/>);
+    createRoot(document.getElementById('root')!).render(<ConstructionTradeBidReviews tenantId="${tenant}" projectId="job" estimateId="estimate" canWrite={${canWrite}}/>);
   `},bundle:true,write:false,outfile:'bid-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+}
+for(const response of ['lost','wrong-estimate','wrong-spread'] as const)test('390px manager verifies the exact private trade quote receipt after a '+response+' response',async({page})=>{
+  const origin='https://desk.invalid',tenant='permit-bid-fixture';
+  const bundle=await buildBidFixture(tenant);
   let saved:Record<string,unknown>, firstPayload:unknown;
   let posts=0,failReload=false;
   await page.route('**/*',async route=>{
@@ -72,4 +75,56 @@ for(const response of ['lost','wrong-estimate','wrong-spread'] as const)test('39
   await expect(page.getByText(/\$10\.25 above lowest recorded price/)).toBeVisible();
   await expect(page.getByText('Exclusions: Disposal')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+for(const canWrite of [true,false])test('390px exact bid history finds shared quote references without mixing estimates, writable='+canWrite,async({page})=>{
+  const tenant='permit-bid-fixture',origin='https://desk.invalid';
+  const bundle=await buildBidFixture(tenant,canWrite);
+  const comparison=(id:string,reference:string,estimateId='estimate',estimateVersion=7)=>({
+    id,projectId:'job',estimateId,estimateVersion,trade:'Electrical',recordedAt:'2026-12-14T00:00:00Z',
+    note:'Note for '+id,bids:[
+      {reference,amountCents:30000,scope:'Panel service',exclusions:'Cleanup',spreadCents:1000},
+      {reference:id+'-ALT',amountCents:29000,scope:'Panel service',exclusions:'Disposal',spreadCents:0},
+    ],
+  });
+  let reads=0,crossed=false;
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    expect(url.pathname).toBe('/api/modules/permit-warranty/projects/job/estimates/estimate/cost-controls/bid-reviews');
+    expect(route.request().method()).toBe('GET');
+    expect(route.request().headers()['x-tenant-id']).toBe(tenant);
+    reads++;
+    const reviews=[comparison('april-review','QT-120'),comparison('may-review','QT-120','estimate',6),comparison('decoy-review','QT-1200')];
+    if(crossed)reviews.push(comparison('foreign-review','QT-120','another-estimate'));
+    return route.fulfill({json:{estimateVersion:7,reviews,hasEarlier:true}});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await page.getByText('Compare received trade bids',{exact:true}).click();
+  await page.getByRole('button',{name:'Load bid comparison history'}).click();
+  if(canWrite)await page.getByLabel('Trade',{exact:true}).fill('Plumbing draft');
+  const search=page.getByRole('searchbox',{name:'Find a quote or comparison reference'});
+  await search.fill(' qt-120 ');
+  await expect(page.getByText('2 exact matches in loaded history')).toBeVisible();
+  await expect(page.getByText('decoy-review',{exact:false})).toHaveCount(0);
+  await page.getByText(/april-review.*estimate v7/i).click();
+  await expect(page.getByText('Note for april-review')).toBeVisible();
+  await expect(page.getByText('Note for may-review')).not.toBeVisible();
+  await search.fill('MAY-REVIEW');
+  await expect(page.getByText('1 exact match in loaded history')).toBeVisible();
+  await expect(page.getByText(/may-review.*estimate v6/i)).toBeVisible();
+  await search.fill('QT-12');
+  await expect(page.getByText('No exact reference in the loaded comparisons. Older comparisons are not searched.')).toBeVisible();
+  expect(reads).toBe(1);
+  if(canWrite)await expect(page.getByLabel('Trade',{exact:true})).toHaveValue('Plumbing draft');
+  else await expect(page.getByRole('button',{name:'Seal internal bid comparison'})).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  crossed=true;
+  await page.getByRole('button',{name:'Load bid comparison history'}).click();
+  await expect(page.getByRole('alert')).toContainText('History could not be verified for this job and estimate');
+  await expect(page.getByRole('searchbox')).toHaveCount(0);
+  await expect(page.getByText(/foreign-review/)).toHaveCount(0);
 });
