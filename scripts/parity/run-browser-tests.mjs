@@ -205,6 +205,7 @@ try {
       'e2e/ninja-pool-hall-phase30.spec.ts',
       'e2e/brandforgeos-phase31.spec.ts',
       'e2e/phase39-accessibility-performance.spec.ts',
+      'e2e/snapproof-header-layout.spec.ts',
       'e2e/pulsedesk-first-paint-component.spec.ts',
       'e2e/audience-lanes.spec.ts',
       'e2e/pricing-selection.spec.ts',
