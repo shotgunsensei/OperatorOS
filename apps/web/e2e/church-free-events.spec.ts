@@ -107,3 +107,70 @@ test('Phone coordinator cannot use a stale waitlist confirmation to release a ne
   await expect(page.getByRole('region',{name:'Confirm exact registration removal'})).toContainText('Remove this confirmed seat?');
   expect(writes).toEqual([{registrationId:'fixture-seat',eventVersion:3,registrationVersion:1,expectedStatus:'waitlisted',confirmed:true}]);
 });
+
+test('Phone coordinator must review the exact event before terminal registration closure',async({page})=>{
+  const tenant='church-close-tenant',origin='http://127.0.0.1:41907';
+  const event=(id:string,location:string)=>({id,tenantId:tenant,kind:'church_free_event',title:'Free event',
+    status:'open',version:3,data:{date:'2027-12-05',time:'09:00',location,capacity:'10'}});
+  const fixtures=[event('north','North Hall'),event('south','South Hall')];
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React,{useState} from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {ChurchFreeEventCoordinator} from './src/components/industry/ChurchFreeEvents';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    const writes=[];
+    window.churchCloseWrites=writes;
+    function Host(){
+      const [rows,setRows]=useState(${JSON.stringify(fixtures)});
+      const update=async(row,patch,verify)=>{
+        writes.push([row.id,row.version,patch]);
+        const saved={...row,...patch,version:row.version+1};
+        if(!verify?.(saved))throw new Error('Unverified fixture receipt');
+        setRows(items=>items.map(item=>item.id===row.id?saved:item));
+        return saved;
+      };
+      return <><button onClick={()=>setRows(items=>items.map(item=>item.id==='south'?{...item,version:4}:item))}>Simulate refreshed event</button>
+        <ChurchFreeEventCoordinator tenantId={${JSON.stringify(tenant)}} records={rows} disabled={false}
+          create={async()=>{throw new Error('Unexpected create')}} update={update} run={async action=>action()}
+          reload={()=>{}} onCapacityReceipt={()=>{}}/></>;
+    }
+    createRoot(document.getElementById('root')!).render(<Host/>);
+  `},bundle:true,write:false,outfile:'church-free-close-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',route=>route.request().url()===origin+'/'?route.fulfill({contentType:'text/html',
+    body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'}):route.abort());
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  await page.getByText('Free events and waitlists',{exact:true}).click();
+  const north=page.getByRole('article',{name:'Free event',exact:true}).filter({hasText:'North Hall'});
+  const south=page.getByRole('article',{name:'Free event',exact:true}).filter({hasText:'South Hall'});
+  const review=south.getByRole('region',{name:'Review exact registration close'});
+  const choose=south.getByRole('button',{name:'Review registration close',exact:true});
+  const confirmed=review.getByRole('button',{name:'Confirm registration close',exact:true});
+  const writes=()=>page.evaluate(()=>(window as unknown as {churchCloseWrites:unknown[]}).churchCloseWrites);
+  await choose.click();
+  await expect(review).toContainText('South Hall');
+  await expect(review).toContainText('cannot be reopened');
+  await expect(north.getByRole('region',{name:'Review exact registration close'})).toHaveCount(0);
+  expect(await writes()).toEqual([]);
+  await review.getByRole('button',{name:'Cancel close review'}).click();
+  await expect(review).toHaveCount(0);
+  expect(await writes()).toEqual([]);
+  await choose.click();
+  await page.getByRole('button',{name:'Simulate refreshed event'}).click();
+  await expect(review).toContainText('event changed');
+  await expect(confirmed).toBeDisabled();
+  await review.getByRole('button',{name:'Cancel close review'}).click();
+  await choose.click();
+  await page.evaluate(()=>localStorage.setItem('activeTenantId','other-organization'));
+  await confirmed.click();
+  expect(await writes()).toEqual([]);
+  await page.evaluate(active=>localStorage.setItem('activeTenantId',active),tenant);
+  await choose.click();
+  await confirmed.click();
+  await expect(south.getByText(/South Hall.*closed/)).toBeVisible();
+  await expect(north.getByText(/North Hall.*open/)).toBeVisible();
+  expect(await writes()).toEqual([['south',4,{status:'closed'}]]);
+});

@@ -1,7 +1,7 @@
 'use client';
 
 import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
-import {foodRegisterApi as api,type FoodReorderDesk,type FoodReorderDraft,type FoodReorderWorksheet} from '@/lib/auth';
+import {foodRegisterApi as api,getActiveTenantId,type FoodReorderDesk,type FoodReorderDraft,type FoodReorderWorksheet} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
@@ -25,6 +25,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
   const [notice,setNotice]=useState('');
   const [epoch,setEpoch]=useState(0);
   const lock=useRef(false);
+  const section=useRef<HTMLElement>(null);
   const disabled=busy||!!pending;
   const run=async(task:Work)=>{
     if(lock.current)return;lock.current=true;setError('');setBusy(true);
@@ -90,8 +91,53 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
         receipt.reviewId===id&&receipt.reviewReason===reason&&verifiedTime(receipt.reviewedAt),
       'Marked reviewed. No purchase was placed or sent.');
   }
+  function downloadPlan(row:FoodReorderWorksheet){
+    if(disabled||row.status!=='reviewed')return;
+    void run(async()=>{
+      const refused='The current reviewed worksheet could not be verified. No file was downloaded.';
+      setNotice('');
+      const element=section.current;
+      if(!element?.isConnected||getActiveTenantId()!==tenant){setDesk(null);throw new Error(refused);}
+      let fresh:FoodReorderDesk;
+      try{fresh=await api.reorderDesk(tenant,station,ingredient);}
+      catch{setDesk(null);throw new Error(refused);}
+      if(!element.isConnected||getActiveTenantId()!==tenant){setDesk(null);throw new Error(refused);}
+      const rows=Array.isArray(fresh?.worksheets)?fresh.worksheets.filter(item=>item?.worksheetId===row.worksheetId):[];
+      const exact=rows[0],stock=fresh?.current,basis=fresh?.basis;
+      if(rows.length!==1||exact.status!=='reviewed'||!stock||!basis||!fresh.eligible||
+        !exact.reviewId||exact.reviewId!==row.reviewId||exact.reviewReason!==row.reviewReason||
+        exact.reviewedAt!==row.reviewedAt||!verifiedTime(exact.reviewedAt)||!verifiedTime(exact.countedAt)||
+        !immutable.every(field=>exact[field]===row[field])||
+        stock.revision!==exact.stockRevision||stock.name!==exact.ingredientLabel||stock.unit!==exact.unit||
+        stock.onHand!==exact.onHand||stock.lowStockAt!==exact.lowStockAt||basis.id!==exact.physicalCountId||
+        basis.countedAt!==exact.countedAt||basis.countedQuantity!==exact.countedQuantity||
+        !['g','mL','each'].includes(exact.unit)||
+        ![exact.onHand,exact.countedQuantity,exact.targetQuantity,exact.reorderQuantity].every(n=>Number.isSafeInteger(n)&&n>=0)||
+        exact.reorderQuantity<=0||exact.targetQuantity-exact.onHand!==exact.reorderQuantity){
+        setDesk(null);throw new Error(refused);
+      }
+      const ingredientName=exact.ingredientLabel.replace(/[\u0000-\u001f\u007f]/g,' ').trim();
+      const file=[
+        'Reviewed reorder plan',
+        'Not a purchase order. Nothing was sent and no inventory was changed.',
+        'Ingredient: '+ingredientName,
+        'Latest physical count: '+exact.countedQuantity+' '+exact.unit,
+        'Counted at (UTC): '+new Date(exact.countedAt).toISOString(),
+        'Current on hand: '+exact.onHand+' '+exact.unit,
+        'Target: '+exact.targetQuantity+' '+exact.unit,
+        'Planned replenishment: '+exact.reorderQuantity+' '+exact.unit,
+        'Reviewed at (UTC): '+new Date(exact.reviewedAt!).toISOString(),
+        'Recheck availability before acting if stock changes.',
+        '',
+      ].join('\n');
+      const href=URL.createObjectURL(new Blob([file],{type:'text/plain;charset=utf-8'}));
+      const link=document.createElement('a');link.href=href;link.download='reviewed-reorder-plan.txt';
+      link.click();window.setTimeout(()=>URL.revokeObjectURL(href),1000);
+      setNotice('Downloaded the verified plan. Nothing was ordered or sent.');
+    });
+  }
   return <details><summary>Private reorder worksheet</summary>
-    <section aria-label="Private reorder worksheet" style={panel}>
+    <section ref={section} aria-label="Private reorder worksheet" style={panel}>
       <h4>Private reorder worksheet</h4>
       <p>Plan a replenishment from measured stock and a private source reference. This never places an order, sends a message, or adds stock.</p>
       {error&&<p role="alert">{error}</p>}
@@ -121,6 +167,8 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
           <p>Physical basis: counted {row.countedQuantity} {row.unit} at {local(row.countedAt)}</p>
           <p>{row.note}</p>
           {row.reviewedAt&&<p>Reviewed {local(row.reviewedAt)} · {row.reviewReason}</p>}
+          {row.status==='reviewed'&&<button type="button" style={button} disabled={disabled}
+            onClick={()=>downloadPlan(row)}>Download reviewed reorder plan</button>}
           {row.status==='draft'&&<form aria-label="Mark reorder worksheet reviewed" style={panel} onSubmit={e=>review(e,row)}>
             <label>Review note<input name="reason" style={input} maxLength={120} required disabled={disabled}/></label>
             <label><input name="reviewed" type="checkbox" required disabled={disabled}/> I checked the counted stock, units, target and source.</label>
