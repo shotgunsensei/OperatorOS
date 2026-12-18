@@ -1,5 +1,6 @@
 'use client';
 import ChurchStaffingCloseout from './ChurchStaffingCloseout';
+import ChurchGivingCountCheck from './ChurchGivingCountCheck';
 import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
@@ -46,7 +47,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [capacityReceipt,setCapacityReceipt]=useState<(ChurchCapacityReceipt&{tenantId:string})|null>(null);
   const confirmedCapacity=canManage&&canWrite&&capacityReceipt?.tenantId===tenantId?capacityReceipt:null;
   const [newcomerReceipt,setNewcomerReceipt]=useState<{tenantId:string;id:string}|null>(null);
-  const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
+  const [view, setView] = useState<'services' | 'roster' | 'resources' | 'giving'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceLocation,setServiceLocation]=useState('');
   const [serviceId, setServiceId] = useState('');
@@ -142,6 +143,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const assigned = slots.filter(r => r.status === 'assigned').length;
   const confirmed = slots.filter(r => r.status === 'confirmed').length;
   const disabled = working || loading || refreshRequired;
+  const givingAllowed=canWrite&&canManage&&!disabled&&!error&&getActiveTenantId()===tenantId;
+  const activeView=view==='giving'&&!givingAllowed?'services':view;
   const ready = slots.length > 0 && open === 0 && assigned === 0 && conflictedSlots.length===0;
 
   async function handle(action: () => Promise<unknown>, success?: () => void) {
@@ -175,16 +178,18 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       <h2>Service Planning & Volunteer Coverage</h2>
       <p>Plan each service, fill its roles from your roster, and confirm coverage before the day-of handoff.</p>
       <nav aria-label="Church workspaces" style={line}>
-        <button type="button" aria-pressed={view === 'services'} style={view === 'services' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('services'); setShowCreate(false); }}>Service plan</button>
-        <button type="button" aria-pressed={view === 'roster'} style={view === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
-        <button type="button" aria-pressed={view==='resources'} style={view==='resources'?buttonStyles.primary:buttonStyles.secondary}
+        <button type="button" aria-pressed={activeView === 'services'} style={activeView === 'services' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('services'); setShowCreate(false); }}>Service plan</button>
+        <button type="button" aria-pressed={activeView === 'roster'} style={activeView === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
+        <button type="button" aria-pressed={activeView==='resources'} style={activeView==='resources'?buttonStyles.primary:buttonStyles.secondary}
           onClick={()=>{setView('resources');setShowCreate(false);}}>Rooms and equipment</button>
+        {givingAllowed&&<button type="button" aria-pressed={activeView==='giving'} style={activeView==='giving'?buttonStyles.primary:buttonStyles.secondary}
+          onClick={()=>{setView('giving');setShowCreate(false);}}>Check a giving deposit</button>}
         <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
       </nav>
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading church records…</p>}
-    {view === 'roster' ? <div style={tiles}>
+    {activeView==='giving' ? <ChurchGivingCountCheck key={tenantId}/> : activeView === 'roster' ? <div style={tiles}>
       <section style={pane}>
         <h3>Teams & volunteers</h3>
         {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId+':volunteer-links'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
@@ -240,7 +245,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Role notes <textarea name="notes" maxLength={300} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add to roster</button>
       </form>}
-    </div> : view==='resources' ? <ChurchResources key={tenantId} tenantId={tenantId} records={records} today={today} canWrite={canWrite}
+    </div> : activeView==='resources' ? <ChurchResources key={tenantId} tenantId={tenantId} records={records} today={today} canWrite={canWrite}
       canManage={canManage} disabled={disabled||!!error} reload={reload} create={create} update={update} run={handle}/> : <>
       <div style={line}>
         <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>

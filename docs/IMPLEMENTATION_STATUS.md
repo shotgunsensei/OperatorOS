@@ -131,6 +131,12 @@ Open Crew across jobs in the Project Control Desk and choose a UTC date. The pri
 
 Signed disposable PostgreSQL 17.12 `node --import tsx --test --test-concurrency=1 test/permit-crew-dispatch-routes.test.ts` passed, including two project sources, midnight boundaries, blocked work, missing worker membership, over-limit refusal and role/tenant isolation. Local Chromium routed 390 px cross-job and original per-job agenda workflows passed (2/2). No migration, provider action or production change.
 
+## 2026-12-18 - Church managers can compare a giving count before deposit handoff
+
+A manager can open Check a giving deposit, enter totals for general and designated giving, and compare them against an independent count. It shows an exact one-cent difference, clears the comparison after edits, and discards inputs when leaving the workspace. It has no donor fields, records no ledger or bank activity, and makes no network or storage writes. It is a count check, not the giving ledger.
+
+A 390 px browser test reproduced the missing manager workflow and then passed blank, exact-cent, below and above, invalid numeric forms, navigation clearing, role refresh and zero-write cases in the real Church Operations component. The fixture is registered in the hosted browser suite. Hosted and live acceptance are separate.
+
 ## 2026-12-18 - HOA confirms the exact internal vendor proposal before showing success
 
 A manager only sees a saved confirmation when the response matches the submitted request, prior proposal, accepted offer, scheduling hold, declared time zone, and local start and end. An ambiguous reply disables submission and asks the manager to reload the current source. It does not retry the write, schedule a visit, or notify anyone. The signed service and database plan are unchanged.
