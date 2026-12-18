@@ -49,7 +49,8 @@ export default function ConsignmentPayoutSubset({tenantId,statements}:{tenantId:
   const matches=preview?.lines.filter(line=>!search.trim()||[line.sku,line.title].some(text=>text.toLowerCase().includes(search.trim().toLowerCase())))??[];
   const matchesSelection=!busy&&!!preview&&preview.selectedIds.length===chosen.length&&chosen.every(ref=>preview.selectedIds.includes(ref.id));
   function change(id:string){controller.current?.abort();setBusy(false);setId(id);setPreview(null);setChosen([]);setError('');setSearch('');}
-  async function check(selection:Ref[]){
+  useEffect(()=>{controller.current?.abort();setBusy(false);},[tenantId,statement?.id,statement?.version]);
+  async function check(selection:Ref[],download=false){
     if(!statement)return;
     controller.current?.abort();
     const ctl=new AbortController();controller.current=ctl;setBusy(true);setError('');
@@ -65,9 +66,31 @@ export default function ConsignmentPayoutSubset({tenantId,statements}:{tenantId:
       if(getActiveTenantId()!==tenantId)throw new Error('The shop changed. Reopen this review.');
       if(!res.ok)throw new Error(typeof value?.error==='string'?value.error:'Could not verify the payout subset.');
       if(!verifies(value,statement,selection,preview))throw new Error('Payout evidence no longer matches this exact statement or selection. Load the current unpaid lines again.');
+      if(download){
+        if(!preview||!selection.length||value.totals.unresolvedCount!==0||value.totals.unreconciledCents!==0||
+          Object.entries(preview.totals).some(([key,total])=>value.totals[key as keyof Preview['totals']]!==total))
+          throw new Error('The totals changed or need finance review.');
+        const clean=(field:string)=>field.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ').trim();
+        const records=value.lines.filter(line=>value.selectedIds.includes(line.id));
+        const content=[
+          'Consignment payout working copy',
+          'Not payout authorization. No payment was recorded or sent.',
+          'Closed period through: '+value.periodThrough,
+          'Selected unpaid shares: '+money(value.totals.selectedCents),
+          'Identified unpaid after selection: '+money(value.totals.leftCents),
+          '',
+          ...records.map(line=>clean(line.sku)+' · '+clean(line.title)+' · '+money(line.shareCents)),
+          '',
+          'Recheck unpaid status before acting.',
+        ].join('\n');
+        const href=URL.createObjectURL(new Blob([content],{type:'text/plain;charset=utf-8'}));
+        const link=document.createElement('a');link.href=href;link.download='consignment-payout-working-copy.txt';
+        link.click();window.setTimeout(()=>URL.revokeObjectURL(href),1000);
+      }
       setPreview(value);
     }catch(e){if(!ctl.signal.aborted){
-      setPreview(null);setChosen([]);setError(e instanceof Error?e.message:'Could not verify the payout subset.');
+      setPreview(null);setChosen([]);const detail=e instanceof Error?e.message:'Could not verify the payout subset.';
+      setError(download?'No file downloaded. '+detail:detail);
     }}finally{if(!ctl.signal.aborted)setBusy(false);}
   }
   function load(e:FormEvent<HTMLFormElement>){e.preventDefault();setChosen([]);void check([]);}
@@ -94,6 +117,8 @@ export default function ConsignmentPayoutSubset({tenantId,statements}:{tenantId:
       </label>)}
       {matches.length>80&&<p>Showing first 80 matches; find another item by title or SKU.</p>}
       <button type="button" style={buttonStyles.secondary} disabled={busy||!chosen.length&&matchesSelection} onClick={()=>void check(chosen)}>Verify selected unpaid shares ({chosen.length}/24)</button>
+      {matchesSelection&&chosen.length>0&&preview.totals.unresolvedCount===0&&preview.totals.unreconciledCents===0&&
+        <button type="button" style={buttonStyles.secondary} onClick={()=>void check(chosen,true)}>Download verified payout working copy</button>}
       {!matchesSelection?<p>Verify the current selection before relying on selected and remaining totals.</p>:
        <ul>
         <li>Archived closing payable: {money(preview.totals.closingCents)}</li>
