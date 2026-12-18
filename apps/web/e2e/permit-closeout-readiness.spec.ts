@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 const web = resolve(import.meta.dirname, '..');
@@ -75,6 +76,26 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
   await expect(blockers.nth(1)).toContainText('Accept the exact punch proof.');
   await blockers.nth(1).getByRole('button',{name:'Open Repair north bracket'}).click();
   await expect(page.locator('#opened')).toHaveText('["field_punch","punch-two",2]');
+  const handoff=section.getByRole('button',{name:'Download field blocker handoff'});
+  await expect(handoff).toBeVisible({timeout:1500});
+  let downloaded=0;
+  page.on('download',()=>downloaded++);
+  const [file]=await Promise.all([page.waitForEvent('download'),handoff.click()]);
+  expect(file.suggestedFilename()).toBe('internal-closeout-blockers.txt');
+  const content=await readFile((await file.path())!,'utf8');
+  expect(content).toContain('2 blocked · 2 ready');
+  expect(content).toContain('Permit record: 1');
+  expect(content).toContain('Punch item: 1');
+  expect(content).toContain('Project record v4');
+  expect(content).toContain('No sign-off or authority approval');
+  expect(content).not.toMatch(/permit-one|punch-two|north bracket|synthetic-closeout|Resolve the permit/i);
+  ready=true;
+  await handoff.click();
+  await expect(section.getByRole('alert')).toContainText('No file was downloaded.');
+  expect(downloaded).toBe(1);
+  await expect(handoff).toHaveCount(0);
+  ready=false;
+  await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
   await section.getByText('Ready internal requirements').click();
   await expect(section.getByText('Recorded turnover',{exact:true})).toBeVisible();
   ready = true;

@@ -32,6 +32,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
   const [queue,setQueue]=useState<{eventId:string;eventVersion:number;rows:Registration[]}|null>(null);
   const [confirm,setConfirm]=useState('');
   const [capacityReview,setCapacityReview]=useState<{id:string;version:number;requestId:string}|null>(null);
+  const [closeReview,setCloseReview]=useState<{tenantId:string;id:string;version:number;status:'draft'|'open'}|null>(null);
   const [queueWorking,setQueueWorking]=useState(false);
   const busy=useRef(false);
   const events=records.filter(row=>row.kind==='church_free_event');
@@ -77,7 +78,10 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       <label>Seat capacity <input name="capacity" type="number" min={1} max={200} required/></label>
       <button type="submit" disabled={disabled}>Save private event draft</button>
     </form>
-    {events.map(row=><article key={row.id} aria-label={row.title}>
+    {events.map(row=>{
+      const reviewing=closeReview?.id===row.id&&closeReview.tenantId===tenantId;
+      const closeCurrent=reviewing&&row.tenantId===tenantId&&row.version===closeReview.version&&row.status===closeReview.status;
+      return <article key={row.id} aria-label={row.title}>
       <h4>{row.title}</h4><p>{String(row.data.date)} at {String(row.data.time)} · {String(row.data.location)} · {String(row.data.capacity)} seats · {row.status}</p>
       {row.status==='draft'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'open'}))}>Open to signed-in organization members</button>}
       {row.status==='open'&&Number(row.data.capacity)<200&&capacityReview?.id!==row.id&&
@@ -97,7 +101,27 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
         <button type="submit" disabled={disabled||queueWorking||capacityReview.version!==row.version}>Confirm registration limit increase</button>
         <button type="button" disabled={queueWorking} onClick={()=>setCapacityReview(null)}>Keep current limit</button>
       </form>}
-      {row.status!=='closed'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'closed'}))}>Close registration</button>}
+      {(row.status==='draft'||row.status==='open')&&row.tenantId===tenantId&&!reviewing&&
+        <button type="button" disabled={disabled||queueWorking} onClick={()=>{
+          if(getActiveTenantId()!==tenantId||!Number.isSafeInteger(row.version)||row.version<1||
+            (row.status!=='draft'&&row.status!=='open'))return;
+          setCloseReview({tenantId,id:row.id,version:row.version,status:row.status});
+        }}>Review registration close</button>}
+      {reviewing&&<section aria-label="Review exact registration close">
+        {closeCurrent?<p>Close {row.title} on {String(row.data.date)} at {String(row.data.time)} · {String(row.data.location)}?
+          Registration cannot be reopened. Existing records are kept. No message is sent.</p>:
+          <p role="status">This event changed. Cancel this review and review the current event before closing.</p>}
+        <button type="button" disabled={disabled||queueWorking||!closeCurrent} onClick={()=>{
+          if(disabled||busy.current||!closeCurrent)return;
+          setCloseReview(null);
+          if(getActiveTenantId()!==tenantId)return;
+          void transact(async()=>{
+            await update(row,{status:'closed'},saved=>saved.tenantId===tenantId&&saved.id===row.id&&
+              saved.kind===row.kind&&saved.status==='closed'&&saved.version===row.version+1);
+          });
+        }}>Confirm registration close</button>
+        <button type="button" disabled={queueWorking} onClick={()=>setCloseReview(null)}>Cancel close review</button>
+      </section>}
       {row.status!=='draft'&&<button type="button" disabled={disabled||queueWorking} onClick={()=>void transact(()=>refresh(row.id))}>Load coordinator queue</button>}
       {row.status!=='draft'&&<ChurchFreeEventReadiness key={'readiness:'+tenantId+':'+row.id+':'+row.version}
         tenantId={tenantId} event={row} records={records} disabled={disabled}/>}
@@ -123,7 +147,8 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
           </section>}
         </li>)}</ul>
       </section>}
-    </article>)}
+    </article>;
+    })}
   </details>;
 }
 

@@ -147,6 +147,7 @@ export default function PulseDeskShell({ routePath }: PulseDeskShellProps) {
           ? 'A workspace manager must review intake and connected-service setup.'
           : undefined}
       pageHeaderTestId="pulsedesk-module-header"
+      ecosystemHeader={<style>{pulseDeskFirstPaintCss}</style>}
       mobileNavigation="drawer"
       collapsibleNavigation
       workflow={<CoreSuiteJourney moduleId="pulsedesk" path={route.canonicalPath} hrefFor={hrefFor} />}
@@ -224,9 +225,14 @@ function SettingsRow({ label, value }: { label: string; value: string }) {
   return <div className="pulsedesk-settings-row"><strong>{label}</strong><span>{value}</span></div>;
 }
 
-const pulseDeskRouteCss = `
+// ModuleApplicationShell only mounts route children after access resolves.
+// Keep the shell's sizing rules on the first paint to avoid reflowing navigation.
+const pulseDeskFirstPaintCss = `
   [data-testid="pulsedesk-module-shell"] { box-sizing:border-box; width:100%; min-width:0; color-scheme:dark; }
   [data-testid="pulsedesk-module-shell"] *,[data-testid="pulsedesk-module-shell"] *:before,[data-testid="pulsedesk-module-shell"] *:after { box-sizing:border-box; min-width:0; }
+`;
+
+const pulseDeskRouteCss = `
   [data-testid="pulsedesk-module-shell"]:before { content:""; position:fixed; inset:0; pointer-events:none; z-index:-1; background:radial-gradient(circle at 10% -4%,rgba(56,189,248,.18),transparent 31rem),radial-gradient(circle at 90% 4%,rgba(74,222,128,.07),transparent 27rem); }
   .pulsedesk-brand { display:flex; align-items:center; gap:10px; color:#eaf4ff; text-decoration:none; }
   .pulsedesk-brand>span { width:40px; height:40px; display:grid; place-items:center; color:#4ade80; border:1px solid rgba(56,189,248,.42); border-radius:10px; background:#0b2232; }

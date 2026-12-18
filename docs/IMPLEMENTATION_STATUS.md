@@ -1,3 +1,8 @@
+## 2026-12-17 - Distinguish same-name pets when adding them to class
+
+- Class registration, waitlist and drop-in choices use the recorded household for same-name pets. If the loaded records still cannot distinguish a pet's household, that selection is disabled. Unique labels stay unchanged. Class and waitlist authority remains server-side.
+- Evidence: Chromium 390px `pet-elapsed-offer-shortcut.spec.ts` 1/1 via `playwright test --config playwright.pet-class-identity.config.ts` using the component fixture, Web TypeScript `tsc --noEmit`, and `git diff --check`. The fixture proves the selected same-name pet's exact registration payload, not server persistence; it retains the prior no-write offer and deadline assertions. No migration, provider action, or deployment.
+
 ## 2026-12-17 - Module messaging, Secondary Modules, and Lunch Break links
 
 - TechDeck and TradeFlowKit place the existing organization Messages control in each workspace header, with a visible mobile label and one instance per route. Existing session, tenant isolation, destination, and messaging services are unchanged.
@@ -7740,3 +7745,13 @@ The register cannot hold a short ticket or start another item while an option or
 ## 2026-12-14 - Pet dispatch reports keep the selected booking revision
 
 The general dispatch desk now pins the visit revision the manager selected and sends it to the existing server guard. A changed or unavailable selection clears the visit choice so a manager can review the current appointment before reporting. Six routed phone dispatch cases passed, including the original missing-version regression and a changed time with no write before reselection. No booking change, messaging, charging, or live rollout.
+
+## 2026-12-17 - Confirm the exact Church Ops registration close
+
+- The coordinator reviews the named event, date and location before terminal closure. Changed versions or a different organization cannot submit from that review. Cancelling does not write. The existing server rules, observed attendance and registration history are unchanged.
+- Evidence: phone Chromium `church-free-events.spec.ts` 3/3 with the local `playwright.church-close.config.ts` and Chromium 149.0.7827.0. The new test first failed on the missing review, then verified the only write was to the selected current South Hall event after cancellation, a revised event, and a changed organization were tried. Existing member waitlist and coordinator stale-removal checks passed. Hosted verification pending.
+
+## 2026-12-17 - Keep PulseDesk navigation stable at first paint
+
+- PulseDesk sizing rules now render before the workspace finishes loading. The same phone header, breadcrumbs and navigation controls no longer wrap into a second row and then move back as access loads. The signed workflow and visual/performance budgets are unchanged.
+- Evidence: GitHub #440 failed Phase 39 twice with PulseDesk mobile CLS 0.225 against the 0.10 budget. The new 390px component fixture reproduces the 58-pixel header shift on the prior tree and passes with stable positions on the fix. The six industry tests and new regression passed together, 24/24. Web types, scoped ESLint and diff checks passed. Hosted release gate pending.
