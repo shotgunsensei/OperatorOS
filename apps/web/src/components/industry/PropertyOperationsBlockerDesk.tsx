@@ -23,7 +23,10 @@ function retainedClearance(desk:Desk,row:Receipt|undefined,basis:Witness){
 }
 class UnverifiedBlockerReceipt extends Error {}
 
-export default function PropertyOperationsBlockerDesk({tenantId,unitId,workId}:Props){
+export default function PropertyOperationsBlockerDesk(props:Props){
+ return <ScopedBlockerDesk key={JSON.stringify([props.tenantId,props.unitId,props.workId])} {...props}/>;
+}
+function ScopedBlockerDesk({tenantId,unitId,workId}:Props){
  const root='/api/modules/hoa-property-management/operations-blockers/'+encodeURIComponent(unitId)+'/orders/'+encodeURIComponent(workId);
  const [desk,setDesk]=useState<Desk|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const active=useRef<AbortController|null>(null),pending=useRef<{id:string;key:string}|null>(null);
@@ -38,6 +41,7 @@ export default function PropertyOperationsBlockerDesk({tenantId,unitId,workId}:P
  }
  async function run(path?:string,body?:unknown,message?:string,witness?:Witness){
   active.current?.abort();const c=new AbortController();active.current=c;setBusy(true);setError('');setNotice('');
+  if(!path)setDesk(null);
   try{
    let written:Receipt|undefined,recoverFiling=false,recoverClearance=false;
    if(path){
@@ -51,9 +55,11 @@ export default function PropertyOperationsBlockerDesk({tenantId,unitId,workId}:P
      recoverFiling=!witness.clearing;
     }
    }
-   const snapshot=await request<Desk>(c.signal);
+   const snapshot=await request<Desk>(AbortSignal.any([c.signal,AbortSignal.timeout(12_000)]));
    if(c.signal.aborted)return;
    if(getActiveTenantId()!==tenantId)throw 403;
+   if(!snapshot||!Array.isArray(snapshot.history)||typeof snapshot.canRecord!=='boolean'||typeof snapshot.canClear!=='boolean')
+    throw new Error('Blocker evidence response unavailable.');
    if(witness){
     const history=Array.isArray(snapshot?.history)?snapshot.history.filter(row=>row?.id===witness.id):[];
     const persisted=history.length===1?history[0]:undefined;
@@ -71,6 +77,7 @@ export default function PropertyOperationsBlockerDesk({tenantId,unitId,workId}:P
   }catch(status){
    if(c.signal.aborted)return;
    if(status===401||status===403||status===404){setDesk(null);pending.current=null;}
+   else if(!path){setDesk(null);setError('Could not load current blocker evidence. Refresh to try again.');}
    else if(status===409){setError('The exact work order version changed or already has a record. Refresh evidence.');}
    else if(status instanceof UnverifiedBlockerReceipt)setError('Could not verify the exact blocker receipt. Retry the same action or refresh.');
    else if(path)setError('Could not confirm the change. Retry the exact action or refresh.');
@@ -94,7 +101,14 @@ export default function PropertyOperationsBlockerDesk({tenantId,unitId,workId}:P
   void run('/events/'+id+'/clear',{receiptHash,independentEvidenceConfirmed:true},
    'Independent clearance recorded. The work order did not change.',{id,workVersion,sourceDigest,kind,receiptHash,clearing:true});
  }
- if(!desk)return null;
+ if(!desk){
+  if(!busy&&!error)return null;
+  return <section aria-label="Private work order blocker evidence" style={{display:'grid',gap:8,minWidth:0}}>
+   <h3>Private work order blocker evidence</h3>
+   {busy?<p role="status">Loading current blocker evidence…</p>:<p role="alert">{error}</p>}
+   <div><button type="button" disabled={busy} onClick={()=>void run()}>Refresh blocker evidence</button></div>
+  </section>;
+ }
  return <section aria-label="Private work order blocker evidence" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <h3>Private work order blocker evidence</h3>
   <p>Internal evidence only. This does not alter assignments, scheduling, access, or work acceptance.</p>
