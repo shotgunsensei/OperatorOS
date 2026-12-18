@@ -30,7 +30,7 @@ test('rescan changes status, queues a unique scan, and audits within one transac
     assert.deepEqual(await requestAttachmentRescan(input, undefined, database as never), { attachmentId: input.attachmentId, scanStatus: 'pending' });
     assert.equal(transactions, 1);
     assert.match(queries[0].sql, /tenant_id = \$\d+[\s\S]*module_id = \$\d+[\s\S]*deleted_at IS NULL[\s\S]*scan_status IN \('unavailable', 'error'\)/);
-    assert.deepEqual(queries[0].params, [input.attachmentId, input.tenantId, input.moduleId]);
+    assert.deepEqual(queries[0].params, [input.attachmentId, input.tenantId, input.moduleId, 'construction_correction_attachment_v1']);
     assert.match(queries[1].sql, /INSERT INTO shared_jobs/);
     assert.ok(queries[1].params.includes(`rescan:${input.attachmentId}:4`));
     assert.equal(audits[0].tenantId, input.tenantId);

@@ -7750,3 +7750,8 @@ The general dispatch desk now pins the visit revision the manager selected and s
 
 - The coordinator reviews the named event, date and location before terminal closure. Changed versions or a different organization cannot submit from that review. Cancelling does not write. The existing server rules, observed attendance and registration history are unchanged.
 - Evidence: phone Chromium `church-free-events.spec.ts` 3/3 with the local `playwright.church-close.config.ts` and Chromium 149.0.7827.0. The new test first failed on the missing review, then verified the only write was to the selected current South Hall event after cancellation, a revised event, and a changed organization were tried. Existing member waitlist and coordinator stale-removal checks passed. Hosted verification pending.
+
+## 2026-12-17 - Reserve correction file custody outside generic attachment access
+
+- Generic create, list, content, soft delete, rescan, grant issuance and grant consumption exclude one reserved native correction attachment type. Ordinary module attachment rules remain unchanged. No upload route, private writer, scanner rollout, data retention policy, or file access is enabled.
+- Evidence: `node --import tsx --test apps/api/test/restricted-correction-attachments.test.ts apps/api/test/attachment-rescan.test.ts` 7/7 on query fixtures, including red-to-green new scope checks; API TypeScript, scoped ESLint, and diff checks passed. A signed disposable PostgreSQL proof remains required before offering native correction upload.

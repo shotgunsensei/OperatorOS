@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { getSharedProviderStatuses } from './shared-provider-adapters.js';
 import { getSharedSecretVaultReadiness, storeEncryptedSecretReference } from './shared-secret-vault.js';
-import { getAttachmentContent, getAttachmentServiceStatus } from './shared-attachments.js';
+import { getAttachmentContent, getAttachmentServiceStatus, RESERVED_CORRECTION_ATTACHMENT_TYPE } from './shared-attachments.js';
 import { getSharedServiceQueueHealth, getSharedServiceWorkerStatus } from './shared-service-worker.js';
 import { sanitizeSharedMetadata } from './shared-service-safety.js';
 import { enqueueSharedJob } from './shared-background-jobs.js';
@@ -25,6 +25,7 @@ export async function requestAttachmentRescan(input: {
       UPDATE shared_attachments SET scan_status = 'pending', version = version + 1, updated_at = NOW()
       WHERE id = ${input.attachmentId} AND tenant_id = ${input.tenantId}
         AND module_id = ${input.moduleId} AND deleted_at IS NULL
+        AND object_type <> ${RESERVED_CORRECTION_ATTACHMENT_TYPE}
         AND scan_status IN ('unavailable', 'error')
       RETURNING id, version
     `);
@@ -196,7 +197,7 @@ export async function getSharedPlatformOverview(tenantId: string) {
     getSharedServiceQueueHealth(tenantId),
     db.execute(sql`
       SELECT
-        (SELECT COUNT(*)::int FROM shared_attachments WHERE tenant_id = ${tenantId} AND scan_status IN ('pending','unavailable','infected','error') AND deleted_at IS NULL) AS quarantined_attachments,
+        (SELECT COUNT(*)::int FROM shared_attachments WHERE tenant_id = ${tenantId} AND scan_status IN ('pending','unavailable','infected','error') AND deleted_at IS NULL AND object_type <> ${RESERVED_CORRECTION_ATTACHMENT_TYPE}) AS quarantined_attachments,
         (SELECT COUNT(*)::int FROM shared_service_identities WHERE tenant_id = ${tenantId} AND status = 'active') AS service_identities,
         (SELECT COUNT(*)::int FROM shared_api_tokens WHERE tenant_id = ${tenantId} AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())) AS active_api_tokens,
         (SELECT COUNT(*)::int FROM shared_webhook_endpoints WHERE tenant_id = ${tenantId} AND enabled = TRUE AND archived_at IS NULL) AS webhook_endpoints,
@@ -219,7 +220,7 @@ export async function listSharedPlatformOperations(input: { tenantId: string; li
   const limit = Math.max(1, Math.min(100, input.limit ?? 50));
   const [jobs, attachments, webhooks, exports, tokens, usage] = await Promise.all([
     executor.execute(sql`SELECT id, module_id, handler_key, status, attempt_count, max_attempts, last_error_code, run_at, created_at FROM shared_jobs WHERE tenant_id = ${input.tenantId} ORDER BY created_at DESC LIMIT ${limit}`),
-    executor.execute(sql`SELECT id, module_id, original_name, detected_mime_type, size_bytes, scan_status, retention_until, created_at FROM shared_attachments WHERE tenant_id = ${input.tenantId} AND deleted_at IS NULL ORDER BY created_at DESC LIMIT ${limit}`),
+    executor.execute(sql`SELECT id, module_id, original_name, detected_mime_type, size_bytes, scan_status, retention_until, created_at FROM shared_attachments WHERE tenant_id = ${input.tenantId} AND deleted_at IS NULL AND object_type <> ${RESERVED_CORRECTION_ATTACHMENT_TYPE} ORDER BY created_at DESC LIMIT ${limit}`),
     executor.execute(sql`SELECT delivery.id, delivery.module_id, endpoint.name AS endpoint_name, delivery.event_type, delivery.status, delivery.attempt_count, delivery.last_error_code, delivery.created_at FROM shared_webhook_deliveries delivery JOIN shared_webhook_endpoints endpoint ON endpoint.tenant_id = delivery.tenant_id AND endpoint.id = delivery.endpoint_id WHERE delivery.tenant_id = ${input.tenantId} ORDER BY delivery.created_at DESC LIMIT ${limit}`),
     executor.execute(sql`SELECT id, module_id, export_type, format, status, result_attachment_id, last_error_code, created_at, completed_at, expires_at FROM shared_exports WHERE tenant_id = ${input.tenantId} ORDER BY created_at DESC LIMIT ${limit}`),
     executor.execute(sql`SELECT token.id, token.service_identity_id, identity.name AS identity_name, token.name, token.token_prefix, token.scopes_json, token.expires_at, token.last_used_at, token.revoked_at, token.created_at FROM shared_api_tokens token JOIN shared_service_identities identity ON identity.tenant_id = token.tenant_id AND identity.id = token.service_identity_id WHERE token.tenant_id = ${input.tenantId} ORDER BY token.created_at DESC LIMIT ${limit}`),
@@ -441,6 +442,7 @@ export async function createAttachmentDownloadGrant(input: {
     FROM shared_attachments attachment
     WHERE attachment.tenant_id = ${input.tenantId} AND attachment.module_id = ${input.moduleId}
       AND attachment.id = ${input.attachmentId} AND attachment.deleted_at IS NULL
+      AND attachment.object_type <> ${RESERVED_CORRECTION_ATTACHMENT_TYPE}
       AND attachment.scan_status IN ('clean','unavailable')
     RETURNING id, expires_at, max_uses
   `);
@@ -448,13 +450,21 @@ export async function createAttachmentDownloadGrant(input: {
   return { token, ...result.rows[0] };
 }
 
-export async function consumeAttachmentDownloadGrant(token: string) {
+export async function consumeAttachmentDownloadGrant(
+  token: string,
+  database: Pick<typeof db,'transaction'> = db,
+) {
   const tokenHash = createHash('sha256').update(token).digest('hex');
-  const grant = await db.transaction(async tx => {
+  const grant = await database.transaction(async tx => {
     const result = await tx.execute(sql`
-      UPDATE shared_download_grants SET use_count = use_count + 1
-      WHERE token_hash = ${tokenHash} AND revoked_at IS NULL AND expires_at > NOW() AND use_count < max_uses
-      RETURNING tenant_id, module_id, attachment_id
+      UPDATE shared_download_grants grant_row SET use_count = grant_row.use_count + 1
+      FROM shared_attachments attachment
+      WHERE grant_row.token_hash = ${tokenHash}
+        AND grant_row.revoked_at IS NULL AND grant_row.expires_at > NOW() AND grant_row.use_count < grant_row.max_uses
+        AND attachment.id = grant_row.attachment_id AND attachment.tenant_id = grant_row.tenant_id
+        AND attachment.module_id = grant_row.module_id AND attachment.deleted_at IS NULL
+        AND attachment.object_type <> ${RESERVED_CORRECTION_ATTACHMENT_TYPE}
+      RETURNING grant_row.tenant_id, grant_row.module_id, grant_row.attachment_id
     `);
     return result.rows[0] as any;
   });
