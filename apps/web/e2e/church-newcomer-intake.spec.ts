@@ -8,7 +8,7 @@ const {build}=require('esbuild') as typeof import('esbuild');
 
 type Followup={id:string;reference:string;alias:string|null;status:string;version:number;visitDate:string;due:string;contact:string};
 const singleTask:Followup={id:'task',reference:'VC-2DQ31E',alias:null,status:'assigned',version:2,visitDate:'2027-12-05',due:'2027-12-06',contact:'opted-out'};
-async function openFixture(page:Page,tasks:Followup[]){
+async function openFixture(page:Page,tasks:Followup[],fault?:'mismatch'|'lost-before-save'|'no-longer-assigned'){
   const origin='http://127.0.0.1:41899',tenant='church-newcomer-tenant',path='/api/modules/church-ops/industry-operations/newcomer-followups';
   const actions:unknown[]=[];
   const task=tasks[0];
@@ -26,10 +26,12 @@ async function openFixture(page:Page,tasks:Followup[]){
     const url=new URL(route.request().url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
-    if(url.pathname===path){reads++;return route.fulfill({json:{tasks}});}
+    if(url.pathname===path){reads++;return route.fulfill({json:{tasks:fault==='no-longer-assigned'&&reads>1?[]:tasks}});}
     if(url.pathname===path+'/task/action'){
       const body=route.request().postDataJSON();actions.push(body);
+      if(actions.length===1&&(fault==='lost-before-save'||fault==='no-longer-assigned'))return route.abort('connectionreset');
       task.status=body.action==='acknowledge'?'acknowledged':'completed';task.version++;
+      if(actions.length===1&&fault==='mismatch')return route.fulfill({json:{task:{...task,contact:'not-recorded'}}});
       return route.fulfill({json:{task}});
     }
     return route.abort();
@@ -86,4 +88,32 @@ test('Phone owner filters dated internal follow-ups without writing or weakening
   expect(readCount()).toBe(1);
   expect(actions).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+
+for(const fault of ['mismatch','lost-before-save','no-longer-assigned'] as const)test('Phone owner checks the exact internal follow-up before repeating an action: '+fault,async({page})=>{
+  const {actions,readCount}=await openFixture(page,[{...singleTask}],fault);
+  const review=page.getByRole('region',{name:'Confirm internal follow-up action'});
+  await page.getByRole('button',{name:'Review task acknowledgement'}).click();
+  await review.getByRole('button',{name:'Confirm acknowledge'}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm this exact follow-up action.',{timeout:2500});
+  await expect(page.getByText('Internal task acknowledged.')).toHaveCount(0);
+  await expect(review.getByRole('button',{name:'Confirm acknowledge'})).toHaveCount(0);
+  await review.getByRole('button',{name:'Check saved follow-up'}).click();
+  expect(readCount()).toBe(2);
+  expect(actions).toHaveLength(1);
+  if(fault==='no-longer-assigned'){
+    await expect(page.getByRole('alert')).toContainText('This follow-up changed or is no longer assigned to you.');
+    await expect(page.getByRole('heading',{name:singleTask.reference,exact:true})).toHaveCount(0);
+    await expect(review).toHaveCount(0);
+    return;
+  }
+  if(fault==='lost-before-save'){
+    await expect(review.getByText('The follow-up is unchanged. You can retry the original action.')).toBeVisible();
+    await review.getByRole('button',{name:'Confirm acknowledge'}).click();
+    expect(actions).toEqual([{action:'acknowledge',expectedVersion:2},{action:'acknowledge',expectedVersion:2}]);
+  }
+  await expect(page.getByRole('status')).toHaveText('Internal task acknowledged.');
+  await expect(page.getByText('Explicit opt-out: do not contact.',{exact:true})).toBeVisible();
+  await expect(review).toHaveCount(0);
 });

@@ -8,6 +8,13 @@ type W=ReturnType<typeof useIndustryRecords>;
 const base='/api/modules/church-ops/industry-operations/newcomer-followups';
 type Task={id:string;reference:string;alias:string|null;version:number;status:string;visitDate:string;due:string;contact:string};
 type DueFilter='all'|'overdue'|'today';
+type Review={row:Task;action:'acknowledge'|'complete'};
+const nextStatus=(review:Review)=>review.action==='acknowledge'?'acknowledged':'completed';
+const sameTask=(current:Task|undefined,before:Task)=>!!current&&
+  (['id','reference','alias','visitDate','due','contact'] as const).every(key=>current[key]===before[key]);
+function exactAction(current:Task|undefined,review:Review):boolean{
+  return !!current&&sameTask(current,review.row)&&current.version===review.row.version+1&&current.status===nextStatus(review);
+}
 function exactDate(value:string):boolean{
   if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
   const parsed=new Date(value+'T00:00:00Z');
@@ -19,6 +26,7 @@ async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
     headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
   if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reload before continuing.');
   const result=await response.json();
+  if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reload before continuing.');
   if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
@@ -112,14 +120,15 @@ export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,upda
 export default function ChurchNewcomerOwner(){
   const [tenant,setTenant]=useState(''),[rows,setRows]=useState<Task[]|null>(null);
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
-  const [review,setReview]=useState<{row:Task;action:'acknowledge'|'complete'}|null>(null);
+  const [review,setReview]=useState<Review|null>(null);
+  const [recovery,setRecovery]=useState<'check'|'unchanged'|null>(null);
   const [filter,setFilter]=useState<DueFilter>('all'),[loadedOn,setLoadedOn]=useState('');
   const filterId=useId();
   const busy=useRef(false);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
-      setTenant('');setRows(null);setReview(null);setFilter('all');setLoadedOn('');setMessage('');setError('Organization changed. Load follow-ups again.');
+      setTenant('');setRows(null);setReview(null);setRecovery(null);setFilter('all');setLoadedOn('');setMessage('');setError('Organization changed. Load follow-ups again.');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -138,6 +147,40 @@ export default function ChurchNewcomerOwner(){
     if(active!==tenant)setFilter('all');
     setLoadedOn(new Date().toISOString().slice(0,10));
     setTenant(active);setRows(result.tasks);
+  }
+  function confirmSaved(saved:Task,attempt:Review){
+    setRows(previous=>previous?.map(row=>row.id===attempt.row.id?saved:row)??null);
+    setMessage('Internal task '+nextStatus(attempt)+'.');setReview(null);setRecovery(null);
+  }
+  async function submit(attempt:Review){
+    setMessage('');
+    try{
+      const result=await api<{task:Task}>(tenant,'/'+attempt.row.id+'/action',{action:attempt.action,expectedVersion:attempt.row.version});
+      if(!exactAction(result.task,attempt))throw new Error();
+      confirmSaved(result.task,attempt);
+    }catch{
+      if(getActiveTenantId()===tenant){
+        setRecovery('check');
+        throw new Error('Could not confirm this exact follow-up action. Check the saved follow-up before trying again.');
+      }
+    }
+  }
+  async function checkSaved(attempt:Review){
+    setMessage('');setRows(null);
+    const result=await api<{tasks:Task[]}>(tenant,'');
+    if(!Array.isArray(result.tasks))throw new Error('Could not check the saved follow-up.');
+    const matches=result.tasks.filter(row=>row.id===attempt.row.id);
+    const current=matches.length===1?matches[0]:undefined;
+    setRows(result.tasks);
+    setLoadedOn(new Date().toISOString().slice(0,10));
+    if(exactAction(current,attempt)){
+      setMessage('Internal task '+nextStatus(attempt)+'.');setReview(null);setRecovery(null);
+    }else if(current&&sameTask(current,attempt.row)&&current.version===attempt.row.version&&current.status===attempt.row.status){
+      setRecovery('unchanged');
+    }else{
+      setReview(null);setRecovery(null);
+      throw new Error('This follow-up changed or is no longer assigned to you. No action was repeated.');
+    }
   }
   const visibleRows=filter==='all'?rows:rows?.filter(row=>{
     if(!loadedOn||!['assigned','acknowledged'].includes(row.status)||!exactDate(row.due))return false;
@@ -159,18 +202,16 @@ export default function ChurchNewcomerOwner(){
       <h2>{row.reference}{row.alias?' · '+row.alias:''}</h2>
       <p>Intake {row.visitDate} · Due {row.due} · {row.status}</p>
       <p>{row.contact==='opted-out'?'Explicit opt-out: do not contact.':'No outreach permission recorded.'}</p>
-      {row.status!=='completed'&&<button type="button" disabled={working||!!review} onClick={()=>setReview({
+      {row.status!=='completed'&&<button type="button" disabled={working||!!review} onClick={()=>{setRecovery(null);setMessage('');setReview({
         row,action:row.status==='assigned'?'acknowledge':'complete',
-      })}>{row.status==='assigned'?'Review task acknowledgement':'Review internal task completion'}</button>}
+      });}}>{row.status==='assigned'?'Review task acknowledgement':'Review internal task completion'}</button>}
     </article>)}
     {review&&<section aria-label="Confirm internal follow-up action">
       <p>This records an internal workflow step only. No message is sent.</p>
-      <button type="button" disabled={working} onClick={()=>void run(async()=>{
-        const result=await api<{task:Task}>(tenant,'/'+review.row.id+'/action',{action:review.action,expectedVersion:review.row.version});
-        setRows(previous=>previous?.map(row=>row.id===result.task.id?result.task:row)??null);
-        setMessage('Internal task '+result.task.status+'.');setReview(null);
-      })}>Confirm {review.action}</button>
-      <button type="button" disabled={working} onClick={()=>setReview(null)}>Go back</button>
+      {recovery==='unchanged'&&<p>The follow-up is unchanged. You can retry the original action.</p>}
+      {recovery==='check'?<button type="button" disabled={working} onClick={()=>void run(()=>checkSaved(review))}>Check saved follow-up</button>:
+        <button type="button" disabled={working} onClick={()=>void run(()=>submit(review))}>Confirm {review.action}</button>}
+      <button type="button" disabled={working} onClick={()=>{if(recovery==='check')setRows(null);setReview(null);setRecovery(null);setError('');}}>Go back</button>
     </section>}
   </main>;
 }
