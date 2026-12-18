@@ -3623,10 +3623,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<{drawers:FoodStopLedgerDrawer[];nextCursor:string|null}>(tenant,
       '/stop-ledgers/'+encodeURIComponent(stop)+'/candidates'+registerParams(after)),
   allocateStopDrawer:(tenant:string,stop:string,drawer:string,id:string,command:{action:'link'|'unlink';revision:number;reason:string})=>
-    foodRegisterFetch<{id:string;revision:number}>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/drawers/'+
+    foodRegisterFetch<{id:string;revision:number;stopId:string;drawerId:string;action:'link'|'unlink';reason:string;recordedAt:string}>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/drawers/'+
       encodeURIComponent(drawer)+'/'+encodeURIComponent(id),'PUT',command),
   confirmStopLedger:(tenant:string,stop:string,id:string,command:{basisDigest:string;allCashDrawers:true;reason:string})=>
-    foodRegisterFetch<{id:string;contributionCents:number}>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/reviews/'+
+    foodRegisterFetch<{id:string;basisDigest:string;contributionCents:number;reviewedAt:string}>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/reviews/'+
       encodeURIComponent(id),'PUT',command),
   stockSaleUsage:(tenant:string,station:string,after?:string,outcome?:'exceptions')=>{
     const query=new URLSearchParams();
