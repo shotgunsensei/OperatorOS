@@ -945,8 +945,14 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {keypadEnabled&&<p id={quickPickHint} style={{margin:0}}>With a keyboard, type a quick pick number or letter here and press Enter.</p>}
       {quickPickStatus&&<p role="status" style={{margin:0}}>{quickPickStatus}</p>}
       {availableOnly&&<p style={{margin:0}}>Hides items marked sold out. It doesn’t change your ticket.</p>}
-      {!sorted.length&&<p>{availableOnly?(quickPicksOnly?'No available quick picks match.':'No available menu items match.'):
-        quickPicksOnly?'No matching quick picks. Show all items to search the full menu.':'No matching items.'}</p>}
+      {!sorted.length&&<div style={{display:'grid',gap:8,justifyItems:'start'}}>
+        <p style={{margin:0}}>{availableOnly?(quickPicksOnly?'No available quick picks match.':'No available menu items match.'):
+          quickPicksOnly?'No matching quick picks. Show all items to search the full menu.':'No matching items.'}</p>
+        {(term||quickPicksOnly||availableOnly)&&<button type="button" style={{...button,minHeight:44}} onClick={()=>{
+          setSearch('');setQuickPickMenu(null);setAvailableMenu(null);setQuickPickStatus('');
+          searchBox.current?.focus();
+        }}>Reset menu filters</button>}
+      </div>}
       <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}}
         aria-label={item.quickPickBadge?['Quick pick '+quickPickName(item.quickPickBadge),item.name,
           soldOut.has(item.id)?'Sold out':null,(item.variants.length>1?'From ':'')+usd(Math.min(...item.variants.map(v=>v.priceCents)))].filter(Boolean).join(' · '):undefined}
