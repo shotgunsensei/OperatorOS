@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
-import { getMaxAttachmentBytes, postgresAttachmentStorage, RESERVED_CORRECTION_ATTACHMENT_TYPE } from '../shared-attachments.js';
+import { detectAttachmentMimeType, getMaxAttachmentBytes, postgresAttachmentStorage, RESERVED_CORRECTION_ATTACHMENT_TYPE } from '../shared-attachments.js';
 import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
 
 const slug='permit-warranty';
@@ -105,6 +105,79 @@ export async function readWorkerCorrectionAttachment(s: WorkerAttachmentScope) {
   const { content, sha256 } = result.rows[0];
   if (!Buffer.isBuffer(content) || createHash('sha256').update(content).digest('hex') !== sha256) return null;
   return { content, sha256 };
+}
+
+/** Stage one private image for the exact open assignment. No HTTP or scanner caller. */
+export async function stageWorkerCorrectionAttachment(
+  s: WorkerAttachmentScope,
+  input: { content: Buffer; fileName: string },
+): Promise<{ duplicate: boolean } | null> {
+  if (!Number.isSafeInteger(s.revision) || s.revision < 1 || s.revision > 2147483647) return null;
+  if (!Buffer.isBuffer(input.content) || input.content.length < 1 ||
+    input.content.length > getMaxAttachmentBytes() || input.fileName!==input.fileName.trim() || !/^[a-z0-9][a-z0-9._ -]{0,78}\.(?:png|jpe?g)$/i.test(input.fileName)) return null;
+  const content = Buffer.from(input.content), fileName = input.fileName;
+  const expectedMime = /\.png$/i.test(fileName) ? 'image/png' : 'image/jpeg';
+  try {
+    if (detectAttachmentMimeType(content) !== expectedMime) return null;
+  } catch {
+    return null;
+  }
+  const access = await resolveTenantModuleAccess(s.actorId, s.tenantId, slug, { requireTenantGrants: true });
+  const moduleId = access.moduleId;
+  if (!access.hasAccess || !moduleId || !['user','manager'].includes(access.accessLevel)) return null;
+  const sha256 = createHash('sha256').update(content).digest('hex');
+  return db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+    const allowed = await tx.execute(sql`
+      SELECT 1 FROM module_workflow_items correction
+      JOIN module_workflow_items project ON project.id=${s.projectId} AND project.tenant_id=correction.tenant_id
+        AND project.module_slug=${slug} AND project.item_type='industry_v1:project' AND project.deleted_at IS NULL
+      JOIN tenant_users membership ON membership.tenant_id=correction.tenant_id AND membership.user_id=${s.actorId}
+        AND membership.role IN ('owner','admin','member')
+      JOIN users actor ON actor.id=membership.user_id AND actor.status='active' AND actor.deleted_at IS NULL
+      WHERE correction.tenant_id=${s.tenantId} AND correction.id=${s.correctionId} AND correction.module_slug=${slug}
+        AND correction.item_type=${type} AND correction.status='assigned' AND correction.deleted_at IS NULL
+        AND correction.version=${s.revision} AND correction.data->>'projectId'=project.id AND correction.data->>'assigneeId'=actor.id
+      LIMIT 1
+    `);
+    if (allowed.rows.length !== 1) return null;
+    const prior = await tx.execute<{ id: string | null }>(sql`
+      SELECT a.id FROM module_workflow_items link
+      LEFT JOIN shared_attachments a ON a.id=link.data->>'attachmentId' AND a.tenant_id=link.tenant_id
+        AND a.module_id=${moduleId} AND a.object_type=${RESERVED_CORRECTION_ATTACHMENT_TYPE} AND a.object_id=${s.correctionId}
+        AND a.created_by_user_id=${s.actorId} AND a.sha256=${sha256} AND a.original_name=${fileName}
+        AND a.detected_mime_type=${expectedMime} AND a.size_bytes=${content.length}
+        AND a.deleted_at IS NULL AND a.blob_purged_at IS NULL AND a.scan_status IN ('pending','clean')
+        AND a.retention_until>statement_timestamp()
+        AND a.created_at + (${privateCorrectionMaximumDays}::int * INTERVAL '1 day')>statement_timestamp()
+        AND link.status='recorded' AND link.deleted_at IS NULL
+        AND to_jsonb(a.version)=link.data->'attachmentVersion'
+        AND link.data->>'projectId'=${s.projectId} AND link.data->>'workerId'=${s.actorId} AND link.data->>'sha256'=${sha256}
+      WHERE link.tenant_id=${s.tenantId} AND link.module_slug=${slug} AND link.item_type='construction_correction_custody_link_v1'
+        AND link.data->>'correctionId'=${s.correctionId} AND link.data->'correctionRevision'=to_jsonb(${s.revision}::int)
+      LIMIT 2
+    `);
+    if (prior.rows.length > 0) {
+      const id = prior.rows.length === 1 ? prior.rows[0].id : null;
+      if (!id) return null;
+      const bytes = await postgresAttachmentStorage.get({ tenantId: s.tenantId, attachmentId: id },tx);
+      return bytes?.equals(content) ? { duplicate: true } : null;
+    }
+    const stored = await tx.execute<{ id: string }>(sql`
+      INSERT INTO shared_attachments (tenant_id,module_id,object_type,object_id,original_name,storage_key,
+        size_bytes,detected_mime_type,sha256,scan_status,retention_until,created_by_user_id)
+      VALUES (${s.tenantId},${moduleId},${RESERVED_CORRECTION_ATTACHMENT_TYPE},${s.correctionId},${fileName},${randomUUID()},
+        ${content.length},${expectedMime},${sha256},'pending',statement_timestamp()+INTERVAL '3 days',${s.actorId})
+      RETURNING id
+    `);
+    const attachmentId = stored.rows[0].id;
+    await postgresAttachmentStorage.put({ tenantId:s.tenantId,attachmentId,content },tx);
+    await tx.insert(items).values({ tenantId:s.tenantId,moduleSlug:slug,createdByUserId:s.actorId,
+      itemType:'construction_correction_custody_link_v1',title:'Private correction file',status:'recorded',
+      data:{ projectId:s.projectId,correctionId:s.correctionId,correctionRevision:s.revision,
+        workerId:s.actorId,attachmentId,attachmentVersion:1,sha256 } });
+    return { duplicate: false };
+  });
 }
 
 /** Internal custody maintenance primitive. No scheduler or live caller enables it. */

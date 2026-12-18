@@ -1,6 +1,6 @@
 # Permit & Warranty: private correction file boundary
 
-**Status: internal, default-inaccessible.** There is no upload, list, download route, UI, migration, or live enablement. Correction references already in use are unchanged. The reserved file type stays out of generic attachment and grant operations.
+**Status: internal, default-inaccessible.** There is no public upload, list, or download route, UI, migration, or live enablement. Correction references already in use are unchanged. The reserved file type stays out of generic attachment and grant operations.
 
 The worker preview reader accepts trusted session scope and an exact correction revision. It returns only the byte buffer and verified digest, not search results, filenames, grant URLs or other metadata. An active, entitled worker must still be assigned to a live project and the exact open correction. A single server-owned binding ties the project, correction revision, worker, file version and digest together. Ambiguous bindings fail closed. The file must remain clean, present, undeleted, unexpired and byte-for-byte consistent. Returning or reassigning a correction makes its previous preview unavailable; owner and manager roles do not override the assignee check.
 
@@ -8,4 +8,6 @@ Evidence: disposable PostgreSQL fixtures cover exact access, missing and conflic
 
 The dedicated retention primitive uses the earlier of the stored deadline and a seven-day ceiling from creation. A missing deadline blocks reads; those bytes are still eligible for disposal at seven days. A tenant-specific maintenance call processes at most 100 exact reserved rows per transaction (25 by default), with row locking across concurrent calls. It removes the live blob and marks the retained metadata once. Generic files and other tenants are not selected. This does not sanitize backups, archive copies, or WAL. No schedule calls this primitive.
 
-The next slice must add transactional and idempotent custody writes with an explicit deadline, immutable scanner input and binding, authenticated file delivery and audit, and a separately scoped manager review path. No feature claim or enablement until those pass native authorization, storage and browser checks.
+The internal staging primitive accepts one bounded PNG or JPEG signature per current assigned worker revision, only with a plain filename matching the detected type. A single transaction stages pending metadata, bytes, and the exact binding with a three-day deadline. Repeating the same valid name and bytes returns one existing receipt; different bytes or the wrong role/revision cannot restage it. Pending files never pass the preview gate. Signature checking does not substitute for a scanner or safe image decoding.
+
+The next slice must add immutable scanner input and binding, authenticated file delivery and audit, and a separately scoped manager review path. No feature claim or enablement until those pass native authorization, storage and browser checks.
