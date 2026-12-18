@@ -186,3 +186,41 @@ test('390px manager rejects a receipt for a different inspection and retries the
   await expect(page.getByText('Inspection recorded. Next due '+nextDue+'.',{exact:true})).toBeVisible();
   expect(attempts).toEqual(Array.from({length:3},()=>({path:'/'+id+'/completions/'+dueOn,body:{observation:'  '+observation+'  '}})));
 });
+
+test('390px manager verifies the exact newly created inspection schedule without creating another',async({page,context})=>{
+  const firstDue='2027-01-12', asset='South loading gate', scope='Check both hinges and the latch.';
+  const attempts:{path:string;body:unknown}[]=[];
+  let saved:Record<string,unknown>|undefined;
+  await installBundle(context,({path,method,body})=>{
+    if(path===''&&method==='GET')return {status:200,body:{plans:saved?[saved]:[],units:[unit]}};
+    if(method!=='PUT')return {status:404};
+    attempts.push({path,body});
+    saved={id:path.slice(1),unitId:unit.id,assetLabel:asset,checkScope:scope,intervalDays:14,firstDue,nextDue:firstDue,timing:'upcoming'};
+    if(attempts.length===1)return {status:200,body:{...saved,id:randomUUID()}};
+    if(attempts.length===2)return {status:200,body:{...saved,firstDue:'2027-01-13'}};
+    return {status:200,body:saved};
+  });
+  await page.setViewportSize({width:390,height:844});
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Property unit',exact:true}).selectOption(unit.id);
+  await page.getByLabel('Asset name',{exact:true}).fill('  '+asset+'  ');
+  await page.getByLabel('What to inspect',{exact:true}).fill('  '+scope+'  ');
+  await page.getByLabel('Repeat every (days)',{exact:true}).fill('14');
+  await page.getByLabel('First due date',{exact:true}).fill(firstDue);
+  const create=page.getByRole('button',{name:'Create schedule',exact:true});
+  await create.click();
+  const retry=page.getByRole('button',{name:'Retry the same schedule',exact:true});
+  await expect(retry).toBeVisible();
+  await expect(create).toBeDisabled();
+  await expect(page.getByLabel('Asset name',{exact:true})).toHaveValue('  '+asset+'  ');
+  await expect(page.getByText(/Schedule created/)).toHaveCount(0);
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  await expect(page.getByText(/Schedule created/)).toHaveCount(0);
+  await retry.click();
+  await expect(page.getByText('Schedule created. First inspection due '+firstDue+'.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('article',{name:asset,exact:true})).toBeVisible();
+  await expect(create).toBeEnabled();
+  expect(attempts).toEqual(Array.from({length:3},()=>attempts[0]));
+  expect(attempts[0].body).toEqual({unitId:unit.id,assetLabel:'  '+asset+'  ',checkScope:'  '+scope+'  ',intervalDays:14,firstDue});
+});
