@@ -4,6 +4,12 @@ import {useEffect,useRef,useState} from 'react';
 import {foodRegisterApi as api,type FoodSafeDrop,type FoodSafeDropInput,type FoodSafeDropHandoffSummary} from '@/lib/auth';
 const money=(c:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 type Selection=Pick<FoodSafeDrop,'id'|'amountCents'|'movedAt'>;
+type Receipt=NonNullable<FoodSafeDrop['evidence']>;
+const validReceipt=(value:Receipt|null|undefined):value is Receipt=>!!value&&
+  typeof value.sourceRef==='string'&&/^[A-Z0-9][A-Z0-9-]{5,39}$/.test(value.sourceRef)&&
+  typeof value.acceptedAt==='string'&&Number.isFinite(Date.parse(value.acceptedAt))&&
+  new Date(value.acceptedAt).toISOString()===value.acceptedAt;
+
 async function readSelected(tenant:string,station:string,drawer:string,selected:Selection,signal?:AbortSignal){
   const next=await api.exactSafeDrop(tenant,station,drawer,selected.id,signal),one=next.drops[0];
   if(next.drops.length!==1||next.nextCursor!==null||one.id!==selected.id||one.amountCents!==selected.amountCents||one.movedAt!==selected.movedAt)
@@ -57,6 +63,7 @@ export default function FoodTruckSafeDrops({tenant,station,drawer,selected,onRet
   const [page,setPage]=useState<{drops:FoodSafeDrop[];nextCursor:string|null}|null>(null);
   const selectedHeading=useRef<HTMLHeadingElement>(null);
   const [pending,setPending]=useState<{movement:string;id:string;input:FoodSafeDropInput}|null>(null);
+  const [canRetry,setCanRetry]=useState(false);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const lock=useRef(false);
@@ -82,16 +89,39 @@ export default function FoodTruckSafeDrops({tenant,station,drawer,selected,onRet
     const next=selected?await readSelected(tenant,station,drawer,selected):await api.safeDrops(tenant,station,drawer,after);
     setPage(prev=>({...next,drops:after?[...(prev?.drops??[]),...next.drops]:next.drops}));
   });
+  function replaceDrop(movement:string,replace:(current:FoodSafeDrop)=>FoodSafeDrop){
+    setPage(previous=>previous?{...previous,drops:previous.drops.map(row=>row.id===movement?replace(row):row)}:null);
+  }
   const send=(entry:NonNullable<typeof pending>)=>run(async()=>{
-    onReceiptAttempt?.();setPending(entry);
+    onReceiptAttempt?.();setPending(entry);setCanRetry(false);
     try{
       const evidence=await api.acceptSafeDrop(tenant,station,drawer,entry.movement,entry.id,entry.input);
-      setPage(prev=>prev?{...prev,drops:prev.drops.map(row=>row.id===entry.movement?{...row,evidence,canAccept:false}:row)}:null);
+      if(!validReceipt(evidence)||evidence.sourceRef!==entry.input.sourceRef)
+        throw new Error('Could not verify the original receipt. Check the same safe drop before retrying.');
+      replaceDrop(entry.movement,row=>({...row,evidence,canAccept:false}));
       setPending(null);
     }catch(e){
-      if(e&&typeof e==='object'&&'code' in e&&['DROP_NOT_FOUND','DROP_INDEPENDENT_REQUIRED','DROP_BASIS_CHANGED','DROP_CONFLICT','REGISTER_MANAGER_REQUIRED'].includes(String(e.code)))setPending(null);
+      if(e&&typeof e==='object'&&'code' in e&&['DROP_NOT_FOUND','DROP_INDEPENDENT_REQUIRED','DROP_BASIS_CHANGED','REGISTER_MANAGER_REQUIRED'].includes(String(e.code))){
+        setPage(null);setPending(null);
+      }
       throw e;
     }
+  });
+  const checkReceipt=(entry:NonNullable<typeof pending>)=>run(async()=>{
+    setCanRetry(false);
+    const checked=await readSelected(tenant,station,drawer,{id:entry.movement,amountCents:entry.input.amountCents,movedAt:entry.input.movedAt});
+    const drop=checked.drops[0];
+    if(drop.evidence!==null){
+      if(!validReceipt(drop.evidence)||drop.canAccept!==false)
+        throw new Error('Could not verify the original receipt from the sealed drawer.');
+      replaceDrop(entry.movement,()=>drop);setPending(null);
+      if(drop.evidence.sourceRef!==entry.input.sourceRef)
+        throw new Error('A different reference is already recorded for this drop. Your handoff was not confirmed.');
+      return;
+    }
+    if(drop.canAccept!==true)throw new Error('The original receipt is not available and cannot be retried from this view.');
+    setCanRetry(true);
+    throw new Error('No receipt is recorded for this exact drop. You can retry the original handoff once or check it again.');
   });
   return <details open={selected?true:undefined}><summary>{selected?'Selected handoff':'Safe-drop handoff'}</summary>
     <section aria-label={selected?'Selected safe-drop handoff':'Safe-drop handoff'} style={{display:'grid',gap:8,overflowWrap:'anywhere'}}>
@@ -103,12 +133,13 @@ export default function FoodTruckSafeDrops({tenant,station,drawer,selected,onRet
       {!selected&&summarySealedAt&&<DrawerHandoffSummary key={tenant+':'+station+':'+drawer+':'+summarySealedAt+':'+(summaryRevision??0)}
         tenant={tenant} station={station} drawer={drawer} sealedAt={summarySealedAt}/>}
       <button type="button" disabled={busy||!!pending} onClick={()=>void load()}>{selected?'Reload selected safe drop':'Load recorded safe drops'}</button>
-      {pending&&<button type="button" disabled={busy} onClick={()=>void send(pending)}>Retry same handoff receipt</button>}
+      {pending&&<button type="button" disabled={busy} onClick={()=>void checkReceipt(pending)}>Check original handoff receipt</button>}
+      {pending&&canRetry&&<button type="button" disabled={busy} onClick={()=>void send(pending)}>Retry same handoff receipt</button>}
       {page?.drops.length===0&&<p>No safe drops on this drawer.</p>}
       {page?.drops.map(drop=><article key={drop.id}>
         <p>Recorded drop {money(drop.amountCents)} · {new Date(drop.movedAt).toLocaleString()}</p>
         {drop.evidence?<p>Independent receipt recorded: {drop.evidence.sourceRef}</p>:<p>Awaiting independent manager receipt.</p>}
-        {drop.canAccept&&<form aria-label={'Receive safe drop '+money(drop.amountCents)} style={{display:'grid',gap:8}} onSubmit={event=>{
+        {drop.canAccept&&!pending&&<form aria-label={'Receive safe drop '+money(drop.amountCents)} style={{display:'grid',gap:8}} onSubmit={event=>{
           event.preventDefault();const data=new FormData(event.currentTarget);
           const sourceRef=String(data.get('source')??'').trim().toUpperCase();
           if(!/^[A-Z0-9][A-Z0-9-]{5,39}$/.test(sourceRef)||data.get('confirmed')!=='yes')return;
