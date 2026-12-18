@@ -272,6 +272,7 @@ try {
       'e2e/permit-crew-completion-handoff.spec.ts',
       'e2e/permit-trade-bids-mobile.spec.ts',
       'e2e/permit-estimate-revision-compare.spec.ts',
+      'e2e/permit-change-proposal-preview.spec.ts',
       'e2e/permit-recorded-visit-focus.spec.ts',
       'e2e/permit-inspection-windows.spec.ts',
       'e2e/consignment-physical-handback.spec.ts',
