@@ -158,8 +158,18 @@ export default function ConsignmentMarkdowns({ops,canEdit,canReviewBatch=canEdit
   async function apply(event:FormEvent<HTMLFormElement>,planId:string){
     event.preventDefault();setError('');setNotice('');onAppliedNotice('');
     const reviewed=new FormData(event.currentTarget).get('reviewed')==='on';
+    const exact=history.find(entry=>entry.plan.id===planId&&entry.ready);
+    if(!canEdit||!reviewed||!exact?.current)return;
+    const {plan,current}=exact;
     try{
-      await ops.create({kind:'markdown_application',title:'Applied markdown',data:{planId,reviewed}});
+      await ops.create({kind:'markdown_application',title:'Applied markdown',data:{planId,reviewed}},saved=>{
+        const {data}=saved;
+        return saved.kind==='markdown_application'&&saved.status==='applied'&&saved.tenantId===plan.tenantId&&
+          data.planId===plan.id&&data.stockId===current.id&&data.reference===plan.data.reference&&
+          data.oldCents===plan.data.oldCents&&data.newCents===plan.data.newCents&&
+          data.priorVersion===current.version&&data.newVersion===current.version+1&&
+          calendarDay(data.appliedOn)&&calendarDay(plan.data.effectiveOn)&&data.appliedOn>=plan.data.effectiveOn;
+      });
       onAppliedNotice('Markdown applied to the current asking price. No payment or previous sale changed.');
       ops.reload();
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm the markdown application.');}
