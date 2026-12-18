@@ -1585,11 +1585,15 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await returnTab.goto(purchaseStatusUrl);
     const pendingCredits = returnTab.getByTestId('torqueshed-credits-route');
     await expect(pendingCredits).toBeVisible({ timeout: 30_000 });
-    await expect(pendingCredits.getByRole('status')).toContainText('Verifying payment', { timeout: 30_000 });
+    const verifyingNotice = pendingCredits.getByRole('status').filter({
+      hasText: /^Verifying payment\. Returning from checkout does not add credits by itself\.$/u,
+    });
+    await expect(verifyingNotice).toBeVisible({ timeout: 30_000 });
+    await expect(pendingCredits.getByTestId('torque-purchase-status')).toContainText('Verifying payment', { timeout: 30_000 });
     if (process.env.PHASE43_CAPTURE_SCREENSHOTS === '1') {
       const screenshotDirectory = resolve(repoRoot, 'docs/phase-43/screenshots');
       mkdirSync(screenshotDirectory, { recursive: true });
-      await pendingCredits.getByRole('status').screenshot({ path: resolve(screenshotDirectory, 'settlement-verifying.png') });
+      await verifyingNotice.screenshot({ path: resolve(screenshotDirectory, 'settlement-verifying.png') });
     }
     await returnTab.close();
     const readLedger = () => browserJson<{
