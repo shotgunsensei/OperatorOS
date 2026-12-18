@@ -1,3 +1,8 @@
+## 2026-12-18 - Find the exact HOA vendor closeout without losing invoice work
+
+- The manager can search loaded private closeouts by exact quote, invoice, work or closeout reference, then narrow by state. Duplicate quote references identify the work assignment. Search does not open or write a record, and a currently open invoice draft remains visible. A detail read must match both the chosen closeout and its work assignment.
+- Evidence: `playwright test -c playwright.hoa-closeout-lookup-local.config.ts` from `apps/web`, synthetic Chromium at 390px: 5/5. The new exact-reference case failed on the baseline. Runner contract 23/23 using pinned Corepack, scoped ESLint, web TypeScript and Git diff checks passed. The fixture suite is included in the hosted gate. No API, schema, external notice, funds movement or deployment.
+
 ## 2026-12-18 - Triage Church after-service staff handoffs on a phone
 
 - The manager queue can isolate verified overdue, due-today and upcoming work, tasks with unverified dates or campus clocks, and tasks whose owner membership is unverified. Searching title, team, archived service or exact task reference keeps same-named work distinct. Filtering uses the loaded queue and never sends a request or changes a due date or owner. Filter controls pause during owner review so a draft cannot be hidden accidentally.
