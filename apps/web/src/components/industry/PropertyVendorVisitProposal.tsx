@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 type Source={offerHash:string;holdHash:string;zoneHash:string;zone:string};
 type Receipt={id:string;zone:string;revision:number;localStart:string;localEnd:string;proposalHash:string};
+type ProposalReceipt=Receipt&Pick<Source,'offerHash'|'holdHash'|'zoneHash'>&{priorHash:string|null;internalProposalOnly:true};
 type Ack={proposalHash:string;receiptHash:string;recordedAt:string};
 type Desk={acknowledgment?:Ack|null;acknowledgmentHistory?:Ack[];source:Source|null;history:Receipt[];current:Receipt|null;priorHash:string|null};
 type Props={tenantId:string;jobId:string};
@@ -16,6 +17,7 @@ function DeskBody({tenantId,jobId}:Props){
  const [error,setError]=useState('');
  const [recorded,setRecorded]=useState<Receipt|null>(null);
  const [busy,setBusy]=useState(false);
+ const [needsRefresh,setNeedsRefresh]=useState(false);
  const current=useRef<AbortController|null>(null);
  async function request<T>(signal:AbortSignal,path='',body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw 403;
@@ -38,7 +40,7 @@ function DeskBody({tenantId,jobId}:Props){
  }
  async function refresh(){
   const c=begin();
-  try{const data=await request<Desk>(c.signal);if(!c.signal.aborted)setDesk(data);}
+  try{const data=await request<Desk>(c.signal);if(!c.signal.aborted){setDesk(data);setNeedsRefresh(false);}}
   catch(status){if(!c.signal.aborted)fail(status);}
   finally{if(!c.signal.aborted)setBusy(false);}
  }
@@ -46,18 +48,27 @@ function DeskBody({tenantId,jobId}:Props){
 
  useEffect(()=>{void refresh();return()=>current.current?.abort();},[tenantId,jobId]);
  async function submit(event:FormEvent<HTMLFormElement>){
-  event.preventDefault();if(!desk?.source||busy)return;
+  event.preventDefault();if(!desk?.source||busy||needsRefresh)return;
   const form=new FormData(event.currentTarget);
-  const {offerHash,holdHash,zoneHash}=desk.source;
+  const {offerHash,holdHash,zoneHash,zone}=desk.source;
   const body={offerHash,holdHash,zoneHash,priorHash:desk.priorHash,localStart:form.get('localStart'),
     localEnd:form.get('localEnd'),internalOnlyConfirmed:true};
   const identity=JSON.stringify(body);
   if(!pending.current||pending.current.identity!==identity)pending.current={id:crypto.randomUUID(),identity};
   const submitted=pending.current;
+  setRecorded(null);
   const c=begin();
   try{
-   const saved=await request<Receipt>(c.signal,'/proposals/'+submitted.id,body);
+   const saved=await request<ProposalReceipt>(c.signal,'/proposals/'+submitted.id,body);
    if(c.signal.aborted)return;
+   if(!saved||saved.id!==submitted.id||saved.localStart!==body.localStart||saved.localEnd!==body.localEnd||
+     saved.offerHash!==offerHash||saved.holdHash!==holdHash||saved.zoneHash!==zoneHash||saved.zone!==zone||
+     saved.priorHash!==body.priorHash||saved.internalProposalOnly!==true||
+     !Number.isSafeInteger(saved.revision)||saved.revision<1||!/^[a-f0-9]{64}$/.test(saved.proposalHash)){
+    setNeedsRefresh(true);
+    setError('The reply did not confirm this exact window. Refresh the source before retrying. No visit was booked.');
+    return;
+   }
    pending.current=null;setRecorded(saved);await refresh();
   }catch(status){if(!c.signal.aborted)fail(status);}
   finally{if(!c.signal.aborted)setBusy(false);}
@@ -74,7 +85,7 @@ function DeskBody({tenantId,jobId}:Props){
    <label>Local start <input name="localStart" type="datetime-local" required style={{display:'block',maxWidth:'100%'}}/></label>
    <label>Local end <input name="localEnd" type="datetime-local" required style={{display:'block',maxWidth:'100%'}}/></label>
    <label><input type="checkbox" required/> Record this as an internal proposal only.</label>
-   <div><button type="submit" disabled={busy}>Record proposed window</button></div>
+   <div><button type="submit" disabled={busy||needsRefresh}>Record proposed window</button></div>
   </form>}
   {desk?.current&&<p>Current internal proposal: {desk.current.localStart} to {desk.current.localEnd} ({desk.current.zone}).</p>}
   {desk?.current&&desk.acknowledgment&&<p role="status">Assigned vendor acknowledged this exact window. No visit was booked.</p>}

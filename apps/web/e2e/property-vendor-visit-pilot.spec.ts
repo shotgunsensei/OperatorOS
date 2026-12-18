@@ -51,11 +51,15 @@ async function openFixture(page:Page) {
 
 
 
-test('selected 390px offer shows true prerequisites, records hold, and proposes without booking',async({context,page})=>{
+test('selected 390px offer shows true prerequisites, records hold, and proposes without booking',async({context,page})=>checkProposal(context,page,null));
+test('390px manager withholds success for a different proposed visit receipt',async({context,page})=>checkProposal(context,page,'window'));
+test('390px manager withholds success for a different appointment source',async({context,page})=>checkProposal(context,page,'source'));
+test('390px manager withholds success for a different proposal request',async({context,page})=>checkProposal(context,page,'request'));
+async function checkProposal(context:BrowserContext,page:Page,mismatch:'window'|'source'|'request'|null){
  await page.setViewportSize({width:390,height:844});
  const unitId=randomUUID(),offerHash='a'.repeat(64),holdHash='b'.repeat(64),zoneHash='c'.repeat(64);
  const hold={holdHash},zone={zone:'UTC',zoneHash};
- let holding=false,exposeProposal=false;
+ let holding=false,exposeProposal=false,proposalWrites=0;
  let proposal:Record<string,unknown>|null=null;
  await installBundle(context,({path,method,body})=>{
   if(path==='/vendor-offers/management')return {status:200,body:{jobs:[{id:planId,offerStatus:'acknowledged',state:'dispatched'}],vendors:[]}};
@@ -71,8 +75,11 @@ test('selected 390px offer shows true prerequisites, records hold, and proposes 
   if(path.startsWith('/vendor-visit-proposals/'+planId+'/proposals/')&&method==='PUT'){
    expect(exposeProposal).toBe(true);
    expect(body).toMatchObject({offerHash,holdHash,zoneHash,internalOnlyConfirmed:true});
-   proposal={...(body as Record<string,unknown>),id:path.split('/').at(-1),zone:'UTC',revision:1,proposalHash:'d'.repeat(64)};
-   return {status:201,body:proposal};
+   proposal={...(body as Record<string,unknown>),id:path.split('/').at(-1),zone:'UTC',revision:1,internalProposalOnly:true,proposalHash:'d'.repeat(64)};
+   proposalWrites++;
+   return {status:201,body:mismatch==='window'?{...proposal,localEnd:'2027-01-04T11:00'}:
+     mismatch==='source'?{...proposal,zoneHash:'e'.repeat(64)}:
+     mismatch==='request'?{...proposal,id:randomUUID()}:proposal};
   }
   return {status:404};
  });
@@ -87,6 +94,14 @@ test('selected 390px offer shows true prerequisites, records hold, and proposes 
  await page.getByLabel('Local end').fill('2027-01-04T10:00');
  await page.getByRole('checkbox',{name:'Record this as an internal proposal only.'}).check();
  await page.getByRole('button',{name:'Record proposed window'}).click();
- await expect(page.getByText('Internal proposal version 1 saved. No visit was booked.')).toBeVisible();
+ const success=page.getByText('Internal proposal version 1 saved. No visit was booked.');
+ if(mismatch){
+  await expect(page.getByRole('alert')).toHaveText('The reply did not confirm this exact window. Refresh the source before retrying. No visit was booked.',{timeout:1500});
+  await expect(success).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Record proposed window'})).toBeDisabled();
+  await page.getByRole('button',{name:'Refresh appointment source'}).click();
+  await expect(page.getByText('Current internal proposal: 2027-01-04T09:00 to 2027-01-04T10:00 (UTC).')).toBeVisible();
+ }else await expect(success).toBeVisible();
+ expect(proposalWrites).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-});
+}

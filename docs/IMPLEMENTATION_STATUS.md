@@ -131,6 +131,12 @@ Open Crew across jobs in the Project Control Desk and choose a UTC date. The pri
 
 Signed disposable PostgreSQL 17.12 `node --import tsx --test --test-concurrency=1 test/permit-crew-dispatch-routes.test.ts` passed, including two project sources, midnight boundaries, blocked work, missing worker membership, over-limit refusal and role/tenant isolation. Local Chromium routed 390 px cross-job and original per-job agenda workflows passed (2/2). No migration, provider action or production change.
 
+## 2026-12-18 - HOA confirms the exact internal vendor proposal before showing success
+
+A manager only sees a saved confirmation when the response matches the submitted request, prior proposal, accepted offer, scheduling hold, declared time zone, and local start and end. An ambiguous reply disables submission and asks the manager to reload the current source. It does not retry the write, schedule a visit, or notify anyone. The signed service and database plan are unchanged.
+
+Local 390 px Chromium reproduced false success on the old version, then passed exact confirmation and three mismatch cases. The four routed fixture cases are registered in the hosted browser gate; hosted and live acceptance are separate.
+
 ## 2026-12-18 - Consignment requires a fresh pickup review when the selected cases change
 
 Adding or removing a case clears the review confirmation and disables Seal until the manager confirms the new set. Tag and evidence filters preserve selection and confirmation, while the case count continues to show hidden selections. Draft reference and reason stay intact. The existing saved-receipt verification still protects date, case/version, previous review, and source evidence; no custody, inventory, API, or schema change.
