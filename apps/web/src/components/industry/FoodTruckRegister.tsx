@@ -980,7 +980,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
             item.modifierGroups.length===0&&!item.allergyNotes&&quantity===1&&modifierIds.length===0&&
             cart.findIndex(prior=>prior.line.itemId===itemId)===i;
           return <div key={i} style={row}>
-            <span>{entry.label}{soldOut.has(itemId)?' · Sold out':''}</span>
+            <span>{quantity>1?quantity+' × ':''}{entry.label}{soldOut.has(itemId)?' · Sold out':''}</span>
             {item&&repeatable&&<button type="button" style={button}
               disabled={busy||!!saveAttempt||!!choice||outdatedDraft||soldOut.has(itemId)||cart.length>=50}
               aria-label={'Add one more '+item.name} onClick={()=>{if(!choice)startItem(item,'repeat');}}>Add one more</button>}
@@ -1077,6 +1077,9 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
   useEffect(()=>{if(focusHeading)heading.current?.focus();},[focusHeading]);
   const [variant,setVariant]=useState(item.variants[0].id);
   const [selected,setSelected]=useState<string[]>([]);
+  const [quantityText,setQuantityText]=useState('1');
+  const quantity=Number(quantityText);
+  const validQuantity=/^[0-9]{1,3}$/.test(quantityText)&&quantity>=1&&quantity<=100;
   const hintId=useId();
   const restrictions=item.modifierGroups.flatMap(group=>{
     const count=group.options.filter(option=>selected.includes(option.id)).length;
@@ -1084,15 +1087,27 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
     if(count>group.maximum)return [group.name+': remove '+(count-group.maximum)+'.'];
     return [];
   });
+  if(!validQuantity)restrictions.unshift('Enter a whole quantity from 1 to 100.');
   const valid=restrictions.length===0;
   const unavailable=blocked||!valid;
   const hint=blocked?'This choice cannot be added right now.':restrictions.join(' ');
-  return <form style={section} onSubmit={e=>{e.preventDefault();if(valid&&!blocked)add({itemId:item.id,variantId:variant,quantity:1,modifierIds:selected});}}>
+  return <form style={section} onSubmit={e=>{e.preventDefault();if(valid&&!blocked)add({itemId:item.id,variantId:variant,quantity,modifierIds:selected});}}>
     <h3 ref={heading} tabIndex={focusHeading?-1:undefined} style={{margin:0}}>{item.name}</h3>
     {item.allergyNotes&&<p>Allergy note: {item.allergyNotes}</p>}
     <label>Variant<select style={input} value={variant} onChange={e=>setVariant(e.target.value)}>
       {item.variants.map(option=><option key={option.id} value={option.id}>{option.name} · {usd(option.priceCents)}</option>)}
     </select></label>
+    <div>
+      <div style={{...row,alignItems:'end'}}>
+        <button type="button" style={{...button,minWidth:46}} aria-label="Decrease quantity"
+          disabled={blocked||!validQuantity||quantity<=1} onClick={()=>setQuantityText(String(quantity-1))}>−</button>
+        <label>Quantity<input type="number" min={1} max={100} step={1} inputMode="numeric" style={{...input,width:88}}
+          value={quantityText} disabled={blocked} onChange={e=>setQuantityText(e.currentTarget.value)} /></label>
+        <button type="button" style={{...button,minWidth:46}} aria-label="Increase quantity"
+          disabled={blocked||!validQuantity||quantity>=100} onClick={()=>setQuantityText(String(quantity+1))}>+</button>
+      </div>
+      {item.modifierGroups.length>0&&<p style={{margin:'4px 0 0'}}>The same choices apply to every item in this quantity.</p>}
+    </div>
     {item.modifierGroups.map(g=><fieldset key={g.id} style={{minWidth:0,border:'1px solid '+semantic.border}}>
       <legend>{g.name} ({g.minimum===g.maximum?g.maximum:g.minimum+'–'+g.maximum})</legend>
       {g.options.map(option=><label key={option.id} style={{display:'flex',gap:8,minHeight:44,alignItems:'center'}}>
