@@ -13,10 +13,13 @@ const statusLabels:Record<string,string>={reported:'Reported; backup review pend
 
 export default function ChurchNoShowReview({service,coverage,records,disabled,create,update,run,reload}:Props){
   const [confirm,setConfirm]=useState<Decision|null>(null);
+  const [picker,setPicker]=useState<{key:string;choice:string;search:string}|null>(null);
   const cases=records.filter(row=>row.kind==='church_no_show_case'&&row.tenantId===coverage.tenantId&&
     row.data.serviceId===service.id&&row.data.coverageId===coverage.id);
   const exists=cases.some(row=>row.status==='reported'&&val(row,'coverageVersion')===String(coverage.version));
   const roster=records.filter(row=>row.kind==='volunteer'&&row.tenantId===coverage.tenantId);
+  const rosterIdCounts=new Map<string,number>();
+  for(const person of roster)rosterIdCounts.set(person.id,(rosterIdCounts.get(person.id)??0)+1);
   const ready=service.status==='planned'&&['assigned','confirmed'].includes(coverage.status)&&!!coverage.data.volunteerId;
   const arrived=records.some(row=>row.tenantId===coverage.tenantId&&row.kind==='volunteer_attendance'&&row.status==='checked_in'&&
     row.data.serviceId===service.id&&row.data.serviceDate===service.data.date&&val(row,'serviceVersion')===String(service.version)&&
@@ -47,9 +50,23 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
       const contradictsArrival=arrived&&matching&&row.data.reason==='not-arrived';
       const candidates=roster.filter(person=>person.id===row.data.backupVolunteerId);
       const candidate=candidates.length===1?candidates[0]:undefined;
+      const pickerKey=JSON.stringify([row.tenantId,row.id,row.version]);
+      const currentPicker=picker?.key===pickerKey?picker:null;
+      const savedChoice=val(row,'backupVolunteerId');
+      const choice=currentPicker?.choice??savedChoice;
+      const search=currentPicker?.search??'';
+      const terms=search.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+      const eligible=roster.filter(person=>person.status==='active'&&person.id!==row.data.absentVolunteerId&&
+        rosterIdCounts.get(person.id)===1);
+      const visible=eligible.filter(person=>{
+        const key=[person.title,val(person,'team'),person.id.slice(0,8)].join(' ').toLocaleLowerCase();
+        return terms.every(term=>key.includes(term));
+      });
+      const hiddenChoice=Boolean(choice)&&!visible.some(person=>person.id===choice);
+      const pendingChoice=choice!==savedChoice||hiddenChoice;
       const requested=confirm?.id===row.id?confirm:null;
       const activeDecision=requested&&requested.tenant===row.tenantId&&requested.caseVersion===row.version&&(
-        requested.status==='dismissed'||(matching&&!contradictsArrival&&candidate?.status==='active'&&
+        requested.status==='dismissed'||(matching&&!contradictsArrival&&!pendingChoice&&candidate?.status==='active'&&
           requested.serviceId===service.id&&requested.serviceVersion===service.version&&requested.coverageId===coverage.id&&
           requested.coverageVersion===coverage.version&&requested.candidateId===candidate.id&&
           requested.candidateVersion===candidate.version&&requested.candidateTitle===candidate.title))?requested:null;
@@ -60,19 +77,30 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
           {!matching?<p>The original service or assignment changed. Dismiss this case before opening a new review.</p>:
             contradictsArrival?<p>Dismiss this no-arrival case; its exact adult role now has verified arrival evidence.</p>:<>
             <form aria-label="Review backup candidate" key={row.id+'-'+row.version} onSubmit={e=>{
-              e.preventDefault();const fields=new FormData(e.currentTarget);
-              void run(()=>update(row,{data:{backupVolunteerId:String(fields.get('backup'))}}));
+              e.preventDefault();
+              if(disabled||hiddenChoice||!matching||contradictsArrival)return;
+              void run(()=>update(row,{data:{backupVolunteerId:choice}}));
             }}>
-              <label>Exact backup adult roster entry <select name="backup" defaultValue={val(row,'backupVolunteerId')}>
+              <label style={{display:'grid',gap:4}}>Filter active backup adults
+                <input type="search" value={search} maxLength={80} autoComplete="off" disabled={disabled}
+                  placeholder="Name, team, or roster ID prefix" style={{width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box'}}
+                  onChange={event=>setPicker({key:pickerKey,choice,search:event.currentTarget.value})}
+                  onKeyDown={event=>{if(event.key==='Enter')event.preventDefault();}}/>
+              </label>
+              {!visible.length&&<p role="status">No matching active adults in the current roster.</p>}
+              <label>Exact backup adult roster entry <select name="backup" value={hiddenChoice?'':choice} disabled={disabled}
+                onChange={event=>setPicker({key:pickerKey,choice:event.currentTarget.value,search})}>
                 <option value="">No backup selected</option>
-                {roster.filter(person=>person.status==='active'&&person.id!==row.data.absentVolunteerId).map(person=>
+                {visible.map(person=>
                   <option key={person.id} value={person.id}>{person.title} · {val(person,'team')} · {person.id.slice(0,8)}</option>)}
               </select></label>
-              <button type="submit" disabled={disabled}>Check and save exact backup</button>
+              {hiddenChoice&&<p role="status">The selected backup is not in these results. Change the filter or choose an adult shown here.</p>}
+              {!hiddenChoice&&choice!==savedChoice&&<p role="status">Save the new backup choice before reviewing the assignment.</p>}
+              <button type="submit" disabled={disabled||hiddenChoice}>Check and save exact backup</button>
             </form>
             {candidate&&<p>Reviewed candidate: {candidate.title}. Eligibility and original versions are checked again at approval.</p>}
-            <button type="button" disabled={disabled||!candidate||candidate.status!=='active'} onClick={()=>{
-              if(disabled||!candidate||candidate.status!=='active')return;
+            <button type="button" disabled={disabled||pendingChoice||!candidate||candidate.status!=='active'} onClick={()=>{
+              if(disabled||pendingChoice||!candidate||candidate.status!=='active')return;
               setConfirm({id:row.id,tenant:row.tenantId,caseVersion:row.version,status:'backup-assigned',
                 serviceId:service.id,serviceVersion:service.version,coverageId:coverage.id,coverageVersion:coverage.version,
                 candidateId:candidate.id,candidateVersion:candidate.version,candidateTitle:candidate.title});
