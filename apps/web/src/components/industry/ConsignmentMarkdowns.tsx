@@ -18,23 +18,29 @@ const inputMoney=(value:string)=>{
   const [whole,fraction='']=value.split('.');
   return Number(whole)*100+Number(fraction.padEnd(2,'0'));
 };
+const planIdPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 type ReviewedLine={tag:string;stockId:string;expectedVersion:number;oldCents:number;newCents:number};
-function BatchMarkdowns({ops,stock,canEdit,tomorrow}:{ops:ReturnType<typeof useIndustryRecords>;stock:ReturnType<typeof useIndustryRecords>['records'];canEdit:boolean;tomorrow:string}){
-  const [size,setSize]=useState(2),[review,setReview]=useState<{lines:ReviewedLine[];effectiveOn:string;reference:string;reason:string}|null>(null);
-  const [result,setResult]=useState(''),[error,setError]=useState(''),[sending,setSending]=useState(false);
+function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<typeof useIndustryRecords>;
+  stock:ReturnType<typeof useIndustryRecords>['records'];canEdit:boolean;tomorrow:string;onResult:(message:string)=>void}){
+
+  const [size,setSize]=useState(2),[review,setReview]=useState<{lines:ReviewedLine[];tenantId:string;effectiveOn:string;reference:string;reason:string}|null>(null);
+  const [error,setError]=useState(''),[sending,setSending]=useState(false);
   const locked=!canEdit||ops.working||ops.loading||ops.refreshRequired||sending;
   function preview(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(locked)return;
     const f=new FormData(event.currentTarget);
-    setError('');setResult('');
+    setError('');onResult('');
     try{
       const refs=new Set<string>();
+      let tenantId='';
       const lines=Array.from({length:size},(_,i)=>{
         const tag=String(f.get('tag'+i)??'').trim().toUpperCase();
         const matches=stock.filter(row=>typeof row.data.sku==='string'&&row.data.sku.trim().toUpperCase()===tag);
         const item=matches[0];
         if(!tag||matches.length!==1||item.status!=='on_floor'||refs.has(item.id))
           throw new Error('Choose distinct exact on-floor tags. Unknown, held, sold or ambiguous tags cannot be reviewed.');
+        if(!item.tenantId||(tenantId&&tenantId!==item.tenantId))throw new Error('Choose tags from the same shop.');
+        tenantId=item.tenantId;
         refs.add(item.id);
         const oldCents=item.data.askingPriceCents,newCents=inputMoney(String(f.get('price'+i)??'').trim());
         if(typeof oldCents!=='number'||!Number.isSafeInteger(oldCents)||oldCents>99_999_999||newCents<1||newCents>=oldCents)
@@ -43,17 +49,27 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow}:{ops:ReturnType<typeof useI
       });
       const effectiveOn=String(f.get('effectiveOn')??'');
       if(!/^20\d\d-\d\d-\d\d$/.test(effectiveOn)||effectiveOn<tomorrow)throw new Error('Choose a future UTC date.');
-      setReview({lines,effectiveOn,reference:String(f.get('reference')??'').trim().toUpperCase(),reason:String(f.get('reason')??'').trim()});
+      setReview({lines,tenantId,effectiveOn,reference:String(f.get('reference')??'').trim().toUpperCase(),reason:String(f.get('reason')??'').trim()});
     }catch(cause){setError(cause instanceof Error?cause.message:'Could not verify the selection.');}
   }
   async function seal(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(locked||!review||new FormData(event.currentTarget).get('reviewed')!=='on')return;
     setSending(true);setError('');
     try{
-      const {lines,effectiveOn,reference,reason}=review;
-      await ops.create({kind:'markdown_batch_plan',title:'Scheduled markdown batch',data:{effectiveOn,reference,reason,reviewed:true,
-        lines:JSON.stringify(lines.map(({stockId,expectedVersion,oldCents,newCents})=>({stockId,expectedVersion,oldCents,newCents})))}});
-      setResult(lines.length+' markdowns scheduled. No prices changed.');
+      const {lines,tenantId,effectiveOn,reference,reason}=review;
+      const exactLines=JSON.stringify(lines.map(({stockId,expectedVersion,oldCents,newCents})=>({stockId,expectedVersion,oldCents,newCents})));
+      await ops.create({kind:'markdown_batch_plan',title:'Scheduled markdown batch',data:{effectiveOn,reference,reason,reviewed:true,lines:exactLines}},
+        saved=>{
+          if(!saved||saved.tenantId!==tenantId||saved.kind!=='markdown_batch_plan'||saved.status!=='scheduled'||saved.version!==1||
+            !planIdPattern.test(saved.id)||saved.data?.effectiveOn!==effectiveOn||saved.data?.reference!==reference||
+            saved.data?.reason!==reason||saved.data?.lines!==exactLines||typeof saved.data?.planIds!=='string')return false;
+          try{
+            const ids:unknown=JSON.parse(saved.data.planIds);
+            return Array.isArray(ids)&&ids.length===lines.length&&new Set(ids).size===ids.length&&
+              ids.every(id=>typeof id==='string'&&id!==saved.id&&planIdPattern.test(id));
+          }catch{return false;}
+        });
+      onResult(lines.length+' markdowns scheduled. No prices changed. Reference: '+reference+'.');
       setReview(null);setSize(2);ops.reload();
     }catch(cause){
       setError((cause instanceof Error?cause.message:'Could not verify the request.')+' Reload and verify this batch reference before changing or resubmitting it.');
@@ -62,7 +78,7 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow}:{ops:ReturnType<typeof useI
   return <details style={panel}>
     <summary>Review multiple markdowns</summary>
     <p>Enter or scan 2–8 shop tags and review every price together. Reviewing does not save a plan. Scheduling requires every exact floor version to still match; the existing due-day action applies prices individually.</p>
-    {error&&<p role="alert">{error}</p>}{result&&<p role="status">{result}</p>}
+    {error&&<p role="alert">{error}</p>}
     {!review?<form onSubmit={preview} style={{display:'grid',gap:space.sm}}>
       {Array.from({length:size},(_,i)=><fieldset key={i} style={{display:'grid',gap:space.sm,minWidth:0}}>
         <legend>Selected item {i+1}</legend>
@@ -87,7 +103,7 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow}:{ops:ReturnType<typeof useI
     </section>}
   </details>;
 }
-export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onAppliedNotice,shelfTagBusy,shelfTagError,onShelfTag,initialFloor}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;appliedNotice:string;onAppliedNotice:(text:string)=>void;
+export default function ConsignmentMarkdowns({ops,canEdit,canReviewBatch=canEdit,appliedNotice,onAppliedNotice,shelfTagBusy,shelfTagError,onShelfTag,initialFloor}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;canReviewBatch?:boolean;appliedNotice:string;onAppliedNotice:(text:string)=>void;
   initialFloor?:AgedMarkdownPin;shelfTagBusy?:boolean;shelfTagError?:string;onShelfTag?:(record:ReturnType<typeof useIndustryRecords>['records'][number],application:ReturnType<typeof useIndustryRecords>['records'][number])=>void}){
   const stock=ops.records.filter(row=>row.kind==='stock_item');
   const floor=stock.filter(item=>item.status==='on_floor');
@@ -181,7 +197,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
       <label><input type="checkbox" name="reviewed" required/> I reviewed the original price, new price and effective date.</label>
       <button style={buttonStyles.primary} disabled={!canEdit||!item||blockers.length>0}>Schedule reviewed markdown</button>
     </form>
-    {canEdit&&<BatchMarkdowns ops={ops} stock={stock} canEdit={canEdit} tomorrow={tomorrow}/>}
+    {canReviewBatch&&<BatchMarkdowns ops={ops} stock={stock} canEdit={canEdit} tomorrow={tomorrow} onResult={result=>{setNotice('');onAppliedNotice(result);}}/>}
     <section aria-label="Markdown history">
       <h3>Markdown history</h3>
       {plans.length>0&&<>
