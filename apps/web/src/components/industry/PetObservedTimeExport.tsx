@@ -11,6 +11,12 @@ const css={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 18px)',display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'},
   quiet:{color:semantic.textMuted,margin:0},
 } satisfies Record<string,CSSProperties>;
+// Count calendar dates inclusively, independently of local DST and browser time zone.
+function serviceDateValue(value:string){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return NaN;
+  const ms=Date.parse(value+'T00:00:00.000Z');
+  return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===value?ms:NaN;
+}
 function reviewId(){
   if(typeof crypto.randomUUID==='function')return crypto.randomUUID();
   const bytes=crypto.getRandomValues(new Uint8Array(16));
@@ -88,10 +94,12 @@ export function PetObservedTimeExport({store,from,through,worker,canWrite,tenant
       row.data.workerId===attempt.worker&&row.data.from===attempt.from&&row.data.through===attempt.through;
     setAttempt({...attempt,state:exact?'found':!matches.length?'not_found':'unverified'});
   },[attempt,tenantId,canWrite,store.canManage,store.error,store.loading,store.records,store.refreshRequired]);
+  const selectedDays=(serviceDateValue(through)-serviceDateValue(from))/86400000+1;
+  const validSnapshotRange=Number.isInteger(selectedDays)&&selectedDays>=1&&selectedDays<=14;
   const ready=canWrite&&store.canManage&&!store.loading&&!store.working&&!store.error;
   const unresolved=Boolean(attempt&&attempt.state!=='found');
   async function save(){
-    if(!ready||store.refreshRequired||!worker||!from||!through||from>through||getActiveTenantId()!==tenantId||
+    if(!ready||store.refreshRequired||!worker||!validSnapshotRange||getActiveTenantId()!==tenantId||
       (unresolved&&active?.state!=='not_found'))return;
     const current:SnapshotAttempt={tenant:tenantId,worker,from,through,id:active?.state==='not_found'?active.id:reviewId(),state:'saving'};
     setAttempt(current);
@@ -112,8 +120,9 @@ export function PetObservedTimeExport({store,from,through,worker,canWrite,tenant
   return <section aria-label={store.canManage?'Operational visit-time export':undefined} style={css.panel}>
     <strong>Review and export observed visit time</strong>
     <p style={css.quiet}>Select one recorded worker and up to 14 service dates above. Exports contain verified visit counts, observed minutes, and exclusions. Not payroll or total shift time.</p>
+    {selectedDays>14&&<p role="status" style={css.quiet}>Choose 14 service dates or fewer to save a snapshot. The longer on-screen review is still available.</p>}
     {canWrite&&(!unresolved||active?.state==='not_found')&&<div>
-      <button type="button" style={buttonStyles.primary} disabled={!ready||store.refreshRequired||!worker||!from||!through||from>through}
+      <button type="button" style={buttonStyles.primary} disabled={!ready||store.refreshRequired||!worker||!validSnapshotRange}
         onClick={()=>void save()}>{active?.state==='not_found'?'Retry original snapshot save':'Save time evidence snapshot'}</button>
     </div>}
     {canWrite&&unresolved&&!active&&<p style={css.quiet}>Return to the original worker and date filters to resolve the pending snapshot before saving another.</p>}

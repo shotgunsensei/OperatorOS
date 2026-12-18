@@ -65,3 +65,16 @@ test('pet time preview withholds prior visit evidence during reload, stale data,
   await expect(page.getByText('Observed total: 0h 45m 0s')).toBeVisible();
  }
 });
+test('pet managers can review longer ranges but only save an exact 14-day time snapshot',async({page})=>{
+ await open(page);
+ await page.getByLabel('Review worker').selectOption('worker');
+ const through=page.getByLabel('Review through');
+ const save=page.getByRole('button',{name:'Save time evidence snapshot'});
+ await through.fill('2027-06-23');
+ await expect(save).toBeDisabled();
+ await expect(page.getByText('Choose 14 service dates or fewer to save a snapshot. The longer on-screen review is still available.')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Observed total: 0h 45m 0s'})).toBeVisible();
+ await through.fill('2027-06-22');
+ await expect(save).toBeEnabled();
+ await expect(page.getByText(/Choose 14 service dates or fewer/)).toHaveCount(0);
+});
