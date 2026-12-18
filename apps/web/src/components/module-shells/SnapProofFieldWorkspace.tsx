@@ -113,6 +113,7 @@ export default function SnapProofFieldWorkspace({
   selectedReportId,
   onSelectJob,
   onOpenJob = onSelectJob,
+  onOpenCapture,
   canWrite = false,
   canManage = false,
 }: {
@@ -121,6 +122,7 @@ export default function SnapProofFieldWorkspace({
   selectedReportId?: string | null;
   onSelectJob: (id: string) => void;
   onOpenJob?: (id: string) => void;
+  onOpenCapture?: (id: string) => void;
   canWrite?: boolean;
   canManage?: boolean;
 }) {
@@ -399,6 +401,7 @@ export default function SnapProofFieldWorkspace({
           templates={templates}
           saving={saving}
           mutate={(task) => void mutate(task, { keepWorkspace: true })}
+          onOpenCapture={onOpenCapture && captureScope ? (id) => { if (bindCapture()?.current()) onOpenCapture(id); } : undefined}
           canWrite={canWrite}
         />
       )}{' '}
@@ -525,9 +528,9 @@ function Select({
     </Label>
   );
 }
-function Submit({ saving, label }: { saving: boolean; label: string }) {
+function Submit({ saving, label, disabled = false }: { saving: boolean; label: string; disabled?: boolean }) {
   return (
-    <button type="submit" style={button} disabled={saving}>
+    <button type="submit" style={button} disabled={saving || disabled}>
       <Plus size={15} />
       {saving ? 'Saving…' : label}
     </button>
@@ -881,10 +884,11 @@ function Capture({
   const [file, setFile] = useState<File | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
-  const guide = detail?.job?.id === selectedJobId ? detail?.job?.sourceContext?.templateSections : null;
+  const captureJobId = jobs.find(job => job.id === selectedJobId)?.id as string | undefined;
+  const guide = captureJobId && detail?.job?.id === captureJobId ? detail.job.sourceContext?.templateSections : null;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canWrite || capturing || !file || !selectedJobId) return;
+    if (!canWrite || capturing || !file || !captureJobId) return;
     const binding = bindCapture();
     if (!binding?.current()) return;
     setCaptureError(null);
@@ -911,7 +915,7 @@ function Capture({
       // A later login must neither adopt this capture nor upload it as itself.
       await queueSnapProofCapture({
         id: clientMutationId,
-        jobId: selectedJobId,
+        jobId: captureJobId,
         payload,
         createdAt: new Date().toISOString(),
       }, binding.scope);
@@ -932,6 +936,7 @@ function Capture({
       description="Capture photos, documents, and voice notes from the job. Files are checked before upload, photo location metadata is removed, and offline captures safely resume when the connection returns."
     >
       {captureError && <div role="alert">{captureError}</div>}
+      {selectedJobId && !captureJobId && <p role="status">This job is unavailable. Choose a job from this workspace before capturing.</p>}
       {Array.isArray(guide) && (
         <details style={{ ...card, marginBottom: 16 }} data-testid="snapproof-capture-guide">
           <summary style={{ cursor: 'pointer', fontWeight: 850 }}>What to capture for this job</summary>
@@ -941,7 +946,7 @@ function Capture({
       {canWrite && <Form onSubmit={(event) => void submit(event)}>
         <Select
           name="Job"
-          value={selectedJobId || ''}
+          value={captureJobId || ''}
           set={onSelect}
           required
           rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
@@ -959,7 +964,7 @@ function Capture({
             style={input}
           />
         </Label>
-        <Submit saving={saving || capturing} label="Secure capture" />
+        <Submit saving={saving || capturing} disabled={!captureJobId} label="Secure capture" />
       </Form>}
       <State>
         Files remain private. Clean scan state is required before retrieval; infected content is
@@ -1264,12 +1269,14 @@ function Templates({
   templates,
   saving,
   mutate,
+  onOpenCapture,
   canWrite,
 }: {
   jobs: Row[];
   templates: Row[];
   saving: boolean;
   mutate: (task: () => Promise<unknown>) => void;
+  onOpenCapture?: (id: string) => void;
   canWrite: boolean;
 }) {
   const [templateId, setTemplateId] = useState('');
@@ -1329,11 +1336,16 @@ function Templates({
                     {attached ? 'Already attached' : saving ? 'Applying…' : 'Apply template'}
                   </button>
                   <div role="status" aria-atomic="true">
-                    {attached && target && (
+                    {attached && target && !saving && (
                       <p>Guide attached: <strong>{template.name}</strong> for <strong>{target.reference} · {target.title}</strong>.
-                        Select this job in Mobile Capture to see what to collect.</p>
+                        {!onOpenCapture && ' Select this job in Mobile Capture to see what to collect.'}</p>
                     )}
                   </div>
+                  {attached && target && !saving && onOpenCapture && (
+                    <button type="button" style={{ ...quiet, maxWidth: '100%', textAlign: 'left' }} onClick={() => onOpenCapture(target.id)}>
+                      <Camera size={18} aria-hidden="true" style={{ flexShrink: 0 }} /> Open this job in Mobile Capture
+                    </button>
+                  )}
                 </div>
               ) : <p style={{ color: colors.muted }}>Create a job before attaching a guide. Closed jobs cannot be changed here.</p>}
             </>

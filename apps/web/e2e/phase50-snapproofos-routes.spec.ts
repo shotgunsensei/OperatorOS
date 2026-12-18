@@ -100,6 +100,19 @@ test.describe('Phase 50 SnapProofOS route application', () => {
     const jobId = jobPath.split('/').at(-1)!;
     await expect(page.getByRole('heading', { name: jobTitle })).toBeVisible();
 
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${WEB}/templates`);
+    await page.getByRole('button', { name: /Warranty repair/u }).click();
+    await page.getByLabel('Job to update').selectOption(jobId);
+    await page.getByRole('button', { name: 'Apply template' }).click();
+    await page.getByRole('button', { name: 'Open this job in Mobile Capture' }).click();
+    await expect(page).toHaveURL(`${WEB}/capture/${jobId}`);
+    await expect(page.getByLabel('Job', { exact: true })).toHaveValue(jobId);
+    await page.getByText('What to capture for this job', { exact: true }).click();
+    await expect(page.getByTestId('snapproof-capture-guide')).toContainText('Reported fault');
+    await expectNoOverflow(page, 'template-to-capture');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     await page.goto(`${WEB}/reports`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'Generate draft report' }).click();
     await expect(page.getByText(/Client Field Report/u).first()).toBeVisible({ timeout: 30_000 });

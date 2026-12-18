@@ -197,6 +197,7 @@ try {
       'e2e/callcommand-guided-setup.spec.ts',
       'e2e/callcommand-number-inventory-component.spec.ts',
       'e2e/outcall-readiness-component.spec.ts',
+      'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/cross-module-data-fabric-phase38.spec.ts',
       'e2e/torqueshed-phase28.spec.ts',
       'e2e/ninja-pool-hall-phase30.spec.ts',
