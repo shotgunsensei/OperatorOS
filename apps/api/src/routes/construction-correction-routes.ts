@@ -1,12 +1,13 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {commandConstructionCorrection,CorrectionError,listConstructionCorrections,listCorrectionTeam} from '../lib/industry/construction-correction-store.js';
+import {commandConstructionCorrection,CorrectionError,listConstructionCorrections,listCorrectionTeam,readWorkerCorrectionAttachmentProgress} from '../lib/industry/construction-correction-store.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/inspection-corrections';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
 const project=z.object({projectId:uuid}).strict();
 const change=project.extend({id:uuid});
+const progressPath=change.extend({revision:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).refine(value=>value<=2147483647)});
 const assign=z.object({action:z.literal('assign'),failureId:uuid,assigneeId:uuid,instructions:z.string().trim().min(1).max(750)}).strict();
 const version=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const update=z.discriminatedUnion('action',[
@@ -25,7 +26,11 @@ const query=z.object({}).strict();
 const bad=(reply:FastifyReply)=>reply.code(400).send({code:'INSPECTION_CORRECTION_INVALID',error:'Check the correction request.'});
 const onRequest=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 
-export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean) {
+export function registerConstructionCorrectionRoutes(
+  app:FastifyInstance,
+  manager:(r:unknown)=>boolean,
+  options:{workerAttachmentProgress?:true}={},
+) {
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
   const write=[...read,requireTenantModuleWriteAccess];
   const scope=(r:FastifyRequest,projectId:string)=>{
@@ -47,6 +52,27 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
     try{return reply.send({team:await listCorrectionTeam(scope(r,p.data.projectId))});}
     catch(err){return failure(reply,err);}
   });
+  // The production bootstrap does not opt in. Only the signed test harness
+  // registers this no-content route while private file custody is incomplete.
+  if(options.workerAttachmentProgress===true){
+    app.get(base+'/:id/revisions/:revision/private-file-progress',{
+      exposeHeadRoute:false,
+      onRequest:async(r,reply)=>{await onRequest(r,reply);reply.header('X-Content-Type-Options','nosniff');},
+      preHandler:read,
+    },async(r,reply)=>{
+      const parsed=progressPath.safeParse(r.params);
+      if(!parsed.success||!query.safeParse(r.query).success)return bad(reply);
+      const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string}};
+      const {projectId,id,revision}=parsed.data;
+      try{
+        const result=await readWorkerCorrectionAttachmentProgress({
+          tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,projectId,correctionId:id,revision,
+        });
+        if(!result)return reply.code(404).send({code:'PRIVATE_CORRECTION_PROGRESS_NOT_FOUND',error:'No status is available for this correction.'});
+        return reply.send({state:result.state});
+      }catch(err){return failure(reply,err);}
+    });
+  }
   app.post(base,{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=project.safeParse(r.params),b=assign.safeParse(r.body);
     if(!p.success||!b.success||!query.safeParse(r.query).success)return bad(reply);
