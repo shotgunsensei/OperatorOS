@@ -29,7 +29,10 @@ test('TradeFlowKit revenue UI exposes persistent document mutations and keeps vi
   assert.match(component, /updateInvoice/);
   assert.match(component, /archiveInvoice/);
   assert.match(component, /canManage && quote\.status/);
-  assert.match(component, /canManage && invoice\.status/);
+  // Invoice actions require both the manager role and a resolved save receipt.
+  assert.match(component, /\{canManage && unverifiedSave && <span role="status">Save unverified\./);
+  assert.match(component, /\{canManage && !unverifiedSave && invoice\.status === 'draft' && <><Action disabled=\{pending\} label="Edit"[^\n]+\/><Action disabled=\{pending\} label="Mark invoice as sent"/);
+  assert.match(component, /\{canManage && \['sent', 'processing'\]\.includes\(invoice\.status\) && <Action disabled=\{pending\} label="Record payment"/);
   assert.match(component, /data-testid="tradeflowkit-status-action-guidance"/);
   assert.match(component, /Status actions only update your organization&(?:apos;|#39;)s revenue record/);
   assert.match(component, /They do not email or deliver a document/);
