@@ -31,6 +31,25 @@ export type SnapProofFieldTab =
   | 'branding';
 type Row = Record<string, any>;
 type CaptureBinding = { scope: SnapProofCaptureScope; current: () => boolean };
+type ExportFormat='pdf'|'docx';
+type ExportReceipt={id:string;reportId:string;filename:string;format:ExportFormat;contentType:string;byteLength:number;exportHash:string};
+const exportTypes={pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'} as const;
+function exactExportReceipt(row:Row|undefined, reportId:string, format:ExportFormat):row is ExportReceipt {
+  return Boolean(row&&typeof row.id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(row.id)&&
+    row.reportId===reportId&&(format==='pdf'||format==='docx')&&row.format===format&&row.contentType===exportTypes[format]&&
+    typeof row.filename==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,180}$/.test(row.filename)&&row.filename.endsWith('.'+format)&&
+    Number.isSafeInteger(row.byteLength)&&row.byteLength>0&&typeof row.exportHash==='string'&&/^[a-f0-9]{64}$/.test(row.exportHash));
+}
+async function saveExactExport(row:ExportReceipt,stillCurrent:()=>boolean){
+  if(!stillCurrent())throw new Error('The workspace changed. Reopen the original report to download.');
+  const blob=await moduleShellApi.snapproofos.downloadExport(row.id);
+  if(blob.type!==row.contentType||blob.size!==row.byteLength)throw new Error('The download did not match the verified file type or size. No file was saved.');
+  const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+  const calculated=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  if(calculated!==row.exportHash)throw new Error('The download did not match its verified checksum. No file was saved.');
+  if(!stillCurrent())throw new Error('The workspace changed. Reopen the original report to download.');
+  saveBlob(blob,row.filename);
+}
 
 const colors = {
   panel: '#17191d',
@@ -132,6 +151,8 @@ export default function SnapProofFieldWorkspace({
     !authLoading && !tenantLoading && user?.id && activeTenant?.id
       ? { userId: user.id, tenantId: activeTenant.id } : null,
   [authLoading, tenantLoading, user?.id, activeTenant?.id]);
+  const reportView=useRef({tab,selectedJobId});
+  reportView.current={tab,selectedJobId};
   const currentScope = useRef(captureScope);
   currentScope.current = captureScope;
   const currentWrite = useRef(canWrite);
@@ -429,6 +450,12 @@ export default function SnapProofFieldWorkspace({
       )}
       {['reports', 'share', 'exports'].includes(tab) && selected && (
         <Reports
+          key={JSON.stringify([captureScope,selectedJobId])}
+          bindDownload={(jobId,needsWrite=false)=>{
+            const binding=bindCapture();
+            return ()=>Boolean(binding?.current()&&reportView.current.tab===tab&&reportView.current.selectedJobId===jobId&&
+              (!needsWrite||currentWrite.current));
+          }}
           detail={detail}
           exports={exports}
           saving={saving}
@@ -1535,6 +1562,7 @@ function Branding({
 }
 
 function Reports({
+  bindDownload,
   detail,
   exports,
   saving,
@@ -1543,6 +1571,7 @@ function Reports({
   canWrite,
   selectedReportId,
 }: {
+  bindDownload:(jobId:string,needsWrite?:boolean)=>()=>boolean;
   detail: Row | null;
   exports: Row[];
   saving: boolean;
@@ -1571,16 +1600,33 @@ function Reports({
       }),
     );
   };
-  const exportReport = (reportId: string, format: 'pdf' | 'docx') => {
+  const downloadLock=useRef(false);
+  const [readingExport,setReadingExport]=useState(false),[downloadError,setDownloadError]=useState('');
+  const exportReport = (reportId: string, format: ExportFormat) => {
     if (!canWrite) return;
+    if (!job||downloadLock.current||saving) return;
+    const owns=bindDownload(job.id,true);
+    if(!owns())return;
+    downloadLock.current=true;
+    setDownloadError('');
     void mutate(async () => {
-      const result = await moduleShellApi.snapproofos.createReportExport(reportId, format);
-      saveBlob(
-        await moduleShellApi.snapproofos.downloadExport(result.export.id),
-        result.export.filename,
-      );
+      try{
+        const result = await moduleShellApi.snapproofos.createReportExport(reportId, format);
+        if(!exactExportReceipt(result?.export,reportId,format))
+          throw new Error('The export receipt did not match this approved report. Check export history before creating another file.');
+        await saveExactExport(result.export,owns);
+      }finally{downloadLock.current=false;}
     });
   };
+  async function downloadStored(row:Row){
+    if(!job||row.caseId!==job.id||downloadLock.current||saving||!exactExportReceipt(row,row.reportId,row.format))return;
+    const owns=bindDownload(job.id);
+    if(!owns())return;
+    downloadLock.current=true;setReadingExport(true);setDownloadError('');
+    try{await saveExactExport(row,owns);}
+    catch(reason){setDownloadError(errorText(reason));}
+    finally{downloadLock.current=false;setReadingExport(false);}
+  }
   const share = (reportId: string) => {
     if (!canWrite) return;
     void mutate(async () => {
@@ -1603,7 +1649,7 @@ function Reports({
         <div style={{ ...grid, marginTop: 12 }}>
           {reports.map((item: Row) => {
             const highlighted = item.id === selectedReportId;
-            const verifiedExports = exports.filter((exported) => exported.reportId === item.id);
+            const verifiedExports = exports.filter((exported) => exported.caseId===job?.id&&exactExportReceipt(exported,item.id,exported.format));
             return (
             <article
               key={item.id}
@@ -1640,11 +1686,11 @@ function Reports({
                 )}
                 {canWrite && item.status === 'approved' && (
                   <>
-                    <button style={quiet} onClick={() => exportReport(item.id, 'pdf')}>
+                    <button style={quiet} disabled={saving||readingExport} onClick={() => exportReport(item.id, 'pdf')}>
                       <Download size={14} />
                       Create / download PDF
                     </button>
-                    <button style={quiet} onClick={() => exportReport(item.id, 'docx')}>
+                    <button style={quiet} disabled={saving||readingExport} onClick={() => exportReport(item.id, 'docx')}>
                       <Download size={14} />
                       DOCX
                     </button>
@@ -1656,9 +1702,7 @@ function Reports({
                 )}
               </div>
               {item.status === 'approved' && (() => {
-                const hasVerifiedPdf = exports.some(
-                  exported => exported.reportId === item.id && exported.format === 'pdf',
-                );
+                const hasVerifiedPdf = verifiedExports.some(exported => exported.format === 'pdf');
                 if (!tradeFlowJobId) {
                   return (
                     <p style={{ color: colors.muted, fontSize: 12, lineHeight: 1.5, marginTop: 12 }}>
@@ -1701,10 +1745,16 @@ function Reports({
           );})}
         </div>
         <h3>Export history</h3>
+        {downloadError&&<p role="alert">{downloadError}</p>}
         <div style={grid}>
           {exports
             .filter((item) => item.caseId === job?.id)
-            .map((item) => (
+            .map((item) => !item.reportId||!exactExportReceipt(item,item.reportId,item.format) ? (
+              <article key={item.id} style={card}>
+                <p>Earlier export record</p>
+                <small style={{color:colors.muted}}>This record has no verifiable PDF or DOCX to download.</small>
+              </article>
+            ) : (
               <article key={item.id} style={card}>
                 <Status value={item.format} />
                 <p>{item.filename}</p>
@@ -1713,11 +1763,8 @@ function Reports({
                 </small>
                 <button
                   style={quiet}
-                  onClick={() =>
-                    void moduleShellApi.snapproofos
-                      .downloadExport(item.id)
-                      .then((blob) => saveBlob(blob, item.filename))
-                  }
+                  disabled={saving||readingExport}
+                  onClick={() => void downloadStored(item)}
                 >
                   <Download size={14} />
                   Download verified file

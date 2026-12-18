@@ -39,7 +39,7 @@ test('SnapProofOS UI mirrors ordinary-write and organization-admin server guards
   assert.match(field, /canManage && <div[\s\S]{0,300}archiveCustomer/);
   assert.match(field, /canManage \? <Form onSubmit=\{submit\}>[\s\S]{0,1400}Save branding/);
   assert.match(field, /disabled=\{!canWrite \|\| saving \|\| !job\}/);
-  assert.match(field, /if \(!canWrite\) return;[\s\S]{0,140}createReportExport/);
+  assert.match(field, /if \(!canWrite\) return;[\s\S]{0,450}createReportExport/);
 });
 
 test('TechDeck keeps viewers read-only while contributors work and organization admins configure', () => {
