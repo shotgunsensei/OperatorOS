@@ -59,6 +59,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
   const visible=eligible.filter(item=>bin==='all'||(bin==='unassigned'?!recordedBin(item):'bin:'+recordedBin(item)===bin));
   const [selected,setSelected]=useState<Selection[]>([]);
   const [begun,setBegun]=useState(false);
+  const [uncheckedOnly,setUncheckedOnly]=useState(false);
   const scanner=useRef<HTMLInputElement>(null);
   const referenceInput=useRef<HTMLInputElement>(null);
   useEffect(()=>{if(begun)scanner.current?.focus();},[begun]);
@@ -67,6 +68,8 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const missing=selected.filter(row=>row.observation==='missing').length;
+  const unchecked=selected.filter(row=>!row.observation);
+  const countRows=uncheckedOnly?unchecked:selected;
   const namedBin=bin.startsWith('bin:');
   const pendingBinItems=namedBin?visible.filter(item=>!selected.some(entry=>entry.item.id===item.id)):[];
   const binIssue=!namedBin?'':!visible.length?'No current items in this named bin.':
@@ -82,7 +85,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
     setError('');setExpectedSku('');setNotice(pendingBinItems.length+' item(s) added to the expected list; nothing counted yet.');
   }
   function reset(){
-    setSelected([]);setBegun(false);setSku('');setExpectedSku('');setNotice('');setError('');
+    setSelected([]);setBegun(false);setUncheckedOnly(false);setSku('');setExpectedSku('');setNotice('');setError('');
   }
   function selectExpected(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -191,9 +194,19 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
         <label>Scan exact count tag <input ref={scanner} maxLength={48} required value={sku} onChange={event=>setSku(event.target.value)}/></label>{' '}
         <button style={buttonStyles.secondary} disabled={!canEdit}>Count exact tag</button>
       </form>
-      <ul>{selected.map(entry=><li key={entry.item.id}>
+      <label style={{display:'flex',gap:space.xs,minHeight:44,alignItems:'center'}}>
+        <input type="checkbox" checked={uncheckedOnly} onChange={event=>setUncheckedOnly(event.target.checked)}/> Show unchecked items only
+      </label>
+      {uncheckedOnly&&!unchecked.length&&<p>Every item has been checked. Turn off this filter to review or correct an observation.</p>}
+      <ul>{countRows.map(entry=><li key={entry.item.id}>
         {String(entry.item.data.sku)} · {entry.item.title} · {entry.observation==='seen'?'Present':entry.observation==='missing'?'Missing':'Not checked'}{' '}
-        {entry.observation!=='seen'&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit}
+        {entry.observation==='seen'?<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit||ops.working}
+          aria-label={'Undo present: '+entry.item.title}
+          onClick={()=>{
+            setSelected(rows=>rows.map(row=>row===entry?{...row,observation:undefined}:row));
+            setError('');setNotice(entry.item.title+' returned to unchecked.');
+            scanner.current?.focus();
+          }}>Undo present</button>:<button type="button" style={buttonStyles.secondary} disabled={!canEdit}
           aria-label={(entry.observation==='missing'?'Clear missing: ':'Mark missing: ')+entry.item.title}
           onClick={()=>{setError('');setNotice('');setSelected(rows=>rows.map(row=>row===entry?{...row,observation:entry.observation==='missing'?undefined:'missing'}:row));}}>
           {entry.observation==='missing'?'Clear missing':'Mark missing'}
