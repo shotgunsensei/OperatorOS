@@ -465,7 +465,9 @@ test('a reclaimed idempotency lease rejects completion by the stale caller', asy
   const key = uniqueId('idempotency-lease');
   const stale = await beginIdempotentOperation({
     tenantId: user.currentTenantId!, moduleId, scope: 'phase3.lease', idempotencyKey: key,
-    request: { stable: true }, leaseMs: 5_000,
+    // Expiry is arranged explicitly below. Separate the deadline of the
+    // original claim from the replacement even on a fast fixture database.
+    request: { stable: true }, leaseMs: 15 * 60_000,
   });
   assert.equal(stale.state, 'acquired');
   if (stale.state !== 'acquired') return;
@@ -479,6 +481,7 @@ test('a reclaimed idempotency lease rejects completion by the stale caller', asy
   });
   assert.equal(replacement.state, 'acquired');
   if (replacement.state !== 'acquired') return;
+  assert.notEqual(replacement.leaseExpiresAt.getTime(), stale.leaseExpiresAt.getTime(), 'fixture requires distinct claim deadlines');
   await assert.rejects(
     () => completeIdempotentOperation({
       tenantId: user.currentTenantId!, id: stale.id, leaseExpiresAt: stale.leaseExpiresAt,
