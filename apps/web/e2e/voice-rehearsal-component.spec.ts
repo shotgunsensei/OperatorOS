@@ -9,7 +9,7 @@ test.beforeAll(async () => {
   compiled = await build({
     stdin: { contents: `import {createRoot} from 'react-dom/client';
       import { CallCommandRehearsal, OutCallRehearsal } from './src/components/module-shells/VoiceRehearsal';
-      createRoot(document.getElementById('root')).render(<><CallCommandRehearsal /><OutCallRehearsal nextHref="/verification" readyForCall={false} canWrite /><OutCallRehearsal nextHref="/schedules" readyForCall canWrite /><OutCallRehearsal nextHref="/verification" readyForCall={false} canWrite={false} /></>);`,
+      createRoot(document.getElementById('root')).render(<><CallCommandRehearsal /><OutCallRehearsal nextAction={{href:'/verification',label:'Verify my mobile'}} canWrite /><OutCallRehearsal nextAction={{href:'/schedules',label:'Open verified-self call setup'}} canWrite /><OutCallRehearsal nextAction={{href:'/verification',label:'Verify my mobile'}} canWrite={false} /></>);`,
       resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, outfile: 'voice.js', jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"test"' },

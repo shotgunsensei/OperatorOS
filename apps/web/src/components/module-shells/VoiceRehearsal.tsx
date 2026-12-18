@@ -75,7 +75,7 @@ export function CallCommandRehearsal({ businessName = '', draftGreeting = '' }: 
   </section>;
 }
 
-export function OutCallRehearsal({ nextHref, readyForCall, canWrite }: { nextHref: string; readyForCall: boolean; canWrite: boolean }) {
+export function OutCallRehearsal({ nextAction, canWrite }: { nextAction: { href: string; label: string }; canWrite: boolean }) {
   const titleId = useId();
   const [message, setMessage] = useState<keyof typeof messages>('checkIn');
   const [stage, setStage] = useState<'preview' | 'ringing' | 'answered' | 'canceled'>('preview');
@@ -98,7 +98,7 @@ export function OutCallRehearsal({ nextHref, readyForCall, canWrite }: { nextHre
       answered: 'Rehearsal answered. The preview above is the message you would hear.',
       canceled: 'Rehearsal canceled. No call or text was sent.',
     }[stage]}</p>
-    {canWrite && <Link prefetch={false} href={nextHref}>{readyForCall ? 'Open verified-self call setup' : 'Verify my mobile'}</Link>}
+    {canWrite && <Link prefetch={false} href={nextAction.href}>{nextAction.label}</Link>}
     <RehearsalGuide title="Show me the callback rehearsal" product="outcall" steps={outCallGuideSteps} />
   </section>;
 }

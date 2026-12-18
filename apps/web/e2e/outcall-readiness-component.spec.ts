@@ -33,20 +33,20 @@ test.beforeAll(async () => {
   stylesheet = result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
 });
 
-async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false) {
+async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean } = {}) {
   // Loopback is a secure context for the real Web Crypto request identity.
   // Fulfill locally so no server, external hostname or account is contacted.
   await page.unroute('http://localhost:55499/**');
   await page.route('http://localhost:55499/**', route => route.fulfill({ contentType: 'text/html', body: '<html><body style="margin:0;background:#10101b"><div id="root"></div></body></html>' }));
   await page.goto('http://localhost:55499/');
-  await page.evaluate(({ view, configured, ready, initialFailure }) => {
+  await page.evaluate(({ view, configured, ready, initialFailure, overrides }) => {
     const fixture = window as any;
     fixture.fixtureView = view; fixture.navigation = []; fixture.scheduleKeys = []; fixture.reads = 0;
     fixture.failSchedule = false; fixture.failLoad = initialFailure;
     fixture.cancelWrites = []; fixture.callReads = []; fixture.cancelResponseLost = false; fixture.recordMismatch = false;
     fixture.workspace = {
-      settings: { disclaimerAcceptedAt: new Date().toISOString(), phoneVerifiedAt: view === 'verification' ? null : new Date().toISOString(), phoneMasked: '+1••••4321' },
-      profiles: [{ id: 'profile-1', name: 'Neutral callback', language: 'en-US' }], triggers: [], usage: [],
+      settings: { disclaimerAcceptedAt: overrides.accepted === false ? null : new Date().toISOString(), phoneVerifiedAt: (overrides.verified ?? view !== 'verification') ? new Date().toISOString() : null, phoneMasked: '+1••••4321' },
+      profiles: overrides.profile === false ? [] : [{ id: 'profile-1', name: 'Neutral callback', language: 'en-US' }], triggers: [], usage: [],
       calls: Array.from({ length: 6 }, (_, i) => ({ id: `call-${i}`, destinationMasked: '+1••••4321', status: 'scheduled', scheduledAt: new Date().toISOString() })),
       callsHasMore: true, provider: { name: configured ? 'twilio' : 'disabled', configured, ready, reason: null }, safety: {},
     };
@@ -73,7 +73,7 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
         return { calls: [fixture.olderCall], hasMore: false };
       },
     };
-  }, { view, configured, ready, initialFailure });
+  }, { view, configured, ready, initialFailure, overrides });
   await page.addStyleTag({ content: stylesheet });
   await page.addScriptTag({ content: bundle });
 }
@@ -173,4 +173,22 @@ test('a call that already started is not shown as canceled after a conflict', as
   await expect(first.getByRole('button', { name: 'Cancel call', exact: true })).toHaveCount(0);
   const trace = await page.evaluate(() => ({ writes: (window as any).cancelWrites, reads: (window as any).callReads }));
   expect(trace).toEqual({ writes: ['call-0'], reads: ['call-0'] });
+});
+
+test('mobile rehearsal points to the next available callback setup step without placing calls', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const scenarios = [
+    { ready: true, overrides: { accepted: false }, next: 'Review safety acknowledgement', href: '#outcall-readiness' },
+    { ready: false, overrides: { verified: false, profile: false }, next: 'Prepare a private profile', href: '/contacts' },
+    { ready: false, overrides: {}, next: 'See what is blocking calling', href: '#outcall-readiness' },
+    { ready: true, overrides: { verified: false }, next: 'Verify my mobile', href: '/verification' },
+    { ready: true, overrides: { profile: false }, next: 'Prepare a private profile', href: '/contacts' },
+    { ready: true, overrides: {}, next: 'Open verified-self call setup', href: '/schedules' },
+  ];
+  for (const { ready, overrides, next, href } of scenarios) {
+    await mount(page, 'overview', true, ready, false, overrides);
+    const rehearsal = page.getByRole('region', { name: 'Rehearse a private callback' });
+    await expect(rehearsal.getByRole('link', { name: next, exact: true })).toHaveAttribute('href', href);
+    expect(await page.evaluate(() => (window as any).scheduleKeys)).toEqual([]);
+  }
 });
