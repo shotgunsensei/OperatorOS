@@ -36,7 +36,7 @@ for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390
    submitted++;
    const command=route.request().postDataJSON();
    expect(command).toMatchObject({kind:'markdown_batch_plan',data:{effectiveOn:day,reference:'WINTER-STAFF',reviewed:true}});
-   expect(JSON.parse(command.data.lines)).toEqual(stock.map((row,i)=>({stockId:row.id,expectedVersion:row.version,oldCents:row.data.askingPriceCents,newCents:i?1625:1050})));
+   expect(JSON.parse(command.data.lines)).toEqual(stock.map((row,i)=>({stockId:row.id,expectedVersion:row.version,oldCents:row.data.askingPriceCents,newCents:i?(receipt==='exact'?1626:1625):1050})));
    const data=command.data;
    const ids=['a2000000-0000-4000-8000-000000000001','a2000000-0000-4000-8000-000000000002'];
    const lines=JSON.parse(data.lines);
@@ -69,6 +69,21 @@ for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390
  await expect(page.getByRole('region',{name:'Review exact markdown batch'})).toContainText('TAG-A: $14.75 → $10.50');
  await expect(page.getByRole('region',{name:'Review exact markdown batch'})).toContainText('TAG-B: $22.00 → $16.25');
  expect(submitted).toBe(0);
+ if(receipt==='exact'){
+   await page.getByLabel('I reviewed all selected tags and amounts.').check();
+   await page.getByRole('button',{name:'Edit reviewed markdowns'}).click({timeout:2000});
+   await expect(page.getByLabel('Shop tag 1')).toBeFocused();
+   await expect(page.getByLabel('Shop tag 2')).toHaveValue('TAG-B');
+   await expect(page.getByLabel('Batch price 2 (USD)')).toHaveValue('16.25');
+   await expect(reference).toHaveValue('WINTER-STAFF');
+   await expect(page.getByLabel('Batch effective date (UTC)')).toHaveValue(day);
+   await expect(page.getByLabel('Batch reason')).toHaveValue('Reviewed seasonal floor items.');
+   await page.getByLabel('Batch price 2 (USD)').fill('16.26');
+   await page.getByRole('button',{name:'Review selected tags'}).click();
+   await expect(page.getByRole('region',{name:'Review exact markdown batch'})).toContainText('TAG-B: $22.00 → $16.26');
+   await expect(page.getByLabel('I reviewed all selected tags and amounts.')).not.toBeChecked();
+   expect(submitted).toBe(0);
+ }
  await page.getByLabel('I reviewed all selected tags and amounts.').check();
  await page.getByRole('button',{name:'Schedule all reviewed markdowns'}).click();
  if(receipt==='exact'){

@@ -25,6 +25,9 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
 
   const [size,setSize]=useState(2),[review,setReview]=useState<{lines:ReviewedLine[];tenantId:string;effectiveOn:string;reference:string;reason:string}|null>(null);
   const [error,setError]=useState(''),[sending,setSending]=useState(false);
+  const [draft,setDraft]=useState<typeof review>(null);
+  const firstTag=useRef<HTMLInputElement>(null);
+  useEffect(()=>{if(draft&&!review)firstTag.current?.focus();},[draft,review]);
   const locked=!canEdit||ops.working||ops.loading||ops.refreshRequired||sending;
   function preview(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(locked)return;
@@ -70,7 +73,7 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
           }catch{return false;}
         });
       onResult(lines.length+' markdowns scheduled. No prices changed. Reference: '+reference+'.');
-      setReview(null);setSize(2);ops.reload();
+      setReview(null);setDraft(null);setSize(2);ops.reload();
     }catch(cause){
       setError((cause instanceof Error?cause.message:'Could not verify the request.')+' Reload and verify this batch reference before changing or resubmitting it.');
     }finally{setSending(false);}
@@ -82,14 +85,14 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
     {!review?<form onSubmit={preview} style={{display:'grid',gap:space.sm}}>
       {Array.from({length:size},(_,i)=><fieldset key={i} style={{display:'grid',gap:space.sm,minWidth:0}}>
         <legend>Selected item {i+1}</legend>
-        <label>Shop tag {i+1} <input name={'tag'+i} autoComplete="off" maxLength={80} required disabled={locked}/></label>
-        <label>Batch price {i+1} (USD) <input name={'price'+i} inputMode="decimal" maxLength={9} required disabled={locked}/></label>
+        <label>Shop tag {i+1} <input ref={i===0?firstTag:undefined} defaultValue={draft?.lines[i]?.tag} name={'tag'+i} autoComplete="off" maxLength={80} required disabled={locked}/></label>
+        <label>Batch price {i+1} (USD) <input defaultValue={draft?.lines[i]?(draft.lines[i].newCents/100).toFixed(2):undefined} name={'price'+i} inputMode="decimal" maxLength={9} required disabled={locked}/></label>
       </fieldset>)}
       {size<8&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n+1)}>Add another tag</button>}
       {size>2&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n-1)}>Remove last tag</button>}
-      <label>Batch effective date (UTC) <input type="date" name="effectiveOn" min={tomorrow} max="2099-12-31" required disabled={locked}/></label>
-      <label>Batch reference <input name="reference" minLength={3} maxLength={64} pattern="[A-Za-z0-9](?:[A-Za-z0-9_.:]|-){2,63}" autoComplete="off" required disabled={locked}/></label>
-      <label>Batch reason <textarea name="reason" minLength={5} maxLength={180} required disabled={locked}/></label>
+      <label>Batch effective date (UTC) <input type="date" defaultValue={draft?.effectiveOn} name="effectiveOn" min={tomorrow} max="2099-12-31" required disabled={locked}/></label>
+      <label>Batch reference <input defaultValue={draft?.reference} name="reference" minLength={3} maxLength={64} pattern="[A-Za-z0-9](?:[A-Za-z0-9_.:]|-){2,63}" autoComplete="off" required disabled={locked}/></label>
+      <label>Batch reason <textarea defaultValue={draft?.reason} name="reason" minLength={5} maxLength={180} required disabled={locked}/></label>
       <button style={buttonStyles.secondary} disabled={locked}>Review selected tags</button>
     </form>:<section aria-label="Review exact markdown batch" style={panel}>
       <p>{review.reference} · {review.effectiveOn} UTC · {review.reason}</p>
@@ -99,7 +102,8 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
         <button style={buttonStyles.primary} disabled={locked}>Schedule all reviewed markdowns</button>
       </form>
       {ops.refreshRequired&&<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={ops.reload}>Reload current inventory and plans</button>}
-      <button type="button" style={buttonStyles.secondary} disabled={sending||ops.working} onClick={()=>{setReview(null);setError('');}}>Discard reviewed selection</button>
+      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>{setDraft(review);setReview(null);setError('');}}>Edit reviewed markdowns</button>
+      <button type="button" style={buttonStyles.secondary} disabled={sending||ops.working} onClick={()=>{setDraft(null);setReview(null);setError('');}}>Discard reviewed selection</button>
     </section>}
   </details>;
 }
