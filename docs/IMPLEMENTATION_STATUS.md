@@ -7740,3 +7740,8 @@ The register cannot hold a short ticket or start another item while an option or
 ## 2026-12-14 - Pet dispatch reports keep the selected booking revision
 
 The general dispatch desk now pins the visit revision the manager selected and sends it to the existing server guard. A changed or unavailable selection clears the visit choice so a manager can review the current appointment before reporting. Six routed phone dispatch cases passed, including the original missing-version regression and a changed time with no write before reselection. No booking change, messaging, charging, or live rollout.
+
+## 2026-12-17 - Confirm the exact Church Ops registration close
+
+- The coordinator reviews the named event, date and location before terminal closure. Changed versions or a different organization cannot submit from that review. Cancelling does not write. The existing server rules, observed attendance and registration history are unchanged.
+- Evidence: phone Chromium `church-free-events.spec.ts` 3/3 with the local `playwright.church-close.config.ts` and Chromium 149.0.7827.0. The new test first failed on the missing review, then verified the only write was to the selected current South Hall event after cancellation, a revised event, and a changed organization were tried. Existing member waitlist and coordinator stale-removal checks passed. Hosted verification pending.
