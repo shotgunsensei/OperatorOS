@@ -68,6 +68,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [detail,setDetail]=useState<Detail|null>(null);
   const [sourceId,setSourceId]=useState('');
   const [filter,setFilter]=useState<QueueFilter>('all');
+  const [search,setSearch]=useState('');
   const [replacing,setReplacing]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -84,7 +85,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof HandoffError&&[401,403].includes(cause.status)){
-          setOverview(null);setDetail(null);setSourceId('');setReplacing(null);setRetry(null);pending.current=null;
+          setOverview(null);setDetail(null);setSourceId('');setReplacing(null);setRetry(null);setSearch('');pending.current=null;
         }
         if(cause instanceof HandoffError&&[404,409].includes(cause.status))setDetail(null);
         setError(cause instanceof HandoffError?cause.message:'Could not confirm the operation. Retry the same request.');
@@ -158,9 +159,12 @@ function Desk({tenantId}:{tenantId:string}){
   const locked=busy||Boolean(retry),source=overview?.sources.find(item=>item.id===sourceId),current=detail?.handoff;
   const returnedFrom=detail?.returnedFrom,correctedSuccessor=detail?.correctedSuccessor;
   const queue=overview?.queue??[];
-  const visibleQueue=filter==='review'?queue.filter(forReview):filter==='assigned'?queue.filter(assignedWork):queue;
+  const statusQueue=filter==='review'?queue.filter(forReview):filter==='assigned'?queue.filter(assignedWork):queue;
+  const query=search.trim().toLowerCase();
+  const visibleQueue=query?statusQueue.filter(row=>row.id.toLowerCase()===query||row.caseId?.toLowerCase()===query||
+    row.title.toLowerCase().includes(query)):statusQueue;
   const selectedOutside=current&&!visibleQueue.some(row=>row.id===current.id)?current:null;
-  const canOpenNext=filter==='review'&&!!earliestReview(queue)&&!current&&!replacing;
+  const canOpenNext=!query&&filter==='review'&&!!earliestReview(queue)&&!current&&!replacing;
 
   function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(pending.current||!source)return;
@@ -218,7 +222,12 @@ function Desk({tenantId}:{tenantId:string}){
       <option value="all">All loaded handoffs</option><option value="review">Evidence for my review</option>
       <option value="assigned">Work assigned to me</option>
     </select></label>
-    {overview&&<p style={{margin:0}}>{visibleQueue.length} of {queue.length} loaded handoffs{selectedOutside?' · Current handoff stays open.':''}</p>}
+    {queue.length>0&&<label style={field}>Find loaded handoffs
+      <input type="search" autoComplete="off" maxLength={120} disabled={locked} value={search}
+        placeholder="Title, full handoff ID, or full case receipt" onChange={event=>setSearch(event.target.value)}/>
+    </label>}
+    {overview&&<p style={{margin:0}} aria-live="polite">{visibleQueue.length} of {queue.length} loaded handoffs{selectedOutside?' · Current handoff stays open.':''}</p>}
+    {query&&visibleQueue.length===0&&<p>No loaded handoffs match this search.</p>}
     {canOpenNext&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={openEarliestReview}>
       Open earliest evidence for my review
     </button>}
@@ -232,6 +241,7 @@ function Desk({tenantId}:{tenantId:string}){
     </select></label>
     {current&&detail&&<section aria-label="Handoff evidence timeline" style={card}>
       <h3 ref={detailHeading} tabIndex={-1} style={wrap}>{current.title}</h3><p>{labels[current.state]} · Due {current.dueOn}</p>
+      <p style={wrap}>Handoff ID: {current.id}</p>
       <p style={wrap}>Reviewed receipt {current.caseId} · Version {current.sourceVersion}</p><p style={wrap}>{current.scope}</p>
       {!detail.sourceCurrent&&<p>The source changed. No further evidence or acceptance can be recorded under this source version.</p>}
       {current.replacesId&&<p style={wrap}>Replaces prior handoff: {current.replacesId}</p>}
