@@ -60,6 +60,7 @@ async function setup(page: Page, props: Record<string, unknown> = {}) {
   const calls: Array<{ kind: string; id: string; q: string; cursor: string; customerId: string; tenant: string }> = [];
   const mutations: Array<{ path: string; body: any }> = [];
   let fail = false;
+  let invoicePatch: ((body: Row) => Row) | undefined;
   let hold: ((kind: string, recordId: string, q: string, tenant: string) => Promise<void>) | null = null;
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -68,6 +69,11 @@ async function setup(page: Page, props: Record<string, unknown> = {}) {
     if (url.pathname === '/api/modules/tradeflowkit/payments/provider') return route.fulfill({ json: { configured: false, ready: false } });
     const match = url.pathname.match(/^\/api\/modules\/tradeflowkit\/revenue\/(customers|jobs|quotes|invoices)(?:\/([^/]+))?$/);
     if (!match) {
+      if (route.request().method() === 'PATCH' && url.pathname === '/api/modules/tradeflowkit/invoices/' + oldInvoice && invoicePatch) {
+        const body = route.request().postDataJSON();
+        mutations.push({ path: url.pathname, body });
+        return route.fulfill({ json: invoicePatch(body) });
+      }
       if (route.request().method() !== 'GET') {
         mutations.push({ path: url.pathname, body: route.request().postDataJSON() });
         return route.fulfill({ json: {} });
@@ -99,7 +105,7 @@ async function setup(page: Page, props: Record<string, unknown> = {}) {
   }, props);
   await page.addScriptTag({ content: script });
   await page.addStyleTag({ content: styles });
-  return { rows, calls, mutations, render: () => page.evaluate(() => (window as any).renderFixture()), setFail: (value: boolean) => { fail = value; }, setHold: (fn: typeof hold) => { hold = fn; } };
+  return { rows, calls, mutations, setInvoicePatch: (fn: typeof invoicePatch) => { invoicePatch = fn; }, render: () => page.evaluate(() => (window as any).renderFixture()), setFail: (value: boolean) => { fail = value; }, setHold: (fn: typeof hold) => { hold = fn; } };
 }
 
 for (const [kind, recordId, name] of [['customers', oldCustomer, 'Historic customer'], ['quotes', oldQuote, 'Quote #1'], ['invoices', oldInvoice, 'Invoice #1']] as const) {
@@ -376,5 +382,38 @@ for (const action of ['provider', 'payment-link'] as const) {
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     expect(redirects).toBe(0);
     expect(page.url()).toBe('http://localhost:55498/');
+  });
+}
+
+
+for (const mismatch of [null, 'id', 'line items'] as const) {
+  test(`phone invoice editor ${mismatch ? 'keeps the draft after a mismatch in ' + mismatch : 'closes only after the exact saved revision'}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const f = await setup(page, { view: 'invoices', recordId: oldInvoice });
+    f.setInvoicePatch(body => {
+      const row = f.rows.invoices.find(invoice => invoice.id === oldInvoice)!;
+      const result = { ...row, tenantId: 'tenant-a', version: 8, notes: body.notes };
+      if (mismatch === 'id') return { ...result, id: id(402) };
+      if (mismatch === 'line items') return { ...result, lineItems: [{ ...row.lineItems[0], description: 'Old service detail' }] };
+      Object.assign(row, result);
+      return result;
+    });
+    await f.render();
+    const row = page.getByTestId(`tradeflowkit-invoice-${oldInvoice}`);
+    await row.getByRole('button', { name: 'Edit', exact: true }).click();
+    const editor = page.getByTestId('tradeflowkit-invoice-editor');
+    await editor.getByLabel('Edit document notes').fill('Confirm loading dock access');
+    await editor.getByRole('button', { name: 'Save invoice', exact: true }).click();
+    if (mismatch) {
+      await expect(editor.getByText('Save could not be verified.')).toBeVisible();
+      await expect(editor.getByLabel('Edit document notes')).toHaveValue('Confirm loading dock access');
+      await expect(editor.getByRole('button', { name: 'Save invoice', exact: true })).toBeDisabled();
+    } else {
+      await expect(editor).toHaveCount(0);
+      await row.getByRole('button', { name: 'Edit', exact: true }).click();
+      await expect(editor.getByLabel('Edit document notes')).toHaveValue('Confirm loading dock access');
+    }
+    expect(f.mutations).toHaveLength(1);
+    expect(f.mutations[0].body.expectedVersion).toBe(7);
   });
 }
