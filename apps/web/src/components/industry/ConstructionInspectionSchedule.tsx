@@ -86,6 +86,24 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     return ()=>{c.abort();compareRequest.current?.abort();};
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[path,tenantId,sourceRevision,opened,rev,canWrite]);
+  function setWindowDuration(form:HTMLFormElement|null,index:1|2,minutes:30|60){
+    if(!form||!canWrite||!report?.current.canMove||working||checking)return;
+    clearComparison();
+    const start=form.elements.namedItem('start'+index),end=form.elements.namedItem('end'+index);
+    if(!(start instanceof HTMLInputElement)||!(end instanceof HTMLInputElement))return;
+    const startTime=Date.parse(start.value+'Z');
+    const label=index===1?'first':'second';
+    if(!Number.isFinite(startTime)){
+      setCapacityError('Choose the '+label+' UTC start before setting a duration.');
+      start.focus();return;
+    }
+    const endValue=new Date(startTime+minutes*60_000).toISOString().slice(0,16);
+    if(endValue.slice(0,10)!==start.value.slice(0,10)){
+      setCapacityError('This duration crosses UTC midnight. Choose a shorter window or an earlier start.');
+      start.focus();return;
+    }
+    end.value=endValue;end.focus();
+  }
   async function compare(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
     if(!canWrite||!report?.current.canMove||working)return;
@@ -99,6 +117,21 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
       const assigneeId=String(f.get('worker')??'');
       if(!team.some(worker=>worker.id===assigneeId))throw new Error('Choose a listed Permit worker.');
       const windows=second.startsAt?[first,second]:[first];
+      for(const [i,window] of windows.entries()){
+        const label=i===0?'First':'Second';
+        const duration=Date.parse(window.endsAt!)-Date.parse(window.startsAt!);
+        let issue='';
+        if(duration<=0)issue=label+' window must end after it starts.';
+        else if(window.startsAt!.slice(0,10)!==window.endsAt!.slice(0,10)||duration>16*3_600_000)
+          issue=label+' window must stay on one UTC date and last at most 16 hours.';
+        if(issue){
+          const end=e.currentTarget.elements.namedItem('end'+(i+1));
+          if(end instanceof HTMLInputElement)end.focus();
+          throw new Error(issue);
+        }
+      }
+      if(second.startsAt&&first.startsAt===second.startsAt&&first.endsAt===second.endsAt)
+        throw new Error('Enter two distinct UTC windows, or leave the second one blank.');
       const scope={projectId,inspectionId,assigneeId,inspectionVersion:state.version,permitVersion:state.permitVersion,
         authorityAttemptId:state.authorityRecord?.id??null,authorityAttemptVersion:state.authorityRecord?.version??null};
       const result=await api<Capacity>({signal:ctrl.signal,method:'POST',body:JSON.stringify({
@@ -176,8 +209,18 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
             {team.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
           <label>First window start (UTC) <input name="start1" type="datetime-local" required/></label>
           <label>First window end (UTC) <input name="end1" type="datetime-local" required/></label>
+          <div role="group" aria-label="First window duration" style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+            {([30,60] as const).map(minutes=><button key={minutes} type="button" style={{...buttonStyles.secondary,minHeight:44}}
+              aria-label={'Set first window to '+minutes+' minutes'} disabled={working||checking}
+              onClick={event=>setWindowDuration(event.currentTarget.form,1,minutes)}>{minutes} min</button>)}
+          </div>
           <label>Second window start (UTC, optional) <input name="start2" type="datetime-local"/></label>
           <label>Second window end (UTC, optional) <input name="end2" type="datetime-local"/></label>
+          <div role="group" aria-label="Second window duration" style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+            {([30,60] as const).map(minutes=><button key={minutes} type="button" style={{...buttonStyles.secondary,minHeight:44}}
+              aria-label={'Set second window to '+minutes+' minutes'} disabled={working||checking}
+              onClick={event=>setWindowDuration(event.currentTarget.form,2,minutes)}>{minutes} min</button>)}
+          </div>
           <button style={buttonStyles.secondary} disabled={checking||working}>{checking?'Checking recorded work…':'Compare windows'}</button>
         </form>}
         {capacity&&<div role="status"><p>Checked at {capacity.checkedAt}. No hold or authority booking. Compare again before using any result.</p>

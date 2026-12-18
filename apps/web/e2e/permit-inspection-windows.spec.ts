@@ -26,9 +26,13 @@ test('inspection manager compares two internal UTC alternatives and editing clea
   expect(r.request().method()).toBe('POST');
   expect(r.request().headers()['x-tenant-id']).toBe('lab-org');
   const data=r.request().postDataJSON();
+  if(data.windows[0].endsAt==='2027-01-06T09:00:00.000Z')return r.fulfill({status:400,json:{error:'Invalid worksheet window'}});
   expect(data.windows).toHaveLength(2);
   expect(data.expectedDate).toBe('2027-01-05');
-  expect(data.windows[0].startsAt).toBe('2027-01-06T10:00:00.000Z');
+  expect(data.windows).toEqual([
+  {startsAt:'2027-01-06T10:00:00.000Z',endsAt:'2027-01-06T11:00:00.000Z'},
+  {startsAt:'2027-01-07T11:00:00.000Z',endsAt:'2027-01-07T12:00:00.000Z'},
+ ]);
   const {projectId,inspectionId}= {projectId:'project-a',inspectionId:'i'};
   const scope={projectId,inspectionId,assigneeId:data.assigneeId,inspectionVersion:1,permitVersion:1,
    authorityAttemptId:null,authorityAttemptVersion:null};
@@ -44,9 +48,16 @@ test('inspection manager compares two internal UTC alternatives and editing clea
  await page.getByText('Internal inspection schedule and move history').click();
  await page.getByLabel('Permit worker').selectOption('worker-syn');
  await page.getByLabel('First window start').fill('2027-01-06T10:00');
- await page.getByLabel('First window end').fill('2027-01-06T11:00');
+ await page.getByLabel('First window end').fill('2027-01-06T09:00');
+ await page.getByRole('button',{name:'Compare windows',exact:true}).click();
+ await expect(page.getByRole('alert')).toContainText('First window must end after it starts');
+ await expect(page.getByLabel('First window end')).toBeFocused();
+ expect(calls).toBe(0);
+ await page.getByRole('button',{name:'Set first window to 60 minutes',exact:true}).click();
+ await expect(page.getByLabel('First window end')).toHaveValue('2027-01-06T11:00');
  await page.getByLabel('Second window start').fill('2027-01-07T11:00');
- await page.getByLabel('Second window end').fill('2027-01-07T12:00');
+ await page.getByRole('button',{name:'Set second window to 60 minutes',exact:true}).click();
+ await expect(page.getByLabel('Second window end')).toHaveValue('2027-01-07T12:00');
  const compare=page.getByRole('button',{name:'Compare windows'});
  for(let i=0;i<5;i++){
   await compare.click();
