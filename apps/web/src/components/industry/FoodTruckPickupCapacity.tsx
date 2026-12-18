@@ -76,12 +76,31 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
     event.preventDefault();if(!report||!station||disabled)return;
     setRepeatError('');
     try{
-      const f=new FormData(event.currentTarget),selected=station;
-      const slots=windows.map((_,index)=>{
-        const raw=text(f,'limit'+index);
-        if(!validLimit(raw))throw new Error('Use a whole limit between 1 and 200.');
-        return {start:text(f,'start'+index),end:text(f,'end'+index),limit:Number(raw)};
+      const form=event.currentTarget,f=new FormData(form),selected=station;
+      const invalidWindow=(fieldName:string,message:string):never=>{
+        (form.elements.namedItem(fieldName) as HTMLInputElement|null)?.focus();
+        throw new Error(message);
+      };
+      const stopStart=clockMinutes(report.stop.startTime);
+      if(stopStart===null)throw new Error('Refresh the stop before reviewing its pickup windows.');
+      const draft=windows.map((_,index)=>{
+        const start=text(f,'start'+index),end=text(f,'end'+index),raw=text(f,'limit'+index);
+        const from=clockMinutes(start),to=clockMinutes(end);
+        if(from===null||to===null||from>=to)
+          return invalidWindow('start'+index,'Pickup window '+(index+1)+' must end after it starts on the same day.');
+        if(from<stopStart)
+          return invalidWindow('start'+index,'Pickup window '+(index+1)+' starts before the stop opens.');
+        if(!validLimit(raw))
+          return invalidWindow('limit'+index,'Pickup window '+(index+1)+' needs a whole limit between 1 and 200.');
+        return {index,from,to,slot:{start,end,limit:Number(raw)}};
       });
+      const ordered=[...draft].sort((a,b)=>a.from-b.from);
+      for(let index=1;index<ordered.length;index++){
+        const before=ordered[index-1],after=ordered[index];
+        if(before.to>after.from)
+          invalidWindow('start'+after.index,'Pickup windows '+(before.index+1)+' and '+(after.index+1)+' overlap. Adjust their times before saving.');
+      }
+      const slots=draft.map(row=>row.slot);
       if(f.get('reviewed')!=='on')throw new Error('Confirm this is a reviewed internal plan.');
       const cmd:FoodPickupCapacityReview={stopVersion:report.stop.version,date:report.stop.date,baseRevision:report.revision,
         timezone:text(f,'timezone'),paused:f.get('paused')==='on',reviewed:true,slots};

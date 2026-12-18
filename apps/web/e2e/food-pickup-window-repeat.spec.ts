@@ -65,7 +65,20 @@ test('390px Food Truck manager repeats a pickup window without saving until revi
   expect(writes).toEqual([]);
   await form.getByLabel('Station time zone').fill('America/New_York');
   await form.getByLabel('I reviewed this stop date, time zone, and planned limits.').check();
-  await form.getByRole('button',{name:'Save reviewed pickup plan'}).click();
+  const save=form.getByRole('button',{name:'Save reviewed pickup plan'});
+  await second.getByLabel('From (local)').fill('11:50');
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('Pickup windows 1 and 2 overlap',{timeout:2000});
+  await expect(second.getByLabel('From (local)')).toBeFocused();
+  expect(writes).toEqual([]);
+  await second.getByLabel('From (local)').fill('12:00');
+  await first.getByLabel('From (local)').fill('10:50');
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('Pickup window 1 starts before the stop opens');
+  await expect(first.getByLabel('From (local)')).toBeFocused();
+  expect(writes).toEqual([]);
+  await first.getByLabel('From (local)').fill('11:30');
+  await save.click();
   await expect.poll(()=>writes.length).toBe(1);
   expect(writes).toEqual([{stopVersion:2,date:stop.date,baseRevision:0,timezone:'America/New_York',paused:false,reviewed:true,slots:[
     {start:'11:30',end:'12:00',limit:12},{start:'12:00',end:'12:30',limit:8}]}]);
