@@ -37,7 +37,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
     if(path.startsWith('drawers/'+drawer+'/orders/')&&method==='PUT'){
       held=req.postDataJSON();
-      return route.fulfill({status:201,json:{id:'held',remainingCents:600,version:1,quote:{lines:[{name:'Sweet tea'}]}}});
+      return route.fulfill({status:201,json:{id:'held',remainingCents:1000,version:1,quote:{lines:[{name:'Sweet tea'}]}}});
     }
     return route.abort();
   });
@@ -84,15 +84,26 @@ test('390px cashier repeats a simple marked item directly from the draft without
   expect(held).toBeUndefined();
   const add=page.getByRole('button',{name:'Add to ticket',exact:true});
   await expect(add).toBeDisabled();
+  const quantity=page.getByRole('spinbutton',{name:'Quantity',exact:true});
+  await expect(quantity).toHaveValue('1');
+  await expect(page.getByRole('button',{name:'Decrease quantity',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Increase quantity',exact:true}).tap();
+  await expect(quantity).toHaveValue('2');
+  await quantity.fill('3');
   await expect(add).toHaveAccessibleDescription('Side: choose 1 more.',{timeout:3000});
   const disabledColor=await add.evaluate(button=>getComputedStyle(button).backgroundColor);
   await page.getByRole('checkbox',{name:'Beans'}).check();
   await expect(add).toBeEnabled();
+  await quantity.fill('101');
+  await expect(add).toBeDisabled();
+  await expect(add).toHaveAccessibleDescription('Enter a whole quantity from 1 to 100.');
+  await quantity.fill('3');
   await expect(add).toHaveAccessibleDescription('');
   expect(await add.evaluate(button=>getComputedStyle(button).backgroundColor)).not.toBe(disabledColor);
   await add.click();
   await expect(quick).toHaveValue('',{timeout:2500});
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeVisible();
+  await expect(draft.getByText('3 × Wrap',{exact:true})).toBeVisible();
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
   expect(held).toBeUndefined();
   soldOut=true;await page.clock.runFor(15_050);
@@ -127,9 +138,9 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeVisible();
   await expect(repeat).toBeEnabled();
   await draft.getByRole('button',{name:'Hold ticket',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Resume Sweet tea · $6.00'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Resume Sweet tea · $10.00'})).toBeVisible();
   expect(held).toEqual({expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:['tea','tea','wrap'].map(itemId=>({
-    itemId,variantId:'regular',quantity:1,modifierIds:itemId==='wrap'?['beans']:[],
+    itemId,variantId:'regular',quantity:itemId==='wrap'?3:1,modifierIds:itemId==='wrap'?['beans']:[],
   }))});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 
