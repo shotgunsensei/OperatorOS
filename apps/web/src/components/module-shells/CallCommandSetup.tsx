@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Circle, Loader2, PhoneCall, Sparkles } from 'lucide-react';
-import { moduleShellApi } from '@/lib/auth';
+import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import styles from './CallCommandSetup.module.css';
 import { CallCommandRehearsal } from './VoiceRehearsal';
 
@@ -10,6 +10,35 @@ type Row = Record<string, any>;
 const api = moduleShellApi.callcommand;
 const money = (cents: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100);
 const message = (error: unknown) => (error as Row)?.error || (error as Row)?.message || 'We could not complete that step. Your saved settings are still here.';
+type NumberSearch = { areaCode: string; numberType: 'local' | 'toll_free' };
+type AvailableNumber = { phoneE164: string; locality?: string | null; region?: string | null };
+function exactNumberInventory(value: unknown, search: NumberSearch): AvailableNumber[] {
+  const numbers = (value as Row | null)?.numbers;
+  const invalid = () => new Error('CallCommand could not verify that the returned numbers match this search. No number was purchased.');
+  if (!Array.isArray(numbers) || numbers.length > 8) throw invalid();
+  const seen = new Set<string>();
+  return numbers.map(number => {
+    const phone = number?.phoneE164;
+    if (typeof phone !== 'string' || !/^\+1[2-9]\d{9}$/.test(phone) || seen.has(phone)
+      || number.isoCountry !== 'US' || number.numberType !== search.numberType || number.capabilities?.voice !== true
+      || (search.numberType === 'local' && search.areaCode && phone.slice(2, 5) !== search.areaCode)) throw invalid();
+    seen.add(phone);
+    return { phoneE164: phone, locality: typeof number.locality === 'string' ? number.locality : null,
+      region: typeof number.region === 'string' ? number.region : null };
+  });
+}
+function numberSearchMessage(error: unknown) {
+  const detail = error as Row | undefined;
+  if (detail?.code === 'CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE'
+    || detail?.code === 'CALLCOMMAND_TENANT_TELEPHONY_CREDENTIAL_MISSING'
+    || detail?.code === 'CALLCOMMAND_TENANT_TELEPHONY_CREDENTIAL_INVALID') {
+    return 'OperatorOS support needs to check the Twilio connection before you can search for numbers. Your receptionist settings are saved.';
+  }
+  if (detail?.status === 401 || detail?.status === 403) return 'Sign in again with an organization administrator account to search for numbers.';
+  if (detail?.status === 503) return 'Number search is temporarily unavailable. Try again later. No number was purchased.';
+  return error instanceof Error && error.message.startsWith('CallCommand could not verify') ? error.message
+    : 'Number search could not be completed. Try again. If it keeps failing, contact OperatorOS support. No number was purchased.';
+}
 
 export default function CallCommandSetup({ product, commercial, canAdmin, refresh, hrefFor }: {
   product: Row; commercial: Row | null; canAdmin: boolean; refresh: () => Promise<void>; hrefFor: (path: string) => string;
@@ -28,9 +57,11 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [checkoutUrl, setCheckoutUrl] = useState('');
-  const [search, setSearch] = useState({ areaCode: '', numberType: 'local' });
-  const [numbers, setNumbers] = useState<Row[]>([]);
-  const [selected, setSelected] = useState<Row | null>(null);
+  const [search, setSearch] = useState<NumberSearch>({ areaCode: '', numberType: 'local' });
+  const [numbers, setNumbers] = useState<AvailableNumber[]>([]);
+  const [selected, setSelected] = useState<AvailableNumber | null>(null);
+  const [emptySearch, setEmptySearch] = useState(false);
+  const inventoryTenant = useRef<string | null>(null);
   const [accepted, setAccepted] = useState(false);
   const selectionKey = useRef('');
   const [pollCount, setPollCount] = useState(0);
@@ -88,14 +119,39 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     const result = await api.setupReceptionist({ ...business, profileId: profileId || undefined, flowId: flowId || undefined }) as Row;
     setProfileId(result.profileId); setFlowId(result.flowId); await refresh(); setStep(2);
   }
+  function clearInventory() {
+    setSelected(null); setAccepted(false); setNumbers([]); setEmptySearch(false); setNotice('');
+    selectionKey.current = ''; inventoryTenant.current = null;
+  }
+  function editSearch(next: NumberSearch) {
+    setSearch(next); clearInventory(); setError('');
+  }
   async function searchNumbers() {
-    setSelected(null); setAccepted(false); setNumbers([]);
-    const result = await api.commercialSearchNumbers({ ...search, areaCode: search.numberType === 'local' ? search.areaCode : undefined, country: 'US', limit: 8 }) as Row;
-    setNumbers(result.numbers);
-    setNotice(result.numbers.length ? 'Choose a number below. All number subscriptions are managed by OperatorOS.' : 'No numbers matched. Try a nearby area code.');
+    clearInventory();
+    const requested = search;
+    const tenant = getActiveTenantId();
+    if (requested.numberType === 'local' && requested.areaCode && !/^\d{3}$/.test(requested.areaCode)) {
+      throw new Error('Enter a three-digit US area code or leave it blank.');
+    }
+    try {
+      const result = await api.commercialSearchNumbers({
+        numberType: requested.numberType, areaCode: requested.numberType === 'local' ? requested.areaCode : undefined, country: 'US', limit: 8,
+      });
+      if (getActiveTenantId() !== tenant) throw new Error('CallCommand could not verify the organization for this search. Select your organization and search again.');
+      const matches = exactNumberInventory(result, requested);
+      inventoryTenant.current = tenant;
+      setNumbers(matches); setEmptySearch(matches.length === 0);
+      setNotice(matches.length ? 'Choose a matching number below. Searching does not purchase a number.'
+        : requested.numberType === 'toll_free' ? 'No US toll-free numbers matched this search.'
+          : requested.areaCode ? 'No local numbers matched area code '+requested.areaCode+'. Try another area code or broaden the search.'
+            : 'No US local numbers matched this search. Try again later.');
+    } catch (error) {
+      throw new Error(numberSearchMessage(error));
+    }
   }
   async function buyNumber() {
-    if (!selected || amount === null || !accepted) return;
+    if (!selected || amount === null || !accepted || inventoryTenant.current !== getActiveTenantId()
+      || !selectionKey.current || !numbers.some(number => number.phoneE164 === selected.phoneE164)) return;
     const result = await api.setupSelectNumber({ phone: selected.phoneE164, profileId, flowId,
       monthlyAmountCents: amount, confirmMonthlyCharge: true, idempotencyKey: selectionKey.current }) as Row;
     await loadOrder();
@@ -135,13 +191,17 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       <h3>2. Choose your business number</h3>
       <div className={styles.price}><strong>{amount === null ? 'Pricing unavailable' : amount === 0 ? 'Your first local number is included' : `${money(amount)} / month`}</strong><p className={styles.muted}>Additional local numbers: {prices ? money(prices.additionalLocalMonthlyCents) : 'unavailable'}/month each. Toll-free numbers: {prices ? money(prices.tollFreeMonthlyCents) : 'unavailable'}/month each. Your CallCommand subscription and call usage are separate.</p></div>
       <form className={`${styles.search} ${styles.actions}`} onSubmit={e => { e.preventDefault(); void run('Finding numbers', searchNumbers); }}>
-        <label className={styles.field}>Number type<select value={search.numberType} onChange={e => { setSearch({ ...search, numberType: e.target.value }); setNumbers([]); setSelected(null); setAccepted(false); }}><option value="local">US local number</option><option value="toll_free">US toll-free number</option></select></label>
-        <label className={styles.field}>Preferred area code<input inputMode="numeric" maxLength={3} pattern="[0-9]{3}|" value={search.areaCode} disabled={search.numberType === 'toll_free'} placeholder="e.g. 910" onChange={e => setSearch({ ...search, areaCode: e.target.value.replace(/\D/g, '').slice(0,3) })}/></label>
+        <label className={styles.field}>Number type<select value={search.numberType} disabled={!!busy} onChange={e => editSearch({ ...search, numberType: e.target.value === 'toll_free' ? 'toll_free' : 'local' })}><option value="local">US local number</option><option value="toll_free">US toll-free number</option></select></label>
+        <label className={styles.field}>Preferred area code<input inputMode="numeric" maxLength={3} pattern="[0-9]{3}|" value={search.areaCode} disabled={!!busy || search.numberType === 'toll_free'} placeholder="e.g. 910" onChange={e => editSearch({ ...search, areaCode: e.target.value.replace(/\D/g, '').slice(0,3) })}/></label>
         <button className={styles.secondary} disabled={!canAdmin || !!busy}>{busy || 'Find numbers'}</button>
       </form>
+      {emptySearch && search.numberType === 'local' && search.areaCode && (
+        <div className={styles.actions}><button type="button" className={styles.secondary} disabled={!!busy}
+          onClick={() => editSearch({ ...search, areaCode: '' })}>Clear area code to broaden search</button></div>
+      )}
       <ul className={styles.numbers}>{numbers.map(n => <li key={n.phoneE164} className={`${styles.number} ${selected?.phoneE164 === n.phoneE164 ? styles.selected : ''}`}><div><strong>{n.phoneE164}</strong><span className={styles.muted}>{[n.locality,n.region].filter(Boolean).join(', ') || 'US business number'}</span></div><button className={styles.secondary} disabled={!!busy} aria-pressed={selected?.phoneE164 === n.phoneE164} onClick={() => { setSelected(n); setAccepted(false); selectionKey.current = `setup:${crypto.randomUUID()}`; }}>{selected?.phoneE164 === n.phoneE164 ? 'Selected' : 'Choose this number'}</button></li>)}</ul>
       {selected && <><label className={styles.check}><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)}/><span>I approve {amount === 0 ? 'the included number' : `${money(amount!)} per month for this number`} through OperatorOS billing. Any existing CallCommand subscription and call-usage charges remain separate. Availability is confirmed when the number is connected.</span></label><div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !accepted || amount === null} onClick={() => void run('Connecting your number', buyNumber)}>{busy || (amount === 0 ? 'Connect my included number' : 'Continue to secure billing')}</button></div></>}
-      <div className={styles.actions}><button className={styles.secondary} onClick={() => setStep(1)} disabled={!!busy}>Back to your business</button></div>
+      <div className={styles.actions}><button className={styles.secondary} onClick={() => { clearInventory(); setStep(1); }} disabled={!!busy}>Back to your business</button></div>
     </section> : <section className={styles.panel}>
       <h3>3. {live ? 'Your receptionist is answering' : 'Start answering calls'}</h3>
       {order && <p className={styles.price}><strong>{order.phone}</strong><br/><span className={styles.muted}>{Number(order.monthlyAmountCents) === 0 ? 'Included local number' : `${money(Number(order.monthlyAmountCents))} / month through OperatorOS`}</span></p>}
