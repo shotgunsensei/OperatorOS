@@ -102,8 +102,7 @@ export default function TradeFlowKitOperations({
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [selectedJobId, setSelectedJobId] = useState('');
-  const [taskTitle, setTaskTitle] = useState('');
-  const [taskPriority, setTaskPriority] = useState('normal');
+  const [taskDraft, setTaskDraft] = useState<{ key: string; title: string; priority: string } | null>(null);
   const [settings, setSettings] = useState<TradeFlowKitSettings | null>(null);
   const [savedViews, setSavedViews] = useState<TradeFlowKitSavedView[]>([]);
   const [viewName, setViewName] = useState('');
@@ -209,6 +208,9 @@ export default function TradeFlowKitOperations({
   }, [loadSavedViews, view]);
 
   const selectedJob = dataScope === scope ? data.jobs.find(job => job.id === selectedJobId) ?? null : null;
+  const taskDraftKey = JSON.stringify([tenantKey, selectedJob?.id]);
+  const taskTitle = taskDraft?.key === taskDraftKey ? taskDraft.title : '';
+  const taskPriority = taskDraft?.key === taskDraftKey ? taskDraft.priority : 'normal';
   const tasks = useMemo(() => data.tasks.filter(task => task.jobId === selectedJobId), [data.tasks, selectedJobId]);
   const workday = useMemo(() => buildTradeFlowKitWorkday(data, revenueError ? null : revenue), [data, revenue, revenueError]);
   const deepTaskId = typeof window === 'undefined' ? '' : window.location.pathname.match(/\/tasks\/([a-z0-9-]+)$/i)?.[1] || '';
@@ -306,7 +308,7 @@ export default function TradeFlowKitOperations({
     if (!canWrite || !selectedJob || !taskTitle.trim()) return;
     void run(async () => {
       await moduleShellApi.tradeflowkit.createTask(selectedJob.id, { title: taskTitle, priority: taskPriority, sortOrder: tasks.length });
-    }, () => setTaskTitle(''));
+    }, () => setTaskDraft(current => current?.key === taskDraftKey && current.title === taskTitle && current.priority === taskPriority ? null : current));
   }
 
   function saveSettings(event: FormEvent) {
@@ -393,12 +395,31 @@ export default function TradeFlowKitOperations({
     void run(() => moduleShellApi.tradeflowkit.bulkJobStatus(records, bulkStatus, `job-bulk-status:${crypto.randomUUID()}`));
   }
 
+  const csvLinks = <>
+    <a href="/api/modules/tradeflowkit/exports/customers.csv">Customers CSV</a>
+    <a href="/api/modules/tradeflowkit/exports/invoices.csv">Invoices CSV</a>
+    <a href="/api/modules/tradeflowkit/exports/payments.csv">Payments CSV</a>
+  </>;
+  const operationTotals = <div className="tfk-ops-metrics" aria-label="Operational analytics">
+    <Metric label="Open leads" value={String(data.metrics.leads)} />
+    <Metric label="Jobs" value={String(data.metrics.jobs)} />
+    <Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />
+    <Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} />
+    <Metric label="Collected" value={money(data.metrics.collected_cents)} />
+    <Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} />
+  </div>;
+  const jobWorkSteps = <section className="tfk-job-work-steps" aria-labelledby="tradeflowkit-job-work-steps">
+    <h4 id="tradeflowkit-job-work-steps">Work steps</h4>
+    {canWrite && <form onSubmit={addTask} className="tfk-task-form"><input aria-label="New task title" required value={taskTitle} onChange={event => setTaskDraft({ key: taskDraftKey, title: event.target.value, priority: taskPriority })} placeholder="Add a job task" maxLength={200} /><select aria-label="Task priority" value={taskPriority} onChange={event => setTaskDraft({ key: taskDraftKey, title: taskTitle, priority: event.target.value })}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select><button disabled={pending || !taskTitle.trim()}><Plus size={15} /> Add task</button></form>}
+                {tasks.length === 0 ? <div className="tfk-task-empty"><ListChecks size={18} /> No tasks yet.{canWrite && ' Add the first work step above.'}</div> : <div className="tfk-task-list">{tasks.map(task => <TaskRow key={task.id} task={task} selected={task.id === deepTaskId} pending={pending} canWrite={canWrite} run={run} routePrefix={routePrefix} />)}</div>}
+  </section>;
+
   return (
     <section id="tradeflowkit-operations" className="tfk-panel tfk-ops" data-testid="tradeflowkit-operations" data-view={view} tabIndex={-1}>
       <style>{css}</style>
       {view !== 'dashboard' && <header className="tfk-ops-head">
-        <div><span>Field operations</span><h2>Jobs, tasks, assignments, and cash position</h2><p>Keep current work, team ownership, delivery status, and cash position visible in one place.</p></div>
-        <div className="tfk-ops-actions"><a href="/api/modules/tradeflowkit/exports/customers.csv">Customers CSV</a><a href="/api/modules/tradeflowkit/exports/invoices.csv">Invoices CSV</a><a href="/api/modules/tradeflowkit/exports/payments.csv">Payments CSV</a><button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button></div>
+        <div><span>Field operations</span><h2>{view === 'jobs' ? 'Manage jobs and work steps' : 'Jobs, tasks, assignments, and cash position'}</h2><p>{view === 'jobs' ? 'Choose the job you want to work on, then review or add its next steps.' : 'Keep current work, team ownership, delivery status, and cash position visible in one place.'}</p></div>
+        <div className="tfk-ops-actions">{view !== 'jobs' && csvLinks}<button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button></div>
       </header>}
 
       {view === 'dashboard' && (
@@ -449,14 +470,7 @@ export default function TradeFlowKitOperations({
       )}
 
       {view === "dashboard" && !loading && !error && dataScope === scope && <CoreSuiteSection title="Business totals" description={revenueError ? "Leads, jobs, and completed work. Financial totals are unavailable." : "Leads, completed work, invoicing, and collections."}><div className="tfk-ops-metrics" aria-label="Business totals"><Metric label="Open leads" value={String(data.metrics.leads)} /><Metric label="Jobs" value={String(data.metrics.jobs)} /><Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />{!revenueError && <><Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} /><Metric label="Collected" value={money(data.metrics.collected_cents)} /><Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} /></>}</div></CoreSuiteSection>}
-      {view !== "dashboard" && !loading && !error && <div className="tfk-ops-metrics" aria-label="Operational analytics">
-        <Metric label="Open leads" value={String(data.metrics.leads)} />
-        <Metric label="Jobs" value={String(data.metrics.jobs)} />
-        <Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />
-        <Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} />
-        <Metric label="Collected" value={money(data.metrics.collected_cents)} />
-        <Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} />
-      </div>}
+      {view !== "dashboard" && view !== "jobs" && !loading && !error && operationTotals}
 
       <section className="tfk-accounting-exports" data-testid="tradeflowkit-accounting-exports" aria-labelledby="tradeflowkit-accounting-exports-title">
         <div><Download size={18} /><div><strong id="tradeflowkit-accounting-exports-title">Accounting export</strong><span>Export active customers, invoice lines, and successful payments. Review account and tax mappings in your accounting test company before importing.</span></div></div>
@@ -512,6 +526,7 @@ export default function TradeFlowKitOperations({
             <div className="tfk-task-board">
               {selectedJob && <>
                 <JobEditor key={selectedJob.id} job={selectedJob} settings={settings} pending={pending} canWrite={canWrite} activeTaskCount={tasks.length} run={run} routePrefix={routePrefix} />
+                {!highlightedAttachmentId && jobWorkSteps}
                 <section className="tfk-attachments" aria-labelledby="tradeflowkit-job-attachments-title" data-testid="tradeflowkit-job-attachments">
                   <div className="tfk-attachments-head">
                     <div><strong id="tradeflowkit-job-attachments-title">Job files</strong><span>Files shared from connected workflows and uploads stay attached to this job.</span></div>
@@ -535,12 +550,17 @@ export default function TradeFlowKitOperations({
                   })}</div>}
                   {highlightedAttachmentId && !attachmentsLoading && attachments.length > 0 && !attachments.some(item => item.id === highlightedAttachmentId) && <p className="tfk-attachment-error" role="status">The requested file is not attached to this job or is no longer available.</p>}
                 </section>
-                {canWrite && <form onSubmit={addTask} className="tfk-task-form"><input aria-label="New task title" required value={taskTitle} onChange={event => setTaskTitle(event.target.value)} placeholder="Add a job task" maxLength={200} /><select aria-label="Task priority" value={taskPriority} onChange={event => setTaskPriority(event.target.value)}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select><button disabled={pending || !taskTitle.trim()}><Plus size={15} /> Add task</button></form>}
-                {tasks.length === 0 ? <div className="tfk-task-empty"><ListChecks size={18} /> No tasks yet. Add the first work step above.</div> : <div className="tfk-task-list">{tasks.map(task => <TaskRow key={task.id} task={task} selected={task.id === deepTaskId} pending={pending} canWrite={canWrite} run={run} routePrefix={routePrefix} />)}</div>}
+                {highlightedAttachmentId && jobWorkSteps}
               </>}
             </div>
           </div>}
 
+      {view === 'jobs' && !loading && !error && dataScope === scope && (
+        <CoreSuiteSection title="Job totals and exports" testId="tradeflowkit-job-totals-and-exports" description="Review operating totals or download CSV files.">
+          {operationTotals}
+          <nav className="tfk-ops-actions tfk-job-export-links" aria-label="Job CSV exports">{csvLinks}</nav>
+        </CoreSuiteSection>
+      )}
       {canManage && settings && <form id="tradeflowkit-operating-settings" className="tfk-settings" onSubmit={saveSettings} data-testid="tradeflowkit-operating-settings"><div><Settings2 size={18} /><div><strong>Operating defaults</strong><span>Number prefixes, tax, labor rate, terms, currency, and timezone.</span></div></div><label>Job prefix<input value={settings.jobPrefix} onChange={event => setSettings({ ...settings, jobPrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Quote prefix<input value={settings.quotePrefix} onChange={event => setSettings({ ...settings, quotePrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Invoice prefix<input value={settings.invoicePrefix} onChange={event => setSettings({ ...settings, invoicePrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Default tax %<input type="number" min="0" max="100" step="0.01" value={settings.defaultTaxRateBps / 100} onChange={event => setSettings({ ...settings, defaultTaxRateBps: Math.round(Number(event.target.value) * 100) })} /></label><label>Payment terms days<input type="number" min="0" max="365" value={settings.paymentTermsDays} onChange={event => setSettings({ ...settings, paymentTermsDays: Number(event.target.value) })} /></label><label>Timezone<input value={settings.timezone} onChange={event => setSettings({ ...settings, timezone: event.target.value })} maxLength={80} /></label><button disabled={pending}>Save defaults</button></form>}
       {view === 'settings' && !canManage && <div className="tfk-ops-state" data-testid="tradeflowkit-settings-read-only">Operating defaults are available to workspace administrators.</div>}
     </section>
@@ -687,6 +707,8 @@ const css = `
   .tfk-task-board { border:1px solid color-mix(in srgb, var(--tfk-primary) 14%, transparent); border-radius:9px; padding:14px; background:var(--tfk-card); }
   .tfk-task-title { display:flex; justify-content:space-between; gap:12px; align-items:start; }.tfk-task-title h3 { margin:3px 0; }.tfk-task-title p { margin:0; color:#587067; font-size:12px; text-transform:capitalize; }.tfk-task-title .tfk-record-description { margin-top:6px; max-width:620px; text-transform:none; }.tfk-task-title a { font-size:12px; color:#0369a1; }
   .tfk-attachments { margin-top:13px; border:1px solid color-mix(in srgb, var(--tfk-primary) 16%, transparent); border-radius:8px; background:#f8fffc; padding:11px; display:grid; gap:8px; }.tfk-attachments-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }.tfk-attachments-head>div { display:grid; gap:2px; }.tfk-attachments-head span,.tfk-attachment span { color:#587067; font-size:11px; }.tfk-attachment-list { display:grid; gap:6px; }.tfk-attachment { border:1px solid color-mix(in srgb, var(--tfk-primary) 14%, transparent); border-radius:7px; background:white; padding:9px; display:flex; align-items:center; justify-content:space-between; gap:10px; }.tfk-attachment>div { display:grid; gap:3px; min-width:0; }.tfk-attachment strong { overflow-wrap:anywhere; }.tfk-attachment.highlighted { border-color:#0284c7; background:#e0f2fe; box-shadow:0 0 0 3px rgba(2,132,199,.13),inset 3px 0 #0284c7; }.tfk-attachment button { border:0; border-radius:6px; padding:7px 9px; background:#0369a1; color:white; font-weight:800; display:inline-flex; align-items:center; gap:5px; cursor:pointer; }.tfk-attachment button:disabled { opacity:.5; cursor:not-allowed; }.tfk-attachment-empty,.tfk-attachment-error { margin:0; color:#587067; font-size:12px; }.tfk-attachment-error { color:#991b1b; }
+  .tfk-job-work-steps h4 { margin:14px 0 3px; color:var(--tfk-foreground); font-size:14px; }
+  .tfk-job-export-links { justify-content:flex-start; margin-top:10px; }
   .tfk-task-form { display:grid; grid-template-columns:minmax(0,1fr) 130px auto; gap:8px; margin-top:13px; }
   .tfk-task-list { display:grid; gap:7px; margin-top:12px; }.tfk-task { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:9px; align-items:center; background:white; border:1px solid color-mix(in srgb, var(--tfk-primary) 13%, transparent); border-radius:7px; padding:10px; }.tfk-task.selected,.tfk-record-editor.selected { border-color:var(--tfk-primary); box-shadow:inset 3px 0 var(--tfk-primary); background:var(--tfk-primary-soft); }.tfk-task > div { display:grid; gap:2px; }.tfk-task span { color:#6d847c; font-size:11px; }.tfk-task-completed strong { text-decoration:line-through; color:#6d847c; }.tfk-task-completed > svg { color:var(--tfk-primary); }
   .tfk-record-actions { display:flex; gap:6px; align-items:center; justify-content:flex-end; flex-wrap:wrap; }.tfk-record-actions a { color:#0369a1; font-size:11px; font-weight:800; }.tfk-record-actions button { border:0; border-radius:6px; padding:7px 9px; background:var(--tfk-primary-hover); color:white; font-weight:800; display:inline-flex; gap:5px; align-items:center; cursor:pointer; }.tfk-record-actions button.edit { background:#b7791f; }.tfk-record-actions button.danger { background:#dc2626; }.tfk-record-actions button.secondary { background:#64748b; }

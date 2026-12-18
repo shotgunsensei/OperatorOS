@@ -15,7 +15,7 @@ test.beforeAll(async () => {
       import React from 'react';
       import { createRoot } from 'react-dom/client';
       import Operations from './src/components/module-shells/TradeFlowKitOperations';
-      createRoot(document.querySelector('main')).render(<Operations tenantKey="fixture" canWrite={location.hash !== '#read-only'} canManage={false} view="dashboard" routePrefix="/trade"/>);
+      createRoot(document.querySelector('main')).render(<Operations tenantKey="fixture" canWrite={location.hash !== '#read-only'} canManage={false} view={location.hash.startsWith('#jobs') ? 'jobs' : 'dashboard'} highlightedAttachmentId={location.hash === '#jobs-file' ? 'proof-demo' : undefined} routePrefix="/trade"/>);
     ` },
     bundle: true, write: false, outdir: resolve(web, 'test-results/fixture'),
     jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
@@ -38,6 +38,7 @@ test.beforeAll(async () => {
               metrics:{leads:1,jobs:1,tasks:1,completed_tasks:0,invoiced_cents:'80000',collected_cents:'0',outstanding_cents:'80000'},
               pagination:{limit:50,offset:0,returned:1}
             }),
+            savedViews: async () => ({savedViews:[]}),
             revenue: async () => {
               if (++revenueReads === 1) throw new Error('Synthetic revenue outage');
               if (location.hash === '#empty-workspace') return {customers:[],jobs:[],quotes:[],invoices:[]};
@@ -184,4 +185,52 @@ test('new workspace puts its first paid-step CTA above the fixed mobile navigati
   expect(cta.y + cta.height).toBeLessThanOrEqual(nav.y);
   expect((await refresh.boundingBox())!.y).toBeGreaterThan(cta.y + cta.height);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+
+async function mountJobs(page: import('@playwright/test').Page, hash: string) {
+  await page.setViewportSize({width:390,height:844});
+  await page.route('https://tradeflow-jobs.test/**', route => route.fulfill({
+    body: '<meta name="viewport" content="width=device-width"><main></main>',
+    contentType: 'text/html',
+  }));
+  await page.route('https://tradeflow-jobs.test/api/modules/tradeflowkit/jobs/*/attachments', route => route.fulfill({
+    json: {attachments: route.request().url().includes('late-site') ? [{id:'proof-demo',originalName:'Inspection proof.pdf',sizeBytes:1234,detectedMimeType:'application/pdf',scanStatus:'clean'}] : []},
+  }));
+  await page.goto('https://tradeflow-jobs.test/'+hash);
+  await page.addStyleTag({content: css});
+  await page.addScriptTag({content: script});
+  await expect(page.getByTestId('tradeflowkit-job-late-site')).toBeVisible();
+}
+
+test('jobs lead with work steps and keep a draft with its original job', async ({page}) => {
+  await mountJobs(page,'#jobs');
+  const steps = page.getByRole('region',{name:'Work steps'});
+  const files = page.getByTestId('tradeflowkit-job-attachments');
+  expect((await steps.boundingBox())!.y).toBeLessThan((await files.boundingBox())!.y);
+  const tools = page.getByTestId('tradeflowkit-job-totals-and-exports').locator('summary');
+  await expect(page.getByRole('link',{name:'Customers CSV'})).not.toBeVisible();
+  await tools.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('link',{name:'Customers CSV'})).toHaveAttribute('href','/api/modules/tradeflowkit/exports/customers.csv');
+  await expect(page.getByRole('link',{name:'Customers CSV'})).toBeVisible();
+  await page.getByLabel('New task title').fill('Check the Unit 4 permit');
+  await page.getByLabel('Task priority').selectOption('urgent');
+  await page.getByRole('button',{name:/Unit 7 installation/}).click();
+  await expect(page.getByLabel('New task title')).toHaveValue('');
+  await expect(page.getByLabel('Task priority')).toHaveValue('normal');
+  await expect(page.getByRole('button',{name:'Add task'})).toBeDisabled();
+  await page.getByRole('button',{name:/Unit 4 inspection/}).click();
+  await expect(page.getByLabel('New task title')).toHaveValue('Check the Unit 4 permit');
+  await expect(page.getByLabel('Task priority')).toHaveValue('urgent');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('a proof-file handoff puts the highlighted job file before work steps', async ({page}) => {
+  await mountJobs(page,'#jobs-file');
+  const file = page.locator('#tradeflowkit-attachment-proof-demo');
+  await expect(file).toHaveAttribute('aria-current','true');
+  await expect(file.getByText('Inspection proof.pdf')).toBeVisible();
+  const steps = page.getByRole('region',{name:'Work steps'});
+  expect((await file.boundingBox())!.y).toBeLessThan((await steps.boundingBox())!.y);
 });
