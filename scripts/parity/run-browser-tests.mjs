@@ -231,6 +231,7 @@ try {
       'e2e/church-free-event-opening-reserve.spec.ts',
       'e2e/church-roster-capability-refresh.spec.ts',
       'e2e/church-declined-role-shortcut.spec.ts',
+      'e2e/church-giving-count-check.spec.ts',
       'e2e/permit-capability-refresh.spec.ts',
       'e2e/permit-warranty-callback-resolution-exact-host.spec.ts',
       'e2e/property-preventive-work-order.spec.ts',
