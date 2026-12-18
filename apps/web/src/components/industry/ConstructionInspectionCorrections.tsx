@@ -47,6 +47,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   const [loadAttempt,setLoadAttempt]=useState(0);
   const [mayReload,setMayReload]=useState(false);
   const request=useRef<AbortController>();
+  const [unverifiedPass,setUnverifiedPass]=useState<string>();
   const [pending,setPending]=useState<PendingCorrectionSubmission>();
   const references=useRef({attempts,evidence});
   references.current={attempts,evidence};
@@ -58,7 +59,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
 
   useEffect(()=>{
     const ctrl=new AbortController();
-    request.current=ctrl;setMayReload(false);setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setWorking(false);inFlight.current=false;managerTicket.current=undefined;
+    request.current=ctrl;setMayReload(false);setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setUnverifiedPass(undefined);setWorking(false);inFlight.current=false;managerTicket.current=undefined;
     const get=endpoint(tenantId,projectId);
     void get<{records:Correction[]}>('',{signal:ctrl.signal}).then(v=>{
       if(!ctrl.signal.aborted)setCorrections(v.records);
@@ -80,7 +81,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   },[focusId,corrections]);
 
   function clearDenied(){
-    setCorrections(undefined);setTeam(undefined);setPending(undefined);setNotice('');
+    setCorrections(undefined);setTeam(undefined);setPending(undefined);setUnverifiedPass(undefined);setNotice('');
   }
   function reflectReadback(records:Correction[],ticket:PendingCorrectionSubmission,explicit:boolean,form?:HTMLFormElement){
     setCorrections(records);
@@ -178,6 +179,43 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
       if(!signal.aborted){inFlight.current=false;setWorking(false);}
     }
   }
+  async function verifyPassingVisit(event:FormEvent<HTMLFormElement>,item:Correction){
+    event.preventDefault();
+    if(inFlight.current||!request.current||unverifiedPass||!canManage||!canWrite)return;
+    const reinspectionId=field(new FormData(event.currentTarget),'pass');
+    if(!reinspectionId)return;
+    const {signal}=request.current;
+    inFlight.current=true;setWorking(true);setNotice('');setError('');
+    let accepted=false;
+    try{
+      await api('/'+encodeURIComponent(item.id),{signal,method:'PATCH',body:JSON.stringify({
+        action:'verify',expectedVersion:item.version,reinspectionId,
+      })});
+      accepted=true;
+      const latest=await api<{records:Correction[];capabilities?:{manager:boolean}}>('',{signal});
+      if(signal.aborted)return;
+      if(latest.capabilities?.manager!==true){clearDenied();setError('Manager access could not be confirmed. Reopen this job.');return;}
+      const matching=latest.records.filter(row=>row.id===item.id);
+      const row=matching[0];
+      if(matching.length!==1||row.status!=='verified'||row.version!==item.version+1||
+        row.data.projectId!==projectId||row.data.failureId!==item.data.failureId||
+        row.data.assigneeId!==item.data.assigneeId||row.data.evidenceId!==item.data.evidenceId||
+        row.data.reinspectionId!==reinspectionId||typeof row.data.verifiedBy!=='string'||!row.data.verifiedBy||
+        row.data.verifiedBy===item.data.assigneeId||typeof row.data.verifiedAt!=='string'||!Number.isFinite(Date.parse(row.data.verifiedAt))){
+        setUnverifiedPass(item.id);return;
+      }
+      setCorrections(latest.records);
+      setNotice('Correction verified against the recorded reinspection.');
+      document.getElementById('construction-record-'+item.id)?.focus();
+    }catch(e){
+      if(signal.aborted)return;
+      if(accessLost(e)||getActiveTenantId()!==tenantId){clearDenied();setError(gray(e));}
+      else if(accepted||!(e instanceof ReplyError)||e.status>=500)setUnverifiedPass(item.id);
+      else setError(gray(e));
+    }finally{
+      if(!signal.aborted){inFlight.current=false;setWorking(false);}
+    }
+  }
   async function reviewRecordedVisit(item:Correction,inspectionId:string,attempt:Source) {
     if(inFlight.current||!request.current||attempt.version===undefined||!canManage)return;
     const {signal}=request.current;
@@ -224,6 +262,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
     <h4>Assigned inspection corrections</h4>
     <small>Internal work log only. Record the actual authority result in the inspection history; this does not book or submit an inspection.</small>
     {error&&<p role="alert">{error}</p>}
+    {unverifiedPass&&<p role="alert">Could not confirm this exact reinspection verification. Reopen this job to check the saved correction before verifying again.</p>}
     {notice&&<p role="status">{notice}</p>}
     {mayReload&&<button type="button" style={buttonStyles.secondary} onClick={()=>{
       setMayReload(false);setError('');setLoadAttempt(value=>value+1);
@@ -302,10 +341,10 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
           <button type="submit" disabled={working||Boolean(pending)} style={buttonStyles.secondary}>Submit repair proof</button>
         </form>:<p>First add a dated correction, photo, or report reference to this inspection’s evidence register.</p>)}
         {canWrite&&canManage&&item.status==='submitted'&&(passes.length?<form style={formStyle}
-          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'verify',expectedVersion:item.version,reinspectionId:field(f,'pass')}),'Correction verified against the recorded reinspection.')}>
+          onSubmit={e=>void verifyPassingVisit(e,item)}>
           <label>Passing reinspection <select name="pass" defaultValue="" required><option value="" disabled>Select a recorded pass</option>
             {passes.map(a=><option key={a.id} value={a.id}>{a.title} · {String(a.data.reference)}</option>)}</select></label>
-          <button type="submit" disabled={working} style={buttonStyles.secondary}>Verify repair &amp; reinspection</button>
+          <button type="submit" disabled={working||Boolean(unverifiedPass)} style={buttonStyles.secondary}>Verify repair &amp; reinspection</button>
           <small>A manager other than the assigned worker must verify.</small>
         </form>:<p>Record a passing reinspection with an authority reference after the repair proof before verifying.</p>)}
       </article>;
