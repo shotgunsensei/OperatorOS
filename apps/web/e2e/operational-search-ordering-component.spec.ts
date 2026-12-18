@@ -33,7 +33,7 @@ test.beforeAll(async () => {
       plugin.onResolve({ filter: /^(next\/(navigation|link|image|dynamic)|@\/components\/(AuthProvider|TenantProvider|ModuleAccessContext))$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
         const contents = args.path === 'next/navigation'
-          ? `export const usePathname=()=>window.fixturePath;export const useSearchParams=()=>new URLSearchParams();export const useRouter=()=>({push:()=>{},replace:()=>{},refresh:()=>{}});`
+          ? `export const usePathname=()=>window.fixturePath;export const useSearchParams=()=>new URLSearchParams(window.location.search);export const useRouter=()=>({push:()=>{},replace:()=>{},refresh:()=>{}});`
           : args.path === 'next/link'
             ? `import React from 'react';export default React.forwardRef(function Link({href,children,prefetch,replace,scroll,...props},ref){return <a {...props} ref={ref} href={typeof href==='string'?href:href.pathname}>{children}</a>});`
             : args.path === 'next/image'
@@ -53,13 +53,13 @@ test.beforeAll(async () => {
   styles = readFileSync(resolve(web, 'src/app/globals.css'), 'utf8') + '\n' + result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
 });
 
-async function mount(page: Page, view: 'search' | 'garage' | 'credits') {
+async function mount(page: Page, view: 'search' | 'garage' | 'credits', query = '') {
   await page.route('**/*', route => {
     if (new URL(route.request().url()).hostname !== 'localhost') return route.abort();
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"><div id="root"></div></body></html>' });
   });
   await page.addInitScript(() => Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { register: async () => ({}) } }));
-  await page.goto('http://localhost:55497/');
+  await page.goto('http://localhost:55497/' + query);
   await page.evaluate(view => {
     const fixture = window as any;
     fixture.fixtureView = view; fixture.pendingSearch = []; fixture.pendingVehicles = [];
@@ -72,7 +72,7 @@ async function mount(page: Page, view: 'search' | 'garage' | 'credits') {
         listDiagnostics: async () => ({ diagnostics: view === 'credits' ? [{id:'demo-diagnostic',title:'Demo ignition review'}] : [] }),
         getTokenLedger: async () => {
           fixture.ledgerReads++;
-          if (fixture.failCredits || fixture.failLedgerOnly) throw new Error('Synthetic credit ledger unavailable');
+          if (window.location.search.includes('purchase=') || fixture.failCredits || fixture.failLedgerOnly) throw new Error('Synthetic credit ledger unavailable');
           return { availableBalance: 0, reservedUnits: 0, ledgerBalance: 0, purchases: [], entries: [] };
         },
         getTorqueAssistStatus: async () => {
@@ -83,6 +83,10 @@ async function mount(page: Page, view: 'search' | 'garage' | 'credits') {
             purchaseReadiness:{ready:true,providerMode:'test'},
             packages:[{key:'roadside',name:'Roadside',units:25000,amountMinor:500,currency:'USD'}],
           };
+        },
+        getTorqueTokenPurchaseStatus: async (id: string) => {
+          fixture.checkedPurchase = id;
+          return { id, state: 'payment_pending', terminal: true, credited: false, packageKey: 'roadside', units: 25000, amountMinor: 500 };
         },
         purchaseTorqueTokens: async () => { fixture.purchaseWrites++; throw new Error('Purchasing is not part of this test'); },
       },
@@ -180,4 +184,19 @@ test('credit refresh never leaves a stale pack enabled and recovers without star
   await expect(credits.getByText('The credit ledger could not load. Refresh credits and pricing before starting checkout.')).toBeVisible();
   expect(await page.evaluate(()=>[(window as any).creditStatusReads,(window as any).purchaseWrites])).toEqual([4,0]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+});
+
+
+test('exact payment return remains verifiable alongside other status announcements', async ({ page }) => {
+  const purchase = '12345678-1234-4234-8234-123456789012';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mount(page, 'credits', '?diagnostic=unavailable-diagnostic&purchase=' + purchase);
+  const credits = page.getByTestId('torqueshed-credits-route');
+  await expect(credits.getByText('Purchase history is unavailable.')).toBeVisible();
+  await expect(credits.getByText('Credit activity is unavailable.')).toBeVisible();
+  await expect(credits.getByRole('status').filter({
+    hasText: /^Verifying payment\. Returning from checkout does not add credits by itself\.$/u,
+  })).toBeVisible();
+  await expect(credits.getByTestId('torque-purchase-status')).toContainText('Verifying payment');
+  expect(await page.evaluate(() => [(window as any).checkedPurchase, (window as any).purchaseWrites])).toEqual([purchase, 0]);
 });
