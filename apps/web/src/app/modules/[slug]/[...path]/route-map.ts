@@ -507,7 +507,8 @@ export function resolveCoreModuleDeepLink(
     if (resource === 'workflows') return { sectionId: 'brandforgeos-strategy', label: 'Guided Workflow' };
   }
   if (slug === 'snapproofos' && pathSegments.length === 2) {
-    const [resource] = pathSegments;
+    const [resource, id] = pathSegments;
+    if (resource === 'capture' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(id)) return { sectionId: 'snapproofos-capture', label: 'Capture for job' };
     if (resource === 'cases') return { sectionId: 'snapproofos-cases', label: 'Evidence Case' };
     if (resource === 'evidence') return { sectionId: 'snapproofos-evidence', label: 'Evidence Item' };
     if (resource === 'reports') return { sectionId: 'snapproofos-reports', label: 'Report' };

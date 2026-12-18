@@ -2,6 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { resolveCoreModuleDeepLink } from '../src/app/modules/[slug]/[...path]/route-map';
+import { resolveSnapProofRoute } from '../src/components/module-shells/SnapProofRoute.contract';
 
 const web = resolve(import.meta.dirname, '..');
 const origin = 'https://snapproof-guide.test';
@@ -16,11 +18,11 @@ test.beforeAll(async () => {
       import {createRoot} from 'react-dom/client';
       import Field from './src/components/module-shells/SnapProofFieldWorkspace';
       function Example() {
-        const [tab, setTab] = useState('templates');
-        const [job, setJob] = useState(null);
+        const [tab, setTab] = useState(location.hash === '#unavailable' ? 'capture' : 'templates');
+        const [job, setJob] = useState(location.hash === '#unavailable' ? 'unavailable' : null);
         return <>
           <button onClick={() => setTab('capture')}>Open Mobile Capture</button>
-          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} canWrite={location.hash !== '#viewer'}/>
+          <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'}/>
         </>;
       }
       createRoot(document.querySelector('main')).render(<Example/>);
@@ -48,6 +50,7 @@ test.beforeAll(async () => {
             jobs:async()=>({jobs}),
             job:async id=>({job:jobs.find(job=>job.id===id),files:[]}),
             applyTemplate:async (jobId,templateId)=>{
+              window.applications=(window.applications??0)+1;
               if(jobId!=='boiler'||templateId!=='builtin-sp-warranty-1')throw Error('Wrong fixture selection');
               const template=templates.find(item=>item.id===templateId);
               jobs=jobs.map(job=>job.id===jobId?{...job,templateId,sourceContext:{templateSections:template.sections}}:job);
@@ -74,7 +77,7 @@ async function mount(page: Page, hash = '') {
   await page.goto(origin+'/'+hash);
   if (css) await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: script });
-  await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
+  if (hash !== '#unavailable') await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
   return imageRequests;
 }
 
@@ -129,3 +132,42 @@ for(const width of [390,1280]) {
     await expect(guide).not.toHaveAttribute('open');
   });
 }
+
+
+test('open the exact saved job in Mobile Capture without applying the guide again', async ({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page);
+  await page.getByRole('button',{name:/Warranty repair/}).click();
+  await page.getByLabel('Job to update').selectOption('boiler');
+  const open = page.getByRole('button',{name:'Open this job in Mobile Capture'});
+  await expect(open).toHaveCount(0);
+  await page.getByRole('button',{name:'Apply template'}).click();
+  await expect(open).toBeEnabled();
+  await open.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('Job',{exact:true})).toHaveValue('boiler');
+  await page.getByText('What to capture for this job',{exact:true}).click();
+  await expect(page.getByTestId('snapproof-capture-guide')).toContainText('Reported fault');
+  expect(await page.evaluate(() => (window as Window & { applications?: number }).applications)).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('an unavailable capture link does not choose a different job or accept an upload', async ({page})=>{
+  await mount(page,'#unavailable');
+  await expect(page.getByText('This job is unavailable. Choose a job from this workspace before capturing.')).toBeVisible();
+  await expect(page.getByLabel('Job',{exact:true})).toHaveValue('');
+  await expect(page.getByRole('button',{name:'Secure capture'})).toBeDisabled();
+  await expect(page.getByTestId('snapproof-capture-guide')).toHaveCount(0);
+  await page.getByLabel('Job',{exact:true}).selectOption('boiler');
+  await expect(page.getByRole('button',{name:'Secure capture'})).toBeEnabled();
+});
+
+
+test('SnapProof host routing recognizes an exact capture job, not arbitrary child routes', () => {
+  const id = '138a9533-4875-4f02-b431-0034513879bb';
+  expect(resolveCoreModuleDeepLink('snapproofos', ['capture', id])?.sectionId).toBe('snapproofos-capture');
+  expect(resolveSnapProofRoute(`/capture/${id}`)).toMatchObject({ area: 'capture', canonicalPath: '/capture', recordId: id });
+  expect(resolveSnapProofRoute(`/modules/snapproofos/capture/${id}`)).toMatchObject({ area: 'capture', canonicalPath: '/capture', recordId: id });
+  expect(resolveCoreModuleDeepLink('snapproofos', ['capture', 'wrong-id'])).toBeNull();
+  expect(resolveCoreModuleDeepLink('snapproofos', ['capture', id, 'extra'])).toBeNull();
+});

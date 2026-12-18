@@ -264,7 +264,7 @@ export default function SnapProofWorkspace({ view, recordId, tenantKey, hrefFor 
       {loading ? <div style={{ ...cardStyle, background: '#0f172a', color: '#94a3b8' }}>Loading your evidence workspace…</div> : (
         <>
           {tab === 'dashboard' && <Dashboard counts={dashboard.counts || {}} cases={cases} evidence={evidence} reports={reports} onOpen={selectCase} navigate={navigate} hrefFor={hrefFor} canWrite={canWrite} />}
-          {fieldTab && <SnapProofFieldWorkspace tab={fieldTab} selectedJobId={selectedCaseId} selectedReportId={selectedReportId} onSelectJob={chooseCase} onOpenJob={selectCase} canWrite={canWrite} canManage={canManage} />}
+          {fieldTab && <SnapProofFieldWorkspace tab={fieldTab} selectedJobId={selectedCaseId} selectedReportId={selectedReportId} onSelectJob={chooseCase} onOpenJob={selectCase} onOpenCapture={id => router.push(hrefFor(`/capture/${encodeURIComponent(id)}`))} canWrite={canWrite} canManage={canManage} />}
           {tab === 'cases' && <CasesPanel cases={cases} detail={detail} selectedCaseId={selectedCaseId} saving={saving} onSelect={selectEvidenceCase} mutate={mutate} canWrite={canWrite} />}
           {tab === 'evidence' && <EvidencePanel cases={cases} evidence={evidence} selectedCaseId={selectedCaseId} saving={saving} onSelectCase={chooseCase} mutate={mutate} canWrite={canWrite} />}
           {tab === 'review' && <ReviewPanel caseDetail={detail} evidence={evidence} reports={reports} saving={saving} mutate={mutate} canManage={canManage} />}
