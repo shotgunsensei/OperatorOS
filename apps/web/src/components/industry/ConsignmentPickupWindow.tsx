@@ -12,6 +12,7 @@ type Case={id:string;title:string;sku:string|null;version:number;stage:string;no
 type Receipt={id:string;start:string;through:string;caseCount:number;reviewedOn:string;reference:string;reason:string;snapshot:string;sourceCases:string};
 type CasePin=[id:string,version:number,previousReviewId:string|null];
 type Submission={start:string;through:string;cases:CasePin[];reference:string;reason:string;reviewed:boolean};
+type PendingReview={tenantId:string;submission:Submission};
 type Snapshot={window:{start:string;through:string};cases:Case[];recentReceipts:Receipt[]};
 const labels:Record<string,string>={awaiting_pickup:'Awaiting pickup',verify_documents:'Verify source documents',escalate_review:'Escalate for internal review'};
 function reviewedRows(raw:string):Case[]{
@@ -59,6 +60,7 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
   const [data,setData]=useState<Snapshot>(),[selected,setSelected]=useState<string[]>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
   const [attested,setAttested]=useState(false);
+  const [pending,setPending]=useState<PendingReview>();
   const [tag,setTag]=useState(''),[evidence,setEvidence]=useState<'all'|'needs-evidence'>('all');
   const inFlight=useRef(false),tagInput=useRef<HTMLInputElement>(null);
   const exactTag=tag.trim().toUpperCase();
@@ -70,7 +72,7 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
   function clearFilters(){setTag('');setEvidence('all');}
   async function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(inFlight.current)return;
-    inFlight.current=true;setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);setAttested(false);clearFilters();
+    inFlight.current=true;setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);setAttested(false);setPending(undefined);clearFilters();
     try{
       const form=new FormData(event.currentTarget);
       setData(await request<Snapshot>(tenantId,'?'+new URLSearchParams({through:String(form.get('through')??'')})));
@@ -96,7 +98,24 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
       setSelected([]);setAttested(false);form.reset();setStatus('Work-list review recorded. No handoff, notice, stock or ownership changed.');
     }catch(err){
       setData(undefined);setSelected([]);setAttested(false);
-      setError((err instanceof Error?err.message:'Could not confirm review.')+' Reload the dated work list before trying again.');
+      if(getActiveTenantId()===tenantId)setPending({tenantId,submission});
+      setError((err instanceof Error?err.message:'Could not confirm review.')+' Check the original review before trying again.');
+    }finally{inFlight.current=false;setBusy(false);}
+  }
+  async function checkOriginal(){
+    if(!pending||pending.tenantId!==tenantId||getActiveTenantId()!==tenantId||inFlight.current)return;
+    const original=pending.submission;
+    inFlight.current=true;setBusy(true);setStatus('');setError('');
+    try{
+      const latest=await request<Snapshot>(tenantId,'?'+new URLSearchParams({through:original.through}));
+      if(latest.window?.start!==original.start||latest.window.through!==original.through||
+        !Array.isArray(latest.cases)||!Array.isArray(latest.recentReceipts))throw new Error();
+      const matches=latest.recentReceipts.filter(receipt=>receipt?.reference===original.reference);
+      if(matches.length!==1||!matchesReview(matches[0],original))throw new Error();
+      setData(latest);setPending(undefined);clearFilters();
+      setStatus('Original pickup review found. Nothing was resubmitted.');
+    }catch{
+      setError('The original review is still unconfirmed. No review was submitted by this check.');
     }finally{inFlight.current=false;setBusy(false);}
   }
   return <details style={panel}>
@@ -108,6 +127,8 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
     </form>
     {error&&<p role="alert">{error}</p>}
     {status&&<p role="status">{status}</p>}
+    {pending?.tenantId===tenantId&&getActiveTenantId()===tenantId&&<button type="button" style={buttonStyles.secondary} disabled={busy}
+      onClick={()=>void checkOriginal()}>Check original pickup review</button>}
     {data&&<>
       <p>{data.window.start} through {data.window.through} UTC · {data.cases.length} outstanding pickup(s)</p>
       {!data.cases.length?<p>No outstanding pickups in this boundary.</p>:

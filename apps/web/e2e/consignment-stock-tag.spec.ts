@@ -205,7 +205,8 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     if(r.request().method()==='GET'){
       expect(u.searchParams.get('through')).toBe(windows.through);
       return r.fulfill({json:{window:windows,cases:items,
-        recentReceipts:rows.filter(row=>row.kind==='pickup_window_receipt').map(row=>({id:row.id,...row.data}))}});
+        recentReceipts:rows.filter(row=>row.kind==='pickup_window_receipt').map(row=>({id:row.id,...row.data,
+          ...(path.endsWith('-wrong-read')?{reason:'Different sealed issue, not the submitted evidence.'}:{})}))}});
     }
     const data=r.request().postDataJSON();
     expect(data).toMatchObject({...windows,reference:'WINDOW-PHONE-01',reviewed:true,
@@ -220,7 +221,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     if(path.endsWith('-wrong-case')){
       return r.fulfill({status:201,json:{...result,snapshot:JSON.stringify([{...items[0],latest:{...items[0].latest,id:'different-review'}},items[1]])}});
     }
-    if(path.endsWith('-wrong-window'))return r.fulfill({status:201,json:{...result,through:d(8)}});
+    if(path.endsWith('-wrong-window')||path.endsWith('-wrong-read'))return r.fulfill({status:201,json:{...result,through:d(8)}});
     if(path.endsWith('-wrong-source'))return r.fulfill({status:201,json:{...result,sourceCases:JSON.stringify([
       {id:items[0].id,version:items[0].version,previousReviewId:items[0].latest?.id},
       {id:items[0].id,version:items[0].version,previousReviewId:items[0].latest?.id},
@@ -1309,9 +1310,11 @@ test('manager records external custody terms on a phone and inspects the frozen 
 });
 
 test('390px consignment attestation stays with the exact selected pickup cases',async({page})=>verifyPickupReview(page,'normal'));
-for(const variant of ['wrong-case','wrong-window','wrong-source'] as const)
+test('manager verifies the exact dated pickup work-list receipt on a phone (wrong-case)',async({page})=>verifyPickupReview(page,'wrong-case'));
+test('manager verifies the exact dated pickup work-list receipt on a phone (wrong-read)',async({page})=>verifyPickupReview(page,'wrong-read'));
+for(const variant of ['wrong-window','wrong-source'] as const)
 test('manager verifies the exact dated pickup work-list receipt on a phone ('+variant+')',async({page})=>verifyPickupReview(page,variant));
-async function verifyPickupReview(page:Page,variant:'normal'|'wrong-case'|'wrong-window'|'wrong-source'){
+async function verifyPickupReview(page:Page,variant:'normal'|'wrong-case'|'wrong-window'|'wrong-source'|'wrong-read'){
  await page.setViewportSize({width:390,height:844});
  const rows:Row[]=[];
  await start(page,'pickup-worklist-phone-'+variant,rows);
@@ -1369,8 +1372,21 @@ async function verifyPickupReview(page:Page,variant:'normal'|'wrong-case'|'wrong
   await expect(page.getByRole('alert')).toContainText('Could not verify the receipt for these exact cases');
   await expect(page.getByText('Work-list review recorded. No handoff, notice, stock or ownership changed.')).toHaveCount(0);
   await expect(seal).toHaveCount(0);
-  await page.getByRole('button',{name:'Load dated pickup work list'}).click();
-  await expect(page.getByRole('region',{name:'Reviewed pickup work lists'}).getByText(/WINDOW-PHONE-01 · 2 reviewed/)).toBeVisible();
+  const retryPosts:string[]=[];
+  page.on('request',request=>{
+   if(request.method()==='POST'&&request.url().endsWith('/pickup-worklist'))retryPosts.push(request.url());
+  });
+  const recover=page.getByRole('button',{name:'Check original pickup review'});
+  await recover.click({timeout:2500});
+  if(variant==='wrong-read'){
+   await expect(page.getByRole('alert')).toContainText('The original review is still unconfirmed.');
+   await expect(page.getByText('Original pickup review found. Nothing was resubmitted.')).toHaveCount(0);
+   await expect(recover).toBeEnabled();
+  }else{
+   await expect(page.getByText('Original pickup review found. Nothing was resubmitted.')).toBeVisible();
+   await expect(page.getByRole('region',{name:'Reviewed pickup work lists'}).getByText(/WINDOW-PHONE-01 · 2 reviewed/)).toBeVisible();
+  }
+  expect(retryPosts).toEqual([]);
   expect(rows.filter(row=>row.kind==='pickup_window_receipt')).toHaveLength(1);
   return;
  }
