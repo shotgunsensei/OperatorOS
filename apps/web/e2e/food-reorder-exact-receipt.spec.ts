@@ -91,11 +91,16 @@ test('390px downloads only the exact current reviewed reorder plan ('+outcome+')
    countedAt,countedQuantity:7,stockRevision:4,onHand:4,lowStockAt:5,targetQuantity:20,reorderQuantity:16,
    sourceRef:'PRIVATE source',note:'PRIVATE planning note',createdAt};
  let reads=0,writes=0,downloads=0;
+ const media:string[]=[];
  page.on('download',()=>downloads++);
  await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
   if(url.origin!==orig)return route.abort();
   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+  if(url.pathname.startsWith('/media/operatoros/workflows/food-truck-ops/')){
+   media.push(url.pathname);
+   return route.fulfill({path:resolve(web,'public',url.pathname.slice(1)),contentType:'image/webp'});
+  }
   expect(url.pathname).toBe(base);
   expect(req.headers()['x-tenant-id']).toBe('reorder-tenant');
   if(req.method()!=='GET'){writes++;return route.fulfill({status:500});}
@@ -115,6 +120,29 @@ test('390px downloads only the exact current reviewed reorder plan ('+outcome+')
  await expect(action).toBeVisible({timeout:1500});
  expect(reads).toBe(1);expect(downloads).toBe(0);
  if(outcome==='current'){
+  const help=desk.locator('details').filter({has:page.locator('summary',{hasText:'Show me how to read the reorder plan'})});
+  const summary=help.locator('summary');
+  await expect(summary).toBeVisible();
+  expect(await action.evaluate((button,summary)=>!!(button.compareDocumentPosition(summary)&Node.DOCUMENT_POSITION_FOLLOWING),(await summary.elementHandle())!)).toBe(true);
+  await expect(help.locator('img')).toHaveCount(0);
+  expect(media).toHaveLength(0);
+  await action.focus();
+  await page.keyboard.press('Tab');
+  await expect(summary).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(help).toHaveJSProperty('open',true);
+  await expect(help).toContainText('Counted 7 at the last physical count');
+  await expect(help).toContainText('does not place an order, send anything, or change inventory');
+  await help.locator('img').last().scrollIntoViewIfNeeded();
+  await expect.poll(()=>help.locator('img').evaluateAll(images=>images.every(img=>(img as HTMLImageElement).naturalWidth>0))).toBe(true);
+  expect(media).toHaveLength(2);
+  expect(await help.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  await action.click({trial:true});
+  await expect(summary).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(help).toHaveJSProperty('open',false);
+  expect(reads).toBe(1);expect(writes).toBe(0);expect(downloads).toBe(0);
+
   const [download]=await Promise.all([page.waitForEvent('download'),action.click()]);
   expect(download.suggestedFilename()).toBe('reviewed-reorder-plan.txt');
   const file=await readFile((await download.path())!,'utf-8');
