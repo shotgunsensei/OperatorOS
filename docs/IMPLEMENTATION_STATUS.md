@@ -1,3 +1,8 @@
+## 2026-12-17 - Distinguish same-name pets when adding them to class
+
+- Class registration, waitlist and drop-in choices use the recorded household for same-name pets. If the loaded records still cannot distinguish a pet's household, that selection is disabled. Unique labels stay unchanged. Class and waitlist authority remains server-side.
+- Evidence: Chromium 390px `pet-elapsed-offer-shortcut.spec.ts` 1/1 via `playwright test --config playwright.pet-class-identity.config.ts` using the component fixture, Web TypeScript `tsc --noEmit`, and `git diff --check`. The fixture proves the selected same-name pet's exact registration payload, not server persistence; it retains the prior no-write offer and deadline assertions. No migration, provider action, or deployment.
+
 ## 2026-12-17 - Module messaging, Secondary Modules, and Lunch Break links
 
 - TechDeck and TradeFlowKit place the existing organization Messages control in each workspace header, with a visible mobile label and one instance per route. Existing session, tenant isolation, destination, and messaging services are unchanged.
