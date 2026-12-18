@@ -9,6 +9,7 @@ import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSch
 
 test('disposable PostgreSQL: a private scan result belongs to the exact unchanged bytes and assignment', {timeout:20000}, async () => {
   assert.equal(typeof correction.scanWorkerCorrectionAttachment, 'function','A dedicated exact-file scanner boundary must exist');
+  assert.equal(typeof correction.readWorkerCorrectionAttachmentProgress,'function','The assigned worker needs a non-content progress read');
   await ensureSchemaReady();
   const owner=await createTestUser(), tenantId=owner.currentTenantId!, slug='permit-warranty';
   let createdModule:string|null=null;
@@ -36,20 +37,31 @@ test('disposable PostgreSQL: a private scan result belongs to the exact unchange
       return 'clean' as const;
     };
     const scope=await stage();
+    const progress=correction.readWorkerCorrectionAttachmentProgress;
+    assert.deepEqual(await progress(scope),{state:'awaiting_check'});
+    assert.equal(await progress({...scope,revision:scope.revision+1}),null);
+    assert.equal(await progress({...scope,tenantId:'different-tenant'}),null);
+    assert.equal(await progress({...scope,projectId:'different-job'}),null);
+    assert.equal(await progress({...scope,actorId:'different-worker'}),null);
+    assert.equal(calls,0,'Progress never invokes the scanner');
     assert.equal(await scan({...scope, revision:2},{name:'fixture',configured:true,scan:clean}),null);
     assert.equal(calls,0);
     assert.equal(await scan(scope,{name:'fixture',configured:false,scan:clean}),'unavailable');
+    assert.deepEqual(await progress(scope),{state:'check_unavailable'});
     assert.equal(calls,0);
     assert.equal(await correction.readWorkerCorrectionAttachment(scope),null);
     assert.equal(await scan(scope,{name:'fixture',configured:true,scan:async()=>{throw new Error('fixture unavailable');}}),'error');
+    assert.deepEqual(await progress(scope),{state:'check_unavailable'});
     assert.equal(await correction.readWorkerCorrectionAttachment(scope),null);
     assert.equal(await scan(scope,{name:'fixture',configured:true,scan:clean}),'clean');
+    assert.deepEqual(await progress(scope),{state:'checked'});
     assert.deepEqual(await correction.readWorkerCorrectionAttachment(scope),{content:bytes,sha256});
     assert.equal(await scan(scope,{name:'fixture',configured:true,scan:clean}),null);
     assert.equal(calls,1);
 
     const rejected=await stage();
     assert.equal(await scan(rejected,{name:'fixture',configured:true,scan:async()=>'infected'}),'infected');
+    assert.deepEqual(await progress(rejected),{state:'blocked'});
     assert.equal(await correction.readWorkerCorrectionAttachment(rejected),null);
     assert.equal(await scan(rejected,{name:'fixture',configured:true,scan:clean}),null);
 
@@ -62,6 +74,7 @@ test('disposable PostgreSQL: a private scan result belongs to the exact unchange
       return 'clean';
     }});
     assert.equal(late,null,'A result cannot certify modified bytes');
+    assert.equal(await progress(drift),null);
     assert.equal(await correction.readWorkerCorrectionAttachment(drift),null);
 
     const superseded=await stage();
@@ -71,6 +84,7 @@ test('disposable PostgreSQL: a private scan result belongs to the exact unchange
       return 'clean';
     }});
     assert.equal(former,null,'A result cannot certify a changed assignment');
+    assert.equal(await progress(superseded),null);
     const expires=await stage();
     assert.equal(await scan(expires,{name:'fixture',configured:true,scan:async()=>{
       await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()-INTERVAL '1 minute'
@@ -78,6 +92,7 @@ test('disposable PostgreSQL: a private scan result belongs to the exact unchange
       return 'clean';
     }}),null);
     assert.equal(await correction.readWorkerCorrectionAttachment(expires),null);
+    assert.equal(await progress(expires),null);
 
     const concurrent=await stage();
     let arrivals=0, release:()=>void=()=>{};

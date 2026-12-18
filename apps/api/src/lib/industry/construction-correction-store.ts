@@ -185,9 +185,10 @@ type ScanSnapshot = {
   sha256: string; mime: string; status: string; content: Buffer;
 };
 
-async function workerScanSnapshot(
+async function workerAttachmentSnapshot(
   s: WorkerAttachmentScope,
   moduleId: string,
+  purpose: 'scan'|'progress',
   executor: Pick<typeof db, 'execute'> = db,
   lock = false,
 ): Promise<ScanSnapshot | null> {
@@ -219,7 +220,9 @@ async function workerScanSnapshot(
     JOIN shared_attachment_blobs b ON b.tenant_id=a.tenant_id AND b.attachment_id=a.id
     WHERE link.id IN (SELECT id FROM matches) AND (SELECT COUNT(*) FROM matches)=1
       AND link.data->>'projectId'=project.id AND link.data->>'workerId'=actor.id
-      AND a.scan_status IN ('pending','unavailable','error') AND a.deleted_at IS NULL AND a.blob_purged_at IS NULL
+      AND a.scan_status IN ('pending','unavailable','error','clean','infected')
+      ${purpose==='scan'?sql`AND a.scan_status IN ('pending','unavailable','error')`:sql``}
+      AND a.deleted_at IS NULL AND a.blob_purged_at IS NULL
       AND a.retention_until>statement_timestamp()
       AND a.created_at + (${privateCorrectionMaximumDays}::int * INTERVAL '1 day')>statement_timestamp()
       AND a.detected_mime_type IN ('image/jpeg','image/png') AND a.size_bytes BETWEEN 1 AND ${getMaxAttachmentBytes()}
@@ -232,6 +235,25 @@ async function workerScanSnapshot(
   return createHash('sha256').update(row.content).digest('hex') === row.sha256 ? row : null;
 }
 
+type WorkerAttachmentProgress={state:'awaiting_check'|'check_unavailable'|'checked'|'blocked'};
+
+/** Internal status only. Do not pass client-provided identity, or convert it into a receipt or grant. */
+export async function readWorkerCorrectionAttachmentProgress(s:WorkerAttachmentScope):Promise<WorkerAttachmentProgress|null>{
+  if (!Number.isSafeInteger(s.revision) || s.revision < 1 || s.revision > 2147483647) return null;
+  const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
+  if(!access.hasAccess||!access.moduleId||!['user','manager'].includes(access.accessLevel))return null;
+  // Reuse the same assigned-worker byte binding as scanning; the returned value carries no bytes or identifiers.
+  const snapshot=await workerAttachmentSnapshot(s,access.moduleId,'progress');
+  switch(snapshot?.status){
+    case 'pending':return {state:'awaiting_check'};
+    case 'unavailable':
+    case 'error':return {state:'check_unavailable'};
+    case 'clean':return {state:'checked'};
+    case 'infected':return {state:'blocked'};
+    default:return null;
+  }
+}
+
 /** For a trusted internal worker only; no queue or provider is wired by this function. */
 export async function scanWorkerCorrectionAttachment(
   s: WorkerAttachmentScope,
@@ -241,7 +263,7 @@ export async function scanWorkerCorrectionAttachment(
   const resolve = () => resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
   const access = await resolve(), moduleId = access.moduleId;
   if (!moduleId || !access.hasAccess || !['user','manager'].includes(access.accessLevel)) return null;
-  const snapshot = await workerScanSnapshot(s,moduleId);
+  const snapshot = await workerAttachmentSnapshot(s,moduleId,'scan');
   if (!snapshot) return null;
   let result: Exclude<AttachmentScanStatus,'pending'> = 'unavailable';
   if (scanner.configured) {
@@ -255,7 +277,7 @@ export async function scanWorkerCorrectionAttachment(
   if (currentAccess.moduleId!==moduleId || !currentAccess.hasAccess || !['user','manager'].includes(currentAccess.accessLevel)) return null;
   return db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
-    const current = await workerScanSnapshot(s,moduleId,tx,true);
+    const current = await workerAttachmentSnapshot(s,moduleId,'scan',tx,true);
     if (!current || current.linkId!==snapshot.linkId || current.linkVersion!==snapshot.linkVersion ||
       current.attachmentId!==snapshot.attachmentId || current.attachmentVersion!==snapshot.attachmentVersion ||
       current.sha256!==snapshot.sha256 || current.mime!==snapshot.mime || current.status!==snapshot.status ||
