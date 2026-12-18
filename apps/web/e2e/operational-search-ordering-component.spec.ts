@@ -21,8 +21,8 @@ test.beforeAll(async () => {
       Object.assign(moduleShellApi,window.fixtureApi);
       const root=createRoot(document.getElementById('root'));
       window.renderFixture=(view,tenant='fixture-tenant')=>{
-        window.fixturePath=view==='search'?'/modules/tradeflowkit/dashboard':'/modules/torqueshed/garage';
-        root.render(React.createElement(view==='search'?Search:Garage,{tenantKey:tenant,routePath:'/garage',hrefFor:path=>'/modules/tradeflowkit'+path}));
+        window.fixturePath=view==='search'?'/modules/tradeflowkit/dashboard':view==='credits'?'/modules/torqueshed/billing/credits':'/modules/torqueshed/garage';
+        root.render(React.createElement(view==='search'?Search:Garage,{tenantKey:tenant,routePath:view==='credits'?'/billing/credits':'/garage',hrefFor:path=>'/modules/tradeflowkit'+path}));
       };
       window.renderFixture(window.fixtureView);
     ` },
@@ -53,7 +53,7 @@ test.beforeAll(async () => {
   styles = readFileSync(resolve(web, 'src/app/globals.css'), 'utf8') + '\n' + result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
 });
 
-async function mount(page: Page, view: 'search' | 'garage') {
+async function mount(page: Page, view: 'search' | 'garage' | 'credits') {
   await page.route('**/*', route => {
     if (new URL(route.request().url()).hostname !== 'localhost') return route.abort();
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"><div id="root"></div></body></html>' });
@@ -63,11 +63,28 @@ async function mount(page: Page, view: 'search' | 'garage') {
   await page.evaluate(view => {
     const fixture = window as any;
     fixture.fixtureView = view; fixture.pendingSearch = []; fixture.pendingVehicles = [];
+    fixture.creditStatusReads = 0; fixture.ledgerReads = 0; fixture.purchaseWrites = 0; fixture.failCredits = false;
     fixture.fixtureApi = {
       tradeflowkit: { search: (query: string) => new Promise((resolve, reject) => fixture.pendingSearch.push({ query, resolve, reject })) },
       torqueshed: {
-        listVehicles: (query: string) => new Promise((resolve, reject) => fixture.pendingVehicles.push({ query, resolve, reject })),
-        listBuilds: async () => ({ builds: [] }), listDiagnostics: async () => ({ diagnostics: [] }), getTokenLedger: async () => ({ availableBalance: 0 }),
+        listVehicles: (query: string) => view === 'credits' ? Promise.resolve({ vehicles: [] }) : new Promise((resolve, reject) => fixture.pendingVehicles.push({ query, resolve, reject })),
+        listBuilds: async () => ({ builds: [] }),
+        listDiagnostics: async () => ({ diagnostics: view === 'credits' ? [{id:'demo-diagnostic',title:'Demo ignition review'}] : [] }),
+        getTokenLedger: async () => {
+          fixture.ledgerReads++;
+          if (fixture.failCredits || fixture.failLedgerOnly) throw new Error('Synthetic credit ledger unavailable');
+          return { availableBalance: 0, reservedUnits: 0, ledgerBalance: 0, purchases: [], entries: [] };
+        },
+        getTorqueAssistStatus: async () => {
+          fixture.creditStatusReads++;
+          if (fixture.failCredits) throw new Error('Synthetic pricing unavailable');
+          return {
+            availableBalance:0,reservedUnits:0,ledgerBalance:0,
+            purchaseReadiness:{ready:true,providerMode:'test'},
+            packages:[{key:'roadside',name:'Roadside',units:25000,amountMinor:500,currency:'USD'}],
+          };
+        },
+        purchaseTorqueTokens: async () => { fixture.purchaseWrites++; throw new Error('Purchasing is not part of this test'); },
       },
     };
   }, view);
@@ -135,4 +152,32 @@ test('search results preserve the owning module route in an embedded workspace',
   await page.getByTestId('tradeflowkit-global-search-submit').click();
   await resolveSearch(page, 0, 'Module-bound result');
   await expect(page.getByRole('link', { name: 'Module-bound result' })).toHaveAttribute('href', '/modules/tradeflowkit/customers/fixture-0');
+});
+
+
+test('credit refresh never leaves a stale pack enabled and recovers without starting checkout', async ({ page }) => {
+  await page.setViewportSize({width:390,height:844});
+  await mount(page, 'credits');
+  const credits=page.getByTestId('torqueshed-credits-route');
+  const pack=credits.getByRole('button',{name:/Roadside.*25,000 credits/});
+  const refresh=credits.getByRole('button',{name:'Refresh credits and pricing'});
+  await expect(pack).toBeEnabled();
+  await expect(credits.getByText('No credit purchases yet.')).toBeVisible();
+  await page.evaluate(() => { (window as any).failCredits = true; });
+  await refresh.click();
+  await expect(credits.getByText('Purchase history is unavailable.')).toBeVisible();
+  await expect(credits.getByText('No credit purchases yet.')).toHaveCount(0);
+  await expect(pack).toHaveCount(0);
+  await expect(credits.getByText('Credit pricing and checkout are unavailable. Nothing will be charged.')).toBeVisible();
+  await page.evaluate(() => { (window as any).failCredits = false; });
+  await refresh.click();
+  await expect(pack).toBeEnabled();
+  await expect(credits.getByText('No credit purchases yet.')).toBeVisible();
+  await expect(credits.getByText('Purchase history is unavailable.')).toHaveCount(0);
+  await page.evaluate(() => { (window as any).failLedgerOnly = true; });
+  await refresh.click();
+  await expect(pack).toBeDisabled();
+  await expect(credits.getByText('The credit ledger could not load. Refresh credits and pricing before starting checkout.')).toBeVisible();
+  expect(await page.evaluate(()=>[(window as any).creditStatusReads,(window as any).purchaseWrites])).toEqual([4,0]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
 });

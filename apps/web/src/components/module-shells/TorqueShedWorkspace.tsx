@@ -134,6 +134,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   const searchParams = useSearchParams();
   const { user } = useAuth();
   const { activeTenant, activeRole } = useTenant();
+  const creditScope = JSON.stringify([user?.id, activeTenant?.id ?? user?.currentTenantId]);
   const moduleAccessLevel = useModuleAccessLevel();
   const platformAdmin = user?.platformRole === 'super_admin';
   const canWriteModule = platformAdmin || (activeRole !== 'viewer' && (moduleAccessLevel
@@ -151,6 +152,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   const [vehicles, setVehicles] = useState<TorqueShedVehicle[]>([]);
   const [builds, setBuilds] = useState<Array<Record<string, any>>>([]);
   const [diagnostics, setDiagnostics] = useState<TorqueShedDiagnostic[]>([]);
+  const [diagnosticsScope, setDiagnosticsScope] = useState('');
   const [reminders, setReminders] = useState<Array<Record<string, any>>>([]);
   const [templates, setTemplates] = useState<Array<Record<string, any>>>([]);
   const [vendors, setVendors] = useState<Array<Record<string, any>>>([]);
@@ -183,7 +185,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     if (route.area === 'dashboard') tasks.push(task('Overview', moduleShellApi.torqueshed.dashboard(), setDashboard));
     if (needsVehicles) tasks.push(task('Vehicles', moduleShellApi.torqueshed.listVehicles(query.toString()), value => setVehicles(value.vehicles)));
     if (needsBuilds) tasks.push(task('Builds', moduleShellApi.torqueshed.listBuilds(), value => setBuilds(value.builds)));
-    if (needsDiagnostics) tasks.push(task('Diagnostics', moduleShellApi.torqueshed.listDiagnostics('limit=100'), value => setDiagnostics(value.diagnostics)));
+    if (needsDiagnostics) tasks.push(task('Diagnostics', moduleShellApi.torqueshed.listDiagnostics('limit=100'), value => { setDiagnostics(value.diagnostics); setDiagnosticsScope(creditScope); }));
     if (route.area === 'service' || route.area === 'dashboard') tasks.push(task('Reminders', moduleShellApi.torqueshed.listReminders(), value => setReminders(value.reminders)));
     if (route.area === 'templates') {
       tasks.push(task('Templates', moduleShellApi.torqueshed.listTemplates(), value => setTemplates(value.templates)));
@@ -195,7 +197,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
     if (version !== loadVersion.current) return;
     if (failures.length) setError(failures.join(' '));
     setLoading(false);
-  }, [route.area, search]);
+  }, [creditScope, route.area, search]);
 
   const openVehicle = useCallback(async (id: string) => {
     setBusy('vehicle-detail');
@@ -390,7 +392,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
         { label: 'Profile', href: hrefFor('/profile'), icon: UserRound, testId: 'torqueshed-profile' },
         { label: 'Help', href: buildOperatorOSHelpUrl({ module: 'torqueshed', page: route.canonicalPath }), icon: LifeBuoy, testId: 'torqueshed-help' },
       ]}
-      topActions={<TorqueCreditBalanceChip href={hrefFor('/billing/credits')} />}
+      topActions={route.area === 'credits' ? undefined : <TorqueCreditBalanceChip key={creditScope} href={hrefFor('/billing/credits')} />}
       page={{ eyebrow: route.eyebrow, title: route.title, subtitle: route.subtitle, actions: pageAction, detailLabel: route.recordId }}
       pageHeaderTestId="torqueshed-route-header"
       onRetry={() => void load()}
@@ -485,7 +487,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       {route.area === 'live' && <TorqueShedLiveBayPanel vehicles={vehicles} builds={builds} diagnostics={diagnostics} initialBayId={route.recordId} canWrite={canWriteModule} />}
       {route.kind === 'profile' && <TorqueProfilePanel email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
       {route.area === 'tools' && route.kind !== 'profile' && <TorqueShedUtilityPanel diagnostics={diagnostics} routeKind={route.kind as 'activity' | 'search' | 'exports' | 'settings'} canWrite={canWriteModule} />}
-      {route.area === 'credits' && <TorqueCreditsPanel diagnostics={diagnostics} canWrite={canWriteModule} />}
+      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} />}
 
       {route.area === 'dashboard' && (
         <section data-testid="torqueshed-dashboard" style={{ display: 'grid', gap: space.lg }}>
@@ -1371,6 +1373,8 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
   const [status, setStatus] = useState<TorqueAssistStatus | null>(null);
   const [ledger, setLedger] = useState<TorqueCreditLedger | null>(null);
   const [creditLoadFinished, setCreditLoadFinished] = useState(false);
+  const creditRead = useRef(0);
+  const mounted = useRef(false);
   const [purchaseStatus, setPurchaseStatus] = useState<TorqueTokenPurchaseStatus | null>(null);
   const [purchaseReference, setPurchaseReference] = useState(searchParams.get('purchase') ?? '');
   const [purchaseKeys, setPurchaseKeys] = useState<Record<string, string>>({});
@@ -1379,18 +1383,26 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
   const [notice, setNotice] = useState('');
 
   const load = useCallback(async () => {
+    if (!mounted.current) return;
+    const read = ++creditRead.current;
+    setCreditLoadFinished(false);
+    setStatus(null);
+    setLedger(null);
     const settled = await Promise.allSettled([
       moduleShellApi.torqueshed.getTorqueAssistStatus(),
       moduleShellApi.torqueshed.getTokenLedger(),
     ] as const);
+    if (!mounted.current || read !== creditRead.current) return;
     if (settled[0].status === 'fulfilled') setStatus(settled[0].value);
     if (settled[1].status === 'fulfilled') setLedger(settled[1].value);
-    const failure = settled.find((entry) => entry.status === 'rejected');
-    if (failure?.status === 'rejected') setError(translateTorqueShedError(failure.reason));
     setCreditLoadFinished(true);
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    mounted.current = true;
+    void load();
+    return () => { mounted.current = false; creditRead.current++; };
+  }, [load]);
   const refreshPurchaseStatus = useCallback(async (purchaseId = purchaseReference) => {
     if (!purchaseId) return null;
     try {
@@ -1428,7 +1440,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
   }, [purchaseReference, refreshPurchaseStatus]);
 
   async function purchase(packageKey: string) {
-    if (!canWrite || !status?.purchaseReadiness.ready || !diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId)) return;
+    if (!canWrite || busy || !creditLoadFinished || !ledger || !status?.purchaseReadiness.ready || !diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId)) return;
     const purchaseKey = purchaseKeys[packageKey] || key(`token-purchase:${packageKey}`);
     setPurchaseKeys((current) => ({ ...current, [packageKey]: purchaseKey }));
     setBusy(packageKey);
@@ -1459,14 +1471,20 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
   }
 
   const selectedDiagnosticExists = diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId);
-  const paymentsDisabled = !canWrite || !status?.purchaseReadiness.ready || !selectedDiagnosticExists;
+  const paymentsDisabled = !canWrite || Boolean(busy) || !creditLoadFinished || !ledger || !status?.purchaseReadiness.ready || !selectedDiagnosticExists;
   const creditsLabel = (balance?: number) => balance?.toLocaleString() ?? (creditLoadFinished ? 'Unavailable' : 'Loading…');
   return (
     <section data-testid="torqueshed-credits-route" style={{ display: 'grid', gap: space.lg }}>
-      <div className="ts28-stats" aria-label="TorqueShed credit balance">
-        <b>{creditsLabel(ledger?.availableBalance ?? status?.availableBalance)}<small>Available credits</small></b>
-        <b>{creditsLabel(ledger?.reservedUnits ?? status?.reservedUnits)}<small>Credits currently in use</small></b>
-        <b>{creditsLabel(ledger?.ledgerBalance ?? status?.ledgerBalance)}<small>Total credits</small></b>
+      <div style={{ ...cardStyle, display: 'grid', gap: 12 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <h2 style={{ margin: 0 }}>Credit balances</h2>
+          <button type="button" style={button} disabled={!creditLoadFinished || Boolean(busy)} onClick={() => void load()}><RefreshCw size={16} aria-hidden="true" /> Refresh credits and pricing</button>
+        </div>
+        <div className="ts28-stats" aria-label="TorqueShed credit balance" aria-busy={!creditLoadFinished}>
+          <b>{creditsLabel(ledger?.availableBalance ?? status?.availableBalance)}<small>Available credits</small></b>
+          <b>{creditsLabel(ledger?.reservedUnits ?? status?.reservedUnits)}<small>Credits currently in use</small></b>
+          <b>{creditsLabel(ledger?.ledgerBalance ?? status?.ledgerBalance)}<small>Total credits</small></b>
+        </div>
       </div>
 
       {error && (
@@ -1506,12 +1524,15 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
         </label>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 10, marginTop: space.md }}>
           {status?.packages.map((tokenPackage) => (
-            <button type="button" key={tokenPackage.key} disabled={paymentsDisabled || busy === tokenPackage.key} onClick={() => void purchase(tokenPackage.key)} style={{ ...button, minHeight: 76, background: semantic.bgPanel, color: semantic.text, border: `1px solid ${semantic.border}`, display: 'grid' }}>
+            <button type="button" key={tokenPackage.key} disabled={paymentsDisabled} onClick={() => void purchase(tokenPackage.key)} style={{ ...button, minHeight: 76, background: semantic.bgPanel, color: semantic.text, border: `1px solid ${semantic.border}`, display: 'grid' }}>
               <span>{tokenPackage.name}</span><small>{tokenPackage.units.toLocaleString()} credits · {money(tokenPackage.amountMinor)}</small>
             </button>
           ))}
         </div>
         {!diagnostics.length && <p style={{ color: semantic.accentWarning }}>Start a diagnostic first so the credits are applied to the correct vehicle issue.</p>}
+        {creditLoadFinished && !ledger && status?.purchaseReadiness.ready && <p role="status" style={{ color: semantic.accentWarning }}>
+          The credit ledger could not load. Refresh credits and pricing before starting checkout.
+        </p>}
         {!status?.purchaseReadiness.ready && (
           <div style={{ color: semantic.accentDanger, marginTop: space.md }} data-testid="torque-credit-purchase-readiness">
             <strong>{status?.purchaseReadiness.userMessage ?? (creditLoadFinished ? 'Credit pricing and checkout are unavailable. Nothing will be charged.' : 'Credit purchase readiness is being checked. Nothing will be charged.')}</strong>
@@ -1527,6 +1548,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
           {ledger?.purchases.slice(0, 10).map((item) => (
             <div key={item.id} className="ts28-row"><div><strong>{status?.packages.find((tokenPackage) => tokenPackage.key === item.packageKey)?.name ?? 'Diagnostic credit package'}</strong><small>{new Date(String(item.createdAt)).toLocaleString()}</small><details><summary>Technical details</summary><code>{String(item.packageKey)}</code></details></div><button type="button" style={{ ...button, minHeight: 34, padding: '6px 9px' }} onClick={() => void refreshPurchaseStatus(String(item.id))}>{String(item.status).replaceAll('_', ' ')}</button></div>
           ))}
+          {!ledger && <p role="status" style={{ color: semantic.textMuted }}>{creditLoadFinished ? 'Purchase history is unavailable.' : 'Loading purchase history…'}</p>}
           {ledger && !ledger.purchases.length && <p style={{ color: semantic.textMuted }}>No credit purchases yet.</p>}
         </article>
         <article style={cardStyle}>
@@ -1534,6 +1556,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
           {ledger?.entries.slice(0, 10).map((item) => (
             <div key={item.id} className="ts28-row"><div><strong>{String(item.entryType ?? item.type ?? 'credit activity').replaceAll('_', ' ')}</strong><small>{new Date(String(item.createdAt)).toLocaleString()}</small></div><span>{Number(item.units ?? item.amount ?? 0).toLocaleString()} credits</span></div>
           ))}
+          {!ledger && <p role="status" style={{ color: semantic.textMuted }}>{creditLoadFinished ? 'Credit activity is unavailable.' : 'Loading credit activity…'}</p>}
           {ledger && !ledger.entries.length && <p style={{ color: semantic.textMuted }}>No usage or purchase activity yet.</p>}
         </article>
       </div>
