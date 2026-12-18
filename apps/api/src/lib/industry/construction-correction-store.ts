@@ -3,6 +3,7 @@ import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
+import { getMaxAttachmentBytes, RESERVED_CORRECTION_ATTACHMENT_TYPE } from '../shared-attachments.js';
 import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
 
 const slug='permit-warranty';
@@ -52,6 +53,55 @@ export async function listConstructionCorrections(s:Scope) {
     return rows.map(row=>({...display(row),canSubmit:row.status==='assigned'&&row.data.assigneeId===s.actorId,
       returns:history.filter(h=>h.data.correctionId===row.id).map(returnView)}));
   });
+}
+
+type WorkerAttachmentScope = Omit<Scope, 'manager'> & { correctionId: string; revision: number };
+
+/**
+ * Internal worker-only preview boundary. Nothing calls it from an HTTP handler.
+ * The caller must derive identity and tenant from the authenticated session.
+ * Only the open assignment's exact revision can see its one clean, bound file.
+ */
+export async function readWorkerCorrectionAttachment(s: WorkerAttachmentScope) {
+  if (!Number.isSafeInteger(s.revision) || s.revision < 1 || s.revision > 2147483647) return null;
+  const access = await resolveTenantModuleAccess(s.actorId, s.tenantId, slug, { requireTenantGrants: true });
+  if (!access.hasAccess || !access.moduleId || !['user', 'manager'].includes(access.accessLevel)) return null;
+
+  const result = await db.execute<{ content: Buffer; sha256: string }>(sql`
+    WITH candidate_link AS (
+      SELECT link.data FROM module_workflow_items link
+      WHERE link.tenant_id=${s.tenantId} AND link.module_slug=${slug}
+        AND link.item_type='construction_correction_custody_link_v1' AND link.status='recorded' AND link.deleted_at IS NULL
+        AND link.data->>'correctionId'=${s.correctionId} AND link.data->'correctionRevision'=to_jsonb(${s.revision}::int)
+      LIMIT 2
+    )
+    SELECT blob.content, attachment.sha256
+    FROM candidate_link link
+    JOIN module_workflow_items correction ON correction.id=${s.correctionId}
+      AND correction.tenant_id=${s.tenantId} AND correction.module_slug=${slug} AND correction.item_type=${type}
+      AND correction.deleted_at IS NULL AND correction.status='assigned' AND correction.version=${s.revision}
+      AND correction.data->>'projectId'=${s.projectId} AND correction.data->>'assigneeId'=${s.actorId}
+    JOIN module_workflow_items project ON project.id=${s.projectId} AND project.tenant_id=correction.tenant_id
+      AND project.module_slug=${slug} AND project.item_type='industry_v1:project' AND project.deleted_at IS NULL
+    JOIN tenant_users membership ON membership.tenant_id=correction.tenant_id AND membership.user_id=${s.actorId}
+      AND membership.role IN ('owner','admin','member')
+    JOIN users actor ON actor.id=membership.user_id AND actor.status='active' AND actor.deleted_at IS NULL
+    JOIN shared_attachments attachment ON attachment.id=link.data->>'attachmentId' AND attachment.tenant_id=correction.tenant_id
+      AND attachment.module_id=${access.moduleId} AND attachment.object_type=${RESERVED_CORRECTION_ATTACHMENT_TYPE}
+      AND attachment.object_id=correction.id AND attachment.created_by_user_id=actor.id
+      AND to_jsonb(attachment.version)=link.data->'attachmentVersion' AND attachment.sha256=link.data->>'sha256'
+    JOIN shared_attachment_blobs blob ON blob.tenant_id=attachment.tenant_id AND blob.attachment_id=attachment.id
+    WHERE (SELECT COUNT(*) FROM candidate_link)=1 AND link.data->>'projectId'=project.id AND link.data->>'workerId'=actor.id
+      AND attachment.scan_status='clean' AND attachment.blob_purged_at IS NULL AND attachment.deleted_at IS NULL
+      AND attachment.retention_until>statement_timestamp()
+      AND attachment.size_bytes BETWEEN 1 AND ${getMaxAttachmentBytes()}
+      AND blob.content_length=attachment.size_bytes AND octet_length(blob.content)=attachment.size_bytes
+    LIMIT 2
+  `);
+  if (result.rows.length !== 1) return null;
+  const { content, sha256 } = result.rows[0];
+  if (!Buffer.isBuffer(content) || createHash('sha256').update(content).digest('hex') !== sha256) return null;
+  return { content, sha256 };
 }
 
 /** Only managers receive a list of currently active same-tenant team members; no emails. */
