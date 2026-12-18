@@ -15,7 +15,7 @@ test('390px guided number search separates provider errors, no matches, and a ve
   `},bundle:true,write:false,outfile:'guide-number.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src')}});
-  const requests:unknown[]=[];
+  const requests:unknown[]=[],savedDrafts:unknown[]=[];
   let phase='valid';
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -23,7 +23,9 @@ test('390px guided number search separates provider errors, no matches, and a ve
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     if(url.pathname===root+'/setup'&&req.method()==='GET')return route.fulfill({json:{order:null}});
-    if(url.pathname===root+'/setup/receptionist'&&req.method()==='POST')return route.fulfill({json:{profileId:'profile',flowId:'flow'}});
+    if(url.pathname===root+'/setup/receptionist'&&req.method()==='POST'){
+      savedDrafts.push(req.postDataJSON());return route.fulfill({json:{profileId:'profile',flowId:'flow'}});
+    }
     if(url.pathname===root+'/numbers/search'&&req.method()==='POST'){
       requests.push(req.postDataJSON());
       if(phase==='unconfigured')return route.fulfill({status:409,json:{code:'CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE',error:'Internal provider config'}});
@@ -38,7 +40,21 @@ test('390px guided number search separates provider errors, no matches, and a ve
   const wizard=page.getByTestId('callcommand-guided-setup');
   await wizard.getByLabel('Business name',{exact:true}).fill('Synthetic service business');
   await wizard.getByLabel('What should callers know?',{exact:true}).fill('Take a callback message.');
+  const preview=wizard.getByRole('region',{name:'Rehearse your first call'});
+  const greeting=wizard.getByRole('textbox',{name:/^Greeting/});
+  await preview.getByRole('button',{name:'Play sample scenario'}).click();
+  await expect(preview.getByText("Thank you for calling Synthetic service business. I'm your AI receptionist. How can I help?",{exact:false})).toBeVisible();
+  await greeting.fill('Thanks for calling our service desk. How can I help today?');
+  await expect(preview.getByText('Thanks for calling our service desk. How can I help today?',{exact:false})).toBeVisible();
+  await expect(preview.getByText('Opening greeting from your draft',{exact:false})).toBeVisible();
+  await preview.getByRole('button',{name:'After-hours answering'}).click();
+  await preview.getByRole('button',{name:'Play sample scenario'}).click();
+  await expect(preview.getByText('Thanks for calling our service desk.',{exact:false})).toBeVisible();
+  await expect(preview.getByText('The office is closed.',{exact:false})).toBeVisible();
+  expect(requests).toEqual([]);expect(savedDrafts).toEqual([]);
   await wizard.getByRole('button',{name:'Save and choose a number'}).click();
+  expect(savedDrafts).toEqual([{businessName:'Synthetic service business',businessDescription:'Take a callback message.',
+    greeting:'Thanks for calling our service desk. How can I help today?'}]);
   const search=wizard.getByRole('button',{name:'Find numbers',exact:true});
   const area=wizard.getByLabel('Preferred area code');
   await area.fill('910');await search.click();
