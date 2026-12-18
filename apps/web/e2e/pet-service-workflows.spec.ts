@@ -22,6 +22,10 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;tenantId:string;kind:string;title:string;status:string;version:number;updatedAt:string;data:Record<string,string|number|boolean|null>};
 const row=(id:string,kind:string,title:string,status:string,data:Row['data']):Row=>({id,kind,title,status,data,version:1,updatedAt:'2026-12-06T09:30:00Z',tenantId:'tenant-sample'});
+function fixtureEligibilityThrough(url:URL,start:string){
+  return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
+}
+
 async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'}){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
@@ -33,7 +37,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
    if(u.pathname.endsWith('/eligibility-desk')){
      const start=u.searchParams.get('start')??'', reviewed=rows.find(row=>row.kind==='eligibility_desk_receipt');
      expect(u.searchParams.get('days')).toBe('7');
-     return r.fulfill({json:{start,through:start,complete:true,items:[{visitId:'sample-booking',visitVersion:2,pet:'Synthetic Moss',
+     return r.fulfill({json:{start,through:fixtureEligibilityThrough(u,start),complete:true,items:[{visitId:'sample-booking',visitVersion:2,pet:'Synthetic Moss',
        date:start,localTime:'10:00',code:'expiring_after_visit',validThrough:start,proof:'a'.repeat(64),
        reviewed:reviewed?{disposition:reviewed.data.disposition,recordedAt:'2027-04-09T12:00:00Z'}:null}]}});
    }
@@ -2143,7 +2147,7 @@ test('Pet manager recovers only the exact saved eligibility disposition after a 
   await page.route('**/eligibility-desk?*',async route=>{
     expect(route.request().method()).toBe('GET');
     expect(route.request().headers()['x-tenant-id']).toBe('tenant-sample');
-    await route.fulfill({json:{start:date,through:date,complete:true,items:[{
+    await route.fulfill({json:{start:date,through:fixtureEligibilityThrough(new URL(route.request().url()),date),complete:true,items:[{
       visitId:'exact-appointment',visitVersion:2,pet:'Synthetic Moss',date,localTime:'09:00',
       code:'expiring_after_visit',proof:phase==='wrong-proof'?'b'.repeat(64):proof,validThrough:date,
       reviewed:phase==='unreviewed'?null:{disposition:'monitor_expiry',recordedAt:'2027-04-09T12:00:00Z'},
@@ -3028,7 +3032,7 @@ test('Pet manager verifies source and records an exact dated eligibility renewal
     const req=route.request(),url=new URL(req.url());
     expect(req.method()).toBe('GET');
     expect(url.searchParams.get('start')).toBe(date);
-    return route.fulfill({json:{start:date,through:date,complete:true,items:renewed?[]:[
+    return route.fulfill({json:{start:date,through:fixtureEligibilityThrough(url,date),complete:true,items:renewed?[]:[
       {visitId:'renew-visit',visitVersion:1,pet:'Synthetic Moss',date,localTime:'10:00',
        code:'expired_on_visit',validThrough:'2027-04-07',proof,renewalEligible:true,reviewed:null},
       {visitId:'blocked-visit',visitVersion:1,pet:'Synthetic Pine',date,localTime:'11:00',
