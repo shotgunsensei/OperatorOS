@@ -10,7 +10,8 @@ test('Phone linked volunteer can review, save, and withdraw exact private dates 
   const dates={from:'2027-12-05',through:'2027-12-06'},digest='f'.repeat(64),commands:string[]=[];
   const coordinator={id:'coordinator',version:3,from:'2027-12-09',through:'2027-12-10',canWithdraw:false};
   const mine={id:'my-block',version:1,...dates,canWithdraw:true};
-  let active=false;
+  let active=false,wrongBlock=true,wrongWithdrawal=true;
+  const blockRequests:string[]=[],withdrawRequests:string[]=[];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -32,12 +33,14 @@ test('Phone linked volunteer can review, save, and withdraw exact private dates 
       return route.fulfill({json:{digest,conflicts:[{id:'known-duty',title:'Sound',service:'Monday service',date:'2027-12-06',status:'confirmed'}]}});
     }
     if(url.pathname===path+'/block'){
-      commands.push('block');expect(input).toEqual({...dates,digest,requestId:expect.any(String),confirmed:true});active=true;
-      return route.fulfill({status:201,json:{receipt:{id:'saved-date'}}});
+      commands.push('block');expect(input).toEqual({...dates,digest,requestId:expect.any(String),confirmed:true});active=true;blockRequests.push(input.requestId);
+      const blockId=wrongBlock?coordinator.id:mine.id;wrongBlock=false;
+      return route.fulfill({status:201,json:{receipt:{id:'saved-date',action:'block',blockId,blockVersion:1}}});
     }
     if(url.pathname===path+'/withdraw'){
-      commands.push('withdraw');expect(input).toEqual({blockId:mine.id,expectedVersion:mine.version,requestId:expect.any(String),confirmed:true});active=false;
-      return route.fulfill({json:{receipt:{id:'withdrawn-date'}}});
+      commands.push('withdraw');expect(input).toEqual({blockId:mine.id,expectedVersion:mine.version,requestId:expect.any(String),confirmed:true});active=false;withdrawRequests.push(input.requestId);
+      const blockId=wrongWithdrawal?coordinator.id:mine.id;wrongWithdrawal=false;
+      return route.fulfill({json:{receipt:{id:'withdrawn-date',action:'withdraw',blockId,blockVersion:2}}});
     }
     return route.abort();
   });
@@ -56,11 +59,19 @@ test('Phone linked volunteer can review, save, and withdraw exact private dates 
   const save=notice.getByRole('button',{name:'Save exact unavailable dates',exact:true});
   await expect(save).toBeDisabled();
   await notice.getByRole('checkbox').check();await save.click();
+  await expect(page.getByRole('alert')).toContainText('Could not verify the exact saved date block');
+  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(notice).toContainText(dates.from);await save.click();
   await expect(page.getByText('Unavailable dates saved · Receipt saved-date',{exact:true})).toBeVisible();
   await expect(page.getByRole('list',{name:'My active date blocks'})).toContainText('Managed by your roster coordinator');
   await page.getByRole('button',{name:'Review withdrawal of my block',exact:true}).click();
-  await page.getByRole('button',{name:'Withdraw my exact date block',exact:true}).click();
+  const withdraw=page.getByRole('button',{name:'Withdraw my exact date block',exact:true});
+  await withdraw.click();
+  await expect(page.getByRole('alert')).toContainText('Could not verify the exact withdrawal');
+  await expect(page.getByRole('status')).toHaveCount(0);await withdraw.click();
   await expect(page.getByText('My date block withdrawn · Receipt withdrawn-date',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Review withdrawal of my block',exact:true})).toHaveCount(0);
-  expect(commands).toEqual(['review','block','withdraw']);
+  expect(commands).toEqual(['review','block','block','withdraw','withdraw']);
+  expect(new Set(blockRequests).size).toBe(1);
+  expect(new Set(withdrawRequests).size).toBe(1);
 });

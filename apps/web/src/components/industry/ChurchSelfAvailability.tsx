@@ -7,6 +7,7 @@ type Block={id:string;version:number;from:string;through:string;canWithdraw:bool
 type Impact={id:string;title:string;service:string;date:string;status:string};
 type Review={from:string;through:string;digest:string;conflicts:Impact[];requestId:string};
 type Withdrawal={row:Block;requestId:string};
+type Receipt={id:string;action:'block'|'withdraw';blockId:string;blockVersion:number};
 const base='/api/modules/church-ops/industry-operations/volunteer-self/availability';
 export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
   const [blocks,setBlocks]=useState<Block[]|null>(null),[review,setReview]=useState<Review|null>(null);
@@ -28,6 +29,7 @@ export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
       headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
     if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Load your availability again.');
     const data=await result.json();
+    if(scope.current!==tenant||getActiveTenantId()!==tenant)throw new Error('Organization changed. Load your availability again.');
     if(!result.ok)throw new Error(typeof data.error==='string'?data.error:'Availability could not be verified.');
     return data as T;
   }
@@ -38,7 +40,11 @@ export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
     catch(e){setError(e instanceof Error?e.message:'Availability could not be verified.');}
     finally{busy.current=false;setWorking(false);}
   }
-  async function fetchBlocks(){const result=await api<{blocks:Block[]}>('');setBlocks(result.blocks);}
+  async function readBlocks(){const result=await api<{blocks:Block[]}>('');
+    if(!Array.isArray(result.blocks))throw new Error('Active date blocks could not be verified.');
+    return result.blocks;
+  }
+  async function fetchBlocks(){setBlocks(await readBlocks());}
   function prepare(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
     const values=new FormData(e.currentTarget),from=String(values.get('from')),through=String(values.get('through'));
@@ -49,14 +55,22 @@ export default function ChurchSelfAvailability({disabled}:{disabled:boolean}){
   async function commit(){
     if(!review||!checked)return;
     const {from,through,digest,requestId}=review;
-    const {receipt}=await api<{receipt:{id:string}}>('/block',{from,through,digest,requestId,confirmed:true});
-    setReview(null);setChecked(false);setNotice('Unavailable dates saved · Receipt '+receipt.id);await fetchBlocks();
+    const {receipt}=await api<{receipt:Receipt}>('/block',{from,through,digest,requestId,confirmed:true});
+    const current=await readBlocks();
+    if(!receipt?.id||receipt.action!=='block'||!current.some(row=>row.id===receipt.blockId&&
+      row.version===receipt.blockVersion&&row.from===from&&row.through===through&&row.canWithdraw===true))
+      throw new Error('Could not verify the exact saved date block. Retry this same request or reload your active dates.');
+    setBlocks(current);setReview(null);setChecked(false);setNotice('Unavailable dates saved · Receipt '+receipt.id);
   }
   async function withdraw(){
     if(!withdrawal)return;
-    const {receipt}=await api<{receipt:{id:string}}>('/withdraw',{blockId:withdrawal.row.id,expectedVersion:withdrawal.row.version,
+    const {receipt}=await api<{receipt:Receipt}>('/withdraw',{blockId:withdrawal.row.id,expectedVersion:withdrawal.row.version,
       requestId:withdrawal.requestId,confirmed:true});
-    setWithdrawal(null);setNotice('My date block withdrawn · Receipt '+receipt.id);await fetchBlocks();
+    if(!receipt?.id||receipt.action!=='withdraw'||receipt.blockId!==withdrawal.row.id||receipt.blockVersion!==withdrawal.row.version+1)
+      throw new Error('Could not verify the exact withdrawal. Retry this same request or reload your active dates.');
+    const current=await readBlocks();
+    if(current.some(row=>row.id===withdrawal.row.id))throw new Error('Could not verify the exact withdrawal. Reload your active dates.');
+    setBlocks(current);setWithdrawal(null);setNotice('My date block withdrawn · Receipt '+receipt.id);
   }
   return <details>
     <summary>My private unavailable dates</summary>
