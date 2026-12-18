@@ -246,3 +246,36 @@ test('390px opens the exact earliest review without searching evidence notes or 
   expect(writes).toBe(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px private maintenance search finds an exact loaded receipt without closing the active evidence draft',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const current={id:randomUUID(),caseId:randomUUID(),unitId:randomUUID(),sourceVersion:3,title:'Synthetic repeated inspection',dueOn:'2027-01-14',state:'routed',yourRole:'assigned'};
+  const other={...current,id:randomUUID(),caseId:randomUUID(),unitId:randomUUID(),dueOn:'2027-01-16'};
+  const visited:string[]=[];
+  await installBundle(context,({path,method})=>{
+    visited.push(method+' '+path);
+    if(path===''&&method==='GET')return {status:200,body:{sources:[],queue:[current,other],officers:[]}};
+    if(path==='/'+current.id&&method==='GET')return {status:200,body:{handoff:current,sourceCurrent:true,canRecord:true,
+      canAccept:false,canSupersede:false,canReplace:false}};
+    return {status:404};
+  });
+  await openFixture(page);
+  const picker=page.getByRole('combobox',{name:'Open my handoff',exact:true});
+  await picker.selectOption(current.id);
+  const editor=page.getByLabel('Internal work evidence reference',{exact:true});
+  await editor.fill('UNSAVED-INSPECTION-42');
+  const search=page.getByRole('searchbox',{name:'Find loaded handoffs',exact:true});
+  await search.fill(other.caseId.toUpperCase());
+  await expect(page.getByText('1 of 2 loaded handoffs · Current handoff stays open.',{exact:true})).toBeVisible();
+  await expect(picker.locator('option[value="'+other.id+'"]')).toHaveCount(1);
+  await expect(picker.locator('option[value="'+current.id+'"]')).toHaveText(/Currently open/);
+  await expect(editor).toHaveValue('UNSAVED-INSPECTION-42');
+  await search.fill(randomUUID());
+  await expect(page.getByText('No loaded handoffs match this search.')).toBeVisible();
+  await expect(picker.locator('option[value="'+other.id+'"]')).toHaveCount(0);
+  await search.fill('repeated');
+  await expect(page.getByText('2 of 2 loaded handoffs',{exact:true})).toBeVisible();
+  await expect(editor).toHaveValue('UNSAVED-INSPECTION-42');
+  expect(visited).toEqual(['GET ','GET /'+current.id]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
