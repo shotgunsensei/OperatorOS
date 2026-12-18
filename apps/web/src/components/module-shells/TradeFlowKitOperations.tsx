@@ -59,7 +59,8 @@ async function listJobAttachments(jobId: string, tenantKey: string): Promise<Tra
     tenantKey,
   );
   const body = await response.json() as { attachments?: TradeFlowKitJobAttachment[] };
-  return Array.isArray(body.attachments) ? body.attachments : [];
+  if (!Array.isArray(body?.attachments)) throw new Error('The job file list could not be verified.');
+  return body.attachments;
 }
 
 function saveAttachment(blob: Blob, fileName: string) {
@@ -110,8 +111,11 @@ export default function TradeFlowKitOperations({
   const [viewPending, setViewPending] = useState(false);
   const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(new Set());
   const [bulkStatus, setBulkStatus] = useState('scheduled');
-  const [attachments, setAttachments] = useState<TradeFlowKitJobAttachment[]>([]);
-  const [attachmentsLoading, setAttachmentsLoading] = useState(false);
+  const [attachmentRetry, setAttachmentRetry] = useState(0);
+  const [attachmentList, setAttachmentList] = useState<
+    { key: string; rows: TradeFlowKitJobAttachment[] } | { key: string; error: string } | null
+  >(null);
+  const jobFilesTitle = useRef<HTMLElement>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [attachmentBusy, setAttachmentBusy] = useState<string | null>(null);
 
@@ -208,6 +212,13 @@ export default function TradeFlowKitOperations({
   }, [loadSavedViews, view]);
 
   const selectedJob = dataScope === scope ? data.jobs.find(job => job.id === selectedJobId) ?? null : null;
+  const attachmentKey = JSON.stringify([scope, selectedJob?.id, attachmentRetry]);
+  const currentList = attachmentList?.key === attachmentKey ? attachmentList : null;
+  const attachments = useMemo(() => currentList && 'rows' in currentList ? currentList.rows : [], [currentList]);
+  const attachmentsLoading = view === 'jobs' && !!selectedJob && !currentList;
+  const attachmentListError = currentList && 'error' in currentList ? currentList.error : null;
+  const requestedFileMissing = highlightedAttachmentId && currentList && 'rows' in currentList
+    && !attachments.some(item => item.id === highlightedAttachmentId);
   const taskDraftKey = JSON.stringify([tenantKey, selectedJob?.id]);
   const taskTitle = taskDraft?.key === taskDraftKey ? taskDraft.title : '';
   const taskPriority = taskDraft?.key === taskDraftKey ? taskDraft.priority : 'normal';
@@ -218,32 +229,22 @@ export default function TradeFlowKitOperations({
   useEffect(() => {
     let cancelled = false;
     const current = () => !cancelled && mounted.current && currentScope.current === scope && currentSelection.current === selectedJobId;
-    setAttachments([]); setAttachmentsLoading(false); setAttachmentBusy(null);
-    downloadSequence.current += 1;
-    if (view !== 'jobs' || !selectedJob) {
-      setAttachments([]);
-      setAttachmentError(null);
-      return;
-    }
-    setAttachmentsLoading(true);
+    setAttachmentList(null);
+    setAttachmentBusy(null);
     setAttachmentError(null);
+    downloadSequence.current += 1;
+    if (view !== 'jobs' || !selectedJob) return;
     void listJobAttachments(selectedJobId, tenantKey)
       .then(rows => {
-        if (current()) setAttachments(rows);
+        if (current()) setAttachmentList({ key: attachmentKey, rows });
       })
       .catch(reason => {
-        if (current()) {
-          setAttachments([]);
-          setAttachmentError(message(reason));
-        }
-      })
-      .finally(() => {
-        if (current()) setAttachmentsLoading(false);
+        if (current()) setAttachmentList({ key: attachmentKey, error: message(reason) });
       });
     return () => {
       cancelled = true;
     };
-  }, [scope, selectedJob, selectedJobId, tenantKey, view]);
+  }, [attachmentKey, scope, selectedJob, selectedJobId, tenantKey, view]);
 
   useEffect(() => {
     if (!highlightedAttachmentId || !attachments.some(item => item.id === highlightedAttachmentId)) return;
@@ -529,11 +530,18 @@ export default function TradeFlowKitOperations({
                 {!highlightedAttachmentId && jobWorkSteps}
                 <section className="tfk-attachments" aria-labelledby="tradeflowkit-job-attachments-title" data-testid="tradeflowkit-job-attachments">
                   <div className="tfk-attachments-head">
-                    <div><strong id="tradeflowkit-job-attachments-title">Job files</strong><span>Files shared from connected workflows and uploads stay attached to this job.</span></div>
+                    <div><strong id="tradeflowkit-job-attachments-title" tabIndex={-1} ref={jobFilesTitle}>Job files</strong><span>Files shared from connected workflows and uploads stay attached to this job.</span></div>
                     {attachmentsLoading && <Loader2 className="spin" size={16} aria-label="Loading job files" />}
                   </div>
+                  {attachmentListError && <div className="tfk-attachment-recovery">
+                    <p className="tfk-attachment-error" role="alert">{attachmentListError}</p>
+                    <button type="button" onClick={() => {
+                      jobFilesTitle.current?.focus();
+                      setAttachmentRetry(value => value + 1);
+                    }}>Retry job files</button>
+                  </div>}
                   {attachmentError && <div className="tfk-attachment-error" role="alert">{attachmentError}</div>}
-                  {!attachmentsLoading && attachments.length === 0 && !attachmentError && <p className="tfk-attachment-empty">No files are attached to this job yet.</p>}
+                  {!attachmentsLoading && !attachmentListError && attachments.length === 0 && !requestedFileMissing && <p className="tfk-attachment-empty">No files are attached to this job yet.</p>}
                   {attachments.length > 0 && <div className="tfk-attachment-list">{attachments.map(item => {
                     const highlighted = item.id === highlightedAttachmentId;
                     const downloadable = item.scanStatus === 'clean';
@@ -548,7 +556,7 @@ export default function TradeFlowKitOperations({
                       <button type="button" disabled={!downloadable || attachmentBusy === item.id} onClick={() => void downloadAttachment(item)}><Download size={14} />{attachmentBusy === item.id ? 'Downloading…' : 'Download'}</button>
                     </article>;
                   })}</div>}
-                  {highlightedAttachmentId && !attachmentsLoading && attachments.length > 0 && !attachments.some(item => item.id === highlightedAttachmentId) && <p className="tfk-attachment-error" role="status">The requested file is not attached to this job or is no longer available.</p>}
+                  {requestedFileMissing && <p className="tfk-attachment-error" role="status">The requested file is not attached to this job or is no longer available.</p>}
                 </section>
                 {highlightedAttachmentId && jobWorkSteps}
               </>}
@@ -706,6 +714,7 @@ const css = `
   .tfk-ops-layout aside small { color:#6d847c; text-transform:capitalize; }
   .tfk-task-board { border:1px solid color-mix(in srgb, var(--tfk-primary) 14%, transparent); border-radius:9px; padding:14px; background:var(--tfk-card); }
   .tfk-task-title { display:flex; justify-content:space-between; gap:12px; align-items:start; }.tfk-task-title h3 { margin:3px 0; }.tfk-task-title p { margin:0; color:#587067; font-size:12px; text-transform:capitalize; }.tfk-task-title .tfk-record-description { margin-top:6px; max-width:620px; text-transform:none; }.tfk-task-title a { font-size:12px; color:#0369a1; }
+  .tfk-attachment-recovery { display:grid; justify-items:start; gap:8px; }.tfk-attachment-recovery button { min-height:44px; border:1px solid #306b98; border-radius:6px; padding:8px 12px; background:#eff8ff; color:#124365; font-weight:800; cursor:pointer; }.tfk-attachment-recovery button:focus-visible { outline:2px solid #155c8b; outline-offset:2px; }
   .tfk-attachments { margin-top:13px; border:1px solid color-mix(in srgb, var(--tfk-primary) 16%, transparent); border-radius:8px; background:#f8fffc; padding:11px; display:grid; gap:8px; }.tfk-attachments-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }.tfk-attachments-head>div { display:grid; gap:2px; }.tfk-attachments-head span,.tfk-attachment span { color:#587067; font-size:11px; }.tfk-attachment-list { display:grid; gap:6px; }.tfk-attachment { border:1px solid color-mix(in srgb, var(--tfk-primary) 14%, transparent); border-radius:7px; background:white; padding:9px; display:flex; align-items:center; justify-content:space-between; gap:10px; }.tfk-attachment>div { display:grid; gap:3px; min-width:0; }.tfk-attachment strong { overflow-wrap:anywhere; }.tfk-attachment.highlighted { border-color:#0284c7; background:#e0f2fe; box-shadow:0 0 0 3px rgba(2,132,199,.13),inset 3px 0 #0284c7; }.tfk-attachment button { border:0; border-radius:6px; padding:7px 9px; background:#0369a1; color:white; font-weight:800; display:inline-flex; align-items:center; gap:5px; cursor:pointer; }.tfk-attachment button:disabled { opacity:.5; cursor:not-allowed; }.tfk-attachment-empty,.tfk-attachment-error { margin:0; color:#587067; font-size:12px; }.tfk-attachment-error { color:#991b1b; }
   .tfk-job-work-steps h4 { margin:14px 0 3px; color:var(--tfk-foreground); font-size:14px; }
   .tfk-job-export-links { justify-content:flex-start; margin-top:10px; }

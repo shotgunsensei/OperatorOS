@@ -188,13 +188,12 @@ test('new workspace puts its first paid-step CTA above the fixed mobile navigati
 });
 
 
-async function mountJobs(page: import('@playwright/test').Page, hash: string) {
+async function mountJobs(page: import('@playwright/test').Page, hash: string, useDefaultAttachments = true) {
   await page.setViewportSize({width:390,height:844});
-  await page.route('https://tradeflow-jobs.test/**', route => route.fulfill({
-    body: '<meta name="viewport" content="width=device-width"><main></main>',
-    contentType: 'text/html',
-  }));
-  await page.route('https://tradeflow-jobs.test/api/modules/tradeflowkit/jobs/*/attachments', route => route.fulfill({
+  await page.route('https://tradeflow-jobs.test/**', route => new URL(route.request().url()).pathname.startsWith('/api/')
+    ? route.fallback()
+    : route.fulfill({body: '<meta name="viewport" content="width=device-width"><main></main>',contentType: 'text/html'}));
+  if (useDefaultAttachments) await page.route('https://tradeflow-jobs.test/api/modules/tradeflowkit/jobs/*/attachments', route => route.fulfill({
     json: {attachments: route.request().url().includes('late-site') ? [{id:'proof-demo',originalName:'Inspection proof.pdf',sizeBytes:1234,detectedMimeType:'application/pdf',scanStatus:'clean'}] : []},
   }));
   await page.goto('https://tradeflow-jobs.test/'+hash);
@@ -233,4 +232,34 @@ test('a proof-file handoff puts the highlighted job file before work steps', asy
   await expect(file.getByText('Inspection proof.pdf')).toBeVisible();
   const steps = page.getByRole('region',{name:'Work steps'});
   expect((await file.boundingBox())!.y).toBeLessThan((await steps.boundingBox())!.y);
+});
+
+
+test('job-file recovery rechecks the same job after a failed handoff without refreshing its work', async ({page}) => {
+  const reads: string[] = [];
+  await page.route('https://tradeflow-jobs.test/api/modules/tradeflowkit/jobs/*/attachments', route => {
+    expect(route.request().method()).toBe('GET');
+    expect(route.request().headers()['x-tenant-id']).toBe('fixture');
+    reads.push(new URL(route.request().url()).pathname);
+    if (reads.length === 1) return route.fulfill({status: 503, json: {error: 'Job file service unavailable.'}});
+    return route.fulfill({json: {attachments: [{id:'proof-demo',originalName:'Inspection proof.pdf',sizeBytes:1234,detectedMimeType:'application/pdf',scanStatus:'clean'}]}});
+  });
+  await mountJobs(page,'#jobs-file',false);
+  const files = page.getByTestId('tradeflowkit-job-attachments');
+  await expect(files.getByRole('alert')).toContainText('Job file service unavailable.');
+  await expect(files.getByText(/requested file is not attached/)).toHaveCount(0);
+  await page.getByLabel('New task title').fill('Call the inspector');
+  await files.getByRole('button',{name:'Retry job files'}).click();
+  await expect(files.locator('[aria-current=true]')).toContainText('Inspection proof.pdf');
+  await expect(page.getByLabel('New task title')).toHaveValue('Call the inspector');
+  expect(reads).toEqual(Array(2).fill('/api/modules/tradeflowkit/jobs/late-site/attachments'));
+});
+
+test('an exact proof link reports unavailability when a successful job file list is empty', async ({page}) => {
+  await page.route('https://tradeflow-jobs.test/api/modules/tradeflowkit/jobs/*/attachments', route => route.fulfill({json: {attachments:[]}}));
+  await mountJobs(page,'#jobs-file',false);
+  const files = page.getByTestId('tradeflowkit-job-attachments');
+  await expect(files.getByRole('status')).toContainText('The requested file is not attached to this job or is no longer available.');
+  await expect(files.getByRole('alert')).toHaveCount(0);
+  await expect(files.getByRole('button',{name:'Download'})).toHaveCount(0);
 });
