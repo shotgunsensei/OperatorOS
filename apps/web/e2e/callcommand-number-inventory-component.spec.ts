@@ -9,9 +9,12 @@ test('390px guided number search separates provider errors, no matches, and a ve
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Setup from './src/components/module-shells/CallCommandSetup';
     localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
-    createRoot(document.getElementById('root')!).render(<Setup product={{profiles:[],flows:[],calls:[]}}
-      commercial={{numbers:[],pricing:{managedNumbers:{includedLocalNumbers:1,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}}}}
+    const app=createRoot(document.getElementById('root')!);
+    const render=(includedLocalNumbers)=>app.render(<Setup product={{profiles:[],flows:[],calls:[]}}
+      commercial={{numbers:[],pricing:{managedNumbers:{includedLocalNumbers,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}}}}
       canAdmin={true} refresh={async()=>{}} hrefFor={(x)=>x}/>);
+    window.addEventListener('pricing-fixture',event=>render(event.detail));
+    render(1);
   `},bundle:true,write:false,outfile:'guide-number.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src')}});
@@ -85,5 +88,21 @@ test('390px guided number search separates provider errors, no matches, and a ve
     {areaCode:'',numberType:'local',country:'US',limit:8},
     {areaCode:'',numberType:'local',country:'US',limit:8},
   ]);
+  // Refresh the catalog after consent without performing any purchase.
+  await wizard.getByRole('button',{name:'Choose this number'}).click();
+  const approval=wizard.getByRole('checkbox');
+  await approval.check();
+  await expect(wizard.getByRole('button',{name:'Connect my included number'})).toBeEnabled();
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('pricing-fixture',{detail:0})));
+  const checkout=wizard.getByRole('button',{name:'Continue to secure billing'});
+  await expect(approval).not.toBeChecked();
+  await expect(checkout).toBeDisabled();
+  await expect(wizard.getByText('I approve $5.00 per month',{exact:false})).toBeVisible();
+  await approval.check();
+  await expect(checkout).toBeEnabled();
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('pricing-fixture',{detail:null})));
+  await expect(wizard.getByText('Current number pricing is unavailable',{exact:false})).toBeVisible();
+  await expect(approval).toHaveCount(0);
+  await expect(checkout).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
