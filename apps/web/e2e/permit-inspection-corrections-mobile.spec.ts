@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'handoff'|'reopen'='lost') {
+async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'handoff'|'reopen'|'wrong-pass'|'stale-review'='lost') {
   const host='http://127.0.0.1:41987';
   const tenant='synthetic-permit-tenant';
   const routeBase='/api/modules/permit-warranty/projects/site-a/inspection-corrections';
@@ -44,7 +44,7 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
   const js=fixture.outputFiles.find(file=>file.path.endsWith('.js'))!.text;
   const css=fixture.outputFiles.find(file=>file.path.endsWith('.css'))!.text;
   type Correction={id:string;status:string;version:number;data:Record<string,string>};
-  let record:Correction|undefined, staleVisit=false, failedReads=0, workerTries=0;
+  let record:Correction|undefined, priorReview:Correction|undefined, staleVisit=false, failedReads=0, workerTries=0;
   type Actor='assigner'|'worker'|'reviewer'|'unassigned'|'viewer';
   const writes:{actor:Actor;body:unknown}[]=[];
   const rosters:Actor[]=[];
@@ -74,7 +74,10 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
         seen.push(actor);
         if(actor==='worker'&&failedReads>0){failedReads--;return route.abort('connectionreset');}
         if(!record||(!isManager&&actor!==record.data.assigneeId))return route.fulfill({json:{records:[],capabilities:{manager:isManager}}});
-        return route.fulfill({json:{records:[{...record,version:staleVisit?record.version+1:record.version,canSubmit:actor===record.data.assigneeId&&record.status==='assigned'}],capabilities:{manager:isManager}}});
+        const visible=actor==='reviewer'&&record.status==='verified'?
+          delivery==='stale-review'?priorReview!:
+          delivery==='wrong-pass'?{...record,data:{...record.data,reinspectionId:'other-pass'}}:record:record;
+        return route.fulfill({json:{records:[{...visible,version:staleVisit?visible.version+1:visible.version,canSubmit:actor===record.data.assigneeId&&record.status==='assigned'}],capabilities:{manager:isManager}}});
       }
       const body=request.postDataJSON();
       writes.push({actor,body});
@@ -102,6 +105,7 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
         }
         if(actor==='reviewer'&&body.action==='verify'&&record.status==='submitted'){
           expect(body).toEqual({action:'verify',expectedVersion:2,reinspectionId:'result'});
+          priorReview=record;
           record={...record,version:3,status:'verified',data:{...record.data,reinspectionId:'result',verifiedBy:'reviewer',verifiedAt:'2026-12-12T16:00:00Z'}};
           return route.fulfill({json:{record}});
         }
@@ -224,6 +228,16 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
     await expect(review.getByRole('option',{name:/earlier inspection pass|unrelated equipment pass/i})).toHaveCount(0);
     await review.getByLabel('Passing reinspection').selectOption({label:'Equipment bracket reinspected · AUTH-12'});
     await review.getByRole('button',{name:'Verify repair & reinspection'}).click();
+    if(delivery==='wrong-pass'||delivery==='stale-review'){
+      await expect(review.getByRole('alert')).toContainText('Could not confirm this exact reinspection verification');
+      await expect(review.getByRole('status')).toHaveCount(0);
+      await expect(review.getByRole('button',{name:'Verify repair & reinspection'})).toBeDisabled();
+      await expect(review.getByRole('button',{name:'Open recorded passing visit'})).toHaveCount(0);
+      await expect(review.getByLabel('Passing reinspection')).toHaveValue('result');
+      expect(writes.map(entry=>entry.actor)).toEqual(['assigner','worker','reviewer']);
+      expect(errors).toEqual([]);
+      return;
+    }
     await expect(review.getByRole('status')).toHaveText('Correction verified against the recorded reinspection.');
     await expect(review.getByText(/verified .*equipment bracket reinspected/i)).toBeVisible();
     await expect(review.getByRole('button',{name:'Verify repair & reinspection'})).toHaveCount(0);
@@ -253,3 +267,6 @@ test('phone proof: a fresh unchanged assignment permits only deliberate retry',a
 
 test('Permit manager transfers the exact open correction from a 390px phone',async({browser})=>{await exercise(browser,'handoff');});
 test('reopen an assigned proof after an initial connection failure without any write or remembered selection',async({browser})=>{await exercise(browser,'reopen');});
+
+test('verification does not accept a receipt for a different passing visit',async({browser})=>{await exercise(browser,'wrong-pass');});
+test('an unchanged verification readback does not claim success or allow repeat writes',async({browser})=>{await exercise(browser,'stale-review');});
