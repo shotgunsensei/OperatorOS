@@ -380,6 +380,37 @@ test('SnapProofOS prevents cross-tenant enumeration and viewer mutation', async 
   assert.equal(viewerWrite.json().code, 'TENANT_MODULE_WRITE_ACCESS_REQUIRED');
 });
 
+test('SnapProofOS replaces only the reviewed job guide revision', async () => {
+  const requestHeaders = headers(ownerA, ownerA.currentTenantId);
+  const base = '/v1/modules/snapproofos';
+  const created = await app.inject({ method: 'POST', url: `${base}/jobs`, headers: requestHeaders, payload: { title: 'Synthetic guide replacement job' } });
+  assert.equal(created.statusCode, 201, created.body);
+  const jobId = created.json().job.id;
+  const apply = (templateId: string, expectedVersion?: number) => app.inject({
+    method: 'POST', url: `${base}/jobs/${jobId}/apply-template`, headers: requestHeaders, payload: { templateId, expectedVersion },
+  });
+  const first = await apply('builtin-sp-install-1'); // Existing clients still attach without a revision parameter.
+  assert.equal(first.statusCode, 200, first.body);
+  const version = first.json().job.version;
+  assert.ok(Number.isSafeInteger(version) && version > 0);
+  const invalid = await apply('builtin-sp-warranty-1', 0);
+  assert.equal(invalid.statusCode, 400, invalid.body);
+  const candidates = await Promise.all([
+    apply('builtin-sp-warranty-1', version),
+    apply('builtin-sp-maintenance-1', version),
+  ]);
+  assert.deepEqual(candidates.map(result => result.statusCode).sort(), [200, 409]);
+  const saved = candidates.find(result => result.statusCode === 200)!.json().job;
+  const read = await app.inject({ method: 'GET', url: `${base}/jobs/${jobId}`, headers: requestHeaders });
+  assert.equal(read.statusCode, 200, read.body);
+  const current = read.json().job;
+  assert.equal(current.id, jobId);
+  assert.equal(current.templateId, saved.templateId);
+  assert.equal(current.version, version + 1);
+  assert.deepEqual(current.sourceContext.templateSections, saved.sourceContext.templateSections);
+  assert.equal(current.sourceContext.templateSections.length, 3);
+});
+
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
   const customer = await app.inject({
     method: 'POST',

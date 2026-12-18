@@ -397,6 +397,8 @@ export default function SnapProofFieldWorkspace({
       )}{' '}
       {tab === 'templates' && (
         <Templates
+          key={JSON.stringify(captureScope)}
+          ownsWorkspace={() => currentWrite.current && Boolean(bindCapture()?.current())}
           jobs={jobs}
           templates={templates}
           saving={saving}
@@ -1271,6 +1273,7 @@ function Templates({
   mutate,
   onOpenCapture,
   canWrite,
+  ownsWorkspace,
 }: {
   jobs: Row[];
   templates: Row[];
@@ -1278,13 +1281,33 @@ function Templates({
   mutate: (task: () => Promise<unknown>) => void;
   onOpenCapture?: (id: string) => void;
   canWrite: boolean;
+  ownsWorkspace: () => boolean;
 }) {
   const [templateId, setTemplateId] = useState('');
   const [jobId, setJobId] = useState('');
+  const [reviewKey, setReviewKey] = useState('');
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const reviewButton = useRef<HTMLButtonElement>(null);
   const template = templates.find((item) => item.id === templateId);
   const eligibleJobs = jobs.filter((item) => ['draft', 'in_progress'].includes(item.status) && ['draft', 'collecting'].includes(item.proofStatus));
   const target = eligibleJobs.find((item) => item.id === jobId);
   const attached = Boolean(template && target?.templateId === template.id);
+  const replacing = Boolean(template && target?.templateId && !attached);
+  const existingGuide = replacing ? templates.find(item => item.id === target?.templateId) : null;
+  const targetVersion: unknown = target?.version;
+  const version = typeof targetVersion === 'number' && Number.isSafeInteger(targetVersion) && targetVersion > 0 ? targetVersion : undefined;
+  const selectionKey = JSON.stringify([target?.id, target?.templateId, version, template?.id, template?.name, template?.defaultJobType, template?.sections]);
+  const reviewing = replacing && reviewKey === selectionKey;
+  useEffect(() => { if (reviewing) reviewHeading.current?.focus(); }, [reviewing]);
+
+  function apply(expectedVersion: number) {
+    if (!target || !template || saving || !ownsWorkspace()) return;
+    const id = target.id;
+    const guide = template.id;
+    setReviewKey('');
+    mutate(() => moduleShellApi.snapproofos.applyTemplate(id, guide, expectedVersion));
+  }
+
   const icons = { wrench: Wrench, house: House, shield: ShieldCheck, clipboard: ClipboardCheck, camera: Camera };
   return (
     <Section
@@ -1304,7 +1327,7 @@ function Templates({
               aria-pressed={active}
               style={{ ...quiet, ...card, alignItems: 'start', textAlign: 'left', justifyContent: 'start',
                 borderColor: active ? colors.green : colors.line, borderWidth: 2 }}
-              onClick={() => setTemplateId(item.id)}
+              onClick={() => { setTemplateId(item.id); setReviewKey(''); }}
             >
               <Icon size={20} aria-hidden="true" style={{ flexShrink: 0, color: active ? colors.green : colors.muted }} />
               <span>
@@ -1326,15 +1349,29 @@ function Templates({
               <h3>3. Attach to a job</h3>
               {eligibleJobs.length ? (
                 <div data-testid="snapproof-template-attach">
-                  <Select name="Job to update" value={target?.id || ''} set={setJobId}
+                  <Select name="Job to update" value={target?.id || ''} set={(id) => { setJobId(id); setReviewKey(''); }}
                     rows={eligibleJobs.map((item) => [item.id, `${item.reference} · ${item.title}`])} />
                   <p style={{ color: colors.muted }}>
                     Applying replaces the job type and any previous guide. Existing evidence stays in place.
                   </p>
-                  <button type="button" disabled={saving || !target || attached} style={button}
-                    onClick={() => target && mutate(() => moduleShellApi.snapproofos.applyTemplate(target.id, template.id))}>
+                  {replacing && target ? <>
+                    <button ref={reviewButton} type="button" disabled={saving || version === undefined} style={button}
+                      onClick={() => setReviewKey(selectionKey)}>Review guide replacement</button>
+                    {reviewing && version !== undefined && (
+                      <section aria-labelledby="snapproof-replace-guide-heading" style={{ ...card, marginTop: 12 }}>
+                        <h4 id="snapproof-replace-guide-heading" ref={reviewHeading} tabIndex={-1}>Review guide replacement</h4>
+                        <p><strong>{target.reference} · {target.title}</strong></p>
+                        <p>Replace {existingGuide?.name || 'the current guide'} with <strong>{template.name}</strong>{template.defaultJobType ? <> (job type: {String(template.defaultJobType).replaceAll('_', ' ')})</> : null}. Existing evidence stays in place.</p>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                          <button type="button" style={button} disabled={saving} onClick={() => apply(version)}>Replace guide on this job</button>
+                          <button type="button" style={quiet} onClick={() => { setReviewKey(''); reviewButton.current?.focus(); }}>Keep existing guide</button>
+                        </div>
+                      </section>
+                    )}
+                  </> : <button type="button" disabled={saving || !target || attached || version === undefined} style={button} onClick={() => { if (version !== undefined) apply(version); }}>
                     {attached ? 'Already attached' : saving ? 'Applying…' : 'Apply template'}
-                  </button>
+                  </button>}
+                  {target && !attached && version === undefined && <p role="status">Reload Templates to verify this job before changing its guide.</p>}
                   <div role="status" aria-atomic="true">
                     {attached && target && !saving && (
                       <p>Guide attached: <strong>{template.name}</strong> for <strong>{target.reference} · {target.title}</strong>.

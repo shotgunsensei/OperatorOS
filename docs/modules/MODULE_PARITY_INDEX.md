@@ -1,3 +1,7 @@
+## 2026-12-18 - SnapProofOS reviewed capture-guide replacement
+
+The field workflow can explicitly replace the guide for the selected editable job while retaining evidence. Modern web writes check the reviewed job revision in the tenant-scoped update; a changed job requires fresh review. Phone fixture and signed disposable database proof are available; this does not establish hosted or live readiness.
+
 ## 2026-12-18 - Consignment exact archived-close selection
 
 Consignment monthly reconciliation can distinguish same-name consignors by archived-statement reference and retain exact selections across search. The phone proof checks only selected archival records and withholds combined totals if a receipt cannot be verified. This does not change current payables, authorize payments, or establish hosted readiness.

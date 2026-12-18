@@ -1,3 +1,8 @@
+## 2026-12-18 - Replace the exact reviewed SnapProofOS capture guide
+
+- A job with an attached guide shows the prior and proposed guide on the exact selected job before replacement. Changing a job or guide retires the review. A deliberate confirmation updates job type and the capture-guide snapshot without deleting evidence. Modern web requests provide the reviewed job revision; the server uses it in the existing tenant-scoped eligible-job update. Stale revisions receive a conflict without changes, and clients without the optional parameter remain compatible.
+- Evidence: SnapProof template guide Chromium fixture at 390px and 1280px (`playwright test -c playwright.snapproof-template-guide.config.ts`), 7/7. The replacement test failed on the original source. Signed disposable PostgreSQL 16 via `node --import tsx --test test/snapproofos-db.test.ts` from `apps/api`: 5/5. Two concurrent replacements using one job revision yielded one successful update and one conflict, with the winner's snapshot persisted. Hosted and live verification pending. No migration or deployment.
+
 ## 2026-12-18 - Find exact Consignment archives during monthly reconciliation
 
 - The archived-close comparison finds consignors by name and specific archived statements by full reference or the trailing six to twelve hexadecimal characters. Visible archive references distinguish matching names, using the full reference when short identifiers collide. Previously selected records stay visible and checked while searching for the next archive. Checking proof still requires a deliberate click and makes read-only requests for those statements. Unverified evidence still withholds combined amounts.
