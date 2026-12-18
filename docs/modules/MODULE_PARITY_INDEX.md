@@ -1,3 +1,7 @@
+## 2026-12-18 - HOA private vendor closeout reference lookup
+
+Managers can distinguish repeated quote numbers with exact work references and keep an open invoice draft through local filtering. Detail reads require the selected closeout and its original work assignment. This is internal record handling, not payment, accounting settlement, or live readiness.
+
 ## 2026-12-18 - Church staffing handoff triage
 
 Church managers can find an exact internal follow-up and distinguish real overdue tasks from incomplete calendar or membership evidence. The view uses the server's existing due classification and makes no new write. This is partial staffing closeout scope, not proof of live operation.

@@ -75,6 +75,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
   const [actual,setActual]=useState('');
   const [filter,setFilter]=useState<'all'|Review['state']>('all');
+  const [lookup,setLookup]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -101,10 +102,10 @@ function Desk({tenantId}:{tenantId:string}){
     if(!signal.aborted){setJobs(choices.jobs);setReviews(existing.reviews);}
   }),[run,tenantId]);
   useEffect(()=>{loadOverview();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[loadOverview]);
-  async function open(id:string,signal:AbortSignal,jobId?:string){
+  async function open(id:string,signal:AbortSignal,jobId:string){
     const read=await request<Snapshot>(tenantId,ref(id),signal);
     if(signal.aborted)return;
-    if(read?.review?.id!==id||(jobId&&read.review.jobId!==jobId)){
+    if(read?.review?.id!==id||read.review.jobId!==jobId){
       setError('Could not verify this exact closeout record.');
       return;
     }
@@ -112,8 +113,10 @@ function Desk({tenantId}:{tenantId:string}){
   }
   function choose(id:string){
     if(pending.current)return;
+    const jobId=(snapshot?.review.id===id?snapshot.review:reviews.find(item=>item.id===id))?.jobId;
+    if(id&&!jobId)return;
     setSnapshot(null);setActual('');
-    if(id)void run(signal=>open(id,signal,reviews.find(item=>item.id===id)?.jobId));
+    if(id&&jobId)void run(signal=>open(id,signal,jobId));
   }
   const settleDraft=(draft:Draft,fresh:Snapshot)=>{
     const record=fresh.review;
@@ -229,7 +232,22 @@ function Desk({tenantId}:{tenantId:string}){
   }
   const review=snapshot?.review;
   const locked=busy||Boolean(retry);
-  const matches=reviews.filter(item=>filter==='all'||item.state===filter);
+  const term=lookup.trim().toLowerCase();
+  const matches=reviews.filter(item=>(filter==='all'||item.state===filter)&&
+    (!term||[item.quoteReference,item.invoiceReference,item.jobId,item.id].some(value=>value?.trim().toLowerCase()===term)));
+  const optionBase=(item:Review)=>`${item.quoteReference} · ${labels[item.state]}`;
+  const quoteCounts=new Map<string,number>(),suffixCounts=new Map<string,number>();
+  const unshared=[...reviews,...(review&&!reviews.some(item=>item.id===review.id)?[review]:[])];
+  for(const item of unshared){
+    const quote=item.quoteReference.trim().toLowerCase(),suffix=item.jobId.slice(-6).toLowerCase();
+    quoteCounts.set(quote,(quoteCounts.get(quote)??0)+1);
+    suffixCounts.set(suffix,(suffixCounts.get(suffix)??0)+1);
+  }
+  const optionLabel=(item:Review)=>{
+    if((quoteCounts.get(item.quoteReference.trim().toLowerCase())??0)<2)return optionBase(item);
+    const suffix=item.jobId.slice(-6);
+    return optionBase(item)+' · Work '+(suffixCounts.get(suffix.toLowerCase())===1?suffix:item.jobId);
+  };
   const pinned=review&&!matches.some(item=>item.id===review.id);
   const visible=pinned?[review,...matches]:matches;
   function downloadCostReview(){
@@ -285,6 +303,9 @@ function Desk({tenantId}:{tenantId:string}){
       <button style={buttonStyles.primary} disabled={locked||jobs.length===0}>Save verified quote</button>
     </form>
     {!!reviews.length&&<div style={field}>
+      <label style={field}>Find closeout reference<input type="search" value={lookup} maxLength={100}
+        disabled={locked} onChange={event=>setLookup(event.target.value)} style={{minHeight:44,minWidth:0,width:'100%'}}
+        placeholder="Exact quote, invoice, work, or closeout reference"/></label>
       <label style={field}>Filter loaded closeouts<select style={{maxWidth:'100%',minWidth:0,minHeight:44}}
         value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
         <option value="all">All loaded closeouts</option>
@@ -292,12 +313,12 @@ function Desk({tenantId}:{tenantId:string}){
         <option value="invoice_recorded">Actual recorded, awaiting review</option>
         <option value="reviewed">Internally reviewed</option>
       </select></label>
-      <small aria-live="polite">{matches.length} of {reviews.length} loaded closeouts match.</small>
+      <small aria-live="polite">{matches.length===0?'No loaded closeouts match your filters.':`${matches.length} of ${reviews.length} loaded closeouts match.`}</small>
       {pinned&&<small>The open closeout stays visible.</small>}
     </div>}
     <label style={field}>Open closeout record<select style={{width:"100%",minWidth:0}} value={review?.id??''} disabled={locked}
       onChange={event=>choose(event.target.value)}>
-      <option value="">Select a closeout</option>{visible.map(item=><option value={item.id} key={item.id}>{item.quoteReference} · {labels[item.state]}</option>)}
+      <option value="">Select a closeout</option>{visible.map(item=><option value={item.id} key={item.id}>{optionLabel(item)}</option>)}
     </select></label>
     {review&&snapshot&&<section style={card} aria-label="Selected closeout review">
       <h3 style={{margin:0}}>{labels[review.state]}</h3>

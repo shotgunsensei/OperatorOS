@@ -264,3 +264,45 @@ test('390px closeout recovers an exact frozen quote without a second save',async
   await expect(page.getByRole('button',{name:'Record verified actual',exact:true})).toHaveCount(0);
   expect(writes).toEqual(['/'+reviewedId]);expect(reads).toBe(1);
 });
+
+test('390px HOA manager finds the exact closeout reference without losing an open invoice draft',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const wanted={id:'610df61b-1b18-4c09-90d5-554412345678',jobId:'e35c0ec0-4df6-4999-ae38-33e3a9d62dc2',
+    quoteReference:'QUOTE-170',quoteCents:10001,quoteAt:'2026-12-18T08:00:00.000Z',invoiceReference:null,invoiceCents:null,
+    invoiceAt:null,varianceCents:null,varianceReason:null,approvedAt:null,digest:'a'.repeat(64),state:'quoted'};
+  const duplicate={...wanted,id:'710df61b-1b18-4c09-90d5-554412345679',jobId:'d35c0ec0-4df6-4999-ae38-33e3a9d62dc3',
+    state:'invoice_recorded',invoiceReference:'INV-170',invoiceCents:10001,varianceCents:0};
+  const decoy={...duplicate,id:'810df61b-1b18-4c09-90d5-554412345680',jobId:'c35c0ec0-4df6-4999-ae38-33e3a9d62dc4',
+    quoteReference:'QUOTE-1700',invoiceReference:'INV-1700'};
+  const calls:string[]=[];
+  await installBundle(context,({path,method,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    calls.push(method+':'+path);
+    if(path==='/work-options')return {status:200,body:{jobs:[]}};
+    if(path==='')return {status:200,body:{reviews:[wanted,duplicate,decoy]}};
+    if(path==='/'+wanted.id)return {status:200,body:{review:wanted,workAccepted:true,canReview:false}};
+    return {status:404};
+  });
+  await openFixture(page);
+  const lookup=page.getByRole('searchbox',{name:'Find closeout reference'});
+  const selector=page.getByRole('combobox',{name:'Open closeout record',exact:true});
+  await lookup.fill('quote-170');
+  await expect(selector.getByRole('option',{name:/QUOTE-170 ·/})).toHaveCount(2);
+  await expect(selector.getByRole('option',{name:/QUOTE-1700/})).toHaveCount(0);
+  await expect(selector.getByRole('option',{name:/Work d62dc2/})).toHaveCount(1);
+  await lookup.fill(wanted.jobId.toUpperCase());
+  await expect(selector.getByRole('option',{name:/QUOTE-/})).toHaveCount(1);
+  expect(calls.sort()).toEqual(['GET:','GET:/work-options']);
+  await selector.selectOption(wanted.id);
+  await page.getByLabel('Invoice amount (USD)',{exact:true}).fill('109.93');
+  await lookup.fill('inv-170');
+  await expect(selector.getByRole('option',{name:/QUOTE-/})).toHaveCount(2);
+  await expect(page.getByText('The open closeout stays visible.')).toBeVisible();
+  await expect(selector).toHaveValue(wanted.id);
+  await expect(page.getByLabel('Invoice amount (USD)',{exact:true})).toHaveValue('109.93');
+  await lookup.fill('unknown');
+  await expect(page.getByText('No loaded closeouts match your filters.')).toBeVisible();
+  await expect(selector).toHaveValue(wanted.id);
+  expect(calls.sort()).toEqual(['GET:','GET:/'+wanted.id,'GET:/work-options']);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

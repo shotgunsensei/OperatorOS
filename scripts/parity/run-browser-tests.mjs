@@ -276,6 +276,7 @@ try {
       'e2e/permit-submission-exact-host.spec.ts',
       'e2e/property-vendor-exact-host.spec.ts',
       'e2e/property-vendor-offers-desk.spec.ts',
+      'e2e/property-vendor-closeout-desk.spec.ts',
       'e2e/property-vendor-visit-pilot.spec.ts',
       'e2e/property-vendor-proof-readback.spec.ts',
       'e2e/food-offline-journal.spec.ts',
