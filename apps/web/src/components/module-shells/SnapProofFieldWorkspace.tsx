@@ -257,6 +257,7 @@ export default function SnapProofFieldWorkspace({
       setHeldCaptures(queue.held);
       const canWrite = currentWrite.current;
       if (!canWrite || !navigator.onLine) return;
+      let receiptMismatch = false;
       const result = await reconcileSnapProofCaptures(binding.scope, async () => {
         if (!binding.current() || !currentWrite.current || !navigator.onLine) return false;
         // Catch a changed cookie/account in another tab as well as React state.
@@ -267,14 +268,30 @@ export default function SnapProofFieldWorkspace({
         return binding.current() && currentWrite.current
           && identity.user?.id === binding.scope.userId
           && identity.user?.currentTenantId === binding.scope.tenantId;
-      }, item => moduleShellApi.snapproofos.uploadJobFile(item.jobId, {
-        ...item.payload,
-        expectedCaptureIdentity: item.scope,
-      }));
+      }, async item => {
+        const response = await moduleShellApi.snapproofos.uploadJobFile(item.jobId, {
+          ...item.payload,
+          expectedCaptureIdentity: item.scope,
+        });
+        const file = response?.file;
+        // Both creation and idempotent replay return the stored evidence row.
+        // Tenant authorization is server-side; the response omits tenantId.
+        if (typeof file?.id !== 'string' || !file.id || typeof file.attachmentId !== 'string' || !file.attachmentId ||
+          file.caseId !== item.jobId || file.createdByUserId !== binding.scope.userId ||
+          file.clientMutationId !== item.id || file.clientMutationId !== item.payload.clientMutationId ||
+          file.deletedAt !== null || typeof file.attachmentSha256 !== 'string' ||
+          !/^[0-9a-f]{64}$/i.test(file.attachmentSha256)) {
+          receiptMismatch = true;
+          throw new Error('The exact evidence receipt could not be verified.');
+        }
+      });
       if (!binding.current()) return;
       setQueued(result.remaining);
       setHeldCaptures(result.held);
       if (result.completed) { await load(); await loadDetail(); }
+      if (receiptMismatch && binding.current()) {
+        setError('Upload not confirmed. Your original capture is still saved on this device. Use Retry to check the same capture.');
+      }
     } catch (reason) {
       if (binding.current()) setError(errorText(reason));
     }
