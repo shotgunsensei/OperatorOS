@@ -18,8 +18,8 @@ test.beforeAll(async () => {
       import {createRoot} from 'react-dom/client';
       import Field from './src/components/module-shells/SnapProofFieldWorkspace';
       function Example() {
-        const [tab, setTab] = useState(location.hash === '#unavailable' ? 'capture' : 'templates');
-        const [job, setJob] = useState(location.hash === '#unavailable' ? 'unavailable' : null);
+        const [tab, setTab] = useState(location.hash.startsWith('#report-') ? 'reports' : location.hash === '#unavailable' ? 'capture' : 'templates');
+        const [job, setJob] = useState(location.hash.startsWith('#report-') ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : null);
         return <>
           <button onClick={() => setTab('capture')}>Open Mobile Capture</button>
           <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'}/>
@@ -49,7 +49,30 @@ test.beforeAll(async () => {
           export const moduleShellApi={snapproofos:{
             templates:async()=>({templates}),
             jobs:async()=>({jobs}),
-            job:async id=>({job:jobs.find(job=>job.id===id),files:[]}),
+            job:async id=>({job:jobs.find(job=>job.id===id),files:[],reports:location.hash.startsWith('#report-')?
+              [{id:'approved-boiler',title:'Synthetic approved boiler report',status:'approved',version:3}]:[]}),
+            listExports:async()=>{
+              if(location.hash!=='#report-history')return {exports:[]};
+              const result=await moduleShellApi.snapproofos.createReportExport('approved-boiler','pdf');
+              return {exports:[{...result.export,caseId:'boiler'},
+                {...result.export,id:'a9000000-0000-4000-8000-000000000002',caseId:'different-job',filename:'different-job.pdf'},
+                {id:'old-metadata',caseId:'boiler',reportId:'approved-boiler',format:'json'}]};
+            },
+            createReportExport:async (reportId,format)=>{
+              if(reportId!=='approved-boiler'||format!=='pdf')throw Error('Unexpected export request');
+              const blob=new Blob(['%PDF-1.4 synthetic unit fixture'],{type:'application/pdf'});
+              const bytes=await blob.arrayBuffer();
+              const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+              return {export:{id:'a9000000-0000-4000-8000-000000000001',
+                reportId:location.hash==='#report-wrong-report'?'another-report':reportId,format,contentType:'application/pdf',
+                filename:'approved-boiler.pdf',byteLength:blob.size,exportHash:hash}};
+            },
+            downloadExport:async id=>{
+              window.exportRequests=(window.exportRequests??0)+1;
+              if(id!=='a9000000-0000-4000-8000-000000000001')throw Error('Unexpected download reference');
+              const value=['#report-wrong-bytes','#report-history'].includes(location.hash)?'%PDF-1.4 synthetic unit fixturE':'%PDF-1.4 synthetic unit fixture';
+              return new Blob([value],{type:'application/pdf'});
+            },
             applyTemplate:async (jobId,templateId,expectedVersion)=>{
               window.applications=(window.applications??0)+1;
               if(jobId!=='boiler'||templateId!=='builtin-sp-warranty-1')throw Error('Wrong fixture selection');
@@ -80,7 +103,7 @@ async function mount(page: Page, hash = '') {
   await page.goto(origin+'/'+hash);
   if (css) await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: script });
-  if (hash !== '#unavailable') await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
+  if (hash !== '#unavailable' && !hash.startsWith('#report-')) await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
   return imageRequests;
 }
 
@@ -205,4 +228,36 @@ test('phone replaces only the explicitly reviewed job guide and retires review o
   await expect(page.getByRole('status').filter({hasText:'Guide attached'})).toContainText('Demo boiler repair');
   expect(await page.evaluate(()=>Reflect.get(window,'guideSubmission'))).toEqual({jobId:'boiler',templateId:'builtin-sp-warranty-1',expectedVersion:7});
   expect(await page.evaluate(()=>Reflect.get(window,'applications'))).toBe(1);
+});
+
+for(const mode of ['exact','wrong-report','wrong-bytes'] as const)test('390px approved report export verifies the exact receipt and bytes: '+mode,async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'#report-'+mode);
+  const triggers:string[]=[];
+  page.on('download',download=>triggers.push(download.suggestedFilename()));
+  const launch=page.getByRole('button',{name:'Create / download PDF',exact:true});
+  await launch.click();
+  if(mode==='exact'){
+    await expect.poll(()=>triggers).toEqual(['approved-boiler.pdf']);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  }else{
+    await expect(page.getByRole('alert')).toContainText(mode==='wrong-report'?'export receipt did not match':'did not match its verified checksum',{timeout:2500});
+    expect(triggers).toEqual([]);
+  }
+  const requests=await page.evaluate(()=>Number((window as unknown as { exportRequests?: number }).exportRequests??0));
+  expect(requests).toBe(mode==='wrong-report'?0:1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('stored exports require the same checksum and omit other jobs',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'#report-history');
+  const triggers:string[]=[];
+  page.on('download',download=>triggers.push(download.suggestedFilename()));
+  await expect(page.getByText('Earlier export record')).toBeVisible();
+  await expect(page.getByText('different-job.pdf')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Download verified file',exact:true})).toHaveCount(1);
+  await page.getByRole('button',{name:'Download verified file',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('did not match its verified checksum');
+  expect(triggers).toEqual([]);
 });
