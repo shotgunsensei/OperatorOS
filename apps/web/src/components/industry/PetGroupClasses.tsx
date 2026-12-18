@@ -44,6 +44,29 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
   const householdNames=new Map(store.records.filter(row=>row.kind==='household'&&row.tenantId===tenantId)
     .map(row=>[row.id,row.title] as const));
   const petsById=new Map(pets.filter(row=>row.tenantId===tenantId).map(row=>[row.id,row] as const));
+  const petsByName=new Map<string,Row[]>();
+  for(const pet of petsById.values()){
+    const name=rosterWords(pet.title);
+    const matches=petsByName.get(name)??[];
+    matches.push(pet);
+    petsByName.set(name,matches);
+  }
+  const householdForPet=(pet:Row)=>householdNames.get(String(pet.data.householdId))?.trim()??'';
+  function petChoice(pet:Row) {
+    const matches=petsByName.get(rosterWords(pet.title))??[];
+    if(matches.length===1)return {label:pet.title,disabled:false};
+    const label=householdForPet(pet), key=rosterWords(label);
+    const disabled=!key||matches.some(other=>other.id!==pet.id&&rosterWords(householdForPet(other))===key);
+    return {label:pet.title+' · '+(disabled?'Confirm household first':label),disabled};
+  }
+  const actionablePet=(petId:string)=>{
+    const pet=petsById.get(petId);
+    return Boolean(pet&&!petChoice(pet).disabled);
+  };
+  const petOptions=(rows:Row[])=>rows.map(pet=>{
+    const choice=petChoice(pet);
+    return <option value={pet.id} key={pet.id} disabled={choice.disabled}>{choice.label}</option>;
+  });
   const waitlist=store.records.filter(row=>row.kind==='class_waitlist');
   // Keep the roster display current at the actual deadline, not only on the coarse class clock.
   const nextOfferDeadline=waitlist.reduce<number|null>((earliest,row)=>{
@@ -83,20 +106,20 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
   async function enroll(event:FormEvent<HTMLFormElement>,session:Row){
     event.preventDefault();
     const petId=text(new FormData(event.currentTarget),'pet');
-    if(!pets.some(pet=>pet.id===petId))return;
+    if(!actionablePet(petId))return;
     await store.create({kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:session.id,petId}}).catch(()=>{});
   }
   async function dropIn(event:FormEvent<HTMLFormElement>,session:Row){
     event.preventDefault();
     const form=new FormData(event.currentTarget), petId=text(form,'pet'), qualificationId=text(form,'worker');
-    if(!petId||!qualificationId||!form.get('present'))return;
+    if(!actionablePet(petId)||!qualificationId||!form.get('present'))return;
     await store.create({kind:'class_drop_in',title:'Same-day drop-in receipt',status:'recorded',
       data:{classId:session.id,petId,qualificationId,date:String(session.data.date)}}).then(()=>store.reload()).catch(()=>{});
   }
   async function joinWaitlist(event:FormEvent<HTMLFormElement>,session:Row){
     event.preventDefault();
     const petId=text(new FormData(event.currentTarget),'pet');
-    if(!pets.some(pet=>pet.id===petId))return;
+    if(!actionablePet(petId))return;
     await store.create({kind:'class_waitlist',title:'Waitlist entry',status:'queued',data:{classId:session.id,petId}}).catch(()=>{});
   }
   const change=(row:Row,status:string)=>void store.update(row,{status}).then(saved=>{
@@ -238,16 +261,18 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
           </section>}
 
           {session.status==='open'&&session.data.prerequisiteId&&<p style={css.help}>Only pets marked attended in the required class can reserve or join this waitlist.</p>}
+          {session.status==='open'&&canWrite&&options.some(pet=>petChoice(pet).disabled)&&
+            <p style={css.help}>Confirm the household in the pet's profile before adding a pet whose name is not unique.</p>}
           {session.status==='open'&&canWrite&&options.length>0&&available>0&&!waitMode&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
             <label style={css.field}>Pet for class<select name="pet" required defaultValue="" style={css.input}>
-              <option value="" disabled>Choose a pet</option>{options.map(pet=><option value={pet.id} key={pet.id}>{pet.title}</option>)}
+              <option value="" disabled>Choose a pet</option>{petOptions(options)}
             </select></label>
             <div><button style={buttonStyles.primary} disabled={!ready}>Reserve seat</button></div>
           </form>}
           {session.status==='open'&&canWrite&&waitCandidates.length>0&&(available===0||waitMode)&&
             <form key={'waitlist-'+waiting.length} aria-label="Join class waitlist" style={css.fields} onSubmit={event=>void joinWaitlist(event,session)}>
               <label style={css.field}>Waitlist pet<select name="pet" required defaultValue="" style={css.input}>
-                <option value="" disabled>Choose a pet</option>{waitCandidates.map(pet=><option value={pet.id} key={pet.id}>{pet.title}</option>)}
+                <option value="" disabled>Choose a pet</option>{petOptions(waitCandidates)}
               </select></label>
               <div><button style={buttonStyles.secondary} disabled={!ready}>Add to waitlist</button></div>
             </form>}
@@ -257,7 +282,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
               <p style={css.help}>Counts as attended and takes one seat. No charge or package credit change.</p>
               <div style={css.fields}>
                 <label style={css.field}>Drop-in pet<select name="pet" required defaultValue="" style={css.input}>
-                  <option value="" disabled>Choose a pet</option>{options.map(pet=><option key={pet.id} value={pet.id}>{pet.title}</option>)}</select></label>
+                  <option value="" disabled>Choose a pet</option>{petOptions(options)}</select></label>
                 <label style={css.field}>Qualified worker<select name="worker" required defaultValue="" style={css.input}>
                   <option value="" disabled>Choose a worker</option>{qualified.map(worker=><option key={worker.id} value={worker.id}>{worker.title}</option>)}</select></label>
               </div>
