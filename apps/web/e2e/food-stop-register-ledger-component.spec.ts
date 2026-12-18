@@ -9,6 +9,7 @@ const tenant='bbeb5ced-55f2-4059-b8b1-5ac38a422045';
 const stop='79a3b879-fab5-47ce-a511-db07d844ddf4';
 const drawer='e4d1ca0d-eec2-4ce1-9ffe-9500fb0d4123';
 const basis='37a9'.repeat(16);
+const secondDrawer='2cd59c1b-a314-414b-a373-bdc1425f5802';
 const path='/api/modules/food-truck-ops/register/stop-ledgers/'+stop;
 const candidate={id:drawer,stationLabel:'Festival side window',closedAt:'2026-12-13T03:25:00Z',revision:0};
 let bundle:string;
@@ -64,13 +65,14 @@ test.beforeAll(async()=>{
 type Link={action:string;revision:number;reason:string};
 type Review={basisDigest:string;allCashDrawers:boolean;reason:string};
 
-async function mount(page:Page,refund=false){
+async function mount(page:Page,refund=false,multiCandidate=false){
   let linked=refund,reviewed=false,documented=!refund,failRefresh=false;
+  let mismatchReceipt=false, linkedDrawer=drawer;
   const reads:string[]=[];
   const blocked:string[]=[];
   const writeRequests:{id:string;body:Link|Review}[]=[];
   const fixture=()=>({
-    links:linked?[{...candidate,revision:1}]:[],state:reviewed?'reviewed':refund&&!documented?'refund_allocation_unknown':linked?'needs_review':'no_drawers',
+    links:linked?[{...candidate,id:linkedDrawer,stationLabel:linkedDrawer===drawer?candidate.stationLabel:'Market main counter',revision:1}]:[],state:reviewed?'reviewed':refund&&!documented?'refund_allocation_unknown':linked?'needs_review':'no_drawers',
     basisDigest:basis,contributionCents:reviewed?(refund?1450:1650):null,
     ...(refund&&documented?{refundCategories:{itemsCents:200,taxCents:40,tipCents:10,refundCount:1}}:{}),
     cash:{grossCents:linked?2260:0,refundCents:refund?250:0,netAfterRefundsCents:linked?(refund?2010:2260):0,
@@ -110,14 +112,21 @@ async function mount(page:Page,refund=false){
       }}});
     }
     if(request.method()==='GET'&&url.pathname===path+'/candidates'){
-      reads.push('candidates');return route.fulfill({json:{drawers:linked?[]:[candidate],nextCursor:null}});
+      reads.push('candidates');
+      if(multiCandidate&&!linked&&url.searchParams.get('after')===drawer)
+        return route.fulfill({json:{drawers:[candidate,{...candidate,id:secondDrawer,stationLabel:'Market main counter'}],nextCursor:null}});
+      return route.fulfill({json:{drawers:linked?[]:[candidate],nextCursor:multiCandidate&&!linked?drawer:null}});
     }
-    if(request.method()==='PUT'&&url.pathname.startsWith(path+'/drawers/'+drawer+'/')){
+    if(request.method()==='PUT'&&url.pathname.startsWith(path+'/drawers/')){
       const body=request.postDataJSON() as Link;
-      writeRequests.push({id:url.pathname.split('/').at(-1)!,body});
-      if(linked||body.action!=='link'||body.revision!==0||!body.reason)return route.fulfill({status:409,json:{code:'REGISTER_STOP_DRAWER_CHANGED'}});
-      linked=true;
-      return route.fulfill({status:201,json:{id:writeRequests.at(-1)!.id,revision:1}});
+      const parts=url.pathname.split('/'),id=parts.at(-1)!,target=parts.at(-2)!;
+      const replay=writeRequests.some(prior=>prior.id===id);
+      writeRequests.push({id,body});
+      if((linked&&!replay)||body.action!=='link'||body.revision!==0||!body.reason||![drawer,secondDrawer].includes(target))return route.fulfill({status:409,json:{code:'REGISTER_STOP_DRAWER_CHANGED'}});
+      linked=true;linkedDrawer=target;
+      const exact={id,drawerId:target,stopId:stop,action:body.action,revision:1,reason:body.reason,recordedAt:'2026-12-13T03:29:00Z'};
+      if(mismatchReceipt){mismatchReceipt=false;return route.fulfill({status:201,json:{...exact,drawerId:target===drawer?secondDrawer:drawer}});}
+      return route.fulfill({status:replay?200:201,json:exact});
     }
     if(request.method()==='PUT'&&url.pathname.startsWith(path+'/reviews/')){
       const body=request.postDataJSON() as Review;
@@ -125,12 +134,12 @@ async function mount(page:Page,refund=false){
       if(!linked||!documented||reviewed||body.basisDigest!==basis||body.allCashDrawers!==true||!body.reason)
         return route.fulfill({status:409,json:{code:'REGISTER_STOP_REVIEW_CHANGED'}});
       reviewed=true;
-      return route.fulfill({status:201,json:{id:writeRequests.at(-1)!.id,contributionCents:refund?1450:1650}});
+      return route.fulfill({status:201,json:{id:writeRequests.at(-1)!.id,basisDigest:basis,reviewedAt:'2026-12-13T03:29:00Z',contributionCents:refund?1450:1650}});
     }
     blocked.push(request.url());return route.abort('blockedbyclient');
   });
   await page.goto(origin);await page.addScriptTag({content:bundle});
-  return {reads,blocked,writeRequests,markDocumented:()=>{documented=true;},failNextRefresh:()=>{failRefresh=true;}};
+  return {reads,blocked,writeRequests,markDocumented:()=>{documented=true;},failNextRefresh:()=>{failRefresh=true;},mismatchNextReceipt:()=>{mismatchReceipt=true;}};
 }
 
 test('390px documented return reveals net amounts but requires a fresh manager review',async({page})=>{
@@ -344,4 +353,51 @@ test('390px a failed stop report refresh removes stale review controls and draft
   expect(boundary.reads.filter(r=>r==='report')).toHaveLength(3);
   expect(boundary.writeRequests).toEqual([]);
   expect(boundary.blocked).toEqual([]);
+});
+
+
+test('390px find a drawer by station across loaded pages and do not carry a prior selection into the match',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const trace=await mount(page,false,true);
+  await page.getByText('Linked register cash contribution',{exact:true}).click();
+  const report=page.getByRole('region',{name:'Linked register cash contribution',exact:true});
+  await report.getByRole('button',{name:'Load register report'}).click();
+  await report.getByRole('button',{name:'Find unallocated closed drawers'}).click();
+  const picker=report.getByRole('form',{name:'Allocate a closed drawer'});
+  const select=picker.getByRole('combobox',{name:'Closed drawer',exact:true});
+  await select.selectOption(drawer);
+  await picker.getByLabel('Allocation reason').fill('This note belongs to the festival drawer');
+  await picker.getByLabel('Filter loaded drawers').fill('market MAIN');
+  await expect(select).toHaveValue('');
+  await expect(picker.getByText('No matches in loaded drawers. Load more or change the filter.')).toBeVisible();
+  await expect(picker.getByRole('button',{name:'Link closed drawer'})).toBeDisabled();
+  await report.getByRole('button',{name:'More closed drawers'}).click();
+  await expect(picker.getByRole('option').filter({hasText:'Market main counter'})).toHaveCount(1);
+  await select.selectOption(secondDrawer);
+  await expect(picker.getByLabel('Allocation reason')).toHaveValue('');
+  await picker.getByLabel('Allocation reason').fill('Matched the main counter drawer');
+  await picker.getByRole('button',{name:'Link closed drawer'}).click();
+  await expect(report.getByRole('region',{name:'Linked closed drawers'}).getByText(/Market main counter/)).toBeVisible();
+  expect(trace.writeRequests).toHaveLength(1);
+  expect(trace.blocked).toEqual([]);
+});
+
+test('a mismatched allocation acknowledgment keeps the original command for an exact retry',async({page})=>{
+  const trace=await mount(page);
+  await page.getByText('Linked register cash contribution',{exact:true}).click();
+  const report=page.getByRole('region',{name:'Linked register cash contribution',exact:true});
+  await report.getByRole('button',{name:'Load register report'}).click();
+  await report.getByRole('button',{name:'Find unallocated closed drawers'}).click();
+  await report.getByRole('combobox',{name:'Closed drawer',exact:true}).selectOption(drawer);
+  await report.getByLabel('Allocation reason').fill('Confirmed station and close from its seal');
+  trace.mismatchNextReceipt();
+  await report.getByRole('button',{name:'Link closed drawer'}).click();
+  await expect(report.getByRole('alert')).toContainText('Could not confirm the latest report.');
+  await expect(report.getByText('Stop register review updated.')).toHaveCount(0);
+  await expect(report.getByRole('button',{name:'Refresh register report'})).toBeDisabled();
+  expect(trace.reads.filter(x=>x==='report')).toHaveLength(1);
+  await report.getByRole('button',{name:'Retry original stop action'}).click();
+  await expect(report.getByRole('region',{name:'Linked closed drawers'}).getByText(/Festival side window/)).toBeVisible();
+  expect(trace.writeRequests).toHaveLength(2);
+  expect(trace.writeRequests[1]).toEqual(trace.writeRequests[0]);
 });

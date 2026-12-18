@@ -35,6 +35,7 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
   const [reportAttempted,setReportAttempted]=useState(false);
   const [options,setOptions]=useState<CandidatePage|null>(null);
   const [selected,setSelected]=useState('');
+  const [drawerFilter,setDrawerFilter]=useState('');
   const [remove,setRemove]=useState('');
   const [error,setError]=useState('');
   const [statusText,setStatusText]=useState('');
@@ -52,19 +53,28 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
   const refresh=()=>void run(async()=>{
     // A failed recheck must not leave old contribution figures or a prepared
     // review visible as if they still describe the current drawer evidence.
-    setReportAttempted(true);setReport(null);setOptions(null);setSelected('');setRemove('');setStatusText('');
+    setReportAttempted(true);setReport(null);setOptions(null);setSelected('');setDrawerFilter('');setRemove('');setStatusText('');
     setReport(await api.stopLedger(tenant,stop));
   });
   const choices=(after?:string)=>void run(async()=>{
     const page=await api.stopLedgerCandidates(tenant,stop,after);
-    setOptions(prev=>({...page,drawers:after?[...(prev?.drawers??[]),...page.drawers]:page.drawers}));
+    setOptions(prev=>{
+      const rows=after?[...(prev?.drawers??[]),...page.drawers]:page.drawers;
+      const seen=new Set<string>();
+      return {...page,drawers:rows.filter(item=>!seen.has(item.id)&&Boolean(seen.add(item.id)))};
+    });
+    if(!after){setSelected('');setDrawerFilter('');}
   });
   function attempt(action:Pending){
     void run(async()=>{
       setPending(()=>action);setStatusText('');
       try{await action();}
-      catch(e){if(confirmedError(e))setPending(null);throw e;}
-      setPending(null);setOptions(null);setRemove('');setSelected('');
+      catch(e){
+        if(confirmedError(e))setPending(null);
+        else{setReport(null);setOptions(null);setSelected('');setRemove('');}
+        throw e;
+      }
+      setPending(null);setOptions(null);setRemove('');setSelected('');setDrawerFilter('');
       setStatusText('Stop register review updated.');
       setReport(null);setReport(await api.stopLedger(tenant,stop));
     });
@@ -72,16 +82,33 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
   function allocate(event:FormEvent<HTMLFormElement>,drawer:FoodStopLedgerDrawer,action:'link'|'unlink'){
     event.preventDefault();if(disabled)return;
     const reason=text(new FormData(event.currentTarget),'reason'), id=crypto.randomUUID();
-    attempt(()=>api.allocateStopDrawer(tenant,stop,drawer.id,id,{action,revision:drawer.revision,reason}));
+    attempt(async()=>{
+      const saved=await api.allocateStopDrawer(tenant,stop,drawer.id,id,{action,revision:drawer.revision,reason});
+      if(saved?.id!==id||saved.stopId!==stop||saved.drawerId!==drawer.id||saved.action!==action||
+        saved.revision!==drawer.revision+1||saved.reason!==reason||!Number.isFinite(Date.parse(saved.recordedAt))){
+        throw new Error('Stop drawer action receipt could not be verified.');
+      }
+    });
   }
   function confirm(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(disabled||!report||report.state!=='needs_review')return;
     const form=new FormData(event.currentTarget);
     if(!form.has('confirmed'))return;
     const reason=text(form,'reason'), basisDigest=report.basisDigest,id=crypto.randomUUID();
-    attempt(()=>api.confirmStopLedger(tenant,stop,id,{basisDigest,allCashDrawers:true,reason}));
+    attempt(async()=>{
+      const saved=await api.confirmStopLedger(tenant,stop,id,{basisDigest,allCashDrawers:true,reason});
+      if(saved?.id!==id||saved.basisDigest!==basisDigest||!Number.isSafeInteger(saved.contributionCents)||
+        !Number.isFinite(Date.parse(saved.reviewedAt))){
+        throw new Error('Stop ledger review receipt could not be verified.');
+      }
+    });
   }
-  const candidate=options?.drawers.find(item=>item.id===selected);
+  const filter=drawerFilter.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+  const filteredDrawers=options?.drawers.filter(item=>{
+    const key=[item.stationLabel,date(item.closedAt),item.closedAt.slice(0,10),item.id.slice(-6)].join(' ').toLocaleLowerCase();
+    return filter.every(part=>key.includes(part));
+  })??[];
+  const candidate=filteredDrawers.find(item=>item.id===selected);
   return <details><summary>Linked register cash contribution</summary>
     <section aria-label="Linked register cash contribution" style={panel}>
       <p>Cash register evidence for this stop only. It is not whole-stop profit or monetary inventory valuation.</p>
@@ -121,14 +148,20 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
         <button type="button" style={button} disabled={disabled} onClick={()=>choices()}>Find unallocated closed drawers</button>
         {options&&options.drawers.length===0&&<p>No unallocated closed drawers on this page.</p>}
         {options&&options.drawers.length>0&&<form aria-label="Allocate a closed drawer" style={panel}
-          onSubmit={e=>candidate&&allocate(e,candidate,'link')}>
-          <label>Closed drawer<select style={field} value={selected} onChange={event=>setSelected(event.currentTarget.value)} required>
+          onSubmit={e=>{e.preventDefault();if(candidate)allocate(e,candidate,'link');}}>
+          <label>Filter loaded drawers<input type="search" style={field} value={drawerFilter} disabled={disabled}
+            onChange={event=>{setDrawerFilter(event.currentTarget.value);setSelected('');}}
+            placeholder="Station, close date, or last 6 characters" maxLength={100}/></label>
+          {filter.length>0&&<p role="status">{filteredDrawers.length
+            ? `${filteredDrawers.length} of ${options.drawers.length} loaded drawers match.`
+            : options.nextCursor?'No matches in loaded drawers. Load more or change the filter.':'No matches in loaded drawers. Change the filter to try again.'}</p>}
+          <label>Closed drawer<select style={field} value={candidate?.id??''} onChange={event=>setSelected(event.currentTarget.value)} disabled={disabled||!filteredDrawers.length} required>
             <option value="">Choose a station and close time</option>
-            {options.drawers.map(item=><option key={item.id} value={item.id}>
+            {filteredDrawers.map(item=><option key={item.id} value={item.id}>
               {item.stationLabel} · {date(item.closedAt)} · {item.id.slice(-6)}
             </option>)}
           </select></label>
-          <label>Allocation reason<input name="reason" style={field} required maxLength={240}/></label>
+          <label>Allocation reason<input key={candidate?.id??''} name="reason" style={field} disabled={disabled||!candidate} required maxLength={240}/></label>
           <button style={button} disabled={disabled||!candidate}>Link closed drawer</button>
         </form>}
         {options?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>choices(options.nextCursor??undefined)}>More closed drawers</button>}
