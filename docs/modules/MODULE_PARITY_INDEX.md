@@ -1,3 +1,7 @@
+## 2026-12-18 - Church staffing handoff triage
+
+Church managers can find an exact internal follow-up and distinguish real overdue tasks from incomplete calendar or membership evidence. The view uses the server's existing due classification and makes no new write. This is partial staffing closeout scope, not proof of live operation.
+
 ## 2026-12-18 - SnapProofOS reviewed capture-guide replacement
 
 The field workflow can explicitly replace the guide for the selected editable job while retaining evidence. Modern web writes check the reviewed job revision in the tenant-scoped update; a changed job requires fresh review. Phone fixture and signed disposable database proof are available; this does not establish hosted or live readiness.
