@@ -3597,3 +3597,40 @@ test('pet manager time off shows incomplete private evidence without breaking th
   await expect(qualified.getByRole('option',{name:/Synthetic trainer.*0002/})).toHaveCount(1);
   expect(writes).toBe(0);
 });
+
+test('Pet phone reviews and cancels only the exact booked visit without changing the weekly series',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const booking=(id:string,time:string)=>row(id,'service_booking','Weekly training','booked',
+    {petId:'moss',date:'2027-12-29',startTime:time,duration:30,location:'Studio',visitSeriesId:'series',seriesOriginalDate:'2027-12-29'});
+  const records=[
+    row('owner','household','Synthetic Household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'owner',species:'dog'}),
+    booking('first','09:00'),booking('second','10:00'),
+  ];
+  const decoy=structuredClone(records[2]);
+  const writes:Array<[string,unknown]>=[];
+  page.on('request',request=>{
+    if(request.method()==='PATCH'&&request.url().includes('/industry-operations/'))
+      writes.push([new URL(request.url()).pathname.split('/').at(-1)!,request.postDataJSON()]);
+  });
+  await openFixture(page,'pet',records);
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  await agenda.getByLabel('Agenda date').fill('2027-12-29');
+  const target=agenda.getByRole('article',{name:'Weekly training'}).filter({hasText:'10:00'});
+  const review=target.getByRole('region',{name:'Review visit cancellation'});
+  await target.getByRole('button',{name:'Cancel visit',exact:true}).click();
+  await expect(review).toContainText('Moss');
+  await expect(review).toContainText('2027-12-29');
+  await expect(review).toContainText('10:00');
+  await expect(review).toContainText('Other occurrences in the series are unchanged.');
+  expect(writes).toEqual([]);
+  await review.getByRole('button',{name:'Keep visit booked'}).click();
+  await expect(review).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await target.getByRole('button',{name:'Cancel visit',exact:true}).click();
+  await review.getByRole('button',{name:'Confirm cancellation'}).click();
+  await expect(target.getByText('Cancelled',{exact:true})).toBeVisible();
+  expect(writes).toEqual([['second',{status:'cancelled',expectedVersion:1}]]);
+  expect(records.find(record=>record.id==='first')).toEqual(decoy);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

@@ -273,7 +273,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [eligibilityTarget,setEligibilityTarget]=useState<(PetEligibilityTarget&{tenantId:string})|null>(null);
   const selectedEligibility=eligibilityTarget?.tenantId===tenantId?eligibilityTarget:undefined;
   const [inspecting,setInspecting]=useState<{id:string;version:number;roomId:string;date:string}|null>(null);
-  const [editing, setEditing] = useState<{ id: string; kind: 'move' | 'complete' } | null>(null);
+  const [editing, setEditing] = useState<
+    {id:string;kind:'move'|'complete'}|{id:string;kind:'cancel';tenantId:string;version:number}|null
+  >(null);
   const ready = !store.loading && !store.working;
   const households = store.records.filter(row => row.kind === 'household').sort((a, b) => a.title.localeCompare(b.title));
   const profiles = store.records.filter(row => row.kind === 'pet_profile').sort((a, b) => a.title.localeCompare(b.title));
@@ -336,7 +338,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     (agendaRange === 'week' ? weekDates.includes(s(row, 'date')) : row.data.date === day)) && matchesAgendaFilters(row) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
-  const editingVisible=editing!==null&&agenda.some(row=>row.id===editing.id);
+  const visibleEdit=editing?.kind==='cancel'&&editing.tenantId!==tenantId?null:editing;
+  const editingVisible=visibleEdit!==null&&agenda.some(row=>row.id===visibleEdit.id);
 
   function inspectEligibility(target:PetEligibilityTarget){
     if(!canWrite||!store.canManage||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId)return;
@@ -463,6 +466,21 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       setEditing(current=>current?.id===row.id?null:current);
     } catch { /* Shared record operation reports error. */ }
   }
+  async function confirmCancellation(row:Row){
+    const current=store.records.find(record=>record.id===row.id);
+    if(!canWrite||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId||
+      visibleEdit?.kind!=='cancel'||visibleEdit.id!==row.id||visibleEdit.version!==row.version||
+      current?.tenantId!==tenantId||current.kind!=='service_booking'||current.version!==row.version||
+      current.status!=='booked'||(current.data.workerQualificationId&&!store.canManage))return;
+    try{
+      await store.update(current,{status:'cancelled'},saved=>saved.id===current.id&&
+        saved.tenantId===tenantId&&saved.kind==='service_booking'&&saved.status==='cancelled'&&
+        saved.version===current.version+1&&saved.data.petId===current.data.petId&&saved.data.date===current.data.date&&
+        saved.data.startTime===current.data.startTime&&saved.data.visitSeriesId===current.data.visitSeriesId);
+      setShowRecorded(true);setEditing(previous=>previous?.kind==='cancel'&&previous.id===row.id?null:previous);
+      requestAnimationFrame(()=>{if(getActiveTenantId()===tenantId)document.getElementById('pet-agenda-booking-'+row.id)?.focus();});
+    }catch{/* The shared store reports the error and requires a refresh after an ambiguous receipt. */}
+  }
   async function moveVisit(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = fields(event);
     try {
@@ -575,6 +593,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {agenda.filter(row => row.data.date === date).map(row => {
             const profile = profiles.find(profile => profile.id === row.data.petId);
             const parent = households.find(h => h.id === profile?.data.householdId);
+            const cancelling=visibleEdit?.kind==='cancel'&&visibleEdit.id===row.id;
+            const cancellationStale=cancelling&&(visibleEdit.version!==row.version||row.status!=='booked');
+            const openCancellationId='pet-cancellation-review-'+row.id;
             return <article key={row.id} id={'pet-agenda-booking-'+row.id} tabIndex={-1} style={css.appointment} aria-label={row.title}>
               <div style={css.row}><strong>{s(row, 'startTime')} · {row.title}</strong><span style={css.badge}>{visitState[row.status]}</span></div>
               <p style={css.quiet}>{profile?.title ?? 'Pet unavailable'}{parent ? ' · ' + parent.title : ''} · {s(row, 'duration')} min</p>
@@ -598,15 +619,32 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 (row.data.careWater==='needs_followup'||row.data.careCondition==='needs_followup')&&
                 <PetCompletedCareHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} ready={ready}/>}
               {canWrite && row.status === 'booked' && <div style={css.row}>
-                <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
+                <button type="button" disabled={!ready||visibleEdit?.kind==='cancel'} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
                 {store.canManage&&<button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
                   onClick={()=>inspectEligibility({id:row.id,version:row.version,date:s(row,'date')})}>Review this visit’s eligibility</button>}
                 {(!row.data.workerQualificationId||store.canManage)&&<>
                 <button type="button" disabled={!ready||editingVisible} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
-                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>
-                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Cancel this visit? It will stay in the visit history.')) void changeVisit(row, 'cancelled'); }}>Cancel visit</button>
+                <button type="button" disabled={!ready||visibleEdit?.kind==='cancel'} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>
+                <button type="button" disabled={!ready||editingVisible||store.refreshRequired} style={buttonStyles.secondary}
+                  aria-expanded={cancelling} aria-controls={cancelling?openCancellationId:undefined} onClick={()=>{
+                    setEditing({id:row.id,kind:'cancel',tenantId,version:row.version});
+                    requestAnimationFrame(()=>{if(getActiveTenantId()===tenantId)document.getElementById(openCancellationId)?.focus();});
+                  }}>Cancel visit</button>
                 </>}
               </div>}
+              {canWrite&&cancelling&&(!row.data.workerQualificationId||store.canManage)&&
+                <section id={openCancellationId} tabIndex={-1} aria-label="Review visit cancellation" style={css.day}>
+                  <h4 style={{margin:0}}>Cancel this appointment?</h4>
+                  <p>{profile?.title??'Pet unavailable'}{parent?' · '+parent.title:''} · {date} at {s(row,'startTime')}</p>
+                  <p>The appointment stays in visit history.{row.data.visitSeriesId?' Other occurrences in the series are unchanged.':''}</p>
+                  {row.data.packageId&&<p>Review the package wallet after the cancellation is recorded.</p>}
+                  {(cancellationStale||store.refreshRequired||store.error)&&<p role="status">This appointment must be reopened after a fresh check before you can cancel it.</p>}
+                  <div style={css.row}>
+                    <button type="button" style={buttonStyles.secondary} onClick={()=>setEditing(null)} disabled={store.working}>Keep visit booked</button>
+                    <button type="button" style={buttonStyles.primary} disabled={!ready||cancellationStale||store.refreshRequired||!!store.error}
+                      onClick={()=>void confirmCancellation(row)}>Confirm cancellation</button>
+                  </div>
+                </section>}
               {canWrite&&row.status==='arrived'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&
                 <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}
