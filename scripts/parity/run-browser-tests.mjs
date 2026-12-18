@@ -199,6 +199,7 @@ try {
       'e2e/outcall-readiness-component.spec.ts',
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
+      'e2e/operational-search-ordering-component.spec.ts',
       'e2e/cross-module-data-fabric-phase38.spec.ts',
       'e2e/torqueshed-phase28.spec.ts',
       'e2e/ninja-pool-hall-phase30.spec.ts',
