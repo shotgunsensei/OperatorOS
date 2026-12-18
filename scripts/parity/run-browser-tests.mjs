@@ -207,6 +207,7 @@ try {
       'e2e/v2-sandbox-checkout-lifetime.spec.ts',
       'e2e/auth-tenant-lifetimes.spec.ts',
       'e2e/food-register-exact-host.spec.ts',
+      'e2e/food-menu-confirmation.spec.ts',
       'e2e/food-kitchen-reconnect.spec.ts',
       'e2e/food-stop-register-ledger-component.spec.ts',
       'e2e/consignment-checkout-exact-host.spec.ts',
