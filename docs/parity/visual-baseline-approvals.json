@@ -507,10 +507,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/snapproofos-mobile-linux.png",
-      "sha256": "a5aedb3e5cc5dc85f5bc2b31012410993db2141f91b2741ed28d50b09b546bc3",
+      "sha256": "6c279370db823199d9d45139ed9add304a48549edc004c9a9ddba1e8f2cd330f",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-18T21:47:00.000Z",
+      "reason": "Reviewed Linux 390px capture from exact GitHub run 50387808492, build df68269937865ef081bb4e66: stable organization disclosure and reserved navigation slots add 18 px; 5 of 748020 body pixels differ after alignment. Existing accessibility and screenshot thresholds retained."
     },
     {
       "moduleSlug": "snapproofos",
