@@ -2883,7 +2883,7 @@ test('Pet worker submits one internal correction and manager approves it on a ph
   expect(await card.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
-test('Pet manager scans verified shift coverage exceptions and opens one exact native dispatch incident on a phone',async({page})=>{
+for(const receipt of ['exact','wrong revision'] as const)test('Pet manager scans verified shift coverage exceptions on a phone, dispatch receipt '+receipt,async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-06-12',proof='a'.repeat(64);
   const records=[
@@ -2917,6 +2917,13 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
       {visitId:'stale-check',visitVersion:1,date,time:'13:00',status:'booked',code:'qualification_revoked',proof:null,dispatch:'already_open'},
       {visitId:'named-check',visitVersion:1,date,time:'11:00',status:'booked',code:'named_only',proof:null,dispatch:'unavailable'},
     ]}});
+  });
+  if(receipt==='wrong revision')await page.route('**/industry-operations',async route=>{
+    if(route.request().method()!=='POST')return route.fallback();
+    return route.fulfill({status:201,json:row('wrong-receipt','visit_dispatch','Visit dispatch incident','open',{
+      visitId:'covered-check',visitDate:date,visitTime:'10:00',originalBookingVersion:2,originalQualificationId:'worker',
+      incident:'coverage_gap',incidentNote:'Unconfirmed fixture receipt',
+    })});
   });
   const writes:unknown[]=[];
   page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith('/industry-operations'))writes.push(req.postDataJSON());});
@@ -2953,7 +2960,15 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
   expect(writes).toHaveLength(0);
   expect(reads).toBe(2);
   await known.getByRole('button',{name:'Open coverage incident'}).click();
-  await expect(queue.getByRole('status')).toHaveText('Dispatch incident opened. The appointment and its assigned worker were not changed.');
+  if(receipt==='exact'){
+    await expect(queue.getByRole('status')).toHaveText('Dispatch incident opened. The appointment and its assigned worker were not changed.');
+  }else{
+    await expect(queue.getByRole('alert')).toContainText('No new dispatch incident was confirmed',{timeout:2500});
+    await expect(queue.getByText('Dispatch incident opened.',{exact:false})).toHaveCount(0);
+    await expect(page.getByText('Unconfirmed fixture receipt')).toHaveCount(0);
+    await expect(queue.getByRole('button',{name:'Open coverage incident'})).toHaveCount(0);
+    await expect(queue.getByRole('button',{name:'Check worker coverage'})).toBeDisabled();
+  }
   expect(reads).toBe(2);
   expect(writes).toEqual([{kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',data:{
     visitId:'covered-check',incident:'coverage_gap',incidentNote:'Verified coverage review',coverageProof:proof}}]);

@@ -75,7 +75,8 @@ export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIn
   function current(entry:Entry){
     const visits=store.records.filter(row=>row.id===entry.visitId&&row.kind==='service_booking'&&row.tenantId===tenantId);
     const row=visits.length===1?visits[0]:null;
-    return row&&row.version===entry.visitVersion&&row.status==='booked'&&row.data.date===entry.date&&row.data.startTime===entry.time;
+    return row&&row.version===entry.visitVersion&&row.status==='booked'&&row.data.date===entry.date&&row.data.startTime===entry.time&&
+      typeof row.data.workerQualificationId==='string'?row:null;
   }
   function action(entry:Entry):Exclude<QueueFilter,'all'>{
     if(entry.dispatch==='already_open'&&exactOpenCoverageIncident(store.records,target(entry)))return 'open';
@@ -85,13 +86,16 @@ export function PetWorkerCoverage({tenantId,defaultDay,store,canWrite,onReviewIn
   }
   const visible=view?.state==='checked'?view.evidence.filter(entry=>filter==='all'||filter===action(entry)):[];
   async function open(entry:Entry){
-    if(!available||action(entry)!=='ready'||!entry.proof||getActiveTenantId()!==tenantId)return;
+    const visit=current(entry);
+    if(!available||!visit||action(entry)!=='ready'||!entry.proof||getActiveTenantId()!==tenantId)return;
     setBusy(true);setView(null);setNotice('');setError('');
     try{
       await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
-        data:{visitId:entry.visitId,incident:'coverage_gap',incidentNote:'Verified coverage review',coverageProof:entry.proof}});
+        data:{visitId:entry.visitId,incident:'coverage_gap',incidentNote:'Verified coverage review',coverageProof:entry.proof}},
+      saved=>Boolean(saved?.id)&&saved.version===1&&saved.data?.incident==='coverage_gap'&&
+        exactOpenCoverageIncident([visit,saved],target(entry))===saved);
       if(getActiveTenantId()===tenantId)setNotice('Dispatch incident opened. The appointment and its assigned worker were not changed.');
-    }catch{setError('No new dispatch incident was confirmed. Check the current dispatch queue, then scan again.');}
+    }catch{setError('No new dispatch incident was confirmed. Refresh the workspace and check the current dispatch queue before scanning again.');}
     finally{setBusy(false);}
   }
   return <details aria-label="Worker coverage exceptions" style={{...cardStyle,padding:12,minWidth:0,overflowWrap:'anywhere'}}>
