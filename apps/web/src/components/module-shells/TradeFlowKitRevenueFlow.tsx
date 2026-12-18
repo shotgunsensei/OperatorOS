@@ -686,11 +686,21 @@ function InvoiceRow({ invoice, customer, job, current, selected, batchSelected, 
   pending: boolean; canManage: boolean; run: (fn: () => Promise<unknown>) => Promise<void>; onToggleBatch: () => void; routePrefix: string; onPublicLink: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [unverifiedSave, setUnverifiedSave] = useState(false);
   if (editing && canManage) {
-    return <DocumentEditor kind="invoice" document={invoice} customer={customer} job={job} current={current} pending={pending} onCancel={() => setEditing(false)} onSave={(input) => run(async () => {
-      await moduleShellApi.tradeflowkit.updateInvoice(invoice.id, { ...input, expectedVersion: invoice.version, dueDate: input.documentDate });
-      setEditing(false);
-    })} />;
+    return <DocumentEditor kind="invoice" document={invoice} customer={customer} job={job} current={current} pending={pending}
+      unverifiedSave={unverifiedSave} onCancel={() => setEditing(false)} onSave={(input) => run(async () => {
+        const tenantId = getActiveTenantId();
+        const saved = await moduleShellApi.tradeflowkit.updateInvoice(invoice.id, {
+          ...input, expectedVersion: invoice.version, dueDate: input.documentDate,
+        });
+        if (!current()) return;
+        if (!matchesInvoiceSave(saved, invoice, tenantId, input)) {
+          setUnverifiedSave(true);
+          throw new Error('Open the saved invoice before trying to save these changes again.');
+        }
+        setEditing(false);
+      })} />;
   }
   const archivable = ['draft', 'void'].includes(invoice.status) && invoice.paidCents === 0;
   const payable = ['sent', 'processing'].includes(invoice.status) && invoice.balanceCents > 0;
@@ -706,7 +716,8 @@ function InvoiceRow({ invoice, customer, job, current, selected, batchSelected, 
       <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
         <a href={`${routePrefix}/invoices/${invoice.id}`} style={{ color: c.blue, fontSize: 12 }}>Open invoice</a>
         {canManage && <Action disabled={pending} label="Create secure invoice link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
-        {canManage && invoice.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(true)} /><Action disabled={pending} label="Mark invoice as sent" onClick={() => {
+        {canManage && unverifiedSave && <span role="status">Save unverified. Reopen this invoice to check the saved version.</span>}
+        {canManage && !unverifiedSave && invoice.status === 'draft' && <><Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => setEditing(true)} /><Action disabled={pending} label="Mark invoice as sent" onClick={() => {
           if (window.confirm('Mark this invoice as sent? This only updates the shared status. It does not email or deliver the invoice.')) void run(() => moduleShellApi.tradeflowkit.transitionInvoice(invoice.id, invoice.version, 'sent'));
         }} /></>}
         {canManage && ['sent', 'processing'].includes(invoice.status) && <Action disabled={pending} label="Record payment" tone={c.primary} onClick={() => {
@@ -732,12 +743,31 @@ type DocumentEditInput = {
   customerId: string; jobId?: string; lineItems: TradeFlowKitLineItem[];
   taxRateBps: number; discountCents: number; notes?: string; documentDate?: string;
 };
+function matchesInvoiceSave(
+  saved: (TradeFlowKitInvoice & { tenantId?: string }) | null,
+  original: TradeFlowKitInvoice, tenantId: string | null | undefined, input: DocumentEditInput,
+) {
+  const dueDate = input.documentDate ? new Date(input.documentDate).toISOString() : null;
+  const subtotal = input.lineItems.reduce((sum, line) => sum + line.quantity * line.unitPriceCents, 0);
+  const tax = Math.round(subtotal * input.taxRateBps / 10_000);
+  const total = subtotal + tax - input.discountCents;
+  return !!tenantId && saved?.tenantId === tenantId && saved.id === original.id && saved.version === original.version + 1 &&
+    saved.status === 'draft' && saved.paidCents === 0 && saved.customerId === input.customerId &&
+    saved.jobId === (input.jobId ?? null) && saved.dueDate === dueDate && saved.notes === (input.notes?.trim() || null) &&
+    saved.taxRateBps === input.taxRateBps && saved.discountCents === input.discountCents &&
+    saved.subtotalCents === subtotal && saved.taxCents === tax && saved.totalCents === total && saved.balanceCents === total &&
+    Array.isArray(saved.lineItems) && saved.lineItems.length === input.lineItems.length && input.lineItems.every((line, index) => {
+      const persisted = saved.lineItems[index];
+      return persisted?.description === line.description && persisted.quantity === line.quantity && persisted.unitPriceCents === line.unitPriceCents;
+    });
+}
+
 type EditableLineItem = { description: string; quantity: string; unitPrice: string };
 
-function DocumentEditor({ kind, document, customer, job, current, pending, onCancel, onSave }: {
+function DocumentEditor({ kind, document, customer, job, current, pending, unverifiedSave = false, onCancel, onSave }: {
   kind: 'quote' | 'invoice'; document: TradeFlowKitQuote | TradeFlowKitInvoice;
   customer?: Pick<TradeFlowKitCustomer, 'id' | 'name'>; job?: Pick<TradeFlowKitJob, 'id' | 'customerId' | 'title'>;
-  current: () => boolean; pending: boolean;
+  current: () => boolean; pending: boolean; unverifiedSave?: boolean;
   onCancel: () => void; onSave: (input: DocumentEditInput) => Promise<void>;
 }) {
   const [customerId, setCustomerId] = useState(document.customerId);
@@ -766,7 +796,7 @@ function DocumentEditor({ kind, document, customer, job, current, pending, onCan
   return (
     <form data-testid={`tradeflowkit-${kind}-editor`} onSubmit={(event) => {
       event.preventDefault();
-      if (!valid) return;
+      if (!valid || pending || unverifiedSave) return;
       void onSave({
         customerId, jobId: jobId || undefined,
         lineItems: lineItems.map((item) => ({
@@ -781,30 +811,33 @@ function DocumentEditor({ kind, document, customer, job, current, pending, onCan
     }} style={{ border: `1px solid ${c.gold}`, borderRadius: 8, padding: 12, background: 'rgba(251,191,36,.08)', display: 'grid', gap: 9 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <strong style={{ color: c.ink }}>Edit {kind}{document.number ? ` #${document.number}` : ''}</strong>
-        <button type="button" aria-label="Cancel editing" onClick={onCancel} style={{ border: 0, background: 'transparent', color: c.muted, cursor: 'pointer' }}><X size={18} /></button>
+        <button type="button" aria-label="Cancel editing" disabled={pending} onClick={onCancel} style={{ border: 0, background: 'transparent', color: c.muted, cursor: 'pointer' }}><X size={18} /></button>
       </div>
+      {unverifiedSave && <div role="alert" style={{ color: c.ink }}>
+        <strong>Save could not be verified.</strong> Copy any changes you need to keep, then reopen the invoice to check the saved version.
+      </div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <TradeFlowKitRecordPicker kind="customers" label="Document customer" value={customerId} onChange={id => { setCustomerId(id); setJobId(''); }} current={current} disabled={pending} onValidityChange={setCustomerReady} historicalLabel={customerId === document.customerId ? customer?.name : undefined} />
         <TradeFlowKitRecordPicker kind="jobs" label="Document job" value={jobId} customerId={customerId} onChange={setJobId} current={current} disabled={pending} onValidityChange={setJobReady} historicalLabel={jobId === document.jobId ? job?.title : undefined} />
-        <input aria-label={kind === 'quote' ? 'Quote expiration date' : 'Invoice due date'} type="date" value={documentDate} onChange={(event) => setDocumentDate(event.target.value)} style={{ ...inputStyle, flex: '1 1 150px' }} />
+        <input aria-label={kind === 'quote' ? 'Quote expiration date' : 'Invoice due date'} type="date" readOnly={pending} value={documentDate} onChange={(event) => setDocumentDate(event.target.value)} style={{ ...inputStyle, flex: '1 1 150px' }} />
       </div>
       {lineItems.map((item, index) => (
         <div key={index} style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
-          <input aria-label={`Line ${index + 1} description`} required maxLength={500} value={item.description} onChange={(event) => updateLine(index, { description: event.target.value })} style={{ ...inputStyle, flex: '3 1 180px' }} />
-          <input aria-label={`Line ${index + 1} quantity`} type="number" min="1" max="10000" step="1" value={item.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} style={{ ...inputStyle, flex: '1 1 90px' }} />
-          <input aria-label={`Line ${index + 1} unit price`} type="number" min="0" step="0.01" value={item.unitPrice} onChange={(event) => updateLine(index, { unitPrice: event.target.value })} style={{ ...inputStyle, flex: '1 1 120px' }} />
-          <button type="button" aria-label={`Remove line ${index + 1}`} disabled={lineItems.length === 1} onClick={() => setLineItems((current) => current.filter((_, itemIndex) => itemIndex !== index))} style={{ border: `1px solid ${c.border}`, borderRadius: 7, background: c.soft, color: c.red, opacity: lineItems.length === 1 ? .4 : 1 }}><Trash2 size={14} /></button>
+          <input aria-label={`Line ${index + 1} description`} required maxLength={500} readOnly={pending} value={item.description} onChange={(event) => updateLine(index, { description: event.target.value })} style={{ ...inputStyle, flex: '3 1 180px' }} />
+          <input aria-label={`Line ${index + 1} quantity`} type="number" min="1" max="10000" step="1" readOnly={pending} value={item.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} style={{ ...inputStyle, flex: '1 1 90px' }} />
+          <input aria-label={`Line ${index + 1} unit price`} type="number" min="0" step="0.01" readOnly={pending} value={item.unitPrice} onChange={(event) => updateLine(index, { unitPrice: event.target.value })} style={{ ...inputStyle, flex: '1 1 120px' }} />
+          <button type="button" aria-label={`Remove line ${index + 1}`} disabled={pending || lineItems.length === 1} onClick={() => setLineItems((current) => current.filter((_, itemIndex) => itemIndex !== index))} style={{ border: `1px solid ${c.border}`, borderRadius: 7, background: c.soft, color: c.red, opacity: lineItems.length === 1 ? .4 : 1 }}><Trash2 size={14} /></button>
         </div>
       ))}
-      <button type="button" onClick={() => setLineItems((current) => [...current, { description: '', quantity: '1', unitPrice: '0.00' }])} style={{ justifySelf: 'start', border: `1px solid ${c.border}`, borderRadius: 7, padding: '7px 10px', background: c.soft, color: c.ink, fontWeight: 800 }}><Plus size={13} /> Add line item</button>
+      <button type="button" disabled={pending} onClick={() => setLineItems((current) => [...current, { description: '', quantity: '1', unitPrice: '0.00' }])} style={{ justifySelf: 'start', border: `1px solid ${c.border}`, borderRadius: 7, padding: '7px 10px', background: c.soft, color: c.ink, fontWeight: 800 }}><Plus size={13} /> Add line item</button>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <input aria-label="Edit tax percent" type="number" min="0" max="100" step="0.01" value={taxRate} onChange={(event) => setTaxRate(event.target.value)} style={{ ...inputStyle, flex: '1 1 130px' }} />
-        <input aria-label="Edit discount dollars" type="number" min="0" step="0.01" value={discount} onChange={(event) => setDiscount(event.target.value)} style={{ ...inputStyle, flex: '1 1 130px' }} />
-        <input aria-label="Edit document notes" maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Notes" style={{ ...inputStyle, flex: '3 1 240px' }} />
+        <input aria-label="Edit tax percent" type="number" min="0" max="100" step="0.01" readOnly={pending} value={taxRate} onChange={(event) => setTaxRate(event.target.value)} style={{ ...inputStyle, flex: '1 1 130px' }} />
+        <input aria-label="Edit discount dollars" type="number" min="0" step="0.01" readOnly={pending} value={discount} onChange={(event) => setDiscount(event.target.value)} style={{ ...inputStyle, flex: '1 1 130px' }} />
+        <input aria-label="Edit document notes" maxLength={4000} readOnly={pending} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Notes" style={{ ...inputStyle, flex: '3 1 240px' }} />
       </div>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <button type="button" onClick={onCancel} style={{ border: `1px solid ${c.border}`, borderRadius: 7, padding: '8px 11px', background: c.soft, color: c.ink, fontWeight: 800 }}>Cancel</button>
-        <button disabled={pending || !valid} style={{ border: 0, borderRadius: 7, padding: '8px 11px', background: c.primary, color: '#fff', fontWeight: 800, opacity: pending || !valid ? .55 : 1 }}>Save {kind}</button>
+        <button type="button" disabled={pending} onClick={onCancel} style={{ border: `1px solid ${c.border}`, borderRadius: 7, padding: '8px 11px', background: c.soft, color: c.ink, fontWeight: 800 }}>Cancel</button>
+        <button disabled={pending || !valid || unverifiedSave} style={{ border: 0, borderRadius: 7, padding: '8px 11px', background: c.primary, color: '#fff', fontWeight: 800, opacity: pending || !valid || unverifiedSave ? .55 : 1 }}>Save {kind}</button>
       </div>
     </form>
   );
