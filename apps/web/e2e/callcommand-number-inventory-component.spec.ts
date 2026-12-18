@@ -1,0 +1,73 @@
+import {expect,test} from '@playwright/test';
+import {build} from 'esbuild';
+import {resolve} from 'node:path';
+
+test('390px guided number search separates provider errors, no matches, and a verified number list',async({page})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42087',tenant='callcommand-number-fixture';
+  const root='/api/modules/callcommand-ai/product/commercial';
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Setup from './src/components/module-shells/CallCommandSetup';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Setup product={{profiles:[],flows:[],calls:[]}}
+      commercial={{numbers:[],pricing:{managedNumbers:{includedLocalNumbers:1,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}}}}
+      canAdmin={true} refresh={async()=>{}} hrefFor={(x)=>x}/>);
+  `},bundle:true,write:false,outfile:'guide-number.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  const requests:unknown[]=[];
+  let phase='valid';
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===root+'/setup'&&req.method()==='GET')return route.fulfill({json:{order:null}});
+    if(url.pathname===root+'/setup/receptionist'&&req.method()==='POST')return route.fulfill({json:{profileId:'profile',flowId:'flow'}});
+    if(url.pathname===root+'/numbers/search'&&req.method()==='POST'){
+      requests.push(req.postDataJSON());
+      if(phase==='unconfigured')return route.fulfill({status:409,json:{code:'CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE',error:'Internal provider config'}});
+      if(phase==='no-results')return route.fulfill({json:{numbers:[]}});
+      const candidate={phoneE164:phase==='wrong-country'?'+19105550100':'+19105550101',isoCountry:'US',numberType:'local',capabilities:{voice:true}};
+      if(phase==='wrong-country')return route.fulfill({json:{numbers:[{...candidate,isoCountry:'CA'}]}});
+      return route.fulfill({json:{numbers:[candidate]}});
+    }
+    throw Error('Unexpected '+req.method()+' '+url.pathname);
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
+  const wizard=page.getByTestId('callcommand-guided-setup');
+  await wizard.getByLabel('Business name',{exact:true}).fill('Synthetic service business');
+  await wizard.getByLabel('What should callers know?',{exact:true}).fill('Take a callback message.');
+  await wizard.getByRole('button',{name:'Save and choose a number'}).click();
+  const search=wizard.getByRole('button',{name:'Find numbers',exact:true});
+  const area=wizard.getByLabel('Preferred area code');
+  await area.fill('910');await search.click();
+  await wizard.getByRole('button',{name:'Choose this number'}).click();
+  await wizard.getByRole('checkbox').check();
+  await expect(wizard.getByRole('button',{name:'Connect my included number'})).toBeEnabled();
+  await area.fill('919');
+  await expect(wizard.getByText('+19105550101',{exact:true})).toHaveCount(0);
+  await expect(wizard.getByRole('button',{name:'Connect my included number'})).toHaveCount(0);
+  await expect(wizard.getByRole('checkbox')).toHaveCount(0);
+  phase='unconfigured';await search.click();
+  await expect(wizard.getByRole('alert')).toContainText('OperatorOS support needs to check the Twilio connection');
+  await expect(wizard.getByText('Internal provider config',{exact:false})).toHaveCount(0);
+  phase='no-results';await search.click();
+  await expect(wizard.getByRole('status')).toContainText('No local numbers matched area code 919');
+  await wizard.getByRole('button',{name:'Clear area code to broaden search'}).click();
+  await expect(area).toHaveValue('');
+  expect(requests).toHaveLength(3);
+  phase='wrong-country';await search.click();
+  await expect(wizard.getByRole('alert')).toContainText('could not verify that the returned numbers match');
+  await expect(wizard.getByRole('button',{name:'Choose this number'})).toHaveCount(0);
+  phase='valid';await search.click();
+  await expect(wizard.getByRole('button',{name:'Choose this number'})).toBeVisible();
+  expect(requests).toEqual([
+    {areaCode:'910',numberType:'local',country:'US',limit:8},
+    {areaCode:'919',numberType:'local',country:'US',limit:8},
+    {areaCode:'919',numberType:'local',country:'US',limit:8},
+    {areaCode:'',numberType:'local',country:'US',limit:8},
+    {areaCode:'',numberType:'local',country:'US',limit:8},
+  ]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

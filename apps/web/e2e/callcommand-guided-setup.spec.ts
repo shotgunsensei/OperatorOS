@@ -41,7 +41,7 @@ test('synthetic billing return restores the selected number, waits for settlemen
     else if(path.endsWith('/commercial/workspace')) value={capabilities:{canWrite:true,canAdmin:true},numbers:paid?[number]:[],numberBilling:{activeLocalNumbers:0},runtime:{realtimeEnabled:enabled},readiness:{realtimeConfigured:true},pricing:{managedNumbers:{includedLocalNumbers:0,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}},provider:{},capacity:{}};
     else if(path.endsWith('/product/workspace')) value={channels:paid?[number]:[],profiles:saved?[{id:profileId,productMode:'general',status:'active',name:'Synthetic Receptionist'}]:[],flows:saved?[{id:flowId,productMode:'general',status:'active'}]:[],targets:[],rules:[],calls:[],tickets:[],leads:[],tasks:[],sessions:[],actionRuns:[],analytics:{},usage:[],providers:{}};
     else if(path.endsWith('/setup/receptionist')) {saved=true;value={profileId,flowId};}
-    else if(path.endsWith('/numbers/search')) value={numbers:[number]};
+    else if(path.endsWith('/numbers/search')) value={numbers:[{...number,isoCountry:'US',capabilities:{voice:true}}]};
     else if(path.endsWith('/setup/orders')) {requests.push(route.request().postDataJSON());order={id:'44444444-4444-4444-8444-444444444444',phone:number.phoneE164,profileId,flowId,status:'awaiting_payment',monthlyAmountCents:500};value={orderId:order.id};}
     else if(path.endsWith('/continue')) {continueCount++; if(paid)order={...order,status:'ready',channelId};value={state:paid?'ready':'awaiting_payment',channelId:paid?channelId:null};}
     else if(path.endsWith('/runtime-settings')) {enabled=route.request().postDataJSON().realtimeEnabled===true;value={runtime:{realtimeEnabled:enabled}};}
