@@ -4,6 +4,9 @@ import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
 
 const base='/api/modules/church-ops/industry-operations/coverage-shortlist';
+function rosterWords(value:string){
+  return value.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+}
 type Candidate={candidateId:string;candidateVersion:number};
 type Result=Candidate&({eligible:true;name:string;digest:string}|{eligible:false;reason:string});
 async function request<T>(tenant:string,path:string,body:unknown):Promise<T>{
@@ -24,6 +27,7 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
   const busy=useRef(false);
   const details=useRef<HTMLDetailsElement>(null),summary=useRef<HTMLElement>(null);
   const handledFocus=useRef<string>();
+  const filterInput=useRef<HTMLInputElement>(null);
   useEffect(()=>{
     if(focusRequest&&focusRequest!==handledFocus.current&&details.current&&summary.current&&!disabled){
       handledFocus.current=focusRequest;
@@ -36,7 +40,12 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
   const selectionSnapshot=JSON.stringify([tenantId,basis,selected.map(person=>[person.id,person.version,person.title,person.status])]);
   const results=reviewed?.snapshot===selectionSnapshot?reviewed.candidates:null;
   const activeChoice=chosen&&results?.includes(chosen)?chosen:null;
-  const matches=roster.filter(person=>!ids.includes(person.id)&&person.title.toLowerCase().includes(filter.trim().toLowerCase()));
+  const terms=rosterWords(filter);
+  const matches=roster.filter(person=>{
+    if(ids.includes(person.id))return false;
+    const searchable=rosterWords(person.title).join(' ');
+    return terms.every(term=>searchable.includes(term));
+  });
   async function run(work:()=>Promise<void>){
     if(disabled||busy.current)return;
     busy.current=true;setWorking(true);setError('');
@@ -79,10 +88,12 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
   }
   return <details ref={details}><summary ref={summary}>Compare eligible volunteers</summary>
     <p>Pick up to four known adult candidates. The check uses the exact campus hours, availability, existing duties and role qualification. It does not hold a role or send a message.</p>
-    <label>Filter active roster <input type="search" value={filter} onChange={e=>setFilter(e.target.value)} maxLength={80}/></label>
+    <label>Filter active roster <input ref={filterInput} type="search" value={filter} onChange={e=>setFilter(e.target.value)} maxLength={80}/></label>
+    {filter&&<button type="button" onClick={()=>{setFilter('');filterInput.current?.focus();}}>Clear roster filter</button>}
     <fieldset><legend>Candidates</legend>
       {selected.map(person=>option(person,true))}
       {matches.slice(0,12).map(person=>option(person,false))}
+      {terms.length>0&&matches.length===0&&<p role="status">{selected.length?'No other volunteers match this search.':'No volunteers match this search.'}</p>}
       {matches.length>12&&<p>Showing 12 matching volunteers. Narrow the filter to find someone else.</p>}
     </fieldset>
     <button type="button" disabled={working||disabled||!selected.length} onClick={review}>Check shortlist for this service</button>
