@@ -159,3 +159,32 @@ test('390px verifies a saved independent clearance after lost reply: '+state,asy
  expect(reads).toBe(2);
  expect(writes).toBe(1);
 });
+
+test('390px HOA can retry blocker evidence without displaying stale actions or details',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ let reads=0,writes=0;
+ const current={id:randomUUID(),workVersion:7,sourceDigest:'a'.repeat(64),kind:'site-readiness',receiptHash:'b'.repeat(64),clearanceHash:null};
+ await installBundle(context,({method})=>{
+  if(method!=='GET'){writes++;return{status:405};}
+  reads++;
+  if(reads===1||reads===3)return{status:503};
+  if(reads===4)return{status:403};
+  return{status:200,body:{workVersion:7,sourceDigest:current.sourceDigest,canRecord:false,
+    canClear:true,current,history:[current],more:false}};
+ });
+ await page.goto(origin+'/portal');
+ const region=page.getByRole('region',{name:'Private work order blocker evidence'});
+ const retry=region.getByRole('button',{name:'Refresh blocker evidence'});
+ await expect(region.getByRole('alert')).toHaveText('Could not load current blocker evidence. Refresh to try again.',{timeout:2000});
+ await retry.click();
+ await expect(region.getByText(/Awaiting independent clearance/)).toBeVisible();
+ await expect(region.getByRole('button',{name:'Record independent blocker clearance'})).toBeVisible();
+ await retry.click();
+ await expect(region.getByRole('alert')).toBeVisible();
+ await expect(region.getByText(/Awaiting independent clearance/)).toHaveCount(0);
+ await expect(region.getByRole('button',{name:'Record independent blocker clearance'})).toHaveCount(0);
+ await retry.click();
+ await expect(region).toHaveCount(0);
+ expect(reads).toBe(4);
+ expect(writes).toBe(0);
+});
