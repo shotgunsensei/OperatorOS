@@ -9,25 +9,28 @@ import { build } from 'esbuild';
 const root = resolve(import.meta.dirname, '..');
 const require = createRequire(resolve(root, 'package.json'));
 let bundle: string;
+let stylesheet: string;
 test.beforeAll(async () => {
   const palette = readFileSync(resolve(root, 'src/components/SaasLayout.tsx'), 'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
   if (!palette) throw new Error('The canonical palette could not be read');
   const result = await build({
     stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import Workspace from './src/components/module-shells/OutCallWorkspace'; createRoot(document.getElementById('root')).render(React.createElement(Workspace,{view:window.fixtureView,canWrite:true}));`, resolveDir: root, loader: 'tsx' },
-    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
+    bundle: true, write: false, outdir: 'synthetic-outcall-component', platform: 'browser', format: 'iife', jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"test"' },
     alias: { '@': resolve(root, 'src'), 'react': dirname(require.resolve('react')), 'react-dom': dirname(require.resolve('react-dom')) },
     plugins: [{ name: 'synthetic-outcall-boundaries', setup(plugin) {
       // Use the real palette without mounting unrelated platform chrome.
       plugin.onResolve({ filter: /components[\\/]SaasLayout(?:\.tsx)?$/ }, () => ({ path: 'palette', namespace: 'palette' }));
       plugin.onLoad({ filter: /.*/, namespace: 'palette' }, () => ({ contents: `export ${palette}`, loader: 'js' }));
-      plugin.onResolve({ filter: /(?:[\\/]lib[\\/]auth(?:\.ts)?$|^@\/lib\/auth$|^next\/navigation$)/ }, args => ({ path: args.path, namespace: 'synthetic' }));
+      plugin.onResolve({ filter: /(?:[\\/]lib[\\/]auth(?:\.ts)?$|^@\/lib\/auth$|^next\/(?:navigation|link)$)/ }, args => ({ path: args.path, namespace: 'synthetic' }));
       plugin.onLoad({ filter: /.*/, namespace: 'synthetic' }, args => ({ contents: args.path === 'next/navigation'
         ? 'export const useRouter=()=>({push:path=>window.navigation.push(path)});'
-        : 'export const moduleShellApi={outcall:window.outcallApi};', loader: 'js' }));
+        : args.path === 'next/link' ? 'import React from "react"; export default function Link(props){return React.createElement("a",props);}'
+          : 'export const moduleShellApi={outcall:window.outcallApi};', loader: 'js' }));
     } }],
   });
-  bundle = result.outputFiles[0].text;
+  bundle = result.outputFiles.find(file => file.path.endsWith('.js'))!.text;
+  stylesheet = result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
 });
 
 async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false) {
@@ -40,6 +43,7 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
     const fixture = window as any;
     fixture.fixtureView = view; fixture.navigation = []; fixture.scheduleKeys = []; fixture.reads = 0;
     fixture.failSchedule = false; fixture.failLoad = initialFailure;
+    fixture.cancelWrites = []; fixture.callReads = []; fixture.cancelResponseLost = false; fixture.recordMismatch = false;
     fixture.workspace = {
       settings: { disclaimerAcceptedAt: new Date().toISOString(), phoneVerifiedAt: view === 'verification' ? null : new Date().toISOString(), phoneMasked: '+1••••4321' },
       profiles: [{ id: 'profile-1', name: 'Neutral callback', language: 'en-US' }], triggers: [], usage: [],
@@ -49,10 +53,28 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
     fixture.outcallApi = {
       workspace: async () => { fixture.reads++; if (fixture.failLoad) throw new Error('Temporary workspace failure'); return structuredClone(fixture.workspace); },
       schedule: async (payload: any) => { fixture.scheduleKeys.push(payload.idempotencyKey); if (fixture.failSchedule && fixture.scheduleKeys.length === 1) throw fixture.failSchedule === 'validation' ? { status: 400, error: 'Choose a future time' } : new Error('Response lost'); return { call: { id: 'scheduled-once' }, replayed: fixture.scheduleKeys.length > 1 }; },
-      cancel: async (id: string) => { fixture.canceled = id; fixture.workspace.calls = fixture.workspace.calls.map((row: any) => row.id === id ? { ...row, status: 'canceled' } : row); return {}; },
-      callsPage: async () => ({ calls: [{ id: 'older-call', destinationMasked: '+1••••9876', status: 'scheduled', scheduledAt: new Date().toISOString() }], hasMore: false }),
+      cancel: async (id: string) => {
+        fixture.canceled = id; fixture.cancelWrites.push(id);
+        if (fixture.cancelConflict) throw { status: 409, error: 'Only a pending call can be canceled' };
+        const prior = fixture.workspace.calls.find((row: any) => row.id === id) ?? fixture.olderCall;
+        const call = { ...prior, status: 'canceled', canceledAt: new Date().toISOString() };
+        fixture.workspace.calls = fixture.workspace.calls.map((row: any) => row.id === id ? call : row);
+        if (fixture.olderCall?.id === id) fixture.olderCall = call;
+        if (fixture.cancelResponseLost) throw new Error('Response lost');
+        return { call };
+      },
+      callRecord: async (id: string) => {
+        fixture.callReads.push(id);
+        const call = fixture.workspace.calls.find((row: any) => row.id === id) ?? fixture.olderCall;
+        return { call: fixture.recordMismatch ? { ...call, id: 'not-requested' } : call };
+      },
+      callsPage: async () => {
+        fixture.olderCall ??= { id: 'older-call', destinationMasked: '+1••••9876', status: 'scheduled', scheduledAt: new Date().toISOString() };
+        return { calls: [fixture.olderCall], hasMore: false };
+      },
     };
   }, { view, configured, ready, initialFailure });
+  await page.addStyleTag({ content: stylesheet });
   await page.addScriptTag({ content: bundle });
 }
 
@@ -107,4 +129,48 @@ test('an initial validation rejection allows correction without replacing an unc
   await expect(page.getByText('Durable call request scheduled.')).toBeVisible();
   const keys = await page.evaluate(() => (window as any).scheduleKeys);
   expect(keys).toHaveLength(2); expect(keys[0]).not.toBe(keys[1]);
+});
+
+
+test('a lost cancellation is checked from its own call record without canceling again', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mount(page, 'schedules');
+  await page.getByRole('button', { name: 'Load older calls' }).click();
+  await page.evaluate(() => { (window as any).cancelResponseLost = true; (window as any).recordMismatch = true; });
+  const row = page.getByRole('listitem').filter({ hasText: '9876' });
+  await row.getByRole('button', { name: 'Cancel call', exact: true }).click();
+  await expect(page.getByText('Cancellation not confirmed. Check the call before taking another action.')).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Cancel call', exact: true })).toHaveCount(0);
+  const check = row.getByRole('button', { name: 'Check cancellation' });
+  await check.click();
+  await expect(page.getByText('The exact call status could not be verified.')).toBeVisible();
+  await expect(page.getByText('Scheduled call canceled.')).toHaveCount(0);
+  await page.evaluate(() => { (window as any).recordMismatch = false; });
+  await check.click();
+  await expect(page.getByText('Scheduled call canceled.')).toBeVisible();
+  await expect(row).toContainText('canceled');
+  const trace = await page.evaluate(() => ({ writes: (window as any).cancelWrites, reads: (window as any).callReads }));
+  expect(trace).toEqual({ writes: ['older-call'], reads: ['older-call', 'older-call'] });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('a call that already started is not shown as canceled after a conflict', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mount(page, 'schedules');
+  await expect(page.getByRole('button', { name: 'Cancel call', exact: true })).toHaveCount(6);
+  await page.evaluate(() => {
+    const fixture = window as any;
+    fixture.cancelConflict = true;
+    fixture.workspace.calls[0].status = 'processing';
+  });
+  const first = page.getByRole('listitem').filter({ hasText: '4321' }).first();
+  await first.getByRole('button', { name: 'Cancel call', exact: true }).click();
+  await expect(page.getByTestId('button-outcall-schedule')).toBeDisabled();
+  await first.getByRole('button', { name: 'Check cancellation' }).click();
+  await expect(page.getByText('This call was not canceled. Current status: processing.')).toBeVisible();
+  await expect(first).toContainText('processing');
+  await expect(first.getByRole('button', { name: 'Cancel call', exact: true })).toHaveCount(0);
+  const trace = await page.evaluate(() => ({ writes: (window as any).cancelWrites, reads: (window as any).callReads }));
+  expect(trace).toEqual({ writes: ['call-0'], reads: ['call-0'] });
 });
