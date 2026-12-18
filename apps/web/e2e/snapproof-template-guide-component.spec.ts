@@ -36,6 +36,11 @@ test.beforeAll(async () => {
         if (args.path.endsWith('AuthProvider')) return { contents: 'const user={id:"fixture-user"},captureIdentity=()=>()=>true; export const useAuth=()=>({user,loading:false,captureIdentity})' };
         if (args.path.endsWith('TenantProvider')) return { contents: 'export const useTenant=()=>({activeTenant:{id:"fixture-tenant"},loading:false})' };
         if (args.path.endsWith('snapproof-offline-queue')) return { contents: 'export const listSnapProofCaptures=async()=>({items:[]}), queueSnapProofCapture=async()=>{}, reconcileSnapProofCaptures=async()=>({completed:0}), sameSnapProofCaptureScope=()=>true;' };
+        if (args.path === './OutcomeWorkflowAction') return { resolveDir: web, loader: 'jsx', contents: `
+          export default function Preview({actionLabel, aggregateId, payload}) {
+            return <button data-report={aggregateId} data-job={payload.tradeFlowJobId}>{actionLabel}</button>;
+          }
+        ` };
         if (args.path.startsWith('./')) return { contents: 'export default function Unused(){return null}' };
         return { resolveDir: web, contents: `
           import {snapProofStarterTemplates} from '../api/src/lib/snapproof-starter-templates.ts';
@@ -44,7 +49,8 @@ test.beforeAll(async () => {
           let jobs=[
             {id:'wrong',title:'Demo outlet inspection',reference:'SP-DEMO-02',status:'draft',proofStatus:'draft',version:2},
             {id:'boiler',title:'Demo boiler repair',reference:'SP-DEMO-01',status:'draft',proofStatus:'draft',version:7,
-              ...(location.hash==='#replacement'?{templateId:'builtin-sp-install-1',jobType:'installation'}:{})},
+              ...(location.hash==='#replacement'?{templateId:'builtin-sp-install-1',jobType:'installation'}:{}),
+              ...(location.hash.startsWith('#report-handoff-')?{sourceContext:{sourceModule:'tradeflowkit',jobId:'b9000000-0000-4000-8000-000000000001'}}:{})},
           ];
           export const moduleShellApi={snapproofos:{
             templates:async()=>({templates}),
@@ -52,6 +58,17 @@ test.beforeAll(async () => {
             job:async id=>({job:jobs.find(job=>job.id===id),files:[],reports:location.hash.startsWith('#report-')?
               [{id:'approved-boiler',title:'Synthetic approved boiler report',status:'approved',version:3}]:[]}),
             listExports:async()=>{
+              if(location.hash.startsWith('#report-handoff-')){
+                const scenario=location.hash.slice('#report-handoff-'.length);
+                const result=await moduleShellApi.snapproofos.createReportExport('approved-boiler','pdf');
+                const exact={...result.export,caseId:'boiler'};
+                if(scenario==='exact')return {exports:[exact]};
+                if(scenario==='wrong-job')return {exports:[{...exact,caseId:'wrong'}]};
+                if(scenario==='wrong-report')return {exports:[{...exact,reportId:'different-report'}]};
+                if(scenario==='docx')return {exports:[{...exact,format:'docx',filename:'approved-boiler.docx',
+                  contentType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}]};
+                return {exports:[{...exact,exportHash:null}]};
+              }
               if(location.hash!=='#report-history')return {exports:[]};
               const result=await moduleShellApi.snapproofos.createReportExport('approved-boiler','pdf');
               return {exports:[{...result.export,caseId:'boiler'},
@@ -261,3 +278,21 @@ test('stored exports require the same checksum and omit other jobs',async({page}
   await expect(page.getByRole('alert')).toContainText('did not match its verified checksum');
   expect(triggers).toEqual([]);
 });
+
+
+for(const scenario of ['exact','wrong-job','wrong-report','docx','missing-checksum'] as const){
+  test('TradeFlowKit handoff only offers the exact approved PDF: '+scenario,async({page})=>{
+    await page.setViewportSize({width:390,height:844});
+    await mount(page,'#report-handoff-'+scenario);
+    await expect(page.getByRole('heading',{name:'Synthetic approved boiler report'})).toBeVisible();
+    const review=page.getByRole('button',{name:'Review TradeFlowKit attachment',exact:true});
+    if(scenario==='exact'){
+      await expect(review).toHaveAttribute('data-report','approved-boiler');
+      await expect(review).toHaveAttribute('data-job','b9000000-0000-4000-8000-000000000001');
+    }else{
+      await expect(page.getByText('Download the approved PDF first.',{exact:false})).toBeVisible();
+      await expect(review).toHaveCount(0);
+    }
+    expect(await page.evaluate(()=>Reflect.get(window,'exportRequests'))).toBeUndefined();
+  });
+}

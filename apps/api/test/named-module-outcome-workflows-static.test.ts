@@ -100,7 +100,10 @@ test('Script Ops and SnapProof expose only qualified, non-executing handoffs', (
   assert.match(scripts, /does not execute the script, change an endpoint, or approve the runbook/);
 
   assert.match(snap, /sourceContext\.sourceModule === 'tradeflowkit'/);
-  assert.match(snap, /exported\.reportId === item\.id && exported\.format === 'pdf'/);
+  assert.match(snap, /exports\.filter\(\(exported\)\s*=>\s*exported\.caseId\s*===\s*job\?\.id\s*&&\s*exactExportReceipt\(exported,\s*item\.id,\s*exported\.format\)\)/);
+  assert.match(snap, /row\.reportId\s*===\s*reportId/);
+  assert.match(snap, /const hasVerifiedPdf\s*=\s*verifiedExports\.some\(exported\s*=>\s*exported\.format\s*===\s*'pdf'\)/);
+  assert.match(snap, /if \(!hasVerifiedPdf\)[\s\S]{0,1300}snapproof\.approved_report_to_tradeflowkit/);
   assert.match(snap, /snapproof\.approved_report_to_tradeflowkit/);
   assert.match(snap, /payload=\{\{ tradeFlowJobId \}\}/);
   assert.match(snap, /available only when the field job originated from a TradeFlowKit job/);
