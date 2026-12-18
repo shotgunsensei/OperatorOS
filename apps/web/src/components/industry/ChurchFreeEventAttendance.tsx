@@ -90,7 +90,7 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
   const [view,setView]=useState<View|null>(null),[pending,setPending]=useState<Pending|null>(null);
   const [adult,setAdult]=useState(false),[observed,setObserved]=useState(false);
   const [draft,setDraft]=useState<{receipt:Receipt;reason:Correction['reason'];checked:boolean}|null>(null);
-  const [correctionReview,setCorrectionReview]=useState<{correction:Correction;decision:'approve'|'decline'}|null>(null);
+  const [correctionReview,setCorrectionReview]=useState<{originalId:string;correction:Correction;decision:'approve'|'decline'}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
   const [search,setSearch]=useState(''),[onlyUnrecorded,setOnlyUnrecorded]=useState(false);
   const query=search.trim().toLowerCase();
@@ -110,7 +110,7 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
     }
     finally{inFlight.current=false;setBusy(false);}
   }
-  async function refresh(){
+  async function refresh(publish=true){
     const response=await api<View>(tenantId,eventId);
     if(response?.event?.id!==eventId||!['open','closed'].includes(response.event.status)||
       !Number.isSafeInteger(response.event.version)||response.event.version<1||
@@ -119,10 +119,12 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
       (response.correctionLedger!==undefined&&!Array.isArray(response.correctionLedger)))
       throw new AttendanceScopeError('Attendance for this exact event could not be verified. Load its confirmed seats again.');
     const history=new Map((response.correctionLedger??[]).map(entry=>[entry.originalId,entry]));
-    setView({...response,receipts:response.receipts.map(receipt=>{
+    const next={...response,receipts:response.receipts.map(receipt=>{
       const current=history.get(receipt.id);
       return current?{...receipt,effective:current.effective,corrections:current.corrections}:receipt;
-    })});
+    })};
+    if(publish)setView(next);
+    return next;
   }
   function choose(candidate:Candidate,outcome:Receipt['outcome']){
     if(!view||view.event.id!==eventId)return;
@@ -160,11 +162,30 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
   }
   async function decideCorrection(){
     if(!view||!correctionReview)return;
-    const {correction,decision}=correctionReview;
-    const result=await api<{status:string;decisionReceiptId:string}>(tenantId,eventId+'/corrections/'+correction.id+'/review',{
-      expectedVersion:correction.version,eventVersion:view.event.version,decision,reviewed:true,
-    });
-    setCorrectionReview(null);setMessage('Correction '+result.status+' · Receipt '+result.decisionReceiptId);await refresh();
+    const {originalId,correction,decision}=correctionReview;
+    const eventVersion=view.event.version;
+    const expectedStatus=decision==='approve'?'approved':'declined';
+    const unverified='Correction decision could not be verified. Reload linked seats and check the original proposal before reviewing it again.';
+    setMessage('');
+    try{
+      const result=await api<{status:string;decisionReceiptId:string}>(tenantId,eventId+'/corrections/'+correction.id+'/review',{
+        expectedVersion:correction.version,eventVersion,decision,reviewed:true,
+      });
+      const next=await refresh(false);
+      const retained=next.receipts.find(row=>row.id===originalId)?.corrections?.filter(row=>row.id===correction.id);
+      const stored=retained?.length===1?retained[0]:undefined;
+      if(next.event.version!==eventVersion||next.event.status!=='closed'||
+        result?.status!==expectedStatus||typeof result.decisionReceiptId!=='string'||!result.decisionReceiptId.trim()||
+        stored?.status!==expectedStatus||stored.version!==correction.version||stored.proposedOutcome!==correction.proposedOutcome||
+        stored.reason!==correction.reason||stored.decisionReceiptId!==result.decisionReceiptId)throw new Error(unverified);
+      setView(next);setMessage('Correction '+expectedStatus+' · Receipt '+stored.decisionReceiptId);
+    }catch(e){
+      setView(null);
+      if(shouldClearAttendance(e))throw e;
+      throw new Error(unverified);
+    }finally{
+      setCorrectionReview(null);
+    }
   }
   return <details>
     <summary>Adult attendance and no-show receipts</summary>
@@ -205,9 +226,9 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
             {item.decisionReceiptId?' · Decision receipt '+item.decisionReceiptId:''}</p>
           {item.status==='proposed'&&(item.ownProposal?<p>A different manager must review this correction.</p>:<>
             <button type="button" disabled={disabled||busy||!!draft||!!correctionReview}
-              onClick={()=>setCorrectionReview({correction:item,decision:'approve'})}>Review approval</button>
+              onClick={()=>setCorrectionReview({originalId:row.id,correction:item,decision:'approve'})}>Review approval</button>
             <button type="button" disabled={disabled||busy||!!draft||!!correctionReview}
-              onClick={()=>setCorrectionReview({correction:item,decision:'decline'})}>Review decline</button>
+              onClick={()=>setCorrectionReview({originalId:row.id,correction:item,decision:'decline'})}>Review decline</button>
           </>)}
         </div>)}
       </li>;

@@ -6,7 +6,8 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Phone managers propose, independently approve, and retain an exact prior event outcome',async({page})=>{
+for(const invalid of [null,'decision','ledger'] as const){
+test('Phone managers '+(invalid?'do not confirm a mismatched '+invalid:'propose, independently approve, and retain an exact prior event outcome'),async({page})=>{
   const origin='http://127.0.0.1:41961',tenant='church-event-attendance-fixture';
   const path='/api/modules/church-ops/industry-operations/free-event-attendance/event';
   const commands:unknown[]=[];
@@ -59,8 +60,9 @@ test('Phone managers propose, independently approve, and retain an exact prior e
     if(url.pathname===path+'/corrections/proposal/review'){
       const payload=route.request().postDataJSON();commands.push(payload);
       expect(proposer).toBe(false);expect(approved).toBe(false);
-      approved=true;
-      return route.fulfill({json:{decisionReceiptId:'decision',status:'approved'}});
+      approved=invalid!=='ledger';
+      return route.fulfill({json:{decisionReceiptId:invalid==='decision'?'other-decision':'decision',status:'approved'}});
+
     }
     return route.abort();
   });
@@ -89,6 +91,16 @@ test('Phone managers propose, independently approve, and retain an exact prior e
   await page.reload();await load();
   await page.getByRole('button',{name:'Review approval',exact:true}).click();
   await page.getByRole('region',{name:'Confirm independent attendance review'}).getByRole('button',{name:'Confirm approval',exact:true}).click();
+  if(invalid){
+    await expect(page.getByRole('alert')).toContainText('Correction decision could not be verified.');
+    await expect(page.getByRole('status').filter({hasText:'Correction approved'})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Confirm approval',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Review approval',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Load linked confirmed seats',exact:true})).toBeEnabled();
+    expect(commands).toHaveLength(2);
+    expect(closeoutRequests).toHaveLength(0);
+    return;
+  }
   await expect(page.getByText('Effective outcome: attended',{exact:true})).toBeVisible();
   await expect(page.getByText(/Original: no-show/)).toBeVisible();
   await expect(page.getByRole('status')).toContainText('Receipt decision');
@@ -110,6 +122,7 @@ test('Phone managers propose, independently approve, and retain an exact prior e
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 
 });
+}
 
 for(const issue of ['wrong-event','access-removed','tenant-changed-after-headers'] as const){
   test('Phone staff do not retain adult names or attendance actions after '+issue,async({page})=>{
