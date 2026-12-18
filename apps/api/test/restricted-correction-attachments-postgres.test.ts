@@ -8,7 +8,8 @@ import { eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { modules, tenantModules } from '../src/schema.js';
 import { signToken } from '../src/lib/auth.js';
-import { getAttachmentContent, listAttachments, setAttachmentScannerForTests, softDeleteAttachment } from '../src/lib/shared-attachments.js';
+import { ATTACHMENT_SCAN_JOB, getAttachmentContent, listAttachments, setAttachmentScannerForTests, softDeleteAttachment } from '../src/lib/shared-attachments.js';
+import { enqueueSharedJob, processSharedJobBatch } from '../src/lib/shared-background-jobs.js';
 import { registerSharedPlatformRoutes } from '../src/routes/shared-platform-routes.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady, uniqueId } from './_setup.js';
 
@@ -83,6 +84,25 @@ test('disposable PostgreSQL: reserved correction files stay out of generic share
     assert.equal(rescan.json().code,'ATTACHMENT_RESCAN_NOT_FOUND');
     const original=await db.execute(sql`SELECT scan_status FROM shared_attachments WHERE id=${awaitingRescan} AND tenant_id=${tenantId}`);
     assert.equal(original.rows[0].scan_status,'unavailable');
+
+    const dormantRestricted = await fixture(type, 'pending'), regularPending = await fixture('ordinary_fixture', 'pending');
+    let scanned = 0;
+    setAttachmentScannerForTests({
+      name: 'disposable-fixture', configured: true,
+      scan: async () => { scanned += 1; return 'clean'; },
+    });
+    for (const attachmentId of [dormantRestricted, regularPending]) {
+      await enqueueSharedJob({ tenantId, moduleId, handlerKey: ATTACHMENT_SCAN_JOB,
+        payload: { attachmentId }, idempotencyKey: uniqueId('fixture-scan') });
+    }
+    await processSharedJobBatch({ workerId: 'disposable-custody-legacy-queue' });
+    const scanResult = await db.execute<{id:string;scan_status:string;version:number}>(sql`
+      SELECT id,scan_status,version FROM shared_attachments WHERE tenant_id=${tenantId}
+        AND id IN (${dormantRestricted},${regularPending})`);
+    assert.equal(scanned, 1, 'Only the ordinary queued file is sent to the scanner');
+    const byId = new Map(scanResult.rows.map(row=>[row.id,[row.scan_status,row.version]]));
+    assert.deepEqual(byId.get(dormantRestricted), ['pending',1]);
+    assert.deepEqual(byId.get(regularPending), ['clean',2]);
   } finally {
     setAttachmentScannerForTests(null);
     await app.close();

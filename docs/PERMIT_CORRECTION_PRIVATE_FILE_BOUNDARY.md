@@ -1,6 +1,6 @@
 # Permit & Warranty: private correction file boundary
 
-**Status: internal, default-inaccessible.** There is no public upload, list, or download route, UI, migration, or live enablement. Correction references already in use are unchanged. The reserved file type stays out of generic attachment and grant operations.
+**Status: internal, default-inaccessible.** There is no public upload, list, or download route, UI, migration, or live enablement. Correction references already in use are unchanged. The reserved file type stays out of generic attachment and grant operations, including scan jobs queued through the shared worker before the custody boundary was introduced.
 
 The worker preview reader accepts trusted session scope and an exact correction revision. It returns only the byte buffer and verified digest, not search results, filenames, grant URLs or other metadata. An active, entitled worker must still be assigned to a live project and the exact open correction. A single server-owned binding ties the project, correction revision, worker, file version and digest together. Ambiguous bindings fail closed. The file must remain clean, present, undeleted, unexpired and byte-for-byte consistent. Returning or reassigning a correction makes its previous preview unavailable; owner and manager roles do not override the assignee check.
 

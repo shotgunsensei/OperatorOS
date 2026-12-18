@@ -362,6 +362,7 @@ async function scanAttachmentJob(context: {
     FROM shared_attachments
     WHERE id = ${attachmentId} AND tenant_id = ${context.tenantId}
       AND module_id = ${context.moduleId} AND deleted_at IS NULL
+      AND object_type <> ${RESERVED_CORRECTION_ATTACHMENT_TYPE}
     LIMIT 1
   `);
   const metadata = metadataResult.rows[0] as Record<string, unknown> | undefined;
@@ -378,6 +379,7 @@ async function scanAttachmentJob(context: {
     SET scan_status = ${status}, updated_at = NOW(), version = version + 1
     WHERE id = ${attachmentId} AND tenant_id = ${context.tenantId}
       AND module_id = ${context.moduleId} AND scan_status = 'pending'
+      AND deleted_at IS NULL AND object_type <> ${RESERVED_CORRECTION_ATTACHMENT_TYPE}
   `);
 }
 
