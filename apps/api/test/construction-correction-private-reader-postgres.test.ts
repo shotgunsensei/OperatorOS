@@ -60,6 +60,10 @@ test('disposable PostgreSQL: only the current working assignee can read exact cl
     await db.execute(sql`UPDATE shared_attachments SET scan_status='clean',retention_until=NOW()-INTERVAL '1 minute'
       WHERE tenant_id=${tenantId} AND id=${attachmentId}`);
     assert.equal(await read(scope), null, 'Expired even before physical purge');
+    await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()+INTERVAL '1 day',created_at=NOW()-INTERVAL '8 day'
+      WHERE tenant_id=${tenantId} AND id=${attachmentId}`);
+    assert.equal(await read(scope), null, 'The hard age cap also prevents read before the maintenance pass');
+    await db.execute(sql`UPDATE shared_attachments SET created_at=NOW() WHERE tenant_id=${tenantId} AND id=${attachmentId}`);
     await db.execute(sql`UPDATE shared_attachments SET retention_until=NULL WHERE tenant_id=${tenantId} AND id=${attachmentId}`);
     assert.equal(await read(scope), null, 'No indefinite retention');
     await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()+INTERVAL '1 day', deleted_at=NOW()

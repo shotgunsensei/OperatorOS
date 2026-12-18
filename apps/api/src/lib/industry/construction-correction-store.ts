@@ -3,7 +3,7 @@ import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
-import { getMaxAttachmentBytes, RESERVED_CORRECTION_ATTACHMENT_TYPE } from '../shared-attachments.js';
+import { getMaxAttachmentBytes, postgresAttachmentStorage, RESERVED_CORRECTION_ATTACHMENT_TYPE } from '../shared-attachments.js';
 import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
 
 const slug='permit-warranty';
@@ -55,6 +55,8 @@ export async function listConstructionCorrections(s:Scope) {
   });
 }
 
+const privateCorrectionMaximumDays = 7;
+
 type WorkerAttachmentScope = Omit<Scope, 'manager'> & { correctionId: string; revision: number };
 
 /**
@@ -94,6 +96,7 @@ export async function readWorkerCorrectionAttachment(s: WorkerAttachmentScope) {
     WHERE (SELECT COUNT(*) FROM candidate_link)=1 AND link.data->>'projectId'=project.id AND link.data->>'workerId'=actor.id
       AND attachment.scan_status='clean' AND attachment.blob_purged_at IS NULL AND attachment.deleted_at IS NULL
       AND attachment.retention_until>statement_timestamp()
+      AND attachment.created_at + (${privateCorrectionMaximumDays}::int * INTERVAL '1 day')>statement_timestamp()
       AND attachment.size_bytes BETWEEN 1 AND ${getMaxAttachmentBytes()}
       AND blob.content_length=attachment.size_bytes AND octet_length(blob.content)=attachment.size_bytes
     LIMIT 2
@@ -102,6 +105,33 @@ export async function readWorkerCorrectionAttachment(s: WorkerAttachmentScope) {
   const { content, sha256 } = result.rows[0];
   if (!Buffer.isBuffer(content) || createHash('sha256').update(content).digest('hex') !== sha256) return null;
   return { content, sha256 };
+}
+
+/** Internal custody maintenance primitive. No scheduler or live caller enables it. */
+export async function purgeExpiredWorkerCorrectionAttachments(tenantId: string, limit = 25): Promise<number> {
+  if (!tenantId || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) return 0;
+  return db.transaction(async tx => {
+    const result = await tx.execute<{ id: string }>(sql`
+      SELECT attachment.id FROM shared_attachments attachment
+      JOIN modules module ON module.id=attachment.module_id AND module.slug=${slug}
+      WHERE attachment.tenant_id=${tenantId} AND attachment.object_type=${RESERVED_CORRECTION_ATTACHMENT_TYPE}
+        AND attachment.blob_purged_at IS NULL
+        AND LEAST(attachment.retention_until, attachment.created_at + (${privateCorrectionMaximumDays}::int * INTERVAL '1 day'))<=statement_timestamp()
+      ORDER BY LEAST(attachment.retention_until, attachment.created_at + (${privateCorrectionMaximumDays}::int * INTERVAL '1 day')), attachment.id
+      LIMIT ${limit}
+      FOR UPDATE OF attachment SKIP LOCKED
+    `);
+    for (const { id } of result.rows) {
+      await postgresAttachmentStorage.purge({ tenantId, attachmentId: id }, tx);
+      await tx.execute(sql`
+        UPDATE shared_attachments SET blob_purged_at=statement_timestamp(),
+          deleted_at=COALESCE(deleted_at,statement_timestamp()), updated_at=statement_timestamp(), version=version+1
+        WHERE id=${id} AND tenant_id=${tenantId} AND object_type=${RESERVED_CORRECTION_ATTACHMENT_TYPE}
+          AND blob_purged_at IS NULL
+      `);
+    }
+    return result.rows.length;
+  });
 }
 
 /** Only managers receive a list of currently active same-tenant team members; no emails. */
