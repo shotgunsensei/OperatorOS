@@ -5,6 +5,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
 import {classifyCorrectionReadback,type PendingCorrectionSubmission} from './construction-correction-confirmation';
 import {ConstructionCorrectionLocalFileCheck} from './ConstructionCorrectionLocalFileCheck';
+import {ConstructionCorrectionFileProgress} from './ConstructionCorrectionFileProgress';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Source={id:string;title:string;data:Fields;version?:number};
@@ -34,9 +35,11 @@ function endpoint(tenantId:string,projectId:string) {
 const statusLabels={assigned:'Assigned',submitted:'Proof submitted',verified:'Verified'};
 const field=(f:FormData,key:string)=>String(f.get(key)??'');
 
-export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId,openEvidence,openReadiness,openRecordedVisit}:{
+export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId,openEvidence,openReadiness,openRecordedVisit,privateProgress}:{
   tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];focusId?:string;openEvidence?:(inspectionId:string)=>void;
   openRecordedVisit?:(inspectionId:string,attemptId:string,version:number)=>void;
+  /** Explicit fixture opt-in; production callers leave this unset. */
+  privateProgress?:true;
   openReadiness?:(inspectionId:string,correction:{id:string;version:number})=>void;
 }){
   const [corrections,setCorrections]=useState<Correction[]>();
@@ -295,6 +298,8 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
           <button type="button" disabled={working} style={buttonStyles.secondary}
             onClick={()=>openEvidence(String(fail.data.inspectionId))}>Open this inspection’s evidence register</button>}
         {canWrite&&item.canSubmit&&<ConstructionCorrectionLocalFileCheck key={tenantId+':'+projectId+':'+item.id+':'+item.version} tenantId={tenantId}/>}
+        {privateProgress===true&&canWrite&&item.status==='assigned'&&item.canSubmit&&getActiveTenantId()===tenantId&&
+          <ConstructionCorrectionFileProgress tenantId={tenantId} projectId={projectId} correctionId={item.id} revision={item.version}/>}
         {canWrite&&item.canSubmit&&(proofChoices.length?<form key={item.version+':'+item.data.assigneeId} style={formStyle}
           onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item)}>
           <label>Your recorded repair reference <select name="proof" defaultValue="" required><option value="" disabled>Select your evidence</option>
