@@ -829,15 +829,14 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
 
   await test.step('Recover one actual safe drop after a committed response is lost and the same register tab reloads',async()=>{
     const movement=/\/register\/drawers\/[^/]+\/movements\/[^/]+$/;
-    const writes:{path:string;body:unknown}[]=[],statuses:number[]=[];
+    const writes:{path:string;body:unknown}[]=[];
+    let firstStatus:number|undefined;
+    await page.exposeFunction('observeSafeDropCommitStatus',(status:number)=>{firstStatus=status;});
     const record=(request:import('@playwright/test').Request)=>{
       const path=new URL(request.url()).pathname;
       if(request.method()==='PUT'&&movement.test(path))writes.push({path,body:request.postDataJSON()});
     };
-    const result=(response:import('@playwright/test').Response)=>{
-      if(response.request().method()==='PUT'&&movement.test(new URL(response.url()).pathname))statuses.push(response.status());
-    };
-    page.on('request',record);page.on('response',result);
+    page.on('request',record);
     await page.evaluate(pattern=>{
       const native=window.fetch;
       window.fetch=async(input,init)=>{
@@ -845,6 +844,10 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         if(target.origin!==location.origin||!new RegExp(pattern).test(target.pathname)||init?.method!=='PUT')return native(input,init);
         window.fetch=native;
         const saved=await native(input,init);
+        // The browser saw the actual status even if Chromium's page response
+        // event is missing for the deliberately discarded fetch response.
+        await (window as typeof window&{observeSafeDropCommitStatus:(status:number)=>Promise<void>})
+          .observeSafeDropCommitStatus(saved.status);
         if(saved.status!==201)return saved;
         throw new TypeError('Synthetic response lost after the signed local cash movement committed');
       };
@@ -858,14 +861,19 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await expect(page.getByText('Last cash movement unconfirmed. Do not move the cash again.')).toBeVisible();
       await expect(page.getByRole('button',{name:'Close drawer',exact:true})).toBeDisabled();
       expect(await page.evaluate(()=>Object.values(sessionStorage).some(value=>value.includes('Deposited in shift safe')))).toBe(false);
+      expect(firstStatus).toBe(201);
       await page.reload();
       await page.getByRole('button',{name:'Open register',exact:true}).click();
       await expect(page.getByText('Last cash movement unconfirmed. Do not move the cash again.')).toBeVisible();
       await expect(page.getByRole('button',{name:'Close drawer',exact:true})).toBeDisabled();
       await page.getByLabel('Movement reason').fill('Deposited in shift safe');
-      await page.getByRole('button',{name:'Retry original cash movement'}).click();
+      const [replay]=await Promise.all([
+        page.waitForResponse(response=>response.request().method()==='PUT'&&movement.test(new URL(response.url()).pathname)),
+        page.getByRole('button',{name:'Retry original cash movement'}).click(),
+      ]);
+      expect(replay.status()).toBe(200);
       await expect(page.getByText('Cash movement recorded.')).toBeVisible();
-      expect(writes).toHaveLength(2); expect(writes[1]).toEqual(writes[0]);expect(statuses).toEqual([201,200]);
+      expect(writes).toHaveLength(2); expect(writes[1]).toEqual(writes[0]);
       const scope=new Client({connectionString:database.url});await scope.connect();
       try{
         const drawerId=new URL(writes[0].path,'https://app.operatoros.net').pathname.split('/').at(-3);
@@ -874,7 +882,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
           [actor.tenant_id,drawerId]);
         expect(result.rows).toEqual([{kind:'drop',amount_cents:100,reason:'Deposited in shift safe'}]);
       }finally{await scope.end();}
-    }finally{page.off('request',record);page.off('response',result);}
+    }finally{page.off('request',record);}
   });
   await page.getByText('Shift history and receipt lookup', { exact: true }).click();
   const managerDesk=page.getByRole('region',{name:'Shift history and receipt lookup'});

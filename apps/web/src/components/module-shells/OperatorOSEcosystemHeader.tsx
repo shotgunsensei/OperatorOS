@@ -29,6 +29,7 @@ export default function OperatorOSEcosystemHeader({
   const organization = activeTenant?.name ?? 'None selected';
   const signedInAs = user?.name || user?.email || 'Unknown user';
   const identity = getAppIdentity(moduleSlug);
+  const stableMobileContext = moduleSlug === 'pulsedesk' || moduleSlug === 'snapproofos';
   const chromeStyle = identity ? {
     '--module-accent': identity.accent, '--module-secondary': identity.secondary,
     '--module-ground': identity.canvas, '--module-font': identity.displayFont,
@@ -118,7 +119,7 @@ export default function OperatorOSEcosystemHeader({
       `}</style>
       <header className="operatoros-ecosystem-header" style={chromeStyle} data-brand-motif={identity?.motif}
         data-compact-workspace-context={compactWorkspaceContext ? '' : undefined}
-        data-stable-mobile-context={moduleSlug === 'pulsedesk' ? '' : undefined} data-testid={`${moduleSlug}-ecosystem-header`}>
+        data-stable-mobile-context={stableMobileContext ? '' : undefined} data-testid={`${moduleSlug}-ecosystem-header`}>
         <div className="operatoros-ecosystem-header__row">
           <div className="operatoros-ecosystem-header__identity">
             <a className="operatoros-ecosystem-header__brand" href={PLATFORM_DOMAINS.root} aria-label="OperatorOS home">
@@ -130,7 +131,7 @@ export default function OperatorOSEcosystemHeader({
             <span className="operatoros-ecosystem-header__context">
               Organization: {organization} · Signed in as {signedInAs}
             </span>
-            {moduleSlug === 'pulsedesk' && !compactWorkspaceContext && <details key={activeTenant?.id}
+            {stableMobileContext && !compactWorkspaceContext && <details key={activeTenant?.id}
               className="operatoros-ecosystem-header__compact-context">
               <summary><span>Organization: {organization}</span></summary>
               <p>Organization: {organization} · Signed in as {signedInAs}</p>

@@ -2757,7 +2757,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     assertNoCredentialQuery(modulePage.url());
   });
 
-  test('Script Ops persists reviewed automation, audits the approved download, and survives deep-link reauthentication', async ({ page, request, browser }) => {
+  test('Script Ops persists reviewed automation, audits the approved download, and survives deep-link reauthentication', async ({ page, request, browser }, testInfo) => {
     test.setTimeout(180_000);
     if (!pg) throw new Error('SSO v1 browser database client was not initialized');
     const identity = await registerAndSeed(request, pg);
@@ -2887,14 +2887,25 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
 
     const other = await registerAndSeed(request, pg);
     identities.push(other);
-    const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    // A manually created context does not inherit the local-edge address
+    // assigned to the primary context in beforeEach. Keep it independent of
+    // the suite's shared loopback throttle without changing any server limits.
+    const outsiderContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      extraHTTPHeaders: { 'x-forwarded-for': `10.79.0.${10 + testInfo.retry}` },
+    });
     try {
       const outsider = await outsiderContext.newPage();
       await outsider.goto(destination);
       await expect(outsider).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
       await outsider.getByTestId('input-email').fill(other.email);
       await outsider.getByTestId('input-password').fill(PASSWORD);
-      await outsider.getByTestId('button-login').click();
+      const [loginReply] = await Promise.all([
+        outsider.waitForResponse(response => response.request().method() === 'POST'
+          && new URL(response.url()).pathname === '/api/auth/login'),
+        outsider.getByTestId('button-login').click(),
+      ]);
+      expect(loginReply.ok(), `Outsider sign-in HTTP ${loginReply.status()}`).toBe(true);
       await expect(outsider).toHaveURL(destination);
       await assertHostOnlySession(outsiderContext, 'techdeck.operatoros.net');
       const unavailable = outsider.getByTestId('techdeck-route-record-context');
