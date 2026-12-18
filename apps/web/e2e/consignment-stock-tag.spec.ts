@@ -301,8 +301,10 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       const stock=rows.find(item=>item.id==='fixture-markdown-due-stock')!;
       rows[rows.indexOf(stock)]={...stock,version:stock.version+1,data:{...stock.data,askingPriceCents:7901}};
       const saved=row('fixture-apply-1','markdown_application','Applied markdown','applied',
-        {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,priorVersion:stock.version,newVersion:stock.version+1,appliedOn:new Date().toISOString().slice(0,10)});
-      rows.push(saved);return r.fulfill({status:201,json:saved});
+        {planId:'fixture-plan-due',stockId:stock.id,reference:'MD-DUE-071',oldCents:9500,newCents:7901,priorVersion:stock.version,newVersion:stock.version+1,appliedOn:new Date().toISOString().slice(0,10)});
+      rows.push(saved);
+      if(path==='markdown-wrong-application')return r.fulfill({status:201,json:{...saved,id:'unverified-audit',data:{...saved.data,newCents:7902}}});
+      return r.fulfill({status:201,json:saved});
     }
     if(d.kind==='return_medium_review'){
       expect(d.data).toMatchObject({returnId:'phone-recorded-return',returnVersion:1,cents:2001,
@@ -891,6 +893,27 @@ test('manager withdraws a future markdown and reopens its stop audit without rep
  await expect(region.getByText('Current asking price: $95.00',{exact:true})).toBeVisible();
  expect(rows.find(record=>record.id===existing.id)).toEqual(existing);
  expect(rows.find(record=>record.id===plan.id)).toEqual(plan);
+});
+
+test('an inexact markdown receipt never confirms a price or permits a second application',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+   row('fixture-markdown-due-stock','stock_item','Bowl','on_floor',{sku:'MD-BOWL',askingPriceCents:9500}),
+   row('fixture-plan-due','markdown_plan','Approved markdown','scheduled',{stockId:'fixture-markdown-due-stock',sku:'MD-BOWL',
+     stockTitle:'Bowl',expectedVersion:1,oldCents:9500,newCents:7901,effectiveOn:'2024-01-01',reference:'MD-DUE-071',reason:'Seasonal adjustment.'}),
+ ];
+ await start(page,'markdown-wrong-application',rows);
+ await page.getByRole('button',{name:'Markdowns',exact:true}).click();
+ const desk=page.getByRole('region',{name:'Inventory markdowns'});
+ await desk.getByText(/MD-DUE-071 · MD-BOWL/).click();
+ const apply=desk.getByRole('form',{name:'Apply markdown MD-DUE-071'});
+ await apply.getByRole('checkbox',{name:/apply the reviewed price/i}).check();
+ await apply.getByRole('button',{name:'Apply due markdown'}).click();
+ await expect(desk.getByRole('alert')).toContainText('The exact saved record could not be verified');
+ await expect(apply.getByRole('button',{name:'Apply due markdown'})).toBeDisabled();
+ await expect(desk.getByText(/Markdown applied to the current asking price|unverified-audit/)).toHaveCount(0);
+ await expect(desk.getByRole('button',{name:'Download replacement shelf tag'})).toHaveCount(0);
+ expect(rows.filter(item=>item.kind==='markdown_application')).toHaveLength(1);
 });
 
 test('manager schedules a future markdown then independently applies a previously due price',async({page})=>{
