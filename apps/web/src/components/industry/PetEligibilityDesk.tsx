@@ -33,6 +33,27 @@ export function petRequestEligibilityTarget(records:Store['records'],tenantId:st
 type Queue={start:string;through:string;complete:boolean;items:Entry[]};
 const eligibilityDeskUrl='/api/modules/pet-service-manager/industry-operations/eligibility-desk?';
 const reviewLabels={monitor_expiry:'Monitor expiry',follow_up_required:'Follow-up required'} as const;
+function calendarDate(value:unknown):value is string{
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const utc=new Date(value+'T00:00:00Z');
+  return Number.isFinite(utc.getTime())&&utc.toISOString().slice(0,10)===value;
+}
+function exactQueue(data:Queue|null|undefined,start:string,days:string):data is Queue{
+  if(!calendarDate(start)||!['1','7','30'].includes(days))return false;
+  const through=new Date(Date.parse(start+'T00:00:00Z')+(Number(days)-1)*86400000).toISOString().slice(0,10);
+  if(data?.start!==start||data.through!==through||typeof data.complete!=='boolean'||!Array.isArray(data.items))return false;
+  if(!data.complete)return data.items.length===0;
+  const seen=new Set<string>();
+  if(data.items.length>80)return false;
+  for(const item of data.items){
+    if(!item||typeof item.visitId!=='string'||!item.visitId||seen.has(item.visitId)||
+      !Number.isSafeInteger(item.visitVersion)||item.visitVersion<1||!calendarDate(item.date)||item.date<start||item.date>through||
+      typeof item.pet!=='string'||typeof item.localTime!=='string'||!Object.hasOwn(labels,item.code)||
+      typeof item.proof!=='string'||!(/^[a-f0-9]{64}$/).test(item.proof))return false;
+    seen.add(item.visitId);
+  }
+  return true;
+}
 type Attempt=Pick<Entry,'visitId'|'visitVersion'|'date'|'proof'>&{disposition:keyof typeof reviewLabels};
 const layout={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)',display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'},
@@ -77,7 +98,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
         {headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',signal:controller.signal});
       if(!res.ok)throw new Error('Could not load the private eligibility queue. Check access and reload.');
       const data=await res.json() as Queue;
-      if(target&&(data.start!==target.date||data.through!==target.date))throw new Error('The selected visit date could not be verified.');
+      if(!exactQueue(data,day,days))throw new Error('Could not verify results for the selected dates. Scan again before recording a review.');
       if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setResult(data);
     } catch(err) {
       if(!controller.signal.aborted)setError(err instanceof Error?err.message:'Could not load the review queue.');
@@ -94,7 +115,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
         credentials:'same-origin',cache:'no-store',signal:controller.signal});
       if(!res.ok)throw new Error();
       const data=await res.json() as Queue;
-      const matches=data.complete===true&&data.start===attempt.date&&data.through===attempt.date&&Array.isArray(data.items)
+      const matches=exactQueue(data,attempt.date,'1')&&data.complete
         ?data.items.filter(item=>item.visitId===attempt.visitId):[];
       const item=matches.length===1?matches[0]:undefined;
       const exact=item?.visitVersion===attempt.visitVersion&&item.date===attempt.date&&item.proof===attempt.proof&&
@@ -176,6 +197,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
     {error&&<p role="alert">{error}</p>}
     {renewalNotice&&<p role="status">{renewalNotice}</p>}
     {result&&!result.complete&&<p role="status">More than 80 visits in this window. Select a shorter window; no partial results are shown.</p>}
+    {result?.complete&&!target&&<p style={layout.quiet}>Showing flags from {result.start} through {result.through}.</p>}
     {result?.complete&&!target&&!visibleItems.length&&<p role="status">No eligibility issues flagged in this date range.</p>}
     {result?.complete&&target&&targetCurrent&&!visibleItems.length&&<p role="status">No current exception matched this exact appointment version. This is not a clearance; reopen the appointment if it changed.</p>}
     {result?.complete&&visibleItems.map(row=><article key={row.visitId} style={layout.panel} aria-label={row.pet+' eligibility'}>
