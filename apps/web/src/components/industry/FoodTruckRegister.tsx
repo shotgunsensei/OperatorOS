@@ -256,7 +256,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         {shift.varianceCents!==0&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={shift.drawerId}/>}
         <FoodTruckSafeDrops tenant={tenant} station={station} drawer={shift.drawerId} summarySealedAt={canManage?shift.closedAt:undefined}
           summaryRevision={handoffRevisions[shift.drawerId]} onReceiptAttempt={()=>invalidateHandoffs(shift.drawerId)}/>
-        <FoodTruckVoidReviews tenant={tenant} station={station} drawer={shift.drawerId}/>
+        <FoodTruckVoidReviews key={JSON.stringify([tenant,station,shift.drawerId])} tenant={tenant} station={station} drawer={shift.drawerId}/>
         <button style={button} disabled={busy} aria-expanded={shiftReceipts?.drawer===shift.drawerId}
           onClick={()=>shiftReceipts?.drawer===shift.drawerId?setShiftReceipts(null):loadShiftReceipts(shift.drawerId)}>
           {shiftReceipts?.drawer===shift.drawerId?'Hide original receipts':'View original receipts'}

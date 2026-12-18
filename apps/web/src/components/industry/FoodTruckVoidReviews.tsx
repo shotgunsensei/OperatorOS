@@ -3,6 +3,12 @@ import {useState,useRef} from 'react';
 import {foodRegisterApi as api,type FoodVoidReview,type FoodVoidReviewInput} from '@/lib/auth';
 import {buttonStyles} from '@/lib/design-tokens';
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} as const;
+const definitiveFailures=new Map<string,string>([
+  ['VOID_REVIEW_NOT_FOUND','This unpaid void is no longer available. Reload the drawer history.'],
+  ['VOID_REVIEW_CHANGED','The source evidence changed. Reload and review the original void.'],
+  ['VOID_REVIEW_INDEPENDENT','A different manager must review the original void.'],
+  ['VOID_REVIEW_CONFLICT','An immutable review already exists. Reload to see the recorded evidence.'],
+]);
 type Pending={order:string;id:string;input:FoodVoidReviewInput};
 export default function FoodTruckVoidReviews({tenant,station,drawer}:{tenant:string;station:string;drawer:string}){
   const [page,setPage]=useState<{entries:FoodVoidReview[];nextCursor:string|null}|null>(null);
@@ -22,11 +28,22 @@ export default function FoodTruckVoidReviews({tenant,station,drawer}:{tenant:str
     setPending(entry);
     try{
       const review=await api.sealVoidReview(tenant,station,drawer,entry.order,entry.id,entry.input);
+      if(!review||review.basis!==entry.input.basis||review.outcome!==entry.input.outcome||
+        review.sourceRef!==entry.input.sourceRef||typeof review.reviewedAt!=='string'||!Number.isFinite(Date.parse(review.reviewedAt))){
+        setError('No matching receipt was returned. Retry the original void review to verify it; do not submit a new one.');
+        return;
+      }
       setPage(prev=>prev?{...prev,entries:prev.entries.map(row=>row.id===entry.order?{...row,status:'reviewed',review,canReview:false}:row)}:null);
       setPending(null);
     }catch(e){
-      if(e&&typeof e==='object'&&'code' in e&&['VOID_REVIEW_NOT_FOUND','VOID_REVIEW_CHANGED','VOID_REVIEW_INDEPENDENT','VOID_REVIEW_CONFLICT'].includes(String(e.code)))setPending(null);
-      throw e;
+      const reason=e&&typeof e==='object'&&'code' in e?definitiveFailures.get(String(e.code)):undefined;
+      if(reason){
+        setPage(null);
+        setPending(null);
+        setError(reason);
+        return;
+      }
+      setError('The review may have been saved. Retry the original void review to verify it; do not submit a new one.');
     }
   });
   return <details><summary>Unpaid void review</summary>

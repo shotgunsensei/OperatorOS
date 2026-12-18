@@ -264,6 +264,7 @@ try {
       'e2e/property-maintenance-handoff-desk.spec.ts',
       'e2e/property-preventive-exceptions-desk.spec.ts',
       'e2e/food-handoff-summary.spec.ts',
+      'e2e/food-void-review-recovery.spec.ts',
       'e2e/permit-warranty-handback.spec.ts',
       'e2e/permit-warranty-same-asset.spec.ts',
       'e2e/permit-crew-completion-handoff.spec.ts',
