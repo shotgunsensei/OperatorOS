@@ -7750,3 +7750,8 @@ The general dispatch desk now pins the visit revision the manager selected and s
 
 - The coordinator reviews the named event, date and location before terminal closure. Changed versions or a different organization cannot submit from that review. Cancelling does not write. The existing server rules, observed attendance and registration history are unchanged.
 - Evidence: phone Chromium `church-free-events.spec.ts` 3/3 with the local `playwright.church-close.config.ts` and Chromium 149.0.7827.0. The new test first failed on the missing review, then verified the only write was to the selected current South Hall event after cancellation, a revised event, and a changed organization were tried. Existing member waitlist and coordinator stale-removal checks passed. Hosted verification pending.
+
+## 2026-12-17 - Keep PulseDesk navigation stable at first paint
+
+- PulseDesk sizing rules now render before the workspace finishes loading. The same phone header, breadcrumbs and navigation controls no longer wrap into a second row and then move back as access loads. The signed workflow and visual/performance budgets are unchanged.
+- Evidence: GitHub #440 failed Phase 39 twice with PulseDesk mobile CLS 0.225 against the 0.10 budget. The new 390px component fixture reproduces the 58-pixel header shift on the prior tree and passes with stable positions on the fix. The six industry tests and new regression passed together, 24/24. Web types, scoped ESLint and diff checks passed. Hosted release gate pending.
