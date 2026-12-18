@@ -242,6 +242,7 @@ try {
       'e2e/permit-equipment-warranty-date-review-mobile.spec.ts',
       'e2e/property-issue-cure-desk.spec.ts',
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
+      'e2e/pet-time-preview-scope.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
       'e2e/food-register-availability-find.spec.ts',
       'e2e/food-pilot-landing.spec.ts',
