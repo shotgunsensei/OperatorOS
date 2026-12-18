@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
+import { writeAudit } from '../audit.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
 import { detectAttachmentMimeType, getMaxAttachmentBytes, postgresAttachmentStorage, RESERVED_CORRECTION_ATTACHMENT_TYPE, type AttachmentScanner, type AttachmentScanStatus } from '../shared-attachments.js';
 import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
@@ -188,7 +189,7 @@ type ScanSnapshot = {
 async function workerAttachmentSnapshot(
   s: WorkerAttachmentScope,
   moduleId: string,
-  purpose: 'scan'|'progress',
+  purpose: 'scan'|'progress'|'delivery',
   executor: Pick<typeof db, 'execute'> = db,
   lock = false,
 ): Promise<ScanSnapshot | null> {
@@ -221,14 +222,16 @@ async function workerAttachmentSnapshot(
     WHERE link.id IN (SELECT id FROM matches) AND (SELECT COUNT(*) FROM matches)=1
       AND link.data->>'projectId'=project.id AND link.data->>'workerId'=actor.id
       AND a.scan_status IN ('pending','unavailable','error','clean','infected')
-      ${purpose==='scan'?sql`AND a.scan_status IN ('pending','unavailable','error')`:sql``}
+      ${purpose==='scan'?sql`AND a.scan_status IN ('pending','unavailable','error')`:
+        purpose==='delivery'?sql`AND a.scan_status='clean'`:sql``}
       AND a.deleted_at IS NULL AND a.blob_purged_at IS NULL
       AND a.retention_until>statement_timestamp()
       AND a.created_at + (${privateCorrectionMaximumDays}::int * INTERVAL '1 day')>statement_timestamp()
       AND a.detected_mime_type IN ('image/jpeg','image/png') AND a.size_bytes BETWEEN 1 AND ${getMaxAttachmentBytes()}
       AND b.content_length=a.size_bytes AND octet_length(b.content)=a.size_bytes
     LIMIT 2
-    ${lock ? sql`FOR UPDATE OF link, correction, a, b` : sql``}
+    ${purpose==='delivery' ? sql`FOR SHARE OF link, correction, project, member, actor, a, b` :
+      lock ? sql`FOR UPDATE OF link, correction, a, b` : sql``}
   `);
   if (q.rows.length !== 1 || !Buffer.isBuffer(q.rows[0].content)) return null;
   const row = q.rows[0];
@@ -252,6 +255,32 @@ export async function readWorkerCorrectionAttachmentProgress(s:WorkerAttachmentS
     case 'infected':return {state:'blocked'};
     default:return null;
   }
+}
+
+/**
+ * Prepare one delivery for the authenticated assigned worker. No HTTP caller is
+ * registered. The audit means prepared after authorization, not received by a
+ * client. Content is not returned if the audit insert or commit fails.
+ */
+export async function deliverWorkerCorrectionAttachment(s:WorkerAttachmentScope):Promise<{
+  content:Buffer;mime:'image/jpeg'|'image/png';
+}|null>{
+  if(!Number.isSafeInteger(s.revision)||s.revision<1||s.revision>2147483647)return null;
+  const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
+  const moduleId=access.moduleId;
+  if(!access.hasAccess||!moduleId||!['user','manager'].includes(access.accessLevel))return null;
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+    const candidate=await workerAttachmentSnapshot(s,moduleId,'delivery',tx);
+    if(!candidate||(candidate.mime!=='image/jpeg'&&candidate.mime!=='image/png'))return null;
+    try{
+      if(detectAttachmentMimeType(candidate.content)!==candidate.mime)return null;
+    }catch{return null;}
+    await writeAudit({actorUserId:s.actorId,tenantId:s.tenantId,targetType:'permit_inspection_correction',
+      targetId:s.correctionId,action:'permit_correction_private_file_delivery_prepared',
+      extra:{correctionRevision:s.revision,attachmentVersion:candidate.attachmentVersion}},undefined,tx);
+    return {content:candidate.content,mime:candidate.mime};
+  });
 }
 
 /** For a trusted internal worker only; no queue or provider is wired by this function. */
