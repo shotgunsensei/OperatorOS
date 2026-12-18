@@ -160,6 +160,8 @@ test('390px manager retries an exact staffing reassignment without displaying th
   await expect(queue).toContainText(oldOwner);
   await queue.getByRole('button',{name:'Review staffing follow-up owner change'}).click();
   const form=queue.getByRole('form',{name:'Review exact follow-up reassignment'});
+  await expect(queue.getByLabel('Show handoffs')).toBeDisabled();
+  await expect(queue.getByRole('searchbox',{name:'Find handoffs'})).toBeDisabled();
   await form.getByLabel('New verified owner account ID').fill(newOwner);
   await form.getByLabel('Reason for reassigning').selectOption('owner-left-organization');
   await form.getByRole('checkbox').check();
@@ -180,5 +182,64 @@ test('390px manager retries an exact staffing reassignment without displaying th
   await expect(queue).toContainText(newOwner);
   await expect(queue).toContainText('2027-12-06');
   await expect(queue).not.toContainText(oldOwner);
+  await expect(queue.getByLabel('Show handoffs')).toBeEnabled();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('390px manager triages exact after-service handoffs without mixing unverified clocks into overdue',async({page})=>{
+  const origin='http://127.0.0.1:41969',tenant='church-followup-triage-synthetic';
+  const path='/api/modules/church-ops/industry-operations/service-followups/manager/queue';
+  const common={title:'Review door safety',team:'Facilities',task:'Check the original archive',version:3,
+    status:'assigned',ownerUserId:'00000000-0000-4000-a000-000000000001',ownerCurrentMember:true,
+    assignedAt:'2027-12-05T15:00:00Z',acknowledgedAt:null,source:null};
+  const tasks=[
+    {...common,id:'north-task-a137fe',due:{state:'overdue',dueDate:'2027-12-06',localToday:'2027-12-07',timeZone:'America/New_York'}},
+    {...common,id:'south-task-b193fa',ownerCurrentMember:false,due:{state:'clock-unverified',dueDate:'2027-12-06',localToday:null,timeZone:null}},
+    {...common,id:'west-task-c458fb',title:'Confirm key return',due:{state:'due-today',dueDate:'2027-12-07',localToday:'2027-12-07',timeZone:'America/New_York'}},
+  ];
+  const compiled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import {ChurchServiceFollowupQueue as Queue} from './src/components/industry/ChurchServiceFollowup';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Queue tenantId={${JSON.stringify(tenant)}} disabled={false}/>);
+  `},bundle:true,write:false,outfile:'church-triage.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  const calls:string[]=[];
+  await page.route('**/*',route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    if(url.pathname!==path)throw Error('Unexpected request to '+url.pathname);
+    expect(request.headers()['x-tenant-id']).toBe(tenant);
+    calls.push(request.method());
+    return route.fulfill({json:{tasks,nextDueId:tasks[2].id}});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:compiled.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  await page.getByText('Manager after-service handoff queue',{exact:true}).click();
+  await page.getByRole('button',{name:'Load manager handoff queue'}).click();
+  const queue=page.getByRole('region',{name:'Open after-service handoffs'});
+  const lane=queue.getByLabel('Show handoffs');
+  const search=queue.getByRole('searchbox',{name:'Find handoffs'});
+  await expect(queue.getByRole('article')).toHaveCount(3);
+  await lane.selectOption('due-today');
+  await expect(queue.getByRole('article')).toContainText('Confirm key return');
+  await lane.selectOption('unverified');
+  await expect(queue.getByRole('article')).toHaveCount(1);
+  await expect(queue).toContainText('Campus clock not verified');
+  await expect(queue.getByText('Overdue · 2027-12-06',{exact:false})).toHaveCount(0);
+  await search.fill('B193FA');
+  await expect(queue.getByRole('article')).toHaveCount(1);
+  await expect(queue.getByRole('article')).toContainText('Task reference south-task-b193fa');
+  await expect(queue.getByRole('article')).toContainText('No current organization membership verified');
+  await lane.selectOption('overdue');
+  await expect(queue.getByText('No handoffs match these filters.')).toBeVisible();
+  await queue.getByRole('button',{name:'Clear handoff filters'}).click();
+  await expect(queue.getByRole('article')).toHaveCount(3);
+  await lane.selectOption('missing-owner');
+  await expect(queue.getByRole('article')).toHaveCount(1);
+  expect(calls).toEqual(['GET']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

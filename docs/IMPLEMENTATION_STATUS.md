@@ -1,3 +1,8 @@
+## 2026-12-18 - Triage Church after-service staff handoffs on a phone
+
+- The manager queue can isolate verified overdue, due-today and upcoming work, tasks with unverified dates or campus clocks, and tasks whose owner membership is unverified. Searching title, team, archived service or exact task reference keeps same-named work distinct. Filtering uses the loaded queue and never sends a request or changes a due date or owner. Filter controls pause during owner review so a draft cannot be hidden accidentally.
+- Evidence: `playwright test -c playwright.church-triage-local.config.ts` from `apps/web` against Chromium at 390px: 7 passed, zero failed or skipped. The new triage case failed on the baseline. Scoped ESLint, web typecheck and Git diff checks passed. The existing hosted runner already includes this suite. No API, schema, notices or deployment changed.
+
 ## 2026-12-18 - Replace the exact reviewed SnapProofOS capture guide
 
 - A job with an attached guide shows the prior and proposed guide on the exact selected job before replacement. Changing a job or guide retires the review. A deliberate confirmation updates job type and the capture-guide snapshot without deleting evidence. Modern web requests provide the reviewed job revision; the server uses it in the existing tenant-scoped eligible-job update. Stale revisions receive a conflict without changes, and clients without the optional parameter remain compatible.

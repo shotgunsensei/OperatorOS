@@ -150,6 +150,8 @@ const dueLabels:Record<QueueTask['due']['state'],string>={
 export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;disabled:boolean}){
   const [queue,setQueue]=useState<{tasks:QueueTask[];nextDueId:string|null}|null>(null);
   const [archive,setArchive]=useState<Archive|null>(null),[error,setError]=useState(''),[working,setWorking]=useState(false);
+  const [lane,setLane]=useState<'all'|'overdue'|'due-today'|'upcoming'|'unverified'|'missing-owner'>('all');
+  const [find,setFind]=useState('');
   const busy=useRef(false);
   async function load(action:()=>Promise<void>){
     if(busy.current||disabled)return;
@@ -175,6 +177,15 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
     });
   }
   const next=queue?.tasks.find(row=>row.id===queue.nextDueId);
+  const term=find.trim().toLowerCase();
+  const shown=queue?.tasks.filter(row=>{
+    const matchLane=lane==='all'||lane===row.due.state||
+      (lane==='unverified'&&['clock-unverified','date-unverified'].includes(row.due.state))||
+      (lane==='missing-owner'&&!row.ownerCurrentMember);
+    return matchLane&&(!term||[row.title,row.team,row.source?.title??''].some(value=>value.toLowerCase().includes(term))||
+      row.id.toLowerCase()===term||(/^[a-f0-9]{6,12}$/.test(term)&&row.id.toLowerCase().endsWith(term)));
+  })??[];
+  function clearFilters(){setLane('all');setFind('');setArchive(null);}
   return <details>
     <summary>Manager after-service handoff queue</summary>
     <p>Only recorded due dates are used. A task is overdue after its due date ends in the verified campus clock. No due time is assumed. Legacy services without a verified clock are listed separately.</p>
@@ -189,8 +200,26 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
         <p>{queue.tasks.filter(row=>row.due.state==='overdue').length} overdue · {queue.tasks.filter(row=>row.due.state==='due-today').length} due today</p>
         {next?<p>Next recorded campus due: <strong>{next.title}</strong> · {String(next.due.dueDate)} ({String(next.due.timeZone)})</p>
           :<p>No verified upcoming campus due date in this queue.</p>}
-        {queue.tasks.map(row=><article key={row.id} aria-label={row.title} style={{paddingBlock:'0.7rem',borderBottom:'1px solid currentColor',overflowWrap:'anywhere'}}>
+        <div style={{display:'flex',flexWrap:'wrap',gap:12}}>
+          <label style={{display:'grid',gap:4,minWidth:0,maxWidth:'100%'}}>Show handoffs
+            <select value={lane} disabled={working||!!ownerReview} style={{minHeight:44,maxWidth:'100%'}}
+              onChange={event=>{setLane(event.currentTarget.value as typeof lane);setArchive(null);}}>
+              <option value="all">All open handoffs</option><option value="overdue">Verified overdue</option>
+              <option value="due-today">Due today</option><option value="upcoming">Verified upcoming</option>
+              <option value="unverified">Date or campus clock unverified</option><option value="missing-owner">Owner membership unverified</option>
+            </select>
+          </label>
+          <label style={{display:'grid',gap:4,minWidth:0,maxWidth:'100%'}}>Find handoffs
+            <input type="search" value={find} maxLength={120} placeholder="Title, team, service, or task reference"
+              disabled={working||!!ownerReview} style={{minHeight:44,minWidth:0,maxWidth:'100%'}}
+              onChange={event=>{setFind(event.currentTarget.value);setArchive(null);}}/>
+          </label>
+        </div>
+        {(lane!=='all'||term)&&<button type="button" disabled={working||!!ownerReview} onClick={clearFilters}>Clear handoff filters</button>}
+        <p role="status">{shown.length===0?'No handoffs match these filters.':`Showing ${shown.length} of ${queue.tasks.length} open handoffs.`}</p>
+        {shown.map(row=><article key={row.id} aria-label={row.title} style={{paddingBlock:'0.7rem',borderBottom:'1px solid currentColor',overflowWrap:'anywhere'}}>
           <h4>{row.title}</h4>
+          <p>Task reference {row.id}</p>
           <p>{dueLabels[row.due.state]} · {row.due.dueDate??'No verified recorded date'}{row.due.timeZone?' · '+row.due.timeZone:''}</p>
           <p>{row.team} · {row.status==='acknowledged'?'Owner acknowledged':'Awaiting owner acknowledgement'} · Task v{row.version}</p>
           <p>Exact owner account: {row.ownerUserId}{row.ownerCurrentMember?'':' · No current organization membership verified'}</p>
@@ -198,7 +227,7 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
           <p>{row.task}</p>
           {row.lastReassignmentReceiptId&&<p>Previous owner and acknowledgment retained in receipt {row.lastReassignmentReceiptId}.</p>}
           {row.reassignment&&row.source&&!(ownerReview?.taskId===row.id&&ownerReview.version===row.version)&&
-            <button type="button" disabled={disabled||working} onClick={()=>setOwnerReview({taskId:row.id,version:row.version,requestId:crypto.randomUUID()})}>
+            <button type="button" disabled={disabled||working||!!ownerReview} onClick={()=>setOwnerReview({taskId:row.id,version:row.version,requestId:crypto.randomUUID()})}>
               Review staffing follow-up owner change</button>}
           {row.reassignment&&row.source&&ownerReview?.taskId===row.id&&ownerReview.version===row.version&&
             <form aria-label="Review exact follow-up reassignment" onSubmit={event=>reassign(event,row)}>
