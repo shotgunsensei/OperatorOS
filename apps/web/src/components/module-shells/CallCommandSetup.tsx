@@ -8,6 +8,7 @@ import { CallCommandRehearsal } from './VoiceRehearsal';
 
 type Row = Record<string, any>;
 const api = moduleShellApi.callcommand;
+const nonnegativeInteger = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const money = (cents: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100);
 const message = (error: unknown) => (error as Row)?.error || (error as Row)?.message || 'We could not complete that step. Your saved settings are still here.';
 type NumberSearch = { areaCode: string; numberType: 'local' | 'toll_free' };
@@ -62,12 +63,20 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const [selected, setSelected] = useState<AvailableNumber | null>(null);
   const [emptySearch, setEmptySearch] = useState(false);
   const inventoryTenant = useRef<string | null>(null);
-  const [accepted, setAccepted] = useState(false);
+  const [approvedQuote, setApprovedQuote] = useState<string | null>(null);
   const selectionKey = useRef('');
   const [pollCount, setPollCount] = useState(0);
   const prices = commercial?.pricing?.managedNumbers;
-  const existingLocal = (commercial?.numbers as Row[] || []).filter(n => n.acquisitionMode === 'platform_provisioned' && n.lifecycleState !== 'RELEASED' && n.numberType === 'local').length;
-  const amount = prices ? search.numberType === 'toll_free' ? Number(prices.tollFreeMonthlyCents) : existingLocal < Number(prices.includedLocalNumbers) ? 0 : Number(prices.additionalLocalMonthlyCents) : null;
+  const existingLocal = Array.isArray(commercial?.numbers)
+    ? commercial.numbers.filter((n: Row) => n?.acquisitionMode === 'platform_provisioned' && n.lifecycleState !== 'RELEASED' && n.numberType === 'local').length
+    : null;
+  const amount = search.numberType === 'toll_free'
+    ? (nonnegativeInteger(prices?.tollFreeMonthlyCents) ? prices.tollFreeMonthlyCents : null)
+    : (existingLocal !== null && nonnegativeInteger(prices?.includedLocalNumbers) && nonnegativeInteger(prices?.additionalLocalMonthlyCents)
+      ? (existingLocal < prices.includedLocalNumbers ? 0 : prices.additionalLocalMonthlyCents) : null);
+  const quote = selected && amount !== null && inventoryTenant.current === getActiveTenantId() && selectionKey.current
+    ? JSON.stringify([inventoryTenant.current, selectionKey.current, selected.phoneE164, amount]) : null;
+  const accepted = quote !== null && approvedQuote === quote;
   const channel = (commercial?.numbers as Row[] || []).find(n => n.id === order?.channelId);
   const runtime = commercial?.runtime || {};
   const billingReady = channel && (['included','active'].includes(channel.billingStatus)
@@ -120,7 +129,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     setProfileId(result.profileId); setFlowId(result.flowId); await refresh(); setStep(2);
   }
   function clearInventory() {
-    setSelected(null); setAccepted(false); setNumbers([]); setEmptySearch(false); setNotice('');
+    setSelected(null); setApprovedQuote(null); setNumbers([]); setEmptySearch(false); setNotice('');
     selectionKey.current = ''; inventoryTenant.current = null;
   }
   function editSearch(next: NumberSearch) {
@@ -199,8 +208,9 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
         <div className={styles.actions}><button type="button" className={styles.secondary} disabled={!!busy}
           onClick={() => editSearch({ ...search, areaCode: '' })}>Clear area code to broaden search</button></div>
       )}
-      <ul className={styles.numbers}>{numbers.map(n => <li key={n.phoneE164} className={`${styles.number} ${selected?.phoneE164 === n.phoneE164 ? styles.selected : ''}`}><div><strong>{n.phoneE164}</strong><span className={styles.muted}>{[n.locality,n.region].filter(Boolean).join(', ') || 'US business number'}</span></div><button className={styles.secondary} disabled={!!busy} aria-pressed={selected?.phoneE164 === n.phoneE164} onClick={() => { setSelected(n); setAccepted(false); selectionKey.current = `setup:${crypto.randomUUID()}`; }}>{selected?.phoneE164 === n.phoneE164 ? 'Selected' : 'Choose this number'}</button></li>)}</ul>
-      {selected && <><label className={styles.check}><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)}/><span>I approve {amount === 0 ? 'the included number' : `${money(amount!)} per month for this number`} through OperatorOS billing. Any existing CallCommand subscription and call-usage charges remain separate. Availability is confirmed when the number is connected.</span></label><div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !accepted || amount === null} onClick={() => void run('Connecting your number', buyNumber)}>{busy || (amount === 0 ? 'Connect my included number' : 'Continue to secure billing')}</button></div></>}
+      <ul className={styles.numbers}>{numbers.map(n => <li key={n.phoneE164} className={`${styles.number} ${selected?.phoneE164 === n.phoneE164 ? styles.selected : ''}`}><div><strong>{n.phoneE164}</strong><span className={styles.muted}>{[n.locality,n.region].filter(Boolean).join(', ') || 'US business number'}</span></div><button className={styles.secondary} disabled={!!busy} aria-pressed={selected?.phoneE164 === n.phoneE164} onClick={() => { setSelected(n); setApprovedQuote(null); selectionKey.current = `setup:${crypto.randomUUID()}`; }}>{selected?.phoneE164 === n.phoneE164 ? 'Selected' : 'Choose this number'}</button></li>)}</ul>
+      {selected && amount === null && <p className={styles.notice}>Current number pricing is unavailable. Refresh the setup before approving a number. Nothing was purchased.</p>}
+      {selected && amount !== null && <><label className={styles.check}><input type="checkbox" checked={accepted} disabled={!canAdmin || !!busy || quote === null} onChange={e => setApprovedQuote(e.target.checked ? quote : null)}/><span>I approve {amount === 0 ? 'the included number' : `${money(amount)} per month for this number`} through OperatorOS billing. Any existing CallCommand subscription and call-usage charges remain separate. Availability is confirmed when the number is connected.</span></label><div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !accepted} onClick={() => void run('Connecting your number', buyNumber)}>{busy || (amount === 0 ? 'Connect my included number' : 'Continue to secure billing')}</button></div></>}
       <div className={styles.actions}><button className={styles.secondary} onClick={() => { clearInventory(); setStep(1); }} disabled={!!busy}>Back to your business</button></div>
     </section> : <section className={styles.panel}>
       <h3>3. {live ? 'Your receptionist is answering' : 'Start answering calls'}</h3>
@@ -217,8 +227,8 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
         {live && channel?.dialNumber && <a className={styles.button} href={`tel:${channel.dialNumber}`}><PhoneCall size={18}/>Call your receptionist</a>}
         <button className={styles.secondary} disabled={!!busy || !canAdmin} onClick={() => void run('Checking setup', async () => { setPollCount(0); if (order && !order.channelId) await continueOrder(order.id); else await refresh(); })}>{busy ? <Loader2 size={18}/> : null}Check progress</button>
         <a className={styles.secondary} href={hrefFor('/calls')}>View calls and follow-ups</a>
-        {order && !order.channelId && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Changing selection', async () => { await api.setupCancel(order.id); setOrder(null); setCheckoutUrl(''); setSelected(null); setNumbers([]); setAccepted(false); setNotice('Choose another number. Existing paid number capacity stays on your account.'); setStep(2); })}>Choose another number</button>}
-        {live && <button className={styles.secondary} onClick={() => { setOrder(null); setSelected(null); setAccepted(false); setNumbers([]); setStep(2); }}>Add another number</button>}
+        {order && !order.channelId && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Changing selection', async () => { await api.setupCancel(order.id); setOrder(null); setCheckoutUrl(''); setSelected(null); setNumbers([]); setApprovedQuote(null); setNotice('Choose another number. Existing paid number capacity stays on your account.'); setStep(2); })}>Choose another number</button>}
+        {live && <button className={styles.secondary} onClick={() => { setOrder(null); setSelected(null); setApprovedQuote(null); setNumbers([]); setStep(2); }}>Add another number</button>}
       </div>
       {live && !callVerified && <p className={styles.muted}>Make a short test call, leave a request, then check progress. A completed AI call is the final confirmation that your receptionist works.</p>}
     </section>}
