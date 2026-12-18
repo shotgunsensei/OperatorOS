@@ -11,7 +11,8 @@ const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Entry={jobId:string;eventId:string;revision:number;kind:'acknowledged'|'declined'|'reassigned';receiptHash:string;recordedAt:string};
 type Offer={id:string;instructions:string;canRespond:boolean;revision?:number;digest?:string;receipt?:Entry};
-type Management={jobs:Array<{id:string;offerStatus:string;state:string}>;vendors:Array<{id:string;name:string}>};
+type Job={id:string;offerStatus:string;state:string};
+type Management={jobs:Job[];vendors:Array<{id:string;name:string}>};
 type Detail={id:string;vendorId:string|null;instructions:string;history:Array<Entry&{vendorId:string;nextVendorId:string|null;reason:string|null}>;
   canReassign:boolean;revision:number;declineHash:string|null};
 type Mode='vendor'|'manager';
@@ -40,6 +41,8 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
   const [windowEnabled,setWindowEnabled]=useState(false);
   const [management,setManagement]=useState<Management|null>(null);
   const [detail,setDetail]=useState<Detail|null>(null);
+  const [offerFilter,setOfferFilter]=useState('all');
+  const [reference,setReference]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -126,6 +129,10 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
       revision:detail.revision,declineHash:detail.declineHash,nextVendorId:String(fields.get('vendor')??''),reason:String(fields.get('reason')??'').trim(),internalOnlyConfirmed:true,
     }});
   }
+  const term=reference.trim().toLowerCase();
+  const loaded=management?.jobs??[];
+  const matches=loaded.filter(job=>(offerFilter==='all'||offerFilter===job.offerStatus)&&job.id.toLowerCase().includes(term));
+  const pinned=detail&&!matches.some(job=>job.id===detail.id)?detail.id:null;
   const replacements=management?.vendors.filter(v=>v.id!==detail?.vendorId)??[];
   const person=(id:string|null)=>management?.vendors.find(v=>v.id===id)?.name??id??'Unavailable';
   return <section style={card} aria-label={mode==='vendor'?'My scoped vendor offers':'Internal vendor offer routing'}>
@@ -153,9 +160,24 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
       </>}
     </article>)}
     {mode==='manager'&&<>
+      {management&&<div style={{display:'grid',gap:space.sm,minWidth:0}}>
+        <label style={field}>Filter loaded offer records<select style={{width:'100%',minWidth:0}} value={offerFilter} disabled={locked}
+          onChange={e=>setOfferFilter(e.target.value)}>
+          <option value="all">All statuses</option>
+          {Object.entries(labels).map(([value,label])=><option value={value} key={value}>{label}</option>)}
+        </select></label>
+        <label style={field}>Find assignment by reference<input type="search" value={reference} maxLength={80} disabled={locked}
+          style={{width:'100%',minWidth:0}} placeholder="Paste the ID or type its last characters" onChange={e=>setReference(e.target.value)} /></label>
+        {!matches.length&&(term||offerFilter!=='all')
+          ? <small role="status">No matching records in this loaded list.</small>
+          : <small role="status">{matches.length} of {loaded.length} loaded records</small>}
+        {pinned&&<small>The open record is kept outside the current filter. Its draft is unchanged.</small>}
+      </div>}
       <label style={field}>Open offer routing record<select style={{width:'100%',minWidth:0}} value={detail?.id??''} disabled={locked}
         onChange={e=>choose(e.target.value)}>
-        <option value="">Select a job</option>{management?.jobs.map(row=><option key={row.id} value={row.id}>{labels[row.offerStatus]} · {row.id}</option>)}
+        <option value="">Select a job</option>
+        {pinned&&<option value={pinned}>Open record · {pinned.slice(-8)}</option>}
+        {matches.map(row=><option key={row.id} value={row.id}>{labels[row.offerStatus]??'Unknown status'} · {row.id}</option>)}
       </select></label>
       {detail&&<section aria-label="Vendor offer history" style={card}>
         <p style={wrap}>Original work instructions: {detail.instructions}</p>
