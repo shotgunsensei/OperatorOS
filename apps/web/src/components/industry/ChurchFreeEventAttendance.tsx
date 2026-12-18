@@ -13,13 +13,17 @@ type View={event:{id:string;title:string;date:string;status:'open'|'closed';vers
   correctionLedger?:Array<{originalId:string;effective:NonNullable<Receipt['effective']>;corrections:Correction[]}>};
 type Pending={candidate:Candidate;outcome:Receipt['outcome'];eventVersion:number;eventDate:string;requestId:string};
 class Failure extends Error{constructor(readonly status:number,message:string){super(message);}}
+class AttendanceScopeError extends Error{}
+const shouldClearAttendance=(error:unknown)=>error instanceof AttendanceScopeError||
+  (error instanceof Failure&&[401,403,404].includes(error.status));
 async function api<T>(tenantId:string,path:string,body?:unknown):Promise<T>{
-  if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization again.');
+  if(getActiveTenantId()!==tenantId)throw new AttendanceScopeError('Organization changed. Reload before continuing.');
   const response=await fetch(base+'/'+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
     headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
-  if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Reload before continuing.');
-  const result=await response.json();
-  if(!response.ok)throw new Failure(response.status,typeof result.error==='string'?result.error:'Could not verify this action.');
+  if(getActiveTenantId()!==tenantId)throw new AttendanceScopeError('Organization changed. Reload before continuing.');
+  const result=await response.json().catch(()=>null);
+  if(getActiveTenantId()!==tenantId)throw new AttendanceScopeError('Organization changed. Reload before continuing.');
+  if(!response.ok)throw new Failure(response.status,typeof result?.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
 type Counts={confirmed:number;attended:number;noShow:number;unobserved:number;historicalUnmatched:number;pendingReviews:number};
@@ -40,7 +44,9 @@ function AttendanceCloseout({tenantId,eventId,disabled}:{tenantId:string;eventId
     if(disabled||busy.current)return;
     busy.current=true;setWorking(true);setError('');
     try{await action();}catch(e){
-      if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setIntent(null);setView(null);setConfirmed(false);}
+      if(shouldClearAttendance(e)||(e instanceof Failure&&[400,409].includes(e.status))){
+        setIntent(null);setView(null);setConfirmed(false);setNotice('');
+      }
       setError(e instanceof Error?e.message:'After-action evidence could not be verified.');
     }finally{busy.current=false;setWorking(false);}
   }
@@ -95,11 +101,23 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
     if(disabled||inFlight.current)return;
     inFlight.current=true;setBusy(true);setError('');
     try{await action();}
-    catch(e){setError(e instanceof Error?e.message:'Could not verify this action.');}
+    catch(e){
+      if(shouldClearAttendance(e)){
+        setView(null);setPending(null);setDraft(null);setCorrectionReview(null);
+        setAdult(false);setObserved(false);setMessage('');setSearch('');setOnlyUnrecorded(false);
+      }
+      setError(e instanceof Error?e.message:'Could not verify this action.');
+    }
     finally{inFlight.current=false;setBusy(false);}
   }
   async function refresh(){
     const response=await api<View>(tenantId,eventId);
+    if(response?.event?.id!==eventId||!['open','closed'].includes(response.event.status)||
+      !Number.isSafeInteger(response.event.version)||response.event.version<1||
+      !Number.isSafeInteger(response.confirmedCount)||response.confirmedCount<0||
+      !Array.isArray(response.candidates)||!Array.isArray(response.receipts)||
+      (response.correctionLedger!==undefined&&!Array.isArray(response.correctionLedger)))
+      throw new AttendanceScopeError('Attendance for this exact event could not be verified. Load its confirmed seats again.');
     const history=new Map((response.correctionLedger??[]).map(entry=>[entry.originalId,entry]));
     setView({...response,receipts:response.receipts.map(receipt=>{
       const current=history.get(receipt.id);
@@ -151,7 +169,9 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
   return <details>
     <summary>Adult attendance and no-show receipts</summary>
     <p>Use only verified adults with a confirmed seat and an exact active roster link. Attendance does not release the seat or change the waitlist. It is not a child check-in or notification.</p>
-    <button type="button" disabled={disabled||busy||!!pending} onClick={()=>void run(refresh)}>Load linked confirmed seats</button>
+    <button type="button" disabled={disabled||busy||!!pending||!!draft||!!correctionReview} onClick={()=>void run(async()=>{
+      setView(null);setMessage('');await refresh();
+    })}>Load linked confirmed seats</button>
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {view&&<>
       <p>{view.candidates.length} linked eligible roster entries of {view.confirmedCount} confirmed seats. Staff must still verify adult eligibility.</p>

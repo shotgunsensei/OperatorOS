@@ -110,3 +110,64 @@ test('Phone managers propose, independently approve, and retain an exact prior e
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 
 });
+
+for(const issue of ['wrong-event','access-removed','tenant-changed-after-headers'] as const){
+  test('Phone staff do not retain adult names or attendance actions after '+issue,async({page})=>{
+    const origin='http://127.0.0.1:41961',tenant='church-event-scope-fixture';
+    const path='/api/modules/church-ops/industry-operations/free-event-attendance/event';
+    const event={id:'event',title:'Synthetic event',date:'2026-12-05',version:3,status:'closed'};
+    const seat={registrationId:'seat',registrationVersion:2,rosterId:'roster',name:'Synthetic current roster adult',alreadyRecorded:false};
+    const foreign={...seat,registrationId:'foreign',name:'Synthetic unrelated roster adult'};
+    const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+      import React from 'react';import {createRoot} from 'react-dom/client';
+      import Attendance from './src/components/industry/ChurchFreeEventAttendance';
+      localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+      createRoot(document.getElementById('root')!).render(<Attendance tenantId={${JSON.stringify(tenant)}} eventId="event" disabled={false}/>);
+    `},bundle:true,write:false,outfile:'church-attendance-scope.js',format:'iife',platform:'browser',jsx:'automatic',
+      define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+      alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+    let reads=0;
+    await page.route('**/*',async route=>{
+      const request=route.request(),url=new URL(request.url());
+      if(url.origin!==origin)return route.abort();
+      if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+      expect(url.pathname).toBe(path);expect(request.method()).toBe('GET');expect(request.headers()['x-tenant-id']).toBe(tenant);
+      reads++;
+      if(reads===1)return route.fulfill({json:{event,candidates:[seat],confirmedCount:1,receipts:[]}});
+      if(issue==='access-removed')return route.fulfill({status:403,json:{error:'Attendance access was removed.'}});
+      const responseEvent=issue==='wrong-event'?{...event,id:'another-event'}:event;
+      return route.fulfill({json:{event:responseEvent,candidates:[foreign],confirmedCount:1,receipts:[]}});
+    });
+    if(issue==='tenant-changed-after-headers'){
+      await page.addInitScript(({key})=>{
+        const native=window.fetch.bind(window);
+        let reads=0;
+        window.fetch=async (...args)=>{
+          const response=await native(...args);
+          if(String(args[0]).endsWith('/free-event-attendance/event')&&++reads===2){
+            const json=response.json.bind(response);
+            response.json=async()=>{
+              const result=await json();localStorage.setItem(key,'another-organization');return result;
+            };
+          }
+          return response;
+        };
+      },{key:'activeTenantId'});
+    }
+    await page.setViewportSize({width:390,height:844});await page.goto(origin);
+    await page.addScriptTag({content:bundle.outputFiles[0].text});
+    await page.getByText('Adult attendance and no-show receipts',{exact:true}).click();
+    const read=page.getByRole('button',{name:'Load linked confirmed seats',exact:true});
+    await read.click();
+    await expect(page.getByText(seat.name,{exact:true})).toBeVisible();
+    await read.click();
+    await expect(page.getByRole('alert')).toContainText(issue==='wrong-event'?'Attendance for this exact event could not be verified':
+      issue==='access-removed'?'Attendance access was removed':'Organization changed');
+    await expect(page.getByText(seat.name,{exact:true})).toHaveCount(0);
+    await expect(page.getByText(foreign.name,{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:/Review (attended|no-show)/})).toHaveCount(0);
+    await expect(page.getByRole('searchbox',{name:'Find linked adult'})).toHaveCount(0);
+    expect(reads).toBe(2);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  });
+}
