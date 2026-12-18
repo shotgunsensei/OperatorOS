@@ -752,7 +752,9 @@ test('Pet dispatch recovers the exact saved decision after a lost response on a 
       data:{replacementQualificationId:'backup',resolutionNote:'Synthetic coverage confirmed'}});
     original.version=2;
     original.status='reassigned';
-    original.data.replacementStaff='Casey';
+    original.data.replacementStaff='Decoy backup';
+    original.data.replacementQualificationId='different-backup';
+    original.data.resolutionNote='A different saved decision';
     await route.abort('connectionreset');
   });
   await page.getByText('Visit dispatch',{exact:true}).click();
@@ -764,6 +766,10 @@ test('Pet dispatch recovers the exact saved decision after a lost response on a 
   const recovery=page.getByRole('region',{name:'Dispatch decision recovery'});
   await expect(recovery.getByRole('status')).toContainText('was not confirmed');
   await expect(submit).toBeDisabled();
+  await recovery.getByRole('button',{name:'Check exact incident'}).click();
+  await expect(recovery.getByRole('status')).toContainText('The latest decision does not match your original submission.',{timeout:2500});
+  await expect(recovery.getByText(/Decoy backup|A different saved decision/)).toHaveCount(0);
+  Object.assign(original.data,{replacementStaff:'Casey',replacementQualificationId:'backup',resolutionNote:'Synthetic coverage confirmed'});
   await recovery.getByRole('button',{name:'Check exact incident'}).click();
   await expect(recovery.getByRole('status')).toContainText('reassignment to Casey');
   await expect(recovery.getByRole('status')).not.toContainText('Decoy worker');
