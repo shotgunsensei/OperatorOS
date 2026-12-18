@@ -2,16 +2,27 @@ import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-test('390px manager reviews two exact on-floor tags and schedules one batch without changing today’s prices',async({page})=>{
+for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390px manager reviews two exact on-floor tags; batch receipt '+receipt,async({page})=>{
  const origin='https://desk.invalid',tenant='consignment-markdown-fixture';
  const stock=['TAG-A','TAG-B'].map((sku,i)=>({id:'a1000000-0000-4000-8000-00000000000'+(i+1),version:i+2,
   tenantId:tenant,kind:'stock_item',title:'Floor item '+(i+1),status:'on_floor',data:{sku,askingPriceCents:i?2200:1475}}));
  const bundle=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
-   import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentMarkdowns';
-   const ops={records:${JSON.stringify(stock)},loading:false,working:false,refreshRequired:false,create:async payload=>{
-     const r=await fetch('/fixture-markdown',{method:'POST',body:JSON.stringify(payload)});if(!r.ok)throw Error('Verification failed');return r.json();
-   },reload(){}};
-   createRoot(document.getElementById('root')!).render(<C ops={ops} canEdit appliedNotice="" onAppliedNotice={()=>{}}/>);
+   import {useState} from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentMarkdowns';
+   function Harness(){
+     const [busy,setBusy]=useState(false),[refresh,setRefresh]=useState(false),[notice,setNotice]=useState('');
+     const ops={records:${JSON.stringify(stock)},loading:false,working:busy,refreshRequired:refresh,create:async (payload,verify)=>{
+       setBusy(true);
+       try{
+         const r=await fetch('/fixture-markdown',{method:'POST',body:JSON.stringify(payload)});
+         if(!r.ok)throw Error('Verification failed');
+         const saved=await r.json();
+         if(verify&&!verify(saved)){setRefresh(true);throw Error('The exact saved record could not be verified.');}
+         return saved;
+       }finally{setBusy(false);}
+     },reload(){}};
+     return <C ops={ops} canEdit={!busy&&!refresh} canReviewBatch appliedNotice={notice} onAppliedNotice={setNotice}/>;
+   }
+   createRoot(document.getElementById('root')!).render(<Harness/>);
  `},bundle:true,write:false,outfile:'markdown-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
  define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
@@ -26,7 +37,14 @@ test('390px manager reviews two exact on-floor tags and schedules one batch with
    const command=route.request().postDataJSON();
    expect(command).toMatchObject({kind:'markdown_batch_plan',data:{effectiveOn:day,reference:'WINTER-STAFF',reviewed:true}});
    expect(JSON.parse(command.data.lines)).toEqual(stock.map((row,i)=>({stockId:row.id,expectedVersion:row.version,oldCents:row.data.askingPriceCents,newCents:i?1625:1050})));
-   return route.fulfill({json:{id:'batch-receipt-id',kind:'markdown_batch_plan'}});
+   const data=command.data;
+   const ids=['a2000000-0000-4000-8000-000000000001','a2000000-0000-4000-8000-000000000002'];
+   const lines=JSON.parse(data.lines);
+   if(receipt==='wrong-price')lines[1].newCents=1700;
+   if(receipt==='duplicate-plan')ids[1]=ids[0];
+   return route.fulfill({json:{id:'a3000000-0000-4000-8000-000000000001',tenantId:tenant,version:1,status:'scheduled',
+     kind:'markdown_batch_plan',data:{effectiveOn:data.effectiveOn,reference:data.reference,reason:data.reason,
+       lines:JSON.stringify(lines),planIds:JSON.stringify(ids)}}});
  });
  await page.setViewportSize({width:390,height:844});
  await page.goto(origin);
@@ -53,7 +71,15 @@ test('390px manager reviews two exact on-floor tags and schedules one batch with
  expect(submitted).toBe(0);
  await page.getByLabel('I reviewed all selected tags and amounts.').check();
  await page.getByRole('button',{name:'Schedule all reviewed markdowns'}).click();
- await expect(page.getByRole('status')).toContainText('2 markdowns scheduled. No prices changed.');
+ if(receipt==='exact'){
+   await expect(page.getByRole('status')).toContainText('2 markdowns scheduled. No prices changed.');
+ }else{
+   await expect(page.getByRole('alert')).toContainText('Reload and verify this batch reference',{timeout:3000});
+   await expect(page.getByRole('status')).toHaveCount(0);
+   await expect(page.getByRole('region',{name:'Review exact markdown batch'})).toContainText('WINTER-STAFF');
+   await expect(page.getByRole('button',{name:'Schedule all reviewed markdowns'})).toBeDisabled();
+   await expect(page.getByRole('button',{name:'Reload current inventory and plans'})).toBeEnabled();
+ }
  expect(submitted).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
