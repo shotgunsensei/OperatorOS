@@ -3,7 +3,7 @@ import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
-import { detectAttachmentMimeType, getMaxAttachmentBytes, postgresAttachmentStorage, RESERVED_CORRECTION_ATTACHMENT_TYPE } from '../shared-attachments.js';
+import { detectAttachmentMimeType, getMaxAttachmentBytes, postgresAttachmentStorage, RESERVED_CORRECTION_ATTACHMENT_TYPE, type AttachmentScanner, type AttachmentScanStatus } from '../shared-attachments.js';
 import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
 
 const slug='permit-warranty';
@@ -177,6 +177,106 @@ export async function stageWorkerCorrectionAttachment(
       data:{ projectId:s.projectId,correctionId:s.correctionId,correctionRevision:s.revision,
         workerId:s.actorId,attachmentId,attachmentVersion:1,sha256 } });
     return { duplicate: false };
+  });
+}
+
+type ScanSnapshot = {
+  linkId: string; linkVersion: number; attachmentId: string; attachmentVersion: number;
+  sha256: string; mime: string; status: string; content: Buffer;
+};
+
+async function workerScanSnapshot(
+  s: WorkerAttachmentScope,
+  moduleId: string,
+  executor: Pick<typeof db, 'execute'> = db,
+  lock = false,
+): Promise<ScanSnapshot | null> {
+  const q = await executor.execute<ScanSnapshot>(sql`
+    WITH matches AS (
+      SELECT id FROM module_workflow_items
+      WHERE tenant_id=${s.tenantId} AND module_slug=${slug} AND item_type='construction_correction_custody_link_v1'
+        AND status='recorded' AND deleted_at IS NULL AND data->>'correctionId'=${s.correctionId}
+        AND data->'correctionRevision'=to_jsonb(${s.revision}::int)
+      LIMIT 2
+    )
+    SELECT link.id AS "linkId",link.version AS "linkVersion",a.id AS "attachmentId",a.version AS "attachmentVersion",
+      a.sha256,a.detected_mime_type AS mime,a.scan_status AS status,b.content
+    FROM module_workflow_items link
+    JOIN module_workflow_items correction ON correction.id=${s.correctionId}
+      AND correction.tenant_id=link.tenant_id AND correction.module_slug=${slug}
+      AND correction.item_type=${type} AND correction.deleted_at IS NULL AND correction.status='assigned'
+      AND correction.version=${s.revision} AND correction.data->>'assigneeId'=${s.actorId}
+    JOIN module_workflow_items project ON project.id=${s.projectId} AND project.tenant_id=link.tenant_id
+      AND project.module_slug=${slug} AND project.item_type='industry_v1:project' AND project.deleted_at IS NULL
+      AND correction.data->>'projectId'=project.id
+    JOIN tenant_users member ON member.tenant_id=link.tenant_id AND member.user_id=${s.actorId}
+      AND member.role IN ('owner','admin','member')
+    JOIN users actor ON actor.id=member.user_id AND actor.status='active' AND actor.deleted_at IS NULL
+    JOIN shared_attachments a ON a.id=link.data->>'attachmentId' AND a.tenant_id=link.tenant_id
+      AND a.module_id=${moduleId} AND a.object_type=${RESERVED_CORRECTION_ATTACHMENT_TYPE}
+      AND a.object_id=correction.id AND a.created_by_user_id=actor.id
+      AND to_jsonb(a.version)=link.data->'attachmentVersion' AND a.sha256=link.data->>'sha256'
+    JOIN shared_attachment_blobs b ON b.tenant_id=a.tenant_id AND b.attachment_id=a.id
+    WHERE link.id IN (SELECT id FROM matches) AND (SELECT COUNT(*) FROM matches)=1
+      AND link.data->>'projectId'=project.id AND link.data->>'workerId'=actor.id
+      AND a.scan_status IN ('pending','unavailable','error') AND a.deleted_at IS NULL AND a.blob_purged_at IS NULL
+      AND a.retention_until>statement_timestamp()
+      AND a.created_at + (${privateCorrectionMaximumDays}::int * INTERVAL '1 day')>statement_timestamp()
+      AND a.detected_mime_type IN ('image/jpeg','image/png') AND a.size_bytes BETWEEN 1 AND ${getMaxAttachmentBytes()}
+      AND b.content_length=a.size_bytes AND octet_length(b.content)=a.size_bytes
+    LIMIT 2
+    ${lock ? sql`FOR UPDATE OF link, correction, a, b` : sql``}
+  `);
+  if (q.rows.length !== 1 || !Buffer.isBuffer(q.rows[0].content)) return null;
+  const row = q.rows[0];
+  return createHash('sha256').update(row.content).digest('hex') === row.sha256 ? row : null;
+}
+
+/** For a trusted internal worker only; no queue or provider is wired by this function. */
+export async function scanWorkerCorrectionAttachment(
+  s: WorkerAttachmentScope,
+  scanner: AttachmentScanner,
+): Promise<Exclude<AttachmentScanStatus,'pending'> | null> {
+  if (!Number.isSafeInteger(s.revision) || s.revision < 1 || s.revision > 2147483647) return null;
+  const resolve = () => resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
+  const access = await resolve(), moduleId = access.moduleId;
+  if (!moduleId || !access.hasAccess || !['user','manager'].includes(access.accessLevel)) return null;
+  const snapshot = await workerScanSnapshot(s,moduleId);
+  if (!snapshot) return null;
+  let result: Exclude<AttachmentScanStatus,'pending'> = 'unavailable';
+  if (scanner.configured) {
+    const copy = Buffer.from(snapshot.content);
+    try {
+      const verdict = await scanner.scan({ content:copy,detectedMimeType:snapshot.mime,sha256:snapshot.sha256 });
+      result = copy.equals(snapshot.content) && ['clean','infected','unavailable'].includes(verdict) ? verdict : 'error';
+    } catch { result = 'error'; }
+  }
+  const currentAccess = await resolve();
+  if (currentAccess.moduleId!==moduleId || !currentAccess.hasAccess || !['user','manager'].includes(currentAccess.accessLevel)) return null;
+  return db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+    const current = await workerScanSnapshot(s,moduleId,tx,true);
+    if (!current || current.linkId!==snapshot.linkId || current.linkVersion!==snapshot.linkVersion ||
+      current.attachmentId!==snapshot.attachmentId || current.attachmentVersion!==snapshot.attachmentVersion ||
+      current.sha256!==snapshot.sha256 || current.mime!==snapshot.mime || current.status!==snapshot.status ||
+      !current.content.equals(snapshot.content)) return null;
+    const updated = await tx.execute(sql`
+      UPDATE shared_attachments SET scan_status=${result},version=version+1,updated_at=statement_timestamp()
+      WHERE tenant_id=${s.tenantId} AND id=${snapshot.attachmentId} AND object_type=${RESERVED_CORRECTION_ATTACHMENT_TYPE}
+        AND version=${snapshot.attachmentVersion} AND scan_status=${snapshot.status}
+        AND retention_until>statement_timestamp() AND deleted_at IS NULL AND blob_purged_at IS NULL
+        AND created_at + (${privateCorrectionMaximumDays}::int * INTERVAL '1 day')>statement_timestamp()
+      RETURNING id
+    `);
+    if (updated.rows.length!==1) return null;
+    const linked = await tx.execute(sql`
+      UPDATE module_workflow_items SET data=jsonb_set(data,'{attachmentVersion}',to_jsonb(${snapshot.attachmentVersion+1}::int)),
+        version=version+1,updated_at=statement_timestamp()
+      WHERE tenant_id=${s.tenantId} AND module_slug=${slug} AND id=${snapshot.linkId} AND version=${snapshot.linkVersion}
+      RETURNING id
+    `);
+    if (linked.rows.length!==1) throw new Error('Private correction scan binding changed');
+    return result;
   });
 }
 

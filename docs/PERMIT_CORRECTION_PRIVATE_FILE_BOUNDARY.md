@@ -10,4 +10,6 @@ The dedicated retention primitive uses the earlier of the stored deadline and a 
 
 The internal staging primitive accepts one bounded PNG or JPEG signature per current assigned worker revision, only with a plain filename matching the detected type. A single transaction stages pending metadata, bytes, and the exact binding with a three-day deadline. Repeating the same valid name and bytes returns one existing receipt; different bytes or the wrong role/revision cannot restage it. Pending files never pass the preview gate. Signature checking does not substitute for a scanner or safe image decoding.
 
-The next slice must add immutable scanner input and binding, authenticated file delivery and audit, and a separately scoped manager review path. No feature claim or enablement until those pass native authorization, storage and browser checks.
+The internal scan boundary passes only exact digest-checked bytes to a trusted adapter, then rechecks the file, binding, assignment, membership and expiry before committing the result. “Unavailable”, error, and infected files never become readable. A result delivered after the file changes, expires, or loses its revision is discarded. Concurrent results can transition the exact file only once. No scheduler or provider runs this boundary in production.
+
+The next slice must add authenticated file delivery and audit, a separately scoped manager review path, and explicitly enabled job/retention wiring. No feature claim or enablement until those pass native authorization, storage and browser checks.
