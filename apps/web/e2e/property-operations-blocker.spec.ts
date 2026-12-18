@@ -123,3 +123,39 @@ for(const mode of ['exact','duplicate','wrong-version'] as const)test('390px che
  expect(reads).toBe(2);
  expect(writes).toBe(1);
 });
+
+for(const state of ['current','older-work','missing-clearance','duplicate'] as const)
+test('390px verifies a saved independent clearance after lost reply: '+state,async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const filed={id:'exact-blocker',workVersion:3,sourceDigest:'a'.repeat(64),kind:'site-readiness',receiptHash:'b'.repeat(64),
+   clearanceHash:null,operationalEvidenceOnly:true,recordedAt:'2026-12-17T13:00:00Z',reviewedAt:null};
+ const reviewed={...filed,clearanceHash:'c'.repeat(64),reviewedAt:'2026-12-17T15:00:00Z'};
+ let reads=0,writes=0;
+ await installBundle(context,({path,method,body,headers})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path===''&&method==='GET'){
+   reads++;
+   const current=writes===0||state==='missing-clearance'?filed:state==='older-work'?null:reviewed;
+   const history=writes===0||state==='missing-clearance'?[filed]:state==='duplicate'?[reviewed,reviewed]:[reviewed];
+   return{status:200,body:{workVersion:writes&&state==='older-work'?4:3,sourceDigest:writes&&state==='older-work'?'d'.repeat(64):filed.sourceDigest,
+     canRecord:false,canClear:!writes,current,history,more:false}};
+  }
+  if(path==='/events/exact-blocker/clear'&&method==='PUT'){
+   expect(body).toEqual({receiptHash:filed.receiptHash,independentEvidenceConfirmed:true});
+   writes++;return{status:503,abort:true};
+  }
+  return{status:404};
+ });
+ await page.goto(origin+'/portal');
+ await page.getByRole('checkbox',{name:/independently verified/}).check();
+ await page.getByRole('button',{name:'Record independent blocker clearance'}).click();
+ if(state==='current'){
+   await expect(page.getByRole('status')).toHaveText('An independent clearance is on record for this exact work version. No second clearance was sent.',{timeout:2000});
+   await expect(page.getByRole('button',{name:'Record independent blocker clearance'})).toHaveCount(0);
+ }else{
+   await expect(page.getByRole('alert')).toContainText('Could not verify the exact blocker receipt.');
+   await expect(page.getByRole('status')).toHaveCount(0);
+ }
+ expect(reads).toBe(2);
+ expect(writes).toBe(1);
+});
