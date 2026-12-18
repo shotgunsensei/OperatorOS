@@ -42,16 +42,19 @@ test.beforeAll(async () => {
           export const getActiveTenantId=()=> 'fixture-tenant';
           const templates=snapProofStarterTemplates.map(({default_job_type,is_system,...item})=>({...item,defaultJobType:default_job_type,isSystem:is_system}));
           let jobs=[
-            {id:'wrong',title:'Demo outlet inspection',reference:'SP-DEMO-02',status:'draft',proofStatus:'draft'},
-            {id:'boiler',title:'Demo boiler repair',reference:'SP-DEMO-01',status:'draft',proofStatus:'draft'},
+            {id:'wrong',title:'Demo outlet inspection',reference:'SP-DEMO-02',status:'draft',proofStatus:'draft',version:2},
+            {id:'boiler',title:'Demo boiler repair',reference:'SP-DEMO-01',status:'draft',proofStatus:'draft',version:7,
+              ...(location.hash==='#replacement'?{templateId:'builtin-sp-install-1',jobType:'installation'}:{})},
           ];
           export const moduleShellApi={snapproofos:{
             templates:async()=>({templates}),
             jobs:async()=>({jobs}),
             job:async id=>({job:jobs.find(job=>job.id===id),files:[]}),
-            applyTemplate:async (jobId,templateId)=>{
+            applyTemplate:async (jobId,templateId,expectedVersion)=>{
               window.applications=(window.applications??0)+1;
               if(jobId!=='boiler'||templateId!=='builtin-sp-warranty-1')throw Error('Wrong fixture selection');
+              if(location.hash==='#replacement'&&expectedVersion!==7)throw Error('Wrong reviewed revision');
+              window.guideSubmission={jobId,templateId,expectedVersion};
               const template=templates.find(item=>item.id===templateId);
               jobs=jobs.map(job=>job.id===jobId?{...job,templateId,sourceContext:{templateSections:template.sections}}:job);
               return {job:jobs.find(job=>job.id===jobId),template};
@@ -170,4 +173,36 @@ test('SnapProof host routing recognizes an exact capture job, not arbitrary chil
   expect(resolveSnapProofRoute(`/modules/snapproofos/capture/${id}`)).toMatchObject({ area: 'capture', canonicalPath: '/capture', recordId: id });
   expect(resolveCoreModuleDeepLink('snapproofos', ['capture', 'wrong-id'])).toBeNull();
   expect(resolveCoreModuleDeepLink('snapproofos', ['capture', id, 'extra'])).toBeNull();
+});
+
+
+test('phone replaces only the explicitly reviewed job guide and retires review on selection change', async ({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'#replacement');
+  await page.getByRole('button',{name:/Warranty repair/}).click();
+  const job=page.getByLabel('Job to update');
+  const open=page.getByRole('button',{name:'Review guide replacement'});
+  const review=page.getByRole('region',{name:'Review guide replacement'});
+  const confirm=review.getByRole('button',{name:'Replace guide on this job'});
+  await job.selectOption('boiler');
+  await open.click();
+  await expect(review).toContainText('SP-DEMO-01 · Demo boiler repair');
+  await expect(review).toContainText('Installation handoff');
+  await expect(review).toContainText('Warranty repair');
+  await expect(review).toContainText('Existing evidence stays in place');
+  await expect(review.getByRole('heading')).toBeFocused();
+  await job.selectOption('wrong');
+  await expect(review).toHaveCount(0);
+  await job.selectOption('boiler');
+  await expect(review).toHaveCount(0);
+  await open.click();
+  await review.getByRole('button',{name:'Keep existing guide'}).click();
+  await expect(review).toHaveCount(0);
+  await expect(open).toBeFocused();
+  expect(await page.evaluate(()=>Reflect.get(window,'applications')??0)).toBe(0);
+  await open.click();
+  await confirm.click();
+  await expect(page.getByRole('status').filter({hasText:'Guide attached'})).toContainText('Demo boiler repair');
+  expect(await page.evaluate(()=>Reflect.get(window,'guideSubmission'))).toEqual({jobId:'boiler',templateId:'builtin-sp-warranty-1',expectedVersion:7});
+  expect(await page.evaluate(()=>Reflect.get(window,'applications'))).toBe(1);
 });

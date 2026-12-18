@@ -1222,12 +1222,17 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           return reply
             .code(404)
             .send({ error: 'Template not found', code: 'SNAPPROOF_TEMPLATE_NOT_FOUND' });
+        const requestedVersion = input.expectedVersion;
+        if (requestedVersion !== undefined && typeof requestedVersion !== 'number')
+          throw new InputError('expectedVersion is invalid');
+        const expectedVersion = requestedVersion === undefined ? undefined : integer(requestedVersion, 'expectedVersion', 1);
+        const versionGuard = expectedVersion === undefined ? sql`` : sql` AND version=${expectedVersion}`;
         const result = await db.execute(
-          sql`UPDATE snapproof_cases SET template_id=${templateId},job_type=${template.default_job_type},source_context=jsonb_set(source_context,'{templateSections}',${JSON.stringify(template.sections)}::jsonb,TRUE),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL AND job_status IN ('draft','in_progress') AND status IN ('draft','collecting') RETURNING *`,
+          sql`UPDATE snapproof_cases SET template_id=${templateId},job_type=${template.default_job_type},source_context=jsonb_set(source_context,'{templateSections}',${JSON.stringify(template.sections)}::jsonb,TRUE),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL AND job_status IN ('draft','in_progress') AND status IN ('draft','collecting')${versionGuard} RETURNING *`,
         );
         if (!result.rows[0])
           return reply.code(409).send({
-            error: 'Template cannot be applied to this job',
+            error: expectedVersion === undefined ? 'Template cannot be applied to this job' : 'The job changed or is unavailable. Reload Templates and review the current guide before replacing it.',
             code: 'SNAPPROOF_TEMPLATE_APPLY_BLOCKED',
           });
         await activity(
