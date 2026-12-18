@@ -167,3 +167,42 @@ test('390px manager refuses a different vendor offer detail and can reopen the e
   expect(reads).toEqual(['/management/'+jobId,'/management/'+jobId]);
   expect(writes).toEqual([]);
 });
+
+test('390px manager finds a declined assignment by reference without opening or changing another record',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const a=randomUUID(),b=randomUUID(),c=randomUUID(),vendor={id:randomUUID(),name:'Synthetic Eligible Vendor'};
+  const reads:string[]=[],writes:string[]=[];
+  await installBundle(context,'manager',({path,method})=>{
+    if(method!=='GET'){writes.push(path);return {status:500};}
+    if(path==='/management')return {status:200,body:{
+      jobs:[{id:a,offerStatus:'declined',state:'scheduled'},{id:b,offerStatus:'declined',state:'scheduled'},
+        {id:c,offerStatus:'acknowledged',state:'dispatched'}],vendors:[vendor],
+    }};
+    if(path==='/management/'+b){
+      reads.push(path);
+      return {status:200,body:{id:b,vendorId:null,instructions:'Synthetic back gate assignment.',
+        history:[],canReassign:true,revision:1,declineHash:'d'.repeat(64)}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  const filter=page.getByRole('combobox',{name:'Filter loaded offer records'});
+  const search=page.getByRole('searchbox',{name:'Find assignment by reference'});
+  const chooser=page.getByRole('combobox',{name:'Open offer routing record'});
+  await filter.selectOption('declined');
+  await expect(chooser.locator('option')).toHaveCount(3);
+  await search.fill(b.slice(-8).toUpperCase());
+  await expect(chooser.locator('option')).toHaveCount(2);
+  await expect(chooser.locator('option').last()).toHaveAttribute('value',b);
+  expect(reads).toEqual([]);
+  await chooser.selectOption(b);
+  await expect(page.getByRole('region',{name:'Vendor offer history'})).toContainText('Synthetic back gate assignment.');
+  await page.getByLabel('Reassignment reason',{exact:true}).fill('Draft for this assignment only.');
+  await search.fill('not an assignment');
+  await expect(page.getByText('No matching records in this loaded list.')).toBeVisible();
+  await expect(page.getByLabel('Reassignment reason',{exact:true})).toHaveValue('Draft for this assignment only.');
+  await expect(chooser).toHaveValue(b);
+  expect(reads).toEqual(['/management/'+b]);
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
