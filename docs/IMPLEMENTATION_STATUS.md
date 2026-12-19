@@ -1,3 +1,8 @@
+## 2026-12-19 - Preview a Permit milestone amount without creating an invoice
+
+- PW-17: From an accepted estimate, a manager can use independently entered documented contract, approved progress and prior invoiced figures on the same basis. The private worksheet rounds the cumulative value once and subtracts prior invoiced cents once. It rejects an overage and does not use the estimate or internal project budget as a billable amount. No storage, invoice, accounting sync, taxes/retainage calculation or funds.
+- Cloud local: two exact-cent/invalid-evidence tests and four native proof contract tests passed using `node --import tsx --test apps/web/test/construction-milestone-preview.test.ts scripts/parity/industry-native-proof.test.mjs`. Scoped lint, web TypeScript and git diff checks passed. The hosted 390px component test covers invalid prior amounts, a one-cent remainder, clearing stale results and no requests. Chromium unavailable locally, hosted verification pending. No API, database or deployment changes.
+
 ## 2026-12-19 - Verify customer store credit against the exact account and entry
 
 - CS-17: The existing manager-only API adds its scoped opaque account code to GET and POST receipts. The web desk checks it and the ordered balance and exact immutable entry before confirming. An ambiguous save can be checked without repeating the write; explicit retries reuse the original command. Switching to another account clears an unsubmitted draft. Review shows separate customer credit, no funds, checkout tender or consignor balance. API and web changes should release together.
