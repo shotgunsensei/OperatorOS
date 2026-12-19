@@ -140,9 +140,18 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
       setApplyError('Could not verify this exact appointment move. Refresh the appointment and check its timing history before trying again.');
     }
   }
+  const [slotError,setSlotError]=useState('');
   async function run(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    const f=new FormData(event.currentTarget), first=String(f.get('first')??''),second=String(f.get('second')??'');
+    if(!current||!canWrite||request.status!=='pending'||store.loading||store.working||store.refreshRequired)return;
+    const node=event.currentTarget;
+    const f=new FormData(node), first=String(f.get('first')??''),second=String(f.get('second')??'');
+    if(second&&first===second){
+      setSlotError('Choose a different second time or leave it blank.');
+      node.querySelector<HTMLInputElement>('input[name="second"]')?.focus();
+      return;
+    }
+    setSlotError('');
     const same=intent?.first===first&&intent.second===second;
     const id=same?intent.id:newReviewId();
     setIntent({id,first,second});
@@ -170,9 +179,10 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
   return <section aria-label="Check requested timing alternatives" style={css.panel}>
     <strong>Check candidate times</strong>
     <p style={css.quiet}>Checks recorded constraints on {request.data.preferredDate} in the requested {request.data.preferredWindow} window. Checking does not reserve or confirm a time. Applying is a separate manager action.</p>
-    {current&&request.status==='pending'&&canWrite&&<form aria-label="Review candidate times" onSubmit={event=>void run(event)} style={css.cols}>
+    {current&&request.status==='pending'&&canWrite&&<form aria-label="Review candidate times" onSubmit={event=>void run(event)} onChange={()=>setSlotError('')} style={css.cols}>
       <label style={css.label}>First candidate time<input name="first" type="time" required style={css.input}/></label>
       <label style={css.label}>Second candidate time (optional)<input name="second" type="time" style={css.input}/></label>
+      {slotError&&<p role="alert">{slotError}</p>}
       <div style={{alignSelf:'end'}}><button type="submit" style={buttonStyles.secondary}
         disabled={store.loading||store.working||store.refreshRequired}>Record slot check</button></div>
     </form>}

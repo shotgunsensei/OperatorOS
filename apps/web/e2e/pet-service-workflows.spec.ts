@@ -2416,7 +2416,13 @@ test('Pet manager checks two candidate times against a verified pending request 
   const review=desk.getByRole('region',{name:'Check requested timing alternatives'});
   await expect(review.getByRole('article',{name:'12:15 candidate'})).toContainText('Recorded checks passed');
   await review.getByLabel('First candidate time').fill('13:00');
-  await review.getByLabel('Second candidate time (optional)').fill('14:00');
+  const secondTime=review.getByLabel('Second candidate time (optional)');
+  await secondTime.fill('13:00');
+  await review.getByRole('button',{name:'Record slot check'}).click();
+  await expect(review.getByRole('alert')).toContainText('Choose a different second time',{timeout:2200});
+  await expect(secondTime).toBeFocused();
+  expect(writes).toEqual([]);
+  await secondTime.fill('14:00');
   await review.getByRole('button',{name:'Record slot check'}).click();
   const first=review.getByRole('article',{name:'13:00 candidate'});
   await expect(first.getByText(/Managed room or turnaround blocks this slot/)).toBeVisible();
