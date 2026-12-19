@@ -1,3 +1,8 @@
+## 2026-12-19 - Find register items by product, size or quick-pick icon
+
+- FT-01: Online cashier search matches product text with one published size/variant, accent-insensitively and in any word order. Generic icon labels also work. Keywords from two different variants do not combine. Search does not add an item; exact letter/number Enter and the existing sold-out, variant, allergy, and modifier rules are unchanged.
+- Cloud local: two menu-search and four native proof contract tests passed using `node --import tsx --test apps/web/test/food-register-menu-search.test.ts scripts/parity/industry-native-proof.test.mjs`; scoped zero-warning lint, web TypeScript, and diff passed. The hosted 390px quick-pick fixture now tests accented lookup, icon lookup, no implicit add, and normal choice. Local Chromium unavailable; hosted result pending. No API, database, or deployment changes.
+
 ## 2026-12-19 - Count Church giving cash and checks without recording a deposit
 
 - CH-17: The existing manager-only giving check optionally totals whole USD denomination quantities and one independently counted check amount before comparing them with the two giving categories. Changes invalidate the previous comparison, switching back requires a fresh counted total, and a one-cent discrepancy remains visible. There is no donor data, upload, storage, transfer, bookkeeping or deposit approval.
