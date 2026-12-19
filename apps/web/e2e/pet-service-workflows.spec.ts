@@ -1009,7 +1009,10 @@ test('pet intake keeps incomplete historical evidence from blocking the manager 
 
 test('pet owner report downloads pinned approved practice without staff notes',async({page})=>{
   await page.setViewportSize({width:390,height:844});
-  const records=[row('house','household','Willow household','active',{handoff:''}),
+  const records=[
+    row('old-greeting','homework_edition','Settle mat','approved',{topic:'mat-work',label:'Settle mat',revision:1,instructions:'Prior mat routine.'}),
+    row('retired-greeting','homework_edition','Settle mat','retired',{topic:'mat-work',label:'Settle mat',revision:2,instructions:'Archived mat routine.'}),
+    row('house','household','Willow household','active',{handoff:''}),
     row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling detail'}),
     row('visit','service_booking','Practice visit','arrived',{petId:'pet',date:'2027-12-01',startTime:'10:00',
       duration:45,staff:'Morgan',location:'North studio',instruction:'Private staff instruction',followUp:''})];
@@ -1033,6 +1036,18 @@ test('pet owner report downloads pinned approved practice without staff notes',a
   await completion.getByRole('button',{name:'Complete visit'}).click();
   await library.getByLabel('Practice topic').selectOption('quiet-door');
   await library.getByLabel('Owner-safe practice instructions').fill('Take two calm steps at the doorway.');
+  const status=library.getByRole('combobox',{name:'Practice list status',exact:true});
+  await expect(status).toBeVisible({timeout:2000});
+  await status.selectOption('retired');
+  const search=library.getByRole('searchbox',{name:'Find a practice by title or topic'});
+  await search.fill('door');
+  await expect(library.getByText('No practices match these filters.')).toBeVisible();
+  await search.fill('MAT-WORK');
+  await expect(library.getByRole('article',{name:'Settle mat'})).toContainText('edition 2 · Retired');
+  await expect(library.getByText('Prior mat routine.')).toHaveCount(0);
+  await expect(library.getByLabel('Owner-safe practice instructions')).toHaveValue('Take two calm steps at the doorway.');
+  await library.getByRole('button',{name:'Clear practice filters'}).click();
+  await expect(status).toHaveValue('all');
   await library.getByRole('button',{name:'Approve edition 2'}).click();
   await expect(library.getByText(/edition 2 · Current/)).toBeVisible();
   await page.getByText('Owner visit reports',{exact:true}).click();

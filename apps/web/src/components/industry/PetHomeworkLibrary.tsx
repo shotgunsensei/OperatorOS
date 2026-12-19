@@ -15,6 +15,8 @@ const styles={
   wrapped:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'},
 } satisfies Record<string,CSSProperties>;
 const str=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+const searchText=(value:unknown)=>String(value??'').normalize('NFD').replace(/\p{M}/gu,'').trim().toLowerCase();
+type LibraryStatus='all'|'current'|'retired';
 export function currentPetHomework(rows:Row[]){
   const newest=new Map<string,Row>();
   for(const row of rows){
@@ -27,9 +29,14 @@ export function currentPetHomework(rows:Row[]){
 
 export function PetHomeworkLibrary({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [topic,setTopic]=useState('');
+  const [query,setQuery]=useState('');
+  const [status,setStatus]=useState<LibraryStatus>('all');
   if(!store.canManage)return null;
   const current=currentPetHomework(store.records);
   const edited=current.find(row=>row.data.topic===topic);
+  const needle=searchText(query);
+  const visible=current.filter(row=>(status==='all'||row.status===(status==='current'?'approved':'retired'))&&
+    (!needle||[row.data.label,row.data.topic].some(value=>searchText(value).includes(needle))));
   async function create(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const form=new FormData(event.currentTarget),key=topic||str(form,'newTopic').toLowerCase(),label=str(form,'label');
@@ -52,7 +59,18 @@ export function PetHomeworkLibrary({store,canWrite,ready}:{store:Store;canWrite:
       </div>
       <div><button disabled={!ready} style={buttonStyles.primary}>Approve edition {Number(edited?.data.revision??0)+1}</button></div>
     </form>}
-    {current.map(entry=><article key={entry.id} style={styles.panel} aria-label={String(entry.data.label)}>
+    {current.length>0&&<div role="group" aria-label="Find approved or retired practice" style={styles.fields}>
+      <label style={styles.field}>Find a practice by title or topic<input type="search" style={styles.input} maxLength={100}
+        value={query} onChange={event=>setQuery(event.currentTarget.value)}/></label>
+      <label style={styles.field}>Practice list status<select style={styles.input} value={status}
+        onChange={event=>setStatus(event.currentTarget.value as LibraryStatus)}>
+        <option value="all">All topics</option><option value="current">Current topics</option>
+        <option value="retired">Retired topics</option>
+      </select></label>
+      {(query||status!=='all')&&<div><button type="button" style={buttonStyles.secondary} onClick={()=>{setQuery('');setStatus('all');}}>Clear practice filters</button></div>}
+      <p role="status">{visible.length>0?`Showing ${visible.length} of ${current.length} topics (latest edition only).`:'No practices match these filters.'}</p>
+    </div>}
+    {visible.map(entry=><article key={entry.id} style={styles.panel} aria-label={String(entry.data.label)}>
       <strong>{entry.data.label} · edition {entry.data.revision} · {entry.status==='approved'?'Current':'Retired'}</strong>
       <p style={styles.wrapped}>{entry.data.instructions}</p>
       {entry.data.video&&<p style={styles.wrapped}>{entry.data.video}</p>}
