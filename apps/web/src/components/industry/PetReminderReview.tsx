@@ -21,7 +21,7 @@ const choices:Record<string,string>={allowed:'Allowed (recorded separately)',dec
 
 export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [templateChannel,setTemplateChannel]=useState('email');
-  const [preference,setPreference]=useState('unknown');
+  const [preference,setPreference]=useState('');
   if(!store.canManage)return null;
   const writeReady=canWrite&&ready&&!store.refreshRequired&&!store.error;
   const templates=store.records.filter(row=>row.kind==='reminder_template').sort((a,b)=>Number(b.data.revision)-Number(a.data.revision));
@@ -33,7 +33,7 @@ export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:b
   const reviews=store.records.filter(row=>row.kind==='reminder_review');
   async function submit(event:FormEvent<HTMLFormElement>,kind:'reminder_template'|'reminder_preference'|'reminder_review'){
     event.preventDefault();
-    if(!writeReady)return;
+    if(!writeReady||store.working)return;
     const node=event.currentTarget,f=new FormData(node);
     const data:IndustryData=kind==='reminder_template'?{channel:templateChannel,revision:Number(edition?.data.revision??0)+1,body:get(f,'body')}:
       kind==='reminder_preference'?{householdId:get(f,'household'),channel:get(f,'channel'),preference,
@@ -53,6 +53,14 @@ export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:b
             Object.hasOwn(labels,decision)&&(visit.status==='booked'?decision!=='excluded_not_booked':decision==='excluded_not_booked')&&
             typeof result.preview==='string'&&(decision==='reviewed_no_send'?result.preview.trim().length>0&&result.preview.length<=(channel==='sms'?320:1500):result.preview==='');
         });
+      }else if(kind==='reminder_preference'){
+        const house=households.find(row=>row.id===data.householdId);
+        if(!house||!Object.hasOwn(choices,preference)||!Object.hasOwn(channels,String(data.channel)))return;
+        await store.create(input,saved=>saved.kind==='reminder_preference'&&saved.status==='recorded'&&saved.tenantId===house.tenantId&&
+          saved.data?.householdId===house.id&&saved.data?.channel===data.channel&&saved.data?.preference===preference&&
+          saved.data?.source===data.source&&typeof saved.data?.preferenceRevision==='number'&&
+          Number.isSafeInteger(saved.data.preferenceRevision)&&saved.data.preferenceRevision>0);
+        setPreference('');
       }else await store.create(input);
       node.reset();
     }catch{}
@@ -72,16 +80,17 @@ export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:b
     </details>}
     {canWrite&&households.length>0&&<details><summary>Record household preference</summary>
       <form aria-label="Record contact preference" style={style.grid} onSubmit={event=>void submit(event,'reminder_preference')}>
-        <label style={style.label}>Preference household<select name="household" style={style.input} required defaultValue="">
+        <label style={style.label}>Preference household<select name="household" style={style.input} required defaultValue="" disabled={store.working} onChange={()=>setPreference('')}>
           <option value="">Choose a household</option>{households.map(house=><option key={house.id} value={house.id}>{house.title}</option>)}</select></label>
-        <label style={style.label}>Contact channel<select name="channel" style={style.input}>
+        <label style={style.label}>Contact channel<select name="channel" style={style.input} disabled={store.working} onChange={()=>setPreference('')}>
           {Object.entries(channels).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
-        <label style={style.label}>Recorded preference<select style={style.input} value={preference} onChange={event=>setPreference(event.target.value)}>
+        <label style={style.label}>Recorded preference<select style={style.input} value={preference} required disabled={store.working} onChange={event=>setPreference(event.target.value)}>
+          <option value="">Choose the recorded preference</option>
           {Object.entries(choices).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
-        {preference!=='unknown'&&<label style={style.label}>Preference source<select name="source" style={style.input} required defaultValue="">
+        {preference&&preference!=='unknown'&&<label style={style.label}>Preference source<select key={preference} name="source" style={style.input} required defaultValue="" disabled={store.working}>
           <option value="">Choose the observed source</option><option value="in_person">In person</option><option value="written_record">Written record</option>
         </select></label>}
-        <button style={buttonStyles.secondary} disabled={!writeReady}>Record preference</button>
+        <button style={buttonStyles.secondary} disabled={!writeReady||store.working||!preference}>Record preference</button>
       </form>
       {prefs.length>0&&<details><summary>Preference history</summary><ul>{prefs.map(item=><li key={item.id}>
         {households.find(row=>row.id===item.data.householdId)?.title??'Household'} · {channels[String(item.data.channel)]} · {choices[String(item.data.preference)]} · version {item.data.preferenceRevision}</li>)}</ul></details>}
