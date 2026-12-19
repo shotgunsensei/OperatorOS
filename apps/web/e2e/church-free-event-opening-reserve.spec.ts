@@ -23,7 +23,8 @@ test('Phone event manager explicitly assigns a qualified reserve and reopens the
     eventStartsAt:'2027-12-05T15:00:00Z',eventEndsAt:'2027-12-05T16:00:00Z',seats:20,limit:20,room:'Event room',
     openingDuty:'Opening duty',coverageId:'duty',coverageVersion:3,deskPlan:'alternate-desk-verified'};
   const digest='b'.repeat(64),receipt={id:'internal-release',checks,recordedAt:'2027-12-05T14:00:00Z'};
-  const replacementReceipt={id:'reserve-receipt',newCoverageVersion:4,coverageReceiptId:'coverage-history'};
+  const replacementReceipt={id:'reserve-receipt',releaseId:receipt.id,previousCoverageVersion:3,newCoverageVersion:4,
+    coverageReceiptId:'coverage-history',openingDuty:'Opening duty',resultState:'assigned-awaiting-confirmation',recordedAt:'2027-12-05T14:10:00Z'};
   let releases=0, latestMode:'wrong-event'|'older-revision'|'current'='wrong-event';
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
@@ -42,12 +43,12 @@ test('Phone event manager explicitly assigns a qualified reserve and reopens the
     const target=path+'/free-events-readiness/event';
     if(url.pathname===target+'/reserve/review'){
       expect(method).toBe('POST');expect(route.request().postDataJSON()).toEqual(expected);
-      return route.fulfill({json:{review:{...checks,releaseId:receipt.id,candidateLabel:'Synthetic reserve',qualificationCode:'EVENT-DESK',digest}}});
+      return route.fulfill({json:{review:{...checks,releaseId:receipt.id,candidateId:'reserve',candidateVersion:5,candidateLabel:'Synthetic reserve',qualificationCode:'EVENT-DESK',resultState:'assigned-awaiting-confirmation',digest}}});
     }
     if(url.pathname===target+'/reserve/confirm'){
       expect(method).toBe('POST');expect(route.request().postDataJSON()).toEqual({...expected,expectedDigest:digest,confirmed:true});
       releases++;
-      return route.fulfill({json:{receipt:replacementReceipt},status:201});
+      return route.fulfill({json:{receipt:{...replacementReceipt,releaseId:'another-release'}},status:201});
     }
     if(url.pathname===target+'/latest'){
       expect(method).toBe('GET');
@@ -89,8 +90,10 @@ test('Phone event manager explicitly assigns a qualified reserve and reopens the
   await expect(confirm).toBeDisabled();
   await review.getByRole('checkbox').check();
   await confirm.click();
-  await expect(page.getByText(/Reserve assignment recorded.*reserve-receipt/)).toBeVisible();
-  await expect(page.getByText(/Earlier readiness is no longer current.*internal-release/)).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm the reserve assignment. Check the latest recorded release');
+  await expect(page.getByText(/Reserve assignment recorded/)).toHaveCount(0);
+  await expect(confirm).toHaveCount(0);
+  await expect(form).toHaveCount(0);
   await page.getByRole('button',{name:'Check latest internal release',exact:true}).click();
   await expect(page.getByText(/Reserve assignment recorded.*reserve-receipt/)).toBeVisible();
   await expect(page.getByText('The opening duty changed.',{exact:true})).toBeVisible();
