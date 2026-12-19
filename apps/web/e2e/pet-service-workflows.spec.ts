@@ -1152,7 +1152,17 @@ test('pet manager approves an exact-cent internal invoice and downloads only bil
   await form.getByLabel('Billing description').fill('Private training');
   await form.getByLabel('Units').fill('3');
   await form.getByLabel('Unit price in USD').fill('10.05');
-  await form.getByLabel('Discount in USD (optional)').fill('0.17');
+  const discount=form.getByLabel('Discount in USD (optional)');
+  const preview=form.getByRole('region',{name:'Draft totals preview'});
+  await discount.fill('0.17');
+  await expect(preview).toContainText('Subtotal $30.15',{timeout:3500});
+  await expect(preview).toContainText('Discount $0.17');
+  await expect(preview).toContainText('Total before any applicable tax: $29.98');
+  await discount.fill('30.15');
+  await expect(preview).not.toContainText('$29.98');
+  await discount.fill('0.17');
+  await expect(preview).toContainText('$29.98');
+  expect(records.filter(item=>item.kind==='visit_invoice')).toHaveLength(0);
   await form.getByRole('button',{name:'Create invoice draft'}).click();
   const record=desk.getByRole('article',{name:'Moss invoice 1'});
   await expect(record.getByText('Draft for internal review')).toBeVisible();
