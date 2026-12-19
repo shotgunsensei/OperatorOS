@@ -63,6 +63,9 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
 }){
   const [evidence,setCheck]=useState<{basis:string;checklist:Checklist}>(),[failure,setFailure]=useState(''),[revision,setRevision]=useState(0);
   const [exporting,setExporting]=useState(false);
+  const [blockerView,setBlockerView]=useState<{scope:string;kind:Kind|'all'}>();
+  const blockerScope=JSON.stringify([tenantId,projectId]);
+  const blockerKind=blockerView?.scope===blockerScope?blockerView.kind:'all';
   const exportLock=useRef(false),activeBasis=useRef<string|null>(null);
   const basis=JSON.stringify([tenantId,projectId,projectVersion,recordsRevision,revision,canWrite]);
   useLayoutEffect(()=>{activeBasis.current=basis;return ()=>{activeBasis.current=null;};},[basis]);
@@ -84,6 +87,9 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
     return ()=>ctrl.abort();
   },[tenantId,projectId,projectVersion,basis,readinessUrl]);
   const check=evidence?.basis===basis&&getActiveTenantId()===tenantId?evidence.checklist:undefined;
+  const blockers=check?.requirements.filter(r=>r.state==='blocked')??[];
+  const filterKinds=(Object.keys(names) as Kind[]).filter(kind=>kind===blockerKind||blockers.some(row=>row.kind===kind));
+  const visibleBlockers=blockerKind==='all'?blockers:blockers.filter(row=>row.kind===blockerKind);
   async function downloadBlockers(){
     if(!canWrite||!check?.counts.blocked||exportLock.current||getActiveTenantId()!==tenantId)return;
     const current=()=>activeBasis.current===basis&&getActiveTenantId()===tenantId;
@@ -138,7 +144,20 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
       {canWrite&&check.counts.blocked>0&&<button type="button" style={buttonStyles.secondary}
         disabled={exporting} onClick={()=>void downloadBlockers()}>Download field blocker handoff</button>}
       {check.packetReady?<p>The exact source is ready for a manager to review and attest below. No sign-off or external approval was added by this check.</p>:
-        show(check.requirements.filter(r=>r.state==='blocked'))}
+        <>
+          {(filterKinds.length>1||blockerKind!=='all')&&<label>
+            Filter closeout blockers <select value={blockerKind} onChange={event=>{
+              const kind=event.currentTarget.value as Kind|'all';
+              if(kind==='all'||filterKinds.includes(kind))setBlockerView({scope:blockerScope,kind});
+            }}>
+              <option value="all">All blockers</option>
+              {filterKinds.map(kind=><option key={kind} value={kind}>{names[kind]}</option>)}
+            </select>
+          </label>}
+          {blockerKind!=='all'&&<p role="status">Showing {visibleBlockers.length} of {blockers.length} blockers{canWrite?' · Handoff includes all blockers':''}.</p>}
+          {visibleBlockers.length>0?show(visibleBlockers):
+            blockers.length>0&&<p>No blockers match this filter. Choose All blockers to see the rest.</p>}
+        </>}
       {check.counts.ready>0&&<details><summary>Ready internal requirements</summary>{show(check.requirements.filter(r=>r.state==='ready'))}</details>}
     </>}
   </section>;
