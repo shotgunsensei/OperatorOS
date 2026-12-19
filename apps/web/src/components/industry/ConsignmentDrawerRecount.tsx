@@ -24,14 +24,17 @@ function validView(result:Review,closeId:string,closeVersion:number){
      r.differenceFromSealedCount===r.recountedCents-result.sealedCents&&r.differenceFromExpected===r.recountedCents-result.expectedCents&&
      r.comparison===(r.differenceFromSealedCount===0?'matches_sealed_count':'differs_from_sealed_count'));
 }
+function sameBasis(row:Review,basis:Review){
+ return row.closeId===basis.closeId&&row.closeVersion===basis.closeVersion&&row.reviewId===basis.reviewId&&
+   row.receiptDigest===basis.receiptDigest&&row.expectedCents===basis.expectedCents&&row.sealedCents===basis.sealedCents;
+}
 function matchesAttempt(row:Review,attempt:Attempt){
- return row.reviewId===attempt.basis.reviewId&&row.receiptDigest===attempt.basis.receiptDigest&&
-   row.expectedCents===attempt.basis.expectedCents&&row.sealedCents===attempt.basis.sealedCents&&
-   row.receipt?.reference===attempt.reference&&row.receipt.recountedCents===attempt.recountedCents;
+ return sameBasis(row,attempt.basis)&&row.receipt?.reference===attempt.reference&&row.receipt.recountedCents===attempt.recountedCents;
 }
 export default function ConsignmentDrawerRecount({tenantId,closeId,closeVersion,canEdit}:{tenantId:string;closeId:string;closeVersion:number;canEdit:boolean}){
  const [state,setState]=useState<Review|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const [count,setCount]=useState(''),[reviewed,setReviewed]=useState(false),[uncertain,setUncertain]=useState<Attempt|null>(null);
+ const [notSaved,setNotSaved]=useState(false);
  const request=useRef<AbortController|null>(null);
  useEffect(()=>()=>request.current?.abort(),[]);
  function useAmount(amount:string){setCount(amount);setReviewed(false);}
@@ -45,7 +48,7 @@ export default function ConsignmentDrawerRecount({tenantId,closeId,closeVersion,
    }
    const sent=fields&&state&&entered!==null?{basis:state,recountedCents:entered,reference}:null;
    const expected=sent??uncertain;
-   const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
+   const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');setNotSaved(false);
    if(!sent){setState(null);useAmount('');}
    let explicitRefusal=false;
    try{
@@ -63,7 +66,11 @@ export default function ConsignmentDrawerRecount({tenantId,closeId,closeVersion,
        throw new Error(typeof result?.error==='string'?result.error:'Could not load drawer recount.');
      }
      if(!validView(result,closeId,closeVersion))throw new Error('This evidence does not match this sealed drawer.');
-     if(expected&&!matchesAttempt(result,expected))throw new Error('The original recount could not be verified from the current evidence.');
+     if(expected&&!matchesAttempt(result,expected)){
+       const eligibleForRecount=!sent&&canEdit&&result.canRecord&&result.receipt===null&&sameBasis(result,expected.basis);
+       if(!eligibleForRecount)throw new Error('The original recount could not be verified from the current evidence.');
+       setNotSaved(true);
+     }
      setUncertain(null);useAmount('');setState(result);
    }catch(e){
      if(!ctl.signal.aborted){
@@ -81,6 +88,7 @@ export default function ConsignmentDrawerRecount({tenantId,closeId,closeVersion,
    <button type="button" style={buttonStyles.secondary} onClick={()=>void load()} disabled={busy}>
      {uncertain?'Check original recount':'Load independent recount'}</button>
    {error&&<p role="alert">{error}</p>}
+   {notSaved&&<p role="status">No saved recount is visible for this unchanged sealed drawer. Recheck the physical cash and evidence before submitting a new recount.</p>}
    {state?.receipt?<section aria-label="Independent recount receipt" style={pane}>
      <p role="status">{state.receipt.comparison==='matches_sealed_count'?'Matches sealed physical count':'Differs from sealed physical count'} · Recounted {money(state.receipt.recountedCents)}</p>
      <p>Compared with sealed count: {money(state.receipt.differenceFromSealedCount)} · Compared with expected drawer: {money(state.receipt.differenceFromExpected)}.</p>

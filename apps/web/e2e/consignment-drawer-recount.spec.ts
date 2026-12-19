@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-for(const example of [{count:4224,sealedDelta:'$0.04',expectedDelta:'-$0.02',note:'The independent recount still differs from expected cash.'},{count:4226,sealedDelta:'$0.06',expectedDelta:'$0.00',note:'The independent recount reached expected cash. The original variance remains on record.'}]){
+for(const example of [{count:4224,sealedDelta:'$0.04',expectedDelta:'-$0.02',note:'The independent recount still differs from expected cash.'},{count:4226,sealedDelta:'$0.06',expectedDelta:'$0.00',note:'The independent recount reached expected cash. The original variance remains on record.'},{count:4227,sealedDelta:'$0.07',expectedDelta:'$0.01',note:'The independent recount still differs from expected cash.'}]){
 test('independent manager records exact recount and retains original variance on phone '+example.count,async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:[
@@ -14,7 +14,7 @@ test('independent manager records exact recount and retains original variance on
  const js=built.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
  const css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.text;
  let saved=false,posts=0,unverified=false,wrongClose=false;
- const recover=example.count===4226;
+ const recover=example.count===4226, noCommit=example.count===4227;
  const ref='00000000-0000-4000-8000-000000000003';
  await page.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.origin!=='https://desk.invalid')return route.abort();
@@ -24,7 +24,9 @@ test('independent manager records exact recount and retains original variance on
   if(unverified)return route.fulfill({status:404,json:{error:'This recount could not be verified.'}});
   if(route.request().method()==='POST'){
    expect(route.request().postDataJSON()).toMatchObject({reference:ref,receiptDigest:'a'.repeat(64),reviewId:'00000000-0000-4000-8000-000000000005',
-      closeVersion:1,recountedCents:example.count,reviewed:true});saved=true;posts++;
+      closeVersion:1,recountedCents:example.count,reviewed:true});
+   posts++;if(noCommit&&posts===1)return route.abort('connectionreset');
+   saved=true;
   }
   const wrong=wrongClose||(recover&&route.request().method()==='POST');
   return route.fulfill({json:{closeId:wrong?'different-drawer':'fixture-close',closeVersion:1,reviewId:'00000000-0000-4000-8000-000000000005',receiptDigest:'a'.repeat(64),expectedCents:4226,sealedCents:4220,
@@ -43,7 +45,7 @@ test('independent manager records exact recount and retains original variance on
  wrongClose=false;
  await page.getByRole('button',{name:'Load independent recount'}).click();
  const count=page.getByLabel('Physical recount in USD');
- if(recover)await count.fill((example.count/100).toFixed(2));
+ if(recover||noCommit)await count.fill((example.count/100).toFixed(2));
  else{
   await page.getByText('Count bills and coins',{exact:true}).click();
   await page.getByLabel('$20 bills',{exact:true}).fill('2');
@@ -58,12 +60,30 @@ test('independent manager records exact recount and retains original variance on
  await expect(page.getByLabel('Independent recount receipt')).toHaveCount(0);
  await page.getByLabel('Opaque evidence UUID').fill(ref);
  await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Seal independent recount'}).click();
- if(recover){
+ if(recover||noCommit){
   await expect(page.getByRole('alert')).toContainText('Check the original recount');
   await expect(page.getByLabel('Independent recount receipt')).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Seal independent recount'})).toHaveCount(0);
   expect(posts).toBe(1);
+  if(noCommit){
+   wrongClose=true;
+   await page.getByRole('button',{name:'Check original recount'}).click();
+   await expect(page.getByRole('alert')).toContainText('Check the original recount');
+   await expect(page.getByRole('button',{name:'Seal independent recount'})).toHaveCount(0);
+   wrongClose=false;
+  }
   await page.getByRole('button',{name:'Check original recount'}).click();
+  if(noCommit){
+   await expect(page.getByRole('status')).toContainText('No saved recount is visible for this unchanged sealed drawer.',{timeout:3500});
+   expect(posts).toBe(1);
+   await expect(count).toHaveValue('');
+   await expect(page.getByLabel('Opaque evidence UUID')).toHaveValue('');
+   await expect(page.getByRole('checkbox')).not.toBeChecked();
+   await count.fill('42.27');
+   await page.getByLabel('Opaque evidence UUID').fill(ref);
+   await page.getByRole('checkbox').check();
+   await page.getByRole('button',{name:'Seal independent recount'}).click();
+  }
  }
  await expect(page.getByRole('status')).toContainText('Differs from sealed physical count');
  await expect(page.getByLabel('Independent recount receipt')).toContainText(example.note);
@@ -79,7 +99,7 @@ test('independent manager records exact recount and retains original variance on
  unverified=false;
  await page.getByRole('button',{name:'Load independent recount'}).click();
  await expect(page.getByLabel('Independent recount receipt')).toContainText(ref);
- expect(posts).toBe(1);
+ expect(posts).toBe(noCommit?2:1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 }
