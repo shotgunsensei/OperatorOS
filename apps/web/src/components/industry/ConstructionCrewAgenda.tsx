@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -10,6 +10,12 @@ type Agenda={date:string;appointments:Row[];unverified:number};
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const instant=(value:unknown):value is string=>typeof value==='string'&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 const stamp=(value:string)=>value.slice(0,16).replace('T',' ');
+const validDate=(value:string)=>/^(20[0-9]{2})-[0-9]{2}-[0-9]{2}$/.test(value)&&instant(value+'T00:00:00.000Z');
+function adjacentDate(value:string,offset:-1|1){
+  if(!validDate(value))return '';
+  const result=new Date(Date.parse(value+'T00:00:00.000Z')+offset*86_400_000).toISOString().slice(0,10);
+  return validDate(result)?result:'';
+}
 const searchText=(value:string)=>value.normalize('NFKC').toLowerCase().trim();
 function provenAgenda(value:unknown,date:string):value is Agenda{
   if(!value||typeof value!=='object')return false;
@@ -74,13 +80,16 @@ function CrewAgenda({tenantId}:{tenantId:string}){
   const active=useRef<AbortController|null>(null);
   const [exporting,setExporting]=useState(false);
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
-  async function load(event:FormEvent){
-    event.preventDefault();
-    if(active.current)return;
+  function selectDate(next:string){
+    setDate(next);setAgenda(undefined);setError('');setReviewOnly(false);setQuery('');clearShift();
+  }
+  async function load(next:string){
+    if(active.current||!validDate(next))return;
+    if(next!==date)selectDate(next);
     const controller=new AbortController();
     active.current=controller;setWorking(true);setError('');setAgenda(undefined);
     try{
-      const result=await readAgenda(tenantId,date,controller.signal);
+      const result=await readAgenda(tenantId,next,controller.signal);
       if(!controller.signal.aborted)setAgenda(result);
     }catch(err){if(!controller.signal.aborted)setError(err instanceof Error?err.message:'Could not load the crew agenda.');}
     finally{if(active.current===controller){active.current=null;setWorking(false);}}
@@ -108,13 +117,20 @@ function CrewAgenda({tenantId}:{tenantId:string}){
       if(!controller.signal.aborted){setAgenda(undefined);setError(err instanceof Error?err.message:'Could not verify the crew handoff.');}
     }finally{if(active.current===controller){active.current=null;setExporting(false);}}
   }
+  const previous=adjacentDate(date,-1),next=adjacentDate(date,1);
   return <section aria-label="Crew across jobs" style={panel}>
     <h3>Crew across jobs</h3>
     <p>Review saved crew appointments for one UTC day, including shifts that started the day before. Blocked work stays visible; this does not confirm availability or change an appointment.</p>
-    <form onSubmit={load} style={{display:'grid',gap:space.sm,justifyItems:'start'}}>
+    <form onSubmit={event=>{event.preventDefault();void load(date);}} style={{display:'grid',gap:space.sm,justifyItems:'start'}}>
       <label>Crew date (UTC) <input type="date" min="2000-01-01" max="2099-12-31" value={date} required disabled={working||exporting}
-        onChange={event=>{setDate(event.currentTarget.value);setAgenda(undefined);setError('');setReviewOnly(false);setQuery('');clearShift();}}/></label>
+        onChange={event=>selectDate(event.currentTarget.value)}/></label>
       <button type="submit" style={buttonStyles.secondary} disabled={working||exporting||!date}>{working?'Loading crew agenda…':'Load crew agenda'}</button>
+      <div style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||exporting||!previous}
+          onClick={()=>void load(previous)}>Load previous UTC day</button>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||exporting||!next}
+          onClick={()=>void load(next)}>Load next UTC day</button>
+      </div>
     </form>
     {error&&<p role="alert">{error}</p>}
     {agenda&&<div aria-live="polite">
