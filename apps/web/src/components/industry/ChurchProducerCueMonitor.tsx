@@ -1,6 +1,7 @@
 'use client';
-import { useEffect,useState } from 'react';
+import { useEffect,useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import {buttonStyles} from '@/lib/design-tokens';
 
 const reasons={'technical-check':'Technical check','crew-not-ready':'Crew not ready','safety-check':'Safety check'} as const;
 type Hold={cueId:string;cueRevision:number;reason:keyof typeof reasons;recordedAt:string};
@@ -43,6 +44,7 @@ function continuous(previous:MonitorBasis|null,next:MonitorBasis){
 export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tenantId:string;serviceId:string;exit:()=>void}){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null),[recent,setRecent]=useState<string|null>(null);
   const [phase,setPhase]=useState<Phase>('checking');
+  const checkNow=useRef<(()=>void)|null>(null);
   useEffect(()=>{
     let disposed=false,revoked=false;
     let lastBasis:MonitorBasis|null=null;
@@ -95,12 +97,17 @@ export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tena
       if(document.hidden||!navigator.onLine){disconnected();return;}
       disconnected();void poll();
     }
+    checkNow.current=()=>{
+      if(disposed||revoked||controller)return;
+      if(document.hidden||!navigator.onLine){disconnected();return;}
+      stop();setSnapshot(null);setPhase('checking');void poll();
+    };
     function changed(event:StorageEvent){if(event.key==='activeTenantId')unavailable();}
     window.addEventListener('online',reconnect);window.addEventListener('offline',reconnect);
     document.addEventListener('visibilitychange',reconnect);window.addEventListener('storage',changed);
     if(!navigator.onLine||document.hidden)disconnected();else void poll();
     return ()=>{
-      disposed=true;stop();
+      disposed=true;checkNow.current=null;stop();
       window.removeEventListener('online',reconnect);window.removeEventListener('offline',reconnect);
       document.removeEventListener('visibilitychange',reconnect);window.removeEventListener('storage',changed);
     };
@@ -122,6 +129,10 @@ export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tena
       </section>:snapshot.held&&<p>Hold details could not be verified. This cue remains held.</p>}
       {snapshot.next?<><h3>Next: {snapshot.next.title}</h3><p>Cue v{snapshot.next.revision}</p></>:<p>No next queued cue.</p>}
     </div>}
-    <button type="button" onClick={exit}>Close monitor</button>
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+      <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={phase==='checking'||phase==='unavailable'}
+        onClick={()=>checkNow.current?.()}>Check cue status now</button>
+      <button type="button" style={{...buttonStyles.secondary,minHeight:44}} onClick={exit}>Close monitor</button>
+    </div>
   </section>;
 }

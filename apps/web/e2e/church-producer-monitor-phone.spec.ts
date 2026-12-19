@@ -68,7 +68,10 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   await expect(monitor.locator('time')).toHaveAttribute('datetime',first);
   await expect(monitor.getByRole('heading',{name:/^(Now|Next):/})).toHaveCount(0);
   mode='reconnected';
-  await page.clock.fastForward(3600);
+  const recheck=monitor.getByRole('button',{name:'Check cue status now',exact:true});
+  await recheck.focus({timeout:2500});
+  await recheck.press('Enter');
+  await expect.poll(()=>monitorReads).toBe(3);
   await expect(monitor.getByRole('heading',{name:'Now: Reading cue',exact:true})).toBeVisible();
   await expect(monitor).toContainText('Cue v3 · Held');
   await expect(monitor.locator('time').first()).toHaveAttribute('datetime',later);
@@ -105,6 +108,7 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   await expect(monitor.getByRole('status')).toContainText('No active cue or current monitor access');
   await expect(monitor.locator('time')).toHaveCount(0);
   await expect(monitor.getByRole('heading',{name:/^(Now|Next):/})).toHaveCount(0);
+  await expect(recheck).toBeDisabled();
   await page.clock.fastForward(10_000);
   expect(monitorReads).toBe(10); // definitive denial stops polling
   expect(writes).toEqual([]);
