@@ -1396,6 +1396,17 @@ async function verifyPickupReview(page:Page,variant:'normal'|'wrong-case'|'wrong
   await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).toHaveCount(0);
   await expect(seal.getByText('2 cases selected · 1 hidden by filters')).toBeVisible();
   await attestation.check();
+  await seal.getByRole('button',{name:'Remove WINDOW-CHAIR from review',exact:true}).click({timeout:2300});
+  await expect(tag).toBeFocused();
+  await expect(seal.getByLabel('Pickup evidence')).toHaveValue('needs-evidence');
+  await expect(seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'})).toBeChecked();
+  await expect(attestation).not.toBeChecked();
+  await expect(sealButton).toBeDisabled();
+  await expect(seal.getByLabel('Work-list evidence reference')).toHaveValue('DRAFT-EXACT-SET');
+  await seal.getByRole('button',{name:'Clear pickup filters'}).click();
+  await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).not.toBeChecked();
+  await seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'}).check();
+  await attestation.check();
   await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).uncheck();
   await expect(attestation).not.toBeChecked();
   await expect(sealButton).toBeDisabled();
