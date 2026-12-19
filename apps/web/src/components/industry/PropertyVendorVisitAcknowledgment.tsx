@@ -32,6 +32,7 @@ export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tena
   const target=event&&detail?.current;
   if(event&&(!target||detail?.acknowledgment||new FormData(event.currentTarget).get('internal')!=='on'))return;
   const c=new AbortController();active.current=c;setBusy(true);setError('');setOtherRequest(false);
+  if(!event)setDetail(null);
   async function send<T>(proposal?:Window,id?:string):Promise<T>{
    if(getActiveTenantId()!==tenantId)throw 403;
    const response=await fetch(base+(proposal?'/'+id:''),{
@@ -92,6 +93,7 @@ export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tena
  }
  return <section aria-label="My proposed visit window" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   <div><button type="button" disabled={busy} onClick={()=>void run()}>Load proposed visit window</button></div>
+  {busy&&!detail&&<p role="status">Checking the current proposed window…</p>}
   {error&&<p role="alert">{error}</p>}{detail&&!detail.current&&<p>No current future visit window is available.</p>}
   {detail?.current&&<p>Version {detail.current.revision}: {detail.current.localStart} to {detail.current.localEnd} ({detail.current.zone}). Internal coordination only.</p>}
   {detail?.current&&!detail.acknowledgment&&<form key={detail.current.proposalHash} onSubmit={event=>void run(event)}>

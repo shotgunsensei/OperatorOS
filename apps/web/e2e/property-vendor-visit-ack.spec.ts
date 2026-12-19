@@ -20,6 +20,7 @@ for(const mode of ['absent','saved','other','changed'] as const)test('390px vend
  let attempts=0;
  let priorPath='';
  let reads=0;
+ let releaseRead:(()=>void)|undefined;
  let stored:{id:string;proposalHash:string;receiptHash:string;recordedAt:string}|null=null;
  await context.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
@@ -29,6 +30,7 @@ for(const mode of ['absent','saved','other','changed'] as const)test('390px vend
   expect(req.headers()['x-tenant-id']).toBe(tenant);
   if(req.method()==='GET'&&url.pathname===path){
    reads++;
+   if(mode==='saved'&&reads===2)await new Promise<void>(release=>{releaseRead=release;});
    if(mode==='changed'&&attempts>0)return route.fulfill({json:{current:{...current,proposalHash:'c'.repeat(64),revision:2},acknowledgment:null}});
    return route.fulfill({json:{current,acknowledgment:stored}});
   }
@@ -53,7 +55,20 @@ for(const mode of ['absent','saved','other','changed'] as const)test('390px vend
  const ack=page.getByRole('button',{name:'Acknowledge visit window'});
  const check=page.getByRole('checkbox',{name:/I acknowledge this exact/});
  await expect(ack).toHaveCount(0);
- await load.click();await check.check();await ack.click();
+ await load.click();await check.check();
+ if(mode==='saved'){
+  await load.click();
+  try{
+   await expect.poll(()=>!!releaseRead).toBe(true);
+   await expect(page.getByRole('status')).toContainText('Checking the current proposed window');
+   await expect(page.getByText(/Version 1/)).toHaveCount(0);
+   await expect(ack).toHaveCount(0);
+  }finally{releaseRead?.();}
+  await expect(check).toBeVisible();
+  await expect(check).not.toBeChecked();
+  await check.check();
+ }
+ await ack.click();
  await expect(page.getByRole('alert')).toContainText('The window changed');
  await expect(ack).toHaveCount(0);
  stale=false;
@@ -74,7 +89,7 @@ for(const mode of ['absent','saved','other','changed'] as const)test('390px vend
   await expect(page.getByText(/Visit window acknowledgment saved/)).toHaveCount(0);
  }
  await expect(ack).toHaveCount(0);
- expect(reads).toBe(3);
+ expect(reads).toBe(mode==='saved'?4:3);
  expect(attempts).toBe(mode==='absent'?2:1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
