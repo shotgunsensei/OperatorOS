@@ -12,6 +12,7 @@ type Checks={eventId:string;eventVersion:number;eventTitle:string;campus:string;
   reservationId:string;reservationVersion:number;serviceId:string;serviceVersion:number};
 type Preview={checks:Checks;digest:string};
 type Latest={id:string;checks:Checks;recordedAt:string;plan?:Plan};
+type OpeningReview={evidence:Preview;plan:Plan};
 function matchesOpeningPlan(checks:Checks|undefined, eventId:string, plan:Plan){
   return Boolean(checks&&checks.eventId===eventId&&checks.eventVersion===plan.eventVersion&&
     checks.reservationId===plan.roomReservationId&&checks.reservationVersion===plan.roomReservationVersion&&
@@ -22,6 +23,12 @@ function matchesOpeningPlan(checks:Checks|undefined, eventId:string, plan:Plan){
 }
 function sameReviewedFacts(review:Checks,saved:Checks){
   return Object.entries(review).every(([field,value])=>saved[field as keyof Checks]===value);
+}
+function matchesOpeningReceipt(receipt:Latest|undefined,eventId:string,draft:OpeningReview){
+  const plan=receipt?.plan;
+  return Boolean(receipt&&typeof receipt.id==='string'&&receipt.id.trim()&&Number.isFinite(Date.parse(receipt.recordedAt))&&
+    matchesOpeningPlan(receipt.checks,eventId,draft.plan)&&sameReviewedFacts(draft.evidence.checks,receipt.checks)&&
+    plan&&Object.entries(draft.plan).every(([field,value])=>plan[field as keyof Plan]===value));
 }
 type ReservePlan={releaseId:string;coverageVersion:number;candidateId:string;candidateVersion:number;reportedUnavailable:true;adultReserveVerified:true};
 type ReserveReview={eventId:string;releaseId:string;coverageId:string;coverageVersion:number;candidateId:string;candidateVersion:number;candidateLabel:string;qualificationCode:string;
@@ -40,12 +47,14 @@ const base='/api/modules/church-ops/industry-operations/free-events-readiness';
 export default function ChurchFreeEventReadiness({tenantId,event,records,disabled}:{
   tenantId:string;event:IndustryRecord;records:readonly IndustryRecord[];disabled:boolean;
 }){
-  const [preview,setPreview]=useState<{evidence:Preview;plan:Plan}|null>(null);
+  const [preview,setPreview]=useState<OpeningReview|null>(null);
   const [latest,setLatest]=useState<{receipt:Latest;current:boolean;reason?:string;replacementReceipt?:ReserveReceipt|null}|null>(null);
   const [checked,setChecked]=useState(false),[working,setWorking]=useState(false),[error,setError]=useState('');
   const [reserveDraft,setReserveDraft]=useState<{plan:ReservePlan;review:ReserveReview}|null>(null);
   const [reserveChecked,setReserveChecked]=useState(false);
   const [needsReadback,setNeedsReadback]=useState(false);
+  const attemptedOpening=useRef<OpeningReview|null>(null);
+  const [canStartNew,setCanStartNew]=useState(false);
   const inFlight=useRef(false);
   const eventsRooms=records.filter(row=>row.kind==='resource_reservation'&&row.status==='approved'&&
     String(row.data.date)<=String(event.data.date)&&String(row.data.resetDate||row.data.date)>=String(event.data.date)&&
@@ -70,14 +79,28 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     finally{setWorking(false);inFlight.current=false;}
   }
   async function load(){
-    setLatest(null);setPreview(null);setChecked(false);setReserveDraft(null);setReserveChecked(false);
+    setLatest(null);setPreview(null);setChecked(false);setReserveDraft(null);setReserveChecked(false);setCanStartNew(false);
     const result=await api<{receipt:Latest|null;current:boolean;reason?:string;replacementReceipt?:ReserveReceipt|null}>('/latest');
-    if(result.receipt===null){setNeedsReadback(false);setError('There is no recorded readiness decision for this event.');return;}
+    const attempted=attemptedOpening.current;
+    if(result.receipt===null){
+      if(attempted){
+        setCanStartNew(true);
+        setError('The attempted release is not confirmed. No recorded readiness decision was found at this check.');
+      }else{
+        setNeedsReadback(false);setError('There is no recorded readiness decision for this event.');
+      }
+      return;
+    }
     const checks=result.receipt?.checks;
     if(checks?.eventId!==event.id||!Number.isSafeInteger(checks.eventVersion)||checks.eventVersion<1||checks.eventVersion>event.version)
       throw new Error('The readiness receipt did not match this event. Refresh the event before reviewing.');
     if(result.replacementReceipt&&!matchesReserveReceipt(result.replacementReceipt,result.receipt))
       throw new Error('The reserve receipt did not match this release. Check the latest recorded release again.');
+    if(attempted&&!matchesOpeningReceipt(result.receipt,event.id,attempted)){
+      setCanStartNew(true);
+      throw new Error('The latest receipt did not match the attempted release. No confirmation was shown or resubmitted.');
+    }
+    attemptedOpening.current=null;
     setLatest({...result,receipt:result.receipt,current:!result.replacementReceipt&&result.current===true&&checks.eventVersion===event.version});
     setNeedsReadback(false);
   }
@@ -106,13 +129,10 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     setPreview(null);setChecked(false);setLatest(null);
     try{
       const {receipt}=await api<{receipt:Latest}>('/release',{...preview.plan,expectedDigest:preview.evidence.digest,confirmed:true});
-      const savedPlan=receipt?.plan;
-      if(!receipt?.id||!Number.isFinite(Date.parse(receipt.recordedAt))||
-        !matchesOpeningPlan(receipt.checks,event.id,preview.plan)||!sameReviewedFacts(preview.evidence.checks,receipt.checks)||
-        !savedPlan||!Object.entries(preview.plan).every(([field,value])=>savedPlan[field as keyof Plan]===value))
-        throw new Error('Unmatched opening receipt');
+      if(!matchesOpeningReceipt(receipt,event.id,preview))throw new Error('Unmatched opening receipt');
       setLatest({receipt,current:true});
     }catch{
+      attemptedOpening.current=preview;
       setNeedsReadback(true);
       throw new Error('Could not confirm the internal release. Check the latest recorded release before trying again.');
     }
@@ -164,6 +184,12 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     <p>Review the approved venue and the confirmed adult opening duty for the entire event. This decision does not open registration, admit anyone, or send a message.</p>
     <button type="button" disabled={disabled||working} onClick={()=>void run(load)}>Check latest internal release</button>
     {error&&<p role="alert">{error}</p>}
+    {canStartNew&&<div>
+      <p>Starting over does not confirm the previous attempt. Review and confirm the opening evidence again before saving.</p>
+      <button type="button" disabled={disabled||working} onClick={()=>{
+        attemptedOpening.current=null;setCanStartNew(false);setNeedsReadback(false);setError('');
+      }}>Start a new readiness review</button>
+    </div>}
     {latest&&<section aria-label="Recorded internal event readiness">
       <p role="status">{latest.current?'Readiness verified at this check':'Earlier readiness is no longer current'} · Receipt {latest.receipt.id}</p>
       {evidence(latest.receipt.checks)}{latest.reason&&<p>{latest.reason}</p>}
