@@ -40,7 +40,7 @@ export function registerConsignmentStoreCredit(app:FastifyInstance,hasManagerAcc
    if(!code(account))return reply.code(400).send({error:'Use an opaque customer account code.'});
    const {tenantId}=actor(request);
    const result=await db.transaction(tx=>history(tx,tenantId,account),{isolationLevel:'repeatable read',accessMode:'read only'});
-   return result??reply.code(409).send({error:'Credit history requires reconciliation.'});
+   return result?{accountCode:account,...result}:reply.code(409).send({error:'Credit history requires reconciliation.'});
  });
  app.post(path,{preHandler:[...guards,requireTenantModuleWriteAccess],bodyLimit:1500},async(request,reply)=>{
    reply.header('Cache-Control','private, no-store');
@@ -69,6 +69,6 @@ export function registerConsignmentStoreCredit(app:FastifyInstance,hasManagerAcc
      return {replay:false,entry:record,entries:[...current.entries,record],balance:next.balance,revision:next.revision};
    });
    if(!result)return reply.code(409).send({error:'Credit changed, evidence was used, or the requested balance is unavailable. Reload before review.'});
-   return reply.code(result.replay?200:201).send(result);
+   return reply.code(result.replay?200:201).send({accountCode:account,...result});
  });
 }

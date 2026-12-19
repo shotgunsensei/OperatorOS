@@ -40,11 +40,14 @@ test('signed manager ledger preserves exact cents, history and tenant fencing un
     assert.doesNotMatch(hidden.body,/entries|balance|revision|CR-0123456789ABCDEF/);
     assert.equal((await call('POST',path,{...issue,customerEmail:'not-allowed@example.invalid'})).statusCode,400);
     const orig=await call('POST',path,issue);assert.equal(orig.statusCode,201,orig.body);
-    assert.equal((await call('POST',path,issue)).statusCode,200);
+    assert.equal(orig.json().accountCode,'CR-0123456789ABCDEF');
+    const replay=await call('POST',path,issue);assert.equal(replay.statusCode,200);
+    assert.equal(replay.json().accountCode,orig.json().accountCode);
+    assert.deepEqual(replay.json().entry,orig.json().entry);
     assert.equal((await call('POST',path,{...issue,cents:2500})).statusCode,409);
     assert.equal((await call('POST',path.replace('ABCDEF','000000'),issue)).statusCode,409);
     const foreign=await call('GET',path,undefined,outsider,outsider.currentTenantId);
-    assert.equal(foreign.statusCode,200,foreign.body);assert.deepEqual(foreign.json(),{entries:[],balance:0,revision:0});
+    assert.equal(foreign.statusCode,200,foreign.body);assert.deepEqual(foreign.json(),{accountCode:'CR-0123456789ABCDEF',entries:[],balance:0,revision:0});
     const debit={...issue,kind:'redeem',reason:'external_credit_use',cents:1401,revision:1,reference:ref(2)};
     const pair=await Promise.all([call('POST',path,debit),call('POST',path,{...debit,reference:ref(3)},reviewer)]);
     assert.deepEqual(pair.map(r=>r.statusCode).sort(),[201,409],pair.map(r=>r.body).join(' '));
@@ -55,6 +58,7 @@ test('signed manager ledger preserves exact cents, history and tenant fencing un
     const get=await call('GET',path);assert.equal(get.headers['cache-control'],'private, no-store');
     assert.deepEqual(get.json().entries.map((e:{delta:number})=>e.delta),[2501,-1401,1401]);
     assert.equal(get.json().balance,2501);
+    assert.equal(get.json().accountCode,'CR-0123456789ABCDEF');
     assert.equal((await call('PATCH',scope+'/'+entry.id,{expectedVersion:1,title:'Rewrite'})).statusCode,404);
     const native=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),eq(moduleWorkflowItems.moduleSlug,'consignment')));
     assert.deepEqual(native,[]);
