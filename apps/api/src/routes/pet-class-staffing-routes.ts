@@ -29,12 +29,12 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
     const {tenantId}=r.tenantContext, actorId=r.user.id;
     return db.transaction(async tx=>{
       await lock(tx,tenantId);
-      const [cls]=await tx.select({status:rows.status,data:rows.data,version:rows.version}).from(rows)
+      const [cls]=await tx.select({id:rows.id,status:rows.status,data:rows.data,version:rows.version}).from(rows)
         .where(and(petClassScope(tenantId,'industry_v1:group_class'),eq(rows.id,input.classId))).limit(1);
       if(!cls)return {status:404,body:missing};
       if(cls.version!==input.classVersion||cls.status!=='open')return {status:409,body:stale};
       const slot=exactStaffingClass(cls.data),write='action' in input;
-      const base={classVersion:cls.version};
+      const base={classId:cls.id,classVersion:cls.version};
       if(!slot)return write?{status:409,body:{error:'Publish a time-zoned class series before confirming its trainer.'}}:
         {status:200,body:{...base,state:'unverified_time'}};
       const [series]=await tx.select({id:rows.id}).from(rows).where(and(petClassScope(tenantId,'industry_v1:class_series'),

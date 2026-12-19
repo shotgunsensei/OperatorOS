@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
+import {matchesPetClassStaffingReceipt} from './pet-class-staffing-receipt';
 
 const endpoint='/api/modules/pet-service-manager/industry-operations/class-staffing';
 const states={
@@ -38,7 +39,10 @@ export function PetClassStaffing({tenantId,session,qualified,ready}:{
           ...(action==='replace'?{staffingId:view?.staffingId,reason:replacementReason}:{})})})}:{})});
       if(!res.ok)throw new Error('The staffing decision was not confirmed. Check the current class, worker qualification and schedule.');
       const next=await res.json() as View;
-      if(next?.classVersion!==session.version||!Object.hasOwn(states,next.state))throw new Error('Could not verify trainer staffing.');
+      const slot={...input,localDate:session.data.date,localTime:session.data.startTime,timeZone:session.data.timeZone};
+      const intent=action?{action,qualificationId:chosen?.id,priorStaffingId:view?.staffingId} as const:{action:'read'} as const;
+      if(!matchesPetClassStaffingReceipt(next,slot,intent))
+        throw new Error(action?'No staffing change could be confirmed. Check trainer staffing before trying again.':'Could not verify trainer staffing for this exact class.');
       if(!controller.signal.aborted&&getActiveTenantId()===tenantId){
         setView(next);setReplacing(false);setSelected('');
         if(action==='replace')setNotice('Trainer replaced. Seats, attendance and class time did not change.');

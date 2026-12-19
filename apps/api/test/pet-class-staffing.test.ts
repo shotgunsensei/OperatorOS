@@ -54,7 +54,8 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     check(await req('GET',url(first,999)),409);
     const initial=await req('GET',url(first));
     assert.equal(initial.headers['cache-control'],'private, no-store');
-    assert.equal(check(initial,200).state,'unconfirmed');
+    assert.deepEqual(check(initial,200),{...exact(first),state:'unconfirmed',staffingId:null,qualificationId:null,canReplace:false,
+      localDate:date,localTime:'09:00',timeZone:'America/New_York'});
     check(await confirm(first,worker.version+1),409);
     const legacy=await post('group_class','Synthetic legacy occurrence',{classLabel:'Synthetic legacy occurrence',date,startTime:'15:00',duration:30,capacity:1});
     assert.equal(check(await req('GET',url(legacy)),200).state,'unverified_time');
@@ -67,6 +68,7 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.deepEqual(race.map(x=>x.statusCode).sort(),[200,201]);
     const receipt=race[0].json();
     assert.equal(receipt.staffingId,race[1].json().staffingId);
+    assert.equal(receipt.classId,first.id);
     assert.equal(receipt.qualificationId,worker.id);
     assert.doesNotMatch(race[0].body,/workerId|email|household|trainerAccount/);
     const activation=(row:any)=>req('PATCH',ops+'/'+row.id,manager,{expectedVersion:row.version,status:'active'});
@@ -118,6 +120,7 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     assert.equal(successor.staffingId,replacements[1].json().staffingId);
     assert.notEqual(successor.staffingId,original.staffingId);
     assert.equal(successor.qualificationId,backup.id);
+    assert.equal(successor.classId,replacementClass.id);
     check(await native({...replace,reason:'schedule_change'}),409);
     check(await req('POST',endpoint,manager,{...exact(replacementClass),action:'release',staffingId:original.staffingId}),409);
     const [unchangedHandoff]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,replacementClass.id));
