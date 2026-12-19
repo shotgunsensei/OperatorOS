@@ -1,3 +1,8 @@
+## 2026-12-19 - Count Church giving cash and checks without recording a deposit
+
+- CH-17: The existing manager-only giving check optionally totals whole USD denomination quantities and one independently counted check amount before comparing them with the two giving categories. Changes invalidate the previous comparison, switching back requires a fresh counted total, and a one-cent discrepancy remains visible. There is no donor data, upload, storage, transfer, bookkeeping or deposit approval.
+- Cloud local: two denomination unit tests and four native proof contracts passed using `node --import tsx --test apps/web/test/church-giving-deposit-count.test.ts scripts/parity/industry-native-proof.test.mjs`. Scoped zero-warning lint, web TypeScript and diff passed. Extended existing hosted 390px manager-gated browser fixture; local Chromium unavailable. No database or deployment changes.
+
 ## 2026-12-19 - Compare Pet migration files against independent source totals
 
 - PET-16: Managers can enter the expected household, pet and opening-credit totals from their source report for the same batch. The phone-first desk compares them with the deduplicated local preview, identifies each difference, and withholds a matched result while blocked or incomplete rows remain. New files, clearing or changing workspace clear local comparison state. Neither the totals nor CSV are sent, stored, posted or used as import authorization.
