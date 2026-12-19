@@ -2,6 +2,7 @@
 import { useEffect,useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
+import {shortlistAssignmentReceiptId} from './church-shortlist-assignment-receipt';
 
 const base='/api/modules/church-ops/industry-operations/coverage-shortlist';
 function rosterWords(value:string){
@@ -74,11 +75,14 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
   });
   const assign=()=>void run(async()=>{
     if(!activeChoice||!adult)return;
-    const result=await request<{receiptId:string;state:string}>(tenantId,'/assign',{...basis,candidateId:activeChoice.candidateId,candidateVersion:activeChoice.candidateVersion,
-      digest:activeChoice.digest,confirmed:true,verifiedAdult:true});
-    if(result?.state!=='recorded-awaiting-volunteer-confirmation'||typeof result.receiptId!=='string'||!result.receiptId.trim())
-      throw Error('The assignment receipt could not be confirmed. Check the current role before submitting again.');
-    onAssigned(result.receiptId);
+    const intent={...basis,candidateId:activeChoice.candidateId,candidateVersion:activeChoice.candidateVersion,digest:activeChoice.digest};
+    const result=await request<unknown>(tenantId,'/assign',{...intent,confirmed:true,verifiedAdult:true});
+    const receiptId=shortlistAssignmentReceiptId(result,intent);
+    if(!receiptId){
+      setChosen(null);setResults(null);setAdult(false);
+      throw Error('The assignment receipt did not match this role and volunteer. Check the current role before submitting again.');
+    }
+    onAssigned(receiptId);
   });
   function option(person:IndustryRecord,checked:boolean){
     return <label key={person.id} style={{display:'block'}}>
