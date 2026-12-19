@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {reviewWarrantyServiceWindow} from './construction-warranty-service-window';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -42,13 +43,6 @@ const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'num
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
   outside_assigned_scope:'Outside assigned scope',scheduled_window_missed:'Scheduled visit window missed'};
 const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
-function timestamp(value:string){
-  const d=new Date(value), pad=(x:number)=>String(x).padStart(2,'0');
-  if(!Number.isFinite(d.getTime())||[d.getFullYear(),pad(d.getMonth()+1),pad(d.getDate())].join('-')+'T'+pad(d.getHours())+':'+pad(d.getMinutes())!==value)
-    throw new Error('Choose a valid local date and time.');
-  return d.toISOString();
-}
-
 export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved}:{
   tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;
 }){
@@ -164,8 +158,16 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     if(replacing&&(!previous?.canReplaceUnstarted||claimVersion===undefined||!canManage||!canWrite||
       !['reported','scheduled'].includes(claimStatus??'')||!f.get('confirmReplacement')||
       text(f,'technician')===previous.data.assigneeId||typeof previous.data.assigneeId!=='string'))return;
+    const window=reviewWarrantyServiceWindow(text(f,'start'),text(f,'end'));
+    if(!window.ok){
+      setMessage('');
+      setError(window.field==='start'?'Enter a valid local start for this service visit.':
+        'Enter a valid local end after the start, no more than 16 hours later.');
+      (target.elements.namedItem(window.field) as HTMLInputElement|null)?.focus();
+      return;
+    }
     void save(previous?'/'+previous.id+(replacing?'/replace-unstarted':'/reopen'):'','POST',()=>({assigneeId:text(f,'technician'),
-      startsAt:timestamp(text(f,'start')),endsAt:timestamp(text(f,'end')),workNote:text(f,'work'),...(previous?
+      startsAt:window.startsAt,endsAt:window.endsAt,workNote:text(f,'work'),...(previous?
         {expectedVersion:previous.version,reason:text(f,'reason')}:{}),
       ...(replacing?{expectedClaimVersion:claimVersion!,expectedAssigneeId:String(previous?.data.assigneeId)}:{}),
     }),replacing?'Replacement assigned. The original visit remains in history. No message was sent.':previous?'A new follow-up visit was assigned. The prior visit proof was preserved.':'Service visit assigned. No message was sent.',target);
