@@ -13,6 +13,7 @@ type Desk={asOf:string;through:string;groups:Group[];historical:{due:string;revi
 const status={triage_plan_recorded:'Internal triage plan recorded',exception_open:'Needs further follow-up'};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const today=()=>{const x=new Date();return [x.getFullYear(),String(x.getMonth()+1).padStart(2,'0'),String(x.getDate()).padStart(2,'0')].join('-');};
+const normalize=(value:string)=>value.normalize('NFKC').toLowerCase().trim();
 const currentTasks=(group:Group)=>(group.followThrough??[]).filter(task=>task.current);
 function handoffWitness(group:Group){
   // Match the exact review and active follow-through as well as the API's deadline digest.
@@ -46,6 +47,8 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
   const [visible,setVisible]=useState(false),[desk,setDesk]=useState<Desk>(),[selection,setSelection]=useState('');
   const [loading,setLoading]=useState(false),[working,setWorking]=useState(false),[seq,setSeq]=useState(0);
   const [error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [search,setSearch]=useState(''),[reviewState,setReviewState]=useState<'all'|'needs-review'|Review['decision']>('all');
+  const searchBox=useRef<HTMLInputElement>(null);
   const opened=useRef<HTMLDetailsElement>(null);
   const busy=useRef(false),pending=useRef<{key:string;id:string}>();
   const base='/api/modules/permit-warranty/deadline-collisions';
@@ -122,6 +125,13 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
     }catch(e){setError(e instanceof Error?e.message:'The exact response could not be resolved.');}
     finally{busy.current=false;setWorking(false);}
   }
+  const terms=normalize(search).split(/\s+/).filter(Boolean);
+  const filtersActive=terms.length>0||reviewState!=='all';
+  const visibleGroups=new Set((desk?.groups??[]).filter(group=>{
+    if(reviewState!=='all'&&(group.current?.decision??'needs-review')!==reviewState)return false;
+    const labels=normalize([group.due,...group.deadlines.flatMap(row=>[row.jobTitle,row.title])].join(' '));
+    return terms.every(term=>labels.includes(term));
+  }));
   return <details ref={opened} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}} onToggle={e=>setVisible(e.currentTarget.open)}>
     <summary>Inspection and warranty deadlines on the same date</summary>
     <p>Compare exact dates already recorded for open inspection corrections and warranty follow-up. A shared date does not prove a scheduling conflict, change a deadline, or indicate an authority result.</p>
@@ -130,7 +140,21 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
     {desk&&<>
       <p>Includes overdue dates and deadlines through {desk.through}.</p>
       {!desk.groups.length&&<p>No open inspection and warranty deadlines share a date in this view.</p>}
-      {desk.groups.map(g=><article key={g.due} style={{paddingTop:space.md}}>
+      {desk.groups.length>0&&<div style={{display:'grid',gap:space.sm,maxWidth:'38rem'}}>
+        <label style={{display:'grid'}}>Find deadline dates or jobs <input ref={searchBox} type="search" maxLength={120} value={search}
+          disabled={working} onChange={event=>setSearch(event.currentTarget.value)} style={{minHeight:44,minWidth:0}}/></label>
+        <label style={{display:'grid'}}>Deadline review state <select value={reviewState} disabled={working}
+          onChange={event=>setReviewState(event.currentTarget.value as typeof reviewState)} style={{minHeight:44,minWidth:0}}>
+          <option value="all">All loaded groups</option><option value="needs-review">Needs manager review</option>
+          <option value="exception_open">Needs further follow-up</option><option value="triage_plan_recorded">Internal triage plan recorded</option>
+        </select></label>
+        {filtersActive&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}} disabled={working}
+          onClick={()=>{setSearch('');setReviewState('all');searchBox.current?.focus();}}>Clear deadline filters</button>}
+        {filtersActive&&<p role="status">{visibleGroups.size
+          ?visibleGroups.size+' of '+desk.groups.length+' loaded deadline groups match.'
+          :'No loaded deadline groups match these filters.'}</p>}
+      </div>}
+      {desk.groups.map(g=><article key={g.due} hidden={!visibleGroups.has(g)} style={{paddingTop:space.md}}>
         <h4>{g.due} · {g.deadlines.length} open deadlines across {g.jobCount} {g.jobCount===1?'job':'jobs'}</h4>
         <p><strong>{g.current?status[g.current.decision]:g.history.length?'Source changed · review again':'Needs manager review'}</strong></p>
         {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={loading||working}
