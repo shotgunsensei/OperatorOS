@@ -34,7 +34,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     const body=r.request().postDataJSON();
     expect(body.reviewed).toBe(true);
-    expect(body.selection.map((line:{sku:string})=>line.sku)).toEqual(['STOOL-02','LAMP-01']);
+    expect(body.selection.map((line:{sku:string})=>line.sku)).toEqual(['LAMP-01','STOOL-02']);
     const candidate=body.selection.map((line:{id:string;version:number;sku:string})=>rows.find(r=>
       r.id===line.id&&r.version===line.version&&r.data.sku===line.sku&&r.status==='on_floor'));
     if(candidate.some((line:Row|undefined)=>!line))return r.fulfill({status:409,json:{error:'Nothing was printed. Refresh the floor tags.'}});
@@ -2003,15 +2003,21 @@ test('manager scans two current floor tags and downloads one 4×2 batch on a pho
  await expect(order.locator('li')).toHaveCount(2);
  await expect(order.getByText('$23.01 asking',{exact:false})).toBeVisible();
  await expect(order.getByText('$19.03 asking',{exact:false})).toBeVisible();
- await page.getByRole('checkbox',{name:/original floor tags and their print order/}).check();
+ const reviewed=page.getByRole('checkbox',{name:/original floor tags and their print order/});
+ await reviewed.check();
+ await order.getByRole('button',{name:'Move LAMP-01 earlier',exact:true}).click({timeout:3500});
+ await expect(order.getByRole('listitem').first()).toContainText('LAMP-01');
+ await expect(reviewed).not.toBeChecked();
+ await expect(page.getByRole('button',{name:'Verify and download 4 × 2-inch batch',exact:true})).toBeDisabled();
+ await reviewed.check();
  const intercept='**/industry-operations/tag-print-batch';
  await page.route(intercept,async route=>{
    const request=route.request().postDataJSON();
    expect(request.selection).toEqual([
-     {id:'print-stool',version:1,sku:'STOOL-02',askingCents:2301},{id:'print-lamp',version:1,sku:'LAMP-01',askingCents:1903},
+     {id:'print-lamp',version:1,sku:'LAMP-01',askingCents:1903},{id:'print-stool',version:1,sku:'STOOL-02',askingCents:2301},
    ]);
    await route.fulfill({json:{lines:[
-     {...request.selection[0],title:'Second stool',askingCents:2302},{...request.selection[1],title:'First <Lamp>'},
+     {...request.selection[0],title:'First <Lamp>'},{...request.selection[1],title:'Second stool',askingCents:2302},
    ]}});
  });
  let wrongPriceDownloaded=false;
@@ -2028,7 +2034,7 @@ test('manager scans two current floor tags and downloads one 4×2 batch on a pho
  expect(html.suggestedFilename()).toBe('consignment-floor-tags-4x2.html');
  const chunks:Buffer[]=[];for await(const chunk of await html.createReadStream())chunks.push(Buffer.from(chunk));
  const content=Buffer.concat(chunks).toString('utf-8');
- expect(content.indexOf('SKU STOOL-02')).toBeLessThan(content.indexOf('SKU LAMP-01'));
+ expect(content.indexOf('SKU LAMP-01')).toBeLessThan(content.indexOf('SKU STOOL-02'));
  expect(content).toContain('First &lt;Lamp&gt;');
  expect(content).toContain('$23.01');
  rows[1]={...rows[1],version:2}; // another register changes a selected item
