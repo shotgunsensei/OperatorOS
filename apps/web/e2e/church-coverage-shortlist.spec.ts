@@ -61,7 +61,8 @@ for(const malformed of [false,true])test(malformed?'Phone manager rejects a shor
       assigned++;
       const slot=records.find(row=>row.id==='slot')!;
       Object.assign(slot,{status:'assigned',version:2,data:{...(slot.data as object),assignment:'Riley Example',volunteerId:'two'}});
-      return route.fulfill({json:{receiptId:'shortlist-verified-receipt',state:'recorded-awaiting-volunteer-confirmation'}});
+      return route.fulfill({json:{...basis,receiptId:'shortlist-verified-receipt',state:'recorded-awaiting-volunteer-confirmation',
+        assignedCoverageVersion:2,candidateId:'two',candidateVersion:1,reviewDigest:digest}});
     }
     return route.abort();
   });

@@ -95,6 +95,11 @@ export async function registerChurchCoverageShortlistRoutes(app:FastifyInstance,
   app.post(base+'/assign',opts,async(request,reply)=>{
     try{
       const who=actor(request),input=confirm.parse(request.body);
+      const assignmentReceipt=(receiptId:string,assignedCoverageVersion:number)=>({
+        receiptId,state:'recorded-awaiting-volunteer-confirmation',serviceId:input.serviceId,serviceVersion:input.serviceVersion,
+        coverageId:input.coverageId,assignedCoverageVersion,candidateId:input.candidateId,
+        candidateVersion:input.candidateVersion,reviewDigest:input.digest,
+      });
       return await db.transaction(async tx=>{
         await lock(tx,who.tenantId);
         const known=await tx.select({id:items.id,data:items.data,createdByUserId:items.createdByUserId}).from(items).where(and(
@@ -106,7 +111,7 @@ export async function registerChurchCoverageShortlistRoutes(app:FastifyInstance,
           if(known.length!==1||prior.createdByUserId!==who.userId||prior.data.coverageId!==input.coverageId||
             prior.data.version!==input.coverageVersion+1||prior.data.serviceId!==input.serviceId||prior.data.serviceVersion!==input.serviceVersion||
             prior.data.replacementVolunteerId!==input.candidateId||prior.data.candidateVersion!==input.candidateVersion)throw stale();
-          return {receiptId:prior.id,state:'recorded-awaiting-volunteer-confirmation'};
+          return assignmentReceipt(prior.id,input.coverageVersion+1);
         }
         const sources=await basis(tx,who,input),{slot,service,instant}=sources;
         const {roster,next,digest}=await eligible(tx,who,sources,input);
@@ -123,7 +128,7 @@ export async function registerChurchCoverageShortlistRoutes(app:FastifyInstance,
         }).returning({id:items.id});
         await tx.insert(activityFeed).values({tenantId:who.tenantId,userId:who.userId,action:'church_coverage_shortlist_assigned',
           entityType:slot.itemType,entityId:slot.id,metadata:{moduleSlug:slug,version:updated.version}});
-        return {receiptId:receipt.id,state:'recorded-awaiting-volunteer-confirmation'};
+        return assignmentReceipt(receipt.id,updated.version);
       });
     }catch(error){return fail(reply,error);}
   });

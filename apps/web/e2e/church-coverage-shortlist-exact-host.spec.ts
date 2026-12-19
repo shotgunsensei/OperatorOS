@@ -143,6 +143,10 @@ test('Exact-host Church manager fills reviewed coverage; only the assigned adult
     expect(assigned.status()).toBe(200);
     const assignmentReceipt=await assigned.json();
     expect(assignmentReceipt).toMatchObject({state:'recorded-awaiting-volunteer-confirmation',receiptId:expect.stringMatching(/^[a-f0-9-]{36}$/)});
+    const sent=assigned.request().postDataJSON();
+    expect(assignmentReceipt).toMatchObject({serviceId:sent.serviceId,serviceVersion:sent.serviceVersion,
+      coverageId:sent.coverageId,assignedCoverageVersion:sent.coverageVersion+1,
+      candidateId:sent.candidateId,candidateVersion:sent.candidateVersion,reviewDigest:sent.digest});
     await expect(article.getByText('Awaiting confirmation · '+assignedName,{exact:true})).toBeVisible();
     await expect.poll(()=>article.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
 
