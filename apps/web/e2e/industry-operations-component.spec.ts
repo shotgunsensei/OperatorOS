@@ -502,6 +502,7 @@ test('390px Property manager downloads only an exact redacted visit handoff and 
       reads++;
       return route.fulfill({json:{nextCursor:null,capabilities:{manager},records:[
         unit,{...visit,version:revision},{...visit,id:'another-date',data:{...visit.data,scheduledDate:'2026-12-07'}},
+        {...visit,id:'ordinary',data:{...visit.data,dueDate:'2026-12-05',category:'grounds',priority:'standard'}},
         {...visit,id:'awaiting',status:'awaiting_acceptance'},
       ]}});
     }
@@ -514,14 +515,20 @@ test('390px Property manager downloads only an exact redacted visit handoff and 
   await expect(handoff.getByRole('heading',{name:'Daily maintenance handoff'})).toBeVisible({timeout:5000});
   await handoff.getByRole('button',{name:'Review scheduled day'}).click();
   await expect(handoff).toContainText('Example Court / A-12');
-  await expect(handoff).toContainText('1 scheduled visit');
+  await expect(handoff).toContainText('2 scheduled visits');
+  await expect(handoff).toContainText('Urgent: 1 · Standard: 1 · Planned: 0');
+  await expect(handoff.getByRole('listitem')).toHaveText([
+    'Example Court / A-12 | Plumbing | Urgent | Due 2026-12-08',
+    'Example Court / A-12 | Grounds | Standard | Due 2026-12-05',
+  ]);
   expect(reads).toBe(1);
   const [download]=await Promise.all([page.waitForEvent('download'),handoff.getByRole('button',{name:'Download verified handoff'}).click()]);
   expect(download.suggestedFilename()).toBe('maintenance-handoff-'+date+'.txt');
   const parts:Buffer[]=[];
   for await(const part of await download.createReadStream())parts.push(Buffer.from(part));
   const body=Buffer.concat(parts).toString('utf8');
-  expect(body).toContain('Example Court / A-12 | Plumbing | Urgent | Due 2026-12-08');
+  expect(body).toContain('Urgent: 1 | Standard: 1 | Planned: 0');
+  expect(body).toContain('Example Court / A-12 | Plumbing | Urgent | Due 2026-12-08\nExample Court / A-12 | Grounds | Standard | Due 2026-12-05');
   expect(body).not.toMatch(/hidden-|Private|2026-12-07|fictional-industry-tenant/);
   expect(reads).toBe(2);
   revision=2;
