@@ -71,7 +71,7 @@ export function registerConsignmentDocumentPreview(app:FastifyInstance,hasManage
       if(snapshot!==undefined&&snapshot!==proof)
         return {ok:false as const,status:409,error:'Active inventory changed. Reload the document instead of mixing snapshots.'};
       const visible=projected.flatMap(row=>row.p?[row.p]:[]);
-      return {ok:true as const,body:{statement:doc,inventory:{asOf:today,knownActive:rows.length,
+      return {ok:true as const,body:{scope:{statementId:original.id,version:original.version,offset},statement:doc,inventory:{asOf:today,knownActive:rows.length,
         omitted:rows.length-visible.length,lines:visible.slice(offset,offset+pageSize),nextOffset:visible.length>offset+pageSize?offset+pageSize:null,snapshot:proof}}};
     },{isolationLevel:'repeatable read',accessMode:'read only'});
     if(!result.ok)return reply.code(result.status).send({error:result.error});

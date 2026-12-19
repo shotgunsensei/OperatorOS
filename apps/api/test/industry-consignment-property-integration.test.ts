@@ -1540,6 +1540,7 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const preview=await call('GET',previewPath);
     assert.equal(preview.statusCode,200,preview.body);
     assert.equal(preview.headers['cache-control'],'private, no-store');
+    assert.deepEqual(preview.json().scope,{statementId:payout.close.id,version:payout.close.version,offset:0});
     assert.deepEqual(preview.json().statement,{month:endMonth,periodStart:payout.close.data.periodStart,
       periodThrough:payout.close.data.periodThrough,name:'Payout seller',openingCents:0,salePayableCents:1808,
       recordedPaidCents:0,recordedReturnCents:0,adjustmentCents:0,closingCents:1808});

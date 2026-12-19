@@ -15,7 +15,7 @@ type Row={id:string;kind:string;title:string;status:string;data:Record<string,un
 const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
 async function start(page:Page,path:string,rows:Row[],manager=true){
  let witnessReads=0;
- let agingReads=0,pickupWindowReads=0;
+ let agingReads=0,pickupWindowReads=0,documentReads=0;
  let drawerFixture:{id:string;shiftOn:string;openingCents:number}|null=null;
  let drawerCloseFixture:Record<string,unknown>|null=null;
  await page.route('**/*',async r=>{
@@ -95,7 +95,8 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     expect(u.searchParams.get('version')).toBe('1');
     expect(u.searchParams.has('consignorId')).toBe(false);
-    return r.fulfill({json:{statement:{month:'2026-11',periodStart:'2026-11-01',periodThrough:'2026-11-30',name:'Preview consignor',
+    return r.fulfill({json:{scope:{statementId:documentReads++===0?'other-close':'doc-preview-source',version:1,offset:0},
+      statement:{month:'2026-11',periodStart:'2026-11-01',periodThrough:'2026-11-30',name:'Preview consignor',
       openingCents:1000,salePayableCents:801,recordedPaidCents:200,recordedReturnCents:100,adjustmentCents:-1,closingCents:1500},
       inventory:{asOf:'2026-12-13',knownActive:1,omitted:0,nextOffset:null,snapshot:'1'.repeat(64),
         lines:[{label:'Display-safe lamp',sku:'PREVIEW-01',stage:'On floor',askingCents:2521}]}}});
@@ -516,6 +517,9 @@ test('manager previews one internal consignor statement with active stock and no
  await form.getByLabel('Closed statement for document').selectOption('doc-preview-source');
  await form.getByRole('button',{name:'Preview statement and stock'}).click();
  const doc=page.getByRole('article',{name:'Consignor statement document preview'});
+ await expect(page.getByRole('alert').filter({hasText:'did not match the selected statement and stock page'})).toBeVisible();
+ await expect(doc).toHaveCount(0);
+ await form.getByRole('button',{name:'Preview statement and stock'}).click();
  await expect(doc.getByRole('heading',{name:'Preview consignor'})).toBeVisible();
  await expect(doc.getByText('Balance at period close: $15.00')).toBeVisible();
  await expect(doc.getByText('Display-safe lamp · PREVIEW-01 · On floor · $25.21 asking')).toBeVisible();
