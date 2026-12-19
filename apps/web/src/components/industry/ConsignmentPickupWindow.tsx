@@ -15,6 +15,23 @@ type Submission={start:string;through:string;cases:CasePin[];reference:string;re
 type PendingReview={tenantId:string;submission:Submission};
 type Snapshot={window:{start:string;through:string};cases:Case[];recentReceipts:Receipt[]};
 const labels:Record<string,string>={awaiting_pickup:'Awaiting pickup',verify_documents:'Verify source documents',escalate_review:'Escalate for internal review'};
+function day(value:unknown):value is string{
+  if(typeof value!=='string'||!/^20\d\d-\d\d-\d\d$/.test(value))return false;
+  const parsed=Date.parse(value+'T00:00:00Z');
+  return Number.isFinite(parsed)&&new Date(parsed).toISOString().slice(0,10)===value;
+}
+function matchesWindow(data:Snapshot|null,start:string,through:string){
+  if(!day(start)||!day(through)||start>through||data?.window?.start!==start||data.window.through!==through||
+    !Array.isArray(data.cases)||data.cases.length>200||!Array.isArray(data.recentReceipts)||data.recentReceipts.length>10)return false;
+  const found=new Set<string>();
+  for(const item of data.cases){
+    if(!item||typeof item.id!=='string'||!item.id.trim()||found.has(item.id)||typeof item.title!=='string'||
+      !Number.isSafeInteger(item.version)||item.version<1||item.stage!=='withdrawn'||!day(item.pickupDueOn)||
+      item.pickupDueOn<start||item.pickupDueOn>through)return false;
+    found.add(item.id);
+  }
+  return true;
+}
 function reviewedRows(raw:string):Case[]{
   try{const rows=JSON.parse(raw);return Array.isArray(rows)&&rows.length<=8?rows:[];}catch{return [];}
 }
@@ -75,8 +92,10 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
     event.preventDefault();if(inFlight.current)return;
     inFlight.current=true;setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);setAttested(false);setPending(undefined);clearFilters();
     try{
-      const form=new FormData(event.currentTarget);
-      setData(await request<Snapshot>(tenantId,'?'+new URLSearchParams({through:String(form.get('through')??'')})));
+      const form=new FormData(event.currentTarget),through=String(form.get('through')??''),start=dayAfter(1);
+      const result=await request<Snapshot>(tenantId,'?'+new URLSearchParams({through}));
+      if(!matchesWindow(result,start,through))throw new Error('Could not verify the requested UTC pickup window. Load the date range again.');
+      setData(result);
     }catch(err){setError(err instanceof Error?err.message:'Could not open the work list.');}
     finally{inFlight.current=false;setBusy(false);}
   }
@@ -109,8 +128,7 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
     inFlight.current=true;setBusy(true);setStatus('');setError('');
     try{
       const latest=await request<Snapshot>(tenantId,'?'+new URLSearchParams({through:original.through}));
-      if(latest.window?.start!==original.start||latest.window.through!==original.through||
-        !Array.isArray(latest.cases)||!Array.isArray(latest.recentReceipts))throw new Error();
+      if(!matchesWindow(latest,original.start,original.through))throw new Error();
       const matches=latest.recentReceipts.filter(receipt=>receipt?.reference===original.reference);
       if(matches.length!==1||!matchesReview(matches[0],original))throw new Error();
       setData(latest);setPending(undefined);clearFilters();
