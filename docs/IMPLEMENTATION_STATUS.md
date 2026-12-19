@@ -1,3 +1,8 @@
+## 2026-12-19 - Locate Pet room overlaps within the selected day
+
+- PET-15: The existing manager planning view now lists contiguous over-capacity spans and peak load using exact half-open service and turnaround minutes. Unverified dates/blocks hide exact windows. Selecting a different room is explicit if the old room disappears; the previous report is not substituted. No schedule, occupancy, payroll or availability commitment is made.
+- Cloud local: six room report and four native proof contract tests passed using `node --import tsx --test apps/web/test/pet-room-usage-report.test.ts scripts/parity/industry-native-proof.test.mjs`. Scoped zero-warning lint, web TypeScript and diff passed. Registered a new 390px fixture for exact span, redaction on uncertain data and selection preservation. Local Chromium unavailable. API/database/deployment unchanged.
+
 ## 2026-12-19 - Give HOA reference reviewers a redacted correction checklist
 
 - HOA-09: The existing scoped internal reference comparison can show only lines needing review, while retaining the whole result. Authorized managers can download a local checklist containing only input row numbers and fixed reasons, without dates, amounts, directions, tokens or unit details. No comparison is promoted to verified bank evidence, matching, reconciliation or posting.

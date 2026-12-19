@@ -23,8 +23,10 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
   const [from,setFrom]=useState(defaultDay),[through,setThrough]=useState(defaultDay);
   const [start,setStart]=useState('09:00'),[end,setEnd]=useState('17:00');
   if(!store.canManage)return null;
+  const reportCurrent=!store.loading&&!store.working&&!store.refreshRequired&&!store.error;
   const rooms=store.records.filter(item=>item.kind==='pet_room');
-  const room=rooms.find(item=>item.id===roomId)??rooms[0];
+  const chosen=rooms.filter(item=>item.id===roomId);
+  const room=roomId?(chosen.length===1?chosen[0]:null):(rooms.length===1?rooms[0]:null);
   let report:ReturnType<typeof buildPetRoomUsage>|null=null,error='';
   try{if(room)report=buildPetRoomUsage(room,store.records,{from,through,start,end});}
   catch(failure){error=failure instanceof Error?failure.message:'Could not calculate room usage.';}
@@ -33,10 +35,13 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
   return <details aria-label="Managed room usage report" style={css.panel}>
     <summary>Managed room usage</summary>
     <p>Planning view only. These are scheduled seat-minutes for this room in the local window you choose, not hours actually worked, rental hours, or confirmed availability. Inspecting a booking does not change it. A seat-minute is one room place for one scheduled minute.</p>
-    {!room?<p>Add a managed room to review its booking ledger.</p>:<>
+    {rooms.length>0&&<label style={css.field}>Report room<select value={room?.id??''}
+      onChange={event=>{setRoom(event.target.value);setDayFilter('all');setExpanded({});}} style={css.input}>
+      <option value="">Choose a room</option>
+      {rooms.map(item=><option key={item.id} value={item.id}>{item.data.roomLabel}{item.status==='retired'?' (retired)':''}</option>)}</select></label>}
+    {!room?<p>{roomId?'The selected room is no longer available in this workspace view. Choose another room explicitly.':
+      rooms.length?'Choose an exact managed room.':'Add a managed room to review its booking ledger.'}</p>:<>
       <div style={css.fields}>
-        <label style={css.field}>Report room<select value={room.id} onChange={event=>{setRoom(event.target.value);setDayFilter('all');}} style={css.input}>
-          {rooms.map(item=><option key={item.id} value={item.id}>{item.data.roomLabel}{item.status==='retired'?' (retired)':''}</option>)}</select></label>
         <label style={css.field}>Usage from date<input type="date" value={from} onChange={event=>setFrom(event.target.value)} style={css.input}/></label>
         <label style={css.field}>Usage through date<input type="date" value={through} onChange={event=>setThrough(event.target.value)} style={css.input}/></label>
         <label style={css.field}>Daily window starts<input type="time" value={start} onChange={event=>setStart(event.target.value)} style={css.input}/></label>
@@ -46,7 +51,7 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
       {room.status==='retired'&&<p>This room is retired. Use this report for historical review, not booking.</p>}
       {error&&<p role="alert">{error}</p>}
       {(store.loading||store.working||store.refreshRequired)&&<p role="status">Refresh the workspace before inspecting individual booking records.</p>}
-      {report&&<section aria-label="Room usage evidence" style={css.panel}>
+      {reportCurrent&&report&&<section aria-label="Room usage evidence" style={css.panel}>
         <p>{report.capacity} places · {report.buffer} minute turnaround · {report.planningSeatMinutes} seat-minutes in the selected planning window.</p>
         <h3>{report.totals.scheduledSeatMinutes} scheduled + {report.totals.turnaroundSeatMinutes} turnaround seat-minutes</h3>
         <p>{report.totals.booked} booked · {report.totals.arrived} checked in · {report.totals.completed} completed · {
@@ -54,7 +59,7 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
         <p>Peak room load: {report.totals.peak} of {report.capacity} places.</p>
         {report.estimatedOpenSeatMinutes===null?<p role="alert">Unverified room records: {report.totals.unverified}. Remaining planning capacity cannot be estimated until these are reviewed.</p>
           :<p>{report.estimatedOpenSeatMinutes} seat-minutes not reserved in the selected window.</p>}
-        {report.totals.overCapacitySeatMinutes>0&&<p role="alert">{report.totals.overCapacitySeatMinutes} seat-minutes exceed configured capacity. Review the affected dates.</p>}
+        {report.totals.overCapacitySeatMinutes>0&&<p role="alert">{report.totals.overCapacitySeatMinutes} seat-minutes exceed configured capacity in the verified blocks. Review the affected dates.</p>}
         <label style={css.field}>Show room usage days<select value={dayFilter} style={css.input}
           onChange={event=>setDayFilter(event.currentTarget.value as PetRoomUsageDayFilter)}>
           <option value="all">All days</option><option value="attention">Over capacity or unverified</option>
@@ -71,6 +76,10 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
           <p>{day.counts.booked} booked · {day.counts.arrived} checked in · {day.counts.completed} completed · {day.counts.cancelled} cancelled · {day.counts.no_show} no-show</p>
           <p>Peak {day.peak}{day.overCapacitySeatMinutes>0?' · '+day.overCapacitySeatMinutes+' seat-minutes over capacity':''}{
             day.unverified?' · '+day.unverified+' unverified records':''}.</p>
+          {expanded[room.id+day.date]&&day.overCapacityWindows===null&&<p>Exact overcrowding windows are withheld while matching records are unverified.</p>}
+          {expanded[room.id+day.date]&&!!day.overCapacityWindows?.length&&<ul aria-label="Recorded over-capacity windows">
+            {day.overCapacityWindows.map(slot=><li key={slot.from}>{slot.from}–{slot.through} · Peak {slot.peak} of {report.capacity} places</li>)}
+          </ul>}
           {expanded[room.id+day.date]&&!day.blocks.length&&<p>No verified appointment holds the room in this window.</p>}
           {expanded[room.id+day.date]&&day.blocks.map(block=><article key={block.id} style={{...css.panel,overflowWrap:'anywhere',marginBottom:8}}
             aria-label={block.title+' room block'}>
