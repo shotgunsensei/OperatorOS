@@ -198,6 +198,8 @@ function Desk({tenantId}:{tenantId:string}){
   };
   const searchMatches=new Set(staged.filter(found));
   const noSearchMatches=terms.length>0&&staged.length>0&&searchMatches.size===0;
+  // Hide filtered current cards rather than unmounting their unsent forms. A fresh authorized read still clears the old view.
+  const renderedActions=view==='actions'?queue?.current??[]:staged;
   return <section aria-label="Signed board action follow-through" style={card}>
     <h2 style={{margin:0}}>Signed board action follow-through</h2>
     <p>Review actions from current signed minutes. Follow-through assignments do not modify the minutes or send notices.</p>
@@ -234,7 +236,7 @@ function Desk({tenantId}:{tenantId:string}){
     {noSearchMatches&&<p role="status">No loaded actions match this search.</p>}
     {queue&&!staged.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}
     {view==='assigned-reviews'&&queue?.more&&<p>More reviews are pending. Finish the earliest reviews and reload for the next items.</p>}
-    {staged.map(action=><article hidden={!searchMatches.has(action)} style={searchMatches.has(action)?card:{display:'none'}} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
+    {renderedActions.map(action=><article hidden={!searchMatches.has(action)} style={searchMatches.has(action)?card:{display:'none'}} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
       <h3 style={wrap}>{action.topic}</h3>
       <p style={wrap}>{action.meetingTitle} · Signed version {action.revision} ·
         {action.completion?.status==='internally-reviewed'?' Internally reviewed':' '+dateLabel(action)}
