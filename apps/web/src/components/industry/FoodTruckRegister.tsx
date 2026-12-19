@@ -19,6 +19,7 @@ import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
+import {foodRegisterMenuMatcher} from './food-register-menu-search';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
 import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
@@ -849,9 +850,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const hasQuickPicks=menu?.definition.items.some(item=>item.quickPickBadge);
   const quickPicksOnly=Boolean(hasQuickPicks&&quickPickMenu===menu?.id);
   const availableOnly=Boolean(menu&&availableMenu===menu.id);
+  const matchesMenuSearch=foodRegisterMenuMatcher(search);
   const matching=menu?.definition.items.filter(item=>(!quickPicksOnly||item.quickPickBadge)&&
     (!availableOnly||!soldOut.has(item.id))&&
-    (item.name.toLowerCase().includes(term)||(item.quickPickBadge&&quickPickName(item.quickPickBadge).toLowerCase()===term)))??[];
+    matchesMenuSearch(item,item.quickPickBadge?{kind:item.quickPickBadge.kind,label:quickPickName(item.quickPickBadge)}:undefined))??[];
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
   const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
@@ -946,7 +948,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <button type="button" style={availableOnly?primary:button} aria-pressed={availableOnly}
           onClick={()=>{setAvailableMenu(availableOnly?null:menu.id);setQuickPickStatus('');}}>Show available items only</button>
       </div>
-      <label>Find a menu item<input ref={searchBox} style={input} type="search" value={search}
+      <label>Find a menu item<input ref={searchBox} style={input} type="search" value={search} placeholder="Item, size or quick pick"
         aria-describedby={keypadEnabled?quickPickHint:undefined} onKeyDown={pickFromKeyboard}
         onChange={e=>{setSearch(e.target.value);setQuickPickStatus('');}}/></label>
       {keypadEnabled&&<p id={quickPickHint} style={{margin:0}}>With a keyboard, type a quick pick number or letter here and press Enter.</p>}

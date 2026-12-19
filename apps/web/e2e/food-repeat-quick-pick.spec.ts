@@ -13,6 +13,8 @@ test('390px cashier repeats a simple marked item directly from the draft without
   const tea=menuItem('tea','Sweet tea',7),wrap={...menuItem('wrap','Wrap',8),allergyNotes:'Contains wheat',
     modifierGroups:[{id:'side',name:'Side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans',cents:0}]}]};
   const cookie={...menuItem('cookie','Cookie',9),quickPickBadge:undefined};
+  const cafe={id:'cafe',name:'Café frío',quickPickBadge:{kind:'icon',value:'coffee'},variants:[
+    {id:'small',name:'Small plain',priceCents:200},{id:'large',name:'Large vanilla',priceCents:300}],modifierGroups:[]};
   let menuId='menu-one',soldOut=false,held:unknown;
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
@@ -33,7 +35,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
     if(path==='stations'&&method==='GET')return route.fulfill({json:{stations:[
       {id:station,label:'Test truck',assignedToYou:true,activeDrawer:{id:drawer,floatCents:1000}}],nextCursor:null}});
     if(path==='stations/'+station+'/menus/active'&&method==='GET')return route.fulfill({json:{id:menuId,
-      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition:{label:'Test menu',items:[tea,wrap,cookie],favoriteItemIds:[]}}});
+      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition:{label:'Test menu',items:[tea,wrap,cookie,cafe],favoriteItemIds:[]}}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
     if(path.startsWith('drawers/'+drawer+'/orders/')&&method==='PUT'){
       held=req.postDataJSON();
@@ -53,6 +55,21 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(marks).toHaveAttribute('aria-pressed','true');
   await expect(menuTiles.getByRole('button',{name:/Cookie/})).toHaveCount(0);
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea.*2.00/})).toBeVisible();
+  const cafeTile=menuTiles.getByRole('button',{name:/Quick pick Coffee.*Café frío/});
+  await quick.fill('large cafe');
+  await expect(cafeTile).toBeVisible();
+  await expect(menuTiles.getByRole('button',{name:/Sweet tea/})).toHaveCount(0);
+  await quick.press('Enter');
+  await expect(draft).toHaveCount(0);
+  expect(held).toBeUndefined();
+  await quick.fill('large plain cafe');
+  await expect(cafeTile).toHaveCount(0);
+  await quick.fill('coffee vanilla');
+  await expect(cafeTile).toBeVisible();
+  await cafeTile.tap();
+  await expect(page.getByRole('button',{name:'Add to ticket',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Cancel',exact:true}).tap();
+  await expect(draft).toHaveCount(0);
   await quick.fill('cookie');
   await expect(page.getByText('No matching quick picks. Show all items to search the full menu.')).toBeVisible();
   await view.getByRole('button',{name:'All menu items',exact:true}).click();
