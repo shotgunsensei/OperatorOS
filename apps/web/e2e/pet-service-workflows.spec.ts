@@ -3725,3 +3725,36 @@ test('Pet phone reviews and cancels only the exact booked visit without changing
   expect(records.find(record=>record.id==='first')).toEqual(decoy);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('390px Pet training measurements explain which visits can support an achievement',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const measures=(id:string,date:string,success:number,attempts:number,target=80)=>row(id,'service_booking','Training session','completed',
+    {petId:'pet',date,startTime:'10:00',trainingGoalId:'ground',observedSuccesses:success,observedAttempts:attempts,
+      targetPercentSnapshot:target,minimumTrialsSnapshot:5,shareProgress:false});
+  const records=[row('home','household','Synthetic household','active',{}),
+    row('pet','pet_profile','Fern','active',{householdId:'home',species:'Dog'}),
+    row('ground','training_goal','Stay at doorway','working',{petId:'pet',goalLabel:'Stay at doorway',targetPercent:80,minimumTrials:5}),
+    measures('short','2027-11-01',3,3),measures('below','2027-11-02',3,5),
+    measures('previous','2027-11-03',5,5,90),measures('eligible','2027-11-04',4,5)];
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET'&&request.url().includes('/industry-operations'))writes.push(request.method());});
+  await openFixture(page,'pet',records);
+  await page.getByText('Training goals & progress',{exact:true}).click();
+  const goal=page.getByRole('article',{name:'Stay at doorway'});
+  for(const [day,reason] of [
+    ['2027-11-01','Needs at least 5 attempts'],
+    ['2027-11-02','Below the 80% target'],
+    ['2027-11-03','Recorded against different goal settings'],
+    ['2027-11-04','Meets the goal target'],
+  ]){
+    const item=goal.getByRole('listitem').filter({hasText:day});
+    await expect(item).toContainText(reason,{timeout:3500});
+    await expect(item).toContainText('Staff only');
+  }
+  const evidence=goal.getByLabel('Reviewed completed measurement');
+  await expect(evidence.getByRole('option')).toHaveCount(2);
+  await evidence.selectOption({label:'2027-11-04 10:00 · 4/5'});
+  await expect(goal.getByRole('button',{name:'Mark goal achieved'})).toBeEnabled();
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
