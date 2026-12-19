@@ -377,3 +377,49 @@ test('390px manager finds a loaded overdue inspection by unit and asset without 
  expect(queueReads).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('390px HOA keeps a lost follow-up tied to the open occurrence until verified',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),otherPlan=randomUUID(),asOf='2026-02-12',dueOn='2026-02-10';
+ const receipt={originalDue:dueOn,reviewDue:'2026-02-14',reason:'Recheck the gate when the replacement latch arrives.',recordedAt:asOf+'T13:00:00Z'};
+ let queueReads=0,writes=0,reads=0;
+ await installBundle(context,({path,method,body,query})=>{
+  if(path==='/missed-exceptions/queue'){
+   queueReads++;
+   return {status:200,body:{asOf,hasMore:false,items:[
+    {planId,unitId,unitLabel:'Courtyard A-17',assetLabel:'Gate latch',dueOn,reviewDue:null},
+    {planId:otherPlan,unitId,unitLabel:'Courtyard A-17',assetLabel:'Walkway lights',dueOn,reviewDue:null},
+   ]}};
+  }
+  if(path===''&&method==='GET')return {status:200,body:{currentDue:dueOn,today:asOf,exceptions:[]}};
+  if(path==='/'+dueOn&&method==='PUT'){
+   writes++;expect(body).toEqual({reviewDue:receipt.reviewDue,reason:receipt.reason});
+   return {status:201,abort:true};
+  }
+  if(path==='/'+dueOn&&method==='GET'){
+   reads++;expect([...query]).toEqual([['unitId',unitId]]);
+   return {status:200,body:reads===1?{...receipt,reason:'Wrong occurrence evidence.'}:receipt};
+  }
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ await queue.getByRole('button',{name:/Open review for Gate latch/}).click();
+ await queue.getByLabel('Internal follow-up due date').fill(receipt.reviewDue);
+ await queue.getByLabel('Reason for missed inspection').fill(receipt.reason);
+ await queue.getByRole('button',{name:'Record internal follow-up'}).click();
+ const check=queue.getByRole('button',{name:'Check for the saved follow-up'});
+ const refresh=queue.getByRole('button',{name:'Refresh overdue reviews'});
+ const other=queue.getByRole('button',{name:/Open review for Walkway lights/});
+ await expect(check).toBeVisible();
+ await expect(refresh).toBeDisabled();
+ await expect(other).toBeDisabled();
+ await check.click();
+ await expect(queue.getByRole('alert')).toContainText('No follow-up was resubmitted.');
+ await expect(refresh).toBeDisabled();
+ await expect(other).toBeDisabled();
+ await check.click();
+ await expect(queue.getByText('Saved follow-up verified for 2026-02-14.')).toBeVisible();
+ await expect(refresh).toBeEnabled();
+ expect([queueReads,writes,reads]).toEqual([1,1,2]);
+});
