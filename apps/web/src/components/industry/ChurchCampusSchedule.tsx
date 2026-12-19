@@ -1,10 +1,9 @@
 'use client';
 import { useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import {matchesCampusReview,matchesCampusService,type CampusReview} from './church-campus-schedule-receipt';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 type W=ReturnType<typeof useIndustryRecords>;
-type Review={seriesId:string;date:string;time:string;location:string;title:string;campus:string;timeZone:string;
-  versionEffectiveFrom:string;durationMinutes?:string;exceptionId:string|null;digest:string};
 const base='/api/modules/church-ops/industry-operations/campus-schedule';
 async function api<T>(tenant:string,path:string,body:unknown):Promise<T>{
   if(getActiveTenantId()!==tenant)throw new Error('Select the same organization again.');
@@ -21,7 +20,8 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onCreated:(id:string)=>void;
 }) {
   const [campusId,setCampusId]=useState(''),[seriesId,setSeriesId]=useState(''),[date,setDate]=useState('');
-  const [review,setReview]=useState<Review|null>(null),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
+  const [review,setReview]=useState<CampusReview|null>(null),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
+  const [verificationError,setVerificationError]=useState('');
   const busy=useRef(false);
   const campuses=records.filter(row=>row.kind==='church_campus'&&row.status==='active');
   const series=records.filter(row=>row.kind==='church_service_series'&&row.status==='active'&&row.data.campusId===campusId);
@@ -29,6 +29,9 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
     .sort((a,b)=>String(b.data.effectiveFrom).localeCompare(String(a.data.effectiveFrom)));
   const exceptions=records.filter(row=>row.kind==='church_series_exception'&&row.data.seriesId===seriesId&&row.status==='recorded');
   const blocked=disabled||working;
+  const activeCampus=campuses.find(row=>row.id===campusId);
+  const selection={campusId,campus:activeCampus?.title??'',timeZone:String(activeCampus?.data.timeZone??''),seriesId,date};
+  const exactReview=matchesCampusReview(review,selection)?review:null;
   const field=(f:FormData,k:string)=>String(f.get(k)??'');
   function form(event:FormEvent<HTMLFormElement>,kind:string,status:string,title:(f:FormData)=>string,data:(f:FormData)=>Record<string,string>){
     event.preventDefault();if(blocked)return;
@@ -37,7 +40,7 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
   }
   async function transact(action:()=>Promise<void>){
     if(busy.current||disabled)return;
-    busy.current=true;setWorking(true);setNotice('');
+    busy.current=true;setWorking(true);setNotice('');setVerificationError('');
     try{await run(action);}
     finally{busy.current=false;setWorking(false);}
   }
@@ -52,7 +55,7 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
       <label>Campus time zone <input name="timeZone" placeholder="America/New_York" required maxLength={60}/></label>
       <button type="submit" disabled={blocked}>Add campus</button>
     </form>
-    <label>Active campus <select value={campusId} onChange={e=>{setCampusId(e.target.value);setSeriesId('');setReview(null);}}>
+    <label>Active campus <select value={campusId} disabled={blocked} onChange={e=>{setCampusId(e.target.value);setSeriesId('');setReview(null);}}>
       <option value="">Choose campus</option>{campuses.map(row=><option key={row.id} value={row.id}>{row.title} · {String(row.data.timeZone)}</option>)}
     </select></label>
     {campusId&&campuses.some(row=>row.id===campusId)&&<>
@@ -60,7 +63,7 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
         <label>Series name <input name="title" required maxLength={160}/></label>
         <button type="submit" disabled={blocked}>Add weekly series</button>
       </form>
-      <label>Weekly series <select value={seriesId} onChange={e=>{setSeriesId(e.target.value);setReview(null);}}>
+      <label>Weekly series <select value={seriesId} disabled={blocked} onChange={e=>{setSeriesId(e.target.value);setReview(null);}}>
         <option value="">Choose series</option>{series.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
       </select></label>
     </>}
@@ -89,22 +92,33 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
       <ul aria-label="Current exceptions">{exceptions.map(row=><li key={row.id}>{String(row.data.date)} · {String(row.data.mode)}{' '}
         <button type="button" disabled={blocked} onClick={()=>void run(()=>update(row,{status:'withdrawn'}),()=>setReview(null))}>Withdraw exception for {String(row.data.date)}</button></li>)}</ul>
       <form aria-label="Review one service date" onSubmit={e=>{
-        e.preventDefault();setReview(null);
-        void transact(async()=>setReview((await api<{review:Review}>(tenantId,'/preview',{seriesId,date})).review));
+        e.preventDefault();if(blocked)return;setReview(null);
+        void transact(async()=>{
+          const result=await api<{review?:unknown}|null>(tenantId,'/preview',{seriesId,date});
+          if(!matchesCampusReview(result?.review,selection)){
+            setVerificationError('Could not verify the preview for this campus, series and date. No service was created.');return;
+          }
+          setReview(result.review);
+        });
       }}>
-        <label>Service campus date <input type="date" required value={date} onChange={e=>{setDate(e.target.value);setReview(null);}}/></label>
+        <label>Service campus date <input type="date" required disabled={blocked} value={date} onChange={e=>{setDate(e.target.value);setReview(null);}}/></label>
         <button type="submit" disabled={blocked}>Review one date</button>
       </form>
-      {review&&<section aria-label="Reviewed campus service">
-        <p>{review.title} · {review.campus} · {review.date} at {review.time} ({review.timeZone}) · {review.location}</p>
-        <p>{review.durationMinutes?review.durationMinutes+' minute staffing window':'Start only; no staffing duration recorded.'}</p>
-        <p>Template version effective {review.versionEffectiveFrom}. {review.exceptionId?'A one-date override applies.':'No date override.'} Assignments and run sheets are not copied.</p>
+      {exactReview&&<section aria-label="Reviewed campus service">
+        <p>{exactReview.title} · {exactReview.campus} · {exactReview.date} at {exactReview.time} ({exactReview.timeZone}) · {exactReview.location}</p>
+        <p>{exactReview.durationMinutes?exactReview.durationMinutes+' minute staffing window':'Start only; no staffing duration recorded.'}</p>
+        <p>Template version effective {exactReview.versionEffectiveFrom}. {exactReview.exceptionId?'A one-date override applies.':'No date override.'} Assignments and run sheets are not copied.</p>
         <button type="button" disabled={blocked} onClick={()=>void transact(async()=>{
-          const next=await api<{serviceId:string}>(tenantId,'/materialize',{seriesId:review.seriesId,date:review.date,digest:review.digest});
-          setReview(null);setNotice('Service created for '+review.date+'.');onCreated(next.serviceId);
+          setReview(null);
+          const next=await api<unknown>(tenantId,'/materialize',{seriesId:exactReview.seriesId,date:exactReview.date,digest:exactReview.digest});
+          if(!matchesCampusService(next,exactReview)){
+            setVerificationError('Could not confirm this service creation. Check the service list before reviewing the date again.');return;
+          }
+          setNotice('Service created for '+exactReview.date+'.');onCreated(next.serviceId);
         })}>Create reviewed campus service</button>
       </section>}
     </>}
+    {verificationError&&<p role="alert">{verificationError}</p>}
     {notice&&<p role="status">{notice}</p>}
   </details>;
 }
