@@ -38,7 +38,8 @@ test('Phone named group leader releases one approved adult while closed history 
       eligible:released?[]:[{...member,version:2,approvedRequestId:'adult-approved',approvedRequestVersion:3}]}});
     if(url.pathname===path+'/roster-release'){
       const input=route.request().postDataJSON();actions.push(input);released=true;
-      return route.fulfill({status:201,json:{receipt:{id:'staffed-release',memberId:member.id,releasedMembershipVersion:3}}});
+      return route.fulfill({status:actions.length===1?201:200,json:{receipt:{id:'staffed-release',memberId:member.id,
+        formerMembershipVersion:actions.length===1?1:2,releasedMembershipVersion:3}}});
     }
     return route.abort();
   });
@@ -60,6 +61,10 @@ test('Phone named group leader releases one approved adult while closed history 
   const confirmation=page.getByRole('region',{name:'Confirm exact adult membership release'});
   await expect(confirmation).toContainText('Release Synthetic Adult Member from this group only?');
   await confirmation.getByRole('button',{name:'Confirm membership release',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('The exact release could not be verified');
+  await expect(page.getByText('Adult membership released · Receipt staffed-release',{exact:true})).toHaveCount(0);
+  expect(meetingReads).toEqual([false]);
+  await confirmation.getByRole('button',{name:'Retry exact release',exact:true}).click();
   await expect(page.getByText('Adult membership released · Receipt staffed-release',{exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'Meeting attendance'})).toBeVisible();
   await page.getByText('Archived attendance for released memberships',{exact:true}).click();
@@ -67,6 +72,8 @@ test('Phone named group leader releases one approved adult while closed history 
   await expect(attendance).toContainText('Former membership member-a · present · Revision 1');
   await expect(attendance).not.toContainText('Synthetic Adult Member');
   expect(meetingReads).toEqual([false,true]);
-  expect(actions).toEqual([{groupId:'group-a',groupVersion:4,memberId:'member-a',memberVersion:2,
+  expect(actions).toHaveLength(2);
+  expect(actions[1]).toEqual(actions[0]);
+  expect(actions.slice(0,1)).toEqual([{groupId:'group-a',groupVersion:4,memberId:'member-a',memberVersion:2,
     approvedRequestId:'adult-approved',approvedRequestVersion:3,requestId:expect.any(String),reason:'member-request',confirmed:true}]);
 });
