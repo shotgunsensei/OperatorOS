@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { foodRegisterApi as api, getActiveTenantId, type FoodRegisterAvailabilityCommand, type FoodRegisterMenu } from '@/lib/auth';
 import { buttonStyles } from '@/lib/design-tokens';
 
+const searchText=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase();
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} as const;
 type Pending={itemId:string;command:FoodRegisterAvailabilityCommand};
 const code=(e:unknown)=>e&&typeof e==='object'&&'code' in e?e.code:null;
@@ -104,9 +105,12 @@ export default function FoodTruckAvailability({tenant,station,epoch,updated}:{
   }
 
   const statuses=new Map(menu?.availability.map(item=>[item.itemId,item]));
-  const words=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const visible=menu?.definition.items.filter(item=>(!soldOnly||statuses.get(item.id)?.soldOut===true)&&
-    words.every(word=>item.name.toLocaleLowerCase().includes(word)));
+  const words=searchText(query).trim().split(/\s+/).filter(Boolean);
+  const visible=menu?.definition.items.filter(item=>{
+    if(soldOnly&&statuses.get(item.id)?.soldOut!==true)return false;
+    const name=searchText(item.name);
+    return words.every(word=>name.includes(word));
+  });
 
   return <details onToggle={event=>{
     const open=event.currentTarget.open;
