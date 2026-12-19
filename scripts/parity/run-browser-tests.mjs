@@ -227,6 +227,7 @@ try {
       'e2e/consignment-markdown-batch.spec.ts',
       'e2e/consignment-store-credit.spec.ts',
       'e2e/consignment-document-scope.spec.ts',
+      'e2e/consignment-stock-cohort-drill.spec.ts',
       'e2e/church-volunteer-exact-host.spec.ts',
       'e2e/church-volunteer-substitution-offer-phone.spec.ts',
       'e2e/church-group-calendar-exact-host.spec.ts',

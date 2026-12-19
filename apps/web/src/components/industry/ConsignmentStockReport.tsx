@@ -4,6 +4,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
 import ConsignmentInventoryCsv from './ConsignmentInventoryCsv';
+import {cohortOutcomeLabels,matchesCohortOutcome,type ConsignmentCohortOutcome} from './consignment-stock-cohort';
 
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -79,6 +80,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
   const [lookup,setLookup]=useState('');
   const [bin,setBin]=useState('all');
   const [ageBucket,setAgeBucket]=useState('');
+  const [cohortOutcome,setCohortOutcome]=useState<ConsignmentCohortOutcome|null>(null);
   const sourcesHeading=useRef<HTMLHeadingElement>(null);
   const [page,setPage]=useState(0);
   const request=useRef<AbortController|null>(null);
@@ -86,7 +88,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
   const recent=new Date(Date.now()-29*86_400_000).toISOString().slice(0,10);
   useEffect(()=>()=>request.current?.abort(),[]);
   async function load(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setReport(null);setError('');setBusy(true);setPage(0);setBin('all');setAgeBucket('');
+    event.preventDefault();setReport(null);setError('');setBusy(true);setPage(0);setBin('all');setAgeBucket('');setCohortOutcome(null);
     request.current?.abort();
     const ctl=new AbortController();
     request.current=ctl;
@@ -137,6 +139,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
   const bins=Array.from(new Set(rows.flatMap(row=>row.bin?[row.bin]:[]))).sort((a,b)=>a.localeCompare(b,'en-US'));
   const sources=rows.filter(row=>
     (!ageBucket||row.ageBucket===ageBucket)&&
+    (!cohortOutcome||matchesCohortOutcome(row,cohortOutcome))&&
     (bin==='all'||(bin==='none'?!row.bin:bin==='bin:'+row.bin))&&
     (filter==='All sources'||filter==='Current aging'&&Boolean(row.ageBucket)||filter==='Floor items 60+ days'&&isAgedFloor(row)||filter==='Intake cohort'&&row.inCohort||
       filter==='Unresolved'&&row.outcome==='Unresolved')&&
@@ -163,7 +166,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
             {total>0?<button type="button" style={{...buttonStyles.secondary,minHeight:44,maxWidth:'100%'}} disabled={busy}
               aria-label={bucket==='Unknown intake date'?'Show stock with unknown intake date':'Show stock aged '+bucket}
               aria-pressed={ageBucket===bucket} onClick={()=>{
-                setFilter('Current aging');setAgeBucket(bucket);setPage(0);sourcesHeading.current?.focus();
+                setFilter('Current aging');setAgeBucket(bucket);setCohortOutcome(null);setPage(0);sourcesHeading.current?.focus();
               }}>{bucket}: {total}</button>:<span>{bucket}: {total}</span>}
           </li>)}
         </ul>
@@ -174,12 +177,13 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
           report.counts.unresolved||report.counts.unknownCohort?'Sell-through unavailable until unresolved evidence is reviewed.':'No intake records in this cohort.'}</p>
         <ul>
           <li>Cohort intake: {report.counts.cohortIntake}</li>
-          <li>Verified sold: {report.counts.verifiedSold}</li>
-          <li>Fully reversed: {report.counts.reversed}</li>
-          <li>Unsold and active: {report.counts.unsoldActive}</li>
-          <li>Unsold exits: {report.counts.unsoldExited}</li>
-          <li>Unresolved cohort records: {report.counts.unresolved}</li>
-          <li>Unknown cohort membership: {report.counts.unknownCohort}</li>
+          {(Object.entries(cohortOutcomeLabels) as Array<[ConsignmentCohortOutcome,string]>).map(([key,label])=><li key={key}>
+            {report.counts[key]>0?<button type="button" style={{...buttonStyles.secondary,minHeight:44,maxWidth:'100%',whiteSpace:'normal'}}
+              aria-label={'Review '+label.toLowerCase()+': '+report.counts[key]} aria-pressed={cohortOutcome===key} disabled={busy}
+              onClick={()=>{
+                setFilter('All sources');setAgeBucket('');setCohortOutcome(key);setPage(0);sourcesHeading.current?.focus();
+              }}>{label}: {report.counts[key]}</button>:<span>{label}: {report.counts[key]}</span>}
+          </li>)}
         </ul>
       </section>
       <section aria-label="Report stock sources" style={panel}>
@@ -190,7 +194,13 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
             setAgeBucket('');setPage(0);sourcesHeading.current?.focus();
           }}>Clear age range filter</button>
         </div>}
-        <label>Show source records <select value={filter} disabled={busy} onChange={event=>{setFilter(event.target.value as typeof filter);setAgeBucket('');setPage(0);}}>
+        {cohortOutcome&&<div>
+          <p role="status">Cohort outcome: {cohortOutcomeLabels[cohortOutcome]}. Bin and search filters still apply. Report totals are unchanged.</p>
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={busy} onClick={()=>{
+            setCohortOutcome(null);setPage(0);sourcesHeading.current?.focus();
+          }}>Clear cohort outcome filter</button>
+        </div>}
+        <label>Show source records <select value={filter} disabled={busy} onChange={event=>{setFilter(event.target.value as typeof filter);setAgeBucket('');setCohortOutcome(null);setPage(0);}}>
           {outcomeOptions.map(option=><option key={option}>{option}</option>)}
         </select></label>
         <label>Recorded stock bin <select value={bin} disabled={busy}
