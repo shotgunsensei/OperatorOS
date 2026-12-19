@@ -3,7 +3,7 @@
 import {useState,type CSSProperties} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
-import {buildPetRoomUsage} from './pet-room-usage-report';
+import {buildPetRoomUsage,filterPetRoomUsageDays,type PetRoomUsageDayFilter} from './pet-room-usage-report';
 
 type Store=ReturnType<typeof useIndustryRecords>;
 const css={
@@ -18,6 +18,7 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
   onInspect?(id:string,version:number,roomId:string,date:string):void;
 }){
   const [roomId,setRoom]=useState('');
+  const [dayFilter,setDayFilter]=useState<PetRoomUsageDayFilter>('all');
   const [expanded,setExpanded]=useState<Record<string,boolean>>({});
   const [from,setFrom]=useState(defaultDay),[through,setThrough]=useState(defaultDay);
   const [start,setStart]=useState('09:00'),[end,setEnd]=useState('17:00');
@@ -27,12 +28,14 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
   let report:ReturnType<typeof buildPetRoomUsage>|null=null,error='';
   try{if(room)report=buildPetRoomUsage(room,store.records,{from,through,start,end});}
   catch(failure){error=failure instanceof Error?failure.message:'Could not calculate room usage.';}
+  const matchingDays=report?filterPetRoomUsageDays(report.days,dayFilter):[];
+  const shownDates=new Set(matchingDays.map(day=>day.date));
   return <details aria-label="Managed room usage report" style={css.panel}>
     <summary>Managed room usage</summary>
     <p>Planning view only. These are scheduled seat-minutes for this room in the local window you choose, not hours actually worked, rental hours, or confirmed availability. Inspecting a booking does not change it. A seat-minute is one room place for one scheduled minute.</p>
     {!room?<p>Add a managed room to review its booking ledger.</p>:<>
       <div style={css.fields}>
-        <label style={css.field}>Report room<select value={room.id} onChange={event=>setRoom(event.target.value)} style={css.input}>
+        <label style={css.field}>Report room<select value={room.id} onChange={event=>{setRoom(event.target.value);setDayFilter('all');}} style={css.input}>
           {rooms.map(item=><option key={item.id} value={item.id}>{item.data.roomLabel}{item.status==='retired'?' (retired)':''}</option>)}</select></label>
         <label style={css.field}>Usage from date<input type="date" value={from} onChange={event=>setFrom(event.target.value)} style={css.input}/></label>
         <label style={css.field}>Usage through date<input type="date" value={through} onChange={event=>setThrough(event.target.value)} style={css.input}/></label>
@@ -52,7 +55,15 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
         {report.estimatedOpenSeatMinutes===null?<p role="alert">Unverified room records: {report.totals.unverified}. Remaining planning capacity cannot be estimated until these are reviewed.</p>
           :<p>{report.estimatedOpenSeatMinutes} seat-minutes not reserved in the selected window.</p>}
         {report.totals.overCapacitySeatMinutes>0&&<p role="alert">{report.totals.overCapacitySeatMinutes} seat-minutes exceed configured capacity. Review the affected dates.</p>}
-        {report.days.map(day=><details key={room.id+day.date} onToggle={event=>{
+        <label style={css.field}>Show room usage days<select value={dayFilter} style={css.input}
+          onChange={event=>setDayFilter(event.currentTarget.value as PetRoomUsageDayFilter)}>
+          <option value="all">All days</option><option value="attention">Over capacity or unverified</option>
+          <option value="held">With scheduled room holds</option>
+        </select></label>
+        {dayFilter!=='all'&&<p role="status">Days shown: {matchingDays.length} of {report.days.length}. Totals still cover the selected window.</p>}
+        {!matchingDays.length&&<p>No dated room records match this view.</p>}
+        {report.unmappedDates>0&&<p>{report.unmappedDates} unverified {report.unmappedDates===1?'record has':'records have'} no usable date and cannot appear in a daily list.</p>}
+        {report.days.map(day=><details key={room.id+day.date} hidden={!shownDates.has(day.date)} onToggle={event=>{
           const open=event.currentTarget.open,key=room.id+day.date;
           setExpanded(prev=>prev[key]===open?prev:{...prev,[key]:open});
         }}>
