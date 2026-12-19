@@ -26,7 +26,7 @@ function fixtureEligibilityThrough(url:URL,start:string){
   return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
 }
 
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'; reminderReviewWrongVersion?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean}){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
@@ -112,6 +112,10 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const original=rows.find(item=>item.id===body.data.enrollmentId)!;
        expect(original.version).toBe(body.data.enrollmentVersion);
        original.status='cancelled';original.version+=1;
+       const review=rows.find(item=>item.id===body.data.makeupId)!;
+       Object.assign(saved.data,{targetClassId:review.data.targetClassId,originalEnrollmentId:review.data.sourceEnrollmentId,
+         releasedSeatVersion:original.version,recordedAt:'2027-09-01T10:00:00Z',recordedBy:session?.userId??'manager'});
+       if(session?.makeupCancelWrongReceipt)return r.fulfill({status:201,json:{...saved,data:{...saved.data,releasedSeatVersion:original.version+1}}});
      }
      if(body.kind==='request_slot_review'){
        const request=rows.find(row=>row.id===body.data.requestId)!;
@@ -1770,7 +1774,7 @@ test('Pet manager sees an elapsed makeup was not issued on a phone',async({page}
   expect(records.filter(item=>item.kind==='class_enrollment'&&item.data.classId==='target')).toHaveLength(0);
 });
 
-test('Pet manager cancels an exact unused makeup seat on a phone without reissue',async({page})=>{
+async function exerciseUnusedMakeupCancellation(page:Page,wrongReceipt:boolean){
   await page.setViewportSize({width:390,height:844});
   const date='2027-10-12';
   const records=[
@@ -1784,7 +1788,7 @@ test('Pet manager cancels an exact unused makeup seat on a phone without reissue
   ];
   const commands:unknown[]=[];
   page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith('/industry-operations'))commands.push(req.postDataJSON());});
-  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true,makeupCancelWrongReceipt:wrongReceipt});
   const desk=page.getByLabel('Private class makeup review');
   await desk.getByText('Group class makeups',{exact:true}).click();
   const review=desk.getByRole('article',{name:'Course makeup'});
@@ -1795,6 +1799,13 @@ test('Pet manager cancels an exact unused makeup seat on a phone without reissue
   expect(commands).toHaveLength(0);
   await form.getByRole('checkbox').check();
   await form.getByRole('button',{name:'Cancel unused makeup seat'}).click();
+  if(wrongReceipt){
+    await expect(page.getByRole('alert').filter({hasText:'The exact saved record could not be verified'})).toBeVisible({timeout:3500});
+    await expect(review.getByText('Unused makeup cancelled.',{exact:false})).toHaveCount(0);
+    await expect(form.getByRole('button',{name:'Cancel unused makeup seat'})).toBeDisabled();
+    expect(commands).toHaveLength(1);
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  }
   await expect(review.getByRole('status')).toContainText('No replacement entitlement was created.');
   expect(commands).toEqual([{kind:'class_makeup_cancel',title:'Unused makeup cancellation receipt',status:'recorded',
     data:{makeupId:'review',makeupVersion:1,enrollmentId:'reserved',enrollmentVersion:1,classVersion:1,
@@ -1804,6 +1815,14 @@ test('Pet manager cancels an exact unused makeup seat on a phone without reissue
   expect(records.find(row=>row.id==='reserved')).toMatchObject({status:'cancelled',version:2});
   await expect(review.getByRole('button',{name:'Review unused cancellation'})).toHaveCount(0);
   expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+}
+
+test('Pet manager cancels an exact unused makeup seat on a phone without reissue',async({page})=>{
+  await exerciseUnusedMakeupCancellation(page,false);
+});
+
+test('Pet makeup cancellation waits for the exact released seat after a mismatched receipt',async({page})=>{
+  await exerciseUnusedMakeupCancellation(page,true);
 });
 
 test('pet partial-day worker exception shows straddling visits but preserves adjacent appointments',async({page})=>{
