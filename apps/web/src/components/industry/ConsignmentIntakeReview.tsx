@@ -1,5 +1,5 @@
 'use client';
-import {useRef,useState,type FormEvent,type RefObject} from 'react';
+import {useId,useRef,useState,type FormEvent,type RefObject} from 'react';
 import {findHandoffTag,nextMatchedIntakeStock} from './consignment-handoff-tag';
 import {buttonStyles} from '@/lib/design-tokens';
 import ConsignmentIntakeFloorResolution from './ConsignmentIntakeFloorResolution';
@@ -42,12 +42,21 @@ export default function ConsignmentIntakeReview({ops,batch,canEdit,onOpenMatched
   onOpenMatched?:(batch:Ops['records'][number],review:Ops['records'][number],exact:Ops['records'][number])=>void;
 }){
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
-  const handoffForm=useRef<HTMLFormElement>(null);
+  const handoffForm=useRef<HTMLFormElement>(null),nextHint=useId();
   const original=lines(batch.data.receiptRows),review=ops.records.find(row=>row.kind==='intake_review'&&row.data.batchId===batch.id);
   const stock=original.map(line=>ops.records.find(row=>row.id===line.id&&row.kind==='stock_item'&&row.status==='received'&&row.data.batchIntakeId===batch.id&&row.data.sku===line.sku));
   const actionable=original.length>0&&stock.every(Boolean)&&original.length===batch.data.itemCount;
   // Draft findings belong only to the exact observed revisions, never to a refreshed version.
   const draftKey=JSON.stringify([batch.tenantId,batch.id,batch.version,stock.map(item=>item?{id:item.id,version:item.version}:null)]);
+  function focusNextFinding(){
+    const form=handoffForm.current;
+    if(!form||!canEdit||busy||!actionable)return;
+    const next=original.map(line=>form.elements.namedItem(line.id))
+      .find(field=>field instanceof HTMLSelectElement&&!field.disabled&&!field.value);
+    if(next instanceof HTMLSelectElement){next.focus();return;}
+    const reference=form.elements.namedItem('reference');
+    if(reference instanceof HTMLInputElement)reference.focus();
+  }
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!canEdit||busy||!actionable)return;
     setBusy(true);setError('');
@@ -81,6 +90,9 @@ export default function ConsignmentIntakeReview({ops,batch,canEdit,onOpenMatched
     <div key={draftKey} style={{display:'grid',gap:12,minWidth:0}}>
     <HandoffTagScanner original={original} form={handoffForm} disabled={busy||!canEdit}/>
     <form ref={handoffForm} aria-label="Review physical intake handoff" onSubmit={submit} style={{display:'grid',gap:12,minWidth:0}}>
+      <button type="button" style={buttonStyles.secondary} disabled={busy||!canEdit} onClick={focusNextFinding}
+        aria-describedby={nextHint}>Next unchecked tag</button>
+      <p id={nextHint}>Jumps to the first tag without a finding, then to the evidence reference. Nothing is marked or saved.</p>
       {original.map(line=><label key={line.id}>{line.sku}<select name={line.id} defaultValue="" required style={{width:'100%'}}>
         <option value="">Choose physical finding</option>{Object.entries(outcomes).map(([value,text])=><option key={value} value={value}>{text}</option>)}
       </select></label>)}
