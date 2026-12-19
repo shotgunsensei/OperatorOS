@@ -44,6 +44,8 @@ test('Phone coordinator resolves a same-room time conflict and reopens the retai
       expect(committed).toBe(false);
       if(++count===1)return route.fulfill({status:409,json:{error:'The room already has an approved booking during reset.'}});
       if(count===2)return route.fulfill({json:{review:{...review,resourceId:'other-room'}}});
+      if(count===3)return route.fulfill({json:{review:{...review,old:{...old,useEnd:'10:05'}}}});
+      if(count===4)return route.fulfill({json:{review:{...review,proposed:{...proposed,resetEnd:'13:45'}}}});
       return route.fulfill({json:{review}});
     }
     if(url.pathname===path+'/resource-reschedule/confirm'){
@@ -83,6 +85,12 @@ test('Phone coordinator resolves a same-room time conflict and reopens the retai
   const confirmation=page.getByRole('region',{name:'Confirm exact booking time move'});
   await expect(page.getByRole('alert').filter({hasText:'Review did not match this proposed booking time.'})).toBeVisible();
   await expect(confirmation).toHaveCount(0);
+  for(const mismatchedPhase of ['original use','new reset']){
+    await form.getByRole('button',{name:'Check new room or equipment time'}).click();
+    await expect(page.getByRole('alert').filter({hasText:'Review did not match this proposed booking time.'}),mismatchedPhase).toBeVisible({timeout:3500});
+    await expect(confirmation,mismatchedPhase).toHaveCount(0);
+    expect(confirmations).toBe(0);
+  }
   await form.getByRole('button',{name:'Check new room or equipment time'}).click();
   await expect(confirmation).toContainText('Reset ends: 2027-12-05 13:30');
   expect(committed).toBe(false);
