@@ -12,18 +12,31 @@ export type RescheduleReceipt={id:string;originalId:string;originalVersion:numbe
   digest:string;recordedAt:string;review:Facts};
 type Draft={reservationId:string;reservationVersion:number;date:string;setupStart:string;reason:string};
 class MoveError extends Error{constructor(readonly status:number,message:string){super(message);}}
-const dates=['setupDate','useDate','useEndDate','resetDate'] as const;
-const times=['setupStart','useStart','useEnd','resetEnd'] as const;
-const fields=[...dates,...times];
+const phases=[['setupDate','setupStart'],['useDate','useStart'],['useEndDate','useEnd'],['resetDate','resetEnd']] as const;
+const fields=phases.flat();
 const digestOk=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const label=(value:unknown)=>typeof value==='string'&&Boolean(value.trim());
-const validWindow=(value:Window|undefined)=>Boolean(value&&dates.every(key=>typeof value[key]==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value[key]))&&
-  times.every(key=>typeof value[key]==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value[key])));
+function civilLabels(window:Window|undefined){
+  return phases.map(([date,time])=>{
+    const stamp=window?.[date]+'T'+window?.[time],value=Date.parse(stamp+':00.000Z');
+    return Number.isFinite(value)&&new Date(value).toISOString().slice(0,16)===stamp?value:NaN;
+  });
+}
+function preservedWindow(old:Window,proposed:Window){
+  // Compare the campus clock labels only; the server still authorizes the timezone and real instants.
+  const a=civilLabels(old),b=civilLabels(proposed);
+  return a.every(Number.isFinite)&&b.every(Number.isFinite)&&a[0]<=a[1]&&a[1]<a[2]&&a[2]<=a[3]&&a[0]!==b[0]&&
+    a.every((stamp,index)=>stamp-a[0]===b[index]-b[0]);
+}
 const equalWindow=(a:Window,b:Window)=>fields.every(key=>a[key]===b[key]);
 function matchesBooking(review:Facts|undefined,booking:IndustryRecord,originalVersion:number){
+  const data=booking.data;
+  const previous={setupDate:String(data.date),setupStart:String(data.setupStart),useDate:String(data.useDate||data.date),
+    useStart:String(data.useStart),useEndDate:String(data.useEndDate||data.date),useEnd:String(data.useEnd),
+    resetDate:String(data.resetDate||data.date),resetEnd:String(data.resetEnd)};
   return Boolean(review&&review.reservationId===booking.id&&review.reservationVersion===originalVersion&&
-    review.resourceId===booking.data.resourceId&&label(review.resource)&&label(review.campus)&&label(review.zone)&&label(review.reason)&&
-    validWindow(review.old)&&validWindow(review.proposed)&&review.old.setupDate===booking.data.date&&review.old.setupStart===booking.data.setupStart);
+    review.resourceId===data.resourceId&&label(review.resource)&&label(review.campus)&&label(review.zone)&&label(review.reason)&&
+    review.old&&review.proposed&&equalWindow(review.old,previous)&&preservedWindow(review.old,review.proposed));
 }
 function matchesReceipt(receipt:RescheduleReceipt|undefined,booking:IndustryRecord,version:number,review?:Review):receipt is RescheduleReceipt{
   return Boolean(receipt&&label(receipt.id)&&receipt.originalId===booking.id&&receipt.originalVersion===version&&
@@ -122,7 +135,8 @@ export function ChurchReschedule({booking,tenantId,disabled,onMoved}:{booking:In
     {error&&<p role="alert">{error}</p>}
     {proposal&&<section aria-label="Confirm exact booking time move">
       <p>{proposal.review.resource} · {proposal.review.campus} · {proposal.review.zone}</p>
-      <p>Original setup: {proposal.review.old.setupDate} {proposal.review.old.setupStart}.</p>
+      <p>Original setup: {proposal.review.old.setupDate} {proposal.review.old.setupStart}. In use: {proposal.review.old.useDate} {proposal.review.old.useStart}
+        {' to '}{proposal.review.old.useEndDate} {proposal.review.old.useEnd}. Reset due {proposal.review.old.resetDate} {proposal.review.old.resetEnd}.</p>
       <p>New setup: {proposal.review.proposed.setupDate} {proposal.review.proposed.setupStart}. In use: {proposal.review.proposed.useDate} {proposal.review.proposed.useStart}
         {' to '}{proposal.review.proposed.useEndDate} {proposal.review.proposed.useEnd}. Reset ends: {proposal.review.proposed.resetDate} {proposal.review.proposed.resetEnd}.</p>
       <button type="button" disabled={working||disabled} onClick={confirm}>Confirm booking time move</button>
