@@ -22,7 +22,7 @@ test('390px Food Truck manager finds sold-out items and cannot use an older menu
   `},bundle:true,write:false,outfile:'availability-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
-  const items=[{id:'tea',name:'Iced sweet tea'},{id:'soda',name:'Cherry soda'},{id:'taco',name:'Sweet chili taco'}];
+  const items=[{id:'tea',name:'Iced sweet tea'},{id:'soda',name:'Cherry soda'},{id:'taco',name:'Sweet chili taco'},{id:'coffee',name:'Café frío'}];
   const writes:unknown[]=[];
   let reads=0,soldOut=true,unblock:()=>void=()=>{};
   const newEdition=new Promise<void>(done=>{unblock=done;});
@@ -55,6 +55,12 @@ test('390px Food Truck manager finds sold-out items and cannot use an older menu
   await expect(restock).toBeVisible();
   await expect(desk.getByRole('button',{name:'Mark sold out: Sweet chili taco'})).toBeVisible();
   await expect(desk.getByRole('button',{name:'Mark sold out: Cherry soda'})).toHaveCount(0);
+  const cafe=desk.getByRole('button',{name:'Mark sold out: Café frío',exact:true});
+  await find.fill('FRIO cafe');
+  await expect(cafe).toBeVisible();
+  await expect(restock).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await find.fill('sweet');
   const sold=desk.getByRole('button',{name:'Show sold-out items only'});
   await sold.click();
   await expect(sold).toHaveAttribute('aria-pressed','true');
