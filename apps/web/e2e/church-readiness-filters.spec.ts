@@ -18,6 +18,9 @@ test('390px readiness blocker queue narrows by loaded location and owner without
    blocker('west-stage','west','Stage','2027-06-09'),blocker('no-owner','unknown',''),
    blocker('outside-sound','outside','Outside owner',today,'another-tenant'),
    blocker('bad-date','west','Invalid date','2027-06-32'),
+   blocker('no-date','east','No date',null),
+   blocker('closed-no-date','old','Closed no date',null),
+   blocker('foreign-no-date','outside','Foreign no date',null,'another-tenant'),
    blocker('completed-service','old','Former owner'),blocker('future-sound','future','Future owner','2027-06-12'),
   ];
   createRoot(document.getElementById('root')!).render(<ChurchReadinessQueue tenantId={tenant} records={records} today={today} disabled={false}
@@ -62,5 +65,20 @@ test('390px readiness blocker queue narrows by loaded location and owner without
  await expect(owner).toHaveValue('');
  await expect(location.getByRole('option',{name:'West Hall'})).toHaveCount(0);
  await expect(desk.getByRole('button',{name:'Open Check sound · Sunday assembly · Future Hall'})).toBeVisible();
+ const reviewDate=desk.getByLabel('Readiness review date');
+ await reviewDate.fill('');
+ await due.selectOption('undated');
+ await expect(reviewDate).toBeDisabled();
+ await expect(desk.getByText('Due date needs review',{exact:true})).toHaveCount(2);
+ await expect(desk.getByText('2027-06-32',{exact:false})).toHaveCount(0);
+ await expect(owner.getByRole('option',{name:/Foreign no date|Closed no date/})).toHaveCount(0);
+ await owner.selectOption({label:'Invalid date'});
+ await expect(desk.getByRole('button',{name:/Open Check sound/})).toHaveCount(1);
+ await desk.getByRole('button',{name:'Open Check sound · Sunday assembly · West Hall'}).click();
+ await expect(page.locator('body')).toHaveAttribute('data-target',JSON.stringify({tenantId:tenant,serviceId:'west',serviceVersion:4,blockerId:'bad-date',blockerVersion:2}));
+ await due.selectOption('today');
+ await expect(reviewDate).toBeEnabled();
+ await expect(desk.getByText('Choose a calendar date to view due blockers.')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
  expect(writes).toBe(0);
 });

@@ -16,3 +16,15 @@ test('the next seven calendar days exclude the review day and invalid dates',()=
     assert.equal(churchReadinessInRange(value,anchor,'week'),false);
   assert.equal(churchReadinessInRange('2027-12-29',NaN,'current'),false);
 });
+
+test('undated blocker review never invents urgency or requires a calendar anchor',()=>{
+  const today=churchReadinessDueDay('2027-06-10');
+  for(const raw of [undefined,null,'','2027-06-32','2027-02-29','unknown']){
+    assert.equal(churchReadinessInRange(raw,NaN,'undated'),true);
+    assert.equal(churchReadinessInRange(raw,today,'current'),false);
+    assert.equal(churchReadinessInRange(raw,today,'overdue'),false);
+  }
+  for(const date of ['2027-06-09','2027-06-10','2027-06-11','2028-02-29']){
+    assert.equal(churchReadinessInRange(date,today,'undated'),false);
+  }
+});
