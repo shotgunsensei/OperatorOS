@@ -72,9 +72,17 @@ test('Food Truck reorder receipt never confirms a different review ('+outcome+')
   await pack.fill('6');
   await expect(buildForm.getByText('3 supplier packs to reach the target.')).toBeVisible();
   await expect(buildForm.getByText(/18 each in whole packs.*2 each above target/)).toBeVisible();
+  const quote=buildForm.getByLabel('Quoted price per pack (USD, optional)');
+  await quote.fill('12.35');
+  await expect(buildForm.getByText('Estimated pack subtotal: $37.05',{exact:true})).toBeVisible();
+  await quote.press('Enter');
+  await expect(buildForm).toBeVisible();
   await pack.fill('8');
   await expect(buildForm.getByText('2 supplier packs to reach the target.')).toBeVisible();
   await expect(buildForm.getByText(/16 each in whole packs.*0 each above target/)).toBeVisible();
+  await expect(buildForm.getByText('Estimated pack subtotal: $24.70',{exact:true})).toBeVisible();
+  await quote.fill('12.345');
+  await expect(buildForm.getByText(/Estimated pack subtotal/)).toHaveCount(0);
   await expect(buildForm.getByLabel('Target quantity (each)')).toHaveValue('20');
   await pack.press('Enter');
   await expect(buildForm).toBeVisible();
