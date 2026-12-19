@@ -78,13 +78,15 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
   const [filter,setFilter]=useState<typeof outcomeOptions[number]>('All sources');
   const [lookup,setLookup]=useState('');
   const [bin,setBin]=useState('all');
+  const [ageBucket,setAgeBucket]=useState('');
+  const sourcesHeading=useRef<HTMLHeadingElement>(null);
   const [page,setPage]=useState(0);
   const request=useRef<AbortController|null>(null);
   const today=new Date().toISOString().slice(0,10);
   const recent=new Date(Date.now()-29*86_400_000).toISOString().slice(0,10);
   useEffect(()=>()=>request.current?.abort(),[]);
   async function load(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setReport(null);setError('');setBusy(true);setPage(0);setBin('all');
+    event.preventDefault();setReport(null);setError('');setBusy(true);setPage(0);setBin('all');setAgeBucket('');
     request.current?.abort();
     const ctl=new AbortController();
     request.current=ctl;
@@ -134,6 +136,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
   const rows=report?.lines??[];
   const bins=Array.from(new Set(rows.flatMap(row=>row.bin?[row.bin]:[]))).sort((a,b)=>a.localeCompare(b,'en-US'));
   const sources=rows.filter(row=>
+    (!ageBucket||row.ageBucket===ageBucket)&&
     (bin==='all'||(bin==='none'?!row.bin:bin==='bin:'+row.bin))&&
     (filter==='All sources'||filter==='Current aging'&&Boolean(row.ageBucket)||filter==='Floor items 60+ days'&&isAgedFloor(row)||filter==='Intake cohort'&&row.inCohort||
       filter==='Unresolved'&&row.outcome==='Unresolved')&&
@@ -155,7 +158,15 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
       <section aria-label="Aging totals" style={panel}>
         <h3>Current aging</h3>
         <p>Received, on-floor and held items across all intake dates.</p>
-        <ul>{Object.entries(report.agingCounts).map(([bucket,total])=><li key={bucket}>{bucket}: {total}</li>)}</ul>
+        <ul style={{display:'grid',gap:space.xs}}>
+          {Object.entries(report.agingCounts).map(([bucket,total])=><li key={bucket}>
+            {total>0?<button type="button" style={{...buttonStyles.secondary,minHeight:44,maxWidth:'100%'}} disabled={busy}
+              aria-label={bucket==='Unknown intake date'?'Show stock with unknown intake date':'Show stock aged '+bucket}
+              aria-pressed={ageBucket===bucket} onClick={()=>{
+                setFilter('Current aging');setAgeBucket(bucket);setPage(0);sourcesHeading.current?.focus();
+              }}>{bucket}: {total}</button>:<span>{bucket}: {total}</span>}
+          </li>)}
+        </ul>
       </section>
       <section aria-label="Sell-through totals" style={panel}>
         <h3>Intake cohort outcomes</h3>
@@ -172,8 +183,14 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
         </ul>
       </section>
       <section aria-label="Report stock sources" style={panel}>
-        <h3>Stock source records</h3>
-        <label>Show source records <select value={filter} disabled={busy} onChange={event=>{setFilter(event.target.value as typeof filter);setPage(0);}}>
+        <h3 ref={sourcesHeading} tabIndex={-1}>Stock source records</h3>
+        {ageBucket&&<div>
+          <p role="status">Age filter: {ageBucket}. Bin and search filters still apply. Report totals are unchanged.</p>
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={busy} onClick={()=>{
+            setAgeBucket('');setPage(0);sourcesHeading.current?.focus();
+          }}>Clear age range filter</button>
+        </div>}
+        <label>Show source records <select value={filter} disabled={busy} onChange={event=>{setFilter(event.target.value as typeof filter);setAgeBucket('');setPage(0);}}>
           {outcomeOptions.map(option=><option key={option}>{option}</option>)}
         </select></label>
         <label>Recorded stock bin <select value={bin} disabled={busy}
