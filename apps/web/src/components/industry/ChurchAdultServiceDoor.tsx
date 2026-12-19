@@ -22,6 +22,7 @@ async function api<T>(tenantId:string,serviceId:string,action?:Action):Promise<T
   if(!response.ok)throw new Failure(response.status,typeof result.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
+const searchKey=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 const names={open:'Open staffed door',admit:'Record adult arrival',depart:'Record adult departure',close:'Close staffed door'};
 export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
   tenantId:string;serviceId:string;disabled:boolean;
@@ -30,7 +31,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
   const [pending,setPending]=useState<{body:Action;label:string;departureRosterId?:string}|null>(null),[adult,setAdult]=useState(false);
   const [departureSearch,setDepartureSearch]=useState('');
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
-  const busy=useRef(false);
+  const busy=useRef(false),arrivalInput=useRef<HTMLInputElement>(null);
   async function run(action:()=>Promise<void>){
     if(disabled||busy.current)return;
     busy.current=true;setWorking(true);setError('');
@@ -45,7 +46,9 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
     setView(value);
   }
   const desk=view?.desk?.status==='open'?view.desk:null;
-  const match=view?.linked.find(row=>row.rosterId===candidate&&!view.inside.some(inside=>inside.rosterId===candidate));
+  const arrivalWords=searchKey(query).trim().split(/\s+/).filter(Boolean);
+  const visibleLinked=view?.linked.filter(row=>arrivalWords.every(word=>searchKey(row.name).includes(word)))??[];
+  const match=visibleLinked.find(row=>row.rosterId===candidate&&!view?.inside.some(inside=>inside.rosterId===candidate));
   const stale=!!(desk&&view&&(desk.capturedServiceVersion!==view.service.version||view.service.status!=='planned'));
   const cutoff=desk?{deskId:desk.id,deskVersion:desk.version}:null;
   const terms=departureSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -90,10 +93,17 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
         <p><strong>{view.inside.length} of {desk.capacity} adults inside</strong> · Door v{desk.version}</p>
         {stale&&<p>The service changed or ended. Record departures before closing this door. No further check-ins.</p>}
         {!stale&&<>
-          <label>Find linked adult <input value={query} onChange={event=>{setQuery(event.target.value);setCandidate('');}}/></label>
-          <label>Exact linked roster entry <select value={candidate} onChange={event=>setCandidate(event.target.value)}>
-            <option value="">Choose an exact entry</option>{view.linked.filter(row=>row.name.toLowerCase().includes(query.toLowerCase()))
-              .map(row=><option key={row.rosterId} value={row.rosterId} disabled={view.inside.some(inside=>inside.rosterId===row.rosterId)}>
+          <label style={{display:'grid',gap:4}}>Find linked adult <input ref={arrivalInput} type="search" value={query}
+            maxLength={120} disabled={disabled||working||!!pending} style={{width:'100%',minHeight:44}}
+            onChange={event=>{setQuery(event.target.value);setCandidate('');}}/></label>
+          {query&&<button type="button" disabled={disabled||working||!!pending} onClick={()=>{
+            setQuery('');setCandidate('');arrivalInput.current?.focus();
+          }}>Clear linked adult search</button>}
+          {arrivalWords.length>0&&!visibleLinked.length&&<p role="status">No linked adult matches this search.</p>}
+          <label>Exact linked roster entry <select value={candidate} disabled={disabled||working||!!pending}
+            onChange={event=>setCandidate(event.target.value)}>
+            <option value="">Choose an exact entry</option>{visibleLinked.map(row=><option key={row.rosterId} value={row.rosterId}
+                disabled={view.inside.some(inside=>inside.rosterId===row.rosterId)}>
                 {row.name} · {row.rosterId.slice(0,8)}
               </option>)}
           </select></label>

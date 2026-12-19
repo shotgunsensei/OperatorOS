@@ -64,6 +64,18 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   expect(commands).toHaveLength(0);
   await page.getByRole('button',{name:'Load adult door',exact:true}).click();
   const roster=page.getByRole('combobox',{name:'Exact linked roster entry',exact:true});
+  await roster.selectOption('second');
+  const findArrival=page.getByRole('searchbox',{name:'Find linked adult',exact:true});
+  await expect(findArrival).toBeVisible({timeout:2000});
+  await findArrival.fill('  ÁDULT    SYNTHETIC ');
+  await expect(roster.locator('option[value="second"]')).toHaveCount(0);
+  await expect(roster).toHaveValue('');
+  await expect(page.getByRole('button',{name:'Review adult arrival',exact:true})).toBeDisabled();
+  await findArrival.fill('no name here');
+  await expect(page.getByText('No linked adult matches this search.')).toBeVisible();
+  await page.getByRole('button',{name:'Clear linked adult search',exact:true}).click();
+  await expect(findArrival).toBeFocused();
+  expect(commands).toHaveLength(0);
   await roster.selectOption('roster');
   await page.getByRole('button',{name:'Review adult arrival',exact:true}).click();
   const arrival=page.getByRole('button',{name:'Record adult arrival',exact:true});
