@@ -48,6 +48,8 @@ function reviewedSchedule(data:Store['records'][number]['data']):{count:number;r
 
 export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boolean;canWrite:boolean}){
   const [partial,setPartial]=useState(false);
+  const [firstDay,setFirstDay]=useState(''),[lastDay,setLastDay]=useState(''),[dateError,setDateError]=useState('');
+  const [reviewing,setReviewing]=useState(false);
   const [workerFilter,setWorkerFilter]=useState(''),[stateFilter,setStateFilter]=useState('');
   if(!store.canManage)return null;
   const roster=store.records.filter(row=>row.kind==='worker_qualification');
@@ -73,31 +75,47 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
   const assignments=store.records.filter(row=>row.kind==='service_booking'&&['booked','arrived'].includes(row.status));
   async function preview(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
+    if(reviewing||!ready)return;
     const form=event.currentTarget,f=new FormData(form);
+    const from=get(f,'from'),through=partial?from:get(f,'through'),fromTime=get(f,'fromTime'),throughTime=get(f,'throughTime');
+    if(!exactDay(from)||!exactDay(through)||through<from){
+      setDateError('Last day off must be on or after the first day.');return;
+    }
+    if(partial&&(!Number.isFinite(minutes(fromTime))||!Number.isFinite(minutes(throughTime))||minutes(throughTime)<=minutes(fromTime))){
+      setDateError('Available-again time must be after the unavailable start on the same day.');return;
+    }
+    setDateError('');setReviewing(true);
     try{
       await store.create({kind:'worker_time_off',title:'Worker time off',status:'draft',data:{qualificationId:get(f,'qualification'),
-        from:get(f,'from'),through:partial?get(f,'from'):get(f,'through'),privateReason:get(f,'reason'),
-        ...(partial?{fromTime:get(f,'fromTime'),throughTime:get(f,'throughTime')}:{})}});
-      setPartial(false);
+        from,through,privateReason:get(f,'reason'),...(partial?{fromTime,throughTime}:{})}});
+      setPartial(false);setFirstDay('');setLastDay('');
       form.reset();
-    }catch{}
+    }catch{}finally{setReviewing(false);}
   }
   return <details aria-label="Worker time off" style={css.panel}>
     <summary>Worker time off</summary>
     <p>Record all-day dates or a one-day time window against the worker’s account. Times follow the local appointment calendar. Preview includes assigned bookings and confirmed classes. Resolve booked visits or use class staffing to replace or release overlapping class assignments before activating. This does not apply to visits booked only with a typed staff name.</p>
     {canWrite&&qualifying.length>0&&<form aria-label="Review worker time off" style={css.fields} onSubmit={event=>void preview(event)}>
-      <label style={css.label}>Qualified worker<select name="qualification" style={css.input} required defaultValue="">
+      <label style={css.label}>Qualified worker<select name="qualification" style={css.input} required defaultValue="" disabled={reviewing}>
         <option value="">Choose a worker</option>{qualifying.map(row=><option key={row.id} value={row.id}>{row.title}{(candidateLabels.get(row.title.trim().toLocaleLowerCase())??0)>1?
           ' · account ending '+String(row.data.workerId??'').slice(-8):''}</option>)}
       </select></label>
-      <label style={css.label}>First day off<input type="date" name="from" style={css.input} required/></label>
-      <label><input type="checkbox" checked={partial} onChange={event=>setPartial(event.target.checked)}/> Block part of one day</label>
+      <label style={css.label}>First day off<input type="date" name="from" style={css.input} required value={firstDay} disabled={reviewing}
+        onChange={event=>{setFirstDay(event.currentTarget.value);setDateError('');}}/></label>
+      <label><input type="checkbox" checked={partial} disabled={reviewing}
+        onChange={event=>{setPartial(event.target.checked);setDateError('');}}/> Block part of one day</label>
       {partial?<>
-        <label style={css.label}>Unavailable from local time<input type="time" name="fromTime" style={css.input} required/></label>
-        <label style={css.label}>Available again at local time<input type="time" name="throughTime" style={css.input} required/></label>
-      </>:<label style={css.label}>Last day off<input type="date" name="through" style={css.input} required/></label>}
-      <label style={css.label}>Private scheduling note<textarea name="reason" style={css.input} maxLength={300} required/></label>
-      <div><button style={buttonStyles.primary} disabled={!ready}>Review assigned visits</button></div>
+        <label style={css.label}>Unavailable from local time<input type="time" name="fromTime" style={css.input} required disabled={reviewing} onChange={()=>setDateError('')}/></label>
+        <label style={css.label}>Available again at local time<input type="time" name="throughTime" style={css.input} required disabled={reviewing} onChange={()=>setDateError('')}/></label>
+      </>:<>
+        <label style={css.label}>Last day off<input type="date" name="through" style={css.input} required value={lastDay} disabled={reviewing}
+          onChange={event=>{setLastDay(event.currentTarget.value);setDateError('');}}/></label>
+        <div><button type="button" style={buttonStyles.secondary} disabled={reviewing||!exactDay(firstDay)}
+          onClick={()=>{setLastDay(firstDay);setDateError('');}}>Use first day as last day</button></div>
+      </>}
+      <label style={css.label}>Private scheduling note<textarea name="reason" style={css.input} maxLength={300} required disabled={reviewing}/></label>
+      {dateError&&<p role="alert">{dateError}</p>}
+      <div><button style={buttonStyles.primary} disabled={!ready||reviewing}>Review assigned visits</button></div>
     </form>}
     {!qualifying.length&&<p>Qualify a worker before reviewing their time off.</p>}
     {periods.length>0&&<div role="group" aria-label="Filter recorded time off" style={css.fields}>

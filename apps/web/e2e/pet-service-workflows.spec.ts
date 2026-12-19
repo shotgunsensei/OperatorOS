@@ -1146,8 +1146,8 @@ test('pet manager reviews an assigned appointment before blocking worker time of
   await expect(record.getByLabel('Current assigned visit conflicts').getByText(/Assigned visit/)).toBeVisible();
   await expect(record.getByRole('button',{name:'Activate time off'})).toBeDisabled();
   await page.getByLabel('Agenda date').fill('2027-06-12');
-  page.once('dialog',dialog=>void dialog.accept());
   await page.getByRole('button',{name:'Cancel visit',exact:true}).click();
+  await page.getByRole('region',{name:'Review visit cancellation'}).getByRole('button',{name:'Confirm cancellation'}).click();
   await record.getByRole('button',{name:'Activate time off'}).click();
   await expect(record.getByText(/Blocked for assignments/)).toBeVisible();
   await record.getByText('Private note and original review (1)',{exact:true}).click();
@@ -1868,8 +1868,8 @@ test('pet partial-day worker exception shows straddling visits but preserves adj
   await expect(conflicts.getByText(/Adjacent visit/)).toHaveCount(0);
   await expect(evidence.getByRole('button',{name:'Activate time off'})).toBeDisabled();
   await page.getByLabel('Agenda date').fill('2027-06-10');
-  page.once('dialog',dialog=>void dialog.accept());
   await page.getByRole('article',{name:'Straddling visit',exact:true}).getByRole('button',{name:'Cancel visit'}).click();
+  await page.getByRole('region',{name:'Review visit cancellation'}).getByRole('button',{name:'Confirm cancellation'}).click();
   await evidence.getByRole('button',{name:'Activate time off'}).click();
   await expect(evidence.getByText(/Blocked for assignments/)).toBeVisible();
   expect(records.find(item=>item.id==='later')?.status).toBe('booked');
@@ -3788,4 +3788,46 @@ test('390px Pet training measurements explain which visits can support an achiev
   await expect(goal.getByRole('button',{name:'Mark goal achieved'})).toBeEnabled();
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('pet worker time off picks a single day without dropping the note or starting a write',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('worker','worker_qualification','Morgan','qualified',
+    {workerId:'account',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Worker time off',{exact:true});
+  await desk.locator('summary').first().click();
+  const review=desk.getByRole('button',{name:'Review assigned visits'});
+  const from=desk.getByLabel('First day off'),last=desk.getByLabel('Last day off');
+  const one=desk.getByRole('button',{name:'Use first day as last day'});
+  const note=desk.getByLabel('Private scheduling note');
+  await expect(one).toBeDisabled();
+  await desk.getByLabel('Qualified worker').selectOption('worker');
+  await from.fill('2027-06-12');
+  await last.fill('2027-06-11');
+  await note.fill('Synthetic private coverage note');
+  await review.click();
+  await expect(desk.getByRole('alert')).toContainText('Last day off must be on or after the first day');
+  expect(records.filter(x=>x.kind==='worker_time_off')).toHaveLength(0);
+  await one.click();
+  await expect(last).toHaveValue('2027-06-12');
+  await expect(note).toHaveValue('Synthetic private coverage note');
+  await expect(desk.getByRole('alert')).toHaveCount(0);
+  expect(records.filter(x=>x.kind==='worker_time_off')).toHaveLength(0);
+  await desk.getByLabel('Block part of one day').check();
+  await expect(one).toHaveCount(0);
+  await desk.getByLabel('Unavailable from local time').fill('14:00');
+  await desk.getByLabel('Available again at local time').fill('13:30');
+  await review.click();
+  await expect(desk.getByRole('alert')).toContainText('Available-again time must be after the unavailable start');
+  expect(records.filter(x=>x.kind==='worker_time_off')).toHaveLength(0);
+  await desk.getByLabel('Block part of one day').uncheck();
+  await expect(last).toHaveValue('2027-06-12');
+  await review.click();
+  await expect(desk.getByRole('article',{name:'Morgan time off'})).toContainText('Review required');
+  expect(records.filter(x=>x.kind==='worker_time_off').map(x=>[x.status,x.data.from,x.data.through,x.data.privateReason]))
+    .toEqual([['draft','2027-06-12','2027-06-12','Synthetic private coverage note']]);
+  await expect(from).toHaveValue('');
+  await expect(last).toHaveValue('');
+  await expect(one).toBeDisabled();
 });
