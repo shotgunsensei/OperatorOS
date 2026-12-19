@@ -2561,6 +2561,13 @@ test('phone movement history paginates and finds only the exact tag or correctio
  await expect(history.getByText(/LAMP-010/)).toHaveCount(0);
  await filter.fill('bin-hist-21');
  await expect(history.locator(':scope > details > summary')).toHaveText(['BIN-HIST-21 · LAMP-010 · SHOP/A1 to SHOP/Z9']);
+ const bin=history.getByRole('searchbox',{name:'Exact bin code'});
+ await bin.fill(' shop/a1 ');
+ const direction=history.getByRole('combobox',{name:'Bin movement direction'});
+ await direction.selectOption('in');
+ await expect(history.locator(':scope > details > summary')).toHaveCount(0);
+ await direction.selectOption('out');
+ await expect(history.locator(':scope > details > summary')).toHaveText(['BIN-HIST-21 · LAMP-010 · SHOP/A1 to SHOP/Z9']);
  await filter.fill('missing');
  await expect(history.getByText('No exact matches in loaded movement history.')).toBeVisible();
  await history.getByRole('button',{name:'Clear movement filter'}).click();
