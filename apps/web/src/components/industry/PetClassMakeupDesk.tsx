@@ -54,13 +54,17 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
   async function cancel(event:FormEvent<HTMLFormElement>,makeup:Store['records'][number],reservation:Store['records'][number],
     target:Store['records'][number]){
     event.preventDefault();
-    if(!ready||store.refreshRequired||release!==makeup.id)return;
+    if(!canWrite||!ready||store.refreshRequired||release!==makeup.id)return;
     const form=new FormData(event.currentTarget),reason=String(form.get('reason')??'');
     if(!form.has('unused')||!Object.hasOwn(cancellationReasons,reason))return;
     try{
-      await store.create({kind:'class_makeup_cancel',title:'Unused makeup cancellation receipt',status:'recorded',
-        data:{makeupId:makeup.id,makeupVersion:makeup.version,enrollmentId:reservation.id,
-          enrollmentVersion:reservation.version,classVersion:target.version,reason,managerVerified:true}});
+      const data={makeupId:makeup.id,makeupVersion:makeup.version,enrollmentId:reservation.id,
+        enrollmentVersion:reservation.version,classVersion:target.version,reason,managerVerified:true};
+      await store.create({kind:'class_makeup_cancel',title:'Unused makeup cancellation receipt',status:'recorded',data},
+        saved=>saved.kind==='class_makeup_cancel'&&saved.status==='recorded'&&saved.version===1&&
+          Object.entries(data).every(([key,value])=>saved.data[key]===value)&&
+          saved.data.targetClassId===target.id&&saved.data.originalEnrollmentId===makeup.data.sourceEnrollmentId&&
+          saved.data.releasedSeatVersion===reservation.version+1);
       setRelease(null);store.reload();
     }catch{/* Existing workspace error keeps the manager from treating it as released. */}
   }
@@ -84,14 +88,19 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
     {reviews.map(review=>{
       const reservation=store.records.find(row=>row.kind==='class_enrollment'&&row.id===review.data.enrollmentId);
       const linkedClass=classes.find(row=>row.id===review.data.targetClassId);
-      const cancelled=cancellations.find(row=>row.data.makeupId===review.id);
+      const receipts=cancellations.filter(row=>row.data.makeupId===review.id);
+      const cancelled=receipts.length===1&&reservation?.status==='cancelled'&&reservation.data.classId===review.data.targetClassId&&
+        reservation.data.petId===review.data.petId&&receipts.some(row=>row.data.makeupVersion===review.version&&
+          row.data.enrollmentId===reservation.id&&row.data.targetClassId===review.data.targetClassId&&
+          row.data.originalEnrollmentId===review.data.sourceEnrollmentId&&row.data.managerVerified===true&&
+          row.data.releasedSeatVersion===reservation.version&&row.data.enrollmentVersion===reservation.version-1);
       return <article key={review.id} style={styles.panel} aria-label={String(review.data.classLabel)+' makeup'}>
       <strong>{pets.find(pet=>pet.id===review.data.petId)?.title??'Pet'} · {review.data.classLabel}</strong>
       <p>Missed {review.data.sourceDate} · replacement {review.data.targetDate} · {states[review.status]}</p>
       {review.status==='approved'&&<p>This original missed seat cannot issue another makeup, even if the replacement seat is later cancelled.</p>}
       {cancelled&&<p role="status">Unused makeup cancelled. The seat is free for the class’s normal standby process. No replacement entitlement was created.</p>}
       {!cancelled&&reservation?.status==='cancelled'&&<p>Reservation cancelled previously. No verified unused-cancellation receipt is available.</p>}
-      {canWrite&&review.status==='approved'&&!cancelled&&reservation?.status==='reserved'&&linkedClass?.status==='open'&&<>
+      {canWrite&&review.status==='approved'&&receipts.length===0&&reservation?.status==='reserved'&&linkedClass?.status==='open'&&<>
         <button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired} aria-expanded={release===review.id}
           onClick={()=>setRelease(release===review.id?null:review.id)}>Review unused cancellation</button>
         {release===review.id&&<form aria-label="Cancel exact unused makeup" style={styles.fields}
