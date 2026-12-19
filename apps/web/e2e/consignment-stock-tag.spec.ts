@@ -697,6 +697,12 @@ test('phone manager finds same-name archives by reference and verifies only the 
  await expect(coverage.getByText('Combined amounts withheld:',{exact:false})).toBeVisible();
  await expect(coverage.getByText('Verified positive archived closes:',{exact:false})).toHaveCount(0);
  expect(calls.map(([method,id])=>method+':'+id).sort()).toEqual([first.id,second.id,first.id,second.id].map(id=>'GET:'+id).sort());
+ corrupt=false;
+ await coverage.getByRole('button',{name:'Recheck only unknown archives'}).click();
+ await expect(coverage.getByText('2 verified · 0 unknown of 2 selected closes')).toBeVisible();
+ await expect(coverage.getByText('Verified positive archived closes: $9.55')).toBeVisible();
+ expect(calls).toHaveLength(5);
+ expect(calls.at(-1)).toEqual(['GET',second.id]);
 });
 
 test('manager filters consignor stock and downloads the exact local CSV with a phone viewport',async({page})=>{
