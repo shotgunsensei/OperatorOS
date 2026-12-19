@@ -1,12 +1,32 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
-type Worksheet={asOf:string;policy:{revision:number;cutoffDays:number};position:'unresolved';
+type Worksheet={asOf:string;policy:{digest:string;revision:number;cutoffDays:number};position:'unresolved';
+ reviewOnly:true;noBalanceOrRecipientDetermined:true;
  assessmentEvidence:{effectiveOn:string;sourceCents:number;ageDays:number;cutoffBand:string}|null;
  evidenceCoverage:{unresolved:string;partial:string;returned:string;waived:string}};
 type Policy={id:string;title:string;digest:string;revision:number;cutoffDays:number;indexedOn:string};
 type Choices={currentEvidence:boolean;policies:Policy[]};
 type Props={tenantId:string;reviewId:string;unitId:string;isCurrent:()=>boolean};
+function utcDay(value:string){
+ if(typeof value!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(value))return NaN;
+ const time=Date.parse(value+'T00:00:00Z');
+ return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===value?time:NaN;
+}
+function matchesWorksheet(result:Worksheet|null,policy:Policy,asOf:string):result is Worksheet{
+ if(!result||result.asOf!==asOf||result.position!=='unresolved'||result.reviewOnly!==true||
+   result.noBalanceOrRecipientDetermined!==true||result.policy?.digest!==policy.digest||
+   result.policy.revision!==policy.revision||result.policy.cutoffDays!==policy.cutoffDays)return false;
+ const coverage=result.evidenceCoverage;
+ if(!coverage||![coverage.unresolved,coverage.partial,coverage.returned,coverage.waived].every(v=>typeof v==='string'&&v.trim()))return false;
+ const source=result.assessmentEvidence;
+ if(source===null)return true;
+ if(!source||!Number.isSafeInteger(source.sourceCents)||source.sourceCents<0)return false;
+ const age=(utcDay(asOf)-utcDay(source.effectiveOn))/86400000;
+ return Number.isSafeInteger(age)&&age>=0&&source.ageDays===age&&
+   source.cutoffBand===(age>=policy.cutoffDays?'at-or-beyond-reference-cutoff':'before-reference-cutoff');
+}
+
 
 export default function PropertyAgingReview(props:Props){
  return <WorksheetDesk key={props.tenantId+'/'+props.reviewId+'/'+props.unitId} {...props}/>;
@@ -45,11 +65,14 @@ function WorksheetDesk({tenantId,reviewId,unitId,isCurrent}:Props){
   event.preventDefault();
   const policy=choices?.policies.find(item=>item.id===selected);
   if(!policy||!choices?.currentEvidence)return;
-  const fields=new FormData(event.currentTarget),c=begin();
+  const asOf=String(new FormData(event.currentTarget).get('asOf')??''),c=begin();
   try{
-   const query=new URLSearchParams({asOf:String(fields.get('asOf')??''),policyDocumentId:policy.id,policyDigest:policy.digest});
+   const query=new URLSearchParams({asOf,policyDocumentId:policy.id,policyDigest:policy.digest});
    const snapshot=await request<Worksheet>(c.signal,'?'+query);
-   if(!c.signal.aborted&&isCurrent())setResult(snapshot);
+   if(!c.signal.aborted&&isCurrent()){
+    if(!matchesWorksheet(snapshot,policy,asOf))throw new Error('Worksheet did not match.');
+    setResult(snapshot);
+   }
   }catch(status){refuse(status,c.signal);}
   finally{if(!c.signal.aborted)setBusy(false);}
  }
@@ -70,10 +93,13 @@ function WorksheetDesk({tenantId,reviewId,unitId,isCurrent}:Props){
   </form>:<p>No exact independently reviewed source and current indexed cutoff are both available.</p>}
   {error&&<p role="alert">{error}</p>}
   {result&&<>
-   <p>Indexed policy revision {result.policy.revision}; review cutoff {result.policy.cutoffDays} days.</p>
+   <p>As of {result.asOf} UTC · Indexed policy revision {result.policy.revision}; review cutoff {result.policy.cutoffDays} days.</p>
    <p>Position unresolved. No balance or recipient determined.</p>
-   {result.assessmentEvidence?<p>Reviewed assessment evidence: {result.assessmentEvidence.sourceCents} cents. Reference age:
-    {' '}{result.assessmentEvidence.ageDays} days from {result.assessmentEvidence.effectiveOn}. This is not days past due.</p>:
+   {result.assessmentEvidence?<div>
+    <p>Reviewed assessment evidence: {result.assessmentEvidence.sourceCents} cents. Reference age:
+     {' '}{result.assessmentEvidence.ageDays} days from {result.assessmentEvidence.effectiveOn}. This is not days past due.</p>
+    <p>{result.assessmentEvidence.cutoffBand==='before-reference-cutoff'?'Before':'At or beyond'} the {result.policy.cutoffDays}-day reference cutoff.</p>
+   </div>:
     <p>No exact independently reviewed assessment evidence was available for this date.</p>}
    <dl><dt>Unresolved</dt><dd>{result.evidenceCoverage.unresolved}</dd><dt>Partial</dt><dd>{result.evidenceCoverage.partial}</dd>
    <dt>Returned</dt><dd>{result.evidenceCoverage.returned}</dd><dt>Waived</dt><dd>{result.evidenceCoverage.waived}</dd></dl>

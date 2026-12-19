@@ -61,7 +61,7 @@ test('390px selects a frozen unit and qualified named association policy without
  const snapshot={id:review,label:'Synthetic approved assessment',effectiveOn:'2025-08-01',centsPerUnit:4267,totalCents:4267,
   units:[{unitId:unit,ownershipReceiptId:randomUUID()}],state:'approved',reviewDigest:'a'.repeat(64),
   createdAt:'2025-08-01T12:00:00Z',approvedAt:'2025-08-01T13:00:00Z',receivableSourceReviewAvailable:true};
- let active=false,choicesCalls=0;
+ let active=false,choicesCalls=0,worksheetCalls=0;
  await installBundle(context,({path,method})=>{
   expect(method).toBe('GET');
   if(path==='/assessment-reviews/routing-options')return {status:200,body:{units:[{id:unit,name:'Synthetic Court · Unit 3'}],agingAssessments:[{id:review,label:snapshot.label,effectiveOn:snapshot.effectiveOn}]}};
@@ -76,7 +76,10 @@ test('390px selects a frozen unit and qualified named association policy without
      revision:2,cutoffDays:30,indexedOn:'2026-11-01'}]}};
   }
   if(path===exact+'?asOf=2026-12-13&policyDocumentId='+policyId+'&policyDigest='+policyDigest)
-   return {status:200,body:{asOf:'2026-12-13',policy:{revision:2,cutoffDays:30},position:'unresolved',assessmentEvidence:null,
+   return {status:200,body:{asOf:++worksheetCalls===1?'2026-12-12':'2026-12-13',
+     policy:{digest:worksheetCalls===2?'e'.repeat(64):policyDigest,revision:2,cutoffDays:30},
+     position:'unresolved',reviewOnly:true,noBalanceOrRecipientDetermined:true,
+     assessmentEvidence:{effectiveOn:'2026-12-01',sourceCents:4267,ageDays:12,cutoffBand:'before-reference-cutoff',reviewHash:'d'.repeat(64)},
      evidenceCoverage:{unresolved:'No certified opening',partial:'No signed partial evidence',returned:'No signed returns',waived:'No signed waivers'}}};
   return {status:404};
  });
@@ -91,8 +94,19 @@ test('390px selects a frozen unit and qualified named association policy without
  active=true;await page.reload();await open();
  await picker.selectOption({label:'Board aging review cutoff · revision 2 · 30 days'});
  await page.getByLabel('Worksheet as-of date (UTC)').fill('2026-12-13');
- await page.getByRole('button',{name:'Review one assessment source'}).click();
- await expect(page.getByText('Position unresolved. No balance or recipient determined.')).toBeVisible();
+ const show=page.getByRole('button',{name:'Review one assessment source'});
+ const worksheet=page.getByRole('region',{name:'Internal assessment evidence aging review'});
+ for(let attempt=0;attempt<2;attempt++){
+  await show.click();
+  await expect(worksheet.getByRole('alert')).toContainText('Could not confirm this exact worksheet');
+  await expect(worksheet.getByText(/Reviewed assessment evidence/)).toHaveCount(0);
+  await expect(picker).toHaveValue(policyId);
+  await expect(page.getByLabel('Worksheet as-of date (UTC)')).toHaveValue('2026-12-13');
+ }
+ await show.click();
+ await expect(worksheet.getByText('Position unresolved. No balance or recipient determined.')).toBeVisible();
+ await expect(worksheet.getByText('Before the 30-day reference cutoff.',{exact:true})).toBeVisible();
+ expect(worksheetCalls).toBe(3);
  await page.getByRole('combobox',{name:'Unit for historical source review'}).selectOption('');
  await expect(picker).toHaveCount(0);
  await expect(page.getByText('Position unresolved. No balance or recipient determined.')).toHaveCount(0);
