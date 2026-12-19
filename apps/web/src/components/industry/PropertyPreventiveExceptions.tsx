@@ -16,6 +16,14 @@ function exactFollowup(receipt:Receipt|null,draft:FollowupDraft):receipt is Rece
   typeof receipt.recordedAt==='string'&&Number.isFinite(Date.parse(receipt.recordedAt));
 }
 const root='/api/modules/hoa-property-management/preventive-maintenance';
+const maxFollowup='2099-12-31';
+function dateAfter(day:string,days:number){
+ if(!/^20\d\d-\d\d-\d\d$/.test(day))return '';
+ const millis=Date.parse(day+'T00:00:00Z');
+ if(!Number.isFinite(millis)||new Date(millis).toISOString().slice(0,10)!==day)return '';
+ const next=new Date(millis+days*86400000).toISOString().slice(0,10);
+ return next<=maxFollowup?next:'';
+}
 async function request<T>(tenantId:string,signal:AbortSignal,path:string,body?:unknown):Promise<T>{
  if(getActiveTenantId()!==tenantId)throw 403;
  const response=await fetch(root+path,{signal,cache:'no-store',credentials:'same-origin',redirect:'error',
@@ -35,6 +43,11 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
  const [desk,setDesk]=useState<Desk|null>(null);
  const [error,setError]=useState('');
  const [recorded,setRecorded]=useState<Receipt|null>(null);
+ const [followUpDate,setFollowUpDate]=useState<{basis:string;date:string}>();
+ const followUpBasis=desk?JSON.stringify([desk.currentDue,desk.today]):'';
+ const selectedDate=followUpDate?.basis===followUpBasis?followUpDate.date:'';
+ const earliest=desk?dateAfter(desk.today,1):'';
+ const nextWeek=desk?dateAfter(desk.today,7):'';
  const [checkedFollowup,setCheckedFollowup]=useState(false);
  const [pendingFollowup,setPendingFollowup]=useState<FollowupDraft|null>(null);
  const [inspected,setInspected]=useState<Inspected|null>(null);
@@ -72,6 +85,9 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
   event.preventDefault();if(!desk||busy)return;
   const fields=new FormData(event.currentTarget),originalDue=desk.currentDue;
   const reviewDue=String(fields.get('reviewDue')??''),reason=String(fields.get('reason')??'').trim();
+  if(!earliest||!/^20\d\d-\d\d-\d\d$/.test(reviewDue)||reviewDue<earliest||reviewDue>maxFollowup){
+   setError('Choose a follow-up date after the current UTC day.');return;
+  }
   const c=begin();const draft={originalDue,reviewDue,reason};
   setCheckedFollowup(false);
   function unconfirmed(){
@@ -197,9 +213,15 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
   </form>}
   {desk&&<p>Current inspection due: {desk.currentDue} (UTC)</p>}
   {eligible&&<form onSubmit={event=>void submit(event)} style={{display:'grid',gap:8}}>
-   <label style={{display:'grid'}}>Internal follow-up due date<input name="reviewDue" type="date" required max="2099-12-31"/></label>
+   <label style={{display:'grid'}}>Internal follow-up due date<input name="reviewDue" type="date" required
+    min={earliest||undefined} max={maxFollowup} value={selectedDate} disabled={busy||!earliest}
+    onChange={event=>setFollowUpDate({basis:followUpBasis,date:event.currentTarget.value})}/></label>
+   {earliest&&<div role="group" aria-label="Follow-up date shortcuts" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+    <button type="button" disabled={busy} onClick={()=>setFollowUpDate({basis:followUpBasis,date:earliest})}>Tomorrow (UTC)</button>
+    {nextWeek&&<button type="button" disabled={busy} onClick={()=>setFollowUpDate({basis:followUpBasis,date:nextWeek})}>In 7 days (UTC)</button>}
+   </div>}
    <label style={{display:'grid'}}>Reason for missed inspection<textarea name="reason" required minLength={8} maxLength={500}/></label>
-   <div><button type="submit" disabled={busy}>Record internal follow-up</button></div>
+   <div><button type="submit" disabled={busy||!earliest}>Record internal follow-up</button></div>
   </form>}
   {desk&&desk.exceptions.length>0&&<ul>{desk.exceptions.map(item=><li key={item.originalDue}>
    Inspection {item.originalDue}; internal follow-up {item.reviewDue} (UTC). {item.reason}

@@ -55,20 +55,29 @@ async function openFixture(page:Page) {
 
 test('390px manager records an internal follow-up without replacing original due date',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
- let saved=false;
+ let saved=false,writes=0;
  const receipt={originalDue:'2026-02-10',reviewDue:'2026-02-14',reason:'Review the delayed courtyard gate inspection.',recordedAt:'2026-02-12T13:00:00Z'};
  await installBundle(context,({path,method,headers,body})=>{
   expect(headers['x-tenant-id']).toBe(tenantId);
   if(path===''&&method==='GET')return {status:200,body:{currentDue:receipt.originalDue,today:'2026-02-12',exceptions:saved?[receipt]:[]}};
   if(path==='/2026-02-10'&&method==='PUT'){
-   expect(body).toEqual({reviewDue:receipt.reviewDue,reason:receipt.reason});saved=true;
+   expect(body).toEqual({reviewDue:receipt.reviewDue,reason:receipt.reason});saved=true;writes++;
    return {status:201,body:receipt};
   }
   return {status:404};
  });
  await openFixture(page);
- await page.getByLabel('Internal follow-up due date').fill(receipt.reviewDue);
- await page.getByLabel('Reason for missed inspection').fill(receipt.reason);
+ const due=page.getByLabel('Internal follow-up due date');
+ const reason=page.getByLabel('Reason for missed inspection');
+ await reason.fill(receipt.reason);
+ await page.getByRole('button',{name:'Tomorrow (UTC)',exact:true}).click({timeout:2000});
+ await expect(due).toHaveValue('2026-02-13');
+ await expect(due).toHaveAttribute('min','2026-02-13');
+ await page.getByRole('button',{name:'In 7 days (UTC)',exact:true}).click();
+ await expect(due).toHaveValue('2026-02-19');
+ await expect(reason).toHaveValue(receipt.reason);
+ expect(writes).toBe(0);
+ await due.fill(receipt.reviewDue);
  await page.getByRole('button',{name:'Record internal follow-up'}).click();
  await expect(page.getByRole('status')).toHaveText('Internal review recorded for 2026-02-14.');
  await page.reload();
