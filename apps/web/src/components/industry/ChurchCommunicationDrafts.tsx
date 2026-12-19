@@ -74,7 +74,12 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
             <p>{current?'Review this internal draft with '+preview.ids.length+' eligible volunteers. Nothing will be sent.':'This preview changed. Preview the current audience again.'}</p>
             <button type="button" disabled={disabled||!current} onClick={()=>void run(async()=>{
               const digest=await audienceDigest(preview.ids);
-              await update(row,{status:'reviewed',data:{audienceDigest:digest,audienceCount:String(preview.ids.length)}});
+              const count=String(preview.ids.length);
+              await update(row,{status:'reviewed',data:{audienceDigest:digest,audienceCount:count}},saved=>
+                saved.id===row.id&&saved.tenantId===row.tenantId&&saved.kind==='communication_draft'&&
+                saved.status==='reviewed'&&saved.version===row.version+1&&saved.title===row.title&&
+                saved.data?.team===row.data.team&&saved.data?.channel===row.data.channel&&saved.data?.message===row.data.message&&
+                saved.data?.audienceDigest===digest&&saved.data?.audienceCount===count);
             },()=>setReview(null))}>Lock audience review</button>
           </section>}
         </>}

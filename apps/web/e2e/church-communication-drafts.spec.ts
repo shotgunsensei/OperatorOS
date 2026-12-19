@@ -7,7 +7,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Manager phone reviews exact active opt-ins but has no send or export action',async({page})=>{
+for(const receipt of ['exact','wrong-count'] as const)test('Manager phone verifies internal audience receipt: '+receipt,async({page})=>{
   const origin='http://127.0.0.1:41894',tenant='church-consent-tenant';
   const path='/api/modules/church-ops/industry-operations';
   const writes:unknown[]=[];
@@ -30,8 +30,8 @@ test('Manager phone reviews exact active opt-ins but has no send or export actio
     localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
     function Fixture() {
       const workflow=useIndustryRecords('church-ops',${JSON.stringify(tenant)},true);
-      return workflow.canManage?<Drafts records={workflow.records} disabled={workflow.working} create={workflow.create} update={workflow.update}
-        run={async(action,done)=>{await action();done?.();}}/>:null;
+      return workflow.canManage?<><Drafts records={workflow.records} disabled={workflow.working||workflow.refreshRequired} create={workflow.create} update={workflow.update}
+        run={async(action,done)=>{try{await action();done?.();}catch{}}}/>{workflow.mutationError&&<p role="alert">{workflow.mutationError}</p>}</>:null;
     }
     createRoot(document.getElementById('root')!).render(<Fixture/>);
   `},bundle:true,write:false,outfile:'church-consent-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
@@ -46,7 +46,7 @@ test('Manager phone reviews exact active opt-ins but has no send or export actio
       const body=route.request().postDataJSON();writes.push(body);
       const current=records.find(row=>row.id==='draft')!;
       Object.assign(current,{status:body.status,version:2,data:{...current.data as Record<string,unknown>,...body.data}});
-      return route.fulfill({json:current});
+      return route.fulfill({json:receipt==='wrong-count'?{...current,data:{...current.data as Record<string,unknown>,audienceCount:'2'}}:current});
     }
     return route.abort();
   });
@@ -61,7 +61,13 @@ test('Manager phone reviews exact active opt-ins but has no send or export actio
   await entry.getByRole('button',{name:'Preview consent audience',exact:true}).click();
   await expect(entry.getByText('Review this internal draft with 1 eligible volunteers. Nothing will be sent.')).toBeVisible();
   await entry.getByRole('button',{name:'Lock audience review',exact:true}).click();
-  await expect(entry.getByText('Locked audience count at review: 1. This is not a current send list.')).toBeVisible();
+  if(receipt==='exact')await expect(entry.getByText('Locked audience count at review: 1. This is not a current send list.')).toBeVisible();
+  else{
+    await expect(page.getByRole('alert')).toContainText('The exact saved record could not be verified.');
+    await expect(entry.getByText('Locked audience count at review:',{exact:false})).toHaveCount(0);
+    await expect(entry.getByRole('region',{name:'Internal audience review'})).toBeVisible();
+    await expect(entry.getByRole('button',{name:'Lock audience review'})).toBeDisabled();
+  }
   expect(writes).toEqual([{status:'reviewed',expectedVersion:1,data:{audienceCount:'1',
     audienceDigest:createHash('sha256').update(JSON.stringify(['known-qualifies'])).digest('hex')}}]);
   await expect(entry.getByRole('button',{name:/send|export/i})).toHaveCount(0);
