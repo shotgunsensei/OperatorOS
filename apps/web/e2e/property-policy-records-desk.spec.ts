@@ -56,6 +56,7 @@ test('390px policy index preserves old version during private request and scoped
   let events:Array<Record<string,unknown>>=[];
   let creator=true;
   let withdrawals=0,changedOnce=true;
+  const preparationPaths:string[]=[];
   await installBundle(context,({path,method,body,headers})=>{
     expect(headers['x-tenant-id']).toBe(tenantId);
     if(path===''&&method==='GET')return {status:200,body:{documents:docs.slice(0,1),requests:saved?[saved]:[],officers:[officer],
@@ -79,6 +80,17 @@ test('390px policy index preserves old version during private request and scoped
     if(method==='PUT'&&path.includes('/events/')&&saved){
       const input=body as Record<string,unknown>;
       if(input.state==='working')expect(creator).toBe(false);else{expect(creator).toBe(true);withdrawals++;}
+      if(input.state==='working'){
+        preparationPaths.push(path);
+        if(preparationPaths.length===1){
+          const event={id:path.split('/').at(-1),state:'working',version:2,note:input.note,responseRef:null};
+          saved={...saved,state:'working',version:2};events=[...events,event];
+          return {status:201,body:{request:{...saved,documentId:randomUUID()},event}};
+        }
+        expect(path).toBe(preparationPaths[0]);
+        expect(input.expectedVersion).toBe(1);
+        return {status:200,body:{request:saved,event:events.at(-1)}};
+      }
       expect(input.expectedVersion).toBe(saved.version);
       saved={...saved,state:input.state,version:Number(saved.version)+1};
       events=[...events,{id:path.split('/').at(-1),state:input.state,note:input.note,responseRef:null}];
@@ -127,7 +139,12 @@ test('390px policy index preserves old version during private request and scoped
   await expect(timeline).not.toContainText('PRIVATE-RECORD-200');
   await page.getByLabel('Start preparation reason',{exact:true}).fill('Started checking the synthetic reference.');
   await page.getByRole('button',{name:'Start preparation',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm the operation',{timeout:2500});
+  await expect(page.getByLabel('Start preparation reason',{exact:true})).toHaveValue('Started checking the synthetic reference.');
+  await expect(page.getByText('Request status recorded.',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry the same operation',exact:true}).click();
   await expect(page.getByText('Status: In preparation',{exact:true})).toBeVisible();
+  expect(preparationPaths).toHaveLength(2);
   await expect(assigned.getByRole('heading',{name:'Continue preparation'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Withdraw my request',exact:true})).toHaveCount(0);
   creator=true;
