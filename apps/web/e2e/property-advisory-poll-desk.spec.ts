@@ -94,3 +94,33 @@ test('390px advisory desk freezes five officers, hides live counts and suppresse
   await expect(page.getByRole('region',{name:'Aggregate advisory results',exact:true})).toContainText('Aggregate results are withheld');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px advisory desk will not confirm stale readback or close the poll again',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const poll={id:randomUUID(),question:'Review the common-area maintenance schedule?',
+    choices:[{id:randomUUID(),label:'Weekday'},{id:randomUUID(),label:'Weekend'}],status:'open',result:null};
+  const otherId=randomUUID();
+  const closed={...poll,status:'closed',result:{suppressed:true,counts:null}};
+  let putCount=0;
+  let exactRead=false;
+  await installBundle(context,({path,method})=>{
+    if(path===''&&method==='GET')return {status:200,body:{polls:[poll],officers:[]}};
+    if(path==='/'+poll.id&&method==='GET')return {status:200,body:{
+      poll:exactRead?closed:putCount?{...closed,id:otherId}:poll,
+      submitted:false,canVote:false,canClose:!putCount}};
+    if(path==='/'+poll.id+'/close'&&method==='PUT'){putCount++;return {status:200,body:closed};}
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByLabel('Open eligible poll',{exact:true}).selectOption(poll.id);
+  await page.getByRole('checkbox',{name:/Close this advisory poll/}).check();
+  await page.getByRole('button',{name:'Close nonbinding poll',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('exact poll state is not confirmed');
+  await expect(page.getByText('Advisory poll closed.',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('region',{name:'Aggregate advisory results'})).toHaveCount(0);
+  exactRead=true;
+  await page.getByRole('button',{name:'Check the saved advisory operation',exact:true}).click();
+  await expect(page.getByText('Advisory poll closed.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Aggregate advisory results'})).toContainText('Aggregate results are withheld');
+  expect(putCount).toBe(1);
+});
