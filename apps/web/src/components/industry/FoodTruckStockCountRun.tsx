@@ -8,7 +8,7 @@ const panel={...cardStyle,color:semantic.text,minWidth:0,display:'grid',gap:8,ov
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
 const field={boxSizing:'border-box',width:'100%',minHeight:44,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
 export type FoodCountRunBasis=Pick<FoodStockIngredient,'id'|'name'|'unit'|'revision'>;
-type CountRun={items:FoodCountRunBasis[];index:number;reason:string;stale:boolean;skipped:FoodCountRunBasis[]};
+type CountRun={items:FoodCountRunBasis[];index:number;priorRecorded:number;reason:string;stale:boolean;skipped:FoodCountRunBasis[]};
 type Props={ingredients:FoodStockIngredient[];disabled:boolean;refresh:()=>void;
   spotCountRequest?:number; reportDraft?:(hasDraft:boolean)=>void;
   record:(basis:FoodCountRunBasis,quantity:number,reason:string,accepted:()=>void,stale:()=>void)=>void};
@@ -26,7 +26,7 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
   const heading=useRef<HTMLHeadingElement|null>(null);
   const focus=useRef(false);
   const current=run?.items[run.index];
-  const recorded=run?run.index-run.skipped.length:0;
+  const recorded=run?run.priorRecorded+run.index-run.skipped.length:0;
   const searchWords=ingredientSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const selected=new Set(chosen);
   const matches=ingredients.filter(item=>!selected.has(item.id)&&searchWords.every(word=>item.name.toLowerCase().includes(word)));
@@ -52,7 +52,7 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
     if(disabled||!reason.trim()||!chosen.length||chosen.length>limit)return;
     const items=chosen.flatMap(id=>ingredients.filter(row=>row.id===id).map(exactBasis));
     if(items.length!==chosen.length||new Set(items.map(row=>row.id)).size!==chosen.length)return;
-    focus.current=true;setMeasured('');setRun({items,index:0,reason:reason.trim(),stale:false,skipped:[]});
+    focus.current=true;setMeasured('');setRun({items,index:0,priorRecorded:0,reason:reason.trim(),stale:false,skipped:[]});
   }
   function useFresh(){
     if(!run||!current||!latest||disabled||!canAcceptBasis)return;
@@ -64,6 +64,12 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
     setRun(previous=>previous===run
       ?{...previous,index:previous.index+1,stale:false,skipped:[...previous.skipped,current]}
       :previous);
+  }
+  function revisitSkipped(){
+    if(!run||current||!run.skipped.length||disabled)return;
+    focus.current=true;setMeasured('');
+    // Keep the original item revisions so a changed ingredient still requires an explicit fresh check.
+    setRun({...run,items:run.skipped,index:0,priorRecorded:recorded,stale:false,skipped:[]});
   }
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -114,6 +120,9 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
     {!!run?.skipped.length&&<ul aria-label="Skipped ingredients">
       {run.skipped.map(item=><li key={item.id}>{item.name} · {item.unit}</li>)}
     </ul>}
+    {!!run?.skipped.length&&!current&&<button type="button" style={button} disabled={disabled} onClick={revisitSkipped}>
+      Count skipped ingredients
+    </button>}
     {run&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRun(null);setMeasured('');setChosen([]);setReason('');setIngredientSearch('');}}>
       {current?'End run without recording remaining items':'Start another count run'}
     </button>}
