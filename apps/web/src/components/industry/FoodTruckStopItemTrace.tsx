@@ -19,6 +19,7 @@ const labels:Record<FoodStopItemTrace['state'],string>={
   stop_unreviewed:'Item contribution withheld until the linked stop reconciliation is reviewed.',
 };
 
+const searchText=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 const sameKey=(a:FoodStopItemTraceKey,b:FoodStopItemTraceKey)=>a.stationId===b.stationId&&a.menuId===b.menuId&&a.itemId===b.itemId&&a.variantId===b.variantId;
 function ReceiptEvidence({tenant,stop,row}:{tenant:string;stop:string;row:FoodStopItemTrace['rows'][number]}){
   const [loaded,setLoaded]=useState<FoodStopItemEvidence|null>(null),[fault,setFault]=useState(''),[loading,setLoading]=useState(false);
@@ -58,7 +59,14 @@ export default function FoodTruckStopItemTrace({tenant,stop}:{tenant:string;stop
   const [report,setReport]=useState<FoodStopItemTrace|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
-  const active=useRef(false);
+  const [search,setSearch]=useState('');
+  const active=useRef(false),searchInput=useRef<HTMLInputElement>(null);
+  const terms=searchText(search).trim().split(/\s+/).filter(Boolean);
+  const visible=(row:FoodStopItemTrace['rows'][number])=>{
+    const text=searchText([row.name,row.variantName,row.stationLabel].join(' '));
+    return terms.every(term=>text.includes(term));
+  };
+  const displayed=report?.rows.filter(visible).length??0;
   async function load(){
     if(active.current)return;active.current=true;setBusy(true);setError('');setReport(null);
     try{setReport(await api.stopItemTrace(tenant,stop));}
@@ -82,7 +90,17 @@ export default function FoodTruckStopItemTrace({tenant,stop}:{tenant:string;stop
       {report.unknownReceipts>0&&<p>{report.unknownReceipts} of {report.receiptCount} receipts could not be attributed to exact items.</p>}
       {report.rows.length===0&&<p>No item comparison available.</p>}
       {(report.groupCount??0)>report.rows.length&&<p>Showing {report.rows.length} of {report.groupCount} item groups.</p>}
-      {report.rows.map(row=><article key={[row.stationId,row.menuId,row.itemId,row.variantId].join(':')} style={panel}>
+      {report.rows.length>0&&<div style={{display:'grid',gap:8,minWidth:0}}>
+        <label style={{display:'grid',gap:4}}>Find a loaded item, variant or station
+          <input ref={searchInput} type="search" maxLength={120} value={search} onChange={e=>setSearch(e.currentTarget.value)}
+            style={{minHeight:44,minWidth:0,width:'100%',boxSizing:'border-box'}}/>
+        </label>
+        {search&&<div><button type="button" style={button} onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear item search</button></div>}
+        {terms.length>0&&<p role="status">{displayed>0?`Showing ${displayed} of ${report.rows.length} loaded item groups.`:
+          'No loaded item groups match this search.'}</p>}
+      </div>}
+      {report.rows.map(row=><article key={[row.stationId,row.menuId,row.itemId,row.variantId].join(':')}
+        hidden={!visible(row)} style={visible(row)?panel:{display:'none'}}>
         <h5>{row.name} · {row.variantName}</h5>
         <p>{row.stationLabel} · Menu {row.menuId} · {row.quantity} sold across {row.receipts} {row.receipts===1?'receipt':'receipts'}</p>
         <dl>
