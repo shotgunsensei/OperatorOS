@@ -37,8 +37,11 @@ test('390px manager previews the next eligible stop only after its exact menu re
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     if(url.pathname===prefix+'/stations')return handler.fulfill({json:{stations:[{id:station,label:'Truck one',assignedToYou:true,activeDrawer:null}],nextCursor:null}});
     if(url.pathname===prefix+'/stations/'+station+'/upcoming-stop-menus'){
-      expect(Object.fromEntries(url.searchParams)).toEqual({from,to});
-      reportReads++;return handler.fulfill({json:report});
+      const narrowed=reportReads===1;
+      const expected=narrowed?{from:plan.date,to:plan.date}:{from,to};
+      expect(Object.fromEntries(url.searchParams)).toEqual(expected);
+      reportReads++;
+      return handler.fulfill({json:narrowed?{...report,...expected,truncated:false,entries:report.entries.slice(0,2)}:report});
     }
     if(url.pathname===prefix+'/stops/sample/stations/'+station+'/pickup-plan/menu-review'){
       reviewReads++;
@@ -60,6 +63,16 @@ test('390px manager previews the next eligible stop only after its exact menu re
   await compare.click();
   const next=desk.getByRole('button',{name:'Check next menu to review',exact:true});
   await expect(next).toBeVisible();
+  const stop=desk.getByRole('article').filter({has:page.getByRole('heading',{name:'Next eligible stop',exact:true})});
+  await stop.getByRole('button',{name:'Compare only '+plan.date,exact:true}).click({timeout:3000});
+  await expect(desk.getByLabel('First station-local service date')).toHaveValue(plan.date);
+  await expect(desk.getByLabel('Last station-local service date')).toHaveValue(plan.date);
+  await expect(desk.getByRole('heading',{name:'Another eligible stop'})).toHaveCount(0);
+  await expect(desk.getByRole('heading',{name:'Truck one',exact:true})).toBeFocused();
+  await desk.getByRole('button',{name:'Restore previous menu date range',exact:true}).click();
+  await expect(desk.getByLabel('First station-local service date')).toHaveValue(from);
+  await expect(desk.getByLabel('Last station-local service date')).toHaveValue(to);
+  await expect(desk.getByRole('heading',{name:'Another eligible stop'})).toBeVisible();
   await expect(desk.getByText(/Edition menu-one/)).toHaveCount(0);
   const filter=desk.getByLabel('Show stops');
   await expect(filter.locator('option')).toHaveText(['All loaded stops (4)','Ready to review (2)','Needs attention (1)','Already reviewed (1)']);
@@ -71,7 +84,7 @@ test('390px manager previews the next eligible stop only after its exact menu re
   await expect(desk.getByRole('heading',{name:'Verified evening stop'})).toBeVisible();
   await expect(desk.getByRole('heading',{name:'Paused earlier stop'})).toHaveCount(0);
   await filter.selectOption('ready');
-  expect(reportReads).toBe(1);
+  expect(reportReads).toBe(3);
   await desk.getByRole('button',{name:'Open menu review for Next eligible stop'}).click();
   await expect(desk.getByRole('alert')).toContainText('This stop changed before review. Compare station menus again.');
   await expect(desk.getByRole('region',{name:'Pickup menu review'})).toHaveCount(0);
@@ -88,6 +101,7 @@ test('390px manager previews the next eligible stop only after its exact menu re
   const inline=desk.getByRole('region',{name:'Pickup menu review'});
   await expect(inline.getByText('Fixture tacos · Regular',{exact:true})).toBeVisible();
   await expect(inline.getByRole('checkbox')).not.toBeChecked();
+  await expect(stop.getByRole('button',{name:'Compare only '+plan.date,exact:true})).toBeDisabled();
   await filter.selectOption('attention');
   await expect(inline).toBeVisible();
   await expect(desk.getByText('Current review stays open while filtered.')).toBeVisible();
@@ -97,6 +111,6 @@ test('390px manager previews the next eligible stop only after its exact menu re
   await expect(later).toHaveCount(1);
   await expect(later.getByRole('region',{name:'Pickup menu review'})).toHaveCount(0);
   expect(reviewReads).toBe(3);
-  expect(reportReads).toBe(3);
+  expect(reportReads).toBe(5);
   expect(writes).toEqual([]);
 });
