@@ -15,7 +15,7 @@ type Row={id:string;kind:string;title:string;status:string;data:Record<string,un
 const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
 async function start(page:Page,path:string,rows:Row[],manager=true){
  let witnessReads=0;
- let agingReads=0;
+ let agingReads=0,pickupWindowReads=0;
  let drawerFixture:{id:string;shiftOn:string;openingCents:number}|null=null;
  let drawerCloseFixture:Record<string,unknown>|null=null;
  await page.route('**/*',async r=>{
@@ -204,7 +204,9 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       noticeOn:d(-6),pickupDueOn:d(6),terms:null,latest:null,caseState:'frozen_terms_unavailable'}];
     if(r.request().method()==='GET'){
       expect(u.searchParams.get('through')).toBe(windows.through);
-      return r.fulfill({json:{window:windows,cases:items,
+      const fault=path==='pickup-worklist-invalid-load'?++pickupWindowReads:0;
+      return r.fulfill({json:{window:fault===1?{...windows,through:d(8)}:windows,
+        cases:fault===2?[{...items[0],pickupDueOn:d(8)},items[1]]:items,
         recentReceipts:rows.filter(row=>row.kind==='pickup_window_receipt').map(row=>({id:row.id,...row.data,
           ...(path.endsWith('-wrong-read')?{reason:'Different sealed issue, not the submitted evidence.'}:{})}))}});
     }
@@ -1370,6 +1372,25 @@ test('manager records external custody terms on a phone and inspects the frozen 
  await expect(existing.getByText(/Minimum pickup notice 7 day\(s\)/)).toBeVisible();
  await expect(existing.getByText(/Donation not permitted by the recorded terms/)).toBeVisible();
  expect(rows.find(record=>record.id===stock.id)).toEqual(stock);
+});
+
+test('390px Consignment shows no pickup work list until its requested date range and rows match',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows:Row[]=[];
+ await start(page,'pickup-worklist-invalid-load',rows);
+ await page.getByRole('button',{name:'Pickup queue',exact:true}).click();
+ await page.getByText('Pre-deadline pickup work list',{exact:true}).click();
+ const load=page.getByRole('button',{name:'Load dated pickup work list'});
+ const seal=page.getByRole('form',{name:'Seal pickup work-list review'});
+ for(let attempt=0;attempt<2;attempt++){
+  await load.click();
+  await expect(page.getByRole('alert')).toContainText('Could not verify the requested UTC pickup window.',{timeout:2000});
+  await expect(seal).toHaveCount(0);
+  await expect(page.getByText('No outstanding pickups in this boundary.')).toHaveCount(0);
+ }
+ await load.click();
+ await expect(seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'})).toBeVisible();
+ expect(rows).toHaveLength(0);
 });
 
 test('390px consignment attestation stays with the exact selected pickup cases',async({page})=>verifyPickupReview(page,'normal'));
