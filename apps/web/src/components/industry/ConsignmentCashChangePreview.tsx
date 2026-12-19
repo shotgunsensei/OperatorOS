@@ -6,6 +6,19 @@ import {cashChangePreview} from './consignment-cash-change-preview';
 
 const pane={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const money=(n:number)=>new Intl.NumberFormat('en-US',{currency:'USD',style:'currency'}).format(n/100);
+const denominations=[
+ [10000,'$100 bill','$100 bills'],[5000,'$50 bill','$50 bills'],[2000,'$20 bill','$20 bills'],
+ [1000,'$10 bill','$10 bills'],[500,'$5 bill','$5 bills'],[100,'$1 bill','$1 bills'],
+ [25,'quarter','quarters'],[10,'dime','dimes'],[5,'nickel','nickels'],[1,'penny','pennies'],
+] as const;
+function countChange(cents:number){
+ let remaining=cents;
+ return denominations.flatMap(([value,singular,plural])=>{
+  const count=Math.floor(remaining/value);
+  remaining%=value;
+  return count?[{value,count,label:count===1?singular:plural}]:[];
+ });
+}
 export default function ConsignmentCashChangePreview({proceeds,tax,expiresAt}:{proceeds:number;tax:string;expiresAt:number|null}){
  const [handed,setHanded]=useState(''),[stale,setStale]=useState(false);
  const expired=expiresAt===null||expiresAt<=Date.now()||stale;
@@ -30,6 +43,12 @@ export default function ConsignmentCashChangePreview({proceeds,tax,expiresAt}:{p
       </div>
       <p role="status" style={{margin:0}}>{summary.change===null?(handed?'Enter unsigned USD with up to two decimal places.':'Enter the cash amount to estimate change.'):
         summary.short?'Cash short by '+money(summary.short):'Change due: '+money(summary.change)}</p>
+      {summary.change!==null&&summary.change>0&&<details>
+        <summary style={{minHeight:44,alignContent:'center',cursor:'pointer'}}>Show one way to count the change</summary>
+        <p>Check that these denominations are available before giving change.</p>
+        <ul aria-label="Example bills and coins">{countChange(summary.change).map(({value,count,label})=>
+          <li key={value}>{count} × {label}</li>)}</ul>
+      </details>}
     </>:<p role="status">Enter valid externally determined tax in the checkout form before estimating change.</p>}
  </section>;
 }
