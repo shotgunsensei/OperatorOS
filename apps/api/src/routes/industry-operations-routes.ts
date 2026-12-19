@@ -516,7 +516,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             {isolationLevel:'repeatable read',accessMode:'read only'});
           if(result.state==='not_found')return reply.code(404).send({error:'Package reconciliation not found.'});
           if(result.state==='stale')return reply.code(409).send({error:'The package version changed. Reload the wallet.'});
-          return result;
+          return {...result,packageId};
         }catch{
           request.log.error('Pet package credit reconciliation unavailable');
           return reply.code(503).send({error:'Package history could not be verified. No records were changed.'});

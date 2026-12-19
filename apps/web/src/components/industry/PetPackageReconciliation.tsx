@@ -6,7 +6,7 @@ import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord} from './useIndustryRecords';
 
 type Counts={issued:number;reserved:number;consumed:number;released:number;restored:number;reversed:number};
-type WindowResult={version:number;from:string;through:string;checkedOn:string};
+type WindowResult={packageId:string;version:number;from:string;through:string;checkedOn:string};
 type Report=WindowResult&({state:'prospective'|'unverified'}|{state:'checked';complete:boolean;
   issuedCredits:number|null;openingCredits:number|null;closingCredits:number|null;currentUnallocated:number|null;
   excludes:{issue:number;visit:number;adjustment:number};invalidTotals:boolean;period:Counts;current:Pick<Counts,'reserved'|'consumed'|'released'>});
@@ -35,12 +35,12 @@ export function PetPackageReconciliation({tenantId,packages,ready}:{tenantId:str
     try{
       const query=new URLSearchParams({packageId:pack.id,expectedVersion:String(pack.version),from,through});
       const res=await fetch('/api/modules/pet-service-manager/industry-operations/package-reconciliation?'+query,
-        {credentials:'same-origin',headers:{'X-Tenant-Id':tenantId},cache:'no-store',signal:current.signal});
+        {credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenantId},cache:'no-store',signal:current.signal});
       if(res.status===409)throw new Error('The package changed. Reload the wallet.');
       if(res.status===400)throw new Error('Choose a period of up to 366 UTC dates.');
       if(!res.ok)throw new Error('Cannot verify package credit history.');
       const data=await res.json() as Report;
-      if(!data||data.version!==pack.version||data.from!==from||data.through!==through||!['checked','prospective','unverified'].includes(data.state))
+      if(!data||data.packageId!==pack.id||data.version!==pack.version||data.from!==from||data.through!==through||!['checked','prospective','unverified'].includes(data.state))
         throw new Error('The report no longer matches the selected package and period.');
       if(!current.signal.aborted&&getActiveTenantId()===tenantId)setReport(data);
     }catch(err){if(!current.signal.aborted)setError(err instanceof Error?err.message:'Cannot verify package credit history.');}
