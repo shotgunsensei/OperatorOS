@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {buttonStyles} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
-import {pinArchive,verifyPin,closeCoverage} from './consignment-close-coverage';
+import {pinArchive,verifyPin,closeCoverage,recheckArchiveCoverage} from './consignment-close-coverage';
 
 const whole=new Intl.NumberFormat('en-US');
 function money(cents:number){const amount=BigInt(Math.abs(cents));return (cents<0?'-$':'$')+
@@ -42,23 +42,27 @@ export default function ConsignmentCloseCoverage({tenantId,statements,onInspect}
     active.current?.abort();setWorking(false);setError('');
     return ()=>active.current?.abort();
   },[key]);
-  async function run(){
+  async function run(onlyUnknown=false){
     if(pins.length!==selected.length||!closeCoverage(pins,pins.map(()=>false)))return;
+    const prior=onlyUnknown&&result?.key===key&&coverage?.unknown?result.verified:undefined;
+    if(onlyUnknown&&!prior)return;
     active.current?.abort();setResult(undefined);setError('');
     if(getActiveTenantId()!==tenantId){setError('Reselect this shop before checking archived closes.');return;}
     const ctl=new AbortController();active.current=ctl;setWorking(true);
     try{
-      const verified=await Promise.all(pins.map(async pin=>{
+      const checked=await recheckArchiveCoverage(pins,prior,async pin=>{
         try{
           const response=await fetch('/api/modules/consignment/industry-operations/payable-proof/'+encodeURIComponent(pin.id)+'?offset=0',{
             headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',signal:ctl.signal,
           });
-          return response.ok&&verifyPin(pin,await response.json());
-        }catch{return false;}
-      }));
+          if([401,403].includes(response.status))return 'denied';
+          return response.ok&&verifyPin(pin,await response.json())?'verified':'unknown';
+        }catch{return 'unknown';}
+      });
       if(ctl.signal.aborted||currentKey.current!==key)return;
       if(getActiveTenantId()!==tenantId){setError('The shop changed. Reselect it before checking archived closes.');return;}
-      setResult({key,verified});
+      if(checked.denied){setError('Access changed. No archive amounts were shown.');return;}
+      setResult({key,verified:checked.verified});
     }finally{if(!ctl.signal.aborted)setWorking(false);}
   }
   return <details>
@@ -88,6 +92,9 @@ export default function ConsignmentCloseCoverage({tenantId,statements,onInspect}
         <button type="button" style={buttonStyles.primary} disabled={working||pins.length<2||pins.length!==selected.length} onClick={()=>void run()}>
           Verify selected archived closes ({selected.length}/8)
         </button>
+        {!!coverage?.unknown&&<button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(true)}>
+          Recheck only unknown archives
+        </button>}
       </>}
       {working&&<p role="status">Checking retained archive evidence.</p>}
       {error&&<p role="alert">{error}</p>}

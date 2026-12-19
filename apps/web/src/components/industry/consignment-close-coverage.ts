@@ -24,3 +24,12 @@ export function closeCoverage(pins:ArchivePin[],verified:boolean[]){
   return {known,unknown:pins.length-known,totals:known===pins.length&&positive<=limit&&negative>=-limit?
     {positive:Number(positive),negative:Number(negative)}:null};
 }
+
+type ArchiveCheck='verified'|'unknown'|'denied';
+export async function recheckArchiveCoverage<T>(
+  pins:readonly T[],prior:readonly boolean[]|undefined,check:(pin:T)=>Promise<ArchiveCheck>,
+){
+  const statuses=await Promise.all(pins.map((pin,index)=>prior?.length===pins.length&&prior[index]===true?'verified':check(pin)));
+  return statuses.includes('denied')?{denied:true,verified:[]}:
+    {denied:false,verified:statuses.map(status=>status==='verified')};
+}
