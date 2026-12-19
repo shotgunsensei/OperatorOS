@@ -66,6 +66,8 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
   const [revision,setRevision]=useState(0);
   const request=useRef<AbortController>();
   const busy=useRef(false);
+  const comparisonHeading=useRef<HTMLHeadingElement>(null);
+  const comparisonTrigger=useRef<HTMLButtonElement|null>(null);
   const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/estimates/'+encodeURIComponent(estimateId)+'/revisions';
   function exact(){
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen estimate versions.');
@@ -79,7 +81,7 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
     return body as T;
   }
   useEffect(()=>{
-    const c=new AbortController();request.current=c;busy.current=false;
+    const c=new AbortController();request.current=c;busy.current=false;comparisonTrigger.current=null;
     setReport(undefined);setComparison(undefined);setSaved(undefined);setError('');setNotice('');setWorking(false);setConfirm(false);setPending(undefined);
     async function load(){
       try{
@@ -93,9 +95,19 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
     }
     void load();return()=>c.abort();
   },[base,tenantId,revision]);
-  async function compare(target:Estimate){
+  useEffect(()=>{
+    if(canWrite&&comparison?.base===base&&comparison.tenantId===tenantId)comparisonHeading.current?.focus();
+  },[base,canWrite,comparison,tenantId]);
+  function closeComparison(){
+    setComparison(undefined);
+    const trigger=comparisonTrigger.current;
+    comparisonTrigger.current=null;
+    if(trigger?.isConnected)trigger.focus();
+  }
+  async function compare(target:Estimate,trigger:HTMLButtonElement){
     if(!report||!canWrite||busy.current||!request.current)return;
     const {signal}=request.current,source=report.selected;
+    comparisonTrigger.current=trigger;
     busy.current=true;setWorking(true);setError('');setComparison(undefined);
     try{
       const next=await api<Report>({signal});
@@ -166,11 +178,12 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
           {item.data.approvalRef&&<small>Recorded decision reference: {String(item.data.approvalRef)}</small>}
           {item.id!==estimateId&&<p><button type="button" style={buttonStyles.secondary} onClick={()=>open(item.id)}>Open estimate v{item.serial}</button></p>}
           {canWrite&&item.id!==estimateId&&<p><button type="button" style={buttonStyles.secondary} disabled={working}
-            onClick={()=>void compare(item)}>Review price and scope differences for v{item.serial}</button></p>}
+            onClick={event=>void compare(item,event.currentTarget)}>Review price and scope differences for v{item.serial}</button></p>}
         </li>;
       })}</ol>
       {canWrite&&comparison?.base===base&&comparison.tenantId===tenantId&&<section aria-label="Estimate price and scope comparison" style={card}>
-        <h5 style={{margin:0}}>Estimate price and scope comparison</h5>
+        <h5 ref={comparisonHeading} tabIndex={-1} style={{margin:0}}>Estimate price and scope comparison</h5>
+        <button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}} onClick={closeComparison}>Close comparison</button>
         <p>Differences are the comparison estimate minus the current estimate. A draft is not an approval.</p>
         <div><strong>{comparison.source.title} · {label(comparison.source.status)}</strong>
           <p>{String(comparison.source.data.scope)}</p><small>Valid through {String(comparison.source.data.validThrough)}</small></div>

@@ -62,6 +62,15 @@ test('390px Permit compares an exact estimate revision without confusing a draft
   await expect(comparison.getByText('Reuse the tested fixture',{exact:true})).toBeVisible();
   await expect(comparison.getByText('-$149.50', {exact:true})).toBeVisible();
   await expect(comparison.getByText('+$250.00', {exact:true})).toBeVisible();
+  await expect(comparison.getByRole('heading')).toBeFocused({timeout:2500});
+  await page.keyboard.press('Tab');
+  await expect(comparison.getByRole('button',{name:'Close comparison'})).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(comparison).toHaveCount(0);
+  await expect(open).toBeFocused();
+  expect(writes).toEqual([]);
+  await page.keyboard.press('Enter');
+  await expect(comparison.getByRole('heading')).toBeFocused();
   markChanged();
   await open.click();
   await expect(history.getByRole('alert')).toContainText('The estimate versions changed or could not be verified.');
