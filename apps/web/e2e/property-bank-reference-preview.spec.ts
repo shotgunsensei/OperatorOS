@@ -61,7 +61,7 @@ async function checkPreviewReceipt(context:BrowserContext,page:Page,receipt:'exa
  const snapshot={id:review,label:'Synthetic approved assessment',effectiveOn:'2025-08-01',centsPerUnit:4267,totalCents:4267,
   units:[{unitId:unit,ownershipReceiptId:randomUUID()}],state:'approved',reviewDigest:'a'.repeat(64),
   createdAt:'2025-08-01T12:00:00Z',approvedAt:'2025-08-01T13:00:00Z',receivableSourceReviewAvailable:true};
- const csv='HOA-REVIEW-REFERENCES-V1\nreference_token,occurred_on,debit_cents,credit_cents\nREF-FIXTURE11,2025-08-01,,4267';
+ const csv='HOA-REVIEW-REFERENCES-V1\nreference_token,occurred_on,debit_cents,credit_cents\nREF-FIXTURE11,2025-08-01,,4267\nREF-FIXTURE12,2025-08-02,3910,';
  let requests=0;
  await installBundle(context,({path,method,body})=>{
   if(path==='/assessment-reviews/routing-options')return {status:200,body:{units:[{id:unit,name:'Synthetic Court · Unit 3'}]}};
@@ -72,7 +72,8 @@ async function checkPreviewReceipt(context:BrowserContext,page:Page,receipt:'exa
     projection:'unresolved',withholding:[],bankReferencePreviewAvailable:true}};
   if(path===exact){
    requests++;expect(method).toBe('POST');expect(body).toEqual({referenceCsv:csv,internalReferencesOnlyConfirmed:true});
-   return {status:200,body:{comparisonScope:receipt==='exact'?'one-internal-assessment-unit':'all-units',referenceOnly:true,noVerifiedBankTransaction:true,noPostingApplied:true,rows:[{ordinal:1,occurredOn:'2025-08-01',direction:'credit',cents:4267,reason:'known-internal-reference-only'}]}};
+   return {status:200,body:{comparisonScope:receipt==='exact'?'one-internal-assessment-unit':'all-units',referenceOnly:true,noVerifiedBankTransaction:true,noPostingApplied:true,rows:[{ordinal:1,occurredOn:'2025-08-01',direction:'credit',cents:4267,reason:'known-internal-reference-only'},
+    {ordinal:2,occurredOn:'2025-08-02',direction:'debit',cents:3910,reason:'unmatched-in-selected-review'}]}};
   }
   return {status:404};
  });
@@ -86,10 +87,24 @@ async function checkPreviewReceipt(context:BrowserContext,page:Page,receipt:'exa
  await field.fill(csv);
  await page.getByRole('checkbox',{name:'I removed all bank, account and third-party details.'}).check();
  await page.getByRole('button',{name:'Compare internal references'}).click();
- if(receipt==='exact')await expect(page.getByText(/Known internal reference only/)).toBeVisible();
- else{
+ if(receipt==='exact'){
+  const rows=page.getByRole('list',{name:'Reference preview rows'});
+  await expect(rows.getByText(/Known internal reference only/)).toBeVisible();
+  await page.getByRole('checkbox',{name:'Show only rows needing review'}).check();
+  await expect(rows.getByRole('listitem')).toHaveCount(1);
+  await expect(rows).toContainText('Row 2:');
+  const [download]=await Promise.all([page.waitForEvent('download'),
+    page.getByRole('button',{name:'Download redacted review checklist'}).click()]);
+  expect(download.suggestedFilename()).toBe('hoa-reference-review-checklist.csv');
+  const stream=await download.createReadStream();
+  expect(stream).not.toBeNull();
+  const chunks:Buffer[]=[];
+  for await(const chunk of stream!)chunks.push(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk));
+  expect(Buffer.concat(chunks).toString('utf8')).toBe('input_row,review_reason\r\n2,"Unmatched in this selected assessment"\r\n');
+ }else{
   await expect(page.getByRole('alert')).toContainText('This scoped comparison is unavailable.',{timeout:2200});
   await expect(page.getByRole('list',{name:'Reference preview rows'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Download redacted review checklist'})).toHaveCount(0);
  }
  await expect(field).toHaveValue('');
  expect(requests).toBe(1);

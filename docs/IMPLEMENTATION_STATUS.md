@@ -1,3 +1,8 @@
+## 2026-12-19 - Give HOA reference reviewers a redacted correction checklist
+
+- HOA-09: The existing scoped internal reference comparison can show only lines needing review, while retaining the whole result. Authorized managers can download a local checklist containing only input row numbers and fixed reasons, without dates, amounts, directions, tokens or unit details. No comparison is promoted to verified bank evidence, matching, reconciliation or posting.
+- Cloud local: two redaction/scope tests and four native proof contracts passed using `node --import tsx --test apps/web/test/property-reference-checklist.test.ts scripts/parity/industry-native-proof.test.mjs`. Scoped lint, web TypeScript and git diff checks passed. Added existing valid and wrong-scope phone fixtures to hosted checks, with exact redacted download and no extra request assertions. Local Chromium unavailable. No API, database or deployment changes.
+
 ## 2026-12-19 - Preview a Permit milestone amount without creating an invoice
 
 - PW-17: From an accepted estimate, a manager can use independently entered documented contract, approved progress and prior invoiced figures on the same basis. The private worksheet rounds the cumulative value once and subtracts prior invoiced cents once. It rejects an overage and does not use the estimate or internal project budget as a billable amount. No storage, invoice, accounting sync, taxes/retainage calculation or funds.

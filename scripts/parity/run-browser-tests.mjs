@@ -245,6 +245,7 @@ try {
       'e2e/permit-warranty-callback-resolution-exact-host.spec.ts',
       'e2e/property-preventive-work-order.spec.ts',
       'e2e/property-preventive-maintenance.spec.ts',
+      'e2e/property-bank-reference-preview.spec.ts',
       'e2e/property-board-followthrough-desk.spec.ts',
       'e2e/food-catering-prep-lane.spec.ts',
       'e2e/church-free-event-attendance-correction.spec.ts',
