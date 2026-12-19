@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {matchesCloseoutSearch} from './construction-closeout-search';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Kind='permit'|'inspection'|'assigned_correction'|'field_punch'|'crew_milestone'|'closeout';
@@ -64,8 +65,11 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
   const [evidence,setCheck]=useState<{basis:string;checklist:Checklist}>(),[failure,setFailure]=useState(''),[revision,setRevision]=useState(0);
   const [exporting,setExporting]=useState(false);
   const [blockerView,setBlockerView]=useState<{scope:string;kind:Kind|'all'}>();
+  const [searchView,setSearchView]=useState<{scope:string;query:string}>();
+  const searchInput=useRef<HTMLInputElement>(null);
   const blockerScope=JSON.stringify([tenantId,projectId]);
   const blockerKind=blockerView?.scope===blockerScope?blockerView.kind:'all';
+  const query=searchView?.scope===blockerScope?searchView.query:'';
   const exportLock=useRef(false),activeBasis=useRef<string|null>(null);
   const basis=JSON.stringify([tenantId,projectId,projectVersion,recordsRevision,revision,canWrite]);
   useLayoutEffect(()=>{activeBasis.current=basis;return ()=>{activeBasis.current=null;};},[basis]);
@@ -89,7 +93,9 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
   const check=evidence?.basis===basis&&getActiveTenantId()===tenantId?evidence.checklist:undefined;
   const blockers=check?.requirements.filter(r=>r.state==='blocked')??[];
   const filterKinds=(Object.keys(names) as Kind[]).filter(kind=>kind===blockerKind||blockers.some(row=>row.kind===kind));
-  const visibleBlockers=blockerKind==='all'?blockers:blockers.filter(row=>row.kind===blockerKind);
+  const match=(row:CloseoutRequirement)=>matchesCloseoutSearch(query,row.title,names[row.kind]);
+  const visibleBlockers=blockers.filter(row=>(blockerKind==='all'||row.kind===blockerKind)&&match(row));
+  const visibleReady=check?.requirements.filter(r=>r.state==='ready'&&match(r))??[];
   async function downloadBlockers(){
     if(!canWrite||!check?.counts.blocked||exportLock.current||getActiveTenantId()!==tenantId)return;
     const current=()=>activeBasis.current===basis&&getActiveTenantId()===tenantId;
@@ -135,6 +141,17 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
     {!check&&!failure&&<p>Checking all job requirements…</p>}
     {check&&<>
       <p><strong>{check.counts.blocked} blocked · {check.counts.ready} ready</strong> · Project record v{check.projectVersion}</p>
+      <div style={{display:'flex',gap:space.sm,flexWrap:'wrap',alignItems:'end'}}>
+        <label style={{display:'grid',minWidth:0,maxWidth:'100%'}}>Find closeout requirements
+          <input ref={searchInput} type="search" value={query} maxLength={80}
+            placeholder="Title or category" style={{minHeight:44,boxSizing:'border-box',maxWidth:'100%'}}
+            onChange={event=>setSearchView({scope:blockerScope,query:event.currentTarget.value})}/>
+        </label>
+        {query&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+          onClick={()=>{setSearchView(undefined);searchInput.current?.focus();}}>Clear requirement search</button>}
+      </div>
+      {query.trim()&&<p role="status">{visibleBlockers.length} blocked and {visibleReady.length} ready shown.
+        Only this view changes{canWrite&&check.counts.blocked>0?'; the handoff still includes every blocker':''}.</p>}
       {!!check.unreferencedPassingVisits?.length&&<aside aria-label="Recorded passes without authority references">
         <p><strong>Authority reference missing from the recorded pass</strong></p>
         <ul>{check.unreferencedPassingVisits.map(visit=><li key={visit.id}>{visit.title} · v{visit.version}</li>)}</ul>
@@ -154,11 +171,11 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,projectVersion
               {filterKinds.map(kind=><option key={kind} value={kind}>{names[kind]}</option>)}
             </select>
           </label>}
-          {blockerKind!=='all'&&<p role="status">Showing {visibleBlockers.length} of {blockers.length} blockers{canWrite?' · Handoff includes all blockers':''}.</p>}
+          {blockerKind!=='all'&&!query.trim()&&<p role="status">Showing {visibleBlockers.length} of {blockers.length} blockers{canWrite?' · Handoff includes all blockers':''}.</p>}
           {visibleBlockers.length>0?show(visibleBlockers):
-            blockers.length>0&&<p>No blockers match this filter. Choose All blockers to see the rest.</p>}
+            blockers.length>0&&<p>{query.trim()?'No blockers match this search and category.':'No blockers match this filter. Choose All blockers to see the rest.'}</p>}
         </>}
-      {check.counts.ready>0&&<details><summary>Ready internal requirements</summary>{show(check.requirements.filter(r=>r.state==='ready'))}</details>}
+      {check.counts.ready>0&&<details><summary>Ready internal requirements</summary>{visibleReady.length?show(visibleReady):<p>No ready requirements match this search.</p>}</details>}
     </>}
   </section>;
 }
