@@ -51,9 +51,25 @@ for(const receipt of ['exact','wrong-price','duplicate-plan'] as const)test('390
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  await page.getByText('Review multiple markdowns',{exact:true}).click();
  await page.getByLabel('Shop tag 1').fill('TAG-A');
- await page.getByLabel('Batch price 1 (USD)').fill('10.50');
  await page.getByLabel('Shop tag 2').fill('TAG-A');
  await page.getByLabel('Batch price 2 (USD)').fill('16.25');
+ if(receipt==='exact'){
+   await page.getByLabel('Discount for blank prices (%)').fill('25',{timeout:3000});
+   const fillPrices=page.getByRole('button',{name:'Fill blank markdown prices',exact:true});
+   await fillPrices.click();
+   await expect(page.getByLabel('Batch price 1 (USD)')).toHaveValue('');
+   await expect(page.getByRole('status')).toContainText('No blank prices were filled.');
+   await page.getByLabel('Shop tag 2').fill('TAG-B');
+   await fillPrices.click();
+   await expect(page.getByLabel('Batch price 1 (USD)')).toHaveValue('11.06');
+   await expect(page.getByLabel('Batch price 2 (USD)')).toHaveValue('16.25');
+   await page.getByLabel('Shop tag 1').fill('TAG-B');
+   await expect(page.getByLabel('Batch price 1 (USD)')).toHaveValue('');
+   await page.getByLabel('Shop tag 1').fill('TAG-A');
+   expect(submitted).toBe(0);
+   await page.getByLabel('Shop tag 2').fill('TAG-A');
+ }
+ await page.getByLabel('Batch price 1 (USD)').fill('10.50');
  await page.getByLabel('Batch effective date (UTC)').fill(day);
  const reference=page.getByLabel('Batch reference');
  await reference.fill('WINTER/STAFF');
