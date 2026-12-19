@@ -76,6 +76,14 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
   await expect(blockers.nth(1)).toContainText('Accept the exact punch proof.');
   await blockers.nth(1).getByRole('button',{name:'Open Repair north bracket'}).click();
   await expect(page.locator('#opened')).toHaveText('["field_punch","punch-two",2]');
+  const filter=section.getByRole('combobox',{name:'Filter closeout blockers'});
+  await filter.selectOption('field_punch');
+  await expect(section).toContainText('Showing 1 of 2 blockers');
+  await expect(section.getByRole('button',{name:'Open Building permit'})).toHaveCount(0);
+  await expect(section.getByRole('button',{name:'Open Repair north bracket'})).toBeVisible();
+  await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
+  await expect(filter).toHaveValue('field_punch');
+  await expect(section).toContainText('2 blocked · 2 ready');
   const handoff=section.getByRole('button',{name:'Download field blocker handoff'});
   await expect(handoff).toBeVisible({timeout:1500});
   let downloaded=0;
