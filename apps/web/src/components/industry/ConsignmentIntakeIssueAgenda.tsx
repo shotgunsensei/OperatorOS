@@ -6,19 +6,21 @@ import type {useIndustryRecords} from './useIndustryRecords';
 import {buildIntakeIssueAgenda} from './consignment-intake-issue-agenda';
 import ConsignmentIntakeFloorResolution from './ConsignmentIntakeFloorResolution';
 const labels={damaged:'Damaged at handoff',tag_mismatch:'Tag mismatch',not_located:'Not located',condition_review:'Condition review needed'};
+type FindingFilter='all'|keyof typeof labels;
 const limit=25;
 export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
  tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;
 }){
  const [selected,setSelected]=useState(''),[offset,setOffset]=useState(0),[filter,setFilter]=useState('all');
  const [tag,setTag]=useState('');
+ const [finding,setFinding]=useState<FindingFilter>('all');
  const search=useRef<HTMLInputElement>(null);
  const exactTag=tag.trim().toUpperCase();
  function filterByTag(value:string){setTag(value);setOffset(0);setSelected('');}
  const scoped=ops.canManage&&!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
  const {issues,withheld}=scoped?buildIntakeIssueAgenda(tenantId,ops.records):{issues:[],withheld:0};
  const visible=issues.filter(issue=>(filter==='all'||issue.retained===(filter==='retained'))&&
-   (!exactTag||issue.line.sku.trim().toUpperCase()===exactTag));
+   (finding==='all'||issue.finding===finding)&&(!exactTag||issue.line.sku.trim().toUpperCase()===exactTag));
  const exact=visible.find(issue=>issue.key===selected);
  const start=Math.min(offset,Math.max(0,(Math.ceil(visible.length/limit)-1)*limit));
  return <details>
@@ -38,8 +40,16 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
        <option value="new">Not yet retained at this revision</option>
        <option value="retained">Previously retained at this revision</option>
      </select></label>
+     <label style={{display:'grid',gap:space.xs}}>Physical finding
+       <select value={finding} style={{minHeight:44,minWidth:0}}
+         onChange={event=>{setFinding(event.currentTarget.value as FindingFilter);setOffset(0);setSelected('');}}>
+         <option value="all">All physical findings</option>
+         {Object.entries(labels).map(([value,label])=><option value={value} key={value}>{label}</option>)}
+       </select>
+     </label>
+     {visible.length>0&&<p role="status">{visible.length} matching receiving issue{visible.length===1?'':'s'} in loaded records.</p>}
      {withheld>0&&<p>{withheld} original evidence entr{withheld===1?'y':'ies'} withheld: sources or current stock did not match.</p>}
-     {!visible.length&&<p role="status">{exactTag?'No matching open issue for that exact tag in this view.':'No exact actionable receiving issues in this view.'}</p>}
+     {!visible.length&&<p role="status">{exactTag?'No matching open issue for that exact tag in this view.':finding!=='all'?'No open receiving issues match these filters.':'No exact actionable receiving issues in this view.'}</p>}
      <ul aria-label="Current receiving issues">{visible.slice(start,start+limit).map(issue=><li key={issue.key}>
        <p>{issue.line.sku} · {labels[issue.finding]} · Batch {String(issue.batch.data.reference??'Original receipt')}
        {issue.retained?' · Retained in receiving':''}</p>
