@@ -1,9 +1,10 @@
 'use client';
 
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
-import {foodRegisterApi as api,type FoodPickupMenuReview} from '@/lib/auth';
+import {foodRegisterApi as api,getActiveTenantId,type FoodPickupMenuReview} from '@/lib/auth';
 import type {PickupMenuBoard} from '@/lib/food-pickup-menu-board';
 import FoodTruckPickupMenuPreview from './FoodTruckPickupMenuPreview';
+import {matchesStopMenuCommand,matchesStopMenuReadback} from './food-stop-menu-confirmation';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,padding:'clamp(10px,3vw,18px)',minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -31,6 +32,7 @@ export default function FoodTruckPickupMenu({tenant,stop,station,revision,canMan
   const heading=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{if(initialReview?.planRevision===revision)heading.current?.focus();},[initialReview,revision]);
   const [pending,setPending]=useState<Save|null>(null);
+  const [readbackOnly,setReadbackOnly]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const active=useRef(false);
@@ -56,17 +58,28 @@ export default function FoodTruckPickupMenu({tenant,stop,station,revision,canMan
   }
   function approve(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!canManage||report?.status!=='candidate'||!report.menu||pending||active.current)return;
+    if(!canManage||report?.status!=='candidate'||!report.menu||!report.windowStart||!report.windowEnd||pending||active.current)return;
     if(new FormData(event.currentTarget).get('confirmed')!=='on')return;
-    const menuId=report.menu.id,command=crypto.randomUUID();
+    const expected={planRevision:revision,menuId:report.menu.id,windowStart:report.windowStart,windowEnd:report.windowEnd};
+    const command=crypto.randomUUID();
+    let exactCommand=false;
     const work=async()=>{
-      try{await api.confirmStopPickupMenu(tenant,stop,station,command,{planRevision:revision,menuId,reviewed:true});}
-      catch(e){
-        const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
-        if(code&&!code.endsWith('_RETRY')){setPending(null);setReport(null);}
-        throw e;
+      if(getActiveTenantId()!==tenant)throw new Error('The organization changed. Reopen the pickup plan.');
+      if(!exactCommand){
+        try{
+          const result=await api.confirmStopPickupMenu(tenant,stop,station,command,{planRevision:revision,menuId:expected.menuId,reviewed:true});
+          if(!matchesStopMenuCommand(result,expected))throw new Error('The save receipt was for a different menu or pickup plan. Retry the original review.');
+          exactCommand=true;setReadbackOnly(true);
+        }catch(e){
+          const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
+          if(code&&!code.endsWith('_RETRY')){setPending(null);setReport(null);}
+          throw e;
+        }
       }
-      setPending(null);await load();onConfirmed?.();
+      const current=await api.reviewStopPickupMenu(tenant,stop,station);
+      if(getActiveTenantId()!==tenant||!matchesStopMenuReadback(current,expected))
+        throw new Error('The menu review is not verified for this exact pickup window. Recheck without sending another save.');
+      boardLoad.current?.abort();setBoard(null);setReport(current);setPending(null);setReadbackOnly(false);onConfirmed?.();
     };
     void run(async()=>{setPending(()=>work);await work();});
   }
@@ -74,8 +87,10 @@ export default function FoodTruckPickupMenu({tenant,stop,station,revision,canMan
     <h4 ref={heading} tabIndex={-1}>Pickup menu review</h4>
     <p>Private planning against the published station schedule. Not a stock check, menu activation, or public offer.</p>
     {error&&<p role="alert">{error}</p>}
-    {pending&&<div><p role="status">Review unconfirmed. Retry the same review before submitting another.</p>
-      <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original menu review</button></div>}
+    {pending&&<div><p role="status">{readbackOnly?'The current menu review has not been verified. Recheck it without sending another save.':
+      'Review unconfirmed. Retry the same review before submitting another.'}</p>
+      <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>
+        {readbackOnly?'Recheck saved menu review':'Retry original menu review'}</button></div>}
     <button type="button" style={button} disabled={busy||!!pending} onClick={()=>void run(load)}>
       {report?'Refresh pickup menu review':'Check scheduled pickup menu'}
     </button>
