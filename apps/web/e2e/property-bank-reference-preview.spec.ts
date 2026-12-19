@@ -55,7 +55,7 @@ async function openFixture(page:Page) {
 
 
 
-test('390px checks sanitized references in one private selected assessment and clears input',async({context,page})=>{
+for(const receipt of ['exact','wrong-scope'] as const)test('390px checks sanitized reference preview: '+receipt,async({context,page})=>{
  await page.setViewportSize({width:390,height:844});
  const unit=randomUUID(),review=randomUUID(),exact='/assessment-reference-preview/'+review+'/units/'+unit;
  const snapshot={id:review,label:'Synthetic approved assessment',effectiveOn:'2025-08-01',centsPerUnit:4267,totalCents:4267,
@@ -72,7 +72,7 @@ test('390px checks sanitized references in one private selected assessment and c
     projection:'unresolved',withholding:[],bankReferencePreviewAvailable:true}};
   if(path===exact){
    requests++;expect(method).toBe('POST');expect(body).toEqual({referenceCsv:csv,internalReferencesOnlyConfirmed:true});
-   return {status:200,body:{rows:[{ordinal:1,occurredOn:'2025-08-01',direction:'credit',cents:4267,reason:'known-internal-reference-only'}]}};
+   return {status:200,body:{comparisonScope:receipt==='exact'?'one-internal-assessment-unit':'all-units',referenceOnly:true,noVerifiedBankTransaction:true,noPostingApplied:true,rows:[{ordinal:1,occurredOn:'2025-08-01',direction:'credit',cents:4267,reason:'known-internal-reference-only'}]}};
   }
   return {status:404};
  });
@@ -86,7 +86,11 @@ test('390px checks sanitized references in one private selected assessment and c
  await field.fill(csv);
  await page.getByRole('checkbox',{name:'I removed all bank, account and third-party details.'}).check();
  await page.getByRole('button',{name:'Compare internal references'}).click();
- await expect(page.getByText(/Known internal reference only/)).toBeVisible();
+ if(receipt==='exact')await expect(page.getByText(/Known internal reference only/)).toBeVisible();
+ else{
+  await expect(page.getByRole('alert')).toContainText('This scoped comparison is unavailable.',{timeout:2200});
+  await expect(page.getByRole('list',{name:'Reference preview rows'})).toHaveCount(0);
+ }
  await expect(field).toHaveValue('');
  expect(requests).toBe(1);
  await scope.selectOption('');
