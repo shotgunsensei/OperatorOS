@@ -192,3 +192,35 @@ test('mobile rehearsal points to the next available callback setup step without 
     expect(await page.evaluate(() => (window as any).scheduleKeys)).toEqual([]);
   }
 });
+
+test('390px business reminder sample revokes stale wording without a send or schedule', async ({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'overview');
+  const network:string[]=[];
+  page.on('request',request=>network.push(request.url()));
+  await page.getByText('Explore a business appointment reminder',{exact:true}).click();
+  const sample=page.getByRole('region',{name:'Fictional business appointment reminder'});
+  const preview=sample.getByRole('button',{name:'Preview sample reminder'});
+  const wording=sample.getByRole('status',{name:'Sample reminder wording'});
+  await preview.click();
+  await expect(wording).toContainText('Revision 1');
+  await expect(wording).toContainText('15:00 UTC');
+  await expect(wording).toContainText('Demo contact ••42');
+  await preview.click();
+  await expect(wording).toHaveCount(1);
+  await sample.getByRole('button',{name:'Simulate appointment moving'}).click();
+  await expect(wording).toHaveCount(0);
+  await expect(sample.getByText('Preview withheld: the sample appointment changed.')).toBeVisible();
+  await sample.getByRole('button',{name:'Review changed sample appointment'}).click();
+  await expect(wording).toContainText('Revision 2');
+  await expect(wording).toContainText('16:30 UTC');
+  await sample.getByRole('button',{name:'Simulate SMS permission removed'}).click();
+  await expect(wording).toHaveCount(0);
+  await expect(preview).toBeDisabled();
+  await expect(sample.getByText('Preview withheld: this sample no longer has SMS permission.')).toBeVisible();
+  await expect(sample.getByRole('button',{name:/send|schedule/i})).toHaveCount(0);
+  await expect(page.getByText('Readiness and safety',{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>({scheduled:(window as any).scheduleKeys,canceled:(window as any).cancelWrites}))).toEqual({scheduled:[],canceled:[]});
+  expect(network).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+});
