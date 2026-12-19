@@ -195,6 +195,16 @@ test('390px closed drawer allocation withholds contribution until manager review
   await detail.getByRole('button',{name:'Inspect original receipt evidence'}).click();
   await expect(detail.getByRole('heading',{name:'Original receipt aef4ced4-df8e-4fd3-a20a-62237302f240'})).toBeVisible();
   await expect(detail.getByText('$18.50',{exact:true})).toHaveCount(0);
+  const search=trace.getByRole('searchbox',{name:'Find a loaded item, variant or station'});
+  await expect(search).toBeVisible({timeout:2000});
+  await search.fill('wrong kitchen');
+  await expect(trace.getByText('No loaded item groups match this search.')).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  await search.fill('ÉNTRÉE festival regular');
+  await expect(trace.getByText('Showing 1 of 1 loaded item groups.')).toBeVisible();
+  await expect(detail.getByRole('heading',{name:'Original receipt aef4ced4-df8e-4fd3-a20a-62237302f240'})).toBeVisible();
+  await trace.getByRole('button',{name:'Clear item search'}).click();
+  await expect(search).toBeFocused();
   const form=report.getByRole('form',{name:'Confirm register contribution'});
   const confirm=form.getByRole('button',{name:'Confirm register contribution'});
   await form.getByLabel('Review note').fill('Checked all cash drawers and the recorded stop costs');
