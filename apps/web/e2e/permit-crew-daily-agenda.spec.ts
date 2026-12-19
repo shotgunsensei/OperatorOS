@@ -18,6 +18,8 @@ test('phone crew agenda uses local service days while preserving appointment act
     item('crossing','Overnight framing','2026-03-08T04:30:00.000Z','2026-03-08T06:30:00.000Z'),
     item('morning','Sunday morning crew','2026-03-08T13:00:00.000Z','2026-03-08T15:00:00.000Z'),
     item('next-day','Monday crew','2026-03-09T04:00:00.000Z','2026-03-09T05:00:00.000Z'),
+    {...item('cancelled','Cancelled crew','2026-03-11T13:00:00.000Z','2026-03-11T14:00:00.000Z'),status:'cancelled'},
+    item('later','Saturday crew','2026-03-14T13:00:00.000Z','2026-03-14T15:00:00.000Z'),
     item('unknown','Unknown time crew','unverified','2026-03-09T06:00:00.000Z'),
   ];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -61,6 +63,12 @@ test('phone crew agenda uses local service days while preserving appointment act
   await expect(day).toHaveValue('2026-03-09');
   await expect(board.getByRole('heading',{name:/Monday crew/})).toBeVisible();
   await expect(board.getByRole('heading',{name:/Overnight framing/})).toHaveCount(0);
+  const nextActive=board.getByRole('button',{name:'Next day with an active appointment'});
+  await nextActive.click({timeout:2500});
+  await expect(day).toHaveValue('2026-03-14');
+  await expect(board.getByRole('heading',{name:/Saturday crew/})).toBeVisible();
+  await expect(board.getByRole('heading',{name:/Cancelled crew/})).toHaveCount(0);
+  await expect(nextActive).toBeDisabled();
   await day.fill('2026-03-07');
   await expect(midnight).toBeVisible();
   await expect(draft).toHaveValue('Preserve this reviewed draft');

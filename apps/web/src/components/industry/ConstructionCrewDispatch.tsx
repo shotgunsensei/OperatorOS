@@ -3,6 +3,7 @@
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
 import {ConstructionCrewPredecessors,type DependencyMilestone} from './ConstructionCrewPredecessors';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {appointmentWindow,localDay,nextActiveCrewDay,shiftDay,windowForDay} from './permit-crew-next-active-day';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -37,33 +38,6 @@ function exactTime(value:string){
   return d.toISOString();
 }
 
-
-function localDay(date:Date){
-  const at=date.getTime();
-  if(!Number.isFinite(at)||date.getFullYear()<1||date.getFullYear()>9999)return '';
-  const pad=(value:number,width=2)=>String(value).padStart(width,'0');
-  return pad(date.getFullYear(),4)+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate());
-}
-function shiftDay(day:string,delta:number){
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return '';
-  const date=new Date(day+'T12:00:00');
-  if(localDay(date)!==day)return '';
-  date.setDate(date.getDate()+delta);
-  return localDay(date);
-}
-function windowForDay(day:string){
-  const next=shiftDay(day,1);
-  if(!next)return null;
-  const start=new Date(day+'T00:00:00').getTime(),end=new Date(next+'T00:00:00').getTime();
-  return Number.isFinite(start)&&Number.isFinite(end)&&end>start?{start,end}:null;
-}
-function appointmentWindow(r:Appointment){
-  const {startsAt,endsAt}=r.data;
-  if(typeof startsAt!=='string'||typeof endsAt!=='string')return null;
-  const start=Date.parse(startsAt),end=Date.parse(endsAt);
-  return Number.isFinite(start)&&Number.isFinite(end)&&end>start&&
-    new Date(start).toISOString()===startsAt&&new Date(end).toISOString()===endsAt?{start,end}:null;
-}
 
 export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones}:{
   tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];
@@ -183,6 +157,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   const visibleCount=appointments?.filter(r=>overlapsDay(appointmentWindow(r))).length??0;
   const previousDay=agendaDate?shiftDay(agendaDate,-1):'';
   const nextDay=agendaDate?shiftDay(agendaDate,1):'';
+  const nextActiveDay=nextActiveCrewDay(appointments??[],agendaDate?nextDay:shiftDay(localDay(new Date()),1));
   function slot(prior?:Appointment){
     const key=prior?.id??'new',review=windowResult?.key===key?windowResult.report:undefined;
     return <form style={stack} onInput={()=>clearPreflight(key)} onSubmit={e=>schedule(e,prior)}>
@@ -227,6 +202,8 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         <button type="button" style={buttonStyles.secondary} onClick={()=>setAgendaDate(localDay(new Date()))}>Today</button>
         <button type="button" style={buttonStyles.secondary} disabled={!previousDay} onClick={()=>setAgendaDate(previousDay)}>Previous day</button>
         <button type="button" style={buttonStyles.secondary} disabled={!nextDay} onClick={()=>setAgendaDate(nextDay)}>Next day</button>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!nextActiveDay}
+          onClick={()=>setAgendaDate(nextActiveDay)}>Next day with an active appointment</button>
         <button type="button" style={buttonStyles.secondary} disabled={!agendaDate} onClick={()=>setAgendaDate('')}>All loaded appointments</button>
       </div>
       <p role="status" style={{margin:0}}>
@@ -235,7 +212,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
           visibleCount+' loaded crew '+(visibleCount===1?'appointment overlaps':'appointments overlap')+' this local day.'}
       </p>
       {!!agendaDate&&unverifiedCount>0&&<p style={{margin:0}}>{unverifiedCount} loaded {unverifiedCount===1?'appointment has an unverified time':'appointments have unverified times'}; use All loaded appointments to review {unverifiedCount===1?'it':'them'}.</p>}
-      <small>This view does not check availability or change an appointment.</small>
+      <small>The shortcut uses loaded scheduled and acknowledged appointments only. This view does not check availability or change an appointment.</small>
     </section>}
 
     {canManage&&canWrite&&!!appointments&&team.length>0&&(available.length?
