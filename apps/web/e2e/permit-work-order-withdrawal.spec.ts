@@ -187,3 +187,57 @@ for(const lost of [false,true])test('390px clarification '+(lost?'recovers the r
  expect(reads).toBe(2);
  expect(writes).toHaveLength(1);
 });
+
+test('390px Permit manager confirms only the exact issued work order and keeps the draft for retry',async({page})=>{
+ const bundle=await build({stdin:{loader:'tsx',resolveDir:web,contents:`import {createRoot} from 'react-dom/client';
+   import {ConstructionSubcontractorOrders} from './src/components/industry/ConstructionSubcontractorOrders';
+   localStorage.setItem('activeTenantId', '${tenant}');
+   createRoot(document.querySelector('main')).render(<ConstructionSubcontractorOrders tenantId="${tenant}" projectId="synthetic-job" canManage canWrite/>);`},
+   bundle:true,write:false,outfile:'permit-order-issue.js',format:'iife',platform:'browser',jsx:'automatic',
+   define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+   alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const binding={id:'crew-slot',name:'Assigned Example',assigneeId:'worker-one',title:'Cable pass',
+   crew:'Electric',workArea:'Bay three',endsAt:'2027-01-01T18:00:00Z'};
+ const commands:Record<string,unknown>[]=[];
+ const directions={dispatchId:binding.id,title:'Cable labels',trade:'Electric',workRole:'Inspect labels',
+  scope:'Read the existing labels before opening a panel.',due:'2027-01-01'};
+ let saved:Record<string,unknown>|undefined;
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin!==host)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width"><main></main>'});
+  if(url.pathname!==base)return route.abort();
+  expect(req.headers()['x-tenant-id']).toBe(tenant);
+  if(req.method()==='GET')return route.fulfill({json:{eligible:[binding],orders:saved?[saved]:[]}});
+  expect(req.method()).toBe('POST');
+  const command=req.postDataJSON();
+  commands.push(command);
+  expect(command).toEqual({...directions,requestId:expect.stringMatching(/^[a-f0-9-]{36}$/)});
+  const data={...directions,projectId:'synthetic-job',assigneeId:binding.assigneeId,
+   assigneeName:binding.name,crew:binding.crew,workArea:binding.workArea,edition:1,previousId:null,
+   chainId:command.requestId,editionSha256:'c'.repeat(64)};
+  saved={id:'new-direction',title:directions.title,status:'issued',version:1,canReplace:true,canRespond:false,
+   canResolveClarification:false,data};
+  return route.fulfill({status:commands.length===1?201:200,json:{workOrder:commands.length===1?
+   {...saved,data:{...data,assigneeId:'different-worker'}}:saved}});
+ });
+ await page.setViewportSize({width:390,height:844});
+ await page.goto(host);await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+ await page.getByText('New subcontractor work order',{exact:true}).click();
+ await page.getByLabel('Current named job assignment').selectOption(binding.id);
+ await page.getByLabel('Internal work-order title').fill(directions.title);
+ await page.getByLabel('Subcontractor or trade label').fill(directions.trade);
+ await page.getByLabel('Assigned work role').fill(directions.workRole);
+ const scope=page.getByRole('textbox',{name:'Exact work instructions',exact:true});
+ await scope.fill(directions.scope);
+ await page.getByLabel('Internal due date').fill(directions.due);
+ const issue=page.getByRole('button',{name:'Issue internal work order',exact:true});
+ await issue.click();
+ await expect(page.getByRole('alert')).toContainText('The exact issued work order was not confirmed',{timeout:2000});
+ await expect(scope).toHaveValue(directions.scope);
+ await expect(page.getByText('Internal work order issued. No message was sent.',{exact:true})).toHaveCount(0);
+ await issue.click();
+ await expect(page.getByRole('status')).toHaveText('Internal work order issued. No message was sent.');
+ expect(commands).toHaveLength(2);
+ expect(commands[1]).toEqual(commands[0]);
+});

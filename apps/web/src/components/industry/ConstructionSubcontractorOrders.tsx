@@ -6,7 +6,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Order={id:string;title:string;status:string;version:number;data:Fields;canRespond:boolean;canReplace:boolean;canResolveClarification:boolean;canWithdraw?:boolean};
-type Binding={id:string;name:string;title:string;crew:string;workArea:string;endsAt:string};
+type Binding={id:string;assigneeId:string;name:string;title:string;crew:string;workArea:string;endsAt:string};
 type Queue={orders:Order[];eligible:Binding[]};
 const deck={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
@@ -80,15 +80,16 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     })();
     return()=>ctrl.abort();
   },[base,tenantId,rev]);
-  async function post(path:string,data:Record<string,string|number|null>,notice:string,reset?:HTMLFormElement,verify?:(result:unknown)=>boolean,verifyMessage='The exact withdrawal receipt was not confirmed.'){
+  async function post(path:string,data:Record<string,string|number|null>,notice:string,reset?:HTMLFormElement,verify?:(result:unknown,requestId:string)=>boolean,verifyMessage='The exact withdrawal receipt was not confirmed.'){
     if(!controller.current||busy.current)return;
     const {signal}=controller.current;busy.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{const current=await api<Queue>('',{signal});if(!signal.aborted)setQueue(current);};
     try{
       const key=path+JSON.stringify(data);
       if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
-      const result=await api(path,{signal,method:'POST',body:JSON.stringify({...data,requestId:pending.current.id})});
-      if(verify&&!verify(result))throw new Error(verifyMessage);
+      const requestId=pending.current.id;
+      const result=await api(path,{signal,method:'POST',body:JSON.stringify({...data,requestId})});
+      if(verify&&!verify(result,requestId))throw new Error(verifyMessage);
       if(signal.aborted)return;
       pending.current=undefined;reset?.reset();setMessage(notice);await refresh();
     }catch(e){
@@ -100,10 +101,25 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
   }
   function issue(event:FormEvent<HTMLFormElement>,prior?:Order){
     event.preventDefault();
-    const target=event.currentTarget,f=new FormData(target);
-    void post(prior?'/'+prior.id+'/replace':'',{dispatchId:val(f,'dispatch'),title:val(f,'title'),trade:val(f,'trade'),
-      workRole:val(f,'role'),scope:val(f,'scope'),due:val(f,'due'),...(prior?{expectedVersion:prior.version,reason:val(f,'reason')}:{}),
-    },prior?'Replacement issued. The earlier scope and response were kept.':'Internal work order issued. No message was sent.',target);
+    const target=event.currentTarget,f=new FormData(target),dispatchId=val(f,'dispatch');
+    const bindings=queue?.eligible.filter(row=>row.id===dispatchId)??[],binding=bindings[0];
+    if(!canWrite||!canManage||busy.current||bindings.length!==1||!key(binding.assigneeId)||
+      (prior&&(!positiveVersion(prior.data.edition)||!key(prior.data.chainId))))return;
+    const direction={dispatchId,title:val(f,'title'),trade:val(f,'trade'),workRole:val(f,'role'),scope:val(f,'scope'),due:val(f,'due')};
+    const {title,...fields}=direction;
+    void post(prior?'/'+encodeURIComponent(prior.id)+'/replace':'',{
+      ...direction,...(prior?{expectedVersion:prior.version,reason:val(f,'reason')}:{}),
+    },prior?'Replacement issued. The earlier scope and response were kept.':'Internal work order issued. No message was sent.',target,
+    (result,requestId)=>{
+      const order=(result as {workOrder?:unknown}|null)?.workOrder;
+      if(!plain(order)||!plain(order.data)||!key(order.id)||order.id===prior?.id||
+        order.title!==title||order.status!=='issued'||order.version!==1)return false;
+      const data=order.data;
+      return Object.entries(fields).every(([field,value])=>data[field]===value)&&data.projectId===projectId&&
+        data.assigneeId===binding.assigneeId&&data.edition===(prior?Number(prior.data.edition)+1:1)&&
+        data.previousId===(prior?.id??null)&&data.chainId===(prior?prior.data.chainId:requestId)&&
+        fingerprint(data.editionSha256)&&data.receiptId===undefined&&data.response===undefined;
+    },'The exact issued work order was not confirmed. The draft is kept; check the current orders before retrying.');
   }
   function response(event:FormEvent<HTMLFormElement>,row:Order){
     event.preventDefault();
