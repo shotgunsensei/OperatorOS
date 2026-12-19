@@ -24,9 +24,18 @@ function sameReviewedFacts(review:Checks,saved:Checks){
   return Object.entries(review).every(([field,value])=>saved[field as keyof Checks]===value);
 }
 type ReservePlan={releaseId:string;coverageVersion:number;candidateId:string;candidateVersion:number;reportedUnavailable:true;adultReserveVerified:true};
-type ReserveReview={eventId:string;releaseId:string;coverageId:string;coverageVersion:number;candidateLabel:string;qualificationCode:string;
+type ReserveReview={eventId:string;releaseId:string;coverageId:string;coverageVersion:number;candidateId:string;candidateVersion:number;candidateLabel:string;qualificationCode:string;
+  resultState:string;
   openingDuty:string;eventStartsAt:string;eventEndsAt:string;timeZone:string;digest:string};
-type ReserveReceipt={id:string;newCoverageVersion:number;coverageReceiptId:string};
+type ReserveReceipt={id:string;releaseId:string;previousCoverageVersion:number;newCoverageVersion:number;
+  coverageReceiptId:string;openingDuty:string;resultState:string;recordedAt:string};
+function matchesReserveReceipt(receipt:ReserveReceipt|undefined,release:Latest){
+  return Boolean(receipt&&typeof receipt.id==='string'&&receipt.id.trim()&&
+    typeof receipt.coverageReceiptId==='string'&&receipt.coverageReceiptId.trim()&&
+    receipt.releaseId===release.id&&receipt.previousCoverageVersion===release.checks.coverageVersion&&
+    receipt.newCoverageVersion===receipt.previousCoverageVersion+1&&receipt.openingDuty===release.checks.openingDuty&&
+    receipt.resultState==='assigned-awaiting-confirmation'&&Number.isFinite(Date.parse(receipt.recordedAt)));
+}
 const base='/api/modules/church-ops/industry-operations/free-events-readiness';
 export default function ChurchFreeEventReadiness({tenantId,event,records,disabled}:{
   tenantId:string;event:IndustryRecord;records:readonly IndustryRecord[];disabled:boolean;
@@ -67,7 +76,9 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     const checks=result.receipt?.checks;
     if(checks?.eventId!==event.id||!Number.isSafeInteger(checks.eventVersion)||checks.eventVersion<1||checks.eventVersion>event.version)
       throw new Error('The readiness receipt did not match this event. Refresh the event before reviewing.');
-    setLatest({...result,receipt:result.receipt,current:result.current===true&&checks.eventVersion===event.version});
+    if(result.replacementReceipt&&!matchesReserveReceipt(result.replacementReceipt,result.receipt))
+      throw new Error('The reserve receipt did not match this release. Check the latest recorded release again.');
+    setLatest({...result,receipt:result.receipt,current:!result.replacementReceipt&&result.current===true&&checks.eventVersion===event.version});
     setNeedsReadback(false);
   }
   function propose(e:FormEvent<HTMLFormElement>){
@@ -111,7 +122,7 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
   const reserves=records.filter(row=>row.kind==='volunteer'&&row.status==='active'&&row.id!==currentDuty?.data.volunteerId);
   function proposeReserve(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!latest?.current||latest.replacementReceipt||!currentDuty)return;
+    if(!latest?.current||latest.replacementReceipt||!currentDuty||needsReadback)return;
     const data=new FormData(e.currentTarget);
     const candidate=reserves.find(row=>row.id===data.get('candidate'));
     if(!candidate||!data.has('reported')||!data.has('adult'))return;
@@ -120,16 +131,29 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     setReserveDraft(null);setReserveChecked(false);
     void run(async()=>{
       const {review}=await api<{review:ReserveReview}>('/reserve/review',plan);
-      if(review.eventId!==event.id||review.releaseId!==plan.releaseId||review.coverageVersion!==plan.coverageVersion)
+      const checks=latest.receipt.checks;
+      if(review?.eventId!==event.id||review.releaseId!==plan.releaseId||review.coverageVersion!==plan.coverageVersion||
+        review.coverageId!==currentDuty.id||review.candidateId!==candidate.id||review.candidateVersion!==candidate.version||
+        review.candidateLabel!==candidate.title||review.openingDuty!==checks.openingDuty||
+        review.qualificationCode!==currentDuty.data.qualificationCode||review.eventStartsAt!==checks.eventStartsAt||
+        review.eventEndsAt!==checks.eventEndsAt||review.timeZone!==checks.timeZone||
+        review.resultState!=='assigned-awaiting-confirmation'||!/^[a-f0-9]{64}$/.test(review.digest))
         throw new Error('The exact opening duty changed. Reload the readiness record.');
       setReserveDraft({plan,review});
     });
   }
   async function confirmReserve(){
-    if(!latest?.current||!reserveDraft||!reserveChecked)return;
-    const {receipt}=await api<{receipt:ReserveReceipt}>('/reserve/confirm',{...reserveDraft.plan,expectedDigest:reserveDraft.review.digest,confirmed:true});
-    setLatest({...latest,current:false,reason:'A reserve is assigned but not confirmed. Confirm the role and review readiness again.',
-      replacementReceipt:receipt});setReserveDraft(null);setReserveChecked(false);
+    if(!latest?.current||!reserveDraft||!reserveChecked||needsReadback)return;
+    setReserveDraft(null);setReserveChecked(false);setLatest(null);
+    try{
+      const {receipt}=await api<{receipt:ReserveReceipt}>('/reserve/confirm',{...reserveDraft.plan,expectedDigest:reserveDraft.review.digest,confirmed:true});
+      if(!matchesReserveReceipt(receipt,latest.receipt))throw Error('Unmatched reserve receipt');
+      setLatest({...latest,current:false,reason:'A reserve is assigned but not confirmed. Confirm the role and review readiness again.',
+        replacementReceipt:receipt});
+    }catch{
+      setNeedsReadback(true);
+      throw new Error('Could not confirm the reserve assignment. Check the latest recorded release before trying again.');
+    }
   }
   function evidence(details:Checks){
     return <p>{details.campus} · {details.room} · {details.openingDuty} · {details.seats} seats / {details.limit} verified operational limit ·{' '}
