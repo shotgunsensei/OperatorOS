@@ -4,6 +4,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {matchConsignmentTag} from './consignment-label';
 import {getActiveTenantId,industryOperationsApi,type IndustryRecord} from '@/lib/auth';
 import {currentBinMoveStock,type BinMovePin} from './consignment-bin-selection';
+import {consignmentBinCode as binCode,matchesConsignmentMovementHistory,type BinHistoryDirection} from './consignment-bin-history';
 import ConsignmentBinCorrection from './ConsignmentBinCorrection';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -12,7 +13,6 @@ const historyPageSize=20;
 
 type ReviewedMove={stockId:string;expectedVersion:number;expectedFrom:string|null;destination:string;sku:string;
   reference:string;reason:string;reviewed:true};
-const binCode=/^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/;
 function matchesMovement(row:IndustryRecord,tenantId:string,move:ReviewedMove,stage:string){
   return row?.tenantId===tenantId&&typeof row.id==='string'&&row.id.length>0&&
     row.kind==='bin_transfer'&&row.status==='recorded'&&row.data?.correctsId==null&&
@@ -56,17 +56,18 @@ export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNoti
   const input=useRef<HTMLInputElement>(null);
   const [error,setError]=useState('');
   const [historyFilter,setHistoryFilter]=useState('');
+  const [historyBin,setHistoryBin]=useState('');
+  const [historyDirection,setHistoryDirection]=useState<BinHistoryDirection>('either');
   const [historyOffset,setHistoryOffset]=useState(0);
   const historyInput=useRef<HTMLInputElement>(null);
   const stock=ops.records.filter(item=>item.kind==='stock_item'&&item.tenantId===tenantId);
   const selected=pin?currentBinMoveStock(tenantId,scan,pin,stock):null;
   const locked=!canEdit||ops.loading||ops.working||ops.refreshRequired||busy;
   const historyCurrent=!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
-  const query=historyFilter.trim().toUpperCase();
-  const exactKey=(value:unknown)=>typeof value==='string'?value.trim().toUpperCase():'';
+  const filtered=!!(historyFilter.trim()||historyBin.trim());
   const history=historyCurrent?ops.records
     .filter(item=>item.kind==='bin_transfer'&&item.tenantId===tenantId&&item.status==='recorded'&&
-      (!query||[item.data.sku,item.data.reference].some(value=>exactKey(value)===query)))
+      matchesConsignmentMovementHistory(item.data,historyFilter,historyBin,historyDirection))
     .sort((left,right)=>right.updatedAt.localeCompare(left.updatedAt)||left.id.localeCompare(right.id)):[];
   const historyStart=Math.min(historyOffset,Math.max(0,(Math.ceil(history.length/historyPageSize)-1)*historyPageSize));
   const historyEnd=Math.min(historyStart+historyPageSize,history.length);
@@ -159,9 +160,20 @@ export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNoti
             spellCheck={false} onChange={event=>changeHistory(event.currentTarget.value)}
             style={{width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box'}}/>
         </label>
-        {historyFilter&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
-          onClick={()=>{changeHistory('');historyInput.current?.focus();}}>Clear movement filter</button>}
-        {!history.length?<p role="status">{query?'No exact matches in loaded movement history.':'No bin moves are recorded.'}</p>:
+        <label style={{display:'grid',gap:space.xs}}>Exact bin code
+          <input type="search" value={historyBin} maxLength={51} autoComplete="off" autoCapitalize="characters"
+            spellCheck={false} placeholder="SHOP/FLOOR/A2" onChange={event=>{setHistoryBin(event.currentTarget.value);setHistoryOffset(0);}}
+            style={{width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box'}}/>
+        </label>
+        {historyBin.trim()&&<label style={{display:'grid',gap:space.xs}}>Bin movement direction
+          <select value={historyDirection} onChange={event=>{setHistoryDirection(event.currentTarget.value as BinHistoryDirection);setHistoryOffset(0);}}
+            style={{minHeight:44,minWidth:0}}>
+            <option value="either">In or out</option><option value="in">Into this bin</option><option value="out">Out of this bin</option>
+          </select>
+        </label>}
+        {(historyFilter||historyBin)&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
+          onClick={()=>{changeHistory('');setHistoryBin('');setHistoryDirection('either');historyInput.current?.focus();}}>Clear movement filter</button>}
+        {!history.length?<p role="status">{filtered?'No exact matches in loaded movement history.':'No bin moves are recorded.'}</p>:
           <p role="status">Showing {historyStart+1}–{historyEnd} of {history.length} loaded movements.</p>}
         {history.slice(historyStart,historyEnd).map(item=><details key={item.id} style={panel}>
           <summary>{String(item.data.reference)} · {String(item.data.sku)} · {String(item.data.expectedFrom??'Unassigned')} to {String(item.data.destination)}</summary>
