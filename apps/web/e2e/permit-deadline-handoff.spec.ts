@@ -21,6 +21,10 @@ for(const mode of ['current','changed','forbidden'] as const){
     const task={id:'private-task',version:2,due,projectId:source[0].projectId,correctionId:source[0].id,correctionVersion:4,
       instruction:'PRIVATE handoff instruction',workerNote:'PRIVATE staff reply',managerNote:null,status:'acknowledged',current:true};
     const group={due,sha256:'a'.repeat(64),jobCount:2,deadlines:source,current:review,history:[review],followThrough:[task]};
+    const queued={due:'2027-06-11',sha256:'b'.repeat(64),jobCount:2,current:null,history:[],followThrough:[],deadlines:[
+      {...source[0],id:'queued-correction',jobTitle:'East flooring',title:'Inspect the loading ramp'},
+      {...source[1],id:'queued-warranty',jobTitle:'West floor',title:'Repair side rail'},
+    ]};
     let reads=0;const writes:string[]=[];let downloads=0;
     page.on('download',()=>downloads++);
     await page.route('**/*',async r=>{
@@ -31,13 +35,32 @@ for(const mode of ['current','changed','forbidden'] as const){
       expect(req.headers()['x-tenant-id']).toBe('lab-org');expect(url.searchParams.get('asOf')).toBe('2027-06-09');reads++;
       if(reads>1&&mode==='forbidden')return r.fulfill({status:403,json:{error:'Denied'}});
       const fresh=reads>1&&mode==='changed'?{...group,followThrough:[{...task,version:3,status:'returned'}]}:group;
-      return r.fulfill({json:{asOf:'2027-06-09',through:'2027-06-16',groups:[fresh],historical:[]}});
+      return r.fulfill({json:{asOf:'2027-06-09',through:'2027-06-16',groups:[fresh,queued],historical:[]}});
     });
     await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
     await page.getByText('Inspection and warranty deadlines on the same date',{exact:true}).click();
     const handoff=page.getByRole('button',{name:'Download current internal deadline handoff'});
     if(mode==='current'){
-      const [download]=await Promise.all([page.waitForEvent('download',{timeout:5000}),handoff.click()]);
+      const first=page.getByRole('article').filter({hasText:'North renovation'});
+      const second=page.getByRole('article').filter({hasText:'East flooring'});
+      await second.getByRole('button',{name:'Review exact deadline group'}).click();
+      await second.getByLabel('Triage note').fill('Keep this private draft while I check another date.');
+      const search=page.getByRole('searchbox',{name:'Find deadline dates or jobs'});
+      const filter=page.getByRole('combobox',{name:'Deadline review state'});
+      await filter.selectOption('needs-review',{timeout:3500});
+      await expect(first).toBeHidden();
+      await expect(second).toBeVisible();
+      await search.fill('  LOADING  2027-06-11 ');
+      await expect(second).toBeVisible();
+      await search.fill('private review note');
+      await expect(page.getByText('No loaded deadline groups match these filters.')).toBeVisible();
+      await expect(second).toBeHidden();
+      await page.getByRole('button',{name:'Clear deadline filters'}).click();
+      await expect(search).toBeFocused();
+      await expect(filter).toHaveValue('all');
+      await expect(second.getByLabel('Triage note')).toHaveValue('Keep this private draft while I check another date.');
+      expect(reads).toBe(1);expect(writes).toEqual([]);
+      const [download]=await Promise.all([page.waitForEvent('download',{timeout:5000}),first.getByRole('button',{name:'Download current internal deadline handoff'}).click()]);
       const contents=await readFile((await download.path())!,'utf8');
       expect(download.suggestedFilename()).toBe('permit-deadline-handoff-2027-06-10.txt');
       expect(contents).toContain('Recorded date: 2027-06-10');
@@ -48,7 +71,7 @@ for(const mode of ['current','changed','forbidden'] as const){
       expect(contents).not.toMatch(/PRIVATE|private-|aaaaaa/);
       await expect(page.getByRole('status')).toContainText('Internal handoff downloaded. No deadline changed');
     }else{
-      await handoff.click();
+      await handoff.first().click();
       await expect(page.getByRole('alert')).toContainText('No file was downloaded');
       expect(downloads).toBe(0);
       await expect(handoff).toHaveCount(0);
