@@ -15,7 +15,7 @@ test('390px readiness blocker queue narrows by loaded location and owner without
    service('east','East Hall'),service('west','West Hall'),service('unknown',''),service('outside','Outside Hall','another-tenant'),
    {...service('old','Old Hall'),status:'complete'},service('future','Future Hall'),
    blocker('east-sound','east','Audio'),blocker('west-sound','west','Audio'),
-   blocker('west-stage','west','Stage'),blocker('no-owner','unknown',''),
+   blocker('west-stage','west','Stage','2027-06-09'),blocker('no-owner','unknown',''),
    blocker('outside-sound','outside','Outside owner',today,'another-tenant'),
    blocker('bad-date','west','Invalid date','2027-06-32'),
    blocker('completed-service','old','Former owner'),blocker('future-sound','future','Future owner','2027-06-12'),
@@ -51,7 +51,14 @@ test('390px readiness blocker queue narrows by loaded location and owner without
  await expect(desk.getByRole('button',{name:/Open Check sound/})).toHaveCount(4);
  await owner.selectOption({label:'Owner not recorded'});
  await expect(desk.getByRole('button',{name:'Open Check sound · Sunday assembly · Location not recorded'})).toBeVisible();
- await desk.getByLabel('Blockers due').selectOption('week');
+ const due=desk.getByLabel('Blockers due');
+ await due.selectOption('overdue');
+ await expect(desk.getByRole('button',{name:/Open Check sound/})).toHaveCount(1);
+ await expect(desk.getByText('Overdue as of review date · 2027-06-09 · Stage')).toBeVisible();
+ await due.selectOption('today');
+ await expect(desk.getByRole('button',{name:/Open Check sound/})).toHaveCount(3);
+ await expect(desk.getByText(/Overdue as of review date/)).toHaveCount(0);
+ await due.selectOption('week');
  await expect(owner).toHaveValue('');
  await expect(location.getByRole('option',{name:'West Hall'})).toHaveCount(0);
  await expect(desk.getByRole('button',{name:'Open Check sound · Sunday assembly · Future Hall'})).toBeVisible();

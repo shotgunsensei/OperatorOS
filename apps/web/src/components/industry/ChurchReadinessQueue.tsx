@@ -3,6 +3,7 @@
 import {useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {churchReadinessDueDay,churchReadinessInRange,type ChurchReadinessRange} from './church-readiness-due';
 import type {IndustryRecord} from './useIndustryRecords';
 
 export type ChurchBlockerTarget={tenantId:string;serviceId:string;serviceVersion:number;blockerId:string;blockerVersion:number};
@@ -11,28 +12,22 @@ const version=(v:number)=>Number.isSafeInteger(v)&&v>0;
 const recorded=(value:unknown)=>typeof value==='string'&&value.trim()?value:null;
 const filterKey=(value:string|null)=>JSON.stringify(value);
 const choices=(values:(string|null)[])=>[...new Set(values)].sort((a,b)=>a===null?1:b===null?-1:a.localeCompare(b));
-function utcDay(v:unknown){
-  if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return NaN;
-  const n=Date.parse(v+'T00:00:00.000Z');
-  return Number.isFinite(n)&&new Date(n).toISOString().slice(0,10)===v?n:NaN;
-}
-
 export default function ChurchReadinessQueue({tenantId,records,today,disabled,onOpen}:{
   tenantId:string;records:IndustryRecord[];today:string;disabled:boolean;onOpen:(target:ChurchBlockerTarget)=>void;
 }){
-  const [date,setDate]=useState(today),[range,setRange]=useState('current'),[offset,setOffset]=useState(0);
+  const [date,setDate]=useState(today),[range,setRange]=useState<ChurchReadinessRange>('current'),[offset,setOffset]=useState(0);
   const [locationFilter,setLocationFilter]=useState(''),[ownerFilter,setOwnerFilter]=useState('');
   const locationInput=useRef<HTMLSelectElement>(null);
   const clearFilters=()=>{setLocationFilter('');setOwnerFilter('');setOffset(0);};
   const allowed=!disabled&&getActiveTenantId()===tenantId;
-  const anchor=utcDay(date);
+  const anchor=churchReadinessDueDay(date);
   const services=new Map(records.filter(row=>row.tenantId===tenantId&&row.kind==='service'&&row.status==='planned'&&version(row.version))
     .map(row=>[row.id,row]));
   const eligible=allowed&&Number.isFinite(anchor)?records.flatMap(blocker=>{
     if(blocker.tenantId!==tenantId||blocker.kind!=='service_blocker'||blocker.status!=='open'||
       !version(blocker.version)||typeof blocker.data.serviceId!=='string')return [];
-    const service=services.get(blocker.data.serviceId),due=utcDay(blocker.data.due);
-    if(!service||!Number.isFinite(due)||(range==='week'?due<=anchor||due>anchor+7*86_400_000:due>anchor))return [];
+    const service=services.get(blocker.data.serviceId),due=churchReadinessDueDay(blocker.data.due);
+    if(!service||!churchReadinessInRange(blocker.data.due,anchor,range))return [];
     return [{blocker,service,due,location:recorded(service.data.location),owner:recorded(blocker.data.owner)}];
   }).sort((a,b)=>a.due-b.due||a.service.title.localeCompare(b.service.title)||
     a.blocker.title.localeCompare(b.blocker.title)||a.blocker.id.localeCompare(b.blocker.id)):[];
@@ -46,8 +41,10 @@ export default function ChurchReadinessQueue({tenantId,records,today,disabled,on
       <p>Open blockers from the service plans loaded in this workspace, across locations. Opening one does not change its status or notify anyone.</p>
       {!allowed?<p role="status">Refresh or reselect this workspace to check open blockers.</p>:<>
         <label>Readiness review date <input type="date" value={date} onChange={e=>{setDate(e.target.value);clearFilters();}}/></label>
-        <label>Blockers due <select value={range} onChange={e=>{setRange(e.target.value);clearFilters();}}>
+        <label>Blockers due <select value={range} onChange={e=>{setRange(e.target.value as ChurchReadinessRange);clearFilters();}}>
           <option value="current">Due on or before review date</option>
+          <option value="overdue">Overdue before review date</option>
+          <option value="today">Due on review date only</option>
           <option value="week">Next 7 calendar days after review date</option>
         </select></label>
         {eligible.length>0&&<>
