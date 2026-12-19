@@ -50,8 +50,8 @@ async function openFixture(page:Page) {
 
 test('390px maintenance queue refuses to open a mismatched handoff receipt',async({page,context})=>{
   await page.setViewportSize({width:390,height:844});
-  const wanted={id:randomUUID(),title:'Requested synthetic handoff',dueOn:'2026-12-01',state:'routed'};
-  const other={...wanted,id:randomUUID(),title:'Wrong synthetic handoff',snapshotDigest:'b'.repeat(64)};
+  const wanted={id:randomUUID(),caseId:randomUUID(),unitId:randomUUID(),sourceVersion:3,title:'Requested synthetic handoff',dueOn:'2026-12-01',state:'routed'};
+  const other={...wanted,unitId:randomUUID(),title:'Wrong synthetic handoff',snapshotDigest:'b'.repeat(64)};
   let writes=0;
   await installBundle(context,({path,method})=>{
     if(method==='PUT')writes++;
