@@ -32,9 +32,10 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
     }
     if(url.pathname.startsWith(prefix+'/')&&req.method()==='PUT'){
       const [item,segment,id]=url.pathname.slice(prefix.length+1).split('/');
-      expect(segment).toBe('movements');expect(item).not.toBe('cups');
+      expect(segment).toBe('movements');
       const body=req.postDataJSON();requests.push({id,item,body});
       if(item==='salt')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:2,onHand:0,quantity:body.quantity,reason:body.reason}});
+      if(item==='cups')return route.fulfill({status:201,json:{id,ingredientId:item,kind:'count',revision:3,onHand:24,quantity:body.quantity,reason:body.reason}});
       if(body.revision===3){
         bRev=4;return route.fulfill({status:409,json:{code:'REGISTER_STOCK_CHANGED',error:'Stock changed.'}});
       }
@@ -105,6 +106,18 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   expect(requests[1].id).not.toBe(requests[2].id);
   expect(reads).toBe(2);
 
+  await desk.getByRole('button',{name:'Count skipped ingredients',exact:true}).click({timeout:3500});
+  await expect(desk.getByRole('heading',{name:'Cups',exact:true})).toBeFocused();
+  await expect(desk.getByText('Item 1 of 1 · 2 recorded · each',{exact:true})).toBeVisible();
+  await expect(desk.getByLabel('Measured quantity (each)',{exact:true})).toHaveValue('');
+  expect(requests).toHaveLength(4);
+  expect(reads).toBe(2);
+  await desk.getByLabel('Measured quantity (each)',{exact:true}).fill('24');
+  await desk.getByRole('button',{name:'Record count and next',exact:true}).click();
+  await expect(desk.getByText('3 physical counts recorded.',{exact:true})).toBeVisible();
+  expect(requests[4]).toMatchObject({item:'cups',body:{kind:'count',quantity:24,revision:2,reason}});
+  await expect(desk.getByRole('button',{name:'Count skipped ingredients',exact:true})).toHaveCount(0);
+
   await desk.getByRole('button',{name:'Start another count run',exact:true}).click();
   await desk.getByLabel('Private count reason',{exact:true}).fill('Follow-up physical check');
   await desk.getByLabel('Count Cups · each',{exact:true}).check();
@@ -112,7 +125,7 @@ test('390px physical count run skips unmeasured stock and retries one exact rece
   await skip.click();
   await expect(desk.getByText('0 physical counts recorded. 1 ingredient skipped.',{exact:true})).toBeVisible();
   await expect(desk.getByRole('list',{name:'Skipped ingredients'}).getByText('Cups · each',{exact:true})).toBeVisible();
-  expect(requests).toHaveLength(4);
+  expect(requests).toHaveLength(5);
   expect(reads).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
