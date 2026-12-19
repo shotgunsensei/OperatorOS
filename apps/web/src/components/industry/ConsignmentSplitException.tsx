@@ -2,6 +2,7 @@
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
+import {matchesSplitExceptionReceipt} from './consignment-split-exception-receipt';
 type Ops=ReturnType<typeof useIndustryRecords>;
 function hundredths(value:string,min:number,max:number){
   if(!/^\d{1,6}(?:\.\d{1,2})?$/.test(value.trim()))throw new Error('Use a number with at most two decimal places.');
@@ -16,19 +17,22 @@ export default function ConsignmentSplitException({ops,canEdit}:{ops:Ops;canEdit
   const [party,setParty]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const today=new Date().toISOString().slice(0,10);
   const parties=ops.records.filter(r=>r.kind==='consignor'&&r.status==='active');
-  const active=ops.records.filter(r=>r.kind==='consignor_agreement'&&r.status==='recorded'&&r.data.consignorId===party&&
-    String(r.data.effectiveOn)<=today).sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn)))[0];
+  const predecessors=ops.records.filter(r=>r.kind==='consignor_agreement'&&r.status==='recorded'&&r.data.consignorId===party&&
+    String(r.data.effectiveOn)<=today).sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn)));
+  const active=predecessors[0]?.data.effectiveOn!==predecessors[1]?.data.effectiveOn?predecessors[0]:undefined;
   const receipts=ops.records.filter(r=>r.kind==='intake_split_exception');
   async function submit(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();if(!active||!canEdit||busy)return;
+    e.preventDefault();if(!active||!canEdit||busy||ops.refreshRequired||ops.loading)return;
     setBusy(true);setError('');
     const form=e.currentTarget,values=new FormData(form),value=(key:string)=>String(values.get(key)??'').trim();
     try{
-      await ops.create({kind:'intake_split_exception',title:'Reviewed one-item split exception',data:{
+      const intent={
         consignorId:party,agreementId:active.id,agreementVersion:active.version,baseShareBps:Number(active.data.consignorShareBps),
         exceptionShareBps:hundredths(value('split'),0,10_000),askingCents:hundredths(value('price'),1,99_999_999),
-        sku:value('sku'),itemTitle:value('title'),reference:value('reference'),reason:value('reason'),verified:values.get('verified')==='on',
-      }});
+        sku:value('sku'),itemTitle:value('title'),reference:value('reference'),reason:value('reason'),
+      };
+      await ops.create({kind:'intake_split_exception',title:'Reviewed one-item split exception',data:{...intent,verified:values.get('verified')==='on'}},
+        receipt=>matchesSplitExceptionReceipt(receipt,intent,active.data.effectiveOn));
       form.reset();setParty('');ops.reload();
     }catch(err){setError(err instanceof Error?err.message:'Could not verify the intake. Refresh before trying again.');}
     finally{setBusy(false);}
@@ -40,7 +44,7 @@ export default function ConsignmentSplitException({ops,canEdit}:{ops:Ops;canEdit
       <label>Exception consignor <select required value={party} onChange={e=>setParty(e.target.value)} style={{maxWidth:'100%'}}>
         <option value="">Choose consignor</option>{parties.map(r=><option key={r.id} value={r.id}>{r.title}</option>)}
       </select></label>
-      {party&&<p>{active?<>Current predecessor: {asPercent(active.data.consignorShareBps)} · {String(active.data.effectiveOn)} UTC</>:'This consignor has no active predecessor agreement.'}</p>}
+      {party&&<p>{active?<>Current predecessor: {asPercent(active.data.consignorShareBps)} · {String(active.data.effectiveOn)} UTC</>:'No single active predecessor agreement can be verified.'}</p>}
       <label>Exception item title <input name="title" minLength={2} maxLength={96} required/></label>
       <label>Exception item SKU <input name="sku" maxLength={48} required/></label>
       <label>Exception asking price (USD) <input name="price" inputMode="decimal" required/></label>
@@ -49,7 +53,8 @@ export default function ConsignmentSplitException({ops,canEdit}:{ops:Ops;canEdit
       <label>Reason for this one-item exception <textarea name="reason" minLength={10} maxLength={160} required/></label>
       <label><input name="verified" type="checkbox" required/> I reviewed the original terms, exact tag, reason and exception share.</label>
       {error&&<p role="alert">{error}</p>}
-      <button style={buttonStyles.primary} disabled={!canEdit||busy||!active}>Seal exception and receive item</button>
+      {ops.refreshRequired&&<button type="button" style={buttonStyles.secondary} onClick={ops.reload}>Reload agreement and intake receipts</button>}
+      <button style={buttonStyles.primary} disabled={!canEdit||busy||!active||ops.loading||ops.refreshRequired}>Seal exception and receive item</button>
     </form>
     <section aria-label="One-item exception receipts" style={panel}>
       {!receipts.length&&<p>No one-item split exceptions recorded.</p>}

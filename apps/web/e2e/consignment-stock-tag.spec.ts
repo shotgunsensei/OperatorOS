@@ -335,7 +335,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
         receivedOn:new Date().toISOString().slice(0,10),agreementEffectiveOn:new Date().toISOString().slice(0,10),stockId:'exception-stock'});
       rows.push(receipt,row('exception-stock','stock_item',d.data.itemTitle,'received',{sku:d.data.sku,
         consignorShareBps:5750,askingPriceCents:d.data.askingCents,intakeSplitExceptionId:'exception-receipt'}));
-      return r.fulfill({status:201,json:receipt});
+      return r.fulfill({status:201,json:path==='phone-split-exception'?{...receipt,data:{...receipt.data,agreementVersion:2}}:receipt});
     }
     if(d.kind==='batch_intake'){
       expect(d.data).toMatchObject({consignorId:'batch-owner',reference:'BATCH-PHONE-007',consignorShareBps:6025,verified:true});
@@ -1098,7 +1098,10 @@ test('manager reviews a predecessor and receives a one-item split exception on a
  await form.getByLabel('Reason for this one-item exception').fill('Reviewed the original and approved this one tagged item.');
  await form.getByRole('checkbox').check();
  await form.getByRole('button',{name:'Seal exception and receive item'}).click();
- await expect(page.getByText('Reviewed stool',{exact:true})).toBeVisible();
+ await expect(form.getByRole('alert')).toContainText('The exact saved record could not be verified');
+ await expect(form.getByLabel('Exception item title')).toHaveValue('Reviewed stool');
+ await expect(form.getByRole('checkbox')).toBeChecked();
+ await expect(form.getByRole('button',{name:'Seal exception and receive item'})).toBeDisabled();
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await page.getByText('One-item split exception',{exact:true}).click();
  const proof=page.getByRole('region',{name:'One-item exception receipts'});
