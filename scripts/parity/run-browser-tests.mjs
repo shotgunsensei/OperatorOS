@@ -217,6 +217,7 @@ try {
       'e2e/food-menu-confirmation.spec.ts',
       'e2e/food-kitchen-reconnect.spec.ts',
       'e2e/food-stop-register-ledger-component.spec.ts',
+      'e2e/food-station-close-csv.spec.ts',
       'e2e/consignment-checkout-exact-host.spec.ts',
       'e2e/consignment-return-quarantine.spec.ts',
       'e2e/consignment-pickup-tag.spec.ts',
