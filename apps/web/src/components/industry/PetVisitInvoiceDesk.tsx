@@ -21,6 +21,13 @@ function toCents(value:string){
   const parts=value.match(/^(\d{1,7})(?:\.(\d{1,2}))?$/);
   return parts?Number(parts[1])*100+Number((parts[2]??'').padEnd(2,'0')):NaN;
 }
+function draftAmounts(form:FormData){
+  const unitCents=toCents(get(form,'unit')),discountCents=toCents(get(form,'discount')||'0'),quantity=Number(get(form,'quantity'));
+  const subtotalCents=quantity*unitCents;
+  if(!Number.isInteger(quantity)||quantity<1||quantity>20||!Number.isInteger(unitCents)||unitCents<1||unitCents>1000000||
+    !Number.isInteger(discountCents)||discountCents<0||discountCents>=subtotalCents)return null;
+  return {quantity,unitCents,discountCents,subtotalCents,totalCents:subtotalCents-discountCents};
+}
 function download(row:Row){
   const data=row.data;
   const content=[
@@ -179,6 +186,7 @@ function EvidenceDesk({invoice,store,canWrite,ready}:{invoice:Row;store:Store;ca
 
 export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [error,setError]=useState('');
+  const [preview,setPreview]=useState<ReturnType<typeof draftAmounts>>(null);
   if(!store.canManage)return null;
   const invoices=store.records.filter(row=>row.kind==='visit_invoice');
   const visits=store.records.filter(row=>row.kind==='service_booking'&&row.status==='completed'&&!row.data.packageId&&
@@ -187,23 +195,22 @@ export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite
   async function create(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const node=event.currentTarget,form=new FormData(node);
-    const unitCents=toCents(get(form,'unit')),discountCents=toCents(get(form,'discount')||'0'),quantity=Number(get(form,'quantity'));
-    if(!Number.isInteger(quantity)||quantity<1||quantity>20||!Number.isInteger(unitCents)||unitCents<1||unitCents>1000000||
-      !Number.isInteger(discountCents)||discountCents<0||discountCents>=quantity*unitCents){
+    const amounts=draftAmounts(form);
+    if(!amounts){
       setError('Enter valid USD amounts with at most two decimal places. The discount must be smaller than the subtotal.');
       return;
     }
     setError('');
     try{
       await store.create({kind:'visit_invoice',status:'draft',title:'Visit invoice',data:{visitId:get(form,'visit'),
-        lineLabel:get(form,'description'),quantity,unitCents,discountCents}});
-      node.reset();
+        lineLabel:get(form,'description'),quantity:amounts.quantity,unitCents:amounts.unitCents,discountCents:amounts.discountCents}});
+      node.reset();setPreview(null);
     }catch{}
   }
   return <details aria-label="Pet visit invoices" style={css.panel}>
     <summary>Visit invoices</summary>
     <p>Managers can prepare one approved internal record per completed standalone visit. Package visits are excluded. No tax calculation, payment, or email is performed here.</p>
-    {canWrite&&visits.length>0&&<form style={css.fields} aria-label="Draft visit invoice" onSubmit={event=>void create(event)}>
+    {canWrite&&visits.length>0&&<form style={css.fields} aria-label="Draft visit invoice" onChange={event=>setPreview(draftAmounts(new FormData(event.currentTarget)))} onSubmit={event=>void create(event)}>
       <label style={css.label}>Completed visit<select name="visit" style={css.input} required defaultValue="">
         <option value="">Choose a completed standalone visit</option>
         {visits.map(visit=><option value={visit.id} key={visit.id}>
@@ -214,6 +221,13 @@ export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite
       <label style={css.label}>Units<input name="quantity" type="number" min={1} max={20} step={1} defaultValue={1} style={css.input} required/></label>
       <label style={css.label}>Unit price in USD<input name="unit" inputMode="decimal" placeholder="75.00" style={css.input} required/></label>
       <label style={css.label}>Discount in USD (optional)<input name="discount" inputMode="decimal" placeholder="0.00" style={css.input}/></label>
+      <section aria-label="Draft totals preview" style={css.panel}>
+        <strong>Draft totals preview</strong>
+        <div aria-live="polite">{preview?<p>Subtotal {money(preview.subtotalCents)} · Discount {money(preview.discountCents)}<br/>
+          <strong>Total before any applicable tax: {money(preview.totalCents)}</strong></p>:
+          <p>Enter valid units, unit price and optional discount to see the total.</p>}</div>
+        <small>Preview only. Nothing is saved, sent or charged.</small>
+      </section>
       {error&&<p role="alert">{error}</p>}
       <div><button style={buttonStyles.primary} disabled={!ready}>Create invoice draft</button></div>
     </form>}
