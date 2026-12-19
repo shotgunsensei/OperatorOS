@@ -45,7 +45,8 @@ test('Phone Church coverage distinguishes valid adult role proof, expiry, and re
       const command=route.request().postDataJSON();commands.push(command);
       const id=url.pathname.split('/').at(-1);
       const record={...records.find(row=>row.id===id),...command,id,version:2};
-      records=records.map(row=>row.id===id?record:row);return route.fulfill({json:record});
+      records=records.map(row=>row.id===id?record:row);
+      return route.fulfill({json:{...record,id:'expired'}});
     }
     return route.abort();
   });
@@ -63,7 +64,14 @@ test('Phone Church coverage distinguishes valid adult role proof, expiry, and re
   const valid=page.getByRole('listitem').filter({hasText:'QF-NEW001'});
   await valid.getByRole('button',{name:'Review revocation',exact:true}).click();
   await valid.getByRole('button',{name:'Revoke exact proof',exact:true}).click();
+  await expect(page.getByText('The exact saved record could not be verified. Refresh before trying again.').first()).toBeVisible({timeout:1800});
+  await expect(valid).not.toContainText('revoked');
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  const qualifications=page.getByText('Adult operational role qualifications',{exact:true});
+  await expect(qualifications).toBeVisible();
+  if(!await valid.isVisible())await qualifications.click();
   await expect(valid).toContainText('revoked');
+  await expect(valid.getByRole('button',{name:'Revoke exact proof',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Service plan',exact:true}).click();
   await expect(chooser.locator('option[value="two"]')).toHaveJSProperty('disabled',true);
   await expect(page.getByRole('button',{name:'Assign role',exact:true})).toBeDisabled();
