@@ -9,6 +9,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
 import { OutCallRehearsal } from './VoiceRehearsal';
+import { OutCallBusinessReminderPreview } from './OutCallBusinessReminderPreview';
 
 type Row = Record<string, any>;
 type Workspace = {
@@ -221,6 +222,8 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         <Link href={hrefFor('/contacts')}><ShieldCheck size={20} aria-hidden="true" /><strong>Prepare a private profile</strong><span>Choose the neutral message you want to hear when a callback arrives.</span><small>{workspace.profiles.length ? 'Review rescue profiles' : 'Create a rescue profile'}</small></Link>
         <Link href={hrefFor('/schedules')}><CalendarClock size={20} aria-hidden="true" /><strong>Review call schedules</strong><span>See planned requests and cancel a scheduled callback before submission.</span><small>Open schedules</small></Link>
       </section>}
+
+      {view === 'overview' && canWrite && <OutCallBusinessReminderPreview />}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: space.lg }}>
         {view === 'verification' && <section id="outcall-setup" tabIndex={-1} style={cardStyle}>
