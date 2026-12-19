@@ -127,8 +127,9 @@ function GroupRosterRelease({tenant,group,disabled,onReleased,onReleaseBusy}:{te
     if(!pending)return;
     onReleaseBusy(true);
     try{
-      const {receipt}=await api<{receipt:{id:string;memberId:string;releasedMembershipVersion:number}}>(tenant,'/roster-release',pending.command);
-      if(receipt.memberId!==pending.command.memberId||receipt.releasedMembershipVersion!==pending.command.memberVersion+1)
+      const {receipt}=await api<{receipt?:{id:string;memberId:string;formerMembershipVersion:number;releasedMembershipVersion:number}}>(tenant,'/roster-release',pending.command);
+      if(typeof receipt?.id!=='string'||!receipt.id.trim()||receipt.memberId!==pending.command.memberId||
+        receipt.formerMembershipVersion!==pending.command.memberVersion||receipt.releasedMembershipVersion!==pending.command.memberVersion+1)
         throw new Error('The exact release could not be verified. Retry this same request.');
       setRoster(current=>current?{...current,eligible:current.eligible.filter(row=>row.id!==receipt.memberId)}:null);
       setPending(null);setSelected('');setMessage('Adult membership released · Receipt '+receipt.id);await onReleased(receipt.memberId);
