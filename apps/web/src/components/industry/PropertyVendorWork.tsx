@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {selectVendorWorkQueue,vendorWorkQueues,type VendorWorkQueue} from './property-vendor-work-queue';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -36,6 +37,7 @@ export default function PropertyVendorWork(props:Props){
 }
 function Workspace({tenantId,mode,onManualRefresh}:Props){
   const [rows,setRows]=useState<Work[]>([]);
+  const [workQueue,setWorkQueue]=useState<VendorWorkQueue>('all');
   const [directory,setDirectory]=useState<Directory|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -217,6 +219,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       !row.proofDigest||!(/^[a-f0-9]{64}$/).test(row.proofDigest))return;
     accept(row.id,{proofDigest:row.proofDigest});
   }
+  const visibleRows=mode==='manager'?selectVendorWorkQueue(rows,workQueue,new Set(pendingRevocations.keys())):rows;
   return <section aria-label={mode==='manager'?'Dispatch vendor work':'Your assigned vendor work'} style={card}>
     <h2>{mode==='manager'?'Private vendor dispatch':'Your assigned work'}</h2>
     <button disabled={busy||retry} type="button" style={buttonStyles.secondary} onClick={()=>{
@@ -243,8 +246,17 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       </div>:
         <button disabled={busy||!directory.vendors.length||!directory.units.length} style={buttonStyles.primary}>Dispatch privately</button>}
     </form>}
-    {!rows.length&&!busy&&<p>No work assignments to show.</p>}
-    {rows.map(row=><article key={row.id} aria-label={'Work '+row.id} style={card}>
+    {mode==='manager'&&rows.length>0&&<div style={field}>
+      <label style={field}>Work queue
+        <select value={workQueue} onChange={event=>setWorkQueue(event.currentTarget.value as VendorWorkQueue)} style={{minHeight:44,minWidth:0}}>
+          {vendorWorkQueues.map(queue=><option key={queue.id} value={queue.id}>{queue.label}</option>)}
+        </select>
+      </label>
+      <p role="status">{visibleRows.length} of {rows.length} loaded assignments shown.</p>
+      {workQueue!=='all'&&pendingRevocations.size>0&&<small>Work with a revocation to verify stays visible in every queue.</small>}
+    </div>}
+    {!visibleRows.length&&!busy&&<p>{rows.length?'No loaded assignments match this queue.':'No work assignments to show.'}</p>}
+    {visibleRows.map(row=><article key={row.id} aria-label={'Work '+row.id} style={card}>
       <strong>{row.revokedAt?'Vendor access revoked':statuses[row.state]}</strong>
       <small style={wrap}>Reference {row.id}</small>
       {mode==='manager'&&row.unitId&&<small style={wrap}>Unit: {directory?.units.find(choice=>choice.id===row.unitId)?.name??row.unitId}</small>}
