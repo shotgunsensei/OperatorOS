@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {PET_PREVIEW_MAX_BYTES,petMigrationCorrectionsCsv,previewPetMigration} from '../src/components/industry/pet-migration-preview.js';
+import {PET_PREVIEW_MAX_BYTES,comparePetMigrationTotals,petMigrationCorrectionsCsv,previewPetMigration} from '../src/components/industry/pet-migration-preview.js';
 
 const header='type,reference,household_ref,pet_ref,name,species,opening_credits';
 const csv=(...lines:string[])=>[header,...lines].join('\n');
@@ -53,4 +53,26 @@ test('local correction checklist omits names, identifiers, valid amounts and exa
     '6,blocked,"Supply a plain pet display name (1–100 characters)."\r\n'+
     '7,incomplete,"No consistent household row with that exact reference."\r\n');
   assert.doesNotMatch(output,/PRIVATE|Secret|UNIQUE|713|PotentialPrivateValue|ORPHAN|repeat/);
+});
+
+test('source controls compare three independent quantities without marking unresolved files reconciled',()=>{
+  const source=['household,H,,,Name,,','pet,P,H,,Pet,Dog,','open_credit,C,,P,,,7','open_credit,C,,P,,,7'];
+  const expected={households:'1',pets:'1',openingCredits:'7'};
+  const clean=previewPetMigration(csv(...source));
+  assert.deepEqual(comparePetMigrationTotals(clean,expected),{status:'matched',difference:{households:0,pets:0,openingCredits:0}});
+  assert.deepEqual(comparePetMigrationTotals(clean,{...expected,pets:'2',openingCredits:'5'}),
+    {status:'different',difference:{households:0,pets:-1,openingCredits:2}});
+  const blocked=previewPetMigration(csv(...source,'household,BAD,,,=invalid,,'));
+  const incomplete=previewPetMigration(csv(...source,'pet,P2,missing,,Other,Cat,'));
+  assert.equal(comparePetMigrationTotals(blocked,expected).status,'unresolved');
+  assert.equal(comparePetMigrationTotals(incomplete,expected).status,'unresolved');
+  assert.equal(comparePetMigrationTotals(incomplete,{...expected,pets:'2'}).status,'unresolved');
+});
+
+test('source controls reject blank, external formatting, negative and unsafe totals without estimating',()=>{
+  const clean=previewPetMigration(csv('household,H,,,Only,,'));
+  const expected={households:'1',pets:'0',openingCredits:'0'};
+  assert.equal(comparePetMigrationTotals(clean,expected).status,'matched');
+  for(const invalid of ['','-2','1e3','1.5','1,200','Infinity','1\n','9007199254740992','0001'])
+    assert.equal(comparePetMigrationTotals(clean,{...expected,openingCredits:invalid}).status,'invalid');
 });

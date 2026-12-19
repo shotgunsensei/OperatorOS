@@ -108,6 +108,18 @@ test('Pet exact-host manager previews migration without sending or applying reco
     await expect(preview.getByText('3 ready to review · 1 exact repeats · 0 blocked · 1 incomplete')).toBeVisible();
     await expect(preview.getByText('1 households · 1 pets · 6 opening credits in consistent rows (not posted)')).toBeVisible();
     await expect(preview.getByText(/Pet-secret/)).toHaveCount(0);
+    await preview.getByText('Compare with source totals',{exact:true}).click();
+    const controls=preview.getByRole('form',{name:'Compare source control totals'});
+    await controls.getByLabel('Households',{exact:true}).fill('1');
+    await controls.getByLabel('Pets',{exact:true}).fill('1');
+    await controls.getByLabel('Opening credits',{exact:true}).fill('6');
+    await controls.getByRole('button',{name:'Compare totals locally'}).click();
+    await expect(preview.getByRole('status')).toContainText('Not reconciled. Fix blocked or incomplete rows');
+    await expect(preview.getByRole('status')).toContainText('Opening credits: matches');
+    await controls.getByLabel('Opening credits',{exact:true}).fill('7');
+    await expect(preview.getByText(/Not reconciled/)).toHaveCount(0);
+    await controls.getByRole('button',{name:'Compare totals locally'}).click();
+    await expect(preview.getByRole('status')).toContainText('Opening credits: 1 below source total');
     const [correctionDownload]=await Promise.all([page.waitForEvent('download'),
       preview.getByRole('button',{name:'Download correction checklist',exact:true}).click()]);
     expect(correctionDownload.suggestedFilename()).toBe('pet-migration-corrections.csv');

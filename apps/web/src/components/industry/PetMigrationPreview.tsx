@@ -4,7 +4,7 @@ import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
-import {PET_PREVIEW_MAX_BYTES,petMigrationCorrectionsCsv,previewPetMigration} from './pet-migration-preview';
+import {PET_PREVIEW_MAX_BYTES,comparePetMigrationTotals,petMigrationControlKeys,petMigrationCorrectionsCsv,previewPetMigration,type PetMigrationControls} from './pet-migration-preview';
 
 const style={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)'},
@@ -13,6 +13,8 @@ const style={
 } satisfies Record<string,CSSProperties>;
 type Preview=ReturnType<typeof previewPetMigration>;
 type Status=Preview['rows'][number]['status'];
+const blankControls:PetMigrationControls={households:'',pets:'',openingCredits:''};
+const controlLabels={households:'Households',pets:'Pets',openingCredits:'Opening credits'};
 const labels:Record<Status,string>={ready:'Ready to review',duplicate:'Exact repeat',blocked:'Blocked',incomplete:'Incomplete evidence'};
 
 export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canManage:boolean}){
@@ -21,17 +23,19 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
   const [error,setError]=useState('');
   const [reading,setReading]=useState(false);
   const [filter,setFilter]=useState<Status|'all'>('all');
+  const [expected,setExpected]=useState<PetMigrationControls>(blankControls);
+  const [compared,setCompared]=useState(false);
   const generation=useRef(0);
   const previewCurrent=useRef<(()=>boolean)|null>(null);
   useEffect(()=>{
     generation.current++;previewCurrent.current=null;
-    setPreview(null);setError('');setReading(false);setFilter('all');
+    setPreview(null);setError('');setReading(false);setFilter('all');setExpected(blankControls);setCompared(false);
     return ()=>{generation.current++;};
   },[tenantId,canManage,user]);
   const show=canManage&&!loading&&user!==null&&getActiveTenantId()===tenantId;
   if(!show)return null;
   function clear(){
-    generation.current++;previewCurrent.current=null;setPreview(null);setError('');setReading(false);setFilter('all');
+    generation.current++;previewCurrent.current=null;setPreview(null);setError('');setReading(false);setFilter('all');setExpected(blankControls);setCompared(false);
   }
   async function run(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -64,6 +68,7 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
     link.href=url;link.download='pet-migration-corrections.csv';link.click();
     window.setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
+  const comparison=compared&&preview&&previewCurrent.current?.()?comparePetMigrationTotals(preview,expected):null;
   return <details aria-label="Private Pet migration preview" style={style.panel}>
     <summary>Migration dry run</summary>
     <p>Check up to 500 household, pet, and opening-credit rows from a local CSV. This does not upload the file, create records, verify funds, or merge by name.</p>
@@ -88,6 +93,32 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
       <p>{preview.counts.ready} ready to review · {preview.counts.duplicate} exact repeats · {preview.counts.blocked} blocked · {preview.counts.incomplete} incomplete</p>
       <p>{preview.totals.households} households · {preview.totals.pets} pets · {preview.totals.openingCredits} opening credits in consistent rows (not posted)</p>
       <p style={style.note}>Existing Pet records have no source references to compare. Ready to review does not establish an existing match, ownership, service terms, or credit validity.</p>
+      <details><summary>Compare with source totals</summary>
+        <p>Enter the three totals from a separate report for the same batch, not the counts shown above. This is a local comparison, not import approval.</p>
+        <form aria-label="Compare source control totals" onSubmit={event=>{
+          event.preventDefault();
+          if(previewCurrent.current?.())setCompared(true);
+        }}>
+          <fieldset style={{minWidth:0,margin:0}}>
+            <legend>Expected totals from your source report</legend>
+            {petMigrationControlKeys.map(key=><label key={key} style={{display:'block',marginBlock:8}}>
+              {controlLabels[key]} <input inputMode="numeric" value={expected[key]} maxLength={16} style={{display:'block',maxWidth:'100%'}}
+                onChange={event=>{setExpected({...expected,[key]:event.target.value});setCompared(false);}}/>
+            </label>)}
+          </fieldset>
+          <button type="submit" style={buttonStyles.secondary}>Compare totals locally</button>
+        </form>
+        {comparison?.status==='invalid'&&<p role="alert">Enter three nonnegative whole numbers without commas.</p>}
+        {comparison&&comparison.status!=='invalid'&&<div role="status">
+          <p>{comparison.status==='unresolved'?'Not reconciled. Fix blocked or incomplete rows even if the numbers match.':
+            comparison.status==='matched'?'All three source totals match after exact repeats were excluded. Nothing was imported.':
+            'Source totals differ. Review the differences before using this file.'}</p>
+          <ul>{petMigrationControlKeys.map(key=>{
+            const value=comparison.difference[key];
+            return <li key={key}>{controlLabels[key]}: {value===0?'matches':Math.abs(value)+(value>0?' above source total':' below source total')}</li>;
+          })}</ul>
+        </div>}
+      </details>
       <details><summary>Applied header mapping</summary><ul>{preview.headers.map(item=><li key={item.canonical}>{item.header} → {item.canonical}</li>)}</ul></details>
       <label>Show migration rows <select value={filter} onChange={event=>setFilter(event.target.value as Status|'all')}>
         <option value="all">All rows</option>{Object.entries(labels).map(([status,label])=><option key={status} value={status}>{label}</option>)}
