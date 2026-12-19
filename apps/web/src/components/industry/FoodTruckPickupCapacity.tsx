@@ -24,6 +24,21 @@ const statusCopy={
   reviewed:'Reviewed planning limits. These are not bookings or remaining capacity.',
 } as const;
 type Work=()=>Promise<void>;
+type Pending={retry:Work;check?:Work};
+function timeZone(value:string){
+  try{return new Intl.DateTimeFormat('en-US',{timeZone:value}).resolvedOptions().timeZone;}
+  catch{return null;}
+}
+function exactSavedPlan(result:FoodPickupCapacity|null,cmd:FoodPickupCapacityReview){
+  const plan=result?.plan,revision=cmd.baseRevision+1;
+  const zone=timeZone(cmd.timezone);
+  const slots=[...cmd.slots].sort((a,b)=>a.start.localeCompare(b.start));
+  return Boolean(result&&plan&&result.revision===revision&&plan.revision===revision&&
+    result.stop?.version===cmd.stopVersion&&result.stop.date===cmd.date&&plan.stopVersion===cmd.stopVersion&&plan.date===cmd.date&&
+    result.status===(cmd.paused?'paused':'reviewed')&&plan.paused===cmd.paused&&zone&&typeof plan.timezone==='string'&&timeZone(plan.timezone)===zone&&
+    Number.isFinite(Date.parse(plan.reviewedAt))&&Array.isArray(plan.slots)&&plan.slots.length===slots.length&&
+    slots.every((slot,i)=>slot.start===plan.slots[i]?.start&&slot.end===plan.slots[i]?.end&&slot.limit===plan.slots[i]?.limit));
+}
 
 export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:string;stop:string;canManage:boolean}){
   const [stations,setStations]=useState<FoodRegisterStation[]|null>(null);
@@ -32,7 +47,7 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
   const [report,setReport]=useState<FoodPickupCapacity|null>(null);
   const [windows,setWindows]=useState<(FoodPickupCapacitySlot|null)[]>([null]);
   const [epoch,setEpoch]=useState(0);
-  const [pending,setPending]=useState<Work|null>(null);
+  const [pending,setPending]=useState<Pending|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [repeatError,setRepeatError]=useState('');
@@ -48,10 +63,12 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
     const result=await api.stations(tenant,after);
     setStations(previous=>after?[...(previous??[]),...result.stations]:result.stations);setNext(result.nextCursor);
   });
+  function showReport(next:FoodPickupCapacity){
+    setWindows(next.plan?.slots.length?next.plan.slots:[null]);setReport(next);setEpoch(value=>value+1);
+  }
   async function refresh(stationId:string){
     setReport(null);setRepeatError('');
-    const next=await api.pickupCapacity(tenant,stop,stationId);
-    setWindows(next.plan?.slots.length?next.plan.slots:[null]);setReport(next);setEpoch(value=>value+1);
+    showReport(await api.pickupCapacity(tenant,stop,stationId));
   }
   function repeatWindow(form:HTMLFormElement|null){
     if(!form||!report||disabled||windows.length>=16)return;
@@ -105,8 +122,16 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
       const cmd:FoodPickupCapacityReview={stopVersion:report.stop.version,date:report.stop.date,baseRevision:report.revision,
         timezone:text(f,'timezone'),paused:f.get('paused')==='on',reviewed:true,slots};
       const commandId=crypto.randomUUID();
+      const check=async()=>{
+        const next=await api.pickupCapacity(tenant,stop,selected);
+        if(!exactSavedPlan(next,cmd))throw new Error('Current pickup plan did not match the reviewed windows. Your draft is still here.');
+        setPending(null);showReport(next);
+      };
       const work=async()=>{
-        try{await api.reviewPickupCapacity(tenant,stop,selected,commandId,cmd);}
+        try{
+          const result=await api.reviewPickupCapacity(tenant,stop,selected,commandId,cmd);
+          if(result?.revision!==cmd.baseRevision+1)throw new Error('Saved pickup revision did not match. Retry the original review.');
+        }
         catch(e){
           const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
           if(code&&!code.endsWith('_RETRY')){
@@ -115,9 +140,10 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
           }
           throw e;
         }
-        setPending(null);await refresh(selected);
+        setPending({retry:work,check});
+        await check();
       };
-      void run(async()=>{setPending(()=>work);await work();});
+      void run(async()=>{setPending({retry:work});await work();});
     }catch(e){setError(e instanceof Error?e.message:'Check the pickup windows.');}
   }
   return <details>
@@ -125,8 +151,11 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
     <section aria-label="Private pickup slot plan" style={panel}>
       <p>Internal planning only. This does not open customer ordering, reserve a slot, change a menu, or dispatch a ticket.</p>
       {error&&<p role="alert">{error}</p>}
-      {pending&&<p role="status">Review unconfirmed. Retry the same review before saving a different plan.</p>}
-      {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original pickup plan review</button>}
+      {pending&&<p role="status">{pending.check?'Revision returned. Verify the current plan before reviewing a different one.':
+        'Review unconfirmed. Retry the same review before saving a different plan.'}</p>}
+      {pending&&(pending.check?<button type="button" style={button} disabled={busy} onClick={()=>void run(pending.check!)}>
+        Check saved pickup plan without resubmitting</button>:<button type="button" style={button} disabled={busy}
+          onClick={()=>void run(pending.retry)}>Retry original pickup plan review</button>)}
       {!stations&&<button type="button" disabled={disabled} style={button} onClick={()=>loadStations()}>Load pickup stations</button>}
       {stations?.length===0&&<p>No assigned stations are available.</p>}
       {stations&&stations.length>0&&<label>Pickup planning station
