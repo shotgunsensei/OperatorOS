@@ -9,6 +9,7 @@ const {build}=require('esbuild') as typeof import('esbuild');
 test('Phone manager reviews one exact campus date and materializes the confirmed override',async({page})=>{
   const origin='http://127.0.0.1:41901',tenant='church-campus-tenant',base='/api/modules/church-ops/industry-operations';
   const calls:unknown[]=[];
+  let previews=0,materializations=0;
   const data={tenantId:tenant,version:1,updatedAt:'2027-12-05T14:00:00Z'};
   const records=[
     {...data,id:'campus',kind:'church_campus',status:'active',title:'East campus',data:{code:'EAST',timeZone:'America/New_York'}},
@@ -38,10 +39,11 @@ test('Phone manager reviews one exact campus date and materializes the confirmed
     if(url.pathname===base)return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
     if(url.pathname===base+'/campus-schedule/preview'){
       calls.push(route.request().postDataJSON());
-      return route.fulfill({json:{review:{seriesId:'series',date:'2027-12-05',time:'09:30',location:'Overflow',
+      return route.fulfill({json:{review:{campusId:'campus',versionId:'version',seriesId:'series',
+        date:++previews===1?'2027-12-12':'2027-12-05',time:'09:30',location:'Overflow',
         title:'Morning service',campus:'East campus',timeZone:'America/New_York',versionEffectiveFrom:'2027-12-01',exceptionId:'override',digest:'a'.repeat(64)}}});
     }
-    if(url.pathname===base+'/campus-schedule/materialize'){calls.push(route.request().postDataJSON());return route.fulfill({json:{serviceId:'service'}});}
+    if(url.pathname===base+'/campus-schedule/materialize'){calls.push(route.request().postDataJSON());return route.fulfill({json:{serviceId:'service',date:'2027-12-05',time:++materializations===1?'10:30':'09:30'}});}
     return route.abort();
   });
   await page.setViewportSize({width:390,height:844});
@@ -54,11 +56,24 @@ test('Phone manager reviews one exact campus date and materializes the confirmed
   await page.getByRole('combobox',{name:'Weekly series',exact:true}).selectOption('series');
   await page.getByLabel('Service campus date',{exact:true}).fill('2027-12-05');
   await expect(page.getByRole('button',{name:'Create reviewed campus service',exact:true})).toHaveCount(0);
-  await page.getByRole('button',{name:'Review one date',exact:true}).click();
+  const reviewButton=page.getByRole('button',{name:'Review one date',exact:true});
+  await reviewButton.click();
   const review=page.getByRole('region',{name:'Reviewed campus service'});
+  await expect(page.getByRole('alert')).toContainText('Could not verify the preview');
+  await expect(review).toHaveCount(0);
+  expect(materializations).toBe(0);
+  await reviewButton.click();
   await expect(review).toContainText('09:30 (America/New_York) · Overflow');
   await expect(review).toContainText('A one-date override applies.');
   await review.getByRole('button',{name:'Create reviewed campus service',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Check the service list');
+  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(review).toHaveCount(0);
+  expect(materializations).toBe(1);
+  await reviewButton.click();
+  await review.getByRole('button',{name:'Create reviewed campus service',exact:true}).click();
   await expect(page.getByRole('status')).toContainText('Service created for 2027-12-05.');
-  expect(calls).toEqual([{seriesId:'series',date:'2027-12-05'},{seriesId:'series',date:'2027-12-05',digest:'a'.repeat(64)}]);
+  const selection={seriesId:'series',date:'2027-12-05'};
+  const confirm={...selection,digest:'a'.repeat(64)};
+  expect(calls).toEqual([selection,selection,confirm,selection,confirm]);
 });
