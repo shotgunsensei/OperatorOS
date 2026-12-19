@@ -64,6 +64,23 @@ test('Food Truck reorder receipt never confirms a different review ('+outcome+')
  await buildForm.getByLabel('Target quantity (each)').fill('20');
  await buildForm.getByLabel('Internal source reference').fill(expected.sourceRef);
  await buildForm.getByLabel('Private planning note').fill(expected.note);
+ if(outcome==='recover-exact'){
+  await buildForm.getByText('Estimate whole supplier packs',{exact:true}).click({timeout:2000});
+  const pack=buildForm.getByLabel('Units per supplier pack (each)');
+  await pack.fill('0');
+  await expect(buildForm.getByText(/supplier packs to reach/)).toHaveCount(0);
+  await pack.fill('6');
+  await expect(buildForm.getByText('3 supplier packs to reach the target.')).toBeVisible();
+  await expect(buildForm.getByText(/18 each in whole packs.*2 each above target/)).toBeVisible();
+  await pack.fill('8');
+  await expect(buildForm.getByText('2 supplier packs to reach the target.')).toBeVisible();
+  await expect(buildForm.getByText(/16 each in whole packs.*0 each above target/)).toBeVisible();
+  await expect(buildForm.getByLabel('Target quantity (each)')).toHaveValue('20');
+  await pack.press('Enter');
+  await expect(buildForm).toBeVisible();
+  expect(puts).toHaveLength(0);
+  expect(reads).toBe(1);
+ }
  await buildForm.getByRole('button',{name:'Save reorder worksheet'}).click();
  await expect(desk.getByText('Private worksheet saved. No stock was changed.')).toBeVisible();
  await expect(desk.getByText('16 each planned · 4 on hand → target 20 · threshold 5')).toBeVisible();

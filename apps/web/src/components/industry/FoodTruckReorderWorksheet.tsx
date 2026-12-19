@@ -49,6 +49,7 @@ function ReviewedReorderGuide(){
 export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{tenant:string;station:string;ingredient:string}){
   const [desk,setDesk]=useState<FoodReorderDesk|null>(null);
   const [target,setTarget]=useState('');
+  const [packSize,setPackSize]=useState('');
   const [pending,setPending]=useState<Work|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -87,7 +88,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
           throw new Error('The exact worksheet receipt could not be verified. Nothing was retried automatically.');
         }
       }
-      setPending(null);setTarget('');setEpoch(i=>i+1);setNotice(message);
+      setPending(null);setTarget('');setPackSize('');setEpoch(i=>i+1);setNotice(message);
       if(retained)setDesk(retained);else await load();
     };
     void run(async()=>{setNotice('');setPending(()=>same);await same();});
@@ -95,6 +96,11 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
   const validTarget=/^\d{1,9}$/.test(target)&&desk?.current.lowStockAt!==null&&
     desk?.current.lowStockAt!==undefined&&Number(target)>desk.current.lowStockAt;
   const preview=validTarget&&desk?.current.onHand!==null&&desk?.current.onHand!==undefined?Number(target)-desk.current.onHand:null;
+
+  const unitsPerPack=/^\d{1,9}$/.test(packSize)?Number(packSize):0;
+  const packPlan=preview!==null&&Number.isSafeInteger(preview)&&preview>0&&unitsPerPack>0
+    ?{packs:Math.ceil(preview/unitsPerPack),units:Math.ceil(preview/unitsPerPack)*unitsPerPack}
+    :null;
 
   function draft(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
@@ -186,6 +192,16 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
           <label>Internal source reference<input name="source" style={input} maxLength={48} required disabled={disabled}/></label>
           <label>Private planning note<input name="note" style={input} maxLength={120} required disabled={disabled} placeholder="No personal details"/></label>
           {preview!==null&&<p>Planned amount {preview} {desk.current.unit}</p>}
+          {preview!==null&&preview>0&&<details>
+            <summary style={{minHeight:44,alignContent:'center',cursor:'pointer'}}>Estimate whole supplier packs</summary>
+            <p>Preview only. Pack estimates do not change the target or get saved to the worksheet.</p>
+            <label>Units per supplier pack ({desk.current.unit})<input style={input} value={packSize}
+              inputMode="numeric" maxLength={9} disabled={disabled} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}}
+              onChange={e=>setPackSize(e.currentTarget.value)}/></label>
+            {packPlan?<p role="status"><strong>{packPlan.packs} supplier {packPlan.packs===1?'pack':'packs'} to reach the target.</strong>{' '}
+              {packPlan.units} {desk.current.unit} in whole packs · {packPlan.units-preview} {desk.current.unit} above target.</p>:
+              packSize&&<p role="status">Enter a whole pack size greater than zero.</p>}
+          </details>}
           <button style={button} disabled={disabled||!validTarget}>Save reorder worksheet</button>
         </form>}
         {desk.worksheets.length===0&&<p>No private reorder worksheets for this ingredient.</p>}
