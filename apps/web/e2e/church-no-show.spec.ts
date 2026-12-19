@@ -6,9 +6,10 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-for(const scenario of ['normal','arrival','candidate changes','candidate filter'] as const)test(scenario==='arrival'?'Phone no-show desk honors exact verified arrival after backup review':
+for(const scenario of ['normal','arrival','candidate changes','candidate filter','wrong decision receipt'] as const)test(scenario==='arrival'?'Phone no-show desk honors exact verified arrival after backup review':
   scenario==='candidate changes'?'Phone no-show desk discards confirmation when a different backup is reviewed':
   scenario==='candidate filter'?'Phone no-show desk finds another adult without approving the previously saved backup':
+  scenario==='wrong decision receipt'?'Phone no-show decision needs the exact receipt and never replays on refresh':
   'Phone coordinator saves, reviews and assigns an exact eligible adult backup',async({page})=>{
   const tenantId='fictional-no-show',origin='http://church-no-show.invalid';
   const path='/api/modules/church-ops/industry-operations';
@@ -48,6 +49,8 @@ for(const scenario of ['normal','arrival','candidate changes','candidate filter'
         data:{...current.data as Record<string,unknown>,...command.data}};
       records=records.map(row=>row.id==='case'?next:command.status==='backup-assigned'&&row.id==='slot'?
         {...row,status:'assigned',version:6,data:{...row.data as Record<string,unknown>,volunteerId:scenario==='candidate filter'?'other':'backup',assignment:scenario==='candidate filter'?'Other Operator':'Backup Operator'}}:row);
+      if(scenario==='wrong decision receipt'&&command.status==='backup-assigned')
+        return route.fulfill({json:{...next,data:{...next.data,backupVolunteerId:'other'}}});
       return route.fulfill({json:next});
     }
     return route.abort();
@@ -118,6 +121,16 @@ for(const scenario of ['normal','arrival','candidate changes','candidate filter'
     return;
   }
   await page.getByRole('button',{name:'Confirm backup assignment',exact:true}).click();
+  if(scenario==='wrong decision receipt'){
+    await expect(page.getByText('The exact saved record could not be verified. Refresh before trying again.')).toBeVisible();
+    await expect(page.getByText('Awaiting confirmation · Backup Operator',{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Confirm backup assignment',exact:true})).toBeDisabled();
+    expect(commands).toHaveLength(3);
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
+    await expect(page.getByText('Awaiting confirmation · Backup Operator',{exact:true})).toBeVisible();
+    expect(commands).toHaveLength(3);
+    return;
+  }
   await expect(page.getByText('Awaiting confirmation · Backup Operator',{exact:true})).toBeVisible();
   expect(commands).toEqual([{kind:'church_no_show_case',status:'reported',title:'Private staffed no-show review',data:{
     serviceId:'service',serviceVersion:'1',coverageId:'slot',coverageVersion:'5',absentVolunteerId:'absent',

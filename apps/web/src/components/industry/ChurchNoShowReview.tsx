@@ -114,7 +114,13 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
               They must still confirm. The prior receipt and original report stay unchanged.</>:'Close this report without changing coverage.'}</p>
             <button type="button" disabled={disabled} onClick={()=>{
               if(disabled)return;
-              void run(()=>update(row,{status:activeDecision.status}),()=>{setConfirm(null);reload();});
+              const decisionStatus=activeDecision.status;
+              void run(()=>update(row,{status:decisionStatus},saved=>
+                saved.kind==='church_no_show_case'&&saved.id===row.id&&saved.tenantId===row.tenantId&&
+                saved.version===row.version+1&&saved.status===decisionStatus&&
+                ['serviceId','serviceVersion','coverageId','coverageVersion','absentVolunteerId','reason','backupVolunteerId']
+                  .every(key=>saved.data[key]===row.data[key])
+              ),()=>{setConfirm(null);reload();});
             }}>
               {activeDecision.status==='backup-assigned'?'Confirm backup assignment':'Confirm dismissal'}</button>
             <button type="button" onClick={()=>setConfirm(null)}>Go back</button>
