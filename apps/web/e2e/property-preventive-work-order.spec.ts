@@ -336,8 +336,10 @@ test('390px manager reviews exact due inspections and retries the same work-orde
 test('390px reviews a recorded inspection and retries only the exact unassigned corrective order',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
  const dueOn='2026-02-10',completedAt='2026-02-11T10:00:00.000Z',today='2026-02-12',sourceDigest='1'.repeat(64);
- const record={workOrderId:randomUUID(),unitId,dueOn,sourceDigest};
- let showOpen=true,substitute=false;
+ const correctionDue='2026-02-16';
+ const orderDigest=createHash('sha256').update(JSON.stringify(['hoa-preventive-corrective-work-v1',sourceDigest,correctionDue,'standard','reported'])).digest('hex');
+ const record={workOrderId:randomUUID(),unitId,dueOn,sourceDigest:orderDigest};
+ let showOpen=true,substitute=false,reportedCorrectionDue:string|null=correctionDue;
  const plan={id:planId,unitId,assetLabel:'Synthetic gate',checkScope:'Check the latch',
    intervalDays:14,firstDue:dueOn,nextDue:'2026-02-24',timing:'upcoming'};
  let rechecks=0;
@@ -356,14 +358,13 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
        const existing=rechecks>=3;
        return {status:200,body:{status:'completion-verified',unitId,dueOn,completedAt,
          observation:rechecks===1?'Changed fixture observation.':'Private fixture observation.',today,sourceDigest,
-         receipt:existing?(substitute?{...record,workOrderId:randomUUID()}:record):null,workState:existing?(showOpen?'accepted':'work-order-unavailable'):null,canCreate:!existing}};
+         correctionDue:existing&&showOpen?reportedCorrectionDue:null,receipt:existing?(substitute?{...record,workOrderId:randomUUID()}:record):null,workState:existing?(showOpen?'accepted':'work-order-unavailable'):null,canCreate:!existing}};
      }
      writes.push(body);
      expect(body).toEqual({sourceDigest,correctionDue:'2026-02-16',correctionRequiredConfirmed:true});
      if(writes.length===1)return {status:201,abort:true};
      if(writes.length===2)return {status:200,body:{...record,sourceDigest:'e'.repeat(64)}};
-     const orderDigest=createHash('sha256').update(JSON.stringify(['hoa-preventive-corrective-work-v1',sourceDigest,'2026-02-16','standard','reported'])).digest('hex');
-     return {status:200,body:{...record,sourceDigest:orderDigest}};
+     return {status:200,body:record};
    }
    return {status:404};
  },'correction');
@@ -399,7 +400,12 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
  await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
  await expect(desk.getByText('The original receipt is retained, but its native work status is unavailable.')).toBeVisible();
  await expect(openWork).toHaveCount(0);
- showOpen=true;
+ showOpen=true;reportedCorrectionDue='2026-02-17';
+ await toggle.click();await toggle.click();
+ await expect(desk.getByText('An order receipt exists, but it is not verified as this inspection’s corrective order.')).toBeVisible();
+ await expect(openWork).toHaveCount(0);
+ await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
+ reportedCorrectionDue=correctionDue;
  await toggle.click();await toggle.click();
  await openWork.click();
  const history=page.getByRole('region',{name:'Accepted maintenance history'});
