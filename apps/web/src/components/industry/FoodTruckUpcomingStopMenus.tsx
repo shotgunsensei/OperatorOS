@@ -1,7 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
-import {foodRegisterApi as api,type FoodRegisterStation,type FoodPickupMenuReview} from '@/lib/auth';
+import {foodRegisterApi as api,getActiveTenantId,type FoodRegisterStation,type FoodPickupMenuReview} from '@/lib/auth';
 import type {UpcomingStopMenus,UpcomingStopMenuStatus} from '@/lib/food-upcoming-stop-menus';
 import FoodTruckPickupMenu from './FoodTruckPickupMenu';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
@@ -20,6 +20,9 @@ const messages:Record<UpcomingStopMenuStatus,string>={
 const utc=(v:string)=>v.slice(0,16).replace('T',' ')+' UTC';
 type Entry=UpcomingStopMenus['entries'][number];
 type Show='all'|'ready'|'attention'|'reviewed';
+type DateRange={from:string;to:string};
+const validDay=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&
+  new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
 const day=(n:number)=>new Date(Date.now()+n*86_400_000).toISOString().slice(0,10);
 
 export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
@@ -29,7 +32,12 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
   const [editing,setEditing]=useState<{stopId:string;preloaded?:FoodPickupMenuReview}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const request=useRef<AbortController|null>(null),working=useRef(false);
+  const [previousRange,setPreviousRange]=useState<DateRange|null>(null);
+  const heading=useRef<HTMLHeadingElement>(null),focusReport=useRef(false);
   useEffect(()=>()=>request.current?.abort(),[tenant]);
+  useEffect(()=>{
+    if(report&&focusReport.current){focusReport.current=false;heading.current?.focus();}
+  },[report]);
   const run=async(work:()=>Promise<void>)=>{
     if(working.current)return;
     working.current=true;setBusy(true);setError('');
@@ -40,15 +48,28 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
     const r=await api.stations(tenant,cursor);
     setStations(old=>cursor?[...(old??[]),...r.stations]:r.stations);setAfter(r.nextCursor);
   });
-  const load=async()=>{
+  const load=async(range:DateRange={from,to})=>{
     setReport(null);setEditing(null);request.current?.abort();
     const ac=new AbortController();request.current=ac;
-    const r=await api.upcomingStopMenus(tenant,station,from,to,ac.signal);
+    if(getActiveTenantId()!==tenant)throw new Error('Reselect the organization before comparing menus.');
+    const r=await api.upcomingStopMenus(tenant,station,range.from,range.to,ac.signal);
     if(ac.signal.aborted)return;
-    if(r.stationId!==station||r.from!==from||r.to!==to)throw new Error('The review no longer matches this station and date range.');
+    if(getActiveTenantId()!==tenant||r.stationId!==station||r.from!==range.from||r.to!==range.to)
+      throw new Error('The review no longer matches this station and date range.');
     setReport(r);
   };
-  const clear=()=>{request.current?.abort();setReport(null);setEditing(null);setShow('all');};
+  const clear=()=>{request.current?.abort();setReport(null);setEditing(null);setShow('all');setPreviousRange(null);focusReport.current=false;};
+  function changeRange(range:DateRange){
+    if(editing||working.current||!station)return;
+    focusReport.current=true;
+    setFrom(range.from);setTo(range.to);
+    void run(()=>load(range));
+  }
+  function compareDay(value:string){
+    if(editing||working.current||!report||!validDay(value)||value<report.from||value>report.to||report.from===report.to)return;
+    setPreviousRange({from:report.from,to:report.to});
+    changeRange({from:value,to:value});
+  }
   function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();if(station)void run(load);}
   // Use the server’s station-local service order, not a device-local re-sort.
   const entries=report?.entries??[];
@@ -98,8 +119,12 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
         <button type="submit" style={button} disabled={busy||!station}>Compare station menus</button>
       </form>}
       {after&&<button type="button" style={button} disabled={busy} onClick={()=>void fetchStations(after)}>More stations</button>}
+      {previousRange&&<button type="button" style={button} disabled={busy||!!editing} onClick={()=>{
+        if(working.current||editing)return;
+        setPreviousRange(null);changeRange(previousRange);
+      }}>Restore previous menu date range</button>}
       {report&&<>
-        <h4>{report.stationLabel}</h4>
+        <h4 ref={heading} tabIndex={-1}>{report.stationLabel}</h4>
         {report.truncated&&<p>Showing the first 12 matching plans. Narrow the dates to inspect the rest.</p>}
         {!!entries.length&&<label>Show stops<select style={field} value={show} onChange={e=>setShow(e.target.value as Show)}>
           <option value="all">All loaded stops ({entries.length})</option>
@@ -119,6 +144,8 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
           {row.window&&<p>Exact pickup window {utc(row.window.start)} to {utc(row.window.end)}</p>}
           {row.menu&&<p>{row.menu.label} · {row.menu.itemCount} items · Edition <code>{row.menu.id}</code></p>}
           {!row.menu&&row.priorReviewMenuId&&<p>Prior edition <code>{row.priorReviewMenuId}</code> (not current evidence)</p>}
+          {report.from!==report.to&&validDay(row.date)&&row.date>=report.from&&row.date<=report.to&&
+            <button type="button" style={button} disabled={busy||!!editing} onClick={()=>compareDay(row.date)}>Compare only {row.date}</button>}
           {reviewable(row)&&<button type="button" style={button} disabled={busy||!!editing} onClick={()=>openReview(row)}>
             Open menu review for {row.title}</button>}
           {editing?.stopId===row.stopId&&row.status==='unreviewed'&&<>
