@@ -2,7 +2,7 @@
 
 import {useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
-import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
 import {churchReadinessDueDay,churchReadinessInRange,type ChurchReadinessRange} from './church-readiness-due';
 import type {IndustryRecord} from './useIndustryRecords';
 
@@ -21,9 +21,10 @@ export default function ChurchReadinessQueue({tenantId,records,today,disabled,on
   const clearFilters=()=>{setLocationFilter('');setOwnerFilter('');setOffset(0);};
   const allowed=!disabled&&getActiveTenantId()===tenantId;
   const anchor=churchReadinessDueDay(date);
+  const undated=range==='undated';
   const services=new Map(records.filter(row=>row.tenantId===tenantId&&row.kind==='service'&&row.status==='planned'&&version(row.version))
     .map(row=>[row.id,row]));
-  const eligible=allowed&&Number.isFinite(anchor)?records.flatMap(blocker=>{
+  const eligible=allowed&&(undated||Number.isFinite(anchor))?records.flatMap(blocker=>{
     if(blocker.tenantId!==tenantId||blocker.kind!=='service_blocker'||blocker.status!=='open'||
       !version(blocker.version)||typeof blocker.data.serviceId!=='string')return [];
     const service=services.get(blocker.data.serviceId),due=churchReadinessDueDay(blocker.data.due);
@@ -40,13 +41,15 @@ export default function ChurchReadinessQueue({tenantId,records,today,disabled,on
     <section aria-label="Readiness blocker queue" style={{display:'grid',gap:space.sm,minWidth:0}}>
       <p>Open blockers from the service plans loaded in this workspace, across locations. Opening one does not change its status or notify anyone.</p>
       {!allowed?<p role="status">Refresh or reselect this workspace to check open blockers.</p>:<>
-        <label>Readiness review date <input type="date" value={date} onChange={e=>{setDate(e.target.value);clearFilters();}}/></label>
+        <label>Readiness review date <input type="date" value={date} disabled={undated} onChange={e=>{setDate(e.target.value);clearFilters();}}/></label>
         <label>Blockers due <select value={range} onChange={e=>{setRange(e.target.value as ChurchReadinessRange);clearFilters();}}>
           <option value="current">Due on or before review date</option>
           <option value="overdue">Overdue before review date</option>
           <option value="today">Due on review date only</option>
           <option value="week">Next 7 calendar days after review date</option>
+          <option value="undated">Missing or invalid due date</option>
         </select></label>
+        {undated&&<p style={{color:semantic.textMuted}}>These open blockers still need review. No date or urgency is assumed.</p>}
         {eligible.length>0&&<>
           <label>Loaded service location <select ref={locationInput} value={locationFilter} onChange={e=>{setLocationFilter(e.target.value);setOffset(0);}}>
             <option value="">All loaded locations</option>
@@ -58,13 +61,14 @@ export default function ChurchReadinessQueue({tenantId,records,today,disabled,on
           </select></label>
           {(locationFilter||ownerFilter)&&<button type="button" onClick={()=>{clearFilters();locationInput.current?.focus();}}>Clear blocker filters</button>}
         </>}
-        {!Number.isFinite(anchor)?<p>Choose a calendar date to view due blockers.</p>:!eligible.length?
-          <p>No loaded open blockers are due in this range.</p>:!visible.length?
+        {!undated&&!Number.isFinite(anchor)?<p>Choose a calendar date to view due blockers.</p>:!eligible.length?
+          <p>{undated?'No loaded open blockers have missing or invalid due dates.':'No loaded open blockers are due in this range.'}</p>:!visible.length?
           <p role="status">No loaded blockers match these filters.</p>:<>
             <p role="status">{visible.length} open {visible.length===1?'blocker':'blockers'} {locationFilter||ownerFilter?'match these filters':'in this range'}</p>
             <ul>{visible.slice(start,start+pageSize).map(({blocker,service,due,location,owner})=>{
               return <li key={blocker.id}>
-                <p>{due===anchor?'Due on review date':due<anchor?'Overdue as of review date':'Upcoming'} · {String(blocker.data.due)}
+                <p>{undated?<strong style={{color:semantic.accentWarning}}>Due date needs review</strong>:<>
+                  {due===anchor?'Due on review date':due<anchor?'Overdue as of review date':'Upcoming'} · {String(blocker.data.due)}</>}
                   {owner?' · '+owner:''}</p>
                 <button type="button" style={buttonStyles.secondary} onClick={()=>{
                   if(getActiveTenantId()===tenantId)onOpen({tenantId,serviceId:service.id,serviceVersion:service.version,
