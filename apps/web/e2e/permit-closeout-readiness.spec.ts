@@ -81,8 +81,20 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
   await expect(section).toContainText('Showing 1 of 2 blockers');
   await expect(section.getByRole('button',{name:'Open Building permit'})).toHaveCount(0);
   await expect(section.getByRole('button',{name:'Open Repair north bracket'})).toBeVisible();
+  const lookup=section.getByRole('searchbox',{name:'Find closeout requirements'});
+  await lookup.fill('brácket');
+  await expect(section.getByRole('status')).toContainText('1 blocked and 1 ready shown.');
+  await expect(section.getByRole('button',{name:'Open Repair north bracket'})).toBeVisible();
+  await lookup.fill('building');
+  await expect(section.getByRole('status')).toContainText('0 blocked and 0 ready shown.');
+  await expect(section.getByRole('button',{name:'Open Building permit'})).toHaveCount(0);
+  await section.getByRole('button',{name:'Clear requirement search'}).click();
+  await expect(lookup).toBeFocused();
+  await expect(filter).toHaveValue('field_punch');
+  await lookup.fill('brácket');
   await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
   await expect(filter).toHaveValue('field_punch');
+  await expect(lookup).toHaveValue('brácket');
   await expect(section).toContainText('2 blocked · 2 ready');
   const handoff=section.getByRole('button',{name:'Download field blocker handoff'});
   await expect(handoff).toBeVisible({timeout:1500});
@@ -104,6 +116,7 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
   await expect(handoff).toHaveCount(0);
   ready=false;
   await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
+  await section.getByRole('button',{name:'Clear requirement search'}).click();
   await section.getByText('Ready internal requirements').click();
   await expect(section.getByText('Recorded turnover',{exact:true})).toBeVisible();
   ready = true;
