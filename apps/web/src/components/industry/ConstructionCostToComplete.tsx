@@ -4,6 +4,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {estimateDollarsToCents} from './field-service-reports';
+import {matchesConstructionCostClose,matchesConstructionForecast} from './construction-cost-receipt';
 
 type Fact={id:string;version:number;reference:string;date:string;amountCents:number};
 type Commitment={id:string;title:string;version:number;reference:string;date:string;committedCents:number;minimumRemainingCents:number;
@@ -37,7 +38,7 @@ export function ConstructionCostToComplete({tenantId,projectId,estimateId,canWri
 }){
   const [report,setReport]=useState<Report>(),[opened,setOpened]=useState(false),[loading,setLoading]=useState(false);
   const [rev,setRev]=useState(0),[amend,setAmend]=useState(false),[working,setWorking]=useState(false),[problem,setProblem]=useState(''),[feedback,setFeedback]=useState('');
-  const retry=useRef<{id:string;key:string}>(),busy=useRef(false);
+  const retry=useRef<{id:string;key:string}>(),closeRetry=useRef<{id:string;key:string}>(),busy=useRef(false);
   const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/estimates/'+encodeURIComponent(estimateId)+'/cost-controls/cost-to-complete';
   async function api<T>(options:RequestInit={},suffix=''):Promise<T>{
     const same=()=>{if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the accepted estimate.');};
@@ -68,6 +69,9 @@ export function ConstructionCostToComplete({tenantId,projectId,estimateId,canWri
           remainingCents:Number(estimateDollarsToCents(text(f,'balance:'+c.id))),receiptsReviewed:f.has('confirmed:'+c.id)}))};
       const key=JSON.stringify(input);if(retry.current?.key!==key)retry.current={id:crypto.randomUUID(),key};
       const saved=await api<{review:Receipt}>({method:'POST',body:JSON.stringify({...input,requestId:retry.current.id})});
+      if(!matchesConstructionForecast(saved?.review,{...input,projectId,estimateId,asOf:source.asOf,estimateVersion:source.estimateVersion,
+        budgetCents:source.budgetCents,actualCents:source.commitments.reduce((sum,line)=>sum+line.actualCents,0)}))
+        throw new Error('Could not verify this exact forecast receipt. Keep the entered values and retry the same review.');
       retry.current=undefined;setAmend(false);setRev(n=>n+1);
       setFeedback('Exact internal forecast recorded at '+saved.review.reviewedAt+'.');
     }catch(err){setProblem(err instanceof Error?err.message:'The review could not be confirmed. Reload or retry the same request.');}
@@ -79,11 +83,15 @@ export function ConstructionCostToComplete({tenantId,projectId,estimateId,canWri
     const f=new FormData(e.currentTarget);
     const input={worksheetId:report.current.id,sourceSha256:report.source.sha256,previousCloseId:report.closeHistory?.[0]?.id??null,
       reason:text(f,'varianceReason'),confirmClosed:f.has('confirmClose')};
-    const key='close:'+JSON.stringify(input);if(retry.current?.key!==key)retry.current={id:crypto.randomUUID(),key};
+    const key='close:'+JSON.stringify(input);if(closeRetry.current?.key!==key)closeRetry.current={id:crypto.randomUUID(),key};
     busy.current=true;setWorking(true);setProblem('');setFeedback('');
     try{
-      await api<{close:Closed}>({method:'POST',body:JSON.stringify({...input,requestId:retry.current.id})},'/close');
-      retry.current=undefined;setRev(n=>n+1);
+      const saved=await api<{close:Closed}>({method:'POST',body:JSON.stringify({...input,requestId:closeRetry.current.id})},'/close');
+      const {budgetCents,actualCents,varianceCents}=report.current.forecast;
+      if(!matchesConstructionCostClose(saved?.close,{...input,projectId,estimateId,estimateVersion:report.source.estimateVersion,
+        budgetCents,actualCents,varianceCents}))
+        throw new Error('Could not verify this exact cost seal. Keep the entered reason and retry the same close.');
+      closeRetry.current=undefined;setRev(n=>n+1);
       setFeedback('Final internal cost review sealed. No payment or invoice action was taken.');
     }catch(e){setProblem(e instanceof Error?e.message:'The final cost review could not be confirmed.');}
     finally{busy.current=false;setWorking(false);}
