@@ -131,8 +131,22 @@ for(const handback of [false,true])test(handback?'signed Permit technician recov
     await service.getByText('Dispatch a service visit',{exact:true}).click();
     await service.getByLabel('Assigned service technician').selectOption(technician.id);
     await service.getByLabel('Service local start').fill(await localTime(-1));
-    await service.getByLabel('Service local end').fill(await localTime(1));
-    await service.getByLabel('Service work note').fill('Synthetic assigned work only');
+    const end=service.getByLabel('Service local end');
+    const work=service.getByLabel('Service work note');
+    await end.fill(await localTime(-2));
+    await work.fill('Synthetic assigned work only');
+    let dispatchPosts=0;
+    const countDispatch=(request:import('@playwright/test').Request)=>{
+      if(request.method()==='POST'&&new URL(request.url()).pathname===route)dispatchPosts++;
+    };
+    page.on('request',countDispatch);
+    await service.getByRole('button',{name:'Assign service visit',exact:true}).click();
+    await expect(service.getByRole('alert')).toContainText('no more than 16 hours later');
+    await expect(end).toBeFocused();
+    await expect(work).toHaveValue('Synthetic assigned work only');
+    expect(dispatchPosts).toBe(0);
+    page.off('request',countDispatch);
+    await end.fill(await localTime(1));
     const assigned=await savedVisit(page,route,'POST',201,()=>service.getByRole('button',{name:'Assign service visit',exact:true}).click());
     expect(assigned.data.assigneeId).toBe(technician.id);
     const path=route+'/'+assigned.id;
