@@ -2,7 +2,8 @@
 
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
-import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
+import {clipCrewAppointment} from './permit-crew-window';
 
 const status={scheduled:'Scheduled',acknowledged:'Acknowledged',field_blocked:'Field blocked'} as const;
 type Row={project:string;milestone:string;worker:string|null;status:keyof typeof status;startsAt:string;endsAt:string};
@@ -72,11 +73,16 @@ function CrewAgenda({tenantId}:{tenantId:string}){
   const needsReview=appointments.filter(row=>row.status==='field_blocked'||row.worker===null);
   const reviewed=reviewOnly?needsReview:appointments;
   const terms=searchText(query).split(/\s+/).filter(Boolean);
-  const visible=shiftError?[]:reviewed.filter(row=>{
-    if(shiftActive&&(Date.parse(row.startsAt)>=shiftTo||Date.parse(row.endsAt)<=shiftFrom))return false;
+  const dayStart=Date.parse(date+'T00:00:00.000Z'),dayEnd=dayStart+86_400_000;
+  const windowStart=shiftActive?shiftFrom:dayStart,windowEnd=shiftActive?shiftTo:dayEnd;
+  const tick=(value:number)=>value===dayEnd?'24:00':new Date(value).toISOString().slice(11,16);
+  const plotted=shiftError?[]:reviewed.flatMap(row=>{
     const names=searchText(row.project+' '+row.milestone);
-    return terms.every(term=>names.includes(term));
+    if(!terms.every(term=>names.includes(term)))return [];
+    const slice=clipCrewAppointment(row.startsAt,row.endsAt,windowStart,windowEnd);
+    return slice?[{row,slice}]:[];
   });
+  const visible=plotted.map(({row})=>row);
   const active=useRef<AbortController|null>(null);
   const [exporting,setExporting]=useState(false);
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
@@ -168,13 +174,22 @@ function CrewAgenda({tenantId}:{tenantId:string}){
         <small>Internal use only. Includes this filtered view and omits staff names.</small>
       </div>}
       {appointments.length===0?<p>No verified crew appointments overlap this day.</p>:shiftError?null:visible.length===0?
-        <p>{shiftActive||terms.length>0?'No verified appointments match these filters.':'No verified appointments match this review filter.'}</p>:<ul style={{paddingInlineStart:space.lg}}>
-        {visible.map((row,i)=><li key={i} style={{marginBlockEnd:space.sm}}>
+        <p>{shiftActive||terms.length>0?'No verified appointments match these filters.':'No verified appointments match this review filter.'}</p>:<>
+      <p style={{color:semantic.textMuted}}>Timeline window: {tick(windowStart)}–{tick(windowEnd)} UTC. Bars show recorded appointment time only, not staffing coverage or availability.</p>
+      <ul style={{paddingInlineStart:space.lg}}>
+        {plotted.map(({row,slice},i)=><li key={i} style={{marginBlockEnd:space.md}}>
           <strong>{row.project} · {row.milestone}</strong><br/>
           {status[row.status]} · {row.worker??'Assignee no longer verified'}<br/>
           {stamp(row.startsAt)} to {stamp(row.endsAt)} UTC
+          <div aria-hidden="true" style={{height:12,borderRadius:6,position:'relative',overflow:'hidden',marginBlock:4,
+            border:'1px solid '+semantic.border,background:semantic.bgHover}}>
+            <span style={{height:'100%',position:'absolute',left:slice.offsetPercent+'%',width:slice.widthPercent+'%',
+              background:row.status==='field_blocked'?semantic.accentWarning:row.status==='acknowledged'?semantic.accentSuccess:semantic.accent}}/>
+          </div>
+          {(slice.before||slice.after)&&<small style={{color:semantic.textMuted}}>In this window: {tick(slice.from)}–{tick(slice.to)} UTC
+            {slice.before?' · Starts before window':''}{slice.after?' · Continues after window':''}</small>}
         </li>)}
-      </ul>}
+      </ul></>}
     </div>}
   </section>;
 }

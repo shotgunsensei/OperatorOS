@@ -54,6 +54,8 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await agenda.getByRole('button',{name:'Load crew agenda'}).click();
   await expect(agenda).toContainText('Warehouse');
   await expect(agenda).toContainText('Overnight cable run');
+  await expect(agenda).toContainText('Timeline window: 00:00–24:00 UTC.');
+  await expect(agenda).toContainText('In this window: 00:00–02:00 UTC · Starts before window');
   await expect(agenda).toContainText('Clinic');
   await expect(agenda).toContainText('Field blocked');
   await expect(agenda).toContainText('Assignee no longer verified');
@@ -92,6 +94,8 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await shiftStart.fill('01:30');
   await expect(agenda).toContainText('Enter both shift times.');
   await shiftEnd.fill('02:00');
+  await expect(agenda).toContainText('Timeline window: 01:30–02:00 UTC.');
+  await expect(agenda).toContainText('In this window: 01:30–02:00 UTC · Starts before window');
   await expect(agenda).toContainText('Warehouse');
   await expect(agenda).not.toContainText('Clinic');
   await expect(agenda).not.toContainText('Library');
@@ -105,6 +109,7 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await expect(agenda).not.toContainText('Clinic');
   await shiftStart.fill('09:00');
   await shiftEnd.fill('11:00');
+  await expect(agenda).toContainText('In this window: 10:00–11:00 UTC · Continues after window');
   await triage.check();
   await expect(agenda).toContainText('Clinic');
   await expect(agenda).not.toContainText('Library');
