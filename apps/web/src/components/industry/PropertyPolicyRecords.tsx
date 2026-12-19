@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {matchesIndexedPolicyVersion,matchesOpenedPolicyRequest,type PolicyVersionInput,type PolicyRequestInput} from './property-policy-creation-receipt';
 const root='/api/modules/hoa-property-management/policy-records';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
@@ -18,7 +19,8 @@ type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:s
 type PreparationReceipt={schemaVersion:1;state:'internal-preparation-closed';requestId:string;requestVersion:number;
   documentId:string;documentRevision:number;documentDigest:string;closedEventId:string;closedAt:string};
 type PreparationCommand={expectedVersion:number;state:'working'|'closed';note:string;responseRef:string|null};
-type Draft={path:string;body:unknown;type:'save'|'request';id:string;target:'document'|'request'}|
+type Draft={path:string;body:PolicyVersionInput;type:'save';id:string;versionId:string;target:'document'}|
+ {path:string;body:PolicyRequestInput;type:'request';id:string;target:'request'}|
  {path:string;body:PreparationCommand;type:'status';id:string;target:'request';source:Entry;eventId:string}|
  {path:string;body:unknown;type:'withdrawal';id:string;target:'request';expectedVersion:number;reopenTimeline:boolean};
 const statuses={open:'Open',working:'In preparation',closed:'Closed internally',withdrawn:'Withdrawn'};
@@ -144,6 +146,10 @@ function Desk({tenantId}:{tenantId:string}){
     void run(async signal=>{
       try{
         const result=await request<{request?:Entry;event?:Detail['events'][number]&{version:number}}>(tenantId,draft.path,signal,draft.body);
+        if(draft.type==='save'&&!matchesIndexedPolicyVersion(result,draft.id,draft.versionId,draft.body))
+          throw new Error('Could not confirm the exact indexed version.');
+        if(draft.type==='request'&&!matchesOpenedPolicyRequest(result,draft.id,draft.body))
+          throw new Error('Could not confirm the exact opened request.');
         if(draft.type==='status'){
           const r=result?.request,e=result?.event,b=draft.body,source=draft.source,expected=b.expectedVersion+1;
           if(!r||!e||r.id!==source.id||r.documentId!==source.documentId||r.requestedRevision!==source.requestedRevision||
@@ -190,7 +196,8 @@ function Desk({tenantId}:{tenantId:string}){
   function write(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!drafting||pending.current)return;
     const fields=new FormData(event.currentTarget),old=drafting==='supersede'?latest:null,id=old?.id??crypto.randomUUID();
-    save({id,path:'/documents'+ref(id)+'/versions'+ref(crypto.randomUUID()),type:'save',target:'document',body:{
+    const versionId=crypto.randomUUID();
+    save({id,versionId,path:'/documents'+ref(id)+'/versions'+ref(versionId),type:'save',target:'document',body:{
       title:old?.title??String(fields.get('title')??'').trim(),expectedRevision:old?.revision??null,
       sourceRef:String(fields.get('source')??'').trim(),note:String(fields.get('note')??'').trim(),
     }});
