@@ -26,7 +26,8 @@ function fixtureEligibilityThrough(url:URL,start:string){
   return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
 }
 
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean}){
+ let wrongReconciliation=session?.reconciliationWrongPackageOnce;
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
@@ -57,9 +58,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      if(!pack)return r.fulfill({status:404,json:{error:'Not found'}});
      expect(u.searchParams.get('expectedVersion')).toBe(String(pack.version));
      const from=u.searchParams.get('from'),through=u.searchParams.get('through'),checkedOn='2027-09-10';
-     if(String(through)>checkedOn)return r.fulfill({json:{state:'prospective',version:pack.version,from,through,checkedOn}});
+     if(String(through)>checkedOn)return r.fulfill({json:{state:'prospective',packageId:pack.id,version:pack.version,from,through,checkedOn}});
      const complete=pack.id==='audit-pack';
-     return r.fulfill({json:{state:'checked',complete,version:pack.version,from,through,checkedOn,
+     const packageId=wrongReconciliation?'other-pack':pack.id;
+     wrongReconciliation=false;
+     return r.fulfill({json:{state:'checked',packageId,complete,version:pack.version,from,through,checkedOn,
        period:{issued:0,reserved:3,consumed:1,released:1,restored:1,reversed:1},current:{reserved:1,consumed:1,released:1},
        excludes:{issue:0,visit:complete?0:1,adjustment:0},invalidTotals:false,issuedCredits:5,
        openingCredits:complete?5:null,closingCredits:complete?3:null,currentUnallocated:complete?3:null}});
@@ -2382,11 +2385,14 @@ test('Pet package credit reconciliation reads one verified history on a phone',a
   ];
   const writes:string[]=[];
   page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
-  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true,reconciliationWrongPackageOnce:true});
   const manager=page.getByRole('region',{name:'Package credit reconciliation'});
   await manager.getByLabel('Package to audit').selectOption('audit-pack');
   await manager.getByLabel('Recorded from (UTC)').fill('2027-09-08');
   await manager.getByLabel('Recorded through (UTC)').fill('2027-09-09');
+  await manager.getByRole('button',{name:'Review credit history'}).click();
+  await expect(manager.getByRole('alert')).toContainText('The report no longer matches the selected package and period.',{timeout:2000});
+  await expect(manager.getByRole('region',{name:'Verified package credit facts'})).toHaveCount(0);
   await manager.getByRole('button',{name:'Review credit history'}).click();
   await expect(manager.getByText(/Originally issued: 5 · Opening unallocated: 5 · Closing unallocated: 3/)).toBeVisible();
   await expect(manager.getByText(/3 new reservations · 1 consumed · 1 released · 1 restored · 1 reversed/)).toBeVisible();

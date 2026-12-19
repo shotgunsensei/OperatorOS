@@ -63,11 +63,13 @@ test('signed package reconciliation uses native recorded history, not visit date
     check(await req('GET',url(now,now,2)),409);
     const future=check(await req('GET',url(now,tomorrow)),200);
     assert.equal(future.state,'prospective');
+    assert.equal(future.packageId,pack.id);
     assert.equal(future.openingCredits,undefined);
     const response=await req('GET',url());
     assert.equal(response.headers['cache-control'],'private, no-store');
     assert.doesNotMatch(response.body,/PRIVATE|Synthetic Moss|petId|visitId|account|amount|currency|dollars/);
     const seen=check(response,200);
+    assert.equal(seen.packageId,pack.id);
     assert.equal(seen.complete,true,JSON.stringify(seen));
     assert.equal(seen.issuedCredits,5);
     assert.equal(seen.openingCredits,5);
