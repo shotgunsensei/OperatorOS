@@ -2147,9 +2147,15 @@ test('cashier estimates change locally and cannot reuse the previous tax or bask
  await checkout.getByLabel('Tax charged externally (USD)').fill('0.25');
  await estimate.getByRole('button',{name:'$20',exact:true}).click();
  await expect(estimate.getByRole('status')).toHaveText('Change due: $8.75');
+ const breakdown=estimate.getByText('Show one way to count the change',{exact:true});
+ await breakdown.click({timeout:2000});
+ const counts=estimate.getByRole('list',{name:'Example bills and coins'});
+ await expect(counts.getByRole('listitem')).toHaveText(['1 × $5 bill','3 × $1 bills','3 × quarters']);
+ await expect(estimate.getByText('Check that these denominations are available before giving change.')).toBeVisible();
  await expect(checkout.getByLabel('Full tender already accepted (USD)')).toHaveValue('');
  await estimate.getByRole('textbox',{name:'Cash handed over (estimate only, USD)'}).fill('11.24');
  await expect(estimate.getByRole('status')).toHaveText('Cash short by $0.01');
+ await expect(breakdown).toHaveCount(0);
  await checkout.getByLabel('Tax charged externally (USD)').fill('0.26');
  await expect(estimate.getByRole('textbox',{name:'Cash handed over (estimate only, USD)'})).toHaveValue('');
  await estimate.getByRole('button',{name:'Exact total',exact:true}).click();
