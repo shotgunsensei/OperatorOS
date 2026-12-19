@@ -56,26 +56,35 @@ test('390px policy index preserves old version during private request and scoped
   let events:Array<Record<string,unknown>>=[];
   let creator=true;
   let withdrawals=0,changedOnce=true;
-  const preparationPaths:string[]=[];
+  const preparationPaths:string[]=[],versionPaths:string[]=[],requestPaths:string[]=[];
   await installBundle(context,({path,method,body,headers})=>{
     expect(headers['x-tenant-id']).toBe(tenantId);
     if(path===''&&method==='GET')return {status:200,body:{documents:docs.slice(0,1),requests:saved?[saved]:[],officers:[officer],
       preparationQueue:!creator&&saved&&saved.state!=='withdrawn'?[{...saved,title:docs[1].title,superseded:true}]:[]}};
     if(method==='PUT'&&path.startsWith('/documents/')&&path.includes('/versions/')){
-      const [, ,id]=path.split('/');
+      const [, ,id,,versionId]=path.split('/');
       const input=body as Record<string,unknown>;
+      versionPaths.push(path);
+      if(versionPaths.length===2){
+        expect(path).toBe(versionPaths[0]);
+        return {status:200,body:docs[0]};
+      }
       expect(input.title).toBe('Synthetic common area policy');
       expect(input.expectedRevision).toBe(docs.length||null);
-      const doc={id,title:input.title,revision:docs.length+1,sourceRef:input.sourceRef,note:input.note,digest:String(docs.length+1).repeat(64)};
+      const doc={id,versionId,title:input.title,revision:docs.length+1,sourceRef:input.sourceRef,note:input.note,digest:String(docs.length+1).repeat(64)};
       docs=[doc,...docs];
-      return {status:201,body:doc};
+      return {status:201,body:versionPaths.length===1?{...doc,versionId:randomUUID()}:doc};
     }
     if(method==='GET'&&path.startsWith('/documents/'))return {status:200,body:{versions:docs,canSupersede:creator}};
     if(method==='PUT'&&/^\/requests\/[^/]+$/.test(path)){
       expect(body).toMatchObject({documentId:docs[1].id,revision:1,digest:'1'.repeat(64),officerId:officer.id,purpose:'Verify the fictional historic reference.'});
+      requestPaths.push(path);
+      if(requestPaths.length>1){
+        expect(path).toBe(requestPaths[0]);return {status:200,body:saved};
+      }
       saved={id:path.split('/').at(-1),documentId:docs[1].id,requestedRevision:1,requestedDigest:'1'.repeat(64),
         purpose:'Verify the fictional historic reference.',state:'open',version:1};
-      return {status:201,body:saved};
+      return {status:201,body:{...saved,requestedDigest:'0'.repeat(64)}};
     }
     if(method==='PUT'&&path.includes('/events/')&&saved){
       const input=body as Record<string,unknown>;
@@ -111,6 +120,10 @@ test('390px policy index preserves old version during private request and scoped
   await page.getByLabel('Internal source reference',{exact:true}).fill('PRIVATE-RECORD-100');
   await page.getByLabel('Index note',{exact:true}).fill('Initial synthetic index entry.');
   await page.getByRole('button',{name:'Save immutable indexed version',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm the operation');
+  await expect(page.getByLabel('Index note',{exact:true})).toHaveValue('Initial synthetic index entry.');
+  await expect(page.getByText('Internal document version indexed.',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry the same operation',exact:true}).click();
   await page.getByRole('button',{name:'Index a superseding version',exact:true}).click();
   await page.getByLabel('Internal source reference',{exact:true}).fill('PRIVATE-RECORD-200');
   await page.getByLabel('Supersession reason',{exact:true}).fill('New physically retained version.');
@@ -120,7 +133,13 @@ test('390px policy index preserves old version during private request and scoped
   await page.getByRole('combobox',{name:'Internal records officer',exact:true}).selectOption(officer.id);
   await page.getByLabel('Request purpose',{exact:true}).fill('Verify the fictional historic reference.');
   await page.getByRole('button',{name:'Open request for this exact version',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm the operation');
+  await expect(page.getByLabel('Request purpose',{exact:true})).toHaveValue('Verify the fictional historic reference.');
+  await expect(page.getByText('Private internal request opened.',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('region',{name:'Internal request timeline'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry the same operation',exact:true}).click();
   await expect(page.getByRole('region',{name:'Internal request timeline'})).toContainText('Requested version 1');
+  expect(versionPaths).toHaveLength(3);expect(requestPaths).toHaveLength(2);
   await expect(page.getByRole('button',{name:'Start preparation',exact:true})).toHaveCount(0);
   creator=false;
   await page.reload();

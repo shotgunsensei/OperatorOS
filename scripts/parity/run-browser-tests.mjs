@@ -274,6 +274,7 @@ try {
       'e2e/permit-work-order-withdrawal.spec.ts',
       'e2e/property-maintenance-handoff-desk.spec.ts',
       'e2e/property-preventive-exceptions-desk.spec.ts',
+      'e2e/property-policy-records-desk.spec.ts',
       'e2e/food-handoff-summary.spec.ts',
       'e2e/food-void-review-recovery.spec.ts',
       'e2e/permit-warranty-handback.spec.ts',
