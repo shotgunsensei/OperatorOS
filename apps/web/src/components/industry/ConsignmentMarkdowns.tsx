@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent,type MouseEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
 import type {AgedMarkdownPin} from './ConsignmentStockReport';
@@ -27,8 +27,41 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
   const [error,setError]=useState(''),[sending,setSending]=useState(false);
   const [draft,setDraft]=useState<typeof review>(null);
   const firstTag=useRef<HTMLInputElement>(null);
+  const generated=useRef(new Map<number,{id:string;version:number;cents:number}>());
+  const [fillNotice,setFillNotice]=useState('');
   useEffect(()=>{if(draft&&!review)firstTag.current?.focus();},[draft,review]);
   const locked=!canEdit||ops.working||ops.loading||ops.refreshRequired||sending;
+  function fillBlankPrices(event:MouseEvent<HTMLButtonElement>){
+    const form=event.currentTarget.form;
+    if(!form||locked)return;
+    const data=new FormData(form),value=String(data.get('discountPercent')??'').trim();
+    setError('');setFillNotice('');
+    if(!/^(?:[1-9]|[1-9][0-9])$/.test(value)){setError('Enter a whole discount percent from 1 to 99.');return;}
+    const percent=Number(value),tags=Array.from({length:size},(_,i)=>tagKey(data.get('tag'+i)));
+    let count=0;
+    tags.forEach((tag,i)=>{
+      const field=form.elements.namedItem('price'+i);
+      if(!tag||tags.indexOf(tag)!==tags.lastIndexOf(tag)||!(field instanceof HTMLInputElement)||field.value.trim())return;
+      const matches=stock.filter(row=>tagKey(row.data.sku)===tag),item=matches[0];
+      if(matches.length!==1||item.status!=='on_floor'||!Number.isSafeInteger(item.version)||item.version<1)return;
+      const cents=item.data.askingPriceCents;
+      if(typeof cents!=='number'||!Number.isSafeInteger(cents)||cents<=0||cents>99_999_999)return;
+      const amount=Math.floor((cents*(100-percent)+50)/100);
+      if(amount<1||amount>=cents)return;
+      field.value=(amount/100).toFixed(2);
+      generated.current.set(i,{id:item.id,version:item.version,cents});
+      count++;
+    });
+    setFillNotice(count?count+' blank draft price'+(count===1?' filled.':'s filled.')+' Review all amounts before scheduling.':
+      'No blank prices were filled. Check for exact, distinct on-floor tags and a price above zero.');
+  }
+  function clearSuggestedPrice(form:HTMLFormElement|null,index:number){
+    if(generated.current.delete(index)){
+      const field=form?.elements.namedItem('price'+index);
+      if(field instanceof HTMLInputElement)field.value='';
+    }
+    setFillNotice('');
+  }
   function preview(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(locked)return;
     const f=new FormData(event.currentTarget);
@@ -45,13 +78,17 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
         if(!item.tenantId||(tenantId&&tenantId!==item.tenantId))throw new Error('Choose tags from the same shop.');
         tenantId=item.tenantId;
         refs.add(item.id);
-        const oldCents=item.data.askingPriceCents,newCents=inputMoney(String(f.get('price'+i)??'').trim());
+        const oldCents=item.data.askingPriceCents,suggestion=generated.current.get(i);
+        if(suggestion&&(suggestion.id!==item.id||suggestion.version!==item.version||suggestion.cents!==oldCents))
+          throw new Error('A draft calculation is out of date. Clear that price and fill it again from current stock.');
+        const newCents=inputMoney(String(f.get('price'+i)??'').trim());
         if(typeof oldCents!=='number'||!Number.isSafeInteger(oldCents)||oldCents>99_999_999||newCents<1||newCents>=oldCents)
           throw new Error('Each new price must be below the exact listed asking price and above zero.');
         return {tag,stockId:item.id,expectedVersion:item.version,oldCents,newCents};
       });
       const effectiveOn=String(f.get('effectiveOn')??'');
       if(!/^20\d\d-\d\d-\d\d$/.test(effectiveOn)||effectiveOn<tomorrow)throw new Error('Choose a future UTC date.');
+      generated.current.clear();setFillNotice('');
       setReview({lines,tenantId,effectiveOn,reference:String(f.get('reference')??'').trim().toUpperCase(),reason:String(f.get('reason')??'').trim()});
     }catch(cause){setError(cause instanceof Error?cause.message:'Could not verify the selection.');}
   }
@@ -85,11 +122,20 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
     {!review?<form onSubmit={preview} style={{display:'grid',gap:space.sm}}>
       {Array.from({length:size},(_,i)=><fieldset key={i} style={{display:'grid',gap:space.sm,minWidth:0}}>
         <legend>Selected item {i+1}</legend>
-        <label>Shop tag {i+1} <input ref={i===0?firstTag:undefined} defaultValue={draft?.lines[i]?.tag} name={'tag'+i} autoComplete="off" maxLength={80} required disabled={locked}/></label>
-        <label>Batch price {i+1} (USD) <input defaultValue={draft?.lines[i]?(draft.lines[i].newCents/100).toFixed(2):undefined} name={'price'+i} inputMode="decimal" maxLength={9} required disabled={locked}/></label>
+        <label>Shop tag {i+1} <input ref={i===0?firstTag:undefined} defaultValue={draft?.lines[i]?.tag} name={'tag'+i} autoComplete="off" maxLength={80} required disabled={locked}
+          onChange={event=>clearSuggestedPrice(event.currentTarget.form,i)}/></label>
+        <label>Batch price {i+1} (USD) <input defaultValue={draft?.lines[i]?(draft.lines[i].newCents/100).toFixed(2):undefined} name={'price'+i} inputMode="decimal" maxLength={9} required disabled={locked}
+          onChange={()=>{generated.current.delete(i);setFillNotice('');}}/></label>
       </fieldset>)}
       {size<8&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n+1)}>Add another tag</button>}
-      {size>2&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n-1)}>Remove last tag</button>}
+      {size>2&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>{generated.current.delete(size-1);setFillNotice('');setSize(n=>n-1);}}>Remove last tag</button>}
+      <fieldset style={{display:'grid',gap:space.sm,minWidth:0}}>
+        <legend>Draft discounts</legend>
+        <label>Discount for blank prices (%) <input name="discountPercent" inputMode="numeric" maxLength={2} disabled={locked}/></label>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={locked} onClick={fillBlankPrices}>Fill blank markdown prices</button>
+        <p>Rounds to the nearest cent and keeps prices you already entered. Nothing is saved.</p>
+        {fillNotice&&<p role="status">{fillNotice}</p>}
+      </fieldset>
       <label>Batch effective date (UTC) <input type="date" defaultValue={draft?.effectiveOn} name="effectiveOn" min={tomorrow} max="2099-12-31" required disabled={locked}/></label>
       <label>Batch reference <input defaultValue={draft?.reference} name="reference" minLength={3} maxLength={64} pattern="[A-Za-z0-9](?:[A-Za-z0-9_.:]|-){2,63}" autoComplete="off" required disabled={locked}/></label>
       <label>Batch reason <textarea defaultValue={draft?.reason} name="reason" minLength={5} maxLength={180} required disabled={locked}/></label>
