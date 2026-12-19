@@ -1952,6 +1952,13 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await expect(block.getByText(/Booked · 09:00–09:30 · 30 service min/)).toBeVisible();
   await expect(block.getByText('Turnaround to 09:40 · 10 min in this window.')).toBeVisible();
   await expect(block.getByText(/at configured capacity for 10 min/)).toBeVisible();
+  const dayView=evidence.getByLabel('Show room usage days');
+  await dayView.selectOption('attention');
+  await expect(evidence.getByText('No dated room records match this view.')).toBeVisible();
+  await expect(block).toBeHidden();
+  await expect(evidence.getByText('Peak room load: 2 of 2 places.')).toBeVisible();
+  await dayView.selectOption('held');
+  await expect(block).toBeVisible();
   await expect(evidence.getByRole('article',{name:/cancelled room block|noshow room block/})).toHaveCount(0);
   await expect(evidence.getByText(/Private staff identity|Private room report note|Private visit address/)).toHaveCount(0);
   const writes:string[]=[];
@@ -1977,6 +1984,9 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   await desk.getByLabel('Report room').selectOption('incomplete');
   await expect(evidence.getByRole('alert')).toHaveText(/Unverified room records: 1/);
+  await expect(dayView).toHaveValue('all');
+  await dayView.selectOption('attention');
+  await expect(evidence.getByRole('status')).toContainText('Days shown: 1 of 1');
   await expect(evidence.getByText(/seat-minutes not reserved/)).toHaveCount(0);
   await search.fill('keep this filter');
   await evidence.getByText('2027-06-10 · 15 scheduled · 0 turnaround',{exact:true}).click();

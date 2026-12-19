@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {buildPetRoomUsage} from '../src/components/industry/pet-room-usage-report.js';
+import {buildPetRoomUsage,filterPetRoomUsageDays} from '../src/components/industry/pet-room-usage-report.js';
 
 const room={id:'room-a',kind:'pet_room',status:'available',data:{capacity:2,turnaroundMinutes:10}};
 const window={from:'2027-06-10',through:'2027-06-10',start:'09:00',end:'10:00'};
@@ -42,4 +42,23 @@ test('Pet room report bounds the report window and counts local clock minutes wi
   assert.equal(report.days.length,2);
   assert.equal(report.planningSeatMinutes,120);
   assert.equal(report.estimatedOpenSeatMinutes,120);
+});
+
+test('Pet room triage keeps capacity totals and distinguishes dated exceptions from unmapped evidence',()=>{
+  const report=buildPetRoomUsage({...room,data:{...room.data,capacity:1}},[
+    entry('normal','booked','09:00',10),
+    entry('crowded-a','booked','09:00',30,room.id,'2027-06-11'),
+    entry('crowded-b','booked','09:20',15,room.id,'2027-06-11'),
+    entry('unverified','booked','broken',20,room.id,'2027-06-12'),
+    entry('unmapped','booked','09:00',20,room.id,'2027-06-32'),
+    entry('other-room','booked','broken',20,'room-b','2027-06-13'),
+    entry('cancelled','cancelled','09:00',20,room.id,'2027-06-13'),
+  ],{...window,through:'2027-06-13'});
+  assert.deepEqual(filterPetRoomUsageDays(report.days,'attention').map(day=>day.date),['2027-06-11','2027-06-12']);
+  assert.deepEqual(filterPetRoomUsageDays(report.days,'held').map(day=>day.date),['2027-06-10','2027-06-11']);
+  assert.equal(filterPetRoomUsageDays(report.days,'all').length,4);
+  assert.equal(report.unmappedDates,1);
+  assert.equal(report.estimatedOpenSeatMinutes,null);
+  assert.equal(report.totals.overCapacitySeatMinutes,20);
+  assert.equal(report.totals.cancelled,1);
 });

@@ -97,3 +97,11 @@ export function buildPetRoomUsage(room:RecordInput,records:RecordInput[],window:
   return {days,capacity,buffer,planningSeatMinutes,unmappedDates,totals,
     estimatedOpenSeatMinutes:totals.unverified?null:totals.openSeatMinutes};
 }
+
+export type PetRoomUsageDayFilter='all'|'attention'|'held';
+type ReportDay=ReturnType<typeof buildPetRoomUsage>['days'][number];
+export function filterPetRoomUsageDays(days:ReportDay[],filter:PetRoomUsageDayFilter){
+  return days.filter(day=>filter==='all'||(filter==='attention'
+    ? day.unverified>0||day.overCapacitySeatMinutes>0
+    : day.blocks.length>0));
+}
