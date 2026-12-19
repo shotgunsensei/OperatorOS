@@ -1,6 +1,6 @@
 'use client';
 
-import {forwardRef,useImperativeHandle,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -132,22 +132,33 @@ export const PetVisitDispatch=forwardRef<PetDispatchHandle,{store:Store;canWrite
 function PetVisitDispatch({store,canWrite,ready},ref){
   const [adding,setAdding]=useState(false),[selection,setSelection]=useState('');
   const [expanded,setExpanded]=useState(false);
+  const [filter,setFilter]=useState<'all'|'open'|'closed'>('all');
+  const [focusTarget,setFocusTarget]=useState<CoverageDispatchTarget|null>(null);
   const [recovery,setRecovery]=useState<(DecisionAttempt&{checking:boolean})|null>(null);
   const detail=useRef<HTMLDetailsElement>(null),cards=useRef(new Map<string,HTMLElement>());
   useImperativeHandle(ref,()=>({reviewCoverageIncident(target){
     if(!ready||!canWrite||!store.canManage||store.error||store.refreshRequired||getActiveTenantId()!==target.tenantId)return false;
     const exact=exactOpenCoverageIncident(store.records,target);
-    const card=exact&&cards.current.get(exact.id);
-    if(!detail.current||!card)return false;
-    detail.current.open=true;
+    if(!detail.current||!exact||!cards.current.has(exact.id))return false;
+    setFilter('open');
     setExpanded(true);
-    card.focus();
+    setFocusTarget(target);
     return true;
   }}));
+  useEffect(()=>{
+    if(!focusTarget)return;
+    setFocusTarget(null);
+    if(!ready||!canWrite||!store.canManage||store.error||store.refreshRequired||getActiveTenantId()!==focusTarget.tenantId)return;
+    const exact=exactOpenCoverageIncident(store.records,focusTarget);
+    if(exact)cards.current.get(exact.id)?.focus();
+  },[focusTarget,ready,canWrite,store.canManage,store.error,store.refreshRequired,store.records]);
   // A failed response is not evidence of a failed write. Keep only the exact record key
   // in this mounted organization; use a fresh authorized read, never a blind write retry.
   if(!store.canManage&&(!recovery?.checking||!store.loading&&!store.error))return null;
   const incidents=store.records.filter(row=>row.kind==='visit_dispatch');
+  const visible=(incident:Row)=>filter==='all'||(filter==='open'?incident.status==='open':
+    incident.status==='reassigned'||incident.status==='closed_no_change');
+  const visibleCount=incidents.filter(visible).length;
   const sameKey=recovery?.checking&&!store.loading&&!store.error&&!store.refreshRequired&&store.canManage&&
     getActiveTenantId()===recovery.incident.tenantId
     ?incidents.filter(row=>row.id===recovery.incident.id&&row.tenantId===recovery.incident.tenantId):[];
@@ -205,9 +216,22 @@ function PetVisitDispatch({store,canWrite,ready},ref){
       <label style={css.field}>Private incident note<textarea name="note" required maxLength={300} style={css.input}/></label>
       <div><button style={buttonStyles.primary} disabled={!canReport||!selected}>Open dispatch incident</button></div>
     </form>}
-    {!incidents.length&&<p style={css.quiet}>No dispatch incidents recorded.</p>}
+    {incidents.length>0&&<label style={css.field}>Dispatch incident view
+      <select value={filter} style={{...css.input,minHeight:44}} onChange={event=>{
+        const value=event.currentTarget.value;
+        if(value==='all'||value==='open'||value==='closed')setFilter(value);
+      }}>
+        <option value="all">All loaded incidents</option>
+        <option value="open">Open incidents</option>
+        <option value="closed">Closed incidents</option>
+      </select>
+    </label>}
+    {!incidents.length?<p style={css.quiet}>No dispatch incidents recorded.</p>:visibleCount===0?
+      <p role="status" style={css.quiet}>No {filter} incidents in the loaded records.</p>:
+      <p role="status" style={css.quiet}>{visibleCount} of {incidents.length} loaded incidents shown.</p>}
     {incidents.map(incident=><article key={incident.id} aria-label={String(incident.data.visitDate)+' dispatch'} tabIndex={-1}
-      ref={node=>{if(node)cards.current.set(incident.id,node);else cards.current.delete(incident.id);}} style={css.panel}>
+      hidden={!visible(incident)} style={visible(incident)?css.panel:{display:'none'}}
+      ref={node=>{if(node)cards.current.set(incident.id,node);else cards.current.delete(incident.id);}}>
       <strong>{incident.data.incident==='coverage_gap'?'Coverage gap':incident.data.incident==='late'?'Late':'Missed'} · {incident.data.visitDate} at {incident.data.visitTime}</strong>
       <p style={css.quiet}>Original worker: {incident.data.originalStaff}</p>
       <p style={css.quiet}>{incident.data.incidentNote}</p>
