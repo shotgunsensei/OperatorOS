@@ -101,13 +101,19 @@ function Desk({tenantId}:{tenantId:string}){
   useEffect(()=>{
     if(detail&&focusReview.current===detail.handoff.id){focusReview.current=null;detailHeading.current?.focus();}
   },[detail]);
-  async function read(id:string,signal:AbortSignal){
+  async function read(id:string,signal:AbortSignal,expected?:Row){
     const data=await request<Detail>(tenantId,ref(id),signal);
     if(signal.aborted)return;
-    if(data?.handoff?.id!==id){setDetail(null);throw new HandoffError(409);}
+    const row=data?.handoff;
+    if(row?.id!==id||(expected&&(row.caseId!==expected.caseId||row.unitId!==expected.unitId||
+      row.sourceVersion!==expected.sourceVersion))){setDetail(null);throw new HandoffError(409);}
     setDetail(data);
   }
-  function choose(id:string){focusReview.current=null;setDetail(null);setReplacing(null);if(id)void run(signal=>read(id,signal));}
+  function choose(id:string){
+    const expected=detail?.handoff.id===id?detail.handoff:overview?.queue.find(row=>row.id===id);
+    focusReview.current=null;setDetail(null);setReplacing(null);
+    if(id)void run(signal=>read(id,signal,expected));
+  }
   function openEarliestReview(){
     if(active.current||pending.current||detail||replacing||!overview)return;
     const selected=earliestReview(overview.queue);
