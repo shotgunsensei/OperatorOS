@@ -2,6 +2,7 @@
 
 import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodReorderDesk,type FoodReorderDraft,type FoodReorderWorksheet} from '@/lib/auth';
+import {previousReviewedReorderTarget} from './food-reorder-target-reuse';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
@@ -57,6 +58,8 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
   const [epoch,setEpoch]=useState(0);
   const lock=useRef(false);
   const section=useRef<HTMLElement>(null);
+  const targetInput=useRef<HTMLInputElement>(null);
+  const reusableTarget=desk?.eligible&&desk.basis?previousReviewedReorderTarget(desk.current,desk.worksheets):null;
   const disabled=busy||!!pending;
   const run=async(task:Work)=>{
     if(lock.current)return;lock.current=true;setError('');setBusy(true);
@@ -187,8 +190,12 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
         {desk.basis&&<p>Latest physical count: {desk.basis.countedQuantity} {desk.current.unit} · {local(desk.basis.countedAt)}</p>}
         {!desk.eligible&&<p>Draft unavailable: a physical count and a current balance at or below the low-stock threshold are required.</p>}
         {desk.eligible&&<form aria-label="Build reorder worksheet" key={epoch} style={panel} onSubmit={draft}>
-          <label>Target quantity ({desk.current.unit})<input style={input} value={target} inputMode="numeric" maxLength={9} required disabled={disabled}
+          <label>Target quantity ({desk.current.unit})<input ref={targetInput} style={input} value={target} inputMode="numeric" maxLength={9} required disabled={disabled}
             onChange={e=>setTarget(e.currentTarget.value)}/></label>
+          {reusableTarget!==null&&String(reusableTarget)!==target&&<button type="button" style={button} disabled={disabled}
+            onClick={()=>{if(getActiveTenantId()!==tenant)return;setTarget(String(reusableTarget));targetInput.current?.focus();}}>
+            Copy prior reviewed target ({reusableTarget} {desk.current.unit})
+          </button>}
           <label>Internal source reference<input name="source" style={input} maxLength={48} required disabled={disabled}/></label>
           <label>Private planning note<input name="note" style={input} maxLength={120} required disabled={disabled} placeholder="No personal details"/></label>
           {preview!==null&&<p>Planned amount {preview} {desk.current.unit}</p>}

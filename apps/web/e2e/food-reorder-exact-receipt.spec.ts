@@ -137,6 +137,16 @@ test('390px downloads only the exact current reviewed reorder plan ('+outcome+')
  await expect(action).toBeVisible({timeout:1500});
  expect(reads).toBe(1);expect(downloads).toBe(0);
  if(outcome==='current'){
+  const form=desk.getByRole('form',{name:'Build reorder worksheet'});
+  await form.getByLabel('Internal source reference').fill('new-supplier-reference');
+  await form.getByLabel('Private planning note').fill('Keep this new planning note.');
+  await form.getByRole('button',{name:'Copy prior reviewed target (20 each)'}).click();
+  await expect(form.getByLabel('Target quantity (each)')).toHaveValue('20');
+  await expect(form.getByLabel('Target quantity (each)')).toBeFocused();
+  await expect(form.getByLabel('Internal source reference')).toHaveValue('new-supplier-reference');
+  await expect(form.getByLabel('Private planning note')).toHaveValue('Keep this new planning note.');
+  await expect(form.getByText('Planned amount 16 each')).toBeVisible();
+  expect(reads).toBe(1);expect(writes).toBe(0);
   const help=desk.locator('details').filter({has:page.locator('summary',{hasText:'Show me how to read the reorder plan'})});
   const summary=help.locator('summary');
   await expect(summary).toBeVisible();
