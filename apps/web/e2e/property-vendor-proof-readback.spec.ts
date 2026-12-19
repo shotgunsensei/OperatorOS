@@ -121,6 +121,14 @@ test('390px property manager verifies the original dispatch without sending anot
   await check.click();
   await expect(desk.getByText('Confirmed the original private dispatch.')).toBeVisible();
   await expect(desk.getByRole('article',{name:'Work '+saved?.id})).toBeVisible();
+  await desk.getByLabel('Vendor instructions').fill('Leave this unsent follow-up draft intact.');
+  const queue=desk.getByRole('combobox',{name:'Work queue'});
+  await queue.selectOption('proof_submitted');
+  await expect(desk.getByText('No loaded assignments match this queue.')).toBeVisible();
+  await expect(desk.getByRole('article')).toHaveCount(0);
+  await queue.selectOption('dispatched');
+  await expect(desk.getByRole('article',{name:'Work '+saved?.id})).toBeVisible();
+  await expect(desk.getByLabel('Vendor instructions')).toHaveValue('Leave this unsent follow-up draft intact.');
   expect(reads).toBe(3);expect(writes).toBe(1);
 });
 
