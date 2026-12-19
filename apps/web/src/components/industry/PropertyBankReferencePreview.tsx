@@ -11,6 +11,20 @@ const labels:Record<string,string>={
  'known-internal-reference-only':'Known internal reference only',
 };
 type Preview={rows:Array<{ordinal:number;occurredOn:string;cents:number;direction:'debit'|'credit';reason:string}>};
+function validPreview(input:unknown):input is Preview{
+ if(!input||typeof input!=='object')return false;
+ const data=input as Record<string,unknown>;
+ if(data.comparisonScope!=='one-internal-assessment-unit'||data.referenceOnly!==true||
+   data.noVerifiedBankTransaction!==true||data.noPostingApplied!==true||
+   !Array.isArray(data.rows)||data.rows.length<1||data.rows.length>60)return false;
+ return data.rows.every((row,index)=>{
+  if(!row||row.ordinal!==index+1||typeof row.occurredOn!=='string'||!/^20\d\d-\d{2}-\d{2}$/.test(row.occurredOn)||
+    !Number.isSafeInteger(row.cents)||row.cents<1||row.cents>999_999_999||
+    (row.direction!=='debit'&&row.direction!=='credit')||typeof row.reason!=='string'||!Object.hasOwn(labels,row.reason))return false;
+  const date=new Date(row.occurredOn+'T00:00:00Z');
+  return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===row.occurredOn;
+ });
+}
 type Props={tenantId:string;unitId:string;reviewId:string;isCurrent:()=>boolean};
 export default function PropertyBankReferencePreview(props:Props){
  return <Desk key={props.tenantId+'/'+props.reviewId+'/'+props.unitId} {...props}/>;
@@ -36,7 +50,8 @@ function Desk({tenantId,unitId,reviewId,isCurrent}:Props){
      headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},
      body:JSON.stringify({referenceCsv:csv,internalReferencesOnlyConfirmed:true})});
    if(!result.ok)throw result.status;
-   const report=await result.json() as Preview;
+   const report:unknown=await result.json();
+   if(!validPreview(report))throw 409;
    if(!c.signal.aborted&&isCurrent()&&getActiveTenantId()===tenantId)setPreview(report);
   }catch(status){if(!c.signal.aborted)setError(status===400?'Use the exact internal reference-only CSV format.':'This scoped comparison is unavailable.');}
   finally{if(!c.signal.aborted)setBusy(false);}
