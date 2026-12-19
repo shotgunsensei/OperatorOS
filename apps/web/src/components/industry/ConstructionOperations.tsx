@@ -13,6 +13,7 @@ import { ConstructionDeadlineCollisions, ConstructionDeadlineFollowThroughInbox 
 import { ConstructionJurisdictionDeadlines } from './ConstructionJurisdictionDeadlines';
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
+import { ConstructionMilestonePreview } from './ConstructionMilestonePreview';
 import { ConstructionCrewAgenda } from './ConstructionCrewAgenda';
 import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
@@ -316,6 +317,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
               reopen={()=>{setUnitEstimate('');setJump({id:q.id});void reload();}}/>}
             {q.status==='accepted'&&<button type="button" style={buttonStyles.secondary} aria-expanded={costEstimate===q.id}
               onClick={()=>setCostEstimate(costEstimate===q.id?'':q.id)}>{costEstimate===q.id?'Hide cost controls':'Estimate vs trade costs'}</button>}
+            {q.status==='accepted'&&<ConstructionMilestonePreview key={JSON.stringify([tenantId,selected.id,q.id,q.version])} estimateVersion={q.version}/>}
             {q.status==='accepted'&&costEstimate===q.id&&<ConstructionCostControls key={tenantId+':'+q.id}
               tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite}/>}
             {canWrite&&q.status==='draft'&&<details><summary>Edit draft pricing and scope</summary>
