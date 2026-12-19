@@ -861,7 +861,12 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await expect(page.getByText('Last cash movement unconfirmed. Do not move the cash again.')).toBeVisible();
       await expect(page.getByRole('button',{name:'Close drawer',exact:true})).toBeDisabled();
       expect(await page.evaluate(()=>Object.values(sessionStorage).some(value=>value.includes('Deposited in shift safe')))).toBe(false);
-      expect(firstStatus).toBe(201);
+      // The safety warning can render as soon as the pending movement is stored,
+      // before the signed local server has responded. Do not reload during the PUT.
+      await expect.poll(()=>firstStatus,{timeout:10_000,
+        message:'The original safe drop must commit before the fixture discards its response'}).toBe(201);
+      await expect(page.getByRole('button',{name:'Retry original cash movement'})).toBeEnabled();
+      expect(writes).toHaveLength(1);
       await page.reload();
       await page.getByRole('button',{name:'Open register',exact:true}).click();
       await expect(page.getByText('Last cash movement unconfirmed. Do not move the cash again.')).toBeVisible();
