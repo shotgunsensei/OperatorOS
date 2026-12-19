@@ -31,7 +31,7 @@ function previewChange(estimate:IndustryRecord|undefined,cost:string,days:string
 
 export function ConstructionChangeOrderPlanner({project,records,enabled,working,create,update}:{
   project:IndustryRecord; records:readonly IndustryRecord[]; enabled:boolean; working:boolean;
-  create:(input:IndustryCreate)=>Promise<unknown>; update:(row:IndustryRecord,input:Omit<IndustryPatch,'expectedVersion'>)=>Promise<unknown>;
+  create:(input:IndustryCreate,verify?:(saved:IndustryRecord)=>boolean)=>Promise<unknown>; update:(row:IndustryRecord,input:Omit<IndustryPatch,'expectedVersion'>)=>Promise<unknown>;
 }) {
   const [error,setError]=useState('');
   const [estimateId,setEstimateId]=useState(''),[cost,setCost]=useState('0.00'),[days,setDays]=useState('0');
@@ -54,10 +54,13 @@ export function ConstructionChangeOrderPlanner({project,records,enabled,working,
       const estimateId=field(input,'estimate');
       const command=previewChange(byId.get(estimateId),field(input,'cost'),field(input,'days'));
       if(!command||'error' in command)throw new Error(command?.error??'Select an accepted estimate from this project.');
-      await create({kind:'change_order_plan',status:'draft',title:field(input,'title'),data:{
-        estimateId,scope:field(input,'scope'),reason:field(input,'reason'),
-        costDeltaCents:command.delta,scheduleDeltaDays:command.days,
-      }});
+      const title=field(input,'title');
+      const data={estimateId,scope:field(input,'scope'),reason:field(input,'reason'),
+        costDeltaCents:command.delta,scheduleDeltaDays:command.days};
+      await create({kind:'change_order_plan',status:'draft',title,data},saved=>
+        saved.tenantId===project.tenantId&&saved.kind==='change_order_plan'&&saved.status==='draft'&&
+        saved.version===1&&saved.title===title&&
+        Object.entries(data).every(([key,value])=>saved.data?.[key]===value));
       form.reset();setEstimateId('');setCost('0.00');setDays('0');
     });
   }
