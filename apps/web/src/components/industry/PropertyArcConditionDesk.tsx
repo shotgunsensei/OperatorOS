@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {filterAssignedArcInspections,inspectionWindows,type InspectionWindow} from './property-arc-due-filter';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/architectural-conditions';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
@@ -13,7 +14,7 @@ type Condition={id:string;caseId:string;title:string;unitId:string;sourceRevisio
 type Attempt={id:string;attempt:number;scheduledDue:string;inspectedOn:string;outcome:'satisfied_internally'|'needs_reinspection';
   nextDue:string|null;referenceCode:string;finding:string;receiptHash:string};
 type Detail={condition:Condition;canInspect:boolean;attempts:Attempt[]};
-type Due={id:string;title:string;unitId:string;sourceRevision:number;sourceHash:string;count:number;dueOn:string;window:'overdue'|'today'|'upcoming'};
+type Due={id:string;title:string;unitId:string;sourceRevision:number;sourceHash:string;count:number;dueOn:string;window:InspectionWindow};
 type Overview={dueQueue?:Due[];moreConditions?:boolean;sources:Source[];conditions:Condition[];officers:Array<{id:string;name:string}>};
 type Pending={id:string;path:string;body:unknown;kind:'open'|'inspect'};
 const labels={pending:'Pending internal inspection',reinspection_due:'Reinspection due',satisfied:'Satisfied internally',
@@ -41,6 +42,9 @@ function Desk({tenantId}:{tenantId:string}){
   const [overview,setOverview]=useState<Overview|null>(null);
   const [detail,setDetail]=useState<Detail|null>(null);
   const [sourceId,setSourceId]=useState('');
+  const [queueSearch,setQueueSearch]=useState('');
+  const [queueWindow,setQueueWindow]=useState<InspectionWindow|'all'>('all');
+  const queueSearchRef=useRef<HTMLInputElement>(null);
   const [outcome,setOutcome]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -59,6 +63,7 @@ function Desk({tenantId}:{tenantId:string}){
       if(!controller.signal.aborted){
         if(cause instanceof ConditionError&&[401,403].includes(cause.status)){
           setOverview(null);setDetail(null);setSourceId('');setRetry(null);pending.current=null;
+          setQueueSearch('');setQueueWindow('all');
         }
         if(cause instanceof ConditionError&&[404,409].includes(cause.status))setDetail(null);
         setError(cause instanceof ConditionError?cause.message:'Could not confirm the operation. Retry the same request.');
@@ -115,6 +120,9 @@ function Desk({tenantId}:{tenantId:string}){
     });
   }
   const locked=busy||Boolean(retry),source=overview?.sources.find(row=>row.caseId===sourceId),current=detail?.condition;
+  const assigned=overview?.dueQueue??[];
+  const filtered=filterAssignedArcInspections(assigned,queueSearch,queueWindow);
+  const queueFiltered=Boolean(queueSearch.trim())||queueWindow!=='all';
   function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!source||pending.current)return;
     const data=new FormData(event.currentTarget),value=(name:string)=>String(data.get(name)??'').trim();
@@ -141,9 +149,27 @@ function Desk({tenantId}:{tenantId:string}){
     {overview&&<section aria-label="My due architectural inspections" style={card}>
       <h3>My due architectural inspections</h3>
       <p>Recorded due dates use UTC. Open the exact assigned inspection to record a finding.</p>
-      {!overview.dueQueue?.length&&<p>No current inspections assigned to you in this queue.</p>}
-      {(['overdue','today','upcoming'] as const).map(window=>{
-        const rows=overview.dueQueue?.filter(row=>row.window===window)??[];
+      {!assigned.length&&<p>No current inspections assigned to you in this queue.</p>}
+      {(assigned.length>0||queueFiltered)&&<div style={field}>
+        <label style={field}>Find assigned inspections by unit or title
+          <input ref={queueSearchRef} type="search" maxLength={120} value={queueSearch}
+            style={{minHeight:44,minWidth:0}} onChange={event=>setQueueSearch(event.currentTarget.value)}/>
+        </label>
+        <label style={field}>Assigned inspection urgency
+          <select value={queueWindow} style={{minHeight:44,minWidth:0}}
+            onChange={event=>setQueueWindow(event.currentTarget.value as InspectionWindow|'all')}>
+            <option value="all">All due windows</option><option value="overdue">Overdue only</option>
+            <option value="today">Due today only</option><option value="upcoming">Upcoming only</option>
+          </select>
+        </label>
+        {queueFiltered&&<>
+          <p role="status">{filtered.length?filtered.length+' of '+assigned.length+' loaded assignments match.':'No loaded assignments match these filters.'}</p>
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
+            onClick={()=>{setQueueSearch('');setQueueWindow('all');queueSearchRef.current?.focus();}}>Clear assigned inspection filters</button>
+        </>}
+      </div>}
+      {inspectionWindows.map(window=>{
+        const rows=filtered.filter(row=>row.window===window);
         return rows.length>0&&<div key={window}><h4>{{overdue:'Overdue',today:'Due today',upcoming:'Upcoming'}[window]}</h4>
           <ul>{rows.map(row=><li key={row.id} style={wrap}>{row.title} · {row.dueOn} · Unit {row.unitId}
             <div><button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>openDue(row)}>Open exact inspection: {row.title}</button></div>

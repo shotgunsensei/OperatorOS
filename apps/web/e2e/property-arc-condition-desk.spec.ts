@@ -112,6 +112,22 @@ test('390px ARC condition desk retains original receipt when independent inspect
     await page.getByLabel('Internal evidence reference',{exact:true}).fill(final?'FIXTURE-SECOND':'FIXTURE-FIRST');
     await page.getByLabel('Inspection findings',{exact:true}).fill(final?'The fictional trim meets the internal checklist.':'The fictional trim needs another internal check.');
     await page.getByRole('checkbox',{name:/I inspected this exact version/}).check();
+    if(!final){
+      const filter=queue.getByRole('searchbox',{name:'Find assigned inspections by unit or title'});
+      await filter.fill('NO MATCH');
+      await expect(next).toHaveCount(0);
+      await expect(queue.getByRole('status')).toContainText('No loaded assignments match');
+      await filter.fill('  TRIM  ');
+      await expect(next).toBeVisible();
+      await queue.getByLabel('Assigned inspection urgency').selectOption('today');
+      await expect(next).toHaveCount(0);
+      await queue.getByRole('button',{name:'Clear assigned inspection filters'}).click();
+      await expect(filter).toBeFocused();
+      await expect(next).toBeVisible();
+      await expect(page.getByLabel('Inspection findings',{exact:true})).toHaveValue('The fictional trim needs another internal check.');
+      await expect(page.getByRole('checkbox',{name:/I inspected this exact version/})).toBeChecked();
+      expect(receipts).toHaveLength(0);
+    }
     await page.getByRole('button',{name:'Record immutable inspection',exact:true}).click();
   };
   await enter(false);
