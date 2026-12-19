@@ -41,6 +41,15 @@ export default function ConsignmentFloorTagBatch({tenantId,stock,canEdit}:{tenan
     setQueue(current=>[...current,{id:item.id,version:item.version,sku:String(item.data.sku),title:item.title,askingCents}]);
     setReviewed(false);setScan('');input.current?.focus();
   }
+  function move(id:string,step:-1|1){
+    if(!canEdit||busy||controller.current)return;
+    const index=queue.findIndex(item=>item.id===id),target=index+step;
+    if(index<0||target<0||target>=queue.length)return;
+    const next=[...queue];
+    [next[index],next[target]]=[next[target],next[index]];
+    setQueue(next);setReviewed(false);setError('');
+    setStatus(next[target].sku+' moved to '+(target+1)+' of '+next.length+'. Review the new print order.');
+  }
   async function download(){
     if(!canEdit||busy||controller.current||!reviewed||blocked||queue.length<2||getActiveTenantId()!==tenantId)return;
     setBusy(true);setError('');setStatus('');
@@ -84,10 +93,17 @@ export default function ConsignmentFloorTagBatch({tenantId,stock,canEdit}:{tenan
         onChange={e=>setScan(e.target.value)} disabled={busy||!canEdit}/></label>
       <button disabled={busy||!canEdit||queue.length>=8} style={buttonStyles.secondary}>Add tag to print batch</button>
     </form>
-    <ol aria-label="Floor tag print order">{queue.map(item=><li key={item.id}>
+    <ol aria-label="Floor tag print order">{queue.map((item,index)=><li key={item.id}>
       {item.sku} · {item.title} · {usd.format(item.askingCents/100)} asking
-      {changed.has(item.id)&&<strong> · Changed: remove and rescan this tag</strong>} <button type="button" disabled={busy} style={buttonStyles.secondary}
-        onClick={()=>{setQueue(current=>current.filter(line=>line.id!==item.id));setReviewed(false);setStatus('');setError('');}}>Remove {item.sku}</button>
+      {changed.has(item.id)&&<strong> · Changed: remove and rescan this tag</strong>}
+      <div style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+        <button type="button" disabled={busy||!canEdit} aria-disabled={index===0||busy||!canEdit}
+          aria-label={'Move '+item.sku+' earlier'} style={{...buttonStyles.secondary,minHeight:44}} onClick={()=>move(item.id,-1)}>Earlier</button>
+        <button type="button" disabled={busy||!canEdit} aria-disabled={index===queue.length-1||busy||!canEdit}
+          aria-label={'Move '+item.sku+' later'} style={{...buttonStyles.secondary,minHeight:44}} onClick={()=>move(item.id,1)}>Later</button>
+        <button type="button" disabled={busy} style={{...buttonStyles.secondary,minHeight:44}}
+          onClick={()=>{setQueue(current=>current.filter(line=>line.id!==item.id));setReviewed(false);setStatus('');setError('');}}>Remove {item.sku}</button>
+      </div>
     </li>)}</ol>
     <label><input type="checkbox" checked={reviewed&&!blocked} disabled={busy||blocked||queue.length<2} onChange={e=>setReviewed(e.target.checked)}/>
       I checked these original floor tags and their print order, including every displayed asking price.</label>
