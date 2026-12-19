@@ -140,3 +140,56 @@ test('390px Food Truck count checks the exact saved zero without recording a sec
   expect(writes).toEqual([{expectedMenuId:'current-menu',revision:2,soldOut:false,countedUnits:0,commandId:expect.stringMatching(/^[a-f0-9-]{36}$/)}]);
   expect(reads).toBe(3);
 });
+
+test('390px Food Truck lookup withholds a receipt for the wrong station or requested order',async({page})=>{
+  const origin='http://127.0.0.1:41964',tenant='food-lookup-fixture',station='truck-a';
+  const prefix='/api/modules/food-truck-ops/register/stations';
+  const receiptId='aa123456-1111-4111-8111-123456789abc',orderId='ab123456-1111-4111-8111-123456789abc';
+  const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Register from './src/components/industry/FoodTruckRegister';
+    localStorage.setItem('activeTenantId','${tenant}');
+    createRoot(document.getElementById('root')!).render(<Register tenantId="${tenant}" canWrite={false} canManage={false}/>);
+  `},bundle:true,write:false,outfile:'receipt-lookup-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  const lookups:string[]=[],writes:string[]=[];
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(req.method()!=='GET')writes.push(req.method());
+    if(url.pathname===prefix)return route.fulfill({json:{stations:[{id:station,label:'Lunch truck',assignedToYou:false}]}});
+    if(url.pathname===prefix+'/'+station+'/receipt-lookup'){
+      lookups.push(url.search);
+      return route.fulfill({json:{receipt:{id:receiptId,stationId:lookups.length===1?'truck-b':station,
+        orderId:lookups.length===2?receiptId:orderId,drawerId:receiptId,totalCents:725,issuedAt:'2026-12-18T10:00:00Z',
+        quote:{subtotalCents:725,taxCents:0,totalCents:725,lines:[]},amountTenderedCents:1000,changeDueCents:275},cashRefund:null}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:built.outputFiles[0].text});
+  await page.getByText('Shift history and receipt lookup',{exact:true}).click();
+  const desk=page.getByRole('region',{name:'Shift history and receipt lookup'});
+  const ref=desk.getByLabel('Receipt or order ID');
+  const find=desk.getByRole('button',{name:'Find original receipt'});
+  const detail=desk.getByRole('article',{name:'Original receipt details'});
+  await ref.fill(receiptId);
+  await find.click();
+  await expect(desk.getByRole('alert')).toContainText('The receipt does not match this station or reference.');
+  await expect(detail).toHaveCount(0);
+  await desk.getByLabel('Reference type').selectOption('orderId');
+  await ref.fill(orderId.toUpperCase());
+  await find.click();
+  await expect(desk.getByRole('alert')).toContainText('The receipt does not match this station or reference.');
+  await expect(detail).toHaveCount(0);
+  await find.click();
+  await expect(detail).toContainText('Original total $7.25');
+  await expect(desk.getByRole('alert')).toHaveCount(0);
+  expect(lookups).toEqual(['?receiptId='+receiptId+'&cashRefund=1',
+    '?orderId='+orderId+'&cashRefund=1','?orderId='+orderId+'&cashRefund=1']);
+  expect(writes).toEqual([]);
+});
