@@ -8,7 +8,7 @@ export default function ChurchVolunteerQualifications({records,disabled,create,u
   records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
 }){
-  const [decision,setDecision]=useState('');
+  const [decision,setDecision]=useState<{tenantId:string;id:string;version:number}|null>(null);
   const roster=records.filter(row=>row.kind==='volunteer');
   const proofs=records.filter(row=>row.kind==='volunteer_qualification');
   function verify(event:FormEvent<HTMLFormElement>){
@@ -36,8 +36,13 @@ export default function ChurchVolunteerQualifications({records,disabled,create,u
     </form>
     {proofs.length>0&&<ul aria-label="Verified qualification history">{proofs.map(row=><li key={row.id}>
       {roster.find(person=>person.id===row.data.volunteerId)?.title??'Roster entry'} · {entry(row,'code')} · {entry(row,'from')} to {entry(row,'through')} · {entry(row,'proofRef')} · {row.status}
-      {row.status==='verified'&&<button type="button" disabled={disabled} onClick={()=>setDecision(row.id)}>Review revocation</button>}
-      {decision===row.id&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'revoked'}),()=>setDecision(''))}>Revoke exact proof</button>}
+      {row.status==='verified'&&<button type="button" disabled={disabled}
+        onClick={()=>setDecision({tenantId:row.tenantId,id:row.id,version:row.version})}>Review revocation</button>}
+      {row.status==='verified'&&decision?.tenantId===row.tenantId&&decision.id===row.id&&decision.version===row.version&&
+        <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'revoked'},saved=>
+          saved.tenantId===row.tenantId&&saved.id===row.id&&saved.kind===row.kind&&saved.status==='revoked'&&
+          saved.version===row.version+1&&['volunteerId','code','from','through','proofRef','adultAttestation']
+            .every(key=>saved.data?.[key]===row.data[key])),()=>setDecision(null))}>Revoke exact proof</button>}
     </li>)}</ul>}
   </details>;
 }
