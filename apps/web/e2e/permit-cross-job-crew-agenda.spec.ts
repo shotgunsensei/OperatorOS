@@ -138,16 +138,21 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   expect(laterDownloads).toBe(0);
   expect(reads).toEqual(['2027-04-03','2027-04-03','2027-04-03']);
 
-  await day.fill('2027-04-04');
+  await agenda.getByRole('button',{name:'Load next UTC day',exact:true}).click({timeout:3500});
+  await expect(day).toHaveValue('2027-04-04');
   await expect(agenda).not.toContainText('Warehouse');
-  await agenda.getByRole('button',{name:'Load crew agenda'}).click();
   await expect(agenda.getByRole('alert')).toContainText('This agenda does not match the selected day');
   await expect(agenda).not.toContainText('Clinic');
   expect(reads).toEqual(['2027-04-03','2027-04-03','2027-04-03','2027-04-04']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await agenda.getByRole('button',{name:'Load previous UTC day',exact:true}).click();
+  await expect(day).toHaveValue('2027-04-03');
+  await expect(agenda).toContainText('Warehouse');
+  await expect(agenda.getByRole('checkbox',{name:'Show only appointments needing review'})).not.toBeChecked();
+  expect(reads.at(-1)).toBe('2027-04-03');
   canManage=false;
   await page.reload();await mount();
   await expect(page.getByText('Loading project records…')).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Crew across jobs'})).toHaveCount(0);
-  expect(reads).toHaveLength(4);
+  expect(reads).toHaveLength(5);
 });
