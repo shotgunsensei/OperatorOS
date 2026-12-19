@@ -152,6 +152,11 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,u
 
 type CompletedReview={status:string;dueOn:string;unitId:string|null;today:string;sourceDigest:string|null;completedAt:string|null;observation:string|null;receipt:Row|null;workState?:string|null;canCreate:boolean};
 type CorrectionCommand={sourceDigest:string;correctionDue:string;correctionRequiredConfirmed:true};
+async function correctionReceiptDigest(command:CorrectionCommand){
+ const payload=JSON.stringify(['hoa-preventive-corrective-work-v1',command.sourceDigest,command.correctionDue,'standard','reported']);
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload));
+ return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
 /** The source observation stays in the manager's existing inspection archive. */
 export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,dueOn,completedAt,observation,onOpenOrder}:{
  tenantId:string;planId:string;unitId:string;dueOn:string;completedAt:string;observation:string;onOpenOrder?:(order:PreventiveNativeOrder)=>void;
@@ -171,6 +176,9 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
   const c=new AbortController();active.current=c;setBusy(true);setError('');
   try{
    if(getActiveTenantId()!==tenantId)throw 403;
+   const expectedDigest=command?await correctionReceiptDigest(command):null;
+   if(c.signal.aborted)return;
+   if(getActiveTenantId()!==tenantId)throw 403;
    const response=await fetch(path,{signal:c.signal,credentials:'same-origin',redirect:'error',cache:'no-store',
     method:command?'PUT':'GET',headers:{'X-Tenant-Id':tenantId,...(command?{'Content-Type':'application/json'}:{})},
     ...(command?{body:JSON.stringify(command)}:{})});
@@ -180,7 +188,7 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
    if(getActiveTenantId()!==tenantId)throw 403;
    if(command){
     const r=body as Row;
-    if(!verifiedReceipt(r))throw new Error('Unconfirmed corrective receipt');
+    if(!verifiedReceipt(r)||r.sourceDigest!==expectedDigest)throw new Error('Unconfirmed corrective receipt');
     setRetry(null);setReview(null);setReceipt(r);
    }else{
     const data=body as CompletedReview;
@@ -217,6 +225,7 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
   event.preventDefault();if(!review?.sourceDigest||!review.canCreate||retry)return;
   const form=new FormData(event.currentTarget),due=String(form.get('correctionDue')??'');
   if(!/^20\d\d-\d\d-\d\d$/.test(due)||due<review.today||form.get('required')!=='on')return;
+  if(!globalThis.crypto?.subtle){setError('A secure connection is required to verify the corrective work receipt. Nothing was submitted.');return;}
   void run({sourceDigest:review.sourceDigest,correctionDue:due,correctionRequiredConfirmed:true});
  }
  return <section aria-label="Corrective work from completed inspection" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>

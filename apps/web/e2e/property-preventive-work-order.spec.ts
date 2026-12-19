@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext } from '@playwright/test';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const origin='http://127.0.0.1:48023';
 const planId=randomUUID();
@@ -361,7 +361,9 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
      writes.push(body);
      expect(body).toEqual({sourceDigest,correctionDue:'2026-02-16',correctionRequiredConfirmed:true});
      if(writes.length===1)return {status:201,abort:true};
-     return {status:200,body:record};
+     if(writes.length===2)return {status:200,body:{...record,sourceDigest:'e'.repeat(64)}};
+     const orderDigest=createHash('sha256').update(JSON.stringify(['hoa-preventive-corrective-work-v1',sourceDigest,'2026-02-16','standard','reported'])).digest('hex');
+     return {status:200,body:{...record,sourceDigest:orderDigest}};
    }
    return {status:404};
  },'correction');
@@ -378,6 +380,10 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
  expect(writes).toHaveLength(0);
  await desk.getByRole('button',{name:'Record standard internal corrective work'}).click();
  await expect(desk.getByRole('alert')).toContainText('result is unconfirmed');
+ await desk.getByRole('button',{name:'Retry the same corrective work order'}).click();
+ await expect(desk.getByRole('alert')).toContainText('result is unconfirmed',{timeout:3500});
+ await expect(desk.getByText(/An internal order is recorded/)).toHaveCount(0);
+ expect(writes).toHaveLength(2);
  await desk.getByRole('button',{name:'Retry the same corrective work order'}).click();
  await expect(desk.getByRole('status')).toContainText(record.workOrderId);
  await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
@@ -401,8 +407,8 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
  await expect(focused.getByText('Resolution: Replaced latch',{exact:true})).toBeVisible();
  await expect(focused.getByText('Acceptance note: Verified',{exact:true})).toBeVisible();
  await expect(focused).toBeFocused();
- expect(writes).toHaveLength(2);
- expect(writes[0]).toEqual(writes[1]);
+ expect(writes).toHaveLength(3);
+ expect(writes).toEqual([writes[0],writes[0],writes[0]]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
