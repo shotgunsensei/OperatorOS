@@ -191,3 +191,59 @@ test('390px measured catering portions save exact ready or shortage on one appro
   expect(writes[3].path).not.toBe(writes[4].path);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px catering checks a saved deposit target without repeating an ambiguous write',async({page})=>{
+  const origin='http://127.0.0.1:41959',tenant='catering-deposit-fixture';
+  const path='/api/modules/food-truck-ops/register/catering/inquiry/quotes/quote/deposit-plan';
+  const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Deposit from './src/components/industry/FoodTruckCateringDepositPlan';
+    localStorage.setItem('activeTenantId','${tenant}');
+    createRoot(document.getElementById('root')!).render(<Deposit tenant="${tenant}" inquiry="inquiry" quote="quote" subtotal={12500}/>);
+  `},bundle:true,write:false,outfile:'deposit-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  const target={quoteId:'quote',quoteSubtotalCents:12500,depositTargetCents:5045,postTargetSubtotalCents:7455,revision:1,
+    dueAt:'2027-06-01T10:30:00.000Z',reference:'FIXTURE-01',recordedAt:'2027-05-01T11:00:00.000Z'};
+  let writes=0,reads=0;
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===path&&req.method()==='GET'){
+      reads++;
+      const plan=reads===1?null:reads===2?{...target,reference:'UNRELATED-01'}:target;
+      return route.fulfill({json:{quoteId:'quote',quoteSubtotalCents:12500,serviceAt:'2027-06-01T12:00:00.000Z',
+        asOf:'2027-05-01T11:00:00.000Z',status:plan?'planning_only':'not_reviewed',plan,priorRevisions:[],
+        actualOutstandingCents:null,recordedReceivedCents:null}});
+    }
+    if(url.pathname.startsWith(path+'/')&&req.method()==='PUT'){
+      writes++;
+      expect(req.postDataJSON()).toEqual({expectedRevision:0,expectedSubtotalCents:12500,depositTargetCents:5045,
+        dueAt:target.dueAt,reference:target.reference,reviewOnly:true});
+      return route.fulfill({status:201,json:{...target,reference:'UNRELATED-01'}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);await page.addScriptTag({content:built.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  await page.getByText('Internal deposit target',{exact:true}).click();
+  const desk=page.getByRole('region',{name:'Internal deposit target'});
+  await desk.getByRole('button',{name:'Load deposit plan'}).click();
+  const form=desk.getByRole('form',{name:'Review internal deposit target'});
+  await form.getByLabel('Deposit target (dollars)').fill('50.45');
+  await form.getByLabel('Target date/time (UTC, not local)').fill('2027-06-01T10:30');
+  await form.getByLabel('Internal review reference').fill('fixture-01');
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Save reviewed deposit target'}).click();
+  await expect(desk.getByRole('alert')).toContainText('Could not verify the exact deposit target',{timeout:3500});
+  const readback=desk.getByRole('button',{name:'Check saved deposit target'});
+  await readback.click();
+  await expect(desk.getByRole('alert')).toContainText('Could not verify the exact deposit target');
+  await expect(desk.getByText(/UNRELATED-01/)).toHaveCount(0);
+  await readback.click();
+  await expect(desk.getByRole('status')).toContainText('Verified the saved deposit target.');
+  await expect(desk.getByRole('region',{name:'Reviewed deposit targets'})).toContainText('FIXTURE-01');
+  expect([writes,reads]).toEqual([1,3]);
+});

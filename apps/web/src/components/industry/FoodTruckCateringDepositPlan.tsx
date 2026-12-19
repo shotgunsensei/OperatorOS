@@ -1,6 +1,6 @@
 'use client';
 import {useRef,useState,type FormEvent} from 'react';
-import {foodRegisterApi as api,type FoodCateringDepositInput,type FoodCateringDepositPlan} from '@/lib/auth';
+import {foodRegisterApi as api,type FoodCateringDepositInput,type FoodCateringDepositPlan,type FoodCateringDepositRevision} from '@/lib/auth';
 import {buttonStyles} from '@/lib/design-tokens';
 
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} as const;
@@ -14,31 +14,44 @@ const cents=(s:string)=>{
 
 export default function FoodTruckCateringDepositPlan({tenant,inquiry,quote,subtotal}:{tenant:string;inquiry:string;quote:string;subtotal:number}){
   const [report,setReport]=useState<FoodCateringDepositPlan|null>(null),[pending,setPending]=useState<Pending|null>(null);
-  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const lock=useRef(false);
   const run=async(work:()=>Promise<void>)=>{
     if(lock.current)return;
-    lock.current=true;setBusy(true);setError('');
+    lock.current=true;setBusy(true);setError('');setNotice('');
     try{await work();}catch(e){setError(e instanceof Error?e.message:'Could not verify this internal plan.');}
     finally{lock.current=false;setBusy(false);}
   };
-  const load=async()=>{
+  const mismatch=()=>new Error('Could not verify the exact deposit target. Check the saved target before trying again.');
+  const matches=(revision:FoodCateringDepositRevision|null,entry:Pending)=>{
+    const input=entry.input;
+    return Boolean(revision&&revision.quoteId===quote&&revision.quoteSubtotalCents===input.expectedSubtotalCents&&
+      revision.revision===input.expectedRevision+1&&revision.depositTargetCents===input.depositTargetCents&&
+      revision.postTargetSubtotalCents===input.expectedSubtotalCents-input.depositTargetCents&&
+      revision.reference===input.reference&&revision.dueAt===input.dueAt&&Number.isFinite(Date.parse(revision.recordedAt)));
+  };
+  const load=async(entry?:Pending)=>{
     const record=await api.cateringDepositPlan(tenant,inquiry,quote);
     if(record.quoteId!==quote||record.quoteSubtotalCents!==subtotal||record.actualOutstandingCents!==null||record.recordedReceivedCents!==null)
       throw new Error('The plan does not match the approved quote.');
+    if(entry&&![record.plan,...record.priorRevisions].some(revision=>matches(revision,entry)))throw mismatch();
     setReport(record);
+    if(entry){setPending(null);setNotice('Verified the saved deposit target. No funds were collected.');}
   };
   const save=(entry:Pending)=>run(async()=>{
     setPending(entry);
-    try{await api.reviewCateringDepositPlan(tenant,inquiry,quote,entry.key,entry.input);}
+    try{
+      const receipt=await api.reviewCateringDepositPlan(tenant,inquiry,quote,entry.key,entry.input);
+      if(!matches(receipt,entry))throw mismatch();
+    }
     catch(e){
       if(e&&typeof e==='object'&&'code' in e&&['DEPOSIT_PLAN_NOT_FOUND','DEPOSIT_PLAN_CHANGED','DEPOSIT_PLAN_CONFLICT','DEPOSIT_PLAN_DUE','CATERING_MANAGER_REQUIRED','CATERING_INVALID'].includes(String(e.code)))setPending(null);
       throw e;
     }
-    setPending(null);await load();
+    await load(entry);
   });
   function submit(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(!report)return;
+    event.preventDefault();if(!report||pending||lock.current)return;
     const data=new FormData(event.currentTarget),get=(key:string)=>String(data.get(key)??'').trim();
     const depositTargetCents=cents(get('deposit')),reference=get('reference').toUpperCase(),raw=get('due');
     if(depositTargetCents<=0||depositTargetCents>subtotal||!/^[A-Z0-9][A-Z0-9-]{5,39}$/.test(reference)
@@ -52,8 +65,12 @@ export default function FoodTruckCateringDepositPlan({tenant,inquiry,quote,subto
     <section aria-label="Internal deposit target" style={{display:'grid',gap:8,overflowWrap:'anywhere'}}>
       <p>Planning only. Nothing is sent or collected; no receipt is recorded here. Actual balance is unknown.</p>
       {error&&<p role="alert">{error}</p>}
-      <button type="button" style={button} disabled={busy||!!pending} onClick={()=>void run(load)}>Load deposit plan</button>
-      {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void save(pending)}>Retry original plan review</button>}
+      {notice&&<p role="status">{notice}</p>}
+      <button type="button" style={button} disabled={busy||!!pending} onClick={()=>void run(()=>load())}>Load deposit plan</button>
+      {pending&&<>
+        <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>load(pending))}>Check saved deposit target</button>
+        <button type="button" style={button} disabled={busy} onClick={()=>void save(pending)}>Retry original plan review</button>
+      </>}
       {report&&<>
         <p>Approved quote subtotal {money(report.quoteSubtotalCents)} before tax or fees · Service {utc(report.serviceAt)}</p>
         {report.plan?<section aria-label="Reviewed deposit targets">
