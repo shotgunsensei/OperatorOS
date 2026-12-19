@@ -2,6 +2,7 @@
 
 import {useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {olderPetHomeworkEditions} from './pet-homework-edition-history';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -70,14 +71,23 @@ export function PetHomeworkLibrary({store,canWrite,ready}:{store:Store;canWrite:
       {(query||status!=='all')&&<div><button type="button" style={buttonStyles.secondary} onClick={()=>{setQuery('');setStatus('all');}}>Clear practice filters</button></div>}
       <p role="status">{visible.length>0?`Showing ${visible.length} of ${current.length} topics (latest edition only).`:'No practices match these filters.'}</p>
     </div>}
-    {visible.map(entry=><article key={entry.id} style={styles.panel} aria-label={String(entry.data.label)}>
+    {visible.map(entry=>{const history=olderPetHomeworkEditions(entry,store.records);return <article key={entry.id} style={styles.panel} aria-label={String(entry.data.label)}>
       <strong>{entry.data.label} · edition {entry.data.revision} · {entry.status==='approved'?'Current':'Retired'}</strong>
       <p style={styles.wrapped}>{entry.data.instructions}</p>
       {entry.data.video&&<p style={styles.wrapped}>{entry.data.video}</p>}
+      {history.length>0&&<details>
+        <summary>Earlier editions ({history.length})</summary>
+        <p>Read-only history from loaded records. Only the current approved edition can be selected for a new report.</p>
+        {history.map(prior=><div key={prior.id} style={styles.panel}>
+          <strong>{String(prior.data.label)} · Earlier edition {String(prior.data.revision)}</strong>
+          <p style={styles.wrapped}>{String(prior.data.instructions??'')}</p>
+          {prior.data.video&&<p style={styles.wrapped}>{String(prior.data.video)}</p>}
+        </div>)}
+      </details>}
       {canWrite&&entry.status==='approved'&&<button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={()=>{
         if(window.confirm('Retire this practice topic for new reports? Previously shared reports will not change.'))
           void store.update(entry,{status:'retired'}).catch(()=>{});
       }}>Retire practice topic</button>}
-    </article>)}
+    </article>;})}
   </details>;
 }

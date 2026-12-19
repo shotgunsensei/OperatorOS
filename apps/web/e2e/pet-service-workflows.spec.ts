@@ -1047,7 +1047,13 @@ test('pet owner report downloads pinned approved practice without staff notes',a
   await expect(library.getByText('No practices match these filters.')).toBeVisible();
   await search.fill('MAT-WORK');
   await expect(library.getByRole('article',{name:'Settle mat'})).toContainText('edition 2 · Retired');
-  await expect(library.getByText('Prior mat routine.')).toHaveCount(0);
+  await expect(library.getByText('Prior mat routine.')).not.toBeVisible();
+  const mat=library.getByRole('article',{name:'Settle mat'});
+  await mat.getByText('Earlier editions (1)',{exact:true}).click();
+  await expect(mat.getByText('Prior mat routine.',{exact:true})).toBeVisible();
+  await expect(mat.getByText('Settle mat · Earlier edition 1',{exact:true})).toBeVisible();
+  await mat.getByText('Earlier editions (1)',{exact:true}).click();
+  await expect(mat.getByText('Prior mat routine.',{exact:true})).not.toBeVisible();
   await expect(library.getByLabel('Owner-safe practice instructions')).toHaveValue('Take two calm steps at the doorway.');
   await library.getByRole('button',{name:'Clear practice filters'}).click();
   await expect(status).toHaveValue('all');
