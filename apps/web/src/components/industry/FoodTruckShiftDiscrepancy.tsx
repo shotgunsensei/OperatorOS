@@ -4,6 +4,7 @@ import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodShiftDiscrepancy,type FoodShiftDiscrepancyClose,type FoodShiftDiscrepancyInput} from '@/lib/auth';
 import type {StationCloseDay} from '@/lib/food-station-close-day';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {exactShiftDiscrepancyReceipt} from './food-shift-discrepancy-receipt';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:8,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -38,34 +39,38 @@ export default function FoodTruckShiftDiscrepancy({tenant,station,drawer,station
     finally{lock.current=false;setBusy(false);}
   };
   const load=async()=>{
-    if(stationSeal)setReport(null);
+    setReport(null);
+    if(getActiveTenantId()!==tenant)throw new Error('The workspace changed. Return to the original workspace to refresh.');
     const value=await api.shiftDiscrepancy(tenant,station,drawer);
-    if(stationSeal&&(getActiveTenantId()!==tenant||stationSeal.drawerId!==drawer||!value?.nonzero||
-      !matchesSeal(value.close,stationSeal)||!/^[a-f0-9]{64}$/.test(value.basisDigest))){
-      throw new Error('This drawer no longer matches the verified station comparison. Compare sealed drawers again.');
+    if(getActiveTenantId()!==tenant)throw new Error('The workspace changed. Return to the original workspace to refresh.');
+    if(!value?.nonzero||!value.close||!/^[a-f0-9]{64}$/.test(value.basisDigest)||!Number.isSafeInteger(value.revision)||value.revision<0||
+      (stationSeal&&(stationSeal.drawerId!==drawer||!matchesSeal(value.close,stationSeal)))){
+      throw new Error(stationSeal?'This drawer no longer matches the verified station comparison. Compare sealed drawers again.':
+        'Could not verify the sealed drawer evidence. Refresh before recording a review.');
     }
     setReport(value);
   };
   function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
     if(!report?.canReview||disabled)return;
-    if(stationSeal&&getActiveTenantId()!==tenant){
-      setReport(null);setError('The workspace changed. Compare sealed drawers again.');return;
+    if(getActiveTenantId()!==tenant){
+      setReport(null);setError('The workspace changed. Return to the original workspace to review this close.');return;
     }
     const f=new FormData(e.currentTarget),reason=text(f,'reason'),sourceRef=text(f,'source')||null;
     if(reason.length<5||f.get('reviewed')!=='on')return;
     const input:FoodShiftDiscrepancyInput={revision:report.revision,basisDigest:report.basisDigest,
       outcome:f.get('outcome')==='explained'?'explained':'followup_required',reason,sourceRef,reviewed:true};
-    const command=crypto.randomUUID();
+    const command=crypto.randomUUID(), frozenClose=report.close;
     const same=async()=>{
-      if(stationSeal&&getActiveTenantId()!==tenant){
+      if(getActiveTenantId()!==tenant){
         setReport(null);throw new Error('The workspace changed. Return to the original workspace to retry.');
       }
       try{
         const saved=await api.reviewShiftDiscrepancy(tenant,station,drawer,command,input);
-        if(stationSeal&&(saved?.drawerId!==drawer||saved.stationId!==station||saved.basisDigest!==input.basisDigest||
-          saved.revision!==input.revision+1||saved.outcome!==input.outcome||saved.reason!==reason||
-          saved.sourceRef!==sourceRef||!matchesSeal(saved.frozenClose,stationSeal))){
+        if(getActiveTenantId()!==tenant){
+          setReport(null);throw new Error('The workspace changed. Return to the original workspace to retry.');
+        }
+        if(!exactShiftDiscrepancyReceipt(saved,station,drawer,input,frozenClose)){
           throw new Error('Could not confirm the original audit entry. Retry the same review.');
         }
       }

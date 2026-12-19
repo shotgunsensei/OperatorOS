@@ -130,3 +130,60 @@ test('390px manager documents an offsetting sealed shortage without changing the
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:test.info().outputPath('station-shortage-review-390px.png')});
 });
+
+test('390px closed-shift audit keeps the original command after a mismatched save response',async({page})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41996';
+  const tenant='synthetic-audit',station='station-a',drawer='drawer-a';
+  const close={closeAt:'2027-01-02T10:00:00.000Z',openingFloatCents:1000,appliedCashCents:'500',
+    movementNetCents:'-100',refundedCashCents:'50',expectedCents:'1350',countedCents:1300,varianceCents:'-50'};
+  const expected={basisDigest:'a'.repeat(64),revision:0,outcome:'followup_required',reason:'Recheck the sealed cash count',sourceRef:null,reviewed:true};
+  const saved={drawerId:drawer,stationId:station,basisDigest:expected.basisDigest,revision:1,outcome:expected.outcome,
+    reason:expected.reason,sourceRef:null,reviewedBy:'synthetic-manager',reviewedAt:'2027-01-02T10:30:00.000Z',frozenClose:close};
+  const path='/api/modules/food-truck-ops/register/stations/'+station+'/history/'+drawer+'/discrepancy';
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Desk from './src/components/industry/FoodTruckShiftDiscrepancy';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Desk tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)}
+      drawer=${JSON.stringify(drawer)}/>);
+  `},bundle:true,write:false,outfile:'food-discrepancy-fixture.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  let reads=0;
+  const writes:string[]=[];
+  await page.route('**/*',route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===path&&req.method()==='GET'){
+      reads++;
+      return route.fulfill({json:{basisDigest:expected.basisDigest,close,operator:{id:'cashier',name:'Cashier'},nonzero:true,
+        canReview:true,revision:writes.length?1:0,reviews:writes.length?[saved]:[]}});
+    }
+    if(url.pathname.startsWith(path+'/')&&req.method()==='PUT'){
+      expect(req.postDataJSON()).toEqual(expected);writes.push(url.pathname);
+      return route.fulfill({status:writes.length===1?201:200,json:writes.length===1
+        ?{...saved,frozenClose:{...close,countedCents:1400}}:saved});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
+  await page.locator('summary').filter({hasText:'Blind-close discrepancy'}).click();
+  const desk=page.getByRole('region',{name:'Blind-close discrepancy'});
+  await desk.getByRole('button',{name:'Load discrepancy review'}).click();
+  const form=desk.getByRole('form',{name:'Document discrepancy'});
+  await form.getByLabel('Review reason').fill(expected.reason);
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Save discrepancy audit'}).click();
+  await expect(desk.getByRole('alert')).toContainText('Could not confirm the original audit entry');
+  await expect(desk.getByText(/Audit entry saved/)).toHaveCount(0);
+  await expect(form.getByLabel('Review reason')).toHaveValue(expected.reason);
+  await expect(form.getByRole('button',{name:'Save discrepancy audit'})).toBeDisabled();
+  expect(reads).toBe(1);
+  await desk.getByRole('button',{name:'Retry original discrepancy review'}).click();
+  await expect(desk.getByText('Audit entry saved. The sealed drawer variance is unchanged.')).toBeVisible();
+  await expect(desk.getByText('Review 1 · Follow-up required')).toBeVisible();
+  expect([reads,writes.length]).toEqual([2,2]);expect(writes[1]).toBe(writes[0]);
+});
