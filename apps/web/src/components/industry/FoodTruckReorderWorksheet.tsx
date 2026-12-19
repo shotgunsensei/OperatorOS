@@ -2,6 +2,7 @@
 
 import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodReorderDesk,type FoodReorderDraft,type FoodReorderWorksheet} from '@/lib/auth';
+import {supplierPackSubtotalCents} from './food-supplier-pack-cost';
 import {previousReviewedReorderTarget} from './food-reorder-target-reuse';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
@@ -10,6 +11,7 @@ const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisf
 const input={display:'block',width:'100%',minWidth:0,boxSizing:'border-box',minHeight:44,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 const status={draft:'Draft',reviewed:'Reviewed worksheet',stale:'Stale worksheet · inventory changed'} as const;
+const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const local=(value:string)=>new Date(value).toLocaleString();
 type Work=()=>Promise<void>;
 type ReceiptCheck=(row:FoodReorderWorksheet|undefined)=>boolean;
@@ -51,6 +53,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
   const [desk,setDesk]=useState<FoodReorderDesk|null>(null);
   const [target,setTarget]=useState('');
   const [packSize,setPackSize]=useState('');
+  const [packQuote,setPackQuote]=useState('');
   const [pending,setPending]=useState<Work|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -91,7 +94,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
           throw new Error('The exact worksheet receipt could not be verified. Nothing was retried automatically.');
         }
       }
-      setPending(null);setTarget('');setPackSize('');setEpoch(i=>i+1);setNotice(message);
+      setPending(null);setTarget('');setPackSize('');setPackQuote('');setEpoch(i=>i+1);setNotice(message);
       if(retained)setDesk(retained);else await load();
     };
     void run(async()=>{setNotice('');setPending(()=>same);await same();});
@@ -104,6 +107,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
   const packPlan=preview!==null&&Number.isSafeInteger(preview)&&preview>0&&unitsPerPack>0
     ?{packs:Math.ceil(preview/unitsPerPack),units:Math.ceil(preview/unitsPerPack)*unitsPerPack}
     :null;
+  const packSubtotal=packPlan?supplierPackSubtotalCents(packPlan.packs,packQuote):null;
 
   function draft(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
@@ -208,6 +212,13 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
             {packPlan?<p role="status"><strong>{packPlan.packs} supplier {packPlan.packs===1?'pack':'packs'} to reach the target.</strong>{' '}
               {packPlan.units} {desk.current.unit} in whole packs · {packPlan.units-preview} {desk.current.unit} above target.</p>:
               packSize&&<p role="status">Enter a whole pack size greater than zero.</p>}
+            {packPlan&&<>
+              <label>Quoted price per pack (USD, optional)<input style={input} value={packQuote} inputMode="decimal"
+                maxLength={9} disabled={disabled} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}}
+                onChange={e=>setPackQuote(e.currentTarget.value)}/></label>
+              {packSubtotal!==null?<p role="status"><strong>Estimated pack subtotal: {usd.format(packSubtotal/100)}</strong>
+                {' '}before tax, fees, or delivery.</p>:packQuote&&<p role="status">Enter a USD price with up to two decimal places and a supported subtotal.</p>}
+            </>}
           </details>}
           <button style={button} disabled={disabled||!validTarget}>Save reorder worksheet</button>
         </form>}
