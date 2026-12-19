@@ -213,9 +213,16 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
     const form=new FormData(event.currentTarget);
     setFound(null);setClosedReceipt(false);
     setRefundRead('current');
-    const ref=text(form,'reference').trim();
+    const ref=text(form,'reference').trim().toLowerCase();
     const kind=text(form,'kind')==='orderId'?'orderId':'receiptId';
-    void run(async()=>{const result=await api.stationReceipt(tenant,station,kind,ref);if(lookupEpoch.current===epoch)setFound(result);});
+    void run(async()=>{
+      const result=await api.stationReceipt(tenant,station,kind,ref);
+      if(lookupEpoch.current!==epoch||getActiveTenantId()!==tenant)return;
+      const receipt=result.receipt;
+      if(!receipt||receipt.stationId!==station||(kind==='orderId'?receipt.orderId:receipt.id)!==ref)
+        throw new Error('The receipt does not match this station or reference.');
+      setFound(result);
+    });
   };
   return <details>
     <summary>Shift history and receipt lookup</summary>
