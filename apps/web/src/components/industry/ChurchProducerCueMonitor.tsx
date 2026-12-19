@@ -1,6 +1,7 @@
 'use client';
 import { useEffect,useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import {continuous,rememberMonitorBasis,type MonitorBasis} from './church-producer-monitor-continuity';
 import {buttonStyles} from '@/lib/design-tokens';
 
 const reasons={'technical-check':'Technical check','crew-not-ready':'Crew not ready','safety-check':'Safety check'} as const;
@@ -24,22 +25,11 @@ export function isExactProducerMonitorSnapshot(value:unknown,serviceId:string):v
     typeof hold.reason==='string'&&Object.hasOwn(reasons,hold.reason)&&iso(hold.recordedAt)&&
     Date.parse(hold.recordedAt)<=Date.parse(value.verifiedAt));
 }
-type CueBasis={id:string;revision:number};
-type MonitorBasis={serviceRevision:number;controlRevision:number;verifiedAt:number;current:CueBasis;next:CueBasis|null;held:boolean};
 function monitorBasis(snapshot:Snapshot):MonitorBasis{
   return {serviceRevision:snapshot.serviceRevision,controlRevision:snapshot.controlRevision,verifiedAt:Date.parse(snapshot.verifiedAt),
     current:{id:snapshot.current.id,revision:snapshot.current.revision},
-    next:snapshot.next?{id:snapshot.next.id,revision:snapshot.next.revision}:null,held:snapshot.held};
-}
-function sameCue(a:CueBasis|null,b:CueBasis|null){
-  return a===null?b===null:!!b&&a.id===b.id&&a.revision===b.revision;
-}
-function continuous(previous:MonitorBasis|null,next:MonitorBasis){
-  if(!previous)return true;
-  if(next.serviceRevision<previous.serviceRevision||next.controlRevision<previous.controlRevision||
-    next.verifiedAt<previous.verifiedAt)return false;
-  if(next.serviceRevision!==previous.serviceRevision||next.controlRevision!==previous.controlRevision)return true;
-  return sameCue(previous.current,next.current)&&sameCue(previous.next,next.next)&&previous.held===next.held;
+    next:snapshot.next?{id:snapshot.next.id,revision:snapshot.next.revision}:null,held:snapshot.held,
+    ...(snapshot.hold?{hold:{reason:snapshot.hold.reason,recordedAt:Date.parse(snapshot.hold.recordedAt)}}:{})};
 }
 export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tenantId:string;serviceId:string;exit:()=>void}){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null),[recent,setRecent]=useState<string|null>(null);
@@ -77,8 +67,8 @@ export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tena
         if(!isExactProducerMonitorSnapshot(value,serviceId))throw Error('Invalid monitor snapshot.');
         const basis=monitorBasis(value);
         if(!continuous(lastBasis,basis))throw Error('Out-of-order monitor snapshot.');
-        // Keep only cue IDs, revisions and clock basis across reconnects, never disconnected labels.
-        lastBasis=basis;
+        // Keep only receipt comparison fields across reconnects, never disconnected cue labels.
+        lastBasis=rememberMonitorBasis(lastBasis,basis);
         setSnapshot(value);setRecent(value.verifiedAt);setPhase('verified');
         window.clearTimeout(expiry);
         expiry=window.setTimeout(disconnected,6500);
