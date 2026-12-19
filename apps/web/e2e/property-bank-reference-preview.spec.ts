@@ -55,7 +55,7 @@ async function openFixture(page:Page) {
 
 
 
-for(const receipt of ['exact','wrong-scope'] as const)test('390px checks sanitized reference preview: '+receipt,async({context,page})=>{
+async function checkPreviewReceipt(context:BrowserContext,page:Page,receipt:'exact'|'wrong-scope'){
  await page.setViewportSize({width:390,height:844});
  const unit=randomUUID(),review=randomUUID(),exact='/assessment-reference-preview/'+review+'/units/'+unit;
  const snapshot={id:review,label:'Synthetic approved assessment',effectiveOn:'2025-08-01',centsPerUnit:4267,totalCents:4267,
@@ -96,4 +96,12 @@ for(const receipt of ['exact','wrong-scope'] as const)test('390px checks sanitiz
  await scope.selectOption('');
  await expect(page.getByRole('heading',{name:'Internal reference comparison preview'})).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+}
+
+test('390px checks sanitized references in one private selected assessment and clears input',async({context,page})=>{
+ await checkPreviewReceipt(context,page,'exact');
+});
+
+test('390px withholds HOA reference preview rows for the wrong assessment scope',async({context,page})=>{
+ await checkPreviewReceipt(context,page,'wrong-scope');
 });
