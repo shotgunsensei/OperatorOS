@@ -92,7 +92,9 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   expect((writes[0] as {commandId:string}).commandId).not.toBe((writes[2] as {commandId:string}).commandId);
 });
 
-test('390px the exact expedite audit survives its queue refresh without enabling stale actions',async({page,context})=>{
+for(const wrongReceipt of [false,true]) test(wrongReceipt?
+  '390px expedite retries only the original command after an unrelated ticket receipt':
+  '390px the exact expedite audit survives its queue refresh without enabling stale actions',async({page,context})=>{
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41995';
   const tenant='synthetic-prep-expedite',station='station',drawerId='drawer',orderId='order-123456';
   const stations='/api/modules/food-truck-ops/register/stations/',lanePath=stations+station+'/kitchen/hot';
@@ -124,7 +126,9 @@ test('390px the exact expedite audit survives its queue refresh without enabling
     }
     if(url.pathname===stations+station+'/kitchen/cold'&&req.method()==='GET')return route.fulfill({json:{tickets:[],next:null}});
     if(url.pathname===expedite&&req.method()==='PUT'){
-      requests.push(req.postDataJSON()); requestStored=true; return route.fulfill({status:201,json:receipt});
+      requests.push(req.postDataJSON()); requestStored=true;
+      if(wrongReceipt&&requests.length===1)return route.fulfill({status:201,json:{...receipt,orderId:'different-ticket'}});
+      return route.fulfill({status:requests.length===1?201:200,json:receipt});
     }
     if(url.pathname===expedite&&req.method()==='GET'){
       const current=requestStored?receipt:null;
@@ -144,6 +148,13 @@ test('390px the exact expedite audit survives its queue refresh without enabling
   await audit.getByRole('button',{name:'Load expedite audit'}).click();
   await audit.getByLabel('Private operational reason').fill(receipt.reason);
   await audit.getByRole('button',{name:'Request expedite',exact:true}).click();
+  if(wrongReceipt){
+    await expect(audit.getByRole('alert')).toContainText('Could not verify the exact expedite receipt.');
+    await expect(audit.getByText('Requested. Another current manager must approve.',{exact:true})).toHaveCount(0);
+    await expect(audit.getByRole('button',{name:'Request expedite',exact:true})).toBeDisabled();
+    expect(requests).toHaveLength(1);
+    await audit.getByRole('button',{name:'Retry original expedite decision',exact:true}).click();
+  }
   try{
     await expect.poll(()=>refreshStarted).toBeGreaterThan(0);
     await expect(audit.getByText('Awaiting another current manager.',{exact:true})).toBeVisible();
@@ -164,7 +175,9 @@ test('390px the exact expedite audit survives its queue refresh without enabling
   await context.setOffline(true);
   await expect(queue.getByText(/Prep queue paused offline/)).toBeVisible();
   await expect(audit).toHaveCount(0);
-  expect(requests).toEqual([{action:'request',commandId:expect.any(String),reason:receipt.reason,revision:0,ticketRevision:0}]);
+  expect(requests).toHaveLength(wrongReceipt?2:1);
+  expect(requests[0]).toEqual({action:'request',commandId:expect.any(String),reason:receipt.reason,revision:0,ticketRevision:0});
+  if(wrongReceipt)expect(requests[1]).toEqual(requests[0]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
