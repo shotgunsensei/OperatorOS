@@ -150,3 +150,22 @@ export function petMigrationCorrectionsCsv(preview:ReturnType<typeof previewPetM
   return ['source_line,review_status,correction',
     ...rows.map(row=>[row.line,row.status,quote(row.detail)].join(','))].join('\r\n')+'\r\n';
 }
+
+export const petMigrationControlKeys=['households','pets','openingCredits'] as const;
+type ControlKey=typeof petMigrationControlKeys[number];
+export type PetMigrationControls=Record<ControlKey,string>;
+
+/** Compare against independently obtained source control totals, never tenant data. */
+export function comparePetMigrationTotals(preview:Pick<ReturnType<typeof previewPetMigration>,'counts'|'totals'>,
+  expected:PetMigrationControls){
+  const value=(key:ControlKey)=>Number(expected[key]);
+  if(petMigrationControlKeys.some(key=>!/^(?:0|[1-9][0-9]*)$/.test(expected[key])||expected[key].trim()!==expected[key]||!Number.isSafeInteger(value(key))))
+    return {status:'invalid'} as const;
+  const difference={
+    households:preview.totals.households-value('households'),
+    pets:preview.totals.pets-value('pets'),
+    openingCredits:preview.totals.openingCredits-value('openingCredits'),
+  };
+  if(preview.counts.incomplete||preview.counts.blocked)return {status:'unresolved',difference} as const;
+  return {status:petMigrationControlKeys.some(key=>difference[key]!==0)?'different':'matched',difference} as const;
+}

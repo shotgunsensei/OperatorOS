@@ -1,3 +1,8 @@
+## 2026-12-19 - Compare Pet migration files against independent source totals
+
+- PET-16: Managers can enter the expected household, pet and opening-credit totals from their source report for the same batch. The phone-first desk compares them with the deduplicated local preview, identifies each difference, and withholds a matched result while blocked or incomplete rows remain. New files, clearing or changing workspace clear local comparison state. Neither the totals nor CSV are sent, stored, posted or used as import authorization.
+- Cloud local: seven Pet migration and four native proof contract tests passed using `node --import tsx --test apps/web/test/pet-migration-preview.test.ts scripts/parity/industry-native-proof.test.mjs`. Scoped zero-warning lint, web TypeScript and diff checks passed. Extended the existing signed 390px exact-host/disposable database fixture. Local Chromium unavailable; hosted evidence pending. No database or deployment changes.
+
 ## 2026-12-19 - Confirm the exact HOA advisory poll before reporting success
 
 - HOA-17: Nonbinding poll creation, response and closure verify the same immutable question and choices across the write receipt and current private server read. Once acknowledged, an unclear readback can be checked again without writing a second time. No ballot choice disclosure, API/schema change, notice, or release.
