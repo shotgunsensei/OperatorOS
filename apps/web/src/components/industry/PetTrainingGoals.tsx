@@ -16,16 +16,23 @@ const css={
 } satisfies Record<string,CSSProperties>;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 
+function assessMeasurement(goal:Row,visit:Row){
+  const target=Number(goal.data.targetPercent),minimum=Number(goal.data.minimumTrials);
+  const {observedSuccesses:s,observedAttempts:n,targetPercentSnapshot,minimumTrialsSnapshot}=visit.data;
+  if(!Number.isInteger(target)||target<1||target>100||!Number.isInteger(minimum)||minimum<1||minimum>100||
+    typeof s!=='number'||typeof n!=='number'||!Number.isSafeInteger(s)||!Number.isSafeInteger(n)||n<1||n>100||s<0||s>n)
+    return {eligible:false,label:'Measurement could not be verified'};
+  if(targetPercentSnapshot!==target||minimumTrialsSnapshot!==minimum)
+    return {eligible:false,label:'Recorded against different goal settings'};
+  if(n<minimum)return {eligible:false,label:'Needs at least '+minimum+(minimum===1?' attempt':' attempts')};
+  if(s*100<target*n)return {eligible:false,label:'Below the '+target+'% target'};
+  return {eligible:true,label:'Meets the goal target'};
+}
+
 function ApproveGoal({store,goal,observations,ready}:{store:Store;goal:Row;observations:Row[];ready:boolean}){
   const [selected,setSelected]=useState('');
   const key=(row:Row)=>row.id+':'+row.version;
-  const target=Number(goal.data.targetPercent),minimum=Number(goal.data.minimumTrials);
-  const choices=observations.filter(({data})=>{
-    const {observedSuccesses:s,observedAttempts:n}=data;
-    return data.targetPercentSnapshot===target&&data.minimumTrialsSnapshot===minimum&&
-      typeof s==='number'&&typeof n==='number'&&Number.isSafeInteger(s)&&Number.isSafeInteger(n)&&
-      n>=minimum&&n<=100&&s>=0&&s<=n&&s*100>=target*n;
-  });
+  const choices=observations.filter(row=>assessMeasurement(goal,row).eligible);
   const measure=choices.find(row=>key(row)===selected);
   return <form aria-label="Approve measured training outcome" style={css.fields} onSubmit={event=>{
     event.preventDefault();
@@ -76,7 +83,8 @@ export function PetTrainingGoals({store,pet,canWrite,ready}:{store:Store;pet:Row
           <p style={css.quiet}>Target: {goal.data.targetPercent}% successful with at least {goal.data.minimumTrials} attempts in a visit.</p>
           {!observations.length&&<p style={css.quiet}>No visible measurements yet.</p>}
           {observations.length>0&&<ul style={{margin:0,paddingInlineStart:20}}>{observations.map(row=><li key={row.id}>
-            {row.data.date} · {row.data.observedSuccesses}/{row.data.observedAttempts} successful · {row.data.shareProgress===true?'Included in owner report':'Staff only'}
+            <span>{row.data.date} · {row.data.observedSuccesses}/{row.data.observedAttempts} successful · {row.data.shareProgress===true?'Included in owner report':'Staff only'}</span>
+            <small style={{...css.quiet,display:'block'}}>{assessMeasurement(goal,row).label}</small>
           </li>)}</ul>}
           {store.canManage&&canWrite&&goal.status==='working'&&<div style={css.row}>
             <ApproveGoal key={goal.id+':'+goal.version} store={store} goal={goal} observations={observations} ready={ready}/>
