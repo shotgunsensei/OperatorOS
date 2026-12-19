@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {matchesDeadlineReviewReceipt} from './construction-deadline-review-receipt';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Deadline={id:string;kind:'inspection_correction'|'warranty';projectId:string;jobTitle:string;title:string;status:string;version:number;sourceReference:string|null};
@@ -51,6 +52,7 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
   const searchBox=useRef<HTMLInputElement>(null);
   const opened=useRef<HTMLDetailsElement>(null);
   const busy=useRef(false),pending=useRef<{key:string;id:string}>();
+  const reviewRequests=useRef(new Map<string,string>());
   const base='/api/modules/permit-warranty/deadline-collisions';
   async function api<T>(path:string,options:RequestInit={}):Promise<T>{
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen job exceptions.');
@@ -94,11 +96,14 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
     const input={expectedSha256:group.sha256,previousReviewId:group.history[0]?.id??null,
       decision:String(f.get('decision')??''),note:String(f.get('note')??'').trim()};
     const key=JSON.stringify([group.due,input]);
-    if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
+    const requestId=reviewRequests.current.get(key)??crypto.randomUUID();
+    reviewRequests.current.set(key,requestId);
     busy.current=true;setWorking(true);setError('');setNotice('');
     try{
-      await api('/'+encodeURIComponent(group.due)+'/review',{method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
-      pending.current=undefined;setSelection('');setNotice('Internal review saved. No deadline changed and nobody was notified.');setSeq(n=>n+1);
+      const receipt=await api<unknown>('/'+encodeURIComponent(group.due)+'/review',{method:'POST',body:JSON.stringify({...input,requestId})});
+      if(!matchesDeadlineReviewReceipt(receipt,{...input,due:group.due,deadlines:group.deadlines}))
+        throw new Error('The saved review did not match this date, decision, and source records. Retry the same details to verify without creating a second review.');
+      reviewRequests.current.delete(key);setSelection('');setNotice('Internal review saved. No deadline changed and nobody was notified.');setSeq(n=>n+1);
     }catch(e){setError(e instanceof Error?e.message:'Reload or retry the same review.');}
     finally{busy.current=false;setWorking(false);}
   }

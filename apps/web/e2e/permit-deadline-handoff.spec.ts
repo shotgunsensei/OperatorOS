@@ -129,3 +129,55 @@ for(const mode of ['lost-saved','wrong-receipt','direct'] as const){
     expect(reads).toBe(mode==='direct'?1:2);
   });
 }
+
+test('phone manager keeps the exact dated review draft and request ID after a mismatched receipt',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.clock.setFixedTime(new Date(2027,5,9,12));
+  const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionDeadlineCollisions} from './src/components/industry/ConstructionDeadlineCollisions';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionDeadlineCollisions tenantId="lab-org" canWrite open={()=>{}}/>);`,loader:'tsx',resolveDir:web},
+    bundle:true,write:false,outfile:'permit-exact-review.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  const origin='http://127.0.0.1:42017',path='/api/modules/permit-warranty/deadline-collisions',due='2027-06-10';
+  const note='Keep this exact manager note.';
+  const deadlines=[
+    {id:'correction',kind:'inspection_correction',projectId:'north',jobTitle:'North',title:'Exit sign correction',status:'assigned',version:4,sourceReference:null},
+    {id:'warranty',kind:'warranty',projectId:'south',jobTitle:'South',title:'Door closer',status:'reported',version:2,sourceReference:null},
+  ];
+  const sha256='a'.repeat(64);
+  const review={id:'saved',due,sourceSha256:sha256,previousReviewId:null,decision:'exception_open',note,reviewedAt:'2027-06-09T11:00:00Z',deadlines};
+  const requests: unknown[]=[];
+  let reads=0;
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><main></main>'});
+    expect(req.headers()['x-tenant-id']).toBe('lab-org');
+    if(url.pathname===path&&req.method()==='GET'){
+      reads++;
+      return route.fulfill({json:{asOf:'2027-06-09',through:'2027-06-16',groups:[{due,sha256,jobCount:2,deadlines,
+        current:reads>1?review:null,history:reads>1?[review]:[]}],historical:[]}});
+    }
+    if(url.pathname===path+'/'+due+'/review'&&req.method()==='POST'){
+      requests.push(req.postDataJSON());
+      return route.fulfill({json:{review:requests.length===1?{...review,due:'2027-06-11'}:review,replayed:requests.length===2}});
+    }
+    return route.abort();
+  });
+  await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await page.getByText('Inspection and warranty deadlines on the same date',{exact:true}).click();
+  await page.getByRole('button',{name:'Review exact deadline group'}).click();
+  await page.getByLabel('Internal decision').selectOption('exception_open');
+  await page.getByLabel('Triage note').fill(note);
+  await page.getByRole('checkbox').check();
+  const save=page.getByRole('button',{name:'Save exact internal review'});
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('did not match this date');
+  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(page.getByLabel('Triage note')).toHaveValue(note);
+  await expect(page.getByRole('checkbox')).toBeChecked();
+  expect(reads).toBe(1);
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('Internal review saved.');
+  await expect(save).toHaveCount(0);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toMatchObject({expectedSha256:sha256,previousReviewId:null,decision:'exception_open',note,requestId:expect.any(String)});
+  expect(requests[1]).toEqual(requests[0]);
+});
