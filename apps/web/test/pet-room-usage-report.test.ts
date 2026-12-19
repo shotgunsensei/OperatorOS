@@ -62,3 +62,19 @@ test('Pet room triage keeps capacity totals and distinguishes dated exceptions f
   assert.equal(report.totals.overCapacitySeatMinutes,20);
   assert.equal(report.totals.cancelled,1);
 });
+
+test('Pet room report isolates exact over-capacity intervals and never hides an incomplete basis',()=>{
+ const records=[entry('a','booked','09:00',30),entry('b','arrived','09:25',20),entry('c','booked','09:37',15),
+  entry('d','booked','09:40',20),entry('released','cancelled','09:00',60)];
+ const result=buildPetRoomUsage(room,records,window);
+ assert.deepEqual(result.days[0].overCapacityWindows,[
+  {from:'09:37',through:'09:55',peak:3},
+ ]);
+ assert.equal(result.days[0].overCapacitySeatMinutes,18);
+ const incomplete=buildPetRoomUsage(room,[...records,entry('bad-clock','booked','09',20)],window);
+ assert.equal(incomplete.days[0].overCapacityWindows,null);
+ assert.equal(incomplete.days[0].overCapacitySeatMinutes,18);
+ const unknown=buildPetRoomUsage(room,[...records,entry('bad-date','booked','09:10',20,room.id,'2027-06-32')],window);
+ assert.equal(unknown.days[0].overCapacityWindows,null);
+ assert.equal(buildPetRoomUsage(room,[],window).days[0].overCapacityWindows?.length,0);
+});
