@@ -1,3 +1,8 @@
+## 2026-12-19 - Verify customer store credit against the exact account and entry
+
+- CS-17: The existing manager-only API adds its scoped opaque account code to GET and POST receipts. The web desk checks it and the ordered balance and exact immutable entry before confirming. An ambiguous save can be checked without repeating the write; explicit retries reuse the original command. Switching to another account clears an unsubmitted draft. Review shows separate customer credit, no funds, checkout tender or consignor balance. API and web changes should release together.
+- Cloud local: three receipt/rules and four native proof contract tests passed using `node --import tsx --test apps/web/test/consignment-credit-proof.test.ts apps/api/test/consignment-store-credit.test.ts scripts/parity/industry-native-proof.test.mjs`. Scoped zero-warning lint, web TypeScript and diff checks passed. Extended the signed disposable API and 390px routed browser coverage and added the latter to hosted checks. API compile/integration and browser evidence pending. No schema change or deployment.
+
 ## 2026-12-19 - Find register items by product, size or quick-pick icon
 
 - FT-01: Online cashier search matches product text with one published size/variant, accent-insensitively and in any word order. Generic icon labels also work. Keywords from two different variants do not combine. Search does not add an item; exact letter/number Enter and the existing sold-out, variant, allergy, and modifier rules are unchanged.
