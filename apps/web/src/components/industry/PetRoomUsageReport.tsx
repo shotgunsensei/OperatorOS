@@ -14,6 +14,39 @@ const css={
     borderRadius:7,border:'1px solid '+semantic.border},
 } satisfies Record<string,CSSProperties>;
 
+
+const roomLoadKey=[
+  {label:'No scheduled hold',background:semantic.bgHover},
+  {label:'Some places held',background:semantic.accent},
+  {label:'At capacity',background:semantic.accentWarning},
+  {label:'Over capacity',background:`repeating-linear-gradient(135deg,${semantic.accentDanger} 0 5px,${semantic.bg} 5px 8px)`},
+] as const;
+type RoomTimeline=NonNullable<ReturnType<typeof buildPetRoomUsage>['days'][number]['timeline']>;
+function RoomLoadTimeline({timeline,capacity,date}:{timeline:RoomTimeline;capacity:number;date:string}){
+  const kind=(places:number)=>places===0?0:places<capacity?1:places===capacity?2:3;
+  return <figure aria-label={'Recorded room load on '+date} style={{margin:'10px 0',minWidth:0}}>
+    <figcaption style={{marginBlockEnd:4}}><strong>Recorded room load</strong> · Includes scheduled turnaround</figcaption>
+    <div aria-hidden="true" style={{display:'flex',blockSize:22,overflow:'hidden',borderRadius:6,border:'1px solid '+semantic.border}}>
+      {timeline.map(slot=><span key={slot.from} style={{flex:`${slot.minutes} 1 0`,minWidth:0,background:roomLoadKey[kind(slot.places)].background}}
+        title={slot.from+'–'+slot.through+' · '+slot.places+' of '+capacity+' places'}/>)}
+    </div>
+    <div aria-hidden="true" style={{display:'flex',justifyContent:'space-between',color:semantic.textMuted,fontSize:12}}>
+      <span>{timeline[0]?.from}</span><span>{timeline.at(-1)?.through}</span>
+    </div>
+    <ul aria-label="Room load legend" style={{display:'flex',flexWrap:'wrap',gap:'4px 12px',listStyle:'none',padding:0,fontSize:12}}>
+      {roomLoadKey.map(item=><li key={item.label} style={{display:'inline-flex',alignItems:'center',gap:5}}>
+        <span aria-hidden="true" style={{width:10,height:10,border:'1px solid '+semantic.border,background:item.background}}/>{item.label}
+      </li>)}
+    </ul>
+    <details>
+      <summary>Read exact room load intervals</summary>
+      <ul aria-label="Exact room load intervals">
+        {timeline.map(slot=><li key={slot.from}>{slot.from}–{slot.through} · {slot.places} of {capacity} places · {roomLoadKey[kind(slot.places)].label}</li>)}
+      </ul>
+    </details>
+  </figure>;
+}
+
 export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;defaultDay:string;
   onInspect?(id:string,version:number,roomId:string,date:string):void;
 }){
@@ -76,6 +109,7 @@ export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;def
           <p>{day.counts.booked} booked · {day.counts.arrived} checked in · {day.counts.completed} completed · {day.counts.cancelled} cancelled · {day.counts.no_show} no-show</p>
           <p>Peak {day.peak}{day.overCapacitySeatMinutes>0?' · '+day.overCapacitySeatMinutes+' seat-minutes over capacity':''}{
             day.unverified?' · '+day.unverified+' unverified records':''}.</p>
+          {expanded[room.id+day.date]&&day.timeline&&<RoomLoadTimeline timeline={day.timeline} capacity={report.capacity} date={day.date}/>}
           {expanded[room.id+day.date]&&day.overCapacityWindows===null&&<p>Exact overcrowding windows are withheld while matching records are unverified.</p>}
           {expanded[room.id+day.date]&&!!day.overCapacityWindows?.length&&<ul aria-label="Recorded over-capacity windows">
             {day.overCapacityWindows.map(slot=><li key={slot.from}>{slot.from}–{slot.through} · Peak {slot.peak} of {report.capacity} places</li>)}

@@ -33,7 +33,14 @@ test('390px Pet room report finds the exact crowded window without switching roo
  await desk.getByText(/2027-06-10 ·/).click();
  const windows=desk.getByRole('list',{name:'Recorded over-capacity windows'});
  await expect(windows).toContainText('09:35–09:40 · Peak 2 of 1 places');
+ const timeline=desk.getByRole('figure',{name:'Recorded room load on 2027-06-10'});
+ await expect(timeline).toBeVisible();
+ await timeline.getByText('Read exact room load intervals',{exact:true}).click();
+ const intervals=timeline.getByRole('list',{name:'Exact room load intervals'});
+ await expect(intervals).toContainText('09:35–09:40 · 2 of 1 places · Over capacity');
+ await expect(intervals).toContainText('10:15–17:00 · 0 of 1 places · No scheduled hold');
  await page.getByRole('button',{name:'Flag unmapped visit'}).click();
+ await expect(timeline).toHaveCount(0);
  await expect(windows).toHaveCount(0);
  await expect(desk.getByText(/Exact overcrowding windows are withheld/)).toBeVisible();
  await page.getByRole('button',{name:'Remove Blue room'}).click();

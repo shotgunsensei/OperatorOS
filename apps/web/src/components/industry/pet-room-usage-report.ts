@@ -68,11 +68,15 @@ export function buildPetRoomUsage(room:RecordInput,records:RecordInput[],window:
   const totals={...zero(),scheduledSeatMinutes:0,turnaroundSeatMinutes:0,openSeatMinutes:0,overCapacitySeatMinutes:0,peak:0,unverified:unmappedDates};
   const days=[...calendar.values()].map(({events,...day})=>{
     let cursor=start,load=0;
+    const timeline:Array<{start:number;end:number;places:number}>=[];
     const atCapacity:Array<{start:number;end:number}>=[];
     const overCapacity:Array<{start:number;end:number;peak:number}>=[];
     for(const [time,change] of [...events.entries()].sort((a,b)=>a[0]-b[0])){
       const span=time-cursor;
       if(span>0){
+        const preceding=timeline.at(-1);
+        if(preceding?.end===cursor&&preceding.places===load)preceding.end=time;
+        else timeline.push({start:cursor,end:time,places:load});
         if(load>=capacity)atCapacity.push({start:cursor,end:time});
         if(load>capacity){
           const prior=overCapacity.at(-1);
@@ -99,7 +103,10 @@ export function buildPetRoomUsage(room:RecordInput,records:RecordInput[],window:
       turnaroundMinutesAtCapacity:day.unverified||unmappedDates ? null : fullPrefix[clamped(release)]-fullPrefix[clamped(visitEnd)],
     }));
     const overCapacityWindows=day.unverified||unmappedDates?null:overCapacity.map(({start,end,peak})=>({from:roomClock(start),through:roomClock(end),peak}));
-    return {...day,blocks,overCapacityWindows};
+    const exactTimeline=day.unverified||unmappedDates?null:timeline.map(({start,end,places})=>({
+      from:roomClock(start),through:roomClock(end),minutes:end-start,places,
+    }));
+    return {...day,blocks,overCapacityWindows,timeline:exactTimeline};
   });
   return {days,capacity,buffer,planningSeatMinutes,unmappedDates,totals,
     estimatedOpenSeatMinutes:totals.unverified?null:totals.openSeatMinutes};

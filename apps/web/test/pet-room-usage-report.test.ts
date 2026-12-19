@@ -78,3 +78,19 @@ test('Pet room report isolates exact over-capacity intervals and never hides an 
  assert.equal(unknown.days[0].overCapacityWindows,null);
  assert.equal(buildPetRoomUsage(room,[],window).days[0].overCapacityWindows?.length,0);
 });
+
+test('Pet room timeline preserves exact clipped load and turnaround, including zero-load gaps',()=>{
+ const scoped={...room,data:{...room.data,capacity:1}};
+ const visits=[entry('last-before-window','completed','08:40',20),entry('first','booked','09:05',20),
+  entry('touches-release','arrived','09:35',5),entry('cancelled','cancelled','09:00',60),
+  entry('different-room','booked','09:00',60,'room-b')];
+ const report=buildPetRoomUsage(scoped,visits,window);
+ assert.deepEqual(report.days[0].timeline,[
+  {from:'09:00',through:'09:05',places:1,minutes:5},
+  {from:'09:05',through:'09:10',places:2,minutes:5},
+  {from:'09:10',through:'09:50',places:1,minutes:40},
+  {from:'09:50',through:'10:00',places:0,minutes:10},
+ ]);
+ assert.equal(buildPetRoomUsage(scoped,[...visits,entry('bad-date','booked','09:00',20,room.id,'2027-06-32')],window).days[0].timeline,null);
+ assert.equal(buildPetRoomUsage(scoped,[...visits,entry('bad-time','booked','09',20)],window).days[0].timeline,null);
+});
