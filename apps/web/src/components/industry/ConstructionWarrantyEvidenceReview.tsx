@@ -6,8 +6,8 @@ import {ConstructionWarrantySameAsset} from './ConstructionWarrantySameAsset';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Asset={id:string;assetTag:string;name:string;edition:number};
 type Installation={id:string;title:string;reference:string;entrySha256:string};
-type Compared={sha256:string;claim:{version:number;reported:string|null};
-  asset:Asset&{startsOn:string;endsOn:string;writtenReference:string};installation:{packetVersion:number;reference:string;title:string};
+type Compared={sha256:string;projectId:string;claim:{id:string;version:number;reported:string|null};
+  asset:Asset&{startsOn:string;endsOn:string;writtenReference:string};installation:{entryId:string;packetVersion:number;reference:string;title:string};
   dateFinding:string;legalCoverageDetermined:false};
 type Review={id:string;recordedAt:string;decision:'ready_for_manual_review'|'needs_follow_up';reason:string;snapshot:Compared};
 type Report={claim:{id:string;version:number;reported:string};assets:Asset[];installEntries:Installation[];
@@ -55,7 +55,17 @@ export function ConstructionWarrantyEvidenceReview({tenantId,projectId,claimId,c
     const key=JSON.stringify(input);if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
     busy.current=true;setWorking(true);setProblem('');setMessage('');
     try{
-      await request('',{method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
+      const result=await request<{review?:Review&{projectId:string;claimId:string;sourceSha256:string;
+        previousReviewId:string|null;legalCoverageDetermined:false}}>('',{method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
+      const receipt=result?.review,basis=receipt?.snapshot;
+      if(!receipt||typeof receipt.id!=='string'||!receipt.id||receipt.projectId!==projectId||
+        receipt.claimId!==claimId||receipt.sourceSha256!==source.sha256||receipt.previousReviewId!==input.previousReviewId||
+        receipt.decision!==input.decision||receipt.reason!==input.reason||receipt.legalCoverageDetermined!==false||
+        basis?.projectId!==projectId||basis.sha256!==source.sha256||basis.legalCoverageDetermined!==false||
+        basis.claim?.id!==claimId||basis.claim.version!==claimVersion||basis.asset?.id!==assetId||
+        basis.installation?.entryId!==entryId){
+        throw new Error('The exact warranty review receipt could not be verified. Retry the same review without changing its details.');
+      }
       pending.current=undefined;setMessage('Internal evidence review saved. Coverage, dispatch and payments are unchanged.');setSeq(n=>n+1);
     }catch(e){setProblem(e instanceof Error?e.message:'Reload the exact records or retry the same review.');}
     finally{busy.current=false;setWorking(false);}

@@ -56,3 +56,61 @@ test('390px same-asset coordination checks the exact saved pair'+(wrongReceipt?'
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 }
+
+test('390px warranty review withholds success for an unrelated written turnover receipt',async({page})=>{
+  const origin='https://warranty-evidence.invalid',tenant='warranty-test';
+  const endpoint='/api/modules/permit-warranty/projects/job-a/warranty/claim-a/evidence-review';
+  const bundle=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import {createRoot} from 'react-dom/client';
+    import {ConstructionWarrantyEvidenceReview} from './src/components/industry/ConstructionWarrantyEvidenceReview';
+    localStorage.setItem('activeTenantId','${tenant}');
+    createRoot(document.querySelector('main')!).render(<ConstructionWarrantyEvidenceReview tenantId="${tenant}"
+      projectId="job-a" claimId="claim-a" claimVersion={4} canWrite/>);
+  `},bundle:true,write:false,outfile:'warranty-evidence.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  const claim={id:'claim-a',version:4,reported:'2026-11-12'},asset={id:'asset-a',assetTag:'PUMP-A',name:'Pump',edition:2,
+    startsOn:'2026-01-01',endsOn:'2026-12-31',writtenReference:'WRITTEN-A'};
+  const install={id:'install-a',reference:'INSTALLED-A',title:'Pump signoff',entrySha256:'a'.repeat(64)};
+  const comparison={projectId:'job-a',claim,asset,installation:{packetVersion:1,entryId:install.id,...install},
+    dateFinding:'within_recorded_dates',legalCoverageDetermined:false,sha256:'b'.repeat(64)};
+  const reason='The written dates and physical pump signoff were checked.';
+  const review={id:'review-a',projectId:'job-a',claimId:claim.id,recordedAt:'2026-11-12T11:00:00Z',sourceSha256:comparison.sha256,
+    previousReviewId:null,decision:'needs_follow_up',reason,legalCoverageDetermined:false,snapshot:comparison};
+  const commands:unknown[]=[];
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main></main>'});
+    if(url.pathname!==endpoint)return route.abort();
+    expect(request.headers()['x-tenant-id']).toBe(tenant);
+    if(request.method()==='POST'){
+      commands.push(request.postDataJSON());
+      return route.fulfill({status:commands.length===1?201:200,json:{replayed:commands.length>1,review:commands.length===1?
+        {...review,snapshot:{...comparison,installation:{...comparison.installation,entryId:'wrong-install'}}}:review}});
+    }
+    return route.fulfill({json:{claim,assets:[asset],installEntries:url.searchParams.has('assetId')?[install]:[],
+      comparison:url.searchParams.has('entryId')?comparison:null,current:commands.length?review:null,history:commands.length?[review]:[]}});
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await page.getByText('Review warranty evidence for this callback',{exact:true}).click();
+  await page.getByLabel('Current equipment edition').selectOption(asset.id);
+  await page.getByLabel('Referenced turnover entry').selectOption(install.id);
+  const exact=page.getByRole('region',{name:'Exact claim evidence'});
+  await exact.getByLabel('Internal evidence decision').selectOption('needs_follow_up');
+  await exact.getByLabel('Internal review reason').fill(reason);
+  await exact.getByRole('checkbox').check();
+  const save=exact.getByRole('button',{name:'Save exact evidence review'});
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('The exact warranty review receipt could not be verified.',{timeout:3500});
+  const saved=page.getByText('Internal evidence review saved. Coverage, dispatch and payments are unchanged.');
+  await expect(saved).toHaveCount(0);
+  await expect(exact.getByLabel('Internal review reason')).toHaveValue(reason);
+  await expect(exact.getByRole('checkbox')).toBeChecked();
+  expect(commands).toHaveLength(1);
+  await save.click();
+  await expect(saved).toBeVisible();
+  expect(commands).toHaveLength(2);
+  expect(commands[1]).toEqual(commands[0]);
+});
