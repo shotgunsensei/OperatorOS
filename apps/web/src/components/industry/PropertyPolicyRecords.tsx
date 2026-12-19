@@ -17,7 +17,9 @@ type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:s
  preparationQueue?:QueueRow[];queueWithheld?:boolean;moreAssigned?:boolean};
 type PreparationReceipt={schemaVersion:1;state:'internal-preparation-closed';requestId:string;requestVersion:number;
   documentId:string;documentRevision:number;documentDigest:string;closedEventId:string;closedAt:string};
-type Draft={path:string;body:unknown;type:'save'|'request'|'status';id:string;target:'document'|'request'}|
+type PreparationCommand={expectedVersion:number;state:'working'|'closed';note:string;responseRef:string|null};
+type Draft={path:string;body:unknown;type:'save'|'request';id:string;target:'document'|'request'}|
+ {path:string;body:PreparationCommand;type:'status';id:string;target:'request';source:Entry;eventId:string}|
  {path:string;body:unknown;type:'withdrawal';id:string;target:'request';expectedVersion:number;reopenTimeline:boolean};
 const statuses={open:'Open',working:'In preparation',closed:'Closed internally',withdrawn:'Withdrawn'};
 const errors:Record<number,string>={400:'Check the internal record fields. References are plain IDs, not links.',
@@ -141,7 +143,15 @@ function Desk({tenantId}:{tenantId:string}){
     pending.current=draft;
     void run(async signal=>{
       try{
-        const result=await request<{request?:Entry}>(tenantId,draft.path,signal,draft.body);
+        const result=await request<{request?:Entry;event?:Detail['events'][number]&{version:number}}>(tenantId,draft.path,signal,draft.body);
+        if(draft.type==='status'){
+          const r=result?.request,e=result?.event,b=draft.body,source=draft.source,expected=b.expectedVersion+1;
+          if(!r||!e||r.id!==source.id||r.documentId!==source.documentId||r.requestedRevision!==source.requestedRevision||
+            r.requestedDigest!==source.requestedDigest||r.state!==b.state||r.version!==expected||
+            e.id!==draft.eventId||e.state!==b.state||e.version!==expected||e.note!==b.note||e.responseRef!==b.responseRef){
+            throw new Error('Could not confirm the exact preparation receipt.');
+          }
+        }
         if(draft.type==='withdrawal'&&(!result?.request||result.request.id!==draft.id||
           result.request.state!=='withdrawn'||result.request.version!==draft.expectedVersion+1)){
           throw new Error('Could not confirm the exact withdrawal receipt.');
@@ -205,8 +215,8 @@ function Desk({tenantId}:{tenantId:string}){
       if(detail.canWithdraw)withdraw(event,detail.request,true);
       return;
     }
-    const fields=new FormData(event.currentTarget),id=detail.request.id;
-    save({id,path:'/requests'+ref(id)+'/events'+ref(crypto.randomUUID()),type:'status',target:'request',body:{
+    const fields=new FormData(event.currentTarget),id=detail.request.id,eventId=crypto.randomUUID();
+    save({id,path:'/requests'+ref(id)+'/events'+ref(eventId),type:'status',target:'request',source:detail.request,eventId,body:{
       expectedVersion:detail.request.version,state,note:String(fields.get('note')??'').trim(),responseRef:state==='closed'?String(fields.get('response')??'').trim():null,
     }});
   }
