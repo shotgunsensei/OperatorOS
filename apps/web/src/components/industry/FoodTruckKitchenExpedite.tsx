@@ -34,7 +34,18 @@ export default function FoodTruckKitchenExpedite({tenant,active,ticket,currentVi
   function save(next:FoodKitchenExpediteInput){
     void run(async()=>{
       setPending(next);setNotice('');
-      try{await api.changeKitchenExpedite(tenant,active.stationId,active.lane,ticket,next);}
+      try{
+        const receipt=await api.changeKitchenExpedite(tenant,active.stationId,active.lane,ticket,next);
+        if(!receipt||typeof receipt!=='object'||
+          !('stationId' in receipt)||receipt.stationId!==active.stationId||
+          !('lane' in receipt)||receipt.lane!==active.lane||
+          !('drawerId' in receipt)||receipt.drawerId!==ticket.drawerId||
+          !('orderId' in receipt)||receipt.orderId!==ticket.orderId||
+          receipt.ticketRevision!==next.ticketRevision||receipt.revision!==next.revision+1||
+          receipt.action!==next.action||receipt.reason!==next.reason){
+          throw new Error('Could not verify the exact expedite receipt. Retry the original decision to confirm it.');
+        }
+      }
       catch(e){
         const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
         if(code&&!code.endsWith('_RETRY')){
