@@ -68,7 +68,8 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
     (!exactTag||item.sku?.trim().toUpperCase()===exactTag)&&
     (evidence==='all'||item.caseState!=='awaiting_handoff'||!item.terms||!item.noticeOn));
   const selectedIds=new Set(selected),visibleIds=new Set(visible.map(item=>item.id));
-  const hiddenCount=selected.filter(id=>!visibleIds.has(id)).length;
+  const hidden=(data?.cases??[]).filter(item=>selectedIds.has(item.id)&&!visibleIds.has(item.id));
+  const hiddenCount=hidden.length;
   function clearFilters(){setTag('');setEvidence('all');}
   async function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(inFlight.current)return;
@@ -150,7 +151,13 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
           disabled={busy} onClick={()=>{clearFilters();tagInput.current?.focus();}}>Clear pickup filters</button>}
         {visible.length===0&&<p role="status">No loaded pickups match these filters.</p>}
         <p role="status">{selected.length} {selected.length===1?'case':'cases'} selected{hiddenCount>0?' · '+hiddenCount+' hidden by filters':''}</p>
-        {hiddenCount>0&&<p>Hidden selections are still included in the review. Clear the filters to see them.</p>}
+        {hiddenCount>0&&<section aria-label="Selected pickups hidden by filters" style={panel}>
+          <p>These pickups are still included. Remove a case here or clear the filters to see its evidence again.</p>
+          {hidden.map(item=><button key={item.id} type="button" style={{...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'}}
+            disabled={busy||!canEdit} onClick={()=>{
+              setSelected(rows=>rows.filter(id=>id!==item.id));setAttested(false);tagInput.current?.focus();
+            }}>Remove {item.sku??item.title} from review</button>)}
+        </section>}
         {visible.map(item=><article key={item.id} style={panel}>
           <label><input type="checkbox" checked={selectedIds.has(item.id)} disabled={busy||!canEdit||selected.length>=8&&!selectedIds.has(item.id)}
             onChange={e=>{const yes=e.target.checked;setAttested(false);setSelected(rows=>yes?[...rows,item.id]:rows.filter(id=>id!==item.id));}}/>
