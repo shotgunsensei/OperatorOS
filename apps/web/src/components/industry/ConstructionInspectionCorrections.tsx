@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
-import {classifyCorrectionReadback,type PendingCorrectionSubmission} from './construction-correction-confirmation';
+import {classifyCorrectionReadback,findConfirmedCorrectionSubmission,type PendingCorrectionSubmission} from './construction-correction-confirmation';
 import {ConstructionCorrectionLocalFileCheck} from './ConstructionCorrectionLocalFileCheck';
 
 type Fields=Record<string,string|number|boolean|null>;
@@ -136,11 +136,21 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         typeof submission.data.assigneeId==='string'&&typeof submission.data.failureId==='string')
         ticket={id:submission.id,version:submission.version,evidenceId:command.evidenceId,assigneeId:submission.data.assigneeId,
           failureId:submission.data.failureId,knownSaved:false};
-      await api(url,{signal,method,body:JSON.stringify(command)});
-      if(ticket)ticket={...ticket,knownSaved:true};
+      if(submission&&!ticket)throw new Error('This assignment or evidence could not be verified. Reload it before submitting.');
+      const receipt=await api<{record?:Correction}>(url,{signal,method,body:JSON.stringify(command)});
+      if(ticket){
+        const confirmed=receipt.record?.data&&findConfirmedCorrectionSubmission([receipt.record],ticket,projectId);
+        ticket={...ticket,knownSaved:!!confirmed&&confirmed.data.failureId===ticket.failureId};
+        // Hold a second write until the authorized read confirms this proof or allows deliberate retry.
+        setPending(ticket);
+      }
       const current=await api<{records:Correction[]}>('',{signal});
       if(!signal.aborted){
         managerTicket.current=undefined;
+        if(ticket){
+          reflectReadback(current.records,ticket,false,form);
+          return;
+        }
         setCorrections(current.records);form.reset();
         if(command.action==='reassign'){
           const id=url.slice(1);
@@ -151,8 +161,6 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
             setNotice(message);document.getElementById('construction-record-'+id)?.focus();
           }else setNotice('The handoff was recorded, but the current assignment could not be verified as unchanged.');
         }else setNotice(message);
-        if(ticket&&current.records.filter(row=>row.id===ticket?.id).length===1)
-          document.getElementById('construction-record-'+ticket.id)?.focus();
       }
     }catch(e){
       if(!signal.aborted){

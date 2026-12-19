@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'handoff'|'reopen'|'wrong-pass'|'stale-review'='lost') {
+async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'handoff'|'reopen'|'wrong-pass'|'stale-review'|'stale-proof'='lost') {
   const host='http://127.0.0.1:41987';
   const tenant='synthetic-permit-tenant';
   const routeBase='/api/modules/permit-warranty/projects/site-a/inspection-corrections';
@@ -44,7 +44,7 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
   const js=fixture.outputFiles.find(file=>file.path.endsWith('.js'))!.text;
   const css=fixture.outputFiles.find(file=>file.path.endsWith('.css'))!.text;
   type Correction={id:string;status:string;version:number;data:Record<string,string>};
-  let record:Correction|undefined, priorReview:Correction|undefined, staleVisit=false, failedReads=0, workerTries=0;
+  let record:Correction|undefined, priorReview:Correction|undefined, staleProof:Correction|undefined, staleVisit=false, failedReads=0, workerTries=0;
   type Actor='assigner'|'worker'|'reviewer'|'unassigned'|'viewer';
   const writes:{actor:Actor;body:unknown}[]=[];
   const rosters:Actor[]=[];
@@ -74,10 +74,12 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
         seen.push(actor);
         if(actor==='worker'&&failedReads>0){failedReads--;return route.abort('connectionreset');}
         if(!record||(!isManager&&actor!==record.data.assigneeId))return route.fulfill({json:{records:[],capabilities:{manager:isManager}}});
-        const visible=actor==='reviewer'&&record.status==='verified'?
+        const delayedProof=actor==='worker'&&staleProof;
+        if(delayedProof)staleProof=undefined;
+        const visible=delayedProof|| (actor==='reviewer'&&record.status==='verified'?
           delivery==='stale-review'?priorReview!:
-          delivery==='wrong-pass'?{...record,data:{...record.data,reinspectionId:'other-pass'}}:record:record;
-        return route.fulfill({json:{records:[{...visible,version:staleVisit?visible.version+1:visible.version,canSubmit:actor===record.data.assigneeId&&record.status==='assigned'}],capabilities:{manager:isManager}}});
+          delivery==='wrong-pass'?{...record,data:{...record.data,reinspectionId:'other-pass'}}:record:record);
+        return route.fulfill({json:{records:[{...visible,version:staleVisit?visible.version+1:visible.version,canSubmit:actor===visible.data.assigneeId&&visible.status==='assigned'}],capabilities:{manager:isManager}}});
       }
       const body=request.postDataJSON();
       writes.push({actor,body});
@@ -97,9 +99,10 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
           expect(body).toEqual({action:'submit',expectedVersion:1,evidenceId:'proof'});
           workerTries++;
           if(delivery==='untouched'&&workerTries===1){failedReads=2;return route.abort('connectionreset');}
+          if(delivery==='stale-proof')staleProof=record;
           record={...record,version:2,status:'submitted',data:{...record.data,evidenceId:'proof',submittedBy:'worker',submittedAt:'2026-12-11T18:00:00Z'}};
           if(delivery==='known'&&workerTries===1){failedReads=1;return route.fulfill({json:{record}});}
-          if(delivery==='untouched')return route.fulfill({json:{record}});
+          if(delivery==='untouched'||delivery==='stale-proof')return route.fulfill({json:{record}});
           failedReads=2;
           return route.abort('connectionreset');
         }
@@ -197,7 +200,11 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
     await expect(check).toBeEnabled();
     await expect(submit).toBeDisabled();
     expect(workerTries).toBe(1);
-    if(delivery==='known'){
+    if(delivery==='stale-proof'){
+      await expect(work.getByRole('status')).not.toContainText('Proof recorded for manager review.');
+      await expect(work.getByRole('status')).toContainText('Saved. Refresh unavailable');
+      await check.click();
+    }else if(delivery==='known'){
       await expect(work.getByRole('status')).toContainText('Saved. Refresh unavailable');
       await check.click();
     }else{
@@ -212,7 +219,7 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
       await expect(submit).toBeEnabled();
       expect(workerTries).toBe(1);
       await submit.click();
-      await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review.');
+      await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review. Confirmed from the saved assignment.');
     }else{
       await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review. Confirmed from the saved assignment.');
     }
@@ -270,3 +277,5 @@ test('reopen an assigned proof after an initial connection failure without any w
 
 test('verification does not accept a receipt for a different passing visit',async({browser})=>{await exercise(browser,'wrong-pass');});
 test('an unchanged verification readback does not claim success or allow repeat writes',async({browser})=>{await exercise(browser,'stale-review');});
+
+test('phone proof: a stale read after a successful save cannot confirm the wrong revision or repeat the write',async({browser})=>{await exercise(browser,'stale-proof');});
