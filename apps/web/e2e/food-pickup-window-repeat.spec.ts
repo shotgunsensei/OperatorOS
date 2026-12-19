@@ -8,6 +8,7 @@ test('390px Food Truck manager repeats a pickup window without saving until revi
   const stop={date:'2027-08-08',startTime:'11:00',version:2,status:'scheduled'};
   const writes:unknown[]=[];
   let reads=0;
+  const commandPaths:string[]=[];
   const bundle=await build({stdin:{resolveDir:resolve(import.meta.dirname,'../src/components/industry'),loader:'tsx',contents:`
     import { createRoot } from 'react-dom/client';
     import FoodTruckPickupCapacity from './FoodTruckPickupCapacity';
@@ -30,10 +31,14 @@ test('390px Food Truck manager repeats a pickup window without saving until revi
     const path=prefix+'/stops/synthetic-stop/stations/sample/pickup-plan';
     if(url.pathname===path&&request.method()==='GET'){
       reads++;
-      return route.fulfill({json:{status:'unplanned',stop,revision:0,plan:null}});
+      if(writes.length<2)return route.fulfill({json:{status:'unplanned',stop,revision:0,plan:null}});
+      return route.fulfill({json:{status:'reviewed',stop,revision:1,plan:{revision:1,stopVersion:2,date:stop.date,
+        timezone:'America/New_York',paused:false,reviewedAt:'2027-08-08T10:00:00Z',
+        slots:[{start:'11:30',end:'12:00',limit:12},{start:'12:00',end:'12:30',limit:reads===2?9:8}]}}});
     }
     if(url.pathname.startsWith(path+'/')&&request.method()==='PUT'){
-      writes.push(request.postDataJSON());return route.fulfill({status:201,json:{revision:1}});
+      commandPaths.push(url.pathname);
+      writes.push(request.postDataJSON());return route.fulfill({status:writes.length===1?201:200,json:{revision:writes.length===1?4:1}});
     }
     return route.fulfill({status:404,json:{error:'Unexpected fixture request'}});
   });
@@ -79,7 +84,21 @@ test('390px Food Truck manager repeats a pickup window without saving until revi
   expect(writes).toEqual([]);
   await first.getByLabel('From (local)').fill('11:30');
   await save.click();
-  await expect.poll(()=>writes.length).toBe(1);
-  expect(writes).toEqual([{stopVersion:2,date:stop.date,baseRevision:0,timezone:'America/New_York',paused:false,reviewed:true,slots:[
-    {start:'11:30',end:'12:00',limit:12},{start:'12:00',end:'12:30',limit:8}]}]);
+  await expect(page.getByRole('alert')).toContainText('Saved pickup revision did not match');
+  await expect(second.getByLabel('Planned pickup limit')).toHaveValue('8');
+  expect(reads).toBe(1);
+  await page.getByRole('button',{name:'Retry original pickup plan review'}).click();
+  await expect(page.getByRole('alert')).toContainText('Current pickup plan did not match');
+  await expect(second.getByLabel('Planned pickup limit')).toHaveValue('8');
+  await expect(page.getByText('12:00–12:30 · Planned limit 9')).toHaveCount(0);
+  expect(commandPaths).toHaveLength(2);
+  expect(commandPaths[0]).toBe(commandPaths[1]);
+  expect(writes[0]).toEqual({stopVersion:2,date:stop.date,baseRevision:0,timezone:'America/New_York',paused:false,reviewed:true,slots:[
+    {start:'11:30',end:'12:00',limit:12},{start:'12:00',end:'12:30',limit:8}]});
+  expect(writes[1]).toEqual(writes[0]);
+  await page.getByRole('button',{name:'Check saved pickup plan without resubmitting'}).click();
+  await expect(page.getByText('12:00–12:30 · Planned limit 8')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Retry original pickup plan review'})).toHaveCount(0);
+  expect(writes).toHaveLength(2);
+  expect(reads).toBe(3);
 });
