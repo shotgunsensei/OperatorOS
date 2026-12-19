@@ -19,6 +19,8 @@ const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const hash=(values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+const correctiveDigest=(completedSource:string,dueDate:string)=>
+ hash(['hoa-preventive-corrective-work-v1',completedSource,dueDate,'standard','reported']);
 const fields='due_on::text,unit_key,source_digest,work_key,recorded_at';
 const view=(r:Receipt)=>({dueOn:r.due_on,unitId:r.unit_key,sourceDigest:r.source_digest,
  workOrderId:r.work_key,recordedAt:r.recorded_at,initialState:'reported' as const});
@@ -86,7 +88,7 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
    plan.check_scope,plan.interval_days,plan.first_due,held?.review_due??null,held?.recorded_at.toISOString()??null]);
   const status=!unit?'unit-unavailable':plan.next_due!==dueOn?'occurrence-changed':
     dueOn>plan.today?'not-due':held&&held.review_due>plan.today?'internal-review-hold':'eligible';
-  const work=prior&&unit&&plan.unit_id===prior.unit_key?(await db.query<{status:string}>(`SELECT status FROM module_workflow_items
+  const work=prior&&unit&&plan.unit_id===prior.unit_key?(await db.query<{status:string;due_date:string|null}>(`SELECT status,data->>'dueDate' AS due_date FROM module_workflow_items
     WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type='industry_v1:maintenance'
     AND data->>'unitId'=$4 AND deleted_at IS NULL`,[actor.tenantId,prior.work_key,propertyModuleSlug,prior.unit_key])).rows[0]:undefined;
   return {plan,prior,digest,status,work};
@@ -175,7 +177,11 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
    return managed(actor,async db=>{
     const v=await inspect(db,actor,planId,dueOn);
     const basis=await completedBasis(db,actor,planId,dueOn,v);
-    return {status:v.status==='unit-unavailable'?'unit-unavailable':basis?'completion-verified':'completion-not-verified',
+    // The current native due date is a witness only if the existing receipt seals it
+    // together with this exact completed inspection. Ordinary orders cannot match.
+    const workDue=v.work?.due_date;
+    const correctionDue=basis&&workDue&&v.prior?.source_digest===correctiveDigest(basis.sourceDigest,workDue)?workDue:null;
+    return {correctionDue,status:v.status==='unit-unavailable'?'unit-unavailable':basis?'completion-verified':'completion-not-verified',
       dueOn,unitId:v.plan.unit_id,today:v.plan.today,completedAt:basis?.completedAt??null,observation:basis?.observation??null,
       sourceDigest:basis?.sourceDigest??null,
       receipt:v.prior?view(v.prior):null,workState:v.prior?(v.work?.status??'work-order-unavailable'):null,
@@ -188,7 +194,7 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     const v=await inspect(db,actor,planId,dueOn);
     const basis=await completedBasis(db,actor,planId,dueOn,v);
     if(!basis||basis.sourceDigest!==input.sourceDigest||!v.plan.unit_id)throw conflict();
-    const digest=hash(['hoa-preventive-corrective-work-v1',basis.sourceDigest,input.correctionDue,'standard','reported']);
+    const digest=correctiveDigest(basis.sourceDigest,input.correctionDue);
     if(v.prior){
      if(v.prior.source_digest!==digest||v.prior.unit_key!==v.plan.unit_id||!v.work)throw conflict();
      return {created:false,receipt:view(v.prior)};

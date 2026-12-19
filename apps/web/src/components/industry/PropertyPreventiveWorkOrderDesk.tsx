@@ -150,9 +150,9 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,u
  </section>;
 }
 
-type CompletedReview={status:string;dueOn:string;unitId:string|null;today:string;sourceDigest:string|null;completedAt:string|null;observation:string|null;receipt:Row|null;workState?:string|null;canCreate:boolean};
+type CompletedReview={correctionDue?:string|null;status:string;dueOn:string;unitId:string|null;today:string;sourceDigest:string|null;completedAt:string|null;observation:string|null;receipt:Row|null;workState?:string|null;canCreate:boolean};
 type CorrectionCommand={sourceDigest:string;correctionDue:string;correctionRequiredConfirmed:true};
-async function correctionReceiptDigest(command:CorrectionCommand){
+async function correctionReceiptDigest(command:Pick<CorrectionCommand,'sourceDigest'|'correctionDue'>){
  const payload=JSON.stringify(['hoa-preventive-corrective-work-v1',command.sourceDigest,command.correctionDue,'standard','reported']);
  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload));
  return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
@@ -167,7 +167,7 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[retry,setRetry]=useState<CorrectionCommand|null>(null);
  const workLabels:Record<string,string>={reported:'reported',assigned:'assigned',scheduled:'scheduled',
    awaiting_acceptance:'awaiting manager acceptance',accepted:'accepted'};
- const workLabel=receipt?.workState&&Object.hasOwn(workLabels,receipt.workState)?workLabels[receipt.workState]:null;
+ const workLabel=receipt?.verifiedCorrection&&receipt.workState&&Object.hasOwn(workLabels,receipt.workState)?workLabels[receipt.workState]:null;
  const active=useRef<AbortController|null>(null);
  const verifiedReceipt=(r:Row|null)=>r?.dueOn===dueOn&&r.unitId===unitId&&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(r.workOrderId)&&/^[a-f0-9]{64}$/.test(r.sourceDigest);
@@ -189,22 +189,26 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
    if(command){
     const r=body as Row;
     if(!verifiedReceipt(r)||r.sourceDigest!==expectedDigest)throw new Error('Unconfirmed corrective receipt');
-    setRetry(null);setReview(null);setReceipt(r);
+    setRetry(null);setReview(null);setReceipt({...r,verifiedCorrection:true});
    }else{
     const data=body as CompletedReview;
     if(data.status!=='completion-verified'||data.unitId!==unitId||data.dueOn!==dueOn||data.completedAt!==completedAt||data.observation!==observation||
        !data.sourceDigest||!/^[a-f0-9]{64}$/.test(data.sourceDigest)||!/^20\d\d-\d\d-\d\d$/.test(data.today))throw 409;
     if(data.receipt){
      if(!verifiedReceipt(data.receipt)||data.canCreate)throw 409;
+     const witness=data.correctionDue;
+     const verifiedCorrection=Boolean(typeof witness==='string'&&/^20\d\d-\d\d-\d\d$/.test(witness)&&globalThis.crypto?.subtle&&
+       data.receipt.sourceDigest===await correctionReceiptDigest({sourceDigest:data.sourceDigest,correctionDue:witness}));
+     if(c.signal.aborted)return;
+     if(getActiveTenantId()!==tenantId)throw 403;
      if(expected){
       if(data.receipt.workOrderId!==expected.workOrderId||data.receipt.sourceDigest!==expected.sourceDigest||
-         data.sourceDigest!==data.receipt.sourceDigest||
-         !data.workState||!Object.hasOwn(workLabels,data.workState)||!onOpenOrder)throw 409;
+         !verifiedCorrection||!data.workState||!Object.hasOwn(workLabels,data.workState)||!onOpenOrder)throw 409;
       onOpenOrder({workOrderId:data.receipt.workOrderId,unitId});
       return;
      }
      setReceipt({...data.receipt,workState:data.workState??'work-order-unavailable',
-      verifiedCorrection:data.sourceDigest===data.receipt.sourceDigest});setReview(null);
+      verifiedCorrection});setReview(null);
     }else if(data.canCreate&&!expected){setReview(data);setReceipt(null);}
     else throw 409;
    }
@@ -231,8 +235,9 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
  return <section aria-label="Corrective work from completed inspection" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   {busy&&<p role="status">Checking the exact inspection…</p>}{error&&<p role="alert">{error}</p>}
   {receipt&&<div role="status">
-    <p>An internal order is recorded for this exact inspection: {receipt.workOrderId}. This review does not dispatch work.</p>
-    {workLabel?<p>Current native work status: {workLabel}.</p>:receipt.workState?
+    {receipt.verifiedCorrection?<p>An internal order is recorded for this exact inspection: {receipt.workOrderId}. This review does not dispatch work.</p>:
+      <p>An order receipt exists, but it is not verified as this inspection’s corrective order.</p>}
+    {workLabel?<p>Current native work status: {workLabel}.</p>:receipt.workState==='work-order-unavailable'?
       <p>The original receipt is retained, but its native work status is unavailable.</p>:null}
   </div>}
   {receipt?.verifiedCorrection&&workLabel&&onOpenOrder&&<button type="button" disabled={busy}

@@ -241,6 +241,7 @@ test('signed preventive action creates one ordinary internal work order with exa
     const existingCorrectionPath=path+'?basis=completed-correction';
     const existingCorrective=await api.inject({method:'GET',url:existingCorrectionPath,headers:signed(manager)});
     assert.equal(existingCorrective.json().canCreate,false);
+    assert.equal(existingCorrective.json().correctionDue,null);
     assert.deepEqual(existingCorrective.json().receipt,receipt);
     assert.equal((await api.inject({method:'PUT',url:existingCorrectionPath,headers:signed(manager),payload:{
       sourceDigest:existingCorrective.json().sourceDigest,correctionDue:followUpOn,correctionRequiredConfirmed:true,
@@ -309,6 +310,15 @@ test('signed preventive action creates one ordinary internal work order with exa
     const acceptedCorrection=(await correction('GET',manager)).json();
     assert.deepEqual(acceptedCorrection.receipt,correctiveReceipt);
     assert.equal(acceptedCorrection.workState,'accepted');
+    assert.equal(acceptedCorrection.correctionDue,followUpOn);
+    await databasePool.query("UPDATE module_workflow_items SET data=jsonb_set(data,'{dueDate}',to_jsonb($3::text)) WHERE tenant_id=$1 AND id=$2",
+      [tenant,workId,days(5)]);
+    const changedCorrection=(await correction('GET',manager)).json();
+    assert.deepEqual(changedCorrection.receipt,correctiveReceipt);
+    assert.equal(changedCorrection.correctionDue,null);
+    assert.equal(changedCorrection.canCreate,false);
+    await databasePool.query("UPDATE module_workflow_items SET data=jsonb_set(data,'{dueDate}',to_jsonb($3::text)) WHERE tenant_id=$1 AND id=$2",
+      [tenant,workId,followUpOn]);
     assert.equal((await call('GET','',manager)).json().plans.find((row:{id:string})=>row.id===correctivePlan).nextDue,days(13));
     const oldCompletion=(await call('GET','/'+correctivePlan+'/completions',manager)).json().checks[0];
     assert.equal(oldCompletion.observation,observation);
