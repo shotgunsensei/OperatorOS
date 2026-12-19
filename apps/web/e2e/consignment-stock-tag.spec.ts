@@ -1226,6 +1226,16 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await expect(tagSearch).toBeFocused();
  await agenda.getByRole('button',{name:'Open exact receiving issue BATCH-PHONE-B'}).click();
  await expect(exact.getByText('Original handoff SYNTH-HANDOFF-PHONE · Current stock version 1')).toBeVisible();
+ const finding=agenda.getByRole('combobox',{name:'Physical finding'});
+ await finding.selectOption('tag_mismatch',{timeout:3500});
+ await expect(exact).toHaveCount(0);
+ await expect(agenda.getByRole('button',{name:/Open exact receiving issue/})).toHaveCount(0);
+ await expect(agenda.getByText('No open receiving issues match these filters.')).toBeVisible();
+ await finding.selectOption('damaged');
+ await expect(agenda.getByText('1 matching receiving issue in loaded records.')).toBeVisible();
+ await expect(agenda.getByLabel('Receiving issue status')).toHaveValue('retained');
+ await expect(exact).toHaveCount(0);
+ await agenda.getByRole('button',{name:'Open exact receiving issue BATCH-PHONE-B'}).click();
  await exact.getByText('Resolve BATCH-PHONE-B for the floor',{exact:true}).click();
  await expect(exact.getByText(/Left in receiving · Condition still unresolved · SYNTH-KEEP-PHONE/)).toBeVisible();
  expect(rows).toEqual(beforeOpeningIssue);
