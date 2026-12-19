@@ -1,3 +1,8 @@
+## 2026-12-19 - Confirm the exact HOA advisory poll before reporting success
+
+- HOA-17: Nonbinding poll creation, response and closure verify the same immutable question and choices across the write receipt and current private server read. Once acknowledged, an unclear readback can be checked again without writing a second time. No ballot choice disclosure, API/schema change, notice, or release.
+- Cloud local: three receipt tests and four native proof contract tests passed using `node --import tsx --test apps/web/test/property-advisory-poll-proof.test.ts scripts/parity/industry-native-proof.test.mjs`; scoped zero-warning ESLint, web TypeScript and diff checks passed. Added a 390px stale-read fixture; local Chromium unavailable. Hosted gate and new phone fixture execution are separate pending evidence.
+
 ## 2026-12-18 - Find the exact HOA vendor closeout without losing invoice work
 
 - The manager can search loaded private closeouts by exact quote, invoice, work or closeout reference, then narrow by state. Duplicate quote references identify the work assignment. Search does not open or write a record, and a currently open invoice draft remains visible. A detail read must match both the chosen closeout and its work assignment.

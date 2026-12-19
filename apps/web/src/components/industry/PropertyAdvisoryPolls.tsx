@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {matchesAdvisoryRead,matchesAdvisoryWrite,type AdvisoryProof} from './property-advisory-poll-proof';
 
 const root='/api/modules/hoa-property-management/advisory-polls';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
@@ -13,7 +14,7 @@ type Poll={id:string;question:string;choices:Choice[];status:'open'|'closed';clo
   result:{suppressed:boolean;counts:Array<{choiceId:string;count:number}>|null}|null};
 type Snapshot={poll:Poll;canVote:boolean;canClose:boolean;submitted:boolean};
 type Directory={polls:Poll[];officers:Array<{id:string;name:string}>};
-type Draft={id:string;path:string;body:unknown;kind:'open'|'respond'|'close'};
+type Draft=AdvisoryProof & {path:string;body:unknown;writeVerified?:boolean};
 const errors:Record<number,string>={400:'Check the choices and select at least five different eligible officers.',
   401:'Sign in again.',403:'Current eligible HOA officer access is required.',404:'This advisory poll is not available.',
   409:'The poll is closed, the response already exists, or eligibility changed. Reload before trying again.'};
@@ -53,8 +54,9 @@ function Desk({tenantId}:{tenantId:string}){
         if(cause instanceof PollError&&[401,403].includes(cause.status)){
           setOverview(null);setSnapshot(null);setCreating(false);setChoices(['','']);setSelected([]);setRetry(null);pending.current=null;
         }
-        if(cause instanceof PollError&&[404,409].includes(cause.status))setSnapshot(null);
-        setError(cause instanceof PollError?cause.message:'Could not confirm the operation. Retry exactly the same request.');
+        if(cause instanceof PollError&&[404,409].includes(cause.status)&&!pending.current?.writeVerified)setSnapshot(null);
+        setError(pending.current?.writeVerified?'The save was acknowledged, but the exact poll state is not confirmed. Check the saved operation without sending it again.':
+          cause instanceof PollError?cause.message:'Could not confirm the operation. Retry exactly the same request.');
       }
     }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
   },[]);
@@ -66,6 +68,7 @@ function Desk({tenantId}:{tenantId:string}){
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal){
     const data=await request<Snapshot>(tenantId,ref(id),signal);
+    if(data?.poll?.id!==id)throw new Error('Selected advisory poll mismatch');
     if(!signal.aborted)setSnapshot(data);
   }
   function choose(id:string){
@@ -75,18 +78,29 @@ function Desk({tenantId}:{tenantId:string}){
   function send(draft:Draft){
     pending.current=draft;
     void run(async signal=>{
-      try{await request(tenantId,draft.path,signal,draft.body);}
-      catch(cause){
+      let candidate=draft;
+      let updated:Snapshot;
+      try{
+        if(!candidate.writeVerified){
+          const receipt=await request<unknown>(tenantId,draft.path,signal,draft.body);
+          if(!matchesAdvisoryWrite(draft,receipt))throw new Error('Advisory receipt mismatch');
+          candidate={...draft,writeVerified:true};
+        }
+        updated=await request<Snapshot>(tenantId,ref(draft.id),signal);
+        if(!matchesAdvisoryRead(draft,updated))throw new Error('Advisory snapshot mismatch');
+      }catch(cause){
         if(!signal.aborted){
-          if(cause instanceof PollError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(null);}
-          else setRetry(draft);
+          const definitive=cause instanceof PollError&&([401,403].includes(cause.status)||
+            (!candidate.writeVerified&&[400,404,409].includes(cause.status)));
+          if(definitive){pending.current=null;setRetry(null);}
+          else{pending.current=candidate;setRetry(candidate);}
         }
         throw cause;
       }
       if(signal.aborted)return;
-      pending.current=null;setRetry(null);setCreating(false);setSnapshot(null);setSelected([]);setChoices(['','']);
+      pending.current=null;setRetry(null);setCreating(false);setSnapshot(updated);setSelected([]);setChoices(['','']);
       setStatus(({open:'Advisory poll opened with its eligible officer roster frozen.',respond:'Advisory response recorded.',close:'Advisory poll closed.'})[draft.kind]);
-      await read(draft.id,signal);await load(signal);
+      await load(signal);
     });
   }
   function open(event:FormEvent<HTMLFormElement>){
@@ -94,24 +108,26 @@ function Desk({tenantId}:{tenantId:string}){
     const fields=new FormData(event.currentTarget);
     if(fields.get('advisory')!=='on')return;
     const id=crypto.randomUUID();
-    send({id,path:ref(id),kind:'open',body:{question:String(fields.get('question')??'').trim(),
-      choices:choices.map(label=>({id:crypto.randomUUID(),label:label.trim()})),officerIds:[...selected],advisoryOnlyConfirmed:true}});
+    const question=String(fields.get('question')??'').trim();
+    const options=choices.map(label=>({id:crypto.randomUUID(),label:label.trim()}));
+    send({id,path:ref(id),kind:'open',question,choices:options,
+      body:{question,choices:options,officerIds:[...selected],advisoryOnlyConfirmed:true}});
   }
   function respond(event:FormEvent<HTMLFormElement>,poll:Poll){
     event.preventDefault();if(pending.current||!snapshot?.canVote)return;
     const id=poll.id,choiceId=String(new FormData(event.currentTarget).get('choice')??'');
-    if(choiceId)send({id,path:ref(id)+'/ballot',kind:'respond',body:{choiceId}});
+    if(choiceId)send({id,question:poll.question,choices:poll.choices,path:ref(id)+'/ballot',kind:'respond',body:{choiceId}});
   }
   function close(event:FormEvent<HTMLFormElement>,poll:Poll){
     event.preventDefault();if(pending.current||!snapshot?.canClose||new FormData(event.currentTarget).get('close')!=='on')return;
-    send({id:poll.id,path:ref(poll.id)+'/close',kind:'close',body:{advisoryOnlyConfirmed:true}});
+    send({id:poll.id,question:poll.question,choices:poll.choices,path:ref(poll.id)+'/close',kind:'close',body:{advisoryOnlyConfirmed:true}});
   }
   const locked=busy||Boolean(retry),poll=snapshot?.poll;
   return <section aria-label="Internal nonbinding advisory polls" style={card}>
     <h2 style={{margin:0}}>Nonbinding board input</h2>
     <p>Internal officer views only. Not an election, proxy vote, binding decision or secret-ballot system. No messages are sent.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
-    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>send(retry)}>Retry the same advisory operation</button>}
+    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>send(retry)}>{retry.writeVerified?'Check the saved advisory operation':'Retry the same advisory operation'}</button>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload advisory polls</button>
     <button type="button" style={buttonStyles.secondary} disabled={locked||!overview}
       onClick={()=>{setSnapshot(null);setSelected([]);setChoices(['','']);setCreating(true);}}>Create advisory poll</button>
