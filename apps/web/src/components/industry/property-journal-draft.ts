@@ -3,13 +3,23 @@ function cents(value:string){
  if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(value))return null;
  const [whole,middle='']=value.split('.');const n=Number(whole)*100+Number(middle.padEnd(2,'0'));return n>0?n:null;
 }
-export function checkJournalDraft(debit:DraftLine,credit:DraftLine){
- if(!['operating','reserve'].includes(debit.fund)||debit.fund!==credit.fund)return {ok:false,error:'Use the same operating or reserve fund for both sides.'} as const;
- const names=[debit.label.trim(),credit.label.trim()];
- if(names.some(x=>!x||x.length>60||/[\x00-\x1f\x7f]/.test(x))||names[0].toLowerCase()===names[1].toLowerCase())
-  return {ok:false,error:'Enter two distinct account labels.'} as const;
- const a=cents(debit.amount.trim()),b=cents(credit.amount.trim());
- if(a===null||b===null)return {ok:false,error:'Both amounts must be positive USD with at most two decimals.'} as const;
+export const MAX_JOURNAL_LINES=4;
+export function checkSplitJournalDraft(debit:readonly DraftLine[],credit:readonly DraftLine[]){
+ if(!debit.length||!credit.length||debit.length>MAX_JOURNAL_LINES||credit.length>MAX_JOURNAL_LINES)
+  return {ok:false,error:'Enter one to four lines on each side.'} as const;
+ const lines=[...debit,...credit], fund=debit[0].fund;
+ if(!['operating','reserve'].includes(fund)||lines.some(line=>line.fund!==fund))
+  return {ok:false,error:'Use the same operating or reserve fund for every line.'} as const;
+ const names=lines.map(line=>line.label.trim().normalize('NFKC').replace(/ +/g,' ').toLowerCase());
+ if(names.some((name,i)=>!name||lines[i].label.length>60||/[\x00-\x1f\x7f]/.test(lines[i].label))||new Set(names).size!==names.length)
+  return {ok:false,error:'Enter a distinct account label for every line. Combine amounts for the same account.'} as const;
+ const amounts=lines.map(line=>cents(line.amount.trim()));
+ if(amounts.some(amount=>amount===null))return {ok:false,error:'All amounts must be positive USD with at most two decimals.'} as const;
+ const sum=(values:typeof amounts)=>values.reduce<number>((total,value)=>total+(value??0),0);
+ const a=sum(amounts.slice(0,debit.length)),b=sum(amounts.slice(debit.length));
  if(a!==b)return {ok:false,error:'Debits and credits differ by '+Math.abs(a-b)+' cents.'} as const;
- return {ok:true,fund:debit.fund,amountCents:a} as const;
+ return {ok:true,fund,amountCents:a} as const;
+}
+export function checkJournalDraft(debit:DraftLine,credit:DraftLine){
+ return checkSplitJournalDraft([debit],[credit]);
 }
