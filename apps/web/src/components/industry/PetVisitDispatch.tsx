@@ -3,6 +3,7 @@
 import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {verifiesPetDispatchOpening} from './pet-dispatch-opening-receipt';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -101,10 +102,9 @@ export function PetDispatchFromVisit({row,store,ready}:{row:Row;store:Store;read
     if(!['late','missed'].includes(incident)||!note||note.length>300)return;
     pending.current=true;
     try{
-      const saved=await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
-        data:{visitId:row.id,expectedVisitVersion:row.version,incident,incidentNote:note}});
-      if(saved.tenantId!==row.tenantId||saved.kind!=='visit_dispatch'||saved.status!=='open'||
-        saved.data.visitId!==row.id||saved.data.originalBookingVersion!==row.version||saved.data.incident!==incident)throw new Error();
+      await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
+        data:{visitId:row.id,expectedVisitVersion:row.version,incident,incidentNote:note}},
+      saved=>verifiesPetDispatchOpening(saved,row,incident,note));
       if(getActiveTenantId()===row.tenantId)setResult('recorded');
     }catch{
       if(getActiveTenantId()===row.tenantId)setResult('unconfirmed');
@@ -178,7 +178,8 @@ function PetVisitDispatch({store,canWrite,ready},ref){
     if(!['late','missed'].includes(incident)||!note||note.length>300)return;
     try {
       await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
-        data:{visitId:selected.id,expectedVisitVersion:selected.version,incident,incidentNote:note}});
+        data:{visitId:selected.id,expectedVisitVersion:selected.version,incident,incidentNote:note}},
+      saved=>verifiesPetDispatchOpening(saved,selected,incident,note));
       setSelection('');setAdding(false);
     } catch { /* Keep the workspace error visible; do not replay. */ }
   }

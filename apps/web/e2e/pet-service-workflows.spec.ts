@@ -26,7 +26,7 @@ function fixtureEligibilityThrough(url:URL,start:string){
   return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
 }
 
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'|'wrong_intent'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean; timeOffWrongWorker?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'|'wrong_intent'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean; timeOffWrongWorker?:boolean; dispatchOpeningWrongNote?:boolean}){
  let wrongReconciliation=session?.reconciliationWrongPackageOnce;
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
@@ -252,6 +252,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
          {date:'2027-03-14',startsAtUtc:'2027-03-14T14:00:00.000Z'},
        ]);
      }
+     if(body.kind==='visit_dispatch'&&session?.dispatchOpeningWrongNote)
+       return r.fulfill({status:201,json:{...saved,data:{...saved.data,incidentNote:'Unrelated incident note'}}});
      if(body.kind==='visit_time_export_review'&&session?.timeSnapshotFault==='after_commit')return r.abort();
      if(body.kind==='visit_time_export_review'&&session?.timeSnapshotFault==='wrong_intent')return r.fulfill({status:201,json:{
        ...saved,id:'unrelated-time-receipt',data:{...saved.data,reviewIntentId:'unrelated-intent',snapshotJson:JSON.stringify([[body.data.from,1,5940000,0]])},
@@ -2729,6 +2731,34 @@ test('Pet manager opens an exact agenda dispatch incident without changing the v
   expect(records.find(row=>row.id==='target')).toMatchObject({status:'booked',version:1});
   expect(await target.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   await expect(page.getByRole('article',{name:'Unassigned decoy'}).getByRole('button',{name:'Report late or missed visit'})).toHaveCount(0);
+});
+
+for(const path of ['agenda','dispatch'] as const)test('Pet '+path+' rejects a wrong dispatch-opening receipt on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-10';
+  const records=[row('q1','worker_qualification','Synthetic technician','qualified',{workerId:'worker-q1',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'}),
+    row('target','service_booking','Exact dispatch visit','booked',{date,startTime:'10:00',duration:30,staff:'Synthetic technician',workerQualificationId:'q1'})];
+  const writes:unknown[]=[];
+  page.on('request',r=>{if(r.method()==='POST'&&r.postDataJSON()?.kind==='visit_dispatch')writes.push(r.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true,dispatchOpeningWrongNote:true});
+  await page.getByLabel('Agenda date').fill(date);
+  if(path==='agenda')await page.getByRole('button',{name:'Report late or missed visit'}).click();
+  else {
+    await page.getByText('Visit dispatch',{exact:true}).click();
+    await page.getByRole('button',{name:'Report coverage issue'}).click();
+  }
+  const report=page.getByRole('form',{name:path==='agenda'?'Report dispatch for this exact visit':'Report visit dispatch incident'});
+  if(path==='dispatch')await report.getByLabel('Affected visit').selectOption({label:'2027-06-10 10:00 · Exact dispatch visit · Synthetic technician'});
+  await report.getByLabel('Private incident note').fill('Confirm this exact missed handoff.');
+  await report.getByRole('button',{name:'Open dispatch incident'}).click();
+  if(path==='agenda')await expect(page.getByRole('alert').filter({hasText:'Could not confirm this dispatch report'})).toBeVisible();
+  else {
+    await expect(report.getByLabel('Private incident note')).toHaveValue('Confirm this exact missed handoff.');
+    await expect(report.getByRole('button',{name:'Open dispatch incident'})).toBeDisabled();
+  }
+  await expect(page.getByText('Dispatch incident recorded for this visit.',{exact:false})).toHaveCount(0);
+  expect(writes).toHaveLength(1);
+  expect(records.find(row=>row.id==='target')).toMatchObject({status:'booked',version:1});
 });
 
 test('Pet manager saves and downloads minimal verified-time evidence on a phone',async({page})=>{
