@@ -16,6 +16,12 @@ for (const width of [1440,390]) test(`guided setup saves real business configura
   await wizard.getByLabel('What should callers know?',{exact:true}).fill('We handle property maintenance. Open weekdays 9 to 5. Take a message for appointments.');
   await wizard.getByRole('button',{name:'Save and choose a number'}).click();
   await expect(wizard.getByRole('heading',{name:'2. Choose your business number'})).toBeVisible();
+  await expect(wizard.getByRole('heading',{name:'2. Choose your business number'})).toBeFocused();
+  await wizard.getByRole('button',{name:'Back to your business'}).click();
+  await expect(wizard.getByRole('heading',{name:'1. Tell your receptionist about your business'})).toBeFocused();
+  await expect(wizard.getByLabel('Business name',{exact:true})).toHaveValue('Synthetic Harbor Services');
+  await wizard.getByRole('button',{name:'Save and choose a number'}).click();
+  await expect(wizard.getByRole('heading',{name:'2. Choose your business number'})).toBeFocused();
   await expect(wizard).toContainText('Your first local number is included');
   await expect(wizard).toContainText('$5.00/month each');
   mkdirSync(artifacts,{recursive:true}); await wizard.screenshot({path:resolve(artifacts,`guided-number-pricing-${width}.png`)});
@@ -52,7 +58,9 @@ test('synthetic billing return restores the selected number, waits for settlemen
   await wizard.getByLabel('Business name',{exact:true}).fill('Synthetic Test Business');await wizard.getByLabel('What should callers know?',{exact:true}).fill('Take messages for our team.');
   await wizard.getByRole('button',{name:'Save and choose a number'}).click();await wizard.getByRole('button',{name:'Find numbers'}).click();
   await wizard.getByRole('button',{name:'Choose this number'}).click();await wizard.getByRole('checkbox').check();await wizard.getByRole('button',{name:'Continue to secure billing'}).click();
-  await expect(wizard).toContainText('Waiting for payment confirmation');await page.reload();await expect(wizard).toContainText(number.phoneE164);
+  await expect(wizard).toContainText('Waiting for payment confirmation');
+  await expect(wizard.getByRole('heading',{name:'3. Start answering calls'})).toBeFocused();
+  await page.reload();await expect(wizard).toContainText(number.phoneE164);
   await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toHaveCount(0);paid=true;
   await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toBeVisible({timeout:20000});
   await wizard.getByRole('button',{name:'Turn on my receptionist'}).click();await expect(wizard.getByRole('link',{name:'Call your receptionist'})).toHaveAttribute('href',`tel:${number.phoneE164}`);

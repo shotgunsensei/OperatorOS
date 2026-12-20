@@ -51,6 +51,8 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const [business, setBusiness] = useState({ businessName: profile?.businessName || '', businessDescription: profile?.businessDescription || '', greeting: profile?.greeting || '' });
   const [flowId, setFlowId] = useState(flows.length === 1 ? String(flows[0].id) : '');
   const [step, setStep] = useState(1);
+  const previousReadyStep = useRef<number | null>(null);
+  const stepHeading = useRef<HTMLHeadingElement>(null);
   const [order, setOrder] = useState<Row | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState('');
@@ -96,6 +98,12 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     setLoaded(true);
   }, []);
   useEffect(() => { void loadOrder().catch(e => { setError(message(e)); setLoaded(true); }); }, [loadOrder]);
+  useEffect(() => {
+    if (!loaded) return;
+    const previous = previousReadyStep.current;
+    previousReadyStep.current = step;
+    if (previous !== null && previous !== step) stepHeading.current?.focus();
+  }, [loaded, step]);
 
   async function run(label: string, work: () => Promise<void>) {
     if (lock.current || !canAdmin) return;
@@ -185,7 +193,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     {error && <div role="alert" className={styles.error}>{error}</div>}
     {notice && <div role="status" className={styles.notice}>{notice}</div>}
     {!loaded ? <p role="status">Loading your saved setup…</p> : step === 1 ? <form className={styles.panel} onSubmit={e => { e.preventDefault(); void run('Saving your receptionist', saveReceptionist); }}>
-      <h3>1. Tell your receptionist about your business</h3>
+      <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>1. Tell your receptionist about your business</h3>
       <p className={styles.muted}>We choose the voice and prepare the instructions. New businesses get a follow-up workflow automatically; existing workflows stay available.</p>
       <div className={styles.fields}>
         {profiles.length > 1 && <label className={styles.field}>Receptionist to configure<select required value={profileId} onChange={e => { const p = profiles.find(item => item.id === e.target.value); setProfileId(e.target.value); setBusiness({ businessName: p?.businessName || '', businessDescription: p?.businessDescription || '', greeting: p?.greeting || '' }); }}><option value="">Choose a receptionist</option>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
@@ -197,7 +205,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       <CallCommandRehearsal businessName={business.businessName} draftGreeting={business.greeting} />
       <div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !business.businessName.trim() || !business.businessDescription.trim()}><Sparkles size={18}/>{busy || 'Save and choose a number'}</button></div>
     </form> : step === 2 ? <section className={styles.panel}>
-      <h3>2. Choose your business number</h3>
+      <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>2. Choose your business number</h3>
       <div className={styles.price}><strong>{amount === null ? 'Pricing unavailable' : amount === 0 ? 'Your first local number is included' : `${money(amount)} / month`}</strong><p className={styles.muted}>Additional local numbers: {prices ? money(prices.additionalLocalMonthlyCents) : 'unavailable'}/month each. Toll-free numbers: {prices ? money(prices.tollFreeMonthlyCents) : 'unavailable'}/month each. Your CallCommand subscription and call usage are separate.</p></div>
       <form className={`${styles.search} ${styles.actions}`} onSubmit={e => { e.preventDefault(); void run('Finding numbers', searchNumbers); }}>
         <label className={styles.field}>Number type<select value={search.numberType} disabled={!!busy} onChange={e => editSearch({ ...search, numberType: e.target.value === 'toll_free' ? 'toll_free' : 'local' })}><option value="local">US local number</option><option value="toll_free">US toll-free number</option></select></label>
@@ -213,7 +221,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       {selected && amount !== null && <><label className={styles.check}><input type="checkbox" checked={accepted} disabled={!canAdmin || !!busy || quote === null} onChange={e => setApprovedQuote(e.target.checked ? quote : null)}/><span>I approve {amount === 0 ? 'the included number' : `${money(amount)} per month for this number`} through OperatorOS billing. Any existing CallCommand subscription and call-usage charges remain separate. Availability is confirmed when the number is connected.</span></label><div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !accepted} onClick={() => void run('Connecting your number', buyNumber)}>{busy || (amount === 0 ? 'Connect my included number' : 'Continue to secure billing')}</button></div></>}
       <div className={styles.actions}><button className={styles.secondary} onClick={() => { clearInventory(); setStep(1); }} disabled={!!busy}>Back to your business</button></div>
     </section> : <section className={styles.panel}>
-      <h3>3. {live ? 'Your receptionist is answering' : 'Start answering calls'}</h3>
+      <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>3. {live ? 'Your receptionist is answering' : 'Start answering calls'}</h3>
       {order && <p className={styles.price}><strong>{order.phone}</strong><br/><span className={styles.muted}>{Number(order.monthlyAmountCents) === 0 ? 'Included local number' : `${money(Number(order.monthlyAmountCents))} / month through OperatorOS`}</span></p>}
       <ul className={styles.checks}>{[
         [!!profileId, 'Business receptionist saved'], [!!channel, 'Phone number connected'], [!!billingReady, 'Number subscription confirmed'],
