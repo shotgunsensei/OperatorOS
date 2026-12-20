@@ -7,15 +7,11 @@ import ConsignmentCloseCoverage from './ConsignmentCloseCoverage';
 import ConsignmentPayoutException from './ConsignmentPayoutException';
 import ConsignmentPayoutSubset from './ConsignmentPayoutSubset';
 import ConsignmentDocumentPreview from './ConsignmentDocumentPreview';
+import {matchesPayableProof,payableSourceKinds as kinds,type PayableProof as Proof} from './consignment-payable-proof-receipt';
 import ConsignmentSettlementWitnesses,{type GoToWorksheet} from './ConsignmentSettlementWitnesses';
 
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}), style={...cardStyle,padding:space.md,minWidth:0,display:'grid',gap:space.sm};
-type Archive={id:string;month:string;consignorTitle:string;openingCents:number|null;salePayableCents:number|null;recordedPaidCents:number|null;
-  recordedReturnCents:number|null;adjustmentCents:number|null;closingCents:number|null;sourceDigest:string|null;};
-type Line={id:string;sourceType:string;kind:'sale'|'paid'|'refund'|'adjustment';on:string;scope:'opening'|'movement';signedCents:number};
-type Proof={archive:Archive;proof:{verified:boolean;reason:string|null;basis:{kind:string;id?:string}|null;totalSources:number;nextOffset:number|null;lines:Line[]}};
 const money=(n:number|null)=>n===null?'Not recorded':usd.format(n/100);
-const kinds={sale:'Sale payable',paid:'Recorded external payout',refund:'Recorded reversal',adjustment:'Signed correction'};
 export default function ConsignmentPayableProof({tenantId,statements,onOpenWorksheet}:{tenantId:string;statements:IndustryRecord[];onOpenWorksheet:GoToWorksheet}){
   const [selected,setSelected]=useState('');
   const [result,setResult]=useState<Proof>();
@@ -24,11 +20,14 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
   const [offset,setOffset]=useState(0);
   const active=useRef<AbortController|null>(null);
   useEffect(()=>()=>active.current?.abort(),[]);
-  async function check(id:string,page:number){
+  const archives=statements.filter(row=>row.tenantId===tenantId&&row.kind==='period_statement'&&row.status==='closed');
+  async function check(id:string,page:number,previous?:Proof){
     active.current?.abort();
     const ctl=new AbortController();active.current=ctl;
     setError('');setResult(undefined);setWorking(true);
     try{
+      const pins=archives.filter(row=>row.id===id);
+      if(pins.length!==1)throw new Error('Select one exact archive in this shop before opening proof.');
       if(getActiveTenantId()!==tenantId)throw new Error('Reselect this shop before opening its payable proof.');
       const res=await fetch('/api/modules/consignment/industry-operations/payable-proof/'+encodeURIComponent(id)+'?offset='+page,{
         headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',signal:ctl.signal,
@@ -37,6 +36,8 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
       if(ctl.signal.aborted)return;
       if(getActiveTenantId()!==tenantId)throw new Error('The shop changed. Reopen the proof.');
       if(!res.ok)throw new Error(typeof json.error==='string'?json.error:'Could not open the archived payable proof.');
+      if(!matchesPayableProof(json,pins[0],page,previous))
+        throw new Error('The proof did not match this archived statement or source page. No totals or lines were shown.');
       setOffset(page);setResult(json);
     }catch(e){if(!ctl.signal.aborted)setError(e instanceof Error?e.message:'Could not open the archived payable proof.');}
     finally{if(!ctl.signal.aborted)setWorking(false);}
@@ -49,7 +50,7 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
       <label>Archived statement <select value={selected} onChange={e=>{setSelected(e.target.value);setResult(undefined);setError('');}}
         disabled={working} required>
         <option value="">Choose a closed month</option>
-        {statements.map(row=><option key={row.id} value={row.id}>{String(row.data.month)} · {String(row.data.consignorTitle??'Consignor')}</option>)}
+        {archives.map(row=><option key={row.id} value={row.id}>{String(row.data.month)} · {String(row.data.consignorTitle??'Consignor')}</option>)}
       </select></label>
       <button disabled={!selected||working} style={buttonStyles.primary}>Verify archived sources</button>
     </form>
@@ -88,9 +89,9 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
           <p>{line.sourceType==='stock_item'?'Stock record':'Correction record'} {line.id}</p>
         </details>)}
         <div>
-          {offset>0&&<button style={buttonStyles.secondary} onClick={()=>void check(selected,Math.max(0,offset-50))}>Previous sources</button>}{' '}
+          {offset>0&&<button style={buttonStyles.secondary} onClick={()=>void check(selected,Math.max(0,offset-50),result)}>Previous sources</button>}{' '}
           {result.proof.nextOffset!==null&&<button style={buttonStyles.secondary}
-            onClick={()=>void check(selected,result.proof.nextOffset??0)}>Next sources</button>}
+            onClick={()=>void check(selected,result.proof.nextOffset??0,result)}>Next sources</button>}
         </div>
       </section>}
     </>}
