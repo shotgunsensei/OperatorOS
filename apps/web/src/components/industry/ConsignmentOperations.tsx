@@ -22,7 +22,7 @@ import ConsignmentCashShift from './ConsignmentCashShift';
 import ConsignmentCheckoutTagScanner from './ConsignmentCheckoutTagScanner';
 import ConsignmentStoreCredit from './ConsignmentStoreCredit';
 import ConsignmentDrawerReview from './ConsignmentDrawerReview';
-import { useIndustryRecords } from './useIndustryRecords';
+import { useIndustryRecords,type IndustryRecord } from './useIndustryRecords';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
@@ -59,6 +59,34 @@ function receiptLines(value:unknown):Array<{id:string;title:string;sku:string;pr
       !Number.isSafeInteger(row.proceedsCents)||row.proceedsCents<=0))return [];
     return rows;
   }catch{return [];}
+}
+
+function matchesCheckoutReceipt(saved:IndustryRecord,attempt:CheckoutRecoveryAttempt,basket:IndustryRecord[]){
+  const {data}=saved, original=attempt.data;
+  if(saved.tenantId!==attempt.tenantId||saved.kind!=='recorded_cart'||saved.status!=='recorded'||saved.version!==1||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(saved.id)||
+    data.tenderReference!==original.tenderReference||data.tenderMethod!==original.tenderMethod||data.recordedOn!==original.recordedOn||
+    data.externalTaxCents!==original.externalTaxCents||data.recordedTenderCents!==original.recordedTenderCents||
+    (data.drawerShiftId??null)!==(original.drawerShiftId??null)||data.itemCount!==basket.length||
+    typeof data.itemRefs!=='string'||data.itemRefs.length>2000)return false;
+  const lines=receiptLines(data.receiptLines);
+  const expected=new Map(basket.map(item=>[item.id,item]));
+  if(expected.size!==basket.length||lines.length!==basket.length||new Set(lines.map(line=>line.id)).size!==basket.length)return false;
+  const proceeds=lines.reduce((sum,line)=>sum+line.proceedsCents,0);
+  if(data.proceedsCents!==proceeds||proceeds+original.externalTaxCents!==original.recordedTenderCents)return false;
+  const allLinesMatch=lines.every(line=>{
+    const item=expected.get(line.id);
+    return item&&item.data.sku===line.sku&&item.title===line.title&&item.data.askingPriceCents===line.proceedsCents;
+  });
+  if(!allLinesMatch)return false;
+  try{
+    // The server sorts the stored reference array, so compare exact lines independent of order.
+    const refs=JSON.parse(data.itemRefs);
+    return Array.isArray(refs)&&refs.length===basket.length&&new Set(refs.map(ref=>ref?.id)).size===basket.length&&refs.every(ref=>{
+      const item=ref&&typeof ref.id==='string'?expected.get(ref.id):null;
+      return item&&item.version===ref.version&&item.data.askingPriceCents===ref.askingCents;
+    });
+  }catch{return false;}
 }
 
 function worksheetLines(value:unknown):Array<{id:string;title:string;sku:string;consignorCents:number}>{
@@ -564,7 +592,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           }};
           setRecoveredNotice('');
           let record;
-          try{record=await ops.create({kind:'recorded_cart',status:'recorded',title:'Recorded checkout',data:attempt.data});}
+          try{record=await ops.create({kind:'recorded_cart',status:'recorded',title:'Recorded checkout',data:attempt.data},saved=>{
+            if(!matchesCheckoutReceipt(saved,attempt,basket)){
+              throw new Error('The returned checkout receipt did not match this basket. Check the original receipt before taking another tender.');
+            }
+            return true;
+          });}
           catch(error){setRecovery(attempt);throw error;}
           setRecovery(null);
           setSavedReceipt(record.id);setReceiptLookup(String(record.data.tenderReference));setBasketIds([]);ops.reload();

@@ -470,11 +470,14 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
         return {id:item.id,title:item.title,sku:item.data.sku,proceedsCents:line.askingCents};
       });
       const lost=path==='checkout-recovery-phone';
-      const receipt=row(lost?'11111111-1111-4111-8111-111111111111':'checkout-receipt','recorded_cart','Recorded checkout','recorded',{
+      const receipt=row('11111111-1111-4111-8111-111111111111','recorded_cart','Recorded checkout','recorded',{
         ...d.data,itemCount:2,proceedsCents:3101,receiptLines:JSON.stringify(lines),
       });
       rows.push(receipt);
       if(lost)return r.abort();
+      if(path==='checkout-wrong-basket-receipt')return r.fulfill({status:201,json:{...receipt,
+        id:'22222222-2222-4222-8222-222222222222',data:{...receipt.data,
+          receiptLines:JSON.stringify([{...lines[0],id:'wrong-stock'},lines[1]])}}});
       return r.fulfill({status:201,json:receipt});
     }
     if(d.kind==='payout_worksheet'){
@@ -1905,15 +1908,16 @@ test('cashier opens counted float, explicitly links cash, then blind seals and r
  expect(reads).toBe(2);expect(writes).toBe(0);expect(withheldDownloads).toBe(0);
 });
 
-for(const lost of [false,true])test(lost?'cashier confirms the original checkout after a saved response is lost without recording twice':'scan and hold two items, record outside tender once, and reopen exact receipt',async({page})=>{
+async function exerciseStockCheckout(page:Page,mode:'direct'|'lost'|'wrong-basket'){
+ const checkRequired=mode!=='direct';
  await page.setViewportSize({width:390,height:844});
  const rows=[
   row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
   row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
  ];
- await start(page,lost?'checkout-recovery-phone':'pos',rows);
+ await start(page,mode==='lost'?'checkout-recovery-phone':mode==='wrong-basket'?'checkout-wrong-basket-receipt':'pos',rows);
  let checks=0,originalPosts=0;
- if(lost){
+ if(checkRequired){
   page.on('request',request=>{if(request.method()==='POST'&&request.url().endsWith('/industry-operations'))originalPosts++;});
   await page.route('**/industry-operations/checkout-recovery',async route=>{
    checks++;
@@ -1942,9 +1946,12 @@ for(const lost of [false,true])test(lost?'cashier confirms the original checkout
  await checkout.getByRole('checkbox',{name:/verified every held item/}).check();
  await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
  const receipts=page.getByRole('region',{name:'Recorded checkout receipts'});
- if(lost){
+ if(checkRequired){
   const recovery=checkout.getByRole('region',{name:'Recover unconfirmed checkout'});
   await expect(recovery).toBeVisible();
+  await expect(checkout.getByRole('button',{name:'Remove Dish from basket'})).toBeDisabled();
+  await expect(checkout.getByRole('button',{name:'Remove Vase from basket'})).toBeDisabled();
+  await expect(receipts.getByText(/OUTSIDE-070/)).toHaveCount(0);
   await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
   await recovery.getByRole('button',{name:'Check original recorded checkout'}).click();
   await expect(recovery.getByRole('alert')).toContainText('Do not take another tender.');
@@ -1962,6 +1969,16 @@ for(const lost of [false,true])test(lost?'cashier confirms the original checkout
  await receipts.getByText(/OUTSIDE-070.*\$32\.26/).click();
  await expect(receipts.getByText('VASE-2 · Vase · $20.01',{exact:true})).toBeVisible();
  expect(rows.filter(record=>record.kind==='recorded_cart')).toHaveLength(1);
+}
+
+test('scan and hold two items, record outside tender once, and reopen exact receipt',async({page})=>{
+ await exerciseStockCheckout(page,'direct');
+});
+test('cashier confirms the original checkout after a saved response is lost without recording twice',async({page})=>{
+ await exerciseStockCheckout(page,'lost');
+});
+test('Consignment phone keeps the basket after a successful response for the wrong checkout lines',async({page})=>{
+ await exerciseStockCheckout(page,'wrong-basket');
 });
 
 test('manager records signed correction without changing its original closed statement',async({page})=>{
