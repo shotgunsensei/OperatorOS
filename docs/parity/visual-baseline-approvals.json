@@ -367,10 +367,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-desktop-linux.png",
-      "sha256": "9a55d5690cce35270a0a2d6911f2d5b1ce8bd558720768281ead2c56efde8f05",
+      "sha256": "9ed509623b4a88ad196d9350d6ee802dde3057a23e8f10c9656f1661d545c1e3",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-20T00:27:00.000Z",
-      "reason": "Reviewed exact PR #605 artifact 17338420225 and byte-matched 17337563721. Intentional collapsed business reminder adds 94 px below the unchanged setup cards; existing visual and accessibility thresholds retained."
+      "approvedAt": "2026-12-20T23:02:18.008Z",
+      "reason": "Reviewed expected, actual, and diff on exact PR #694 Playwright artifact 17390073941; exact candidate #698 passes the hosted visual and accessibility suite. The primary readiness path is isolated and secondary links collapsed; safety requirements and thresholds are unchanged."
     },
     {
       "moduleSlug": "outcall",
@@ -387,10 +387,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-mobile-linux.png",
-      "sha256": "177e5b98a99980690eb0c94ccde1f4096eb527be0339c724106bfdcd63466f34",
+      "sha256": "0b7beb7c7ac36c727204bb5ebf59e9f0294ab9e9be92e47b7a74934185d7c2b1",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-20T00:27:00.000Z",
-      "reason": "Reviewed exact PR #605 artifact 17338420225 and byte-matched 17337563721. Intentional collapsed business reminder adds 94 px below the unchanged setup cards; existing visual and accessibility thresholds retained."
+      "approvedAt": "2026-12-20T23:02:18.008Z",
+      "reason": "Reviewed expected, actual, and diff on exact PR #694 Playwright artifact 17390073941; exact candidate #698 passes the hosted visual and accessibility suite. The primary readiness path is isolated and secondary links collapsed; safety requirements and thresholds are unchanged."
     },
     {
       "moduleSlug": "outcall",
@@ -407,10 +407,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-tablet-linux.png",
-      "sha256": "2d8b9881e28d5cee5dd0f93ea85726fd516689af4856be8d03e506809d92df11",
+      "sha256": "f4e97dcef1b73d8bd239f1092ed192cb73f847fa424d9f418cd58919d9ad051f",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-20T00:27:00.000Z",
-      "reason": "Reviewed exact PR #605 artifact 17338420225 and byte-matched 17337563721. Intentional collapsed business reminder adds 94 px below the unchanged setup cards; existing visual and accessibility thresholds retained."
+      "approvedAt": "2026-12-20T23:02:18.008Z",
+      "reason": "Reviewed expected, actual, and diff on exact PR #694 Playwright artifact 17390073941; exact candidate #698 passes the hosted visual and accessibility suite. The primary readiness path is isolated and secondary links collapsed; safety requirements and thresholds are unchanged."
     },
     {
       "moduleSlug": "outcall",
