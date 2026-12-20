@@ -141,7 +141,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
    if(path==='drawers/drawer-one/orders')return r.fulfill({json:{orders:ticket&&ticket.remainingCents>0?[ticket]:[],nextCursor:null}});
    if(method==='GET'&&ticket&&path==='drawers/drawer-one/orders/'+ticket.id){
      resumeReads++;
-     return r.fulfill({json:resumeReads===1?{...ticket,version:0}:ticket});
+     return r.fulfill({json:{...ticket,stationId:'station-one',drawerId:'drawer-one',version:resumeReads===1?0:ticket.version}});
    }
    if(path.includes('/orders/')&&method==='PUT'){
      expect(r.request().postDataJSON()).toMatchObject({expectedMenuId:'menu-one',lines:[{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]});

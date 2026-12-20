@@ -270,6 +270,7 @@ try {
       'e2e/food-pilot-landing.spec.ts',
       'e2e/food-repeat-quick-pick.spec.ts',
       'e2e/food-close-held-recheck.spec.ts',
+      'e2e/food-held-ticket-lookup.spec.ts',
       'e2e/food-stock-count-run.spec.ts',
       'e2e/food-reorder-exact-receipt.spec.ts',
       'e2e/food-cash-movement-recovery.spec.ts',
