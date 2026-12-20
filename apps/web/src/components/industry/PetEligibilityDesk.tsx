@@ -55,6 +55,12 @@ function exactQueue(data:Queue|null|undefined,start:string,days:string):data is 
   return true;
 }
 type Attempt=Pick<Entry,'visitId'|'visitVersion'|'date'|'proof'>&{disposition:keyof typeof reviewLabels};
+function confirmsReview(queue:Queue,attempt:Attempt){
+  if(!queue.complete)return false;
+  const row=queue.items.find(item=>item.visitId===attempt.visitId);
+  return row?.visitVersion===attempt.visitVersion&&row.date===attempt.date&&row.proof===attempt.proof&&
+    row.reviewed?.disposition===attempt.disposition;
+}
 const layout={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)',display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'},
   row:{display:'flex',gap:8,flexWrap:'wrap',alignItems:'end'},
@@ -86,6 +92,16 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
     (item.visitId===target.id&&item.visitVersion===target.version&&item.date===target.date))??[];
   const visibleItems=target&&(!targetCurrent||exactItems.length!==1)?[]:exactItems;
   function reset(){pending.current?.abort();setResult(null);setError('');setBusy(false);setRenewing(null);setRenewalNotice('');}
+  async function readQueue(start:string,windowDays:string,signal:AbortSignal){
+    const query=new URLSearchParams({start,days:windowDays});
+    const res=await fetch(eligibilityDeskUrl+query,{
+      headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',signal});
+    if(!res.ok)throw new Error('Could not load the private eligibility queue. Check access and reload.');
+    const data=await res.json() as Queue;
+    if(!exactQueue(data,start,windowDays))
+      throw new Error('Could not verify results for the selected dates. Scan again before recording a review.');
+    return data;
+  }
   async function load(){
     if(getActiveTenantId()!==tenantId||!targetCurrent){reset();return;}
     pending.current?.abort();
@@ -93,12 +109,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
     pending.current=controller;
     setResult(null);setError('');setBusy(true);
     try {
-      const query=new URLSearchParams({start:day,days});
-      const res=await fetch(eligibilityDeskUrl+query,
-        {headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',signal:controller.signal});
-      if(!res.ok)throw new Error('Could not load the private eligibility queue. Check access and reload.');
-      const data=await res.json() as Queue;
-      if(!exactQueue(data,day,days))throw new Error('Could not verify results for the selected dates. Scan again before recording a review.');
+      const data=await readQueue(day,days,controller.signal);
       if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setResult(data);
     } catch(err) {
       if(!controller.signal.aborted)setError(err instanceof Error?err.message:'Could not load the review queue.');
@@ -110,17 +121,9 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
     const controller=new AbortController();
     pending.current=controller;setBusy(true);
     try{
-      const query=new URLSearchParams({start:attempt.date,days:'1'});
-      const res=await fetch(eligibilityDeskUrl+query,{headers:{'X-Tenant-Id':tenantId},
-        credentials:'same-origin',cache:'no-store',signal:controller.signal});
-      if(!res.ok)throw new Error();
-      const data=await res.json() as Queue;
-      const matches=exactQueue(data,attempt.date,'1')&&data.complete
-        ?data.items.filter(item=>item.visitId===attempt.visitId):[];
-      const item=matches.length===1?matches[0]:undefined;
-      const exact=item?.visitVersion===attempt.visitVersion&&item.date===attempt.date&&item.proof===attempt.proof&&
-        item.reviewed?.disposition===attempt.disposition&&Number.isFinite(Date.parse(item.reviewed.recordedAt));
-      if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setRecovery(exact?'verified':'not_verified');
+      const data=await readQueue(attempt.date,'1',controller.signal);
+      if(!controller.signal.aborted&&getActiveTenantId()===tenantId)
+        setRecovery(confirmsReview(data,attempt)?'verified':'not_verified');
     }catch{
       if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setRecovery('not_verified');
     }finally{if(!controller.signal.aborted)setBusy(false);}
@@ -130,15 +133,23 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
     const disposition=String(new FormData(event.currentTarget).get('disposition')??'');
     if(!canWrite||!ready||busy||attempt||!targetCurrent||
       (disposition!=='monitor_expiry'&&disposition!=='follow_up_required')||getActiveTenantId()!==tenantId)return;
+    pending.current?.abort();
+    const controller=new AbortController();pending.current=controller;
+    const submitted:Attempt={visitId:row.visitId,visitVersion:row.visitVersion,date:row.date,proof:row.proof,disposition};
+    const active=()=>!controller.signal.aborted&&getActiveTenantId()===tenantId;
+    setBusy(true);setError('');
     try{
       await store.create({kind:'eligibility_desk_receipt',title:'Eligibility queue review',status:'recorded',
         data:{visitId:row.visitId,visitVersion:row.visitVersion,proof:row.proof,disposition}});
-      await load();
+      if(!active())return;
+      const data=await readQueue(day,days,controller.signal);
+      if(!active())return;
+      if(!confirmsReview(data,submitted))throw new Error('Exact review receipt not confirmed');
+      setResult(data);
     }catch {
-      if(getActiveTenantId()!==tenantId)return;
-      setResult(null);setRecovery('unconfirmed');
-      setAttempt({visitId:row.visitId,visitVersion:row.visitVersion,date:row.date,proof:row.proof,disposition});
-    }
+      if(!active())return;
+      setResult(null);setRecovery('unconfirmed');setAttempt(submitted);
+    }finally{if(!controller.signal.aborted)setBusy(false);}
   }
   async function renew(event:FormEvent<HTMLFormElement>,row:Entry){
     event.preventDefault();
