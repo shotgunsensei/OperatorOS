@@ -293,6 +293,7 @@ test('mobile task can clear a date without losing its draft on an unrelated save
   await editor.getByRole('button',{name:'Save task',exact:true}).click();
   await expect(page.getByRole('alert')).toContainText('The task update could not be confirmed');
   await expect(editor.getByLabel('Task title')).toHaveValue('Confirm site access');
+  await expect(page.getByRole('button',{name:'Retry loading jobs'})).toHaveCount(0);
   await expect(due).toHaveValue('');
   await editor.getByRole('button',{name:'Save task',exact:true}).click();
   await expect(editor).toHaveCount(0);
@@ -313,6 +314,10 @@ test('phone job search distinguishes no matches from a failed load and clears fi
   await search.fill('unavailable');
   await expect(page.getByRole('alert').filter({hasText:'Jobs could not be loaded.'})).toBeVisible();
   await expect(empty).toHaveCount(0);
+  await expect(page.getByLabel('New task title')).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry loading jobs',exact:true}).click();
+  await expect(page.getByRole('alert').filter({hasText:'Jobs could not be loaded.'})).toBeVisible();
+  await expect(page.getByLabel('New task title')).toHaveCount(0);
   await search.fill('Nonmatching title');
   await status.selectOption('lead');
   await expect(empty.getByText('No jobs match these filters',{exact:true})).toBeVisible();

@@ -96,7 +96,8 @@ export default function TradeFlowKitOperations({
   const [revenue, setRevenue] = useState(emptyRevenue);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [writeError, setWriteError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ scope: string; message: string } | null>(null);
   const [revenueError, setRevenueError] = useState<string | null>(null);
   const [savedViewsError, setSavedViewsError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -132,6 +133,8 @@ export default function TradeFlowKitOperations({
   const scope = JSON.stringify([tenantKey, view, recordId, canWrite, canManage, search, status]);
   const jobFiltersActive = Boolean(search || status);
   const jobsCurrent = dataScope === scope;
+  const readError = loadError?.scope === scope ? loadError.message : null;
+  const operationError = readError ?? writeError;
   const savedViewScope = JSON.stringify([tenantKey, view, canWrite, canManage]);
   const currentSavedViewScope = useRef(savedViewScope);
   currentSavedViewScope.current = savedViewScope;
@@ -148,7 +151,7 @@ export default function TradeFlowKitOperations({
     const sequence = ++readSequence.current;
     const current = () => mounted.current && currentScope.current === scope && sequence === readSequence.current;
     if (!current()) return;
-    setLoading(true); setError(null); setRevenueError(null); setConflict(false);
+    setLoading(true); setLoadError(null); setWriteError(null); setRevenueError(null); setConflict(false);
     setDataScope(null); setData(empty); setRevenue(emptyRevenue); setSettings(null); setSelectedJobIds(new Set());
     try {
       const operationsRead = Promise.all([
@@ -189,7 +192,7 @@ export default function TradeFlowKitOperations({
           if (current()) setSettings(nextSettings);
         } catch { if (current()) setSettings(next.settings); }
       } else setSettings(next.settings);
-    } catch (requestError) { if (current()) setError(message(requestError)); }
+    } catch (requestError) { if (current()) setLoadError({ scope, message: message(requestError) }); }
     finally { if (current()) setLoading(false); }
   }, [canManage, recordId, scope, search, status, view]);
 
@@ -288,7 +291,7 @@ export default function TradeFlowKitOperations({
     const selection = selectedJobId;
     const read = readSequence.current;
     const current = () => mounted.current && currentScope.current === scope && currentSelection.current === selection && sequence === writeSequence.current && read === readSequence.current;
-    setPending(true); setError(null); setConflict(false);
+    setPending(true); setWriteError(null); setConflict(false);
     try {
       await operation();
       if (!current()) return;
@@ -298,7 +301,7 @@ export default function TradeFlowKitOperations({
     } catch (requestError: any) {
       if (!current()) return;
       if (requestError?.status === 409) setConflict(true);
-      setError(message(requestError));
+      setWriteError(message(requestError));
     } finally {
       if (sequence === writeSequence.current) {
         writeInFlight.current = false;
@@ -336,7 +339,7 @@ export default function TradeFlowKitOperations({
     viewWriteInFlight.current = true;
     const sequence = ++viewWriteSequence.current;
     const current = () => mounted.current && currentScope.current === scope && sequence === viewWriteSequence.current;
-    setViewPending(true); setError(null);
+    setViewPending(true); setWriteError(null);
     try {
       await moduleShellApi.tradeflowkit.createSavedView({
         resource: 'jobs',
@@ -348,7 +351,7 @@ export default function TradeFlowKitOperations({
       if (!current()) return;
       setViewName(''); setShareView(false);
       await loadSavedViews();
-    } catch (requestError) { if (current()) setError(message(requestError)); }
+    } catch (requestError) { if (current()) setWriteError(message(requestError)); }
     finally {
       if (sequence === viewWriteSequence.current) {
         viewWriteInFlight.current = false;
@@ -368,11 +371,11 @@ export default function TradeFlowKitOperations({
     viewWriteInFlight.current = true;
     const sequence = ++viewWriteSequence.current;
     const current = () => mounted.current && currentScope.current === scope && sequence === viewWriteSequence.current;
-    setViewPending(true); setError(null);
+    setViewPending(true); setWriteError(null);
     try {
       await moduleShellApi.tradeflowkit.deleteSavedView(view.id);
       if (current()) await loadSavedViews();
-    } catch (requestError) { if (current()) setError(message(requestError)); }
+    } catch (requestError) { if (current()) setWriteError(message(requestError)); }
     finally {
       if (sequence === viewWriteSequence.current) {
         viewWriteInFlight.current = false;
@@ -431,7 +434,7 @@ export default function TradeFlowKitOperations({
           <div className="tfk-workday-slot" aria-busy={loading}>
             {loading
               ? <div className="tfk-workday-loading" role="status"><Loader2 className="spin" size={18} /> Preparing today’s lead-to-cash brief…</div>
-              : error ? <div className="tfk-ops-alert" role="alert" data-testid="tradeflowkit-workday-error"><AlertTriangle size={17} /><span>Today’s priorities could not load. Refresh to try again, or open a section from the menu.</span><button type="button" onClick={() => void load()}>Try again</button></div>
+              : readError ? <div className="tfk-ops-alert" role="alert" data-testid="tradeflowkit-workday-error"><AlertTriangle size={17} /><span>Today’s priorities could not load. Refresh to try again, or open a section from the menu.</span><button type="button" onClick={() => void load()}>Try again</button></div>
               : dataScope !== scope ? null : <>
                 {revenueError && <div className="tfk-ops-alert" role="alert" data-testid="tradeflowkit-revenue-unavailable"><AlertTriangle size={17} /><span>Invoice and quote priorities could not load. Delivery work is still available below.</span><button type="button" onClick={() => void load()}>Retry financial data</button></div>}
                 <CoreSuiteWorkdayBrief
@@ -445,7 +448,7 @@ export default function TradeFlowKitOperations({
           <div className="tfk-ops-actions tfk-dashboard-refresh">
             <button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button>
           </div>
-          {!loading && !error && selectedJob && (
+          {!loading && !readError && selectedJob && (
             <CoreSuiteSection title="Prepare proof of completed work" description="Review a connected field-proof package for your selected job.">
             <div style={{ margin: '14px 0 18px' }}>
               <OutcomeWorkflowAction
@@ -473,8 +476,8 @@ export default function TradeFlowKitOperations({
         </>
       )}
 
-      {view === "dashboard" && !loading && !error && dataScope === scope && <CoreSuiteSection title="Business totals" description={revenueError ? "Leads, jobs, and completed work. Financial totals are unavailable." : "Leads, completed work, invoicing, and collections."}><div className="tfk-ops-metrics" aria-label="Business totals"><Metric label="Open leads" value={String(data.metrics.leads)} /><Metric label="Jobs" value={String(data.metrics.jobs)} /><Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />{!revenueError && <><Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} /><Metric label="Collected" value={money(data.metrics.collected_cents)} /><Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} /></>}</div></CoreSuiteSection>}
-      {view !== "dashboard" && view !== "jobs" && !loading && !error && operationTotals}
+      {view === "dashboard" && !loading && !readError && dataScope === scope && <CoreSuiteSection title="Business totals" description={revenueError ? "Leads, jobs, and completed work. Financial totals are unavailable." : "Leads, completed work, invoicing, and collections."}><div className="tfk-ops-metrics" aria-label="Business totals"><Metric label="Open leads" value={String(data.metrics.leads)} /><Metric label="Jobs" value={String(data.metrics.jobs)} /><Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />{!revenueError && <><Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} /><Metric label="Collected" value={money(data.metrics.collected_cents)} /><Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} /></>}</div></CoreSuiteSection>}
+      {view !== "dashboard" && view !== "jobs" && !loading && !readError && operationTotals}
 
       <section className="tfk-accounting-exports" data-testid="tradeflowkit-accounting-exports" aria-labelledby="tradeflowkit-accounting-exports-title">
         <div><Download size={18} /><div><strong id="tradeflowkit-accounting-exports-title">Accounting export</strong><span>Export active customers, invoice lines, and successful payments. Review account and tax mappings in your accounting test company before importing.</span></div></div>
@@ -487,7 +490,7 @@ export default function TradeFlowKitOperations({
         </nav>
       </section>
 
-      {error && view !== 'dashboard' && <div className={`tfk-ops-alert ${conflict ? 'conflict' : ''}`} role="alert" data-testid={conflict ? 'tradeflowkit-conflict-state' : 'tradeflowkit-operations-error'}><AlertTriangle size={17} /><span>{error}</span>{conflict && <button type="button" onClick={() => void load()}>Refresh latest</button>}</div>}
+      {operationError && view !== 'dashboard' && <div className={`tfk-ops-alert ${conflict ? 'conflict' : ''}`} role="alert" data-testid={conflict ? 'tradeflowkit-conflict-state' : 'tradeflowkit-operations-error'}><AlertTriangle size={17} /><span>{operationError}</span>{(readError || conflict) && <button type="button" onClick={() => void load()}>{readError ? 'Retry loading jobs' : 'Refresh latest'}</button>}</div>}
 
       <div className="tfk-ops-toolbar">
         <label><Search size={15} /><span className="sr-only">Search jobs</span><input ref={jobSearch} type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search jobs" maxLength={100} /></label>
@@ -518,8 +521,8 @@ export default function TradeFlowKitOperations({
         {selectedJobIds.size > 0 && <button type="button" className="secondary" disabled={pending} onClick={() => setSelectedJobIds(new Set())}>Clear</button>}
       </section>}
 
-      {loading || (!jobsCurrent && !error) ? <div className="tfk-ops-state" aria-busy="true" data-testid="tradeflowkit-operations-loading"><Loader2 className="spin" size={18} /> Loading operations…</div>
-        : error || !jobsCurrent ? null
+      {loading || (!jobsCurrent && !readError) ? <div className="tfk-ops-state" aria-busy="true" data-testid="tradeflowkit-operations-loading"><Loader2 className="spin" size={18} /> Loading operations…</div>
+        : readError || !jobsCurrent ? null
         : data.jobs.length === 0 ? <div className="tfk-ops-state" data-testid="tradeflowkit-operations-empty"><Wrench size={20} aria-hidden="true" /><div>
             {jobFiltersActive ? <><strong>No jobs match these filters</strong><span>Clear the search and status to return to all jobs.</span>
               <button className="tfk-clear-job-filters" type="button" disabled={pending}
@@ -572,7 +575,7 @@ export default function TradeFlowKitOperations({
             </div>
           </div>}
 
-      {view === 'jobs' && !loading && !error && dataScope === scope && (
+      {view === 'jobs' && !loading && !readError && dataScope === scope && (
         <CoreSuiteSection title="Job totals and exports" testId="tradeflowkit-job-totals-and-exports" description="Review operating totals or download CSV files.">
           {operationTotals}
           <nav className="tfk-ops-actions tfk-job-export-links" aria-label="Job CSV exports">{csvLinks}</nav>
