@@ -4,15 +4,40 @@ type Kind='PNG'|'JPEG'|'PDF';
 const types={PNG:{mime:'image/png',ext:/\.png$/i},JPEG:{mime:'image/jpeg',ext:/\.jpe?g$/i},PDF:{mime:'application/pdf',ext:/\.pdf$/i}};
 const matches=(bytes:Uint8Array,seq:number[],at:number)=>at>=0&&seq.every((b,i)=>bytes[at+i]===b);
 const malformed=()=>new Error('The file ending, header or declared format does not match a supported type.');
+const supportedRaster=(width:number,height:number)=>
+  width>0&&height>0&&width<=8192&&height<=8192&&width*height<=24_000_000;
+const jpegFrameMarkers=new Set([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf]);
+function jpegHasBoundedFrame(bytes:Uint8Array){
+  if(!matches(bytes,[255,216],0)||!matches(bytes,[255,217],bytes.length-2))return false;
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let i=2,frame=false;
+  const end=bytes.length-2;
+  while(i<end&&bytes[i++]===0xff){
+    while(i<end&&bytes[i]===0xff)i++;
+    if(i+3>end)return false;
+    const marker=bytes[i++];
+    if(marker===0||marker===1||(marker>=0xd0&&marker<=0xd9))return false;
+    const length=view.getUint16(i);
+    if(length<2||i+length>end)return false;
+    if(marker===0xda)return frame&&length>=8&&i+length<end;
+    if(jpegFrameMarkers.has(marker)){
+      if(frame||length<11||length!==8+3*bytes[i+7]||
+        !supportedRaster(view.getUint16(i+5),view.getUint16(i+3)))return false;
+      frame=true;
+    }
+    i+=length;
+  }
+  return false;
+}
 function detect(bytes:Uint8Array):Kind{
   if(bytes.length>=45&&matches(bytes,[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82],0)&&
     matches(bytes,[0,0,0,0,73,69,78,68,174,66,96,130],bytes.length-12)){
     const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     const width=view.getUint32(16),height=view.getUint32(20);
-    if(width>0&&height>0&&width<=8192&&height<=8192&&width*height<=24_000_000)return 'PNG';
+    if(supportedRaster(width,height))return 'PNG';
     throw malformed();
   }
-  if(bytes.length>=12&&matches(bytes,[255,216,255],0)&&matches(bytes,[255,217],bytes.length-2))return 'JPEG';
+  if(jpegHasBoundedFrame(bytes))return 'JPEG';
   if(bytes.length>=32&&matches(bytes,[37,80,68,70,45],0)){
     const decoder=new TextDecoder('ascii');
     if(/^%PDF-(?:1\.[0-7]|2\.0)(?:\r\n?|\n)/.test(decoder.decode(bytes.subarray(0,12)))&&
