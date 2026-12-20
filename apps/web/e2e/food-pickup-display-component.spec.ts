@@ -25,9 +25,14 @@ test.beforeAll(async()=>{
     stdin:{resolveDir:root,loader:'tsx',contents:`
       import React from 'react';
       import { createRoot } from 'react-dom/client';
-      import Pickup from './src/components/industry/FoodTruckPickupDisplayPilot';
+      import Pickup,{FoodTruckPaidPickupHandoff} from './src/components/industry/FoodTruckPickupDisplayPilot';
       import Menu from './src/components/industry/FoodTruckPickupMenuPreview';
-      createRoot(document.getElementById('fixture')).render(location.search==='?menu'
+      function ReceiptSwitch(){
+        const [receiptId,setReceiptId]=React.useState(${JSON.stringify(receipt)});
+        return <><button type="button" onClick={()=>setReceiptId('next-receipt')}>Select another receipt</button>
+          <FoodTruckPaidPickupHandoff tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)} receiptId={receiptId} /></>;
+      }
+      createRoot(document.getElementById('fixture')).render(location.search==='?paid' ? <ReceiptSwitch/> : location.search==='?menu'
         ? <Menu tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)} stop="synthetic-stop" />
         : <Pickup tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)} />);
     `},
@@ -52,6 +57,7 @@ test.beforeAll(async()=>{
           pickupMenuPreview:(tenant,stop,station,signal)=>send(tenant,'/menu/'+station+'/'+stop,'GET',undefined,signal),
           pickupBoard:(tenant,station,signal)=>send(tenant,path(station)+'/board','GET',undefined,signal),
           pickupStatus:(tenant,station,code,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'GET',undefined,signal),
+          admitCurrentPickup:(tenant,station,receipt,signal)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt)+'?current=1','PUT',{},signal),
           admitPickup:(tenant,station,receipt)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt),'PUT',{}),
           endPickup:(tenant,station,code,command)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command),
         };
@@ -260,4 +266,40 @@ test('390px an outstanding pickup status response cannot be shown offline or fil
     await expect(disposition.getByLabel('Pickup code')).toHaveValue('');
     expect(boundary.dispositions).toEqual([]);
   }finally{resume();}
+});
+
+test('390px paid pickup clears a disconnected code and never carries it to the next receipt',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const requests:string[]=[];
+ await page.route('**/*',async route=>{
+   const request=route.request(),url=new URL(request.url());
+   if(url.origin!==origin)return route.abort();
+   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:
+     '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><main id="fixture"></main>'});
+   const receiptId=url.pathname.split('/').at(-1);
+   if(![receipt,'next-receipt'].includes(receiptId??'')||url.pathname!==base+'/receipts/'+receiptId||
+      request.method()!=='PUT'||url.search!=='?current=1')return route.abort();
+   expect(request.headers()['x-tenant-id']).toBe(tenant);
+   requests.push(receiptId!);
+   return route.fulfill({json:{code:receiptId===receipt?code:'GK7H82'}});
+ });
+ await page.goto(origin+'/?paid');await page.addScriptTag({content:bundle});
+ const desk=page.getByRole('region',{name:'Paid pickup handoff'});
+ const add=desk.getByRole('button',{name:'Add this paid pickup',exact:true});
+ await add.click();
+ await expect(desk.getByRole('status')).toContainText(code);
+ await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
+ await expect(desk.getByRole('status')).toHaveText('Offline. The pickup code is not verified.');
+ await expect(desk.getByText(code,{exact:true})).toHaveCount(0);
+ await expect(desk.getByRole('button')).toBeDisabled();
+ await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+ await expect(desk.getByRole('status')).toHaveCount(0);
+ expect(requests).toEqual([receipt]);
+ await desk.getByRole('button',{name:'Retry this paid pickup',exact:true}).click();
+ await expect(desk.getByRole('status')).toContainText(code);
+ await page.getByRole('button',{name:'Select another receipt',exact:true}).click();
+ await expect(desk.getByRole('status')).toHaveCount(0);
+ await add.click();
+ await expect(desk.getByRole('status')).toContainText('GK7H82');
+ expect(requests).toEqual([receipt,receipt,'next-receipt']);
 });

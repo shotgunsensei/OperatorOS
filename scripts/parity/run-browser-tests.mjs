@@ -305,6 +305,7 @@ try {
       'e2e/property-vendor-proof-readback.spec.ts',
       'e2e/food-offline-journal.spec.ts',
       'e2e/food-offline-shell.spec.ts',
+      'e2e/food-pickup-display-component.spec.ts',
     ];
     const focusedPattern = process.env.PARITY_BROWSER_GREP?.trim();
     if (focusedPattern) browserArgs.push('--grep', focusedPattern);
