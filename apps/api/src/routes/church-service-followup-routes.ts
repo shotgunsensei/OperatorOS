@@ -219,7 +219,8 @@ export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,ha
         if(typeof owner!=='string'||owner===who.userId)
           throw new Refusal(409,'A different authorized manager must verify this completion.');
         const receiptFor=(row:typeof items.$inferSelect)=>({id:row.id,completionVersion:row.data.expectedVersion,
-          recordedAt:row.createdAt.toISOString()});
+          taskId:row.data.taskId,completedAt:row.data.expectedCompletedAt,archiveId:row.data.archiveId,
+          closeoutId:row.data.closeoutId,requestId:row.data.requestId,recordedAt:row.createdAt.toISOString()});
         const [prior]=await tx.select().from(items).where(and(...churchScope(who.tenantId,verifyKind),
           sql`(${items.data} ->> 'taskId')=${id}`,eq(items.status,'recorded'))).limit(1);
         if(prior){

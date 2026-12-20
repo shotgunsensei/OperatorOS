@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import {matchesChurchStaffingVerification,type ChurchStaffingVerificationBasis} from './church-staffing-verification-receipt';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 type W=ReturnType<typeof useIndustryRecords>;
 const base='/api/modules/church-ops/industry-operations/service-followups';
@@ -40,7 +41,7 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
   const [returnReview,setReturnReview]=useState<{row:IndustryRecord;requestId:string}|null>(null);
   const [returnRecord,setReturnRecord]=useState<{task:Task;returnReceiptId:string}|null>(null);
   const [verifyReview,setVerifyReview]=useState<{row:IndustryRecord;requestId:string}|null>(null);
-  const [verified,setVerified]=useState<Record<string,string>>({});
+  const [verified,setVerified]=useState<Record<string,{id:string;tenantId:string;basis:ChurchStaffingVerificationBasis}>>({});
   const busy=useRef(false);
   const rows=records.filter(row=>row.kind==='church_service_followup'&&row.data.serviceId===service.id);
   async function inspect(){
@@ -79,12 +80,14 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
     if(fields.get('sourceReviewed')!=='on'||fields.get('outcomeVerified')!=='on')return;
     busy.current=true;setWorking(true);
     void run(async()=>{
-      const {receipt}=await api<{receipt:{id:string;completionVersion:number}}>(tenantId,'/manager/task/'+row.id+'/verify',{
-        expectedVersion:row.version,expectedCompletedAt:row.data.completedAt,archiveId:row.data.staffingArchiveId,
-        closeoutId:row.data.staffingCloseoutId,requestId,sourceReviewed:true,outcomeVerified:true,
-      });
-      if(!receipt?.id||receipt.completionVersion!==row.version)throw new Error('The completion verification receipt was not confirmed.');
-      setVerified(previous=>({...previous,[row.id]:receipt.id}));setVerifyReview(null);
+      const input={expectedVersion:row.version,expectedCompletedAt:row.data.completedAt,archiveId:row.data.staffingArchiveId,
+        closeoutId:row.data.staffingCloseoutId,requestId,sourceReviewed:true,outcomeVerified:true};
+      const basis={taskId:row.id,...input};
+      const {receipt}=await api<{receipt?:unknown}>(tenantId,'/manager/task/'+row.id+'/verify',input);
+      if(!matchesChurchStaffingVerification(receipt,basis))
+        throw new Error('The receipt did not match this task and original staffing source. Retry the same review to check the original request.');
+      const id=receipt.id;
+      setVerified(previous=>({...previous,[row.id]:{id,tenantId,basis}}));setVerifyReview(null);
     }).finally(()=>{busy.current=false;setWorking(false);});
   }
   if(service.status!=='completed')return null;
@@ -105,7 +108,11 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
     <ul aria-label="Assigned follow-ups">{rows.map(row=>{
       const isLocalReturn=returnRecord?.task.id===row.id&&returnRecord.task.version>=row.version;
       const hasReturn=isLocalReturn||!!row.data.staffingReturnReceiptId;
-      const verification=verified[row.id]||row.data.staffingVerificationReceiptId;
+      const localProof=verified[row.id];
+      const exactLocal=localProof?.tenantId===tenantId&&row.status==='completed'&&row.version===localProof.basis.expectedVersion&&
+        row.data.completedAt===localProof.basis.expectedCompletedAt&&row.data.staffingArchiveId===localProof.basis.archiveId&&
+        row.data.staffingCloseoutId===localProof.basis.closeoutId;
+      const verification=row.data.staffingVerificationReceiptId||(exactLocal?localProof.id:null);
       return <li key={row.id}>{row.title} · {String(row.data.team)} · {isLocalReturn?returnRecord.task.status:row.status}
         {!isLocalReturn&&row.data.acknowledgedAt?' · Owner acknowledged':''}{!isLocalReturn&&row.data.completedAt?' · Owner completed':''}
         {hasReturn&&<p>Original completion retained in the private review receipt. The existing owner keeps this task.</p>}
