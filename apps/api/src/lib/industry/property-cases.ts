@@ -343,13 +343,13 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
           if (role==='viewer' || reviewerId===row.reporter_id || reviewerId===actor.userId ||
               await hasResidencyConflict(client,actor.tenantId,row.unit_id,reviewerId)) throw absent();
         }
-        if (reviewerId===row.reviewer_id) return receipt(row);
+        if (reviewerId===row.reviewer_id) return {...receipt(row),reviewerId:row.reviewer_id};
         const updated = await client.query<Row>(`
           UPDATE hoa_private_cases SET reviewer_id=$3,version=version+1,updated_at=now()
-          WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,status,version,public_note
+          WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,status,version,public_note,reviewer_id
         `,[actor.tenantId,id,reviewerId]);
         await log(client,actor,reviewerId?'reviewer_assigned':'reviewer_removed',row.unit_id,updated.rows[0]);
-        return receipt(updated.rows[0]);
+        return {...receipt(updated.rows[0]),reviewerId:updated.rows[0].reviewer_id};
       });
     },
 

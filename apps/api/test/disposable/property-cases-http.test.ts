@@ -144,6 +144,7 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.deepEqual((await call('GET','/mine',vendor)).json(),{units:[],reports:[]});
     const assigned=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:1,reviewerId:reviewer.id});
     assert.equal(assigned.statusCode,200,assigned.body);
+    assert.deepEqual(assigned.json(),{id,status:'received',version:2,update:null,reviewerId:reviewer.id});
     assert.equal((await call('GET','/access',reviewer)).json().followups,true);
     assert.deepEqual((await call('GET','/assigned',reviewer)).json(),{
       assigned:[{id,status:'received',version:2,update:null}],
@@ -293,6 +294,7 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal((await call('GET',path,reviewer)).statusCode,404);
     const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:6,reviewerId:null});
     assert.equal(removed.statusCode,200,removed.body);
+    assert.equal(removed.json().reviewerId,null);
     assert.equal((await call('GET','/'+id+'/review',reviewer)).statusCode,404);
     assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:false})).statusCode,200);
     assert.equal((await call('GET','/'+id,resident)).statusCode,404);
