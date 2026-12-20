@@ -4,7 +4,7 @@ import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
-import {PET_PREVIEW_MAX_BYTES,comparePetMigrationTotals,petMigrationControlKeys,petMigrationCorrectionsCsv,previewPetMigration,type PetMigrationControls} from './pet-migration-preview';
+import {PET_PREVIEW_MAX_BYTES,comparePetMigrationTotals,petMigrationControlKeys,petMigrationCorrectionsCsv,previewPetMigration,selectPetMigrationRows,type PetMigrationControls,type PetMigrationRowFilter} from './pet-migration-preview';
 
 const style={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)'},
@@ -22,20 +22,21 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
   const [preview,setPreview]=useState<Preview|null>(null);
   const [error,setError]=useState('');
   const [reading,setReading]=useState(false);
-  const [filter,setFilter]=useState<Status|'all'>('all');
+  const [filter,setFilter]=useState<PetMigrationRowFilter>('all');
+  const [sourceLine,setSourceLine]=useState('');
   const [expected,setExpected]=useState<PetMigrationControls>(blankControls);
   const [compared,setCompared]=useState(false);
   const generation=useRef(0);
   const previewCurrent=useRef<(()=>boolean)|null>(null);
   useEffect(()=>{
     generation.current++;previewCurrent.current=null;
-    setPreview(null);setError('');setReading(false);setFilter('all');setExpected(blankControls);setCompared(false);
+    setPreview(null);setError('');setReading(false);setFilter('all');setSourceLine('');setExpected(blankControls);setCompared(false);
     return ()=>{generation.current++;};
   },[tenantId,canManage,user]);
   const show=canManage&&!loading&&user!==null&&getActiveTenantId()===tenantId;
   if(!show)return null;
   function clear(){
-    generation.current++;previewCurrent.current=null;setPreview(null);setError('');setReading(false);setFilter('all');setExpected(blankControls);setCompared(false);
+    generation.current++;previewCurrent.current=null;setPreview(null);setError('');setReading(false);setFilter('all');setSourceLine('');setExpected(blankControls);setCompared(false);
   }
   async function run(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -69,6 +70,7 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
     window.setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   const comparison=compared&&preview&&previewCurrent.current?.()?comparePetMigrationTotals(preview,expected):null;
+  const selection=preview?selectPetMigrationRows(preview,filter,sourceLine):null;
   return <details aria-label="Private Pet migration preview" style={style.panel}>
     <summary>Migration dry run</summary>
     <p>Check up to 500 household, pet, and opening-credit rows from a local CSV. This does not upload the file, create records, verify funds, or merge by name.</p>
@@ -120,10 +122,21 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
         </div>}
       </details>
       <details><summary>Applied header mapping</summary><ul>{preview.headers.map(item=><li key={item.canonical}>{item.header} → {item.canonical}</li>)}</ul></details>
-      <label>Show migration rows <select value={filter} onChange={event=>setFilter(event.target.value as Status|'all')}>
-        <option value="all">All rows</option>{Object.entries(labels).map(([status,label])=><option key={status} value={status}>{label}</option>)}
-      </select></label>
-      <ul>{preview.rows.filter(row=>filter==='all'||row.status===filter).map(row=>
+      <fieldset style={{minWidth:0,marginBlock:8}}>
+        <legend>Find source rows</legend>
+        <label style={{display:'block',marginBottom:8}}>Show migration rows <select value={filter}
+          onChange={event=>setFilter(event.target.value as PetMigrationRowFilter)} style={{maxWidth:'100%'}}>
+          <option value="all">All rows</option><option value="corrections">Needs correction</option>
+          {Object.entries(labels).map(([status,label])=><option key={status} value={status}>{label}</option>)}
+        </select></label>
+        <label>Exact CSV line <input inputMode="numeric" maxLength={16} value={sourceLine}
+          aria-invalid={selection?.invalidLine||undefined} aria-describedby="pet-migration-row-result"
+          style={{display:'block',maxWidth:'100%'}} onChange={event=>setSourceLine(event.target.value)}/></label>
+      </fieldset>
+      <p id="pet-migration-row-result" aria-live="polite">{selection?.invalidLine?'Enter a CSV line number of 2 or higher.':
+        selection?.rows.length===0?'No rows match this line and filter.':
+        `${selection?.rows.length??0} of ${preview.rows.length} source rows shown`}</p>
+      <ul>{selection?.rows.map(row=>
         <li key={row.line}><strong>Line {row.line} · {row.reference} · {row.kind} · {labels[row.status]}</strong>: {row.detail}</li>)}</ul>
     </section>}
   </details>;

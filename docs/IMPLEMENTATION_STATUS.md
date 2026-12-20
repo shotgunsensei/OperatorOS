@@ -1,3 +1,8 @@
+## 2026-12-19 - Find the exact Pet migration correction in a CSV
+
+- PET-16: A manager can show all blocked and incomplete rows together or find an exact original CSV line from the redacted checklist, preserving source totals and the underlying preview. Invalid or absent matches do not substitute a different row. No file upload, posting, authorization or database changes.
+- Cloud local: eight migration tests and four native proof contracts passed. Ran `node --import tsx --test apps/web/test/pet-migration-preview.test.ts`, scoped ESLint, web TypeScript, `git diff --check`, and `node --test scripts/parity/industry-native-proof.test.mjs`. Extended the registered isolated 390px exact-host fixture for correction filtering, exact source-line matching, retained reconciliation and zero outbound writes. Playwright discovered the case locally; Chromium execution awaits hosted CI.
+
 ## 2026-12-19 - Locate Pet room overlaps within the selected day
 
 - PET-15: The existing manager planning view now lists contiguous over-capacity spans and peak load using exact half-open service and turnaround minutes. Unverified dates/blocks hide exact windows. Selecting a different room is explicit if the old room disappears; the previous report is not substituted. No schedule, occupancy, payroll or availability commitment is made.

@@ -169,3 +169,14 @@ export function comparePetMigrationTotals(preview:Pick<ReturnType<typeof preview
   if(preview.counts.incomplete||preview.counts.blocked)return {status:'unresolved',difference} as const;
   return {status:petMigrationControlKeys.some(key=>difference[key]!==0)?'different':'matched',difference} as const;
 }
+
+export type PetMigrationRowFilter=ReturnType<typeof previewPetMigration>['rows'][number]['status']|'all'|'corrections';
+export function selectPetMigrationRows(preview:Pick<ReturnType<typeof previewPetMigration>,'rows'>,
+  filter:PetMigrationRowFilter,sourceLine:string){
+  const line=Number(sourceLine);
+  if(sourceLine!==''&&(!/^[1-9][0-9]*$/.test(sourceLine)||!Number.isSafeInteger(line)||line<2))
+    return {invalidLine:true,rows:[]};
+  const rows=preview.rows.filter(row=>(sourceLine===''||row.line===line)&&
+    (filter==='all'||(filter==='corrections'?(row.status==='blocked'||row.status==='incomplete'):row.status===filter)));
+  return {invalidLine:false,rows};
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {PET_PREVIEW_MAX_BYTES,comparePetMigrationTotals,petMigrationCorrectionsCsv,previewPetMigration} from '../src/components/industry/pet-migration-preview.js';
+import {PET_PREVIEW_MAX_BYTES,comparePetMigrationTotals,petMigrationCorrectionsCsv,previewPetMigration,selectPetMigrationRows} from '../src/components/industry/pet-migration-preview.js';
 
 const header='type,reference,household_ref,pet_ref,name,species,opening_credits';
 const csv=(...lines:string[])=>[header,...lines].join('\n');
@@ -75,4 +75,20 @@ test('source controls reject blank, external formatting, negative and unsafe tot
   assert.equal(comparePetMigrationTotals(clean,expected).status,'matched');
   for(const invalid of ['','-2','1e3','1.5','1,200','Infinity','1\n','9007199254740992','0001'])
     assert.equal(comparePetMigrationTotals(clean,{...expected,openingCredits:invalid}).status,'invalid');
+});
+
+
+test('migration row review shows both correction states and only the exact requested source line',()=>{
+  const parsed=previewPetMigration(csv('household,H,,,Name,,','pet,P,H,,Pet,Dog,','',
+    'pet,NO-HOUSE,missing,,Other,Cat,','open_credit,C,,P,,,0'));
+  assert.deepEqual(selectPetMigrationRows(parsed,'corrections','').rows.map(row=>row.line),[5,6]);
+  assert.deepEqual(selectPetMigrationRows(parsed,'corrections','5').rows.map(row=>row.reference),['NO-HOUSE']);
+  assert.deepEqual(selectPetMigrationRows(parsed,'corrections','3').rows,[]);
+  assert.deepEqual(selectPetMigrationRows(parsed,'all','4').rows,[]);
+  assert.equal(selectPetMigrationRows(parsed,'all','05').invalidLine,true);
+  assert.equal(selectPetMigrationRows(parsed,'all','1e1').invalidLine,true);
+  assert.equal(selectPetMigrationRows(parsed,'all','9007199254740993').invalidLine,true);
+  assert.equal(selectPetMigrationRows(parsed,'all','1').invalidLine,true);
+  assert.deepEqual(selectPetMigrationRows(parsed,'all','3').rows.map(row=>row.reference),['P']);
+  assert.deepEqual(parsed.counts,{ready:2,duplicate:0,blocked:1,incomplete:1});
 });
