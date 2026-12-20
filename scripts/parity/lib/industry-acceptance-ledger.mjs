@@ -25,6 +25,8 @@ export function auditIndustryAcceptanceLedger(markdown) {
   const headings = new Set();
   const summaryRows = new Map();
   const modules = new Map(approved.map(({ prefix }) => [prefix, { ...makeCounts(), total: 0 }]));
+  const classifications = new Map();
+  const evidenceById = new Map();
   const rowOrder = new Map(approved.map(({ prefix }) => [prefix, []]));
   let section;
   for (const line of markdown.split(/\r?\n/u)) {
@@ -68,6 +70,8 @@ export function auditIndustryAcceptanceLedger(markdown) {
       errors.push(label + ' needs one approved status and a nonempty evidence statement');
       continue;
     }
+    classifications.set(label,key);
+    evidenceById.set(label,evidence);
     modules.get(prefix)[key]++;
     modules.get(prefix).total++;
   }
@@ -93,6 +97,29 @@ export function auditIndustryAcceptanceLedger(markdown) {
     for (const key of Object.keys(totals)) totals[key] += counts[key];
   }
   checkCounts('**Total**', totals);
-  return { approvedWorkflows: expectedIds.size, modules: Object.fromEntries(modules), totals, errors,
+  const workflowIdsByStatus=Object.fromEntries(states.map(([,key])=>[
+    key,[...expectedIds.keys()].filter(id=>classifications.get(id)===key),
+  ]));
+  return { approvedWorkflows: expectedIds.size, modules: Object.fromEntries(modules), totals, errors, workflowIdsByStatus, evidenceById: Object.fromEntries(evidenceById),
     releaseReadiness: 'not-evaluated-by-scope-audit' };
+}
+
+// Compare declarations on two exact reviewed revisions. Even a promotion to
+// Verified draft is a claim in the ledger, never proof of a deployment.
+export function compareIndustryAcceptanceLedgers(baselineMarkdown,candidateMarkdown) {
+  const baseline=auditIndustryAcceptanceLedger(baselineMarkdown);
+  const candidate=auditIndustryAcceptanceLedger(candidateMarkdown);
+  const errors=[...baseline.errors.map(error=>'Baseline: '+error),...candidate.errors.map(error=>'Candidate: '+error)];
+  if(errors.length)return {errors,statusChanges:[],evidenceChanges:[]};
+  function statesById(report){
+    return new Map(Object.entries(report.workflowIdsByStatus).flatMap(([state,ids])=>ids.map(id=>[id,state])));
+  }
+  const before=statesById(baseline),after=statesById(candidate);
+  const statusChanges=[],evidenceChanges=[];
+  for(const id of expectedIds.keys()){
+    const from=before.get(id),to=after.get(id);
+    if(from!==to)statusChanges.push({id,from,to});
+    else if(baseline.evidenceById[id]!==candidate.evidenceById[id])evidenceChanges.push(id);
+  }
+  return {errors,statusChanges,evidenceChanges};
 }
