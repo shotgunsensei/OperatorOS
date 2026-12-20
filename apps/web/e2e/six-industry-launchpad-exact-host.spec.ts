@@ -1,4 +1,4 @@
-import {expect,test} from '@playwright/test';
+import {expect,test,type Page,type Locator} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {Client} from 'pg';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
@@ -13,8 +13,17 @@ const cases=[
   ['hoa-property-management','HOA & Small Property','Maintenance due queue','Add your first unit','Association or property name','Save unit'],
   ['pet-service-manager','Pet Service Manager','Visit agenda','Add household','Household name','Save household'],
 ] as const;
+
+// Start from the current browser focus; never call focus() on the target.
+async function tabTo(page:Page,target:Locator,label:string,limit=65){
+  await expect(target,label).toBeAttached();
+  const reached=()=>target.evaluate(node=>node===node.ownerDocument.activeElement);
+  for(let n=0;n<limit&&!(await reached());n++)await page.keyboard.press('Tab');
+  await expect(target,'Tab order must reach '+label+' without a pointer').toBeFocused({timeout:1000});
+  expect(await target.evaluate(node=>node.matches(':focus-visible')),label+' must retain keyboard-visible focus').toBe(true);
+}
 test('Exact-host desktop Launchpad opens the six industry desks through one OperatorOS sign-in',async({page,context,request})=>{
-  test.setTimeout(180_000);
+  test.setTimeout(210_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const email='six-workspaces-'+randomUUID()+'@example.test',password='Fixture-Desktop-Six-112!';
   const ip='10.78.99.112';
@@ -115,8 +124,7 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
           }
           const workspace=page.locator('main[data-industry="'+slug+'"]');
           const skip=workspace.getByRole('link',{name:'Skip to the work area',exact:true});
-          await skip.focus();
-          await expect(skip).toBeFocused();
+          await tabTo(page,skip,slug+' work area skip link');
           await page.keyboard.press('Enter');
           const desk=workspace.locator('#industry-desk');
           await expect(desk).toBeFocused();
@@ -124,11 +132,14 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
           const begin=desk.getByRole('button',{name:start,exact:true});
           await expect(begin).toBeEnabled();
           if(viewport.width===1440){
-            await begin.focus();
+            await tabTo(page,begin,slug+' '+start);
             await page.keyboard.press('Enter');
           }else await begin.click();
           const firstField=desk.getByRole('textbox',{name:field,exact:true});
-          await firstField.fill('Synthetic setup preview');
+          if(viewport.width===1440){
+            await tabTo(page,firstField,slug+' '+field);
+            await page.keyboard.type('Synthetic setup preview');
+          }else await firstField.fill('Synthetic setup preview');
           await expect(firstField).toHaveValue('Synthetic setup preview');
           await expect(desk.getByRole('button',{name:save,exact:true})).toBeVisible();
           await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),
