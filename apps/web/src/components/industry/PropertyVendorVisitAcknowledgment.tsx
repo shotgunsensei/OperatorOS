@@ -22,16 +22,16 @@ function validDetail(value:Detail|null|undefined):value is Detail{
 export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tenantId:string;jobId:string}){
  const base='/api/modules/hoa-property-management/vendor-visit-proposals/'+encodeURIComponent(jobId)+'/vendor-window';
  const [detail,setDetail]=useState<Detail|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const [otherRequest,setOtherRequest]=useState(false);
+ const [receiptSource,setReceiptSource]=useState<'this'|'other'|'existing'>('existing');
  const active=useRef<AbortController|null>(null);
- const retry=useRef<{id:string;proposalHash:string}|null>(null);
+ const retry=useRef<{id:string;window:Window}|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
  async function run(event?:FormEvent<HTMLFormElement>){
   event?.preventDefault();
   if(active.current)return;
   const target=event&&detail?.current;
   if(event&&(!target||detail?.acknowledgment||new FormData(event.currentTarget).get('internal')!=='on'))return;
-  const c=new AbortController();active.current=c;setBusy(true);setError('');setOtherRequest(false);
+  const c=new AbortController();active.current=c;setBusy(true);setError('');setReceiptSource('existing');
   if(!event)setDetail(null);
   async function send<T>(proposal?:Window,id?:string):Promise<T>{
    if(getActiveTenantId()!==tenantId)throw 403;
@@ -53,11 +53,13 @@ export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tena
   }
   try{
    if(target){
-    if(retry.current?.proposalHash!==target.proposalHash)retry.current={id:crypto.randomUUID(),proposalHash:target.proposalHash};
+    if(!retry.current||!sameWindow(retry.current.window,target))retry.current={id:crypto.randomUUID(),window:target};
     const {id}=retry.current;
     let receipt:Receipt;
     try{
      receipt=await send<Receipt>(target,id);
+     // A success envelope for a different window or request is as ambiguous as a dropped response.
+     if(!validReceipt(receipt,target)||receipt.id!==id)throw new Error('The acknowledgment reply did not match.');
     }catch(cause){
      if(c.signal.aborted)return;
      if(typeof cause==='number'&&cause!==408&&cause<500)throw cause;
@@ -67,7 +69,7 @@ export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tena
      if(!next.current||!sameWindow(next.current,target))throw 409;
      setDetail(next);
      if(next.acknowledgment){
-      setOtherRequest(next.acknowledgment.id!==id);
+      setReceiptSource(next.acknowledgment.id===id?'this':'other');
       retry.current=null;
      }else{
       setError('No acknowledgment was found for this exact request. You can retry it without booking a visit.');
@@ -75,12 +77,11 @@ export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tena
      return;
     }
     if(c.signal.aborted)return;
-    if(!validReceipt(receipt,target)||receipt.id!==id)throw 409;
-    retry.current=null;setDetail({current:target,acknowledgment:receipt});
+    retry.current=null;setReceiptSource('this');setDetail({current:target,acknowledgment:receipt});
    }else{
     const next=await read();
     if(c.signal.aborted)return;
-    if(retry.current?.proposalHash!==next.current?.proposalHash||next.acknowledgment)retry.current=null;
+    if(!next.current||!retry.current||!sameWindow(retry.current.window,next.current)||next.acknowledgment)retry.current=null;
     setDetail(next);
    }
   }catch(cause){
@@ -100,7 +101,7 @@ export default function PropertyVendorVisitAcknowledgment({tenantId,jobId}:{tena
    <label><input type="checkbox" name="internal" required/> I acknowledge this exact proposed window. This does not book the visit.</label>
    <div><button type="submit" disabled={busy}>Acknowledge visit window</button></div>
   </form>}
-  {detail?.acknowledgment&&<p role="status">{otherRequest?'This exact window was acknowledged from another request.':'Visit window acknowledgment saved.'}{' '}
+  {detail?.acknowledgment&&<p role="status">{receiptSource==='other'?'This exact window was acknowledged from another request.':receiptSource==='this'?'Visit window acknowledgment saved.':'Existing acknowledgment verified.'}{' '}
    No visit was booked. Receipt {detail.acknowledgment.receiptHash}.</p>}
  </section>;
 }
