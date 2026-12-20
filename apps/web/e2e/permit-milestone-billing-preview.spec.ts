@@ -1,5 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
+import {readFile} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
 
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
@@ -7,7 +8,7 @@ test('390px Permit milestone preview reconciles exact cents without sending or s
  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
   import {createRoot} from 'react-dom/client';
   import {ConstructionMilestonePreview} from './src/components/industry/ConstructionMilestonePreview';
-  createRoot(document.getElementById('root')).render(<ConstructionMilestonePreview estimateVersion={3}/>);
+  createRoot(document.getElementById('root')).render(<><ConstructionMilestonePreview estimateVersion={3} canDownload/><ConstructionMilestonePreview estimateVersion={4}/></>);
  `},bundle:true,write:false,outfile:'permit-milestone.js',format:'iife',platform:'browser',jsx:'automatic',
  define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
@@ -16,7 +17,8 @@ test('390px Permit milestone preview reconciles exact cents without sending or s
  await page.setViewportSize({width:390,height:844});
  await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>');
  await page.addScriptTag({content:built.outputFiles[0].text});
- const desk=page.getByLabel('Private milestone billing preview');
+ const desks=page.getByLabel('Private milestone billing preview');
+ const desk=desks.filter({hasText:'accepted estimate v3'});
  await desk.getByText('Preview milestone billing',{exact:true}).click();
  await expect(desk.getByText(/accepted estimate v3/)).toBeVisible();
  await desk.getByLabel('Documented contract amount (USD)').fill('100.01');
@@ -28,13 +30,31 @@ test('390px Permit milestone preview reconciles exact cents without sending or s
  await expect(desk.getByRole('status')).toHaveCount(0);
  await prior.fill('50.00');await compare.click();
  await expect(desk.getByRole('status').getByText('$0.01',{exact:true})).toBeVisible();
+ const [download]=await Promise.all([page.waitForEvent('download'),desk.getByRole('button',{name:'Download private worksheet'}).click()]);
+ expect(download.suggestedFilename()).toBe('milestone-billing-worksheet.txt');
+ const file=await download.path();if(!file)throw new Error('Expected a local worksheet');
+ const body=await readFile(file,'utf8');
+ expect(body).toContain('NOT AN INVOICE');
+ expect(body).toContain('Accepted estimate v3 is context only');
+ expect(body).toContain('Entered contract amount: $100.01');
+ expect(body).toContain('Entered prior invoiced amount: $50.00');
+ expect(body).toContain('Potential next milestone amount: $0.01');
  await prior.fill('50.01');
  await expect(desk.getByRole('status')).toHaveCount(0);
+ await expect(desk.getByRole('button',{name:'Download private worksheet'})).toHaveCount(0);
  await compare.click();
  await expect(desk.getByRole('status')).toContainText('No additional amount');
  await desk.getByRole('button',{name:'Clear milestone preview'}).click();
  await expect(prior).toHaveValue('');
  await expect(desk.getByRole('status')).toHaveCount(0);
+ const readOnly=desks.filter({hasText:'accepted estimate v4'});
+ await readOnly.getByText('Preview milestone billing',{exact:true}).click();
+ await readOnly.getByLabel('Documented contract amount (USD)').fill('10');
+ await readOnly.getByLabel('Cumulative approved progress (%)').fill('100');
+ await readOnly.getByLabel('Already invoiced on the same basis (USD)').fill('0');
+ await readOnly.getByRole('button',{name:'Compare milestone amounts'}).click();
+ await expect(readOnly.getByRole('status')).toContainText('$10.00');
+ await expect(readOnly.getByRole('button',{name:'Download private worksheet'})).toHaveCount(0);
  expect(requests).toEqual([]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
