@@ -264,6 +264,7 @@ try {
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
       'e2e/pet-time-preview-scope.spec.ts',
       'e2e/pet-room-over-capacity.spec.ts',
+      'e2e/pet-room-reschedule-compare.spec.ts',
       'e2e/pet-visit-contact-visibility.spec.ts',
       'e2e/pet-eligibility-exact-window.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',

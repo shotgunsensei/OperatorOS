@@ -661,8 +661,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                   <option value="">Keep current location</option>
                   {roomChoices.filter(room=>room.id!==row.data.roomId).map(room=><option key={room.id} value={room.id}>{s(room,'roomLabel')}</option>)}
                 </select></Field>}
-                {store.canManage&&roomChoices.length>0&&<PetRescheduleRoomCheck key={tenantId+':'+row.id+':'+row.version}
+                {store.canManage&&roomChoices.length>0&&<PetRescheduleRoomCheck key={JSON.stringify([tenantId,row.id,row.version,roomChoices.map(room=>[room.id,room.version])])}
                   tenantId={tenantId} id={row.id} version={row.version} currentRoom={typeof row.data.roomId==='string'?row.data.roomId:undefined}
+                  alternatives={roomChoices.map(room=>({id:room.id,label:s(room,'roomLabel')}))}
                   ready={ready&&!store.refreshRequired}/>}
                 {store.canManage&&workerChoices.length>0&&<Field label="Replace with qualified worker"><select name="workerReplacement" style={css.input}>
                   <option value="">Keep current assignment</option>
