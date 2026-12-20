@@ -90,14 +90,15 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
     try{
       if(row.kind==='warranty'||row.kind==='crew'){
         const changed='This follow-up changed or is no longer open. Refresh the exception desk.';
-        if(!report.manager||report.asOf!==plainDate())throw new Error(changed);
+        if(!report.manager||report.asOf!==plainDate()||!Number.isSafeInteger(row.version))throw new Error(changed);
         const fresh=await load(tenantId,report.asOf,kind,deadline,signal,sourcePages.current.get(row.id));
         if(signal.aborted)return;
         if(!fresh.manager||fresh.asOf!==report.asOf||fresh.through!==report.through||!Array.isArray(fresh.rows))throw new Error(changed);
         const matches=fresh.rows.filter(candidate=>candidate?.id===row.id);
         const [current]=matches;
         if(matches.length!==1||current.kind!==row.kind||current.jobId!==row.jobId||current.due!==row.due||
-          current.urgency!==row.urgency||current.status!==row.status||current.title!==row.title||current.jobTitle!==row.jobTitle)
+          current.urgency!==row.urgency||current.status!==row.status||current.title!==row.title||current.jobTitle!==row.jobTitle||
+          current.version!==row.version||current.sourceReference!==row.sourceReference)
           throw new Error(changed);
         open(row);
         return;

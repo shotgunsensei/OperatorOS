@@ -3,7 +3,7 @@ import {db} from '../../db.js';
 
 export type PermitExceptionKind='correction'|'warranty'|'crew'|'permit';
 type Scope={tenantId:string;actorId:string;manager:boolean};
-type Row={id:string;jobId:string;jobTitle:string;title:string;kind:PermitExceptionKind;rank:number;status:string;due:string;sourceReference:string|null;version:number|null};
+type Row={id:string;jobId:string;jobTitle:string;title:string;kind:PermitExceptionKind;rank:number;status:string;due:string;sourceReference:string|null;version:number};
 export type PermitExceptionCursor={due:string;rank:number;id:string};
 export type PermitExceptionUrgency='overdue'|'due_today'|'due_soon';
 type Input={asOf:string;kind?:PermitExceptionKind;urgency?:PermitExceptionUrgency;after?:PermitExceptionCursor};
@@ -40,12 +40,12 @@ export async function listPermitExceptions(scope:Scope,q:Input) {
         AND (${scope.manager} OR correction.data->>'assigneeId'=${scope.actorId})
       ${scope.manager?sql`
       UNION ALL
-      SELECT claim.id,job.id,job.title,claim.title,'warranty',2,claim.status,claim.data->>'due',NULL::text,NULL::int
+      SELECT claim.id,job.id,job.title,claim.title,'warranty',2,claim.status,claim.data->>'due',NULL::text,claim.version
       FROM module_workflow_items claim JOIN jobs job ON job.id::text=claim.data->>'projectId'
       WHERE claim.tenant_id=${scope.tenantId} AND claim.module_slug='permit-warranty' AND claim.item_type='industry_v1:warranty'
         AND claim.deleted_at IS NULL AND claim.status IN ('reported','scheduled')
       UNION ALL
-      SELECT crew.id,job.id,job.title,crew.title,'crew',3,crew.status,crew.data->>'due',NULL::text,NULL::int
+      SELECT crew.id,job.id,job.title,crew.title,'crew',3,crew.status,crew.data->>'due',NULL::text,crew.version
       FROM module_workflow_items crew JOIN jobs job ON job.id::text=crew.data->>'projectId'
       WHERE crew.tenant_id=${scope.tenantId} AND crew.module_slug='permit-warranty' AND crew.item_type='industry_v1:crew_milestone'
         AND crew.deleted_at IS NULL AND crew.status IN ('scheduled','in_progress','blocked')
@@ -64,7 +64,7 @@ export async function listPermitExceptions(scope:Scope,q:Input) {
       ${q.after?sql`AND (due,rank,id)>(${q.after.due},${q.after.rank},${q.after.id})`:sql``}
     ORDER BY due,rank,id LIMIT 101`);
   const page=result.rows.slice(0,100);
-  const rows=page.map(({rank:_,version,...row})=>({...row,...(row.kind==='permit'||row.kind==='correction'?{version}:{}),sourceReference:row.sourceReference||null,
+  const rows=page.map(({rank:_,...row})=>({...row,sourceReference:row.sourceReference||null,
     urgency:permitExceptionUrgency(row.due,q.asOf)}));
   const last=page.at(-1);
   const next=last&&result.rows.length>100?{due:last.due,rank:last.rank,id:last.id}:null;

@@ -66,20 +66,28 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
-  const [permitFocus,setPermitFocus]=useState<{tenantId:string;jobId:string;id:string;version:number;due:string}>();
+  const [exceptionFocus,setExceptionFocus]=useState<{tenantId:string;jobId:string;id:string;version:number;due:string;
+    kind:'permit'|'warranty'|'crew'}>();
   useEffect(()=>{
-    if(!permitFocus||loading)return;
-    setPermitFocus(undefined);
-    const current=records.find(record=>record.id===permitFocus.id&&record.tenantId===tenantId&&record.kind==='permit'&&
-      record.data.projectId===permitFocus.jobId&&record.version===permitFocus.version&&record.data.nextDate===permitFocus.due&&
-      ['pending','submitted','denied'].includes(record.status));
-    if(permitFocus.tenantId!==tenantId||!canManage||!current){
-      setLocalError('The permit follow-up changed or is no longer accessible. Refresh the exception desk.');
+    if(!exceptionFocus||loading)return;
+    setExceptionFocus(undefined);
+    const {kind}=exceptionFocus;
+    const nativeKind=kind==='crew'?'crew_milestone':kind;
+    const openStages=kind==='permit'?['pending','submitted','denied']:
+      kind==='warranty'?['reported','scheduled']:['scheduled','in_progress','blocked'];
+    const current=records.filter(record=>record.id===exceptionFocus.id&&record.tenantId===tenantId&&record.kind===nativeKind&&
+      record.data.projectId===exceptionFocus.jobId&&record.version===exceptionFocus.version&&
+      record.data[kind==='permit'?'nextDate':'due']===exceptionFocus.due&&openStages.includes(record.status));
+    const hasExactJob=records.some(record=>record.id===exceptionFocus.jobId&&record.tenantId===tenantId&&record.kind==='project');
+    if(exceptionFocus.tenantId!==tenantId||!canManage||error||current.length!==1||!hasExactJob){
+      setLocalError(kind==='permit'?'The permit follow-up changed or is no longer accessible. Refresh the exception desk.':
+        'This follow-up changed or is no longer accessible. Refresh the exception desk.');
       return;
     }
-    setProjectId(permitFocus.jobId);setSelectedPermit(permitFocus.id);setPacketPermit('');setTab('field');
-    setShowExceptions(false);setJump({id:permitFocus.id});
-  },[permitFocus,loading,records,tenantId,canManage]);
+    setProjectId(exceptionFocus.jobId);setSelectedPermit(kind==='permit'?exceptionFocus.id:'');setPacketPermit('');
+    setTab(kind==='permit'?'field':kind);
+    setShowExceptions(false);setJump({id:exceptionFocus.id});
+  },[exceptionFocus,loading,records,tenantId,canManage,error]);
   const [evidenceJump,setEvidenceJump]=useState<{tenantId:string;projectId:string;inspectionId:string}>();
   const [recordedVisit,setRecordedVisit]=useState<{tenantId:string;projectId:string;inspectionId:string;attemptId:string;version:number}>();
   const recordedVisitTarget=useRef<HTMLLIElement>(null);
@@ -190,11 +198,11 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {loading && <p role="status">Loading project records…</p>}
     {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage}
       open={row=>{
-        if(row.kind==='permit'){
+        if(row.kind!=='correction'){
           if(disabled||!canManage||row.version===undefined||!row.due)return;
-          setLocalError('');setPermitFocus({tenantId,jobId:row.jobId,id:row.id,version:row.version,due:row.due});reload();return;
+          setLocalError('');setExceptionFocus({tenantId,jobId:row.jobId,id:row.id,version:row.version,due:row.due,kind:row.kind});reload();return;
         }
-        setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab(row.kind==='correction'?'field':row.kind);
+        setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
     {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
