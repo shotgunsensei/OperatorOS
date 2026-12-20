@@ -22,3 +22,14 @@ test('one payment can balance across several different accounts in one fund',()=
  assert.equal(split([], [cash]).ok,false);
  assert.equal(split([a,a,a,a,a], [cash]).ok,false);
 });
+
+test('split drafts use the same per-entry ceiling as period movement',()=>{
+ const line=(label:string,amount:string)=>({fund:'reserve',label,amount});
+ const max=[line('Roof repair','6000000.00'),line('Inspection','3999999.99')];
+ const cash=[line('Bank','5000000.00'),line('Escrow','4999999.99')];
+ assert.deepEqual(split(max,cash),{ok:true,fund:'reserve',amountCents:999999999});
+ assert.deepEqual(
+  split([max[0],line('Inspection','4000000.00')],[cash[0],line('Escrow','5000000.00')]),
+  {ok:false,error:'A single journal draft cannot exceed $9,999,999.99 on either side.'},
+ );
+});
