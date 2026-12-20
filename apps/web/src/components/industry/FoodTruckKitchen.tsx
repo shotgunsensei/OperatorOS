@@ -11,7 +11,12 @@ const input={boxSizing:'border-box',width:'100%',minHeight:46,border:'1px solid 
   borderRadius:6,padding:8,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
 const ticketNumber=(ticket:FoodKitchenTicket)=>ticket.orderId.slice(-6).toUpperCase();
 const hasAllergyNote=(ticket:FoodKitchenTicket)=>ticket.lines.some(line=>typeof line.allergyNotes==='string'&&line.allergyNotes.trim());
-const prepItemText=(value:string)=>value.trim().replace(/\s+/g,' ').toLowerCase();
+const prepItemText=(value:string)=>value.normalize('NFKD').replace(/\p{M}/gu,'').trim().replace(/\s+/g,' ').toLowerCase();
+function matchesPrepLine(line:FoodKitchenTicket['lines'][number],terms:string[]){
+  if(!terms.length)return false;
+  const label=prepItemText([line.name,line.variantName].filter(value=>typeof value==='string').join(' '));
+  return terms.every(term=>label.includes(term));
+}
 const exactIdentity=(ticket:FoodKitchenTicket)=>[ticket.drawerId,ticket.orderId,ticket.revision].join(':');
 const team=(lane:FoodKitchenLane['lane'])=>lane==='hot'?'Hot prep':'Cold prep';
 const key=(lane:FoodKitchenLane)=>lane.stationId+':'+lane.lane;
@@ -62,6 +67,7 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
   const [allergyOnly,setAllergyOnly]=useState(false);
   const [ticketQuery,setTicketQuery]=useState('');
   const [itemQuery,setItemQuery]=useState('');
+  const itemFilter=useRef<HTMLInputElement>(null);
   const [after,setAfter]=useState<FoodKitchenCursor|null>(null);
   const [view,setView]=useState<Awaited<ReturnType<typeof api.kitchenQueue>>|null>(null);
   const [error,setError]=useState('');
@@ -90,11 +96,11 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
   const match=matches.length===1?matches[0]:null;
   const excludedByAllergy=!!match&&showingAllergyNotes&&!hasAllergyNote(match);
   const itemSearch=state==='active'?prepItemText(itemQuery):'';
+  const itemTerms=itemSearch.split(' ').filter(Boolean);
   // Match displayed item and variant labels only. Keep the complete ticket and
   // leave quantities, queue order and allergy instructions untouched.
   const visibleTickets=search?(match&&!excludedByAllergy?[match]:[]):
-    itemSearch?(currentView?allergyPage.filter(ticket=>ticket.lines.some(line=>
-      [line.name,line.variantName].some(label=>typeof label==='string'&&prepItemText(label).includes(itemSearch)))):[]):allergyPage;
+    itemSearch?(currentView?allergyPage.filter(ticket=>ticket.lines.some(line=>matchesPrepLine(line,itemTerms))):[]):allergyPage;
   const searchMessage=!validSearch?'Enter all six characters of the prep ticket number.':
     matches.length>1?'More than one ticket has this number on this page. Clear the search and review each ticket.':
     !match?'No exact ticket number on this page.':
@@ -222,13 +228,13 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
     {state==='active'&&currentView&&view&&<details>
       <summary style={{cursor:'pointer',paddingBlock:12}}>Filter by prep item{itemSearch?' (on)':''}</summary>
       <label style={{display:'grid',gap:4}}>Prep item or variant
-        <input value={itemQuery} onChange={event=>{setItemQuery(event.target.value);setTicketQuery('');}}
+        <input ref={itemFilter} value={itemQuery} onChange={event=>{setItemQuery(event.target.value);setTicketQuery('');}}
           autoComplete="off" maxLength={80} placeholder="e.g. grilled wrap" style={input} disabled={busy||!!pending}/>
       </label>
-      <small>Searches item and variant names on this page only. Check the full ticket for modifiers and allergy notes.</small>
+      <small>All words must match the same item and variant on this page. Matching lines are marked, but the full ticket stays visible.</small>
       {itemSearch&&<><p role="status">{visibleTickets.length===0?'No active tickets match this item on this page.':
         `${visibleTickets.length} of ${pageTickets.length} tickets on this page match the current filters.`}</p>
-        <button type="button" style={button} onClick={()=>setItemQuery('')} disabled={busy||!!pending}>Clear prep item filter</button></>}
+        <button type="button" style={button} onClick={()=>{setItemQuery('');itemFilter.current?.focus();}} disabled={busy||!!pending}>Clear prep item filter</button></>}
     </details>}
     {state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&<button type="button" style={button} disabled={!!pending||busy||offline}
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
@@ -249,6 +255,8 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
       {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}
       <ul style={{margin:0,paddingInlineStart:20}}>{ticket.lines.map((line,index)=><li key={index} style={{overflowWrap:'anywhere',marginBlockEnd:8}}>
         <strong>{line.quantity} × {line.name}</strong> · {line.variantName}
+        {currentView&&!search&&matchesPrepLine(line,itemTerms)&&<small style={{display:'block',fontWeight:600,
+          paddingInlineStart:8,borderInlineStart:'3px solid '+semantic.accent,marginBlock:4}}>Matches item filter</small>}
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>

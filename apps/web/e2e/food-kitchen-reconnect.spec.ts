@@ -207,7 +207,10 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
     if(url.searchParams.has('orderId'))return route.fulfill({json:{tickets:[ticket('later-444444','Later bowl','')],next:null}});
     return route.fulfill({json:{tickets:[
       ticket('normal-111111','Regular bowl',''),
-      ticket('note-222222','Modified taco','Sesame note. Check the ticket.'),
+      {...ticket('note-222222','Módified taco','Sesame note. Check the ticket.'),lines:[
+        {name:'Módified taco',variantName:'Regular',quantity:1,allergyNotes:'Sesame note. Check the ticket.',modifiers:['No onions']},
+        {name:'Side rice',variantName:'Crispy',quantity:2,allergyNotes:'',modifiers:[]},
+      ]},
       ticket('note-333333','Modified wrap','Dairy note. Check the ticket.'),
     ],next:{drawerId:'drawer',orderId:'note-333333'}}});
   });
@@ -223,6 +226,17 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222','Ticket 333333']);
   await expect(queue.getByText(/Sesame note/)).toBeVisible();
   await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
+  await item.fill('regular taco');
+  await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222']);
+  const matched=queue.getByRole('listitem').filter({hasText:'Módified taco'});
+  await expect(matched.getByText('Matches item filter',{exact:true})).toBeVisible();
+  await expect(matched).toContainText('No onions');
+  await expect(matched).toContainText('Sesame note');
+  const side=queue.getByRole('listitem').filter({hasText:'Side rice'});
+  await expect(side).toBeVisible();
+  await expect(side.getByText('Matches item filter',{exact:true})).toHaveCount(0);
+  await item.fill('taco crispy');
+  await expect(queue.getByText('No active tickets match this item on this page.')).toBeVisible();
   await item.fill('sesame');
   await expect(queue.getByText('No active tickets match this item on this page.')).toBeVisible();
   await item.fill('regular');
@@ -230,6 +244,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   await filter.click();
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222','Ticket 333333']);
   await queue.getByRole('button',{name:'Clear prep item filter'}).click();
+  await expect(item).toBeFocused();
   await filter.click();
   await filter.click({timeout:3500});
   await expect(filter).toHaveAttribute('aria-pressed','true');
