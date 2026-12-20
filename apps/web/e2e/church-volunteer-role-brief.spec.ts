@@ -79,3 +79,61 @@ test('Private role brief opens only beside the current accepted assignment on a 
   await expect(page.getByRole('alert')).toContainText('No current role brief');
   await expect(page.getByRole('region',{name:'Current role brief'})).toHaveCount(0);
 });
+
+test('390px manager withholds mismatched role brief receipts and verifies withdrawal',async({page})=>{
+  const origin='http://127.0.0.1:41893',tenant='church-brief-manager-fixture';
+  const path='/api/modules/church-ops/industry-operations/volunteer-self';
+  const assignment={coverageId:'coverage-fixture',coverageVersion:2,serviceVersion:1};
+  const selected='private-role-brief',withdrawal='private-withdrawal';
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {ChurchRoleBrief} from './src/components/industry/ChurchVolunteerSelf';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<ChurchRoleBrief tenantId=${JSON.stringify(tenant)}
+      disabled={false} slot={{id:'coverage-fixture',version:2}} service={{id:'service-fixture',version:1}}/>);
+  `},bundle:true,write:false,outfile:'church-brief-manager.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  let stale=true,briefId:string|null=null,basis:string|null=null,posts=0;
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    expect(request.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===path+'/brief-admin/'+assignment.coverageId&&request.method()==='GET'){
+      return route.fulfill({json:{...assignment,coverageVersion:stale?1:2,briefId,basis,steps:briefId?['check-in']:[]}});
+    }
+    if(url.pathname===path+'/brief'&&request.method()==='POST'){
+      posts++;
+      if(posts===1){
+        expect(request.postDataJSON()).toEqual({...assignment,action:'publish',basis:null,adultRoleAttested:true,steps:['check-in']});
+        briefId=selected;basis=selected;
+        return route.fulfill({json:{published:true,briefId:'unrelated-role-brief'}});
+      }
+      expect(request.postDataJSON()).toEqual({...assignment,action:'withdraw',briefId:selected});
+      briefId=null;basis=withdrawal;
+      return route.fulfill({json:{published:false,briefId:selected}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+  await page.getByText('Private role brief',{exact:true}).click();
+  const load=page.getByRole('button',{name:'Load role brief'});
+  await load.click();
+  await expect(page.getByRole('status')).toContainText('did not match this assignment');
+  await expect(page.getByRole('button',{name:'Publish checked steps'})).toHaveCount(0);
+  stale=false;
+  await load.click();
+  await page.getByRole('checkbox',{name:'Check in with the service coordinator'}).check();
+  await page.getByRole('checkbox',{name:/I verified this is an adult/}).check();
+  await page.getByRole('button',{name:'Publish checked steps'}).click();
+  await expect(page.getByRole('status')).toContainText('exact role brief change could not be confirmed');
+  await expect(page.getByRole('button',{name:'Withdraw published role brief'})).toHaveCount(0);
+  expect(posts).toBe(1);
+  await load.click();
+  await page.getByRole('button',{name:'Withdraw published role brief'}).click();
+  await expect(page.getByRole('status')).toContainText('Role brief withdrawn.');
+  expect(posts).toBe(2);
+});
