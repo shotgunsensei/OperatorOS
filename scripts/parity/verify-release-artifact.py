@@ -26,12 +26,13 @@ def sha(value, length):
     return value
 
 
-def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_version):
+def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_version, native_manifest=None):
     for value in (commit, tree, base, head):
         sha(value, 40)
     for value in (zip_hash, migration_hash):
         sha(value, 64)
     require(base != head, "Expected distinct ordered merge parents")
+    native_count = None
     with path.open("rb") as artifact:
         require(hashlib.file_digest(artifact, "sha256").hexdigest() == zip_hash,
                 "Artifact digest mismatch")
@@ -62,6 +63,10 @@ def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_ve
             require(plan["contract"]["releaseVersion"] == database_version
                     and plan["contract"]["destructive"] is False,
                     "Unexpected database version or destructive migration")
+            if native_manifest is not None:
+                expected = json.loads(native_manifest.read_text(encoding="utf-8"))
+                _, native = read("parity/industry-native-proof-audit.json")
+                native_count = verify_native_workflows(native, expected)
     headers = subprocess.check_output(
         ["git", "--no-replace-objects", "cat-file", "-p", commit], text=True, encoding="utf-8"
     ).split("\n\n", 1)[0].splitlines()
@@ -69,7 +74,22 @@ def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_ve
             [f"tree {tree}", f"parent {base}", f"parent {head}"], "Merge tree or ordered parents mismatch")
     return {"commit": commit, "tree": tree, "build": build, "checks": len(STEPS),
             "databaseVersion": database_version, "artifactSha256": zip_hash,
-            "migrationSha256": migration_hash}
+            "migrationSha256": migration_hash, "nativeProofCases": native_count}
+
+
+def verify_native_workflows(audit, expected):
+    groups, cases = expected["groups"], expected["ids"]
+    for sequence in (groups, cases):
+        require(isinstance(sequence, list) and sequence
+                and all(isinstance(value, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value)
+                        for value in sequence)
+                and len(set(sequence)) == len(sequence), "Invalid expected native workflow manifest")
+    require(audit["schemaVersion"] == 2 and audit["groups"] == groups
+            and audit["expected"] == len(cases) and audit["unexpected"] == 0
+            and audit["passed"] is True and audit["results"] ==
+            [{"id": case, "result": "passed"} for case in cases],
+            "Required native workflow evidence incomplete or not all passing")
+    return len(cases)
 
 
 def main():
@@ -78,6 +98,8 @@ def main():
     for flag in ("zip-hash", "commit", "tree", "base", "head", "migration-hash"):
         parser.add_argument(f"--{flag}", required=True)
     parser.add_argument("--database-version", required=True, type=int)
+    parser.add_argument("--native-manifest", type=Path,
+                        help="independently reviewed JSON object containing ordered groups and case ids")
     args = parser.parse_args()
     try:
         print(json.dumps(verify(**vars(args)), sort_keys=True))

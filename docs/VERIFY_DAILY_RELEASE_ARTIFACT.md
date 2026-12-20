@@ -15,6 +15,13 @@ python3 scripts/parity/verify-release-artifact.py release.zip \
   --migration-hash "$APPROVED_MIGRATION_SHA256" --database-version "$APPROVED_DB_VERSION"
 ```
 
+For the daily release decision, also pass `--native-manifest "$EXPECTED_NATIVE_MANIFEST"`.
+Prepare that JSON independently from the reviewed candidate source, not from the
+ZIP. Its `groups` and `ids` arrays must match the ordered group and case IDs in
+`scripts/parity/lib/industry-native-proof.mjs`. The verifier checks every case,
+not only the green summary. A plain identity check without this option returns
+`"nativeProofCases": null`; it is not enough for the daily decision.
+
 A result verifies the artifact identity, required 14 ordered checks and unchanged
 migration plan. It does not prove the artifact is live or approve a publish.
 Check hosted module/workflow and visual evidence, provider and daily attempt
