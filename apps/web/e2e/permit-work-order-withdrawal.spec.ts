@@ -18,7 +18,7 @@ for(const stale of [false,true])test('390px manager withdraws exact internal dir
  const digest='b'.repeat(64),data={edition:1,editionSha256:digest,receiptId:'known-response',response:'acknowledged',responseNote:'Read exact directions.',
    due:'2026-12-15',trade:'Synthetic field crew',assigneeName:'Synthetic assigned worker',workRole:'Fixture work',workArea:'Fixture bay',
    scope:'Old direction must remain private history.',dispatchId:'same-appointment'};
- const clarification={id:'other-order',title:'Question from crew',version:1,status:'clarification_requested',data,canWithdraw:false,canReplace:false,canResolveClarification:true,canRespond:false};
+ const clarification={id:'other-order',title:'Question from crew',version:1,status:'clarification_requested',data:{...data,assigneeName:'Synthetic José'},canWithdraw:false,canReplace:false,canResolveClarification:true,canRespond:false};
  let written=false;
  const requests:Record<string,unknown>[]=[];
  await page.route('**/*',async route=>{
@@ -53,7 +53,15 @@ for(const stale of [false,true])test('390px manager withdraws exact internal dir
   await expect(page.getByText('Showing 1 of 2 loaded work orders.')).toBeVisible();
   await expect(page.getByRole('heading',{name:/Question from crew/})).toBeVisible();
   await expect(form).not.toBeVisible();
+  const search=page.getByRole('searchbox',{name:'Find loaded work orders'});
+  await search.fill('jose 2026-12-15 crew');
+  await expect(page.getByRole('heading',{name:/Question from crew/})).toBeVisible();
+  await search.fill('Old direction must remain private');
+  await expect(page.getByText('No loaded work orders match this filter.')).toBeVisible();
   await filter.selectOption('all');
+  await expect(form).not.toBeVisible();
+  await page.getByRole('button',{name:'Clear work-order search'}).click();
+  await expect(search).toBeFocused();
   await expect(form.getByLabel('Withdrawal reason')).toHaveValue('scope_incorrect');
  }
  await save.click();expect(requests).toHaveLength(0);

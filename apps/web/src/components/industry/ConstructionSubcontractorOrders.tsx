@@ -17,6 +17,7 @@ const val=(f:FormData,key:string)=>String(f.get(key)??'').trim();
 const positiveVersion=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 const fingerprint=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const key=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=128;
+const searchText=(v:string)=>v.normalize('NFKD').replace(/\p{M}+/gu,'').toLowerCase().trim();
 const plain=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const directionFields=['projectId','dispatchId','assigneeId','chainId','scope','workRole','trade','due'] as const;
 const questionFields=['edition','editionSha256','receiptId','response','respondedBy','responseNote'] as const;
@@ -52,6 +53,8 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
   const [working,setWorking]=useState(false);
   const [rev,setRev]=useState(0);
   const [filter,setFilter]=useState('all');
+  const [search,setSearch]=useState('');
+  const searchInput=useRef<HTMLInputElement>(null);
   const controller=useRef<AbortController>();
   const pending=useRef<{key:string;id:string}>();
   const clarificationPending=useRef<{key:string;id:string}>();
@@ -67,7 +70,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
   }
   useEffect(()=>{
     const ctrl=new AbortController();controller.current=ctrl;pending.current=undefined;clarificationPending.current=undefined;busy.current=false;
-    setQueue(undefined);setFilter('all');setError('');setMessage('');setWorking(false);
+    setQueue(undefined);setFilter('all');setSearch('');setError('');setMessage('');setWorking(false);
     void (async()=>{
       try{
         if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the job work orders.');
@@ -204,9 +207,16 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
   }
   const showResponse=canWrite&&!canManage,showClarification=canWrite&&canManage;
   const currentFilter=(filter==='needs-response'&&!showResponse)||(filter==='needs-clarification'&&!showClarification)?'all':filter;
-  const matches=(order:Order)=>currentFilter==='all'||(currentFilter==='needs-response'?order.status==='issued'&&order.canRespond:
-    currentFilter==='needs-clarification'?order.status==='clarification_requested'&&order.canResolveClarification:order.status===currentFilter);
-  const loaded=queue?.orders.length??0,shown=queue?.orders.filter(matches).length??0;
+  const terms=searchText(search).split(/\s+/).filter(Boolean);
+  const matches=(order:Order)=>{
+    const visible=currentFilter==='all'||(currentFilter==='needs-response'?order.status==='issued'&&order.canRespond:
+      currentFilter==='needs-clarification'?order.status==='clarification_requested'&&order.canResolveClarification:order.status===currentFilter);
+    if(!visible||!terms.length)return visible;
+    const searchable=[order.title,order.data.trade,order.data.assigneeName,order.data.workRole,order.data.workArea,order.data.due]
+      .filter((value):value is string=>typeof value==='string').map(searchText);
+    return terms.every(term=>searchable.some(value=>value.includes(term)));
+  };
+  const loaded=queue?.orders.length??0,shown=new Set(queue?.orders.filter(matches).map(order=>order.id)??[]);
   return <section aria-label="Internal subcontractor work orders" style={deck}>
     <h4>Internal subcontractor work orders</h4>
     <p>Only an existing, currently assigned member on this job can respond. This does not invite a vendor, create a contract, grant portal access, or send a message.</p>
@@ -222,11 +232,18 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
         {Object.entries(status).map(([state,label])=><option key={state} value={state}>{label}</option>)}
       </select>
     </label>}
-    {loaded>0&&currentFilter!=='all'&&<p>Showing {shown} of {loaded} loaded work orders.</p>}
-    {loaded>0&&shown===0&&<p>No loaded work orders match this filter.</p>}
+    {loaded>0&&<label style={formStyle}>Find loaded work orders
+      <input ref={searchInput} type="search" maxLength={120} value={search} disabled={working}
+        style={{minHeight:44,width:'100%',minWidth:0,boxSizing:'border-box'}}
+        onChange={event=>setSearch(event.currentTarget.value)} placeholder="Title, trade, assigned worker, area or date"/>
+    </label>}
+    {search&&loaded>0&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}
+      onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear work-order search</button>}
+    {loaded>0&&(currentFilter!=='all'||terms.length>0)&&<p aria-live="polite">Showing {shown.size} of {loaded} loaded work orders.</p>}
+    {loaded>0&&shown.size===0&&<p>No loaded work orders match this filter.</p>}
     {canManage&&canWrite&&queue&&(queue.eligible.length>0?<details><summary>New subcontractor work order</summary>{orderForm()}</details>:
       <p>Schedule an active named crew appointment on this job before issuing a work order.</p>)}
-    {queue?.orders.map(o=><article key={o.id} hidden={!matches(o)} style={{...formStyle,display:matches(o)?formStyle.display:'none',
+    {queue?.orders.map(o=><article key={o.id} hidden={!shown.has(o.id)} style={{...formStyle,display:shown.has(o.id)?formStyle.display:'none',
       borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
       <h5>{o.title} · Edition {String(o.data.edition)} · {status[o.status]??o.status}</h5>
       <p>{String(o.data.trade)} · {String(o.data.assigneeName)} · {String(o.data.workRole)} · Due {String(o.data.due)}</p>
