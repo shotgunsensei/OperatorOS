@@ -179,6 +179,10 @@ test('One independent return preserves the original completed staffing follow-up
     assert.deepEqual(finishes.map(r=>r.statusCode).sort(),[200,201]);
     const verification=finishes[0].json().receipt;
     assert.deepEqual(finishes[1].json().receipt,verification);
+    assert.deepEqual({taskId:verification.taskId,completionVersion:verification.completionVersion,completedAt:verification.completedAt,
+      archiveId:verification.archiveId,closeoutId:verification.closeoutId,requestId:verification.requestId},
+      {taskId:linked.id,completionVersion:newDone.version,completedAt:newDone.completedAt,
+       archiveId:archive.id,closeoutId:sealed.id,requestId:verifiedInput.requestId});
     check(await native(verifyPath,owner,{...verifiedInput,requestId:crypto.randomUUID()}),409);
     const ownedAfter=check(await native('',staff),200).tasks.find((row:{id:string})=>row.id===linked.id);
     assert.equal(ownedAfter.verifiedReceiptId,verification.id);
