@@ -5,7 +5,7 @@ import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetBookedHandoff} from './PetBookedHandoff';
-import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
+import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
 import {getActiveTenantId} from '@/lib/auth';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
@@ -617,7 +617,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                   ready={ready&&!store.refreshRequired}/>}
               {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&
                 (row.data.careWater==='needs_followup'||row.data.careCondition==='needs_followup')&&
-                <PetCompletedCareHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} ready={ready}/>}
+                <PetCompletedCareHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
+                  evidence={completedCareHandoffEvidence(row.data.date,row.data.careWater,row.data.careCondition)} ready={ready&&!store.refreshRequired}/>}
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready||visibleEdit?.kind==='cancel'} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
                 {store.canManage&&<button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
