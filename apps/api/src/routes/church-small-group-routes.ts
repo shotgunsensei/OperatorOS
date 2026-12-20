@@ -58,9 +58,11 @@ async function groupRoster(tx:Tx,actor:Actor,groupId:string) {
   return assigned.flatMap(row=>{const person=people.find(candidate=>candidate.id===row.data.volunteerId);
     return person?[{id:row.id,name:person.name}]:[];}).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
 }
-function released(row:typeof items.$inferSelect){
+function released(row:typeof items.$inferSelect,leaderProof=false){
   return {id:row.id,memberId:row.data.memberId,formerMembershipVersion:row.data.memberVersion,
-    releasedMembershipVersion:row.data.releasedMembershipVersion,releasedAt:row.createdAt};
+    releasedMembershipVersion:row.data.releasedMembershipVersion,releasedAt:row.createdAt,
+    ...(leaderProof?{basis:{groupId:row.data.groupId,groupVersion:row.data.groupVersion,approvedRequestId:row.data.approvedRequestId,
+      approvedRequestVersion:row.data.approvedRequestVersion,requestId:row.data.requestId,reason:row.data.reason}}:{})};
 }
 async function retainedReleaseHistory(tx:Tx,tenantId:string,groupId:string,meetingId:string){
   const known=await tx.select({id:items.id,memberId:field('memberId')}).from(items).where(and(...scope(tenantId,releaseKind),
@@ -205,7 +207,7 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
           eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
         if(prior){
           if(Object.entries(input).some(([key,value])=>prior.data[key]!==value))throw conflict('This exact roster release reference was already used.');
-          return {created:false,receipt:released(prior)};
+          return {created:false,receipt:released(prior,!selfRelease)};
         }
         if(group.version!==input.groupVersion)throw conflict('The assigned group changed. Reload its exact roster.');
         const [roster]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_small_group_member'),
@@ -228,7 +230,7 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
         const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:'+releaseKind,title:'Private adult small-group membership release',status:'recorded',
           data:{...input,releasedMembershipVersion:saved.version}}).returning();
-        return {created:true,receipt:released(receipt)};
+        return {created:true,receipt:released(receipt,!selfRelease)};
       });
       return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}

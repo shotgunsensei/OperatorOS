@@ -111,6 +111,7 @@ if (code === 0) {
     'test/church-free-events-integration.test.ts',
     'test/church-small-groups-integration.test.ts',
     'test/church-small-group-join-integration.test.ts',
+    'test/church-small-group-release-integration.test.ts',
     'test/church-service-handoff-integration.test.ts',
     'test/church-newcomer-intake-integration.test.ts',
     'test/consignment-roll-forward.test.ts',

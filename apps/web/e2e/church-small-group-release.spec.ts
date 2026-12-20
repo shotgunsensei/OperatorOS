@@ -39,7 +39,9 @@ test('Phone named group leader releases one approved adult while closed history 
     if(url.pathname===path+'/roster-release'){
       const input=route.request().postDataJSON();actions.push(input);released=true;
       return route.fulfill({status:actions.length===1?201:200,json:{receipt:{id:'staffed-release',memberId:member.id,
-        formerMembershipVersion:actions.length===1?1:2,releasedMembershipVersion:3}}});
+        formerMembershipVersion:2,releasedMembershipVersion:3,releasedAt:'2027-12-06T10:00:00.000Z',
+        basis:{groupId:group.id,groupVersion:4,approvedRequestId:'adult-approved',approvedRequestVersion:3,
+          requestId:actions.length===1?'different-release-request':input.requestId,reason:'member-request'}}}});
     }
     return route.abort();
   });

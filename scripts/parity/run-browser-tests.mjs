@@ -162,6 +162,7 @@ try {
       'e2e/pet-migration-preview-exact-host.spec.ts',
       'e2e/church-resource-reservations.spec.ts',
       'e2e/church-overnight-resource.spec.ts',
+      'e2e/church-small-group-release.spec.ts',
     ];
     if (runtimeEnv.OPERATOROS_HOA_ADVISORY_POLLS_ENABLED === '1') {
       cases.push('e2e/property-advisory-poll-exact-host.spec.ts');
