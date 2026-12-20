@@ -73,12 +73,19 @@ function Saved({receipt,canDownload}:{receipt:IndustryRecord;canDownload:boolean
 }
 type SnapshotAttempt={id:string;tenant:string;worker:string;from:string;through:string;
   state:'saving'|'uncertain'|'checking'|'not_found'|'found'|'unverified'};
+function matchesSnapshot(row:IndustryRecord,current:SnapshotAttempt){
+  return row.tenantId===current.tenant&&row.kind==='visit_time_export_review'&&row.status==='recorded'&&row.version===1&&
+    row.data.workerId===current.worker&&row.data.from===current.from&&row.data.through===current.through&&
+    row.data.reviewIntentId===current.id;
+}
 
 export function PetObservedTimeExport({store,from,through,worker,canWrite,tenantId}:{store:Store;from:string;through:string;worker:string;canWrite:boolean;tenantId:string}){
   const [attempt,setAttempt]=useState<SnapshotAttempt|null>(null);
   const active=attempt?.tenant===tenantId&&attempt.worker===worker&&attempt.from===from&&attempt.through===through?attempt:null;
-  const receipts=store.records.filter(row=>row.tenantId===tenantId&&row.kind==='visit_time_export_review'&&
-    row.data.workerId===worker&&row.data.from===from&&row.data.through===through);
+  const currentWorkspace=store.canManage&&!store.loading&&!store.error&&!store.refreshRequired&&getActiveTenantId()===tenantId;
+  const receipts=currentWorkspace?store.records.filter(row=>row.tenantId===tenantId&&row.kind==='visit_time_export_review'&&
+    row.status==='recorded'&&row.version===1&&row.data.workerId===worker&&row.data.from===from&&row.data.through===through&&
+    (row.data.reviewIntentId!==active?.id||!active||active.state==='found')):[];
   if(active?.state==='found'){
     const index=receipts.findIndex(row=>row.data.reviewIntentId===active.id);
     if(index>0)receipts.unshift(...receipts.splice(index,1));
@@ -89,9 +96,7 @@ export function PetObservedTimeExport({store,from,through,worker,canWrite,tenant
       setAttempt({...attempt,state:'unverified'});return;
     }
     const matches=store.records.filter(row=>row.tenantId===tenantId&&row.kind==='visit_time_export_review'&&row.data.reviewIntentId===attempt.id);
-    const row=matches[0];
-    const exact=matches.length===1&&row.status==='recorded'&&row.version===1&&
-      row.data.workerId===attempt.worker&&row.data.from===attempt.from&&row.data.through===attempt.through;
+    const exact=matches.length===1&&matchesSnapshot(matches[0],attempt);
     setAttempt({...attempt,state:exact?'found':!matches.length?'not_found':'unverified'});
   },[attempt,tenantId,canWrite,store.canManage,store.error,store.loading,store.records,store.refreshRequired]);
   const selectedDays=(serviceDateValue(through)-serviceDateValue(from))/86400000+1;
@@ -104,11 +109,10 @@ export function PetObservedTimeExport({store,from,through,worker,canWrite,tenant
     const current:SnapshotAttempt={tenant:tenantId,worker,from,through,id:active?.state==='not_found'?active.id:reviewId(),state:'saving'};
     setAttempt(current);
     try{
-      const saved=await store.create({kind:'visit_time_export_review',title:'Operational visit-time snapshot',status:'recorded',
-        data:{workerId:worker,from,through,reviewIntentId:current.id}});
-      const exact=saved.tenantId===tenantId&&saved.kind==='visit_time_export_review'&&saved.status==='recorded'&&saved.version===1&&
-        saved.data.workerId===worker&&saved.data.from===from&&saved.data.through===through&&saved.data.reviewIntentId===current.id;
-      setAttempt(exact?null:{...current,state:'uncertain'});
+      // Validate before the shared record store can cache or display any receipt.
+      await store.create({kind:'visit_time_export_review',title:'Operational visit-time snapshot',status:'recorded',
+        data:{workerId:worker,from,through,reviewIntentId:current.id}},saved=>matchesSnapshot(saved,current));
+      setAttempt(null);
     }catch(error){
       const cause=error instanceof Error?error.cause:undefined;
       const status=cause&&typeof cause==='object'&&'status' in cause?cause.status:undefined;

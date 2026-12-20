@@ -26,7 +26,7 @@ function fixtureEligibilityThrough(url:URL,start:string){
   return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
 }
 
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'|'wrong_intent'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean}){
  let wrongReconciliation=session?.reconciliationWrongPackageOnce;
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
@@ -251,6 +251,10 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        ]);
      }
      if(body.kind==='visit_time_export_review'&&session?.timeSnapshotFault==='after_commit')return r.abort();
+     if(body.kind==='visit_time_export_review'&&session?.timeSnapshotFault==='wrong_intent')return r.fulfill({status:201,json:{
+       ...saved,id:'unrelated-time-receipt',data:{...saved.data,reviewIntentId:'unrelated-intent',snapshotJson:JSON.stringify([[body.data.from,1,5940000,0]])},
+     }});
+
      return r.fulfill({status:201,json:saved});
    }
    if(r.request().method()==='PATCH'){
@@ -2745,6 +2749,38 @@ test('Pet manager recovers the exact saved time snapshot after a lost response o
   await expect(desk.getByRole('article',{name:'Saved operational time snapshot'})).toHaveCount(1);
   expect(writes).toHaveLength(1);
   expect(records.filter(row=>row.kind==='visit_time_export_review')).toHaveLength(1);
+});
+
+test('Pet phone withholds a time snapshot returned for a different review intent',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('qual','worker_qualification','Worker in manager roster','qualified',
+    {workerId:'worker-a',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'})];
+  const writes:unknown[]=[];
+  let exportReads=0;
+  page.on('request',request=>{
+    if(request.method()==='POST')writes.push(request.postDataJSON());
+    if(request.url().includes('visit-time-export-scope'))exportReads++;
+  });
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true,timeSnapshotFault:'wrong_intent'});
+  const report=page.getByLabel('Private assigned visit time');
+  await report.getByText('Assigned visit time review',{exact:true}).click();
+  await report.getByLabel('Review from').fill('2027-06-10');
+  await report.getByLabel('Review through').fill('2027-06-10');
+  await report.getByLabel('Review worker').selectOption('worker-a');
+  const desk=report.getByRole('region',{name:'Operational visit-time export'});
+  await desk.getByRole('button',{name:'Save time evidence snapshot'}).click();
+  const saved=desk.getByRole('article',{name:'Saved operational time snapshot'});
+  const check=desk.getByRole('button',{name:'Check for saved snapshot'});
+  await expect(check).toBeVisible();
+  await expect(saved).toHaveCount(0);
+  await expect(desk.getByRole('button',{name:'Download clean duration handoff CSV'})).toHaveCount(0);
+  await check.click();
+  await expect(desk.getByRole('status')).toHaveText('Original time evidence snapshot found. Nothing was resubmitted.');
+  await expect(saved).toHaveCount(1);
+  await expect(saved).toContainText('30 whole observed minute');
+  await expect(saved).not.toContainText('99 whole observed minute');
+  expect(writes).toHaveLength(1);
+  expect(exportReads).toBe(0);
 });
 
 test('Pet manager can retry only the original intent after no saved time snapshot is found',async({page})=>{
