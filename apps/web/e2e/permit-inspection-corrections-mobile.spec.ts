@@ -190,10 +190,20 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
     await expect(work.getByRole('option',{name:/unrelated repair|private field note/i})).toHaveCount(0);
     await work.getByText('Check a repair file on this device',{exact:true}).click();
     const local=work.getByLabel(/^Local repair file/);
-    const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=','base64');
+    const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4FCUCAANCAUEjTJGGAAAAAElFTkSuQmCC','base64');
     await local.setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:png});
     await expect(work.getByRole('status')).toHaveText('Local format check passed. Nothing was uploaded or saved.');
     await expect(work.getByText(/SHA-256:/)).toBeVisible();
+    const photo=work.getByRole('img',{name:'Local preview of repair photo 1'});
+    await expect(photo).toHaveCount(0);
+    await work.getByRole('button',{name:'Preview photo 1'}).click();
+    await expect(photo).toBeVisible();
+    await expect.poll(()=>photo.evaluate((element:HTMLImageElement)=>element.naturalWidth)).toBe(1);
+    const localUrl=await photo.getAttribute('src');
+    expect(localUrl).toMatch(/^blob:/);
+    await work.getByRole('button',{name:'Close photo preview'}).click();
+    await expect(photo).toHaveCount(0);
+    expect(await worker.evaluate(async url=>fetch(url).then(()=>false,()=>true),localUrl!)).toBe(true);
     expect(writes.map(value=>value.actor)).toEqual(['assigner']);
     await local.setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:png});
     await expect(work.getByRole('status')).toContainText('does not match a supported type');
@@ -204,11 +214,16 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
         {name:'invalid.pdf',mimeType:'application/pdf',buffer:png}]);
       await expect(work.getByRole('status')).toContainText('Unique supported: 1 · Duplicates: 1 · Not verified: 1');
       await expect(work.getByRole('list',{name:'Local repair file results'})).toContainText('Same contents as file 1');
+      await expect(work.getByRole('button',{name:'Preview photo 2'})).toHaveCount(0);
+      await expect(work.getByRole('button',{name:'Preview photo 3'})).toHaveCount(0);
+      await work.getByRole('button',{name:'Preview photo 1'}).click();
+      await expect(photo).toBeVisible();
       await expect(work.getByText('different-name.png',{exact:false})).toHaveCount(0);
       expect(writes.map(value=>value.actor)).toEqual(['assigner']);
     }
     await work.getByText('Check a repair file on this device',{exact:true}).click();
     await expect(work.getByRole('list',{name:'Local repair file results'})).toHaveCount(0);
+    await expect(photo).toHaveCount(0);
     const picker=work.getByLabel('Your recorded repair reference');
     if(delivery==='lost'){
       const filter=work.getByRole('searchbox',{name:'Filter repair references'});
