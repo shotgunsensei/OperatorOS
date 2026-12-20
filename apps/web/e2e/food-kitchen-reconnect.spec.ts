@@ -315,7 +315,7 @@ test('390px prep ticket number lookup is exact, page-scoped and withholds ambigu
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-for(const scenario of ['lost','conflicting','unchanged'])test('390px prep staffing '+scenario,async({page})=>{
+for(const scenario of ['lost','conflicting','unchanged','find'])test('390px prep staffing '+scenario,async({page})=>{
  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41994';
  const tenant='synthetic-prep-assignment',station='test-truck',base='/api/modules/food-truck-ops/register/stations/';
  const commands:unknown[]=[];
@@ -335,7 +335,12 @@ for(const scenario of ['lost','conflicting','unchanged'])test('390px prep staffi
    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
    expect(req.headers()['x-tenant-id']).toBe(tenant);
    if(url.pathname===base+'kitchen')return route.fulfill({json:{lanes:[{stationId:station,label:'Downtown truck',lane:'hot'}],nextCursor:null}});
-   if(url.pathname===base+'cashiers')return route.fulfill({json:{cashiers:[{id:'worker-abc123',name:'Fixture Cook'}],nextCursor:null}});
+   if(url.pathname===base+'cashiers'){
+     if(scenario==='find'&&!url.searchParams.has('after')){
+       return route.fulfill({json:{cashiers:[{id:'worker-other',name:'Other Cook'}],nextCursor:'fixture-next'}});
+     }
+     return route.fulfill({json:{cashiers:[{id:'worker-abc123',name:scenario==='find'?'Rósa Cook':'Fixture Cook'}],nextCursor:null}});
+   }
    if(url.pathname===base+station+'/kitchen/hot')return route.fulfill({json:{tickets:[],next:null}});
    if(url.pathname===base+station+'/kitchen/hot/assignment'){
      if(req.method()==='GET'){reads++;return route.fulfill({json:assignment});}
@@ -354,6 +359,23 @@ for(const scenario of ['lost','conflicting','unchanged'])test('390px prep staffi
  await page.getByLabel('Prep lane').selectOption(station+':hot');
  await page.getByRole('button',{name:'Manage lane staff'}).click();
  const form=page.getByRole('form',{name:'Lane staff assignment'});
+ if(scenario==='find'){
+   const search=form.getByRole('searchbox',{name:'Find eligible staff'});
+   await search.fill('rosa');
+   await expect(form.getByText('No matches in loaded staff')).toBeVisible();
+   await form.getByRole('button',{name:'More eligible staff'}).click();
+   await expect(form.getByText('1 match in loaded staff')).toBeVisible();
+   const staff=form.getByLabel('Assigned prep staff');
+   await expect(staff.locator('option[value="worker-other"]')).toHaveCount(0);
+   await expect(staff.locator('option[value="worker-abc123"]')).toHaveText('Rósa Cook');
+   await form.getByLabel('Assigned prep staff').selectOption('worker-abc123');
+   await search.fill('other');
+   await expect(form.getByLabel('Assigned prep staff')).toHaveValue('worker-abc123');
+   await form.getByRole('button',{name:'Clear staff search'}).click();
+   await expect(search).toBeFocused();
+   await expect(search).toHaveValue('');
+   expect(commands).toEqual([]);
+ }
  await form.getByLabel('Assigned prep staff').selectOption('worker-abc123');
  await form.getByRole('button',{name:'Save assignment'}).click();
  if(scenario==='conflicting'){
@@ -366,9 +388,13 @@ for(const scenario of ['lost','conflicting','unchanged'])test('390px prep staffi
    await form.getByRole('button',{name:'Retry assignment'}).click();
    await expect(form.getByText('Prep staff assigned.')).toBeVisible();
    expect(commands[1]).toEqual(commands[0]);
+ }else if(scenario==='find'){
+   await expect(form.getByText('Prep staff assigned.')).toBeVisible();
+   await expect(form.getByLabel('Assigned prep staff')).toHaveValue('worker-abc123');
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
  }else{
    await expect(form.getByText('Verified the current prep staff assignment. No automatic retry was sent.')).toBeVisible();
    await expect(form.getByLabel('Assigned prep staff')).toHaveValue('worker-abc123');
  }
- expect(commands).toHaveLength(scenario==='unchanged'?2:1);expect(reads).toBe(2);
+ expect(commands).toHaveLength(scenario==='unchanged'?2:1);expect(reads).toBe(scenario==='find'?1:2);
 });
