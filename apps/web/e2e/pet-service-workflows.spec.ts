@@ -26,7 +26,7 @@ function fixtureEligibilityThrough(url:URL,start:string){
   return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
 }
 
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'|'wrong_intent'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'|'wrong_intent'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean; timeOffWrongWorker?:boolean}){
  let wrongReconciliation=session?.reconciliationWrongPackageOnce;
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
@@ -205,6 +205,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
 
        Object.assign(saved.data,{workerId:worker.data.workerId,workerLabel:worker.title,reviewCount:matched.length,
          reviewVisits:JSON.stringify(matched.map(item=>({date:item.data.date,time:item.data.startTime,title:item.title})))});
+       if(session?.timeOffWrongWorker)return r.fulfill({status:201,json:{...saved,
+         data:{...saved.data,workerId:'different-worker',workerLabel:'Unverified worker'}}});
      }
      if(body.kind==='visit_dispatch'){
        const visit=rows.find(r=>r.id===body.data.visitId)!;
@@ -3968,4 +3970,30 @@ test('pet worker time off picks a single day without dropping the note or starti
   await expect(from).toHaveValue('');
   await expect(last).toHaveValue('');
   await expect(one).toBeDisabled();
+});
+
+test('Pet phone withholds a time-off draft returned for a different worker',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const records=[row('worker','worker_qualification','Morgan','qualified',
+   {workerId:'account',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'})];
+ const writes:string[]=[];
+ page.on('request',request=>{if(request.method()!=='GET'&&request.url().includes('/industry-operations'))writes.push(request.method());});
+ await openFixture(page,'pet',records,{userId:'manager',timeOffWrongWorker:true});
+ const desk=page.getByLabel('Worker time off',{exact:true});
+ await desk.locator('summary').first().click();
+ const review=desk.getByRole('button',{name:'Review assigned visits'});
+ const note=desk.getByLabel('Private scheduling note');
+ await desk.getByLabel('Qualified worker').selectOption('worker');
+ await desk.getByLabel('First day off').fill('2027-06-12');
+ await desk.getByRole('button',{name:'Use first day as last day'}).click();
+ await note.fill('Synthetic private coverage note');
+ await review.click();
+ await expect(page.getByRole('alert').filter({hasText:'The exact saved record could not be verified'})).toBeVisible();
+ await expect(note).toHaveValue('Synthetic private coverage note');
+ await expect(desk.getByLabel('First day off')).toHaveValue('2027-06-12');
+ await expect(review).toBeDisabled();
+ await expect(desk.getByText(/Unverified worker/)).toHaveCount(0);
+ await expect(desk.getByRole('button',{name:'Activate time off'})).toHaveCount(0);
+ expect(writes).toEqual(['POST']);
+ expect(records.filter(item=>item.kind==='worker_time_off').map(item=>[item.status,item.data.workerId])).toEqual([['draft','account']]);
 });
