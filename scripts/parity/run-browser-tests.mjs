@@ -201,6 +201,7 @@ try {
       'e2e/outcall-readiness-component.spec.ts',
       'e2e/pet-migration-review-component.spec.ts',
       'e2e/permit-deadline-assignment-receipt.spec.ts',
+      'e2e/property-period-evidence-desk.spec.ts',
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
       'e2e/operational-search-ordering-component.spec.ts',

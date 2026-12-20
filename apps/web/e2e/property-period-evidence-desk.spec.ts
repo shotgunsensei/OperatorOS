@@ -49,7 +49,7 @@ test('390px two distinct manager views record and review a same-unit period pack
  await page.setViewportSize({width:390,height:844});
  const vendor={id:randomUUID(),date:'2025-08-03',cents:10789,receipt:'b'.repeat(64)};
  const assessment={date:'2025-08-02',cents:4267,receipt:'a'.repeat(64)};
- let packetId:string|null=null,reviewer=false,reviewed=false,stale=false;
+ let packetId:string|null=null,reviewer=false,reviewed=false,stale=false,writes=0;
  const nativeCloseoutId=randomUUID();
  await installBundle(context,({path,method,body})=>{
   if(path==='/source-choices/'+planId+'/'+reviewId+'?month=2025-08'&&method==='GET')return {status:200,body:{
@@ -60,6 +60,7 @@ test('390px two distinct manager views record and review a same-unit period pack
   if(method==='GET'&&path==='/original/'+vendor.id)return {status:200,body:{reference:{
     id:vendor.id,reviewId:nativeCloseoutId,verifiedAt:'2026-12-13T09:00:00Z',verificationHash:vendor.receipt,
     occurredOn:vendor.date,amountCents:vendor.cents,verificationNote:'Redacted fixture field'}}};
+  if(method==='PUT')writes++;
   if(method==='PUT'&&path.startsWith('/'+planId+'/')&&!path.endsWith('/review')){
    expect(reviewer).toBe(false);expect(body).toEqual({month:'2025-08',assessmentId:reviewId,vendorEvidenceId:vendor.id,
      assessmentSeal:assessment.receipt,vendorSeal:vendor.receipt,limitedEvidenceConfirmed:true});
@@ -112,6 +113,17 @@ test('390px two distinct manager views record and review a same-unit period pack
  await journal.getByLabel('Credit amount (USD)').fill('20.01');
  await journal.getByRole('button',{name:'Check draft balance'}).click();
  await expect(journal.getByRole('status')).toContainText('2001 cents on each side');
+ await journal.getByRole('button',{name:'Add debit line'}).click();
+ await expect(journal.getByRole('status')).toHaveCount(0);
+ await journal.getByLabel('Debit amount (USD)',{exact:true}).fill('15.00');
+ await journal.getByLabel('Debit line 2 account label').fill('Permit fees');
+ await journal.getByLabel('Debit line 2 amount (USD)').fill('5.01');
+ await journal.getByRole('button',{name:'Check draft balance'}).click();
+ await expect(journal.getByRole('status')).toContainText('2001 cents on each side');
+ await journal.getByRole('button',{name:'Remove last debit line'}).click();
+ await expect(journal.getByRole('status')).toHaveCount(0);
+ await expect(journal.getByLabel('Debit amount (USD)',{exact:true})).toHaveValue('15.00');
+ expect(writes).toBe(2);
  await journal.getByRole('button',{name:'Clear local worksheet'}).click();
  await expect(journal.getByRole('status')).toHaveCount(0);
  stale=true;
