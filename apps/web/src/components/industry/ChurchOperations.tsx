@@ -189,7 +189,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading church records…</p>}
-    {activeView==='giving' ? <ChurchGivingCountCheck key={tenantId}/> : activeView === 'roster' ? <div style={tiles}>
+    {activeView==='giving' ? <ChurchGivingCountCheck key={tenantId} tenantId={tenantId}/> : activeView === 'roster' ? <div style={tiles}>
       <section style={pane}>
         <h3>Teams & volunteers</h3>
         {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId+':volunteer-links'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}

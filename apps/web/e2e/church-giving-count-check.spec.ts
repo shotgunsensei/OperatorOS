@@ -1,5 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
+import {readFile} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
 
 const web=resolve(import.meta.dirname,'..');
@@ -106,7 +107,19 @@ test('390px Church manager checks a giving deposit without recording people, mon
  await check.click();
  await expect(result).toContainText('Combined total matches, but cash and checks do not.');
  await expect(result).toContainText('Cash: $0.01 above source · Checks: $0.01 below source');
+ const handoff=worksheet.getByRole('button',{name:'Download unofficial handoff (.txt)',exact:true});
+ const [download]=await Promise.all([page.waitForEvent('download'),handoff.click()]);
+ const path=await download.path();
+ expect(path).toBeTruthy();
+ const file=await readFile(path!,'utf8');
+ expect(file).toContain('Cash comparison: $0.01 above source');
+ expect(file).toContain('Checks comparison: $0.01 below source');
+ expect(file).toContain('Open discrepancy');
+ expect(file).not.toContain(tenant);
+ expect(requests).toEqual(['GET '+api]);
+
  await sourceCash.fill('40.79');
+ await expect(handoff).toHaveCount(0);
  await sourceChecks.fill('5.21');
  await check.click();
  await expect(result).toContainText('Cash: matches source · Checks: matches source');

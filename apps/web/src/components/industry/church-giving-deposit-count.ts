@@ -50,3 +50,35 @@ export function churchGivingFundComparison(designated:number,lines:readonly {sou
  const variance=amounts.map(({source,reviewed})=>reviewed-source);
  return {status:variance.some(value=>value!==0)?'different':'matched',variance};
 }
+
+
+export type ChurchGivingWorksheetResult={
+ allocated:number;counted:number;parts?:{cash:number;checks:number};
+ tender?:ChurchGivingTenderVariance;funds?:ChurchGivingFundComparison;
+};
+
+export function churchGivingHandoff(result:ChurchGivingWorksheetResult):string{
+ const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+ const dollars=(cents:number)=>usd.format(cents/100);
+ const variance=(cents:number)=>cents===0?'matches source':
+  dollars(Math.abs(cents))+(cents<0?' below source':' above source');
+ const {allocated,counted,parts,tender,funds}=result;
+ const discrepancy=counted!==allocated||tender?.status==='different'||funds?.status==='different';
+ return [
+  'Giving count worksheet — unofficial handoff',
+  'Amounts entered in this worksheet only. Not a ledger entry, bank reconciliation, approval, or proof of independent review.',
+  '',
+  'Source giving total: '+dollars(allocated),
+  'Counted deposit: '+dollars(counted),
+  'Combined total: '+variance(counted-allocated),
+  ...(parts?['Counted cash: '+dollars(parts.cash),'Counted checks: '+dollars(parts.checks)]:[]),
+  ...(tender?['Cash comparison: '+variance(tender.cashVariance),'Checks comparison: '+variance(tender.checkVariance)]:
+    ['Cash/check comparison: not performed.']),
+  ...(funds?funds.variance.map((cents,i)=>'Fund '+(i+1)+': '+variance(cents)):
+    ['Numbered fund comparison: not performed.']),
+  '',
+  discrepancy?'Open discrepancy: recheck before handing over the deposit.':
+   'The comparisons performed match; any unperformed checks remain unverified.',
+  '',
+ ].join('\n');
+}

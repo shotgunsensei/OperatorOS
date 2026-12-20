@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {churchGivingCount,churchGivingTenderComparison,churchGivingFundComparison} from '../src/components/industry/church-giving-deposit-count';
+import {churchGivingCount,churchGivingTenderComparison,churchGivingFundComparison,churchGivingHandoff} from '../src/components/industry/church-giving-deposit-count';
 
 test('giving deposit counts cash by denomination and adds one independent check total in exact cents',()=>{
   assert.deepEqual(churchGivingCount({'2000':'2','25':'3','1':'4'},'5.21'),{cash:4079,checks:521,total:4600});
@@ -36,4 +36,19 @@ test('numbered funds compare exact rows and catch offsetting differences without
  assert.deepEqual(churchGivingFundComparison(19,first),{status:'allocation-mismatch'});
  assert.deepEqual(churchGivingFundComparison(20,[{source:'0.20',reviewed:''}]),{status:'invalid'});
  assert.deepEqual(churchGivingFundComparison(0,Array(7).fill({source:'0',reviewed:'0'})),{status:'invalid'});
+});
+
+
+test('unofficial giving handoff distinguishes missing review and preserves offsetting shortages',()=>{
+ const basic=churchGivingHandoff({allocated:2500,counted:2500});
+ assert.match(basic,/not a ledger entry/i);
+ assert.match(basic,/Cash\/check comparison: not performed/);
+ assert.match(basic,/Numbered fund comparison: not performed/);
+ assert.doesNotMatch(basic,/Open discrepancy/);
+ const result=churchGivingHandoff({allocated:2500,counted:2500,parts:{cash:2000,checks:500},
+  tender:{status:'different',cashVariance:1,checkVariance:-1},funds:{status:'different',variance:[-2,2]}});
+ assert.match(result,/Combined total: matches source/);
+ assert.match(result,/Cash comparison: \$0\.01 above source/);
+ assert.match(result,/Fund 1: \$0\.02 below source/);
+ assert.match(result,/Open discrepancy/);
 });
