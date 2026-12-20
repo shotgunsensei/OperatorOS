@@ -21,7 +21,9 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
       localStorage.setItem('activeTenantId', '${tenant}');
       const actor=location.pathname.split('/').at(-1);
       const visit=document.createElement('h3');visit.tabIndex=-1;visit.textContent='Recorded authority visit AUTH-12';document.body.append(visit);
-      createRoot(document.getElementById('root')).render(<ConstructionInspectionCorrections
+      const root=createRoot(document.getElementById('root'));
+      let proofVersion=1;
+      const render=()=>root.render(<ConstructionInspectionCorrections
         openRecordedVisit={(inspection,attempt,version)=>{
           if(inspection==='inspection-a'&&attempt==='result'&&version===1)visit.focus();
         }} tenantId="${tenant}" projectId="site-a" canManage={actor==='assigner'||actor==='reviewer'} canWrite={actor!=='viewer'}
@@ -32,9 +34,13 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
           {id:'other-pass',title:'Unrelated equipment pass',data:{inspectionId:'inspection-b',occurred:'2026-12-13',outcome:'passed',reference:'AUTH-OTHER'}}]}
         evidence={[
           {id:'field-note',title:'Private field note, not repair proof',data:{inspectionId:'inspection-a',observed:'2026-12-11',category:'field_note',reference:'NOTE'}},
-          {id:'proof',title:'Equipment bracket work sheet',data:{inspectionId:'inspection-a',observed:'2026-12-11',category:'correction',reference:'REPAIR-11'}},
+          {id:'proof',version:proofVersion,title:'Equipment bracket work sheet',data:{inspectionId:'inspection-a',observed:'2026-12-11',category:'correction',reference:'REPAIR-11'}},
+          ${delivery==='lost'?"{id:'second-proof',title:'Seal torque photo',data:{inspectionId:'inspection-a',observed:'2026-12-12',category:'photo',reference:'REF-ALT'}},":''}
+
           {id:'other-proof',title:'Unrelated repair',data:{inspectionId:'inspection-b',observed:'2026-12-11',category:'correction',reference:'OTHER'}}]}
       />);
+      window.addEventListener('fixture-repair-reference-revised',()=>{proofVersion++;render();});
+      render();
     `},
     bundle:true,write:false,outfile:'permit-correction-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
     loader:{'.woff2':'dataurl','.woff':'dataurl'},
@@ -203,7 +209,33 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
     }
     await work.getByText('Check a repair file on this device',{exact:true}).click();
     await expect(work.getByRole('list',{name:'Local repair file results'})).toHaveCount(0);
-    await work.getByLabel('Your recorded repair reference').selectOption('proof');
+    const picker=work.getByLabel('Your recorded repair reference');
+    if(delivery==='lost'){
+      const filter=work.getByRole('searchbox',{name:'Filter repair references'});
+      await filter.fill('other repair');
+      await expect(picker.locator('option')).toHaveCount(1);
+      await expect(work.getByText('No other eligible references match.')).toBeVisible();
+      await filter.fill('repair-11');
+      await expect(picker.locator('option')).toHaveCount(2);
+      await picker.selectOption('proof');
+      const review=work.getByRole('region',{name:'Selected repair reference'});
+      await expect(review).toContainText('Equipment bracket work sheet');
+      await expect(review).toContainText('2026-12-11');
+      await filter.fill('torque photo');
+      await expect(picker).toHaveValue('proof');
+      await expect(picker.locator('option[value="second-proof"]')).toHaveCount(1);
+      await expect(review).toContainText('REPAIR-11');
+      await work.getByRole('button',{name:'Clear repair filter'}).click();
+      await expect(filter).toBeFocused();
+      await expect(picker).toHaveValue('proof');
+      await work.evaluate(()=>window.dispatchEvent(new Event('fixture-repair-reference-revised')));
+      await expect(picker).toHaveValue('');
+      await expect(review).toHaveCount(0);
+      await expect(work.getByRole('button',{name:'Submit repair proof'})).toBeDisabled();
+      await expect(work.getByText('The selected reference changed. Choose the current reference before submitting.')).toBeVisible();
+      expect(writes).toHaveLength(1);
+    }
+    await picker.selectOption('proof');
     const submit=work.getByRole('button',{name:'Submit repair proof'});
     await submit.click();
     const check=work.getByRole('button',{name:'Check saved assignment'});
