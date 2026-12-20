@@ -154,6 +154,19 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     await expect(readiness.getByText('Synthetic Moss · Recorded checks passed',{exact:true})).toBeVisible();
     await expect(readiness.getByText('Synthetic Pine · Blocked by these checks',{exact:true})).toBeVisible();
     await expect(readiness.getByText('Dated service eligibility or required intake is not clear.',{exact:true})).toBeVisible();
+    await readiness.getByText('Find pet or filter by reason',{exact:true}).click();
+    const reason=readiness.getByLabel('Filter by readiness reason');
+    await reason.selectOption('eligibility_not_clear');
+    await expect(readiness.getByText('Showing 1 of 2 checked reservations.',{exact:true})).toBeVisible();
+    await expect(readiness.getByRole('article',{name:'Synthetic Moss readiness',exact:true})).toHaveCount(0);
+    const find=readiness.getByRole('searchbox',{name:'Find a pet in these checks'});
+    await find.fill('moss');
+    await expect(readiness.getByText('No reservations match this filter.',{exact:true})).toBeVisible();
+    await expect(readiness.getByRole('button',{name:'Review blocked reservation'})).toHaveCount(0);
+    await find.fill('Píne');
+    await expect(readiness.getByRole('article',{name:'Synthetic Pine readiness',exact:true})).toBeVisible();
+    await readiness.getByRole('button',{name:'Clear readiness filters'}).click();
+    await expect(readiness.getByRole('article')).toHaveCount(2);
     expect((await current()).filter(row=>row.id===mossSeat.id||row.id===pineSeat.id)
       .map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)))
       .toEqual([mossSeat,pineSeat].map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)));
