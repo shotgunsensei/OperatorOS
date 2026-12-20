@@ -6,12 +6,15 @@ test.use({viewport:{width:1440,height:900},actionTimeout:12000});
 const app='https://app.operatoros.net';
 const auth='https://auth.operatoros.net';
 const cases=[
-  ['food-truck-ops','Food Truck Ops','Stop schedule'],['consignment','Consignment','Stock queue'],
-  ['church-ops','Church Ops','Service Planning & Volunteer Coverage'],['permit-warranty','Permit & Warranty','Project Control Desk'],
-  ['hoa-property-management','HOA & Small Property','Maintenance due queue'],['pet-service-manager','Pet Service Manager','Visit agenda'],
+  ['food-truck-ops','Food Truck Ops','Stop schedule','Plan a stop','Event name','Save planned stop'],
+  ['consignment','Consignment','Stock queue','Add your first consignor','Name or business','Save consignor'],
+  ['church-ops','Church Ops','Service Planning & Volunteer Coverage','Plan a service','Service name','Save service plan'],
+  ['permit-warranty','Permit & Warranty','Project Control Desk','New project','Project name','Create project'],
+  ['hoa-property-management','HOA & Small Property','Maintenance due queue','Add your first unit','Association or property name','Save unit'],
+  ['pet-service-manager','Pet Service Manager','Visit agenda','Add household','Household name','Save household'],
 ] as const;
 test('Exact-host desktop Launchpad opens the six industry desks through one OperatorOS sign-in',async({page,context,request})=>{
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const email='six-workspaces-'+randomUUID()+'@example.test',password='Fixture-Desktop-Six-112!';
   const ip='10.78.99.112';
@@ -39,8 +42,12 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
         ON CONFLICT(tenant_id,module_id) DO UPDATE SET status='enabled',source='admin',allow_all_members=false`,[actor.current_tenant_id,module.id]);
       await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES($1,$2,$3,'manager')",[actor.current_tenant_id,actor.id,module.id]);
     }
-    let logins=0;
-    context.on('request',req=>{if(req.method()==='POST'&&new URL(req.url()).pathname==='/api/auth/login')logins++;});
+    let logins=0, industryWrites=0;
+    context.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(req.method()==='POST'&&path==='/api/auth/login')logins++;
+      if(!['GET','HEAD','OPTIONS'].includes(req.method())&&/\/industry-operations(?:\/|$)/.test(path))industryWrites++;
+    });
     await page.goto(rootUrl+'/app');
     await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
     expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
@@ -57,7 +64,7 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
     await expect(page.getByRole('region',{name:'Industry apps',exact:true})).toBeVisible();
     for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
       await page.setViewportSize(viewport);
-      for(const [slug,label,heading] of cases){
+      for(const [slug,label,heading,start,field,save] of cases){
         await test.step(viewport.width+'px '+slug,async()=>{
           await page.goto(app+'/app');
           const card=page.getByRole('region',{name:'Industry apps',exact:true}).getByRole('link',{name:label,exact:true});
@@ -106,12 +113,31 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
             await expect(details).toBeHidden();
             await expect(header.getByText(/Signed in as Synthetic Six App Manager/).first()).toBeVisible();
           }
+          const workspace=page.locator('main[data-industry="'+slug+'"]');
+          const skip=workspace.getByRole('link',{name:'Skip to the work area',exact:true});
+          await skip.focus();
+          await expect(skip).toBeFocused();
+          await page.keyboard.press('Enter');
+          const desk=workspace.locator('#industry-desk');
+          await expect(desk).toBeFocused();
+          await expect(page).toHaveURL(app+'/app/apps/'+slug);
+          const begin=desk.getByRole('button',{name:start,exact:true});
+          await expect(begin).toBeEnabled();
+          if(viewport.width===1440){
+            await begin.focus();
+            await page.keyboard.press('Enter');
+          }else await begin.click();
+          const firstField=desk.getByRole('textbox',{name:field,exact:true});
+          await firstField.fill('Synthetic setup preview');
+          await expect(firstField).toHaveValue('Synthetic setup preview');
+          await expect(desk.getByRole('button',{name:save,exact:true})).toBeVisible();
           await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),
-            {message:'Native industry desk should fit after opening '+slug}).toBeLessThanOrEqual(1);
+            {message:'Open workflow should fit the viewport for '+slug}).toBeLessThanOrEqual(1);
         });
       }
     }
     expect(logins).toBe(1);
+    expect(industryWrites).toBe(0);
   }finally{
     try {if(restored.length)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=ANY($1) AND status='beta'",[restored]);}
     finally{await pg.end();}
