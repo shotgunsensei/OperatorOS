@@ -1,3 +1,8 @@
+## 2026-12-19 - Add an ordinary hosted phone proof for Pet CSV correction review
+
+- PET-16: Exercise the real manager preview component on a 390px fixture with a synthetic authorization boundary and no external requests. The test reviews an exact source line across a blank line, preserves an independent source-total comparison, downloads only redacted correction rows, and confirms the preview is gone after organization/access change. No application logic, schema, test budgets or separate signed exact-host fixture changed.
+- Cloud local: all eight migration unit tests and four native proof contract tests passed; scoped lint, web TypeScript, parity runner syntax and diff checks passed. Playwright discovered the newly registered phone case. Hosted Chromium execution is pending. The new proof is for the browser component, not a claim of signed authorization or import support.
+
 ## 2026-12-19 - Recover a Consignment custody draft without carrying the witness attestation
 
 - CS-07: An ambiguous quarantine handoff still blocks a repeat write. If an explicit signed read confirms the exact same return/stock revisions and that no receipt is visible, the desk restores the typed date and opaque evidence UUID in memory. The witness checkbox stays unchecked; no auto-submit. Changed versions, another shop and other managers' receipts do not restore the draft or enable another write.
