@@ -23,3 +23,14 @@ export function churchGivingCount(quantities:Record<string,string>,checkTotal:st
  const total=cash+checks;
  return total<=maxCents?{cash,checks,total}:null;
 }
+
+export type ChurchGivingTenderVariance={status:'matched'|'different';cashVariance:number;checkVariance:number};
+
+export function churchGivingTenderComparison(allocated:number,sourceCash:string,sourceChecks:string,
+ counted:{cash:number;checks:number}):{status:'invalid'}|{status:'source-mismatch'}|ChurchGivingTenderVariance{
+ const cash=churchGivingCents(sourceCash),checks=churchGivingCents(sourceChecks);
+ if(cash===null||checks===null)return {status:'invalid'};
+ if(cash+checks!==allocated)return {status:'source-mismatch'};
+ const cashVariance=counted.cash-cash,checkVariance=counted.checks-checks;
+ return {status:cashVariance||checkVariance?'different':'matched',cashVariance,checkVariance};
+}

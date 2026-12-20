@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {churchGivingCount} from '../src/components/industry/church-giving-deposit-count';
+import {churchGivingCount,churchGivingTenderComparison} from '../src/components/industry/church-giving-deposit-count';
 
 test('giving deposit counts cash by denomination and adds one independent check total in exact cents',()=>{
   assert.deepEqual(churchGivingCount({'2000':'2','25':'3','1':'4'},'5.21'),{cash:4079,checks:521,total:4600});
@@ -14,4 +14,17 @@ test('giving deposit requires an explicit check total and rejects doubtful count
   for(const count of ['1.5','-1','1e2','100000',' 1','1\n'])
     assert.equal(churchGivingCount({'100':count},'0'),null);
   assert.equal(churchGivingCount({'37':'1'},'0'),null);
+});
+
+test('tender comparison catches cash and checks offsetting even when the counted deposit total matches',()=>{
+ const counted={cash:4079,checks:521};
+ assert.deepEqual(churchGivingTenderComparison(4600,'40.78','5.22',counted),
+   {status:'different',cashVariance:1,checkVariance:-1});
+ assert.deepEqual(churchGivingTenderComparison(4600,'40.79','5.21',counted),
+   {status:'matched',cashVariance:0,checkVariance:0});
+ assert.deepEqual(churchGivingTenderComparison(4600,'40.79','5.22',counted),{status:'source-mismatch'});
+ for(const bad of ['','1.001','-1','10000000'])
+   assert.deepEqual(churchGivingTenderComparison(4600,bad,'0',counted),{status:'invalid'});
+ assert.deepEqual(churchGivingTenderComparison(46,'0.46','0',{cash:46,checks:0}),
+   {status:'matched',cashVariance:0,checkVariance:0});
 });

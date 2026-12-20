@@ -1,3 +1,8 @@
+## 2026-12-19 - Check Church giving cash and checks separately
+
+- CH-17: A manager can optionally compare denomination-based cash and check counts with a same-batch source split. The source components must add up to the recorded giving allocations; offsetting differences are shown explicitly even when the combined deposit equals the giving total. This is a local worksheet only, without donor records, bank proof, payment, posting, or approval.
+- Cloud local: three giving-count unit cases and four native proof contracts passed, with zero-warning scoped ESLint, web TypeScript and diff checks. The registered 390px fixture now covers inconsistent source allocations, cent-level offsets, and a correctly matched split without extra writes or storage. Local Playwright discovered the case; hosted execution pending. No API, database or deployment changes.
+
 ## 2026-12-19 - Find the exact Pet migration correction in a CSV
 
 - PET-16: A manager can show all blocked and incomplete rows together or find an exact original CSV line from the redacted checklist, preserving source totals and the underlying preview. Invalid or absent matches do not substitute a different row. No file upload, posting, authorization or database changes.
