@@ -2,7 +2,9 @@
 
 import {useId,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import {churchGivingCents,churchGivingCount,churchGivingDenominations,churchGivingTenderComparison,churchGivingFundComparison,churchGivingMaxFundLines,type ChurchGivingFundComparison,type ChurchGivingTenderVariance} from './church-giving-deposit-count';
+import {getActiveTenantId} from '@/lib/auth';
+import {downloadFieldReport} from './field-service-reports';
+import {churchGivingCents,churchGivingCount,churchGivingDenominations,churchGivingTenderComparison,churchGivingFundComparison,churchGivingMaxFundLines,churchGivingHandoff,type ChurchGivingWorksheetResult} from './church-giving-deposit-count';
 
 const fields=[
  ['general','General giving total'],
@@ -13,7 +15,7 @@ const blank={general:'',designated:'',counted:''};
 const blankFund=()=>({source:'',reviewed:''});
 const money=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 
-export default function ChurchGivingCountCheck(){
+export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
  const sectionTitle=useId();
  const [values,setValues]=useState(blank);
  const [error,setError]=useState('');
@@ -23,7 +25,7 @@ export default function ChurchGivingCountCheck(){
  const [verifyTender,setVerifyTender]=useState(false);
  const [sourceTender,setSourceTender]=useState({cash:'',checks:''});
  const [fundLines,setFundLines]=useState<{source:string;reviewed:string}[]>([]);
- const [proof,setProof]=useState<{allocated:number;counted:number;parts?:{cash:number;checks:number};tender?:ChurchGivingTenderVariance;funds?:ChurchGivingFundComparison}|null>(null);
+ const [proof,setProof]=useState<ChurchGivingWorksheetResult|null>(null);
  function clearResult(){setError('');setProof(null);}
  function clearTender(){setVerifyTender(false);setSourceTender({cash:'',checks:''});}
  function switchCount(){
@@ -53,6 +55,7 @@ export default function ChurchGivingCountCheck(){
    setError('Use dollars with no more than two decimal places. Each total must be between $0 and $9,999,999.99.');return;
   }
   const allocated=general+designated;
+  if(allocated>999_999_999){setError('Combined giving must not exceed $9,999,999.99.');return;}
   const tender=verifyTender&&parts?churchGivingTenderComparison(allocated,sourceTender.cash,sourceTender.checks,parts):null;
   if(tender?.status==='invalid'){
    setError('Enter both cash and check totals from the source report. Enter 0 for either with no giving.');return;
@@ -77,7 +80,7 @@ export default function ChurchGivingCountCheck(){
   <div>
    <h3 id={sectionTitle}>Giving deposit check</h3>
    <p>Compare your general and designated giving totals against a separate count before handing over a deposit.</p>
-   <p>Use totals only. Nothing is saved or sent, and this does not post, reconcile, or approve a deposit.</p>
+   <p>Use totals only. Nothing is saved or sent by OperatorOS, and this does not post, reconcile, or approve a deposit. A handoff file is saved only if you download it.</p>
   </div>
   <form noValidate aria-label="Giving totals" onSubmit={compare} autoComplete="off" style={{display:'grid',gap:space.sm,minWidth:0}}>
    {fields.filter(([key])=>!denominated||key!=='counted').map(([key,label])=><label key={key} style={{display:'grid',gap:space.xs,width:'min(100%, 22rem)'}}>
@@ -161,5 +164,10 @@ export default function ChurchGivingCountCheck(){
    <span>{variance===0&&proof.tender?.status!=='different'&&proof.funds?.status!=='different'?'This compares the amounts you entered, not bank or ledger records.':
     'Recheck the count and allocations before handing over the deposit.'}</span>
   </div>}
+  {proof&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,width:'fit-content'}}
+    onClick={()=>{
+      if(getActiveTenantId()!==tenantId)return;
+      downloadFieldReport('giving-count','unofficial',churchGivingHandoff(proof));
+    }}>Download unofficial handoff (.txt)</button>}
  </section>;
 }
