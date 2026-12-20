@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type CSSProperties, type FormEvent } from 'react';
+import { useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import {PetPackageReconciliation} from './PetPackageReconciliation';
 import { PetPackageRenewal } from './PetPackageRenewal';
 import { buttonStyles, semantic } from '@/lib/design-tokens';
@@ -36,6 +36,35 @@ export function VisitPackagePicker({petId,packages,bookings,adjustments,freezes,
   return <label style={stack}>Use a visit package<select key={petId+':'+date+':'+service} style={input} name="packageId" defaultValue=""><option value="">No package · book directly</option>
     {usable.map(p=><option key={p.id} value={p.id}>{p.title}{manager?' · '+packageBalance(p,bookings,adjustments).available+' available':''}</option>)}</select></label>;
 }
+const normalizeLedgerSearch=(value:string)=>value.normalize('NFKD').replace(/\p{M}+/gu,'').toLowerCase().trim();
+
+function PackageBookingLedger({pack,visits}:{pack:Row;visits:Row[]}){
+  const [search,setSearch]=useState('');
+  const [state,setState]=useState<keyof typeof creditLabels|''>('');
+  const searchInput=useRef<HTMLInputElement>(null);
+  const words=normalizeLedgerSearch(search).split(/\s+/).filter(Boolean);
+  const matching=visits.filter(visit=>{
+    const source=normalizeLedgerSearch(visit.title+' '+String(visit.data.date??'')+' '+String(visit.data.startTime??''));
+    return (!state||creditState(pack,visit)===state)&&words.every(word=>source.includes(word));
+  }).sort((a,b)=>(String(b.data.date)+b.data.startTime).localeCompare(String(a.data.date)+a.data.startTime));
+  return <details><summary>Booking ledger ({visits.length})</summary>
+    <section aria-label={pack.title+' booking ledger'} style={{...stack,paddingBlock:8,minWidth:0,overflowWrap:'anywhere'}}>
+      <label style={stack}>Find a package visit<input type="search" ref={searchInput} value={search} maxLength={120}
+        onChange={event=>setSearch(event.currentTarget.value)} style={{...input,minHeight:44}} placeholder="Visit title, date or time"/></label>
+      <label style={stack}>Credit status<select value={state} onChange={event=>setState(event.currentTarget.value as typeof state)}
+        style={{...input,minHeight:44}}>
+        <option value="">All credit statuses</option>
+        {Object.entries(creditLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select></label>
+      {(search||state)&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+        onClick={()=>{setSearch('');setState('');searchInput.current?.focus();}}>Clear booking ledger filters</button>}
+      <p style={muted} role="status">{matching.length} of {visits.length} loaded visits shown. Package balances are unchanged.</p>
+      {matching.length===0?<p style={muted}>No loaded visits match these filters.</p>:<ul style={{paddingInlineStart:18,marginBlock:0}}>
+      {matching.map(b=><li key={b.id}>{String(b.data.date)} · {String(b.data.startTime)} · {b.title}: {creditLabels[creditState(pack,b)]} ({b.status.replaceAll('_',' ')})</li>)}</ul>}
+    </section>
+  </details>;
+}
+
 function PackageCorrection({pack,balance,store}:{pack:Row;balance:ReturnType<typeof packageBalance>;store:Store}){
   const [selection,setSelection]=useState('');
   const visitKey=(visit:Row)=>visit.id+':'+visit.version;
@@ -134,9 +163,7 @@ export function PetPackageWallet({pet,packages,bookings,adjustments,freezes,stor
       {!store.canManage&&<p style={muted}>Balances are checked when booking. The manager sees the complete ledger.</p>}
       {p.data.serviceType&&<p style={muted}>{petVisitServices[p.data.serviceType as keyof typeof petVisitServices]} only · {p.data.validFrom} through {p.data.validThrough} (inclusive)</p>}
       <p style={muted}>{String(p.data.credits)} visits issued. Cancellation returns a credit. No-show: {p.data.noShowPolicy==='consume'?'use one credit':'return credit'}.</p>
-      {balance.visits.length>0&&<details><summary>Booking ledger ({balance.visits.length})</summary><ul style={{paddingInlineStart:18}}>
-      {balance.visits.slice().sort((a,b)=>(String(b.data.date)+b.data.startTime).localeCompare(String(a.data.date)+a.data.startTime)).map(b=><li key={b.id}>
-        {String(b.data.date)} · {String(b.data.startTime)} · {b.title}: {creditLabels[creditState(p,b)]} ({b.status.replaceAll('_',' ')})</li>)}</ul></details>}
+      {balance.visits.length>0&&<PackageBookingLedger pack={p} visits={balance.visits}/>}
       {store.canManage&&balance.entries.length>0&&<details><summary>Credit corrections ({balance.entries.length})</summary><ul>
         {balance.entries.map(entry=><li key={entry.id}>{entry.data.action==='restore'?'+1 restored':'−1 reversal'} · {String(entry.data.reason).replaceAll('_',' ')}
           {' · '}{balance.visits.find(visit=>visit.id===entry.data.visitId)?.data.date??'Original visit'}</li>)}</ul></details>}
