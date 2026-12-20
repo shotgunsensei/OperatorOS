@@ -2,7 +2,7 @@
 
 import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodReorderDesk,type FoodReorderDraft,type FoodReorderWorksheet} from '@/lib/auth';
-import {supplierPackSubtotalCents} from './food-supplier-pack-cost';
+import {compareSupplierPackEstimates,supplierPackEstimate} from './food-supplier-pack-cost';
 import {previousReviewedReorderTarget} from './food-reorder-target-reuse';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
@@ -54,6 +54,8 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
   const [target,setTarget]=useState('');
   const [packSize,setPackSize]=useState('');
   const [packQuote,setPackQuote]=useState('');
+  const [comparisonSize,setComparisonSize]=useState('');
+  const [comparisonQuote,setComparisonQuote]=useState('');
   const [pending,setPending]=useState<Work|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -94,7 +96,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
           throw new Error('The exact worksheet receipt could not be verified. Nothing was retried automatically.');
         }
       }
-      setPending(null);setTarget('');setPackSize('');setPackQuote('');setEpoch(i=>i+1);setNotice(message);
+      setPending(null);setTarget('');setPackSize('');setPackQuote('');setComparisonSize('');setComparisonQuote('');setEpoch(i=>i+1);setNotice(message);
       if(retained)setDesk(retained);else await load();
     };
     void run(async()=>{setNotice('');setPending(()=>same);await same();});
@@ -103,11 +105,10 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
     desk?.current.lowStockAt!==undefined&&Number(target)>desk.current.lowStockAt;
   const preview=validTarget&&desk?.current.onHand!==null&&desk?.current.onHand!==undefined?Number(target)-desk.current.onHand:null;
 
-  const unitsPerPack=/^\d{1,9}$/.test(packSize)?Number(packSize):0;
-  const packPlan=preview!==null&&Number.isSafeInteger(preview)&&preview>0&&unitsPerPack>0
-    ?{packs:Math.ceil(preview/unitsPerPack),units:Math.ceil(preview/unitsPerPack)*unitsPerPack}
-    :null;
-  const packSubtotal=packPlan?supplierPackSubtotalCents(packPlan.packs,packQuote):null;
+  const packPlan=supplierPackEstimate(preview,packSize,packQuote);
+  const packSubtotal=packPlan?.subtotalCents??null;
+  const alternative=supplierPackEstimate(preview,comparisonSize,comparisonQuote);
+  const difference=compareSupplierPackEstimates(packPlan,alternative);
 
   function draft(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
@@ -210,7 +211,7 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
               inputMode="numeric" maxLength={9} disabled={disabled} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}}
               onChange={e=>setPackSize(e.currentTarget.value)}/></label>
             {packPlan?<p role="status"><strong>{packPlan.packs} supplier {packPlan.packs===1?'pack':'packs'} to reach the target.</strong>{' '}
-              {packPlan.units} {desk.current.unit} in whole packs · {packPlan.units-preview} {desk.current.unit} above target.</p>:
+              {packPlan.units} {desk.current.unit} in whole packs · {packPlan.surplus} {desk.current.unit} above target.</p>:
               packSize&&<p role="status">Enter a whole pack size greater than zero.</p>}
             {packPlan&&<>
               <label>Quoted price per pack (USD, optional)<input style={input} value={packQuote} inputMode="decimal"
@@ -219,6 +220,23 @@ export default function FoodTruckReorderWorksheet({tenant,station,ingredient}:{t
               {packSubtotal!==null?<p role="status"><strong>Estimated pack subtotal: {usd.format(packSubtotal/100)}</strong>
                 {' '}before tax, fees, or delivery.</p>:packQuote&&<p role="status">Enter a USD price with up to two decimal places and a supported subtotal.</p>}
             </>}
+            <details>
+              <summary style={{minHeight:44,alignContent:'center',cursor:'pointer'}}>Compare a second pack quote</summary>
+              <p>Compare both options against the same target. A lower subtotal may still leave more stock on the shelf.</p>
+              <label>Second option units per pack ({desk.current.unit})<input style={input} value={comparisonSize}
+                disabled={disabled} inputMode="numeric" maxLength={9} onChange={e=>setComparisonSize(e.currentTarget.value)}
+                onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}}/></label>
+              <label>Second option price per pack (USD)<input style={input} value={comparisonQuote}
+                disabled={disabled} inputMode="decimal" maxLength={9} onChange={e=>setComparisonQuote(e.currentTarget.value)}
+                onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}}/></label>
+              {alternative?<p role="status">Second option: {alternative.packs} {alternative.packs===1?'pack':'packs'} · {alternative.units} {desk.current.unit} total · {alternative.surplus} {desk.current.unit} above target.
+                {alternative.subtotalCents!==null?' Subtotal: '+usd.format(alternative.subtotalCents/100)+'.':
+                  comparisonQuote?' Enter a supported USD price with up to two decimal places.':''}</p>:
+                comparisonSize&&<p role="status">Enter a whole pack size greater than zero for the second option.</p>}
+              {difference?<p role="status"><strong>{difference.lower==='same'?'Both options have the same subtotal.':
+                (difference.lower==='first'?'First':'Second')+' option subtotal is '+usd.format(difference.differenceCents/100)+' lower.'}</strong>{' '}
+                Before tax, fees, or delivery.</p>:<p>Enter a valid price and size for both options to compare subtotals.</p>}
+            </details>
           </details>}
           <button style={button} disabled={disabled||!validTarget}>Save reorder worksheet</button>
         </form>}
