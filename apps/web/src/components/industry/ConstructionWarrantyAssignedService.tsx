@@ -13,6 +13,17 @@ type ServiceUpdate=Record<string,string|number|null>;
 class ServiceRejected extends Error {
   constructor(readonly status:number,message:string){super(message);}
 }
+function confirmsArrival(rows:Visit[]|undefined,original:Visit,projectId:string,claimId:string){
+  if(!Array.isArray(rows))return false;
+  const matches=rows.filter(row=>row?.id===original.id), row=matches[0];
+  const {assigneeId,startsAt,endsAt}=original.data;
+  return matches.length===1&&!!row.data&&original.status==='assigned'&&original.data.projectId===projectId&&
+    original.data.claimId===claimId&&original.data.arrivedAt==null&&original.data.arrivedBy==null&&
+    typeof assigneeId==='string'&&assigneeId.length>0&&typeof startsAt==='string'&&typeof endsAt==='string'&&
+    row.status==='arrived'&&row.version===original.version+1&&row.data.assigneeId===assigneeId&&row.data.arrivedBy===assigneeId&&
+    row.data.projectId===projectId&&row.data.claimId===claimId&&row.data.startsAt===startsAt&&row.data.endsAt===endsAt&&
+    typeof row.data.arrivedAt==='string'&&Number.isFinite(Date.parse(row.data.arrivedAt));
+}
 function confirmsSubmittedProof(rows:Visit[],original:Visit,attempt:ServiceUpdate,projectId:string,claimId:string){
   const matches=rows.filter(row=>row.id===original.id);
   const row=matches[0];
@@ -51,6 +62,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [working,setWorking]=useState(false);
+  const [unverifiedArrival,setUnverifiedArrival]=useState<Visit>();
   const ctrl=useRef<AbortController>();
   const saving=useRef(false);
   const request=useRef<{key:string;id:string}>();
@@ -69,7 +81,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   }
   useEffect(()=>{
     const c=new AbortController();ctrl.current=c;request.current=undefined;saving.current=false;
-    setVisits(undefined);setTeam([]);setError('');setMessage('');setWorking(false);
+    setVisits(undefined);setTeam([]);setError('');setMessage('');setWorking(false);setUnverifiedArrival(undefined);
     async function get<T>(path:string){
       if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the warranty claim.');
       const response=await fetch(path,{signal:c.signal,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId}});
@@ -90,6 +102,20 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     })();
     return()=>c.abort();
   },[tenantId,base,job,canManage,canWrite]);
+  async function checkArrival(original:Visit,signal:AbortSignal){
+    const data=await api<{visits:Visit[]}>(base,{signal});
+    if(signal.aborted||!confirmsArrival(data?.visits,original,projectId,claimId))return false;
+    setVisits(data.visits);setUnverifiedArrival(undefined);
+    setMessage('Verified your original arrival was saved. No second submission was sent.');
+    return true;
+  }
+  async function recheckArrival(){
+    if(!unverifiedArrival||saving.current||!ctrl.current)return;
+    const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');
+    try{if(await checkArrival(unverifiedArrival,signal))return;}catch{/* A failed read cannot confirm arrival. */}
+    finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
+    if(!signal.aborted)setError('Could not verify this exact arrival. No second submission was sent.');
+  }
   async function save(path:string,method:'POST'|'PATCH',body:()=>ServiceUpdate,success:string,
     target?:HTMLFormElement,onSaved?:()=>void,recoverableVisit?:Visit){
     if(saving.current||!ctrl.current)return;
@@ -110,15 +136,23 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()};
         data={...data,requestId:request.current.id};
       }
-      if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'))recoverableAttempt=data;
+      if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'||data.action==='arrive'))recoverableAttempt=data;
       const saved=await api<{visit?:Visit}>(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
       if(recoverableVisit&&recoverableAttempt){
         const rows=saved?.visit?[saved.visit]:[];
         const confirms=recoverableAttempt.action==='hand_back'?confirmsHandback:confirmsSubmittedProof;
-        if(!confirms(rows,recoverableVisit,recoverableAttempt,projectId,claimId)){
+        const exact=recoverableAttempt.action==='arrive'?confirmsArrival(rows,recoverableVisit,projectId,claimId):
+          confirms(rows,recoverableVisit,recoverableAttempt,projectId,claimId);
+        if(!exact){
           // A 2xx alone is not a receipt. Re-read the signed visit list without replaying.
           throw new Error('The service reply did not match this visit.');
+        }
+        if(recoverableAttempt.action==='arrive'){
+          const verified=rows[0];
+          setVisits(current=>current?.map(row=>row.id===verified.id?verified:row));
+          completed(success);
+          return;
         }
       }
       recoverableAttempt=undefined;
@@ -129,7 +163,13 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     }catch(e){
       if(!signal.aborted){
         const mayHaveCommitted=!(e instanceof ServiceRejected)||e.status===408||e.status>=500;
-        if(recoverableVisit&&recoverableAttempt&&mayHaveCommitted){
+        if(recoverableVisit&&recoverableAttempt?.action==='arrive'&&mayHaveCommitted){
+          try{if(await checkArrival(recoverableVisit,signal))return;}catch{/* Never resubmit an unverified arrival. */}
+          if(!signal.aborted){
+            setVisits(undefined);setUnverifiedArrival(recoverableVisit);
+            setError('Could not verify this exact arrival. Check the original arrival before recording repair proof.');
+          }
+        }else if(recoverableVisit&&recoverableAttempt&&mayHaveCommitted){
           const handback=recoverableAttempt.action==='hand_back';
           try{
             const scopedRows=await refresh();
@@ -214,7 +254,9 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   return <section aria-label="Assigned warranty service" style={card}>
     <h4>Assigned warranty service</h4>
     <p>Internal dispatch and externally verified service references only. No messages, uploads, or coverage decisions. Dates and times shown in your device’s time zone.</p>
-    {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+    {unverifiedArrival&&<button type="button" style={buttonStyles.secondary} disabled={working}
+      onClick={()=>void recheckArrival()}>Check original arrival</button>}
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
@@ -234,7 +276,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         {visit.data.handbackAt&&<p>Handback: {reasons[String(visit.data.handbackReasonCode) as keyof typeof reasons]} · {String(visit.data.handbackDetail)} · {stamp(visit.data.handbackAt)}</p>}
         {visit.data.reopenReason&&<p>{replaced?'Replacement reason:':'Follow-up reason:'} {String(visit.data.reopenReason)}</p>}
         {canWrite&&visit.canArrive&&<button type="button" style={buttonStyles.secondary} disabled={working}
-          onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'arrive',expectedVersion:visit.version}),'Server-stamped arrival recorded.')}>Record my arrival now</button>}
+          onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'arrive',expectedVersion:visit.version}),'Server-stamped arrival recorded.',undefined,undefined,visit)}>Record my arrival now</button>}
         {canWrite&&visit.canHandBack&&<details><summary>Hand back this visit</summary>
           <form style={formStyle} onSubmit={e=>handBack(e,visit)}>
             <label>Handback reason <select name="reasonCode" defaultValue="" required><option value="" disabled>Choose a reason</option>
