@@ -150,15 +150,15 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
   }
   if(u.pathname.includes('/industry-operations/drawer-source-review')){
     const previous={id:'balanced-native-close',version:1,archive:{shiftOn:'2026-12-12',closedOn:'2026-12-12',
-      openingCents:1000,recordedCashCents:3226,expectedCents:4226,countedCents:4226,varianceCents:0,receiptCount:1}};
-    const missing={...previous,id:'missing-native-close',archive:{...previous.archive,countedCents:4220,varianceCents:-6}};
+      openingCents:1000,recordedCashCents:3246,expectedCents:4246,countedCents:4246,varianceCents:0,receiptCount:21}};
+    const missing={...previous,id:'missing-native-close',archive:{...previous.archive,recordedCashCents:3226,
+      expectedCents:4226,countedCents:4220,varianceCents:-6,receiptCount:1}};
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     if(u.pathname.endsWith('drawer-source-review'))return r.fulfill({json:{records:[previous,missing],nextOffset:null}});
     expect(u.searchParams.get('version')).toBe('1');
     expect(u.searchParams.get('offset')).toBe('0');
-    if(u.pathname.endsWith(previous.id))return r.fulfill({json:{archive:previous,proof:{status:'verified',receiptCount:1,
-      foundCount:1,missingCount:0,lines:[{id:'native-closed-receipt',recordedOn:'2026-12-12',tenderReference:'SYNTH-DRAWER-CASH',cents:3226}],nextOffset:null}}});
-    return r.fulfill({json:{archive:missing,proof:{status:'sources_missing',receiptCount:1,foundCount:0,missingCount:1,lines:[],nextOffset:null}}});
+    return r.fulfill({json:{archive:{...missing,archive:{...missing.archive,receiptDigest:'d'.repeat(64)}},
+      proof:{status:'sources_missing',receiptCount:1,foundCount:0,missingCount:1,lines:[],nextOffset:null}}});
   }
   if(u.pathname.endsWith('/industry-operations/drawer-discrepancies')){
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -1765,15 +1765,50 @@ test('manager reviews a closed payout worksheet and records exact existing exter
 test('manager opens balanced closed drawer exact source and incomplete close on a phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  await start(page,'drawer-sources-phone',[]);
+ let responseMode:'wrong-header'|'short-page'|'exact'='wrong-header';
+ let reads=0, wrongPageDigest=true;
+ await page.route(/\/drawer-source-review\/balanced-native-close\?/,async route=>{
+   reads++;expect(route.request().method()).toBe('GET');
+   const next=new URL(route.request().url()).searchParams.get('offset')==='20';
+   const archive={shiftOn:'2026-12-12',closedOn:'2026-12-12',openingCents:1000,recordedCashCents:3246,
+     expectedCents:4246,countedCents:responseMode==='wrong-header'?4300:4246,
+     varianceCents:responseMode==='wrong-header'?54:0,receiptCount:21,receiptDigest:(next&&wrongPageDigest?'b':'c').repeat(64)};
+   const lines=Array.from({length:next?1:20},(_,i)=>({id:'native-closed-receipt-'+(next?20:i),recordedOn:'2026-12-12',
+     tenderReference:next?'SYNTH-SECOND-PAGE':i===0?'SYNTH-DRAWER-CASH':null,cents:i===0&&!next?3226:1}));
+   await route.fulfill({json:{archive:{id:'balanced-native-close',version:1,archive},proof:{status:'verified',
+     receiptCount:21,foundCount:21,missingCount:0,nextOffset:next?null:20,lines:responseMode==='short-page'?[]:lines}}});
+ });
  await page.getByRole('button',{name:'Drawer reviews',exact:true}).click();
  await page.getByText('Review original receipts for a closed drawer',{exact:true}).click();
  await page.getByRole('button',{name:'Load recent closed drawers'}).click();
  const form=page.getByRole('form',{name:'Verify retained drawer receipts'});
  const proof=page.getByRole('region',{name:'Sealed drawer receipt proof'});
  await form.getByLabel('Closed drawer').selectOption('balanced-native-close');
- await form.getByRole('button',{name:'Verify original cash receipts'}).click();
+ const verify=form.getByRole('button',{name:'Verify original cash receipts'});
+ await verify.click();
+ await expect(page.getByRole('alert').filter({hasText:'Receipt evidence was withheld.'})).toBeVisible();
+ await expect(proof).toHaveCount(0);
+ responseMode='short-page';
+ await verify.click();
+ await expect(page.getByRole('alert').filter({hasText:'Receipt evidence was withheld.'})).toBeVisible();
+ await expect(proof).toHaveCount(0);
+ responseMode='exact';
+ await verify.click();
+ await expect(proof.getByRole('heading')).toBeFocused();
+ await expect(proof.getByText('Showing receipts 1–20 of 21.')).toBeVisible();
+ expect(reads).toBe(3);
  await expect(proof.getByText('Over or short: $0.00',{exact:true})).toBeVisible();
  await expect(proof.getByText(/\$32\.26 · SYNTH-DRAWER-CASH/)).toBeVisible();
+ await proof.getByRole('button',{name:'Next receipts'}).click();
+ await expect(page.getByRole('alert').filter({hasText:'Receipt evidence was withheld.'})).toBeVisible();
+ await expect(proof).toHaveCount(0);
+ await expect(page.getByText('SYNTH-SECOND-PAGE',{exact:false})).toHaveCount(0);
+ wrongPageDigest=false;
+ await verify.click();
+ await proof.getByRole('button',{name:'Next receipts'}).click();
+ await expect(proof.getByText('Showing receipts 21–21 of 21.')).toBeVisible();
+ await expect(proof.getByText('SYNTH-SECOND-PAGE',{exact:false})).toBeVisible();
+ expect(reads).toBe(6);
  await form.getByLabel('Closed drawer').selectOption('missing-native-close');
  await form.getByRole('button',{name:'Verify original cash receipts'}).click();
  await expect(proof.getByText(/At least 1 fewer sources than sealed/)).toBeVisible();

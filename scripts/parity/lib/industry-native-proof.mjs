@@ -16,6 +16,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'consignment-checkout-exact-basket', file: 'consignment-stock-tag.spec.ts', title: 'Consignment phone keeps the basket after a successful response for the wrong checkout lines' }),
   Object.freeze({ id: 'consignment-checkout-release', file: 'consignment-stock-tag.spec.ts', title: 'phone register removes a held item only after the exact release receipt (wrong item)' }),
   Object.freeze({ id: 'consignment-bin-movement-history', file: 'consignment-stock-tag.spec.ts', title: 'phone movement history paginates and finds only the exact tag or correction reference' }),
+  Object.freeze({ id: 'consignment-drawer-exact-source-page', file: 'consignment-stock-tag.spec.ts', title: 'manager opens balanced closed drawer exact source and incomplete close on a phone' }),
   Object.freeze({ id: 'consignment-archive-close-picker', file: 'consignment-stock-tag.spec.ts', title: 'phone manager finds same-name archives by reference and verifies only the selected closes' }),
   Object.freeze({ id: 'consignment-clerk-return', file: 'consignment-return-exact-host.spec.ts', title: 'Consignment exact-host clerk sale, manager quarantine, independent custody and protected history' }),
   Object.freeze({ id: 'consignment-mapped-receipt', file: 'consignment-mapped-pos-exact-host.spec.ts', title: 'Consignment exact-host manager reviews a mapped register file, reloads its redacted receipt and blocks cashier creation' }),
@@ -58,7 +59,7 @@ export function auditIndustryNativeProof(observed, cases = industryNativeProofCa
 // case. Keep headroom, and never depend on synthetic forwarded client addresses.
 export const industryNativeProofGroups = Object.freeze([
   Object.freeze({ id: 'coverage-stock', authentications: 8, ids: Object.freeze([
-    'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'church-saved-location-schedule', 'consignment-clerk-return', 'consignment-current-holds', 'consignment-checkout-exact-basket', 'consignment-checkout-release', 'consignment-bin-movement-history', 'consignment-archive-close-picker', 'consignment-pickup-attestation', 'consignment-pickup-verified-recovery', 'consignment-pickup-unverified-recovery', 'shared-sign-in',
+    'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'church-saved-location-schedule', 'consignment-clerk-return', 'consignment-current-holds', 'consignment-checkout-exact-basket', 'consignment-checkout-release', 'consignment-bin-movement-history', 'consignment-archive-close-picker', 'consignment-drawer-exact-source-page', 'consignment-pickup-attestation', 'consignment-pickup-verified-recovery', 'consignment-pickup-unverified-recovery', 'shared-sign-in',
   ]) }),
   Object.freeze({ id: 'inspection-care-property', authentications: 8, ids: Object.freeze([
     'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'pet-cancellation-review', 'pet-first-visit', 'pet-first-visit-household-choice', 'pet-time-snapshot-exact-intent', 'pet-graduation-approval-receipt', 'pet-package-credit-ledger-filter',
