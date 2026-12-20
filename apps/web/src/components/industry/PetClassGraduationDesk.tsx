@@ -22,6 +22,14 @@ function rows(value:unknown):Evidence[]{
   }catch{return [];}
 }
 const str=(form:FormData,name:string)=>String(form.get(name)??'').trim();
+type RecordRow=Store['records'][number];
+const sameDecision=(review:RecordRow,saved:RecordRow,status:'approved'|'voided')=>
+  saved.id===review.id&&saved.tenantId===review.tenantId&&saved.kind==='class_graduation'&&
+  saved.status===status&&saved.version===review.version+1&&
+  Object.entries(review.data).every(([key,value])=>key==='approvedAt'||key==='approvedBy'||saved.data[key]===value)&&
+  (status==='voided'||(saved.data.metRequirements===true&&typeof saved.data.approvedAt==='string'&&
+    Number.isFinite(Date.parse(saved.data.approvedAt))&&typeof saved.data.approvedBy==='string'&&!!saved.data.approvedBy.trim()));
+
 export function PetClassGraduationDesk({store,ready,canWrite}:{store:Store;ready:boolean;canWrite:boolean}){
   const [pet,setPet]=useState('');
   const [approval,setApproval]=useState<Store['records'][number]|null>(null);
@@ -72,14 +80,14 @@ export function PetClassGraduationDesk({store,ready,canWrite}:{store:Store;ready
           <button type="button" style={buttonStyles.primary} onClick={()=>{
             if(!canApprove||approval!==review)return;
             setApproval(null);
-            void store.update(review,{status:'approved'}).catch(()=>{});
+            void store.update(review,{status:'approved'},saved=>sameDecision(review,saved,'approved')).catch(()=>{});
           }}>Confirm graduation approval</button>
           <button type="button" style={buttonStyles.secondary} onClick={()=>setApproval(null)}>Cancel approval</button>
         </section>:<>
           <button type="button" style={buttonStyles.primary} disabled={!canApprove} onClick={()=>setApproval(review)}>
             Approve graduation</button>{' '}
-          <button type="button" style={buttonStyles.secondary} disabled={!ready}
-            onClick={()=>{setApproval(null);void store.update(review,{status:'voided'}).catch(()=>{});}}>Void graduation review</button>
+          <button type="button" style={buttonStyles.secondary} disabled={!ready||!!store.error||store.refreshRequired}
+            onClick={()=>{setApproval(null);void store.update(review,{status:'voided'},saved=>sameDecision(review,saved,'voided')).catch(()=>{});}}>Void graduation review</button>
         </>}
       </div>}
     </article>;})}
