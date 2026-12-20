@@ -136,6 +136,16 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
             await page.keyboard.press('Enter');
           }else await begin.click();
           const firstField=desk.getByRole('textbox',{name:field,exact:true});
+          if(slug==='food-truck-ops'&&viewport.width===390){
+            const planning=desk.getByRole('form',{name:'Plan a stop',exact:true});
+            const nameBounds=await firstField.boundingBox();
+            const dateBounds=await planning.getByLabel('Service date',{exact:true}).boundingBox();
+            const timeBounds=await planning.getByLabel('Local start time',{exact:true}).boundingBox();
+            expect(nameBounds?.width??0).toBeGreaterThanOrEqual(280);
+            expect(nameBounds?.height??0).toBeGreaterThanOrEqual(44);
+            expect(Math.abs((dateBounds?.y??0)-(timeBounds?.y??0))).toBeLessThan(3);
+            expect((timeBounds?.x??0)-(dateBounds?.x??0)).toBeGreaterThan(100);
+          }
           if(slug==='consignment'){
             await expect(firstField).toBeFocused();
             await expect(firstField).toBeInViewport({ratio:1});

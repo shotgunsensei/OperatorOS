@@ -35,8 +35,8 @@ const stop = (event: FormEvent<HTMLFormElement>) => {
   event.preventDefault();
   return new FormData(event.currentTarget);
 };
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label style={css.label}>{label}{children}</label>;
+function Field({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return <label className={className} style={css.label}>{label}{children}</label>;
 }
 
 export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
@@ -163,6 +163,15 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   }
 
   return <section aria-label="Food Truck Operations" style={css.shell}>
+    <style>{`
+      @media (max-width: 600px) {
+        .ft-new-stop .ft-plan-fields { grid-template-columns: repeat(2,minmax(0,1fr)) !important }
+        .ft-new-stop .ft-plan-fields label { min-width: 0 }
+        .ft-new-stop .ft-plan-wide { grid-column: 1 / -1 }
+        .ft-new-stop input,.ft-new-stop textarea,.ft-new-stop button { min-height: 44px !important; min-width: 0 }
+        .ft-new-stop input,.ft-new-stop textarea { font-size: 16px }
+      }
+    `}</style>
     <header style={css.panel}>
       <div style={css.pills}>
         <span style={css.chip}>{active.length} active {active.length === 1 ? 'stop' : 'stops'} in this view</span>
@@ -185,14 +194,14 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     {canWrite&&store.canManage&&<FoodTruckUpcomingStopMenus key={tenantId+':next-service-menus'} tenant={tenantId}/>}
     {canWrite&&store.canManage&&<FoodTruckStopComparison key={tenantId+':close-comparison'} tenant={tenantId}/>}
 
-    {canWrite && newStop && <form aria-label="Plan a stop" onSubmit={addEvent} style={css.panel}>
+    {canWrite && newStop && <form className="ft-new-stop" aria-label="Plan a stop" onSubmit={addEvent} style={css.panel}>
       <h2 style={{ margin: 0 }}>New service stop</h2>
-      <div style={css.fields}>
-        <Field label="Event name"><input name="name" required minLength={2} maxLength={160} style={css.input} placeholder="Friday food truck rodeo" /></Field>
+      <div className="ft-plan-fields" style={css.fields}>
+        <Field className="ft-plan-wide" label="Event name"><input name="name" required minLength={2} maxLength={160} style={css.input} placeholder="Friday food truck rodeo" /></Field>
         <Field label="Service date"><input name="date" required type="date" style={css.input} /></Field>
         <Field label="Local start time"><input name="start" required type="time" style={css.input} /></Field>
-        <Field label="Venue or service location"><input name="location" required maxLength={160} style={css.input} /></Field>
-        <Field label="Crew lead"><input name="lead" required maxLength={100} style={css.input} /></Field>
+        <Field className="ft-plan-wide" label="Venue or service location"><input name="location" required maxLength={160} style={css.input} /></Field>
+        <Field className="ft-plan-wide" label="Crew lead"><input name="lead" required maxLength={100} style={css.input} /></Field>
       </div>
       <Field label="Planning note (optional; publish separately on the crew board)"><textarea name="brief" maxLength={700} style={css.input} placeholder="Load-in, menu changes, or who has the keys" /></Field>
       <div><button disabled={!ready} style={buttonStyles.primary}>Save planned stop</button></div>
