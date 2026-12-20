@@ -47,6 +47,7 @@ import {
   receiveVerifiedWebhook,
   registerSharedWebhookHandler,
 } from '../src/lib/shared-webhooks.js';
+import { readPrivateProofAttachment } from '../src/lib/private-proof-attachment.js';
 import { ProviderDisabledError } from '../src/lib/shared-provider-adapters.js';
 import { sanitizeIdempotencyResponse, sanitizeSharedMetadata } from '../src/lib/shared-service-safety.js';
 
@@ -493,5 +494,43 @@ test('a reclaimed idempotency lease rejects completion by the stale caller', asy
     tenantId: user.currentTenantId!, id: replacement.id,
     leaseExpiresAt: replacement.leaseExpiresAt,
     responseStatus: 200, responseJson: { owner: 'replacement' },
+  });
+});
+
+
+test('private proof custody never reads unscanned, expired or wrong-scope data', async () => {
+  const content = Buffer.from('%PDF-1.4\nSynthetic private proof fixture\n%%EOF\n');
+  await db.transaction(async tx => {
+    const tenantId = user.currentTenantId!;
+    const objectType = 'private_proof_test';
+    const objectId = 'exact-private-proof';
+    const file = await createAttachment({
+      tenantId, moduleId, objectType, objectId, originalName: 'synthetic.pdf',
+      content, declaredMimeType: 'application/pdf', createdByUserId: user.id,
+      retentionUntil: new Date(Date.now() + 60_000),
+    }, tx);
+    const attachmentId = String(file.id);
+    const scope = {tenantId, moduleId, objectType, objectId, attachmentId, version: Number(file.version), sha256: String(file.sha256)};
+    const reader = {execute: (query: Parameters<typeof tx.execute>[0]) =>
+      tx.execute<{content: unknown; size_bytes: unknown; detected_mime_type: unknown}>(query)};
+    const setScan = (status: string) => tx.execute(sql`
+      UPDATE shared_attachments SET scan_status=${status} WHERE tenant_id=${tenantId} AND id=${attachmentId}
+    `);
+    assert.equal(await readPrivateProofAttachment(reader, scope), null);
+    for (const status of ['unavailable', 'infected', 'error']) {
+      await setScan(status);
+      assert.equal(await readPrivateProofAttachment(reader, scope), null);
+    }
+    await setScan('clean');
+    assert.deepEqual(await readPrivateProofAttachment(reader, scope), {content, mimeType: 'application/pdf'});
+    for (const change of [{tenantId: foreignUser.currentTenantId!}, {objectId: 'other-proof'},
+      {objectType: 'other-kind'}, {version: scope.version + 1}, {sha256: '0'.repeat(64)}]) {
+      assert.equal(await readPrivateProofAttachment(reader, {...scope, ...change}), null);
+    }
+    await tx.execute(sql`UPDATE shared_attachments SET retention_until=NULL WHERE tenant_id=${tenantId} AND id=${attachmentId}`);
+    assert.equal(await readPrivateProofAttachment(reader, scope), null);
+    await tx.execute(sql`UPDATE shared_attachments SET retention_until=NOW() - INTERVAL '1 second' WHERE tenant_id=${tenantId} AND id=${attachmentId}`);
+    assert.equal(await readPrivateProofAttachment(reader, scope), null);
+    await tx.execute(sql`DELETE FROM shared_jobs WHERE tenant_id=${tenantId} AND idempotency_key=${'scan:' + attachmentId + ':' + scope.sha256}`);
   });
 });
