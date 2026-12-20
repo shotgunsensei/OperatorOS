@@ -1289,8 +1289,14 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await expect(agenda.getByText('No open receiving issues match these filters.')).toBeVisible();
  await finding.selectOption('damaged');
  await expect(agenda.getByText('1 matching receiving issue in loaded records.')).toBeVisible();
+ const firstIssue=agenda.getByRole('button',{name:'Review first matching issue · BATCH-PHONE-B',exact:true});
+ expect((await firstIssue.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+ await firstIssue.click();
+ await expect(exact.getByRole('heading',{name:'Review receiving tag BATCH-PHONE-B'})).toBeFocused();
+ await expect(firstIssue).toBeDisabled();
+ expect(issueWrites).toEqual([]);
  await expect(agenda.getByLabel('Receiving issue status')).toHaveValue('retained');
- await expect(exact).toHaveCount(0);
+ await expect(exact).toBeVisible();
  const batchScope=agenda.getByRole('combobox',{name:'Original intake batch'});
  await agenda.getByRole('button',{name:'Open exact receiving issue BATCH-PHONE-B'}).click();
  await expect(exact).toBeVisible();
