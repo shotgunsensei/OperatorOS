@@ -189,8 +189,16 @@ test('mobile rehearsal points to the next available callback setup step without 
     await mount(page, 'overview', true, ready, false, overrides);
     const rehearsal = page.getByRole('region', { name: 'Rehearse a private callback' });
     await expect(rehearsal.getByRole('link', { name: next, exact: true })).toHaveAttribute('href', href);
+    const primary=page.getByRole('region',{name:'Your next callback setup step'}).getByRole('link',{name:next,exact:true});
+    await expect(primary).toHaveAttribute('href',href);
+    expect((await primary.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+    await expect(page.getByRole('navigation',{name:'Prepare your callback'})).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).scheduleKeys)).toEqual([]);
   }
+  await page.getByText('All callback setup pages',{exact:true}).click();
+  const pages=page.getByRole('navigation',{name:'Prepare your callback'});
+  await expect(pages.getByRole('link',{name:/Review call schedules/})).toHaveAttribute('href','/schedules');
+  expect(await page.evaluate(() => (window as any).scheduleKeys)).toEqual([]);
 });
 
 test('390px business reminder sample revokes stale wording without a send or schedule', async ({page})=>{
