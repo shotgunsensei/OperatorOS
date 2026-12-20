@@ -90,6 +90,22 @@ test('390px Pet migration finds the exact local correction without uploading or 
  expect(body).toContain('6,blocked,');
  expect(body).not.toMatch(/P-B|C-A|Synthetic|private-fixture/);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ const oversizedView=['type,reference,household_ref,pet_ref,name,species,opening_credits',
+   ...Array.from({length:28},(_,i)=>'household,H-'+(i+1)+',,,Synthetic group '+(i+1)+',,')].join('\n');
+ await file.setInputFiles({name:'large-preview.csv',mimeType:'text/csv',buffer:Buffer.from(oversizedView)});
+ await page.getByRole('button',{name:'Validate locally'}).click();
+ await expect(results.getByText('Rows 1–25 of 28 matching source rows')).toBeVisible();
+ await expect(results.getByText(/Line 27 · H-26/)).toHaveCount(0);
+ const nextRows=results.getByRole('button',{name:'Next rows'});
+ expect((await nextRows.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+ await nextRows.click();
+ await expect(results.getByRole('heading',{name:'Matching source rows'})).toBeFocused();
+ await expect(results.getByText('Rows 26–28 of 28 matching source rows')).toBeVisible();
+ await expect(results.getByText(/Line 27 · H-26/)).toBeVisible();
+ await line.fill('2');
+ await expect(results.getByText(/Line 2 · H-1 · household/)).toBeVisible();
+ await line.fill('');
+ await expect(results.getByText('Rows 1–25 of 28 matching source rows')).toBeVisible();
  const switchShop=(shop:string,manager:boolean)=>page.evaluate(({shop,manager})=>
   (window as typeof window&{showMigration:(shop:string,manager:boolean)=>void}).showMigration(shop,manager),{shop,manager});
  await switchShop('fixture-shop-b',false);
