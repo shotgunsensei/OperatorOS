@@ -110,6 +110,7 @@ export default function ChurchProducer(){
   const {working,error,setError,notice,setNotice,run}=useProducerWork();
   const [tenant,setTenant]=useState(''),[services,setServices]=useState<Service[]|null>(null),[view,setView]=useState<View|null>(null);
   const [pending,setPending]=useState<{serviceId:string;step:Step}|null>(null);
+  const serviceButtons=useRef(new Map<string,HTMLButtonElement>());
   const [monitorService,setMonitorService]=useState<string|null>(null);
   const [holdReason,setHoldReason]=useState<HoldReason|' '>(' ');
   const [resumeReason,setResumeReason]=useState<ResumeReason|' '>(' ');
@@ -160,10 +161,12 @@ export default function ChurchProducer(){
     <button type="button" disabled={working||!!pending} onClick={()=>void run(load)}>Load producer services</button>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {services?.length===0&&<p>No planned producer services are assigned to this account.</p>}
-    {services?.map(service=><p key={service.id}><button type="button" disabled={working||!!pending}
+    {services?.map(service=><p key={service.id}><button type="button" disabled={working||!!pending} ref={node=>{
+      if(node)serviceButtons.current.set(service.id,node);else serviceButtons.current.delete(service.id);
+    }}
       onClick={()=>void run(()=>open(service.id))}>{service.title} · {service.date} at {service.time}</button></p>)}
     {monitorService&&<ChurchProducerCueMonitor key={tenant+':'+monitorService} tenantId={tenant} serviceId={monitorService}
-      exit={()=>{setMonitorService(null);setView(null);}}/>}
+      exit={()=>{serviceButtons.current.get(monitorService)?.focus();setMonitorService(null);setView(null);}}/>}
     {view&&<section aria-label="Assigned run sheet">
       <h2>{view.service.title}</h2><p>{view.complete} of {view.total} cues completed · Control v{view.control.version}</p>
       {view.control.status==='active'&&view.current&&<button type="button" disabled={working||!!pending} onClick={()=>{

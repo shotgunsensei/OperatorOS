@@ -2,13 +2,17 @@
 import { useEffect,useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import {continuous,rememberMonitorBasis,type MonitorBasis} from './church-producer-monitor-continuity';
-import {buttonStyles} from '@/lib/design-tokens';
+import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
 
 const reasons={'technical-check':'Technical check','crew-not-ready':'Crew not ready','safety-check':'Safety check'} as const;
 type Hold={cueId:string;cueRevision:number;reason:keyof typeof reasons;recordedAt:string};
 type Cue={id:string;revision:number;title:string};
 type Snapshot={serviceId:string;serviceRevision:number;controlRevision:number;verifiedAt:string;current:Cue;next:Cue|null;held:boolean;hold?:Hold};
 type Phase='checking'|'verified'|'disconnected'|'unavailable';
+const board={...cardStyle,color:semantic.text,display:'grid',gap:space.md,minWidth:0,overflowWrap:'anywhere' as const};
+const card={...cardStyle,background:semantic.bg,display:'grid',alignContent:'start',gap:space.sm,minWidth:0};
+const cueTitle={fontSize:'clamp(1.22rem, 4vw, 1.75rem)',lineHeight:1.24,margin:0};
+const meta={margin:0,color:semantic.textMuted,fontSize:'0.86rem'};
 const base='/api/modules/church-ops/industry-operations/producer-control/mine/';
 const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const revision=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
@@ -34,6 +38,8 @@ function monitorBasis(snapshot:Snapshot):MonitorBasis{
 export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tenantId:string;serviceId:string;exit:()=>void}){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null),[recent,setRecent]=useState<string|null>(null);
   const [phase,setPhase]=useState<Phase>('checking');
+  const heading=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{heading.current?.focus();},[]);
   const checkNow=useRef<(()=>void)|null>(null);
   useEffect(()=>{
     let disposed=false,revoked=false;
@@ -102,22 +108,29 @@ export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tena
       document.removeEventListener('visibilitychange',reconnect);window.removeEventListener('storage',changed);
     };
   },[tenantId,serviceId]);
-  return <section aria-label="Private Now/Next monitor">
-    <h2>Private Now/Next monitor</h2>
-    <p>Read-only for the active named producer. These are verified run-sheet labels, not playback or a public display.</p>
-    {phase==='checking'&&<p role="status">Checking the exact cue…</p>}
-    {phase==='unavailable'&&<p role="status">No active cue or current monitor access. Return to the service list to check again.</p>}
-    {phase==='disconnected'&&<p role="status">Disconnected. Cue labels hidden.{recent?' Last verified: ':''}
+  return <section aria-label="Private Now/Next monitor" style={board}>
+    <h2 ref={heading} tabIndex={-1} style={{margin:0}}>Private Now/Next monitor</h2>
+    <p style={meta}>Read-only for the active named producer. These are verified run-sheet labels, not playback or a public display.</p>
+    {phase==='checking'&&<p role="status" style={{...card,margin:0}}>Checking the exact cue…</p>}
+    {phase==='unavailable'&&<p role="status" style={{...card,margin:0}}>No active cue or current monitor access. Return to the service list to check again.</p>}
+    {phase==='disconnected'&&<p role="status" style={{...card,display:'block',borderInlineStart:'4px solid '+semantic.accentWarning,margin:0}}>Disconnected. Cue labels hidden.{recent?' Last verified: ':''}
       {recent&&<time dateTime={recent}>{recent}</time>}</p>}
-    {phase==='verified'&&snapshot&&<div>
-      <p>Verified at <time dateTime={snapshot.verifiedAt}>{snapshot.verifiedAt}</time> · Run sheet v{snapshot.serviceRevision} · Control v{snapshot.controlRevision}</p>
-      <h3>Now: {snapshot.current.title}</h3><p>Cue v{snapshot.current.revision}{snapshot.held?' · Held':''}</p>
-      {snapshot.hold?<section aria-label="Verified cue hold">
-        <strong>{reasons[snapshot.hold.reason]}</strong>
-        <p>Pause recorded at <time dateTime={snapshot.hold.recordedAt}>{snapshot.hold.recordedAt}</time>. This cue remains held.</p>
-        {snapshot.hold.reason==='safety-check'&&<p>Wait for independent manager clearance.</p>}
-      </section>:snapshot.held&&<p>Hold details could not be verified. This cue remains held.</p>}
-      {snapshot.next?<><h3>Next: {snapshot.next.title}</h3><p>Cue v{snapshot.next.revision}</p></>:<p>No next queued cue.</p>}
+    {phase==='verified'&&snapshot&&<div style={{display:'grid',gap:space.md,minWidth:0}}>
+      <p style={meta}>Verified at <time dateTime={snapshot.verifiedAt}>{snapshot.verifiedAt}</time> · Run sheet v{snapshot.serviceRevision} · Control v{snapshot.controlRevision}</p>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 16rem), 1fr))',gap:space.sm}}>
+        <article aria-label="Current verified cue" style={{...card,borderInlineStart:'4px solid '+(snapshot.held?semantic.accentWarning:semantic.accentSuccess)}}>
+          <h3 style={cueTitle}>Now: {snapshot.current.title}</h3>
+          <p style={meta}>Cue v{snapshot.current.revision}{snapshot.held?' · Held':''}</p>
+          {snapshot.hold?<section aria-label="Verified cue hold" style={{borderTop:'1px solid '+semantic.border,paddingTop:space.sm}}>
+            <strong style={{color:semantic.accentWarning}}>{reasons[snapshot.hold.reason]}</strong>
+            <p style={{margin:'4px 0'}}>Pause recorded at <time dateTime={snapshot.hold.recordedAt}>{snapshot.hold.recordedAt}</time>. This cue remains held.</p>
+            {snapshot.hold.reason==='safety-check'&&<p style={{margin:0}}>Wait for independent manager clearance.</p>}
+          </section>:snapshot.held&&<p style={{margin:0}}>Hold details could not be verified. This cue remains held.</p>}
+        </article>
+        <article aria-label="Next verified cue" style={card}>
+          {snapshot.next?<><h3 style={cueTitle}>Next: {snapshot.next.title}</h3><p style={meta}>Cue v{snapshot.next.revision}</p></>:<p style={meta}>No next queued cue.</p>}
+        </article>
+      </div>
     </div>}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={phase==='checking'||phase==='unavailable'}
