@@ -66,7 +66,13 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
      const result=await response.json().catch(()=>null);
      if(!stillCurrent())return;
      if(recovery){finishCheck(response.ok?result:null,recovery,true);return;}
-     if(!response.ok){setError(typeof result?.error==='string'?result.error:'Could not load quarantine handoff.');return;}
+     if(!response.ok){
+       // A correctable rejection must not lose the evidence inputs. Keep them private
+       // and do not reopen the form until a manager explicitly rechecks the same sources.
+       if(attempt&&(response.status===400||response.status===409))setRecovery(attempt);
+       setError(typeof result?.error==='string'?result.error:'Could not load quarantine handoff.');
+       return;
+     }
      if(attempt&&(!result||!matchesOwnHandoff(result,attempt))){await recover();return;}
      if(result?.returnId!==returnId)throw new Error('The custody response did not match this original return.');
      form?.reset();setState(result);
