@@ -16,7 +16,14 @@ type Management={jobs:Job[];vendors:Array<{id:string;name:string}>};
 type Detail={id:string;vendorId:string|null;instructions:string;history:Array<Entry&{vendorId:string;nextVendorId:string|null;reason:string|null}>;
   canReassign:boolean;revision:number;declineHash:string|null};
 type Mode='vendor'|'manager';
-type Pending={id:string;path:string;body:unknown;kind:'acknowledged'|'declined'|'reassigned'};
+type Pending={id:string;path:string;eventId:string}&(
+  {kind:'acknowledged'|'declined';body:{revision:number;offerDigest:string;decision:'acknowledged'|'declined';reason:string|null}}|
+  {kind:'reassigned';priorVendorId:string|null;body:{revision:number;declineHash:string;nextVendorId:string;reason:string;internalOnlyConfirmed:true}});
+const exactReceipt=(result:(Entry&{vendorId?:string;nextVendorId?:string;reason?:string})|null,draft:Pending):result is Entry=>
+  !!result&&result.jobId===draft.id&&result.eventId===draft.eventId&&result.kind===draft.kind&&
+  result.revision===draft.body.revision+1&&typeof result.receiptHash==='string'&&/^[a-f0-9]{64}$/.test(result.receiptHash)&&
+  typeof result.recordedAt==='string'&&Number.isFinite(Date.parse(result.recordedAt))&&
+  (draft.kind!=='reassigned'||(result.vendorId===draft.priorVendorId&&result.nextVendorId===draft.body.nextVendorId&&result.reason===draft.body.reason));
 const labels:Record<string,string>={offered:'Offered',acknowledged:'Acknowledged',declined:'Declined',reassigned:'Reassigned'};
 const errors:Record<number,string>={400:'Check the response and reason.',401:'Sign in again.',403:'This role cannot use the offer workflow.',
   404:'This assignment is no longer available.',409:'This offer or recipient changed. Reload before continuing.'};
@@ -93,10 +100,11 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
   }
   function choose(id:string){setDetail(null);if(id)void run(signal=>read(id,signal));}
   function send(draft:Pending){
+    if(active.current)return;
     pending.current=draft;
     void run(async signal=>{
-      let result:Entry;
-      try{result=await request<Entry>(tenantId,draft.path,signal,draft.body);}
+      let result:(Entry&{vendorId?:string;nextVendorId?:string;reason?:string})|null;
+      try{result=await request<typeof result>(tenantId,draft.path,signal,draft.body);}
       catch(cause){
         if(!signal.aborted){
           if(cause instanceof OfferError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(null);}
@@ -105,6 +113,11 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
         throw cause;
       }
       if(signal.aborted)return;
+      if(!exactReceipt(result,draft)){
+        setDetail(null);setOffers(list=>list.filter(row=>row.id!==draft.id));setRetry(draft);
+        setError('Could not verify this exact offer receipt. Retry the same operation to check the retained result.');
+        return;
+      }
       pending.current=null;setRetry(null);setDetail(null);
       if(draft.kind==='declined')setOffers(list=>list.filter(row=>row.id!==draft.id));
       if(draft.kind==='declined'||draft.kind==='reassigned')onAssignmentChanged?.();
@@ -117,7 +130,8 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
   function respond(event:FormEvent<HTMLFormElement>,offer:Offer,decision:'acknowledged'|'declined'){
     event.preventDefault();if(!offer.canRespond||offer.revision===undefined||!offer.digest||pending.current)return;
     const fields=new FormData(event.currentTarget);
-    send({id:offer.id,path:ref(offer.id)+'/responses'+ref(crypto.randomUUID()),kind:decision,body:{
+    const eventId=crypto.randomUUID();
+    send({id:offer.id,eventId,path:ref(offer.id)+'/responses'+ref(eventId),kind:decision,body:{
       revision:offer.revision,offerDigest:offer.digest,decision,reason:decision==='declined'?String(fields.get('reason')??'').trim():null,
     }});
   }
@@ -125,7 +139,8 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
     event.preventDefault();if(!detail?.canReassign||!detail.declineHash||pending.current)return;
     const fields=new FormData(event.currentTarget);
     if(fields.get('verified')!=='on')return;
-    send({id:detail.id,path:'/management'+ref(detail.id)+'/reassign'+ref(crypto.randomUUID()),kind:'reassigned',body:{
+    const eventId=crypto.randomUUID();
+    send({id:detail.id,eventId,path:'/management'+ref(detail.id)+'/reassign'+ref(eventId),kind:'reassigned',priorVendorId:detail.vendorId,body:{
       revision:detail.revision,declineHash:detail.declineHash,nextVendorId:String(fields.get('vendor')??''),reason:String(fields.get('reason')??'').trim(),internalOnlyConfirmed:true,
     }});
   }

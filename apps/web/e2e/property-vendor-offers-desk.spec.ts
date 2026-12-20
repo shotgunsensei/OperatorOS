@@ -55,6 +55,7 @@ test('390px scoped vendor declines, manager reassigns and replacement acknowledg
   const fakeScope='Synthetic work: inspect the shared latch.';
   let phase:'offered'|'declined'|'reassigned'|'acknowledged'='offered';
   const history:Array<Record<string,unknown>>=[];
+  const reassignPaths:string[]=[];
   const contexts=await Promise.all([1,2,3].map(()=>browser.newContext({viewport:{width:390,height:844}})));
   const declineHash='b'.repeat(64),moveHash='c'.repeat(64),ackHash='e'.repeat(64);
   try{
@@ -76,11 +77,15 @@ test('390px scoped vendor declines, manager reassigns and replacement acknowledg
         instructions:fakeScope,state:'dispatched',history,canReassign:phase==='declined',revision:phase==='declined'?1:2,declineHash}};
       if(method==='PUT'&&path.includes('/reassign/')){
         expect(body).toEqual({revision:1,declineHash,nextVendorId:next.id,reason:'Fictional alternate is available.',internalOnlyConfirmed:true});
+        reassignPaths.push(path);
         phase='reassigned';
         const event={jobId,eventId:path.split('/').at(-1),revision:2,kind:'reassigned',receiptHash:moveHash,recordedAt:'2026-12-13T04:01:00Z',
           vendorId:old.id,nextVendorId:next.id,reason:'Fictional alternate is available.'};
-        history.unshift(event);
-        return {status:201,body:event};
+        if(reassignPaths.length===1){
+          history.unshift(event);
+          return {status:201,body:{...event,nextVendorId:old.id}};
+        }
+        return {status:200,body:history[0]};
       }
       return {status:404};
     });
@@ -113,6 +118,13 @@ test('390px scoped vendor declines, manager reassigns and replacement acknowledg
     await manager.getByLabel('Reassignment reason',{exact:true}).fill('Fictional alternate is available.');
     await manager.getByRole('checkbox',{name:/I verified the decline/}).check();
     await manager.getByRole('button',{name:'Reassign declined work',exact:true}).click();
+    await expect(manager.getByRole('alert')).toContainText('Could not verify this exact offer receipt.');
+    await expect(manager.getByText('Reassigned · Receipt '+moveHash,{exact:true})).toHaveCount(0);
+    await expect(manager.locator('body')).not.toHaveAttribute('data-work-refreshed','yes');
+    expect(reassignPaths).toHaveLength(1);
+    await manager.getByRole('button',{name:'Retry the same offer operation',exact:true}).click();
+    await expect(manager.getByText('Reassigned · Receipt '+moveHash,{exact:true})).toBeVisible();
+    expect(reassignPaths).toEqual([reassignPaths[0],reassignPaths[0]]);
     const archive=manager.getByRole('region',{name:'Vendor offer history'});
     await expect(archive).toContainText('Fictional scheduling conflict.');
     await expect(archive).toContainText('Fictional alternate is available.');
