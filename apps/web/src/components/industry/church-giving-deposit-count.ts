@@ -34,3 +34,19 @@ export function churchGivingTenderComparison(allocated:number,sourceCash:string,
  const cashVariance=counted.cash-cash,checkVariance=counted.checks-checks;
  return {status:cashVariance||checkVariance?'different':'matched',cashVariance,checkVariance};
 }
+
+export const churchGivingMaxFundLines=6;
+export type ChurchGivingFundComparison={status:'matched'|'different';variance:number[]};
+export function churchGivingFundComparison(designated:number,lines:readonly {source:string;reviewed:string}[]):
+ {status:'invalid'}|{status:'allocation-mismatch'}|ChurchGivingFundComparison{
+ if(!Number.isSafeInteger(designated)||designated<0||designated>maxCents||
+   lines.length<1||lines.length>churchGivingMaxFundLines)return {status:'invalid'};
+ const parsed=lines.map(line=>({source:churchGivingCents(line.source),reviewed:churchGivingCents(line.reviewed)}));
+ if(parsed.some(line=>line.source===null||line.reviewed===null))return {status:'invalid'};
+ const amounts=parsed as {source:number;reviewed:number}[];
+ const sourceTotal=amounts.reduce((sum,line)=>sum+line.source,0);
+ const reviewedTotal=amounts.reduce((sum,line)=>sum+line.reviewed,0);
+ if(sourceTotal!==designated||reviewedTotal!==designated)return {status:'allocation-mismatch'};
+ const variance=amounts.map(({source,reviewed})=>reviewed-source);
+ return {status:variance.some(value=>value!==0)?'different':'matched',variance};
+}
