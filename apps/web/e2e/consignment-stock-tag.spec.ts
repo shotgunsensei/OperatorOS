@@ -60,6 +60,15 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     const id=u.pathname.split('/').at(-1), current=rows.find(row=>row.id===id)!;
     const d=r.request().postDataJSON();
     expect(d.expectedVersion).toBe(current.version);
+    if(path.startsWith('checkout-release-')&&d.status==='on_floor'){
+      expect(current.status).toBe('held');
+      const {heldByMe,holdUntil,...data}=current.data;
+      expect(heldByMe).toBe(true);
+      expect(typeof holdUntil).toBe('string');
+      const saved={...current,status:'on_floor',version:current.version+1,data};
+      rows[rows.indexOf(current)]=saved;
+      return r.fulfill({json:path==='checkout-release-wrong-receipt'?{...saved,id:'other-release-item'}:saved});
+    }
     expect(d.status).toBe('held');
     if(path==='checkout-inline-conflict')return r.fulfill({status:409,json:{error:'Tag review is no longer current.',code:'INDUSTRY_VERSION_CONFLICT'}});
     const saved={...current,status:'held',version:current.version+1,data:{...current.data,heldByMe:true,holdUntil:new Date(Date.now()+900_000).toISOString()}};
@@ -2374,6 +2383,48 @@ test('inline scanner does not stage an item or replay a conflicting hold',async(
  await expect(checkout.getByRole('button',{name:'Remove Dish from basket'})).toHaveCount(0);
  expect(writes).toBe(1);
  expect(rows[0].status).toBe('on_floor');
+});
+
+async function exerciseCheckoutHoldRelease(page:Page,wrong:boolean){
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100}),
+  row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001}),
+ ];
+ const writes:string[]=[];
+ page.on('request',request=>{
+  if(['POST','PATCH','DELETE'].includes(request.method()))
+   writes.push(request.method()+' '+new URL(request.url()).pathname.split('/').at(-1));
+ });
+ await start(page,wrong?'checkout-release-wrong-receipt':'checkout-release-exact',rows,false);
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ const scan=checkout.getByRole('textbox',{name:'Scan or enter checkout tag'});
+ for(const tag of ['DISH-1','VASE-2']){
+  await scan.fill(tag);await scan.press('Enter');
+  await checkout.getByRole('button',{name:'Hold and add scanned item'}).click();
+ }
+ const remove=checkout.getByRole('button',{name:'Remove Dish from basket'});
+ await remove.click();
+ if(wrong){
+  await expect(page.getByRole('alert')).toHaveText('Could not verify this exact hold release. Refresh records before changing the basket.');
+  await expect(remove).toBeDisabled();
+  await page.getByRole('button',{name:'Refresh records'}).click();
+  await expect(remove).toBeEnabled();
+  await expect(checkout.getByText('DISH-1 · $11.00 · not held',{exact:true})).toBeVisible();
+  await remove.click();
+ }
+ await expect(remove).toHaveCount(0);
+ await expect(checkout.getByRole('button',{name:'Remove Vase from basket'})).toBeVisible();
+ await expect(checkout.getByText('$20.01',{exact:true}).first()).toBeVisible();
+ expect(writes).toEqual(['PATCH stock-cart-a','PATCH stock-cart-b','PATCH stock-cart-a']);
+}
+
+test('phone register removes a held item only after the exact release receipt (wrong item)',async({page})=>{
+ await exerciseCheckoutHoldRelease(page,true);
+});
+test('phone register removes a held item only after the exact release receipt (matching)',async({page})=>{
+ await exerciseCheckoutHoldRelease(page,false);
 });
 
 for(const delayedTimer of [false,true])test(`checkout stops at hold expiry with ${delayedTimer?'a delayed timer':'no cashier input'}`,async({page})=>{
