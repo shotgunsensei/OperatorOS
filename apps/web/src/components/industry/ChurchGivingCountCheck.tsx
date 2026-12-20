@@ -2,7 +2,7 @@
 
 import {useId,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import {churchGivingCents,churchGivingCount,churchGivingDenominations} from './church-giving-deposit-count';
+import {churchGivingCents,churchGivingCount,churchGivingDenominations,churchGivingTenderComparison,type ChurchGivingTenderVariance} from './church-giving-deposit-count';
 
 const fields=[
  ['general','General giving total'],
@@ -19,14 +19,18 @@ export default function ChurchGivingCountCheck(){
  const [denominated,setDenominated]=useState(false);
  const [quantities,setQuantities]=useState<Record<string,string>>({});
  const [checkTotal,setCheckTotal]=useState('');
- const [proof,setProof]=useState<{allocated:number;counted:number;parts?:{cash:number;checks:number}}|null>(null);
+ const [verifyTender,setVerifyTender]=useState(false);
+ const [sourceTender,setSourceTender]=useState({cash:'',checks:''});
+ const [proof,setProof]=useState<{allocated:number;counted:number;parts?:{cash:number;checks:number};tender?:ChurchGivingTenderVariance}|null>(null);
  function clearResult(){setError('');setProof(null);}
+ function clearTender(){setVerifyTender(false);setSourceTender({cash:'',checks:''});}
  function switchCount(){
+  clearTender();
   setDenominated(!denominated);setQuantities({});setCheckTotal('');
   setValues({...values,counted:''});clearResult();
  }
  function reset(){
-  setValues(blank);setQuantities({});setCheckTotal('');setDenominated(false);clearResult();
+  setValues(blank);setQuantities({});setCheckTotal('');setDenominated(false);clearTender();clearResult();
  }
  function compare(event:FormEvent<HTMLFormElement>){
   event.preventDefault();setError('');setProof(null);
@@ -46,9 +50,19 @@ export default function ChurchGivingCountCheck(){
   if(general===null||designated===null||checkedTotal===null){
    setError('Use dollars with no more than two decimal places. Each total must be between $0 and $9,999,999.99.');return;
   }
-  setProof({allocated:general+designated,counted:checkedTotal,...(parts?{parts}:{})});
+  const allocated=general+designated;
+  const tender=verifyTender&&parts?churchGivingTenderComparison(allocated,sourceTender.cash,sourceTender.checks,parts):null;
+  if(tender?.status==='invalid'){
+   setError('Enter both cash and check totals from the source report. Enter 0 for either with no giving.');return;
+  }
+  if(tender?.status==='source-mismatch'){
+   setError('The source cash and check totals do not add up to the recorded giving totals. Check the source batch.');return;
+  }
+  setProof({allocated,counted:checkedTotal,...(parts?{parts}:{}),...(tender?{tender}:{})});
  }
  const variance=proof?proof.counted-proof.allocated:0;
+ const describeVariance=(difference:number)=>difference===0?'matches source':
+   money.format(Math.abs(difference)/100)+(difference<0?' below source':' above source');
  return <section aria-labelledby={sectionTitle}
     style={{...cardStyle,padding:space.md,display:'grid',gap:space.md,minWidth:0,overflowWrap:'anywhere'}}>
   <div>
@@ -84,6 +98,22 @@ export default function ChurchGivingCountCheck(){
       onChange={event=>{setCheckTotal(event.target.value);clearResult();}}/>
     </label>
    </fieldset>}
+   {denominated&&<fieldset style={{minWidth:0}}>
+    <legend>Optional source cash and checks</legend>
+    <label><input type="checkbox" checked={verifyTender} onChange={event=>{
+     setVerifyTender(event.target.checked);setSourceTender({cash:'',checks:''});clearResult();
+    }}/> Compare cash and checks separately</label>
+    {verifyTender&&<>
+     <p>Use cash and check totals from a separate source report for the same giving batch.</p>
+     {(['cash','checks'] as const).map(key=><label key={key}
+      style={{display:'grid',gap:space.xs,marginBlock:space.sm,width:'min(100%, 22rem)'}}>
+       {key==='cash'?'Source cash total':'Source checks total'}
+       <input inputMode="decimal" maxLength={10} value={sourceTender[key]} placeholder="0.00" aria-required="true"
+        style={{minHeight:44,width:'100%',boxSizing:'border-box'}}
+        onChange={event=>{setSourceTender({...sourceTender,[key]:event.target.value});clearResult();}}/>
+     </label>)}
+    </>}
+   </fieldset>}
    {error&&<p role="alert">{error}</p>}
    <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
     <button type="submit" style={{...buttonStyles.primary,minHeight:44}}>Compare counted deposit</button>
@@ -92,11 +122,13 @@ export default function ChurchGivingCountCheck(){
    </div>
   </form>
   {proof&&<div role="status" style={{display:'grid',gap:space.xs}}>
-   <strong>{variance===0?'Totals match: '+money.format(proof.allocated/100):
+   <strong>{variance===0?(proof.tender?.status==='different'?'Combined total matches, but cash and checks do not.':
+    'Totals match: '+money.format(proof.allocated/100)):
     'Count is '+money.format(Math.abs(variance)/100)+(variance<0?' below':' above')+' the giving total.'}</strong>
    <span>Giving total {money.format(proof.allocated/100)} · Counted {money.format(proof.counted/100)}</span>
    {proof.parts&&<span>Cash {money.format(proof.parts.cash/100)} · Checks {money.format(proof.parts.checks/100)}</span>}
-   <span>{variance===0?'This compares the amounts you entered, not bank or ledger records.':
+   {proof.tender&&<span>Cash: {describeVariance(proof.tender.cashVariance)} · Checks: {describeVariance(proof.tender.checkVariance)}</span>}
+   <span>{variance===0&&proof.tender?.status!=='different'?'This compares the amounts you entered, not bank or ledger records.':
     'Recheck the count and allocations before handing over the deposit.'}</span>
   </div>}
  </section>;
