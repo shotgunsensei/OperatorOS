@@ -12,10 +12,13 @@ test('campus preview must match the selected campus, local clock, series and dat
     assert.equal(matchesCampusReview({...review,...changed},selection),false);
   }
 });
-test('service confirmation requires the date and local start just reviewed',()=>{
-  const receipt={serviceId:'service-a',date:review.date,time:review.time};
+test('service confirmation requires the exact materialized campus source',()=>{
+  const receipt={...review,serviceId:'service-a'};
   assert.equal(matchesCampusService(receipt,review),true);
-  assert.equal(matchesCampusService({...receipt,time:'09:00'},review),false);
+  for(const change of [{time:'09:00'},{campusId:'another-campus'},{seriesId:'another-series'},{versionId:'v2'},
+    {exceptionId:'unexpected-override'},{digest:'a'.repeat(64)}]){
+    assert.equal(matchesCampusService({...receipt,...change},review),false);
+  }
   assert.equal(matchesCampusService({serviceId:'service-a'},review),false);
   assert.equal(matchesCampusService({...receipt,serviceId:' '},review),false);
 });

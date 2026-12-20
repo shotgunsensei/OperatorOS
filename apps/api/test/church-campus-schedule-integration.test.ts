@@ -79,6 +79,8 @@ test('Campus weekly versions and one-date overrides create exactly one reviewed 
     const writes=await Promise.all([call('/materialize',input),call('/materialize',input)]);
     assert.deepEqual(writes.map(result=>result.statusCode).sort(),[200,409]);
     const saved=writes.find(result=>result.statusCode===200)!.json();
+    assert.deepEqual(saved,{serviceId:saved.serviceId,campusId:main.id,seriesId:early.id,versionId:v1.id,
+      exceptionId:adjusted.exceptionId,digest:adjusted.digest,date:first,time:'09:15'});
     check(await exception(first,'skip'),409);
     check(await post('service','Spoofed series provenance',{date:first,time:'10:00',location:'Hall',handoff:'',
       recurringCampusId:main.id,recurringSeriesId:early.id,recurringVersionId:v1.id,recurringDate:first}),409);
