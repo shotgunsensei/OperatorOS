@@ -13,6 +13,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   const tea=menuItem('tea','Sweet tea',7),wrap={...menuItem('wrap','Wrap',8),allergyNotes:'Contains wheat',
     modifierGroups:[{id:'side',name:'Side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans',cents:0}]}]};
   const cookie={...menuItem('cookie','Cookie',9),quickPickBadge:undefined};
+  const chips={...menuItem('chips','Chips',10),quickPickBadge:{kind:'letter',value:'K'}};
   const cafe={id:'cafe',name:'Café frío',quickPickBadge:{kind:'icon',value:'coffee'},variants:[
     {id:'small',name:'Small plain',priceCents:200},{id:'large',name:'Large vanilla',priceCents:300}],modifierGroups:[]};
   let menuId='menu-one',soldOut=false,held:unknown;
@@ -35,7 +36,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
     if(path==='stations'&&method==='GET')return route.fulfill({json:{stations:[
       {id:station,label:'Test truck',assignedToYou:true,activeDrawer:{id:drawer,floatCents:1000}}],nextCursor:null}});
     if(path==='stations/'+station+'/menus/active'&&method==='GET')return route.fulfill({json:{id:menuId,
-      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition:{label:'Test menu',items:[tea,wrap,cookie,cafe],favoriteItemIds:[]}}});
+      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition:{label:'Test menu',items:[tea,wrap,cookie,cafe,chips],favoriteItemIds:[]}}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
     if(path.startsWith('drawers/'+drawer+'/orders/')&&method==='PUT'){
       held=req.postDataJSON();
@@ -76,7 +77,24 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(quick).toHaveValue('cookie');
   await expect(menuTiles.getByRole('button',{name:/Cookie/})).toBeVisible();
   await marks.click();
-  await quick.fill('7');await quick.press('Enter');
+  await page.getByText('Quick-pick pad · 4',{exact:true}).tap();
+  const pad=page.getByRole('group',{name:'Touch quick picks'});
+  const teaKey=pad.getByRole('button',{name:'Add quick pick 7 · Sweet tea',exact:true});
+  const wrapKey=pad.getByRole('button',{name:'Add quick pick 8 · Wrap',exact:true});
+  await expect(pad.getByRole('button',{name:'Add quick pick K · Chips',exact:true})).toBeVisible();
+  await expect(pad.getByRole('button',{name:'Add quick pick Coffee · Café frío',exact:true})).toBeVisible();
+  expect((await teaKey.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+  await wrapKey.tap();
+  await expect(page.getByRole('heading',{name:'Wrap',exact:true})).toBeFocused();
+  await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
+  await expect(teaKey).toBeDisabled();
+  await page.getByRole('button',{name:'Cancel',exact:true}).tap();
+  await expect(wrapKey).toBeFocused();
+  await expect(draft).toHaveCount(0);
+  await teaKey.tap();
+  await expect(quick).toHaveValue('cookie');
+  await expect(page.getByText('Sweet tea added to the ticket draft.')).toBeVisible();
+  await page.getByText('Quick-pick pad · 4',{exact:true}).tap();
   const repeat=draft.getByRole('button',{name:'Add one more Sweet tea',exact:true});
   await expect(repeat).toBeEnabled({timeout:2500});
   await quick.fill('wrap');
@@ -148,6 +166,9 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
   expect(held).toBeUndefined();
   soldOut=true;await page.clock.runFor(15_050);
+  await page.getByText('Quick-pick pad · 4',{exact:true}).tap();
+  await expect(pad.getByRole('button',{name:'Add quick pick 7 · Sweet tea · Sold out',exact:true})).toBeDisabled();
+  await page.getByText('Quick-pick pad · 4',{exact:true}).tap();
   await expect(draft.getByText('Remove sold-out items before holding this ticket.')).toBeVisible();
   await expect(repeat).toBeDisabled();
   const available=view.getByRole('button',{name:'Show available items only',exact:true});
