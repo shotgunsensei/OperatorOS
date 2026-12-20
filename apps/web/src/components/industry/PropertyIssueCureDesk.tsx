@@ -12,6 +12,7 @@ type Evidence={id:string;order:number;kind:'observation'|'cure_check'|'appeal_re
 type Row={id:string;unitId:string|null;title:string;dueOn:string;revision:number;status:'unrouted'|'routed'|'reviewed';summary?:string;
   representedOn?:string|null;ownerReceiptId?:string|null;evidence?:Evidence[];digest?:string;resolutionHash?:string|null;resolutionReason?:string|null;
   outcome?:'cure_recorded'|'insufficient_evidence'|null};
+type TimelineBasis={unitId:Row['unitId'];revision?:number};
 type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
@@ -81,14 +82,17 @@ function Desk({tenantId}:{tenantId:string}){
     if(!signal.aborted){setChoices(opts);setList(index.issues);}
   }),[run,tenantId]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
-  async function read(id:string,signal:AbortSignal){
+  async function read(id:string,signal:AbortSignal,basis?:TimelineBasis){
     const data=await request<Detail>(tenantId,ref(id),signal);
-    if(!data.current||data.current.id!==id)throw Error('Unconfirmed issue timeline');
+    if(!data?.current||data.current.id!==id||!Number.isSafeInteger(data.current.revision)||data.current.revision<1||
+      (basis&&(data.current.unitId!==basis.unitId||data.current.revision<(basis.revision??1))))
+      throw new IssueError(409,'The issue timeline did not match the selected unit or version. Refresh the issue queue before reviewing.');
     if(!signal.aborted)setDetails(data);
   }
-  function choose(id:string){
+  function choose(id:string,linked?:TimelineBasis){
+    const basis=linked??list.find(row=>row.id===id)??(details?.current.id===id?details.current:undefined);
     setDetails(null);setCreating(false);setReloadEvidenceIssueId(null);
-    if(id)void run(signal=>read(id,signal));
+    if(id)void run(signal=>read(id,signal,basis));
   }
   function loadPin(){
     if(!unitId||!asOf)return;
@@ -297,14 +301,14 @@ function Desk({tenantId}:{tenantId:string}){
       {successor&&<div>
         <p>Linked internal reinspection due {successor.dueOn} UTC.</p>
         <button type="button" style={buttonStyles.secondary} disabled={locked}
-          onClick={()=>choose(successor.id)}>Open the linked internal reinspection</button>
+          onClick={()=>choose(successor.id,{unitId:current.unitId})}>Open the linked internal reinspection</button>
       </div>}
       {predecessor&&<div>
         <p>The prior insufficient-evidence decision stays in its original record.</p>
         <button type="button" style={buttonStyles.secondary} disabled={locked}
-          onClick={()=>choose(predecessor.id)}>Open the prior insufficient-evidence review</button>
+          onClick={()=>choose(predecessor.id,{unitId:current.unitId})}>Open the prior insufficient-evidence review</button>
       </div>}
-      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id)}>Reload selected issue</button>
+      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id,current)}>Reload selected issue</button>
     </section>}
   </section>;
 }
