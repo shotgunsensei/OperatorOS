@@ -209,6 +209,10 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
     await expect(work.getByRole('status')).toContainText('does not match a supported type');
     await expect(work.getByText(/SHA-256:/)).toHaveCount(0);
     if(delivery==='lost'){
+      const jpeg=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAADAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAABv/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJoAjEn/2Q==','base64');
+      await local.setInputFiles({name:'synthetic.jpeg',mimeType:'image/jpeg',buffer:jpeg});
+      await work.getByRole('button',{name:'Preview photo 1'}).click();
+      await expect.poll(()=>photo.evaluate((element:HTMLImageElement)=>element.naturalWidth)).toBe(2);
       await local.setInputFiles([{name:'synthetic.png',mimeType:'image/png',buffer:png},
         {name:'different-name.png',mimeType:'image/png',buffer:png},
         {name:'invalid.pdf',mimeType:'application/pdf',buffer:png}]);
