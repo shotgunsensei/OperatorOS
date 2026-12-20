@@ -84,6 +84,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   const [view,setView]=useState('active');
   const [page,setPage]=useState(0);
   const [binFilter,setBinFilter]=useState('all');
+  const [planError,setPlanError]=useState('');
   const [tag,setTag]=useState('');
   const [lookup,setLookup]=useState<{query:string;result:'missing'|'ambiguous'|'not_custody'}|
     {query:string;result:'found';id:string;version:number;stage:string}|null>(null);
@@ -150,6 +151,27 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   }))).sort();
   const queue=view==='completed'||binFilter==='all'?matchingView:matchingView.filter(item=>
     recordedBin(item.data.binCode)===(binFilter==='none'?null:binFilter));
+  const planLimit=100;
+  function downloadUpcomingPlan(){
+    if(!recordsCurrent()||ops.working||view!=='upcoming'||inLookup||!queue.length||queue.length>planLimit||
+      new Date().toISOString().slice(0,10)!==today)return;
+    const entries=queue.flatMap(item=>{
+      const next=upcoming.get(item.id),tag=String(item.data.sku??'').trim();
+      if(!next||!/^[-A-Za-z0-9_./: ]{1,48}$/.test(tag))return [];
+      return [next.due+' | '+tag+' | '+(recordedBin(item.data.binCode)??'Verify bin')+' | '+next.reason];
+    });
+    // Do not quietly omit an item from the printed work plan.
+    if(entries.length!==queue.length){setPlanError('A tag could not be verified for this work plan. Nothing was downloaded.');return;}
+    setPlanError('');
+    const body=['Internal pickup work plan','Loaded queue as of '+today+' UTC | Tomorrow through '+weekEnd+' UTC',
+      'This is a staff checklist only. It does not change custody, approve a handoff or send notices.',
+      'Before a handoff, confirm the physical bin and the original custody record.',
+      'Date (UTC) | Tag | Last recorded bin | Why it is on the list',...entries,''].join('\n');
+    const href=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'}));
+    const link=document.createElement('a');
+    link.href=href;link.download='consignment-pickup-plan-'+today+'.txt';
+    link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);
+  }
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
@@ -167,11 +189,11 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
         onClick={ops.reload}>Refresh pickup records</button>
     </>}
     {current&&notice&&<p role="status">{notice}</p>}
-    <label>Pickup queue view <select value={view} disabled={!current||inLookup} onChange={event=>{setView(event.target.value);setBinFilter('all');setPage(0);}}>
+    <label>Pickup queue view <select value={view} disabled={!current||inLookup} onChange={event=>{setView(event.target.value);setBinFilter('all');setPage(0);setPlanError('');}}>
       <option value="active">Outstanding pickups</option><option value="attention">Needs follow-up today</option><option value="upcoming">Due in the next 7 days</option><option value="completed">Recorded handoffs</option>
     </select></label>
     {current&&view!=='completed'&&<label>Last recorded bin filter <select value={binFilter} disabled={inLookup}
-      onChange={event=>{setBinFilter(event.target.value);setPage(0);}}>
+      onChange={event=>{setBinFilter(event.target.value);setPage(0);setPlanError('');}}>
       <option value="all">All bins</option><option value="none">No bin recorded</option>
       {binChoices.map(code=><option key={code} value={code}>{code}</option>)}
       {binFilter!=='all'&&binFilter!=='none'&&!binChoices.includes(binFilter)&&<option value={binFilter}>{binFilter} (no matches)</option>}
@@ -181,6 +203,13 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
     {current&&!inLookup&&view==='upcoming'&&<p>
       {'Tomorrow through '+weekEnd+' UTC, ordered by the earlier original pickup deadline or current internal follow-up. Today and overdue items stay in Needs follow-up today.'}
     </p>}
+    {current&&!inLookup&&view==='upcoming'&&queue.length>0&&<div>
+      <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={ops.working||queue.length>planLimit}
+        onClick={downloadUpcomingPlan}>Download internal pickup plan</button>
+      <p>{queue.length>planLimit?'Choose a bin to narrow the plan to 100 loaded items or fewer.':
+        queue.length+' loaded tags for staff only. No consignor names, notice references or notes.'}</p>
+      {planError&&<p role="alert">{planError}</p>}
+    </div>}
     {current&&!inLookup&&!queue.length&&<p>{binFilter==='all'?'No custody records in this view.':'No custody records match this bin filter.'}</p>}
     {current&&(inLookup?(displayed?[displayed]:[]):queue.slice(page*25,(page+1)*25)).map(item=><QueueAction key={item.id} tenantId={tenantId} scanOpened={inLookup}
       item={item} today={today} maxDate={maxDate} ops={ops} canEdit={canEdit} onOpen={id=>{if(recordsCurrent())onOpen(id);}}
