@@ -367,10 +367,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-desktop-linux.png",
-      "sha256": "449ddfa35e8a789a3457e9f77e911a4c27670acf901d316f2a1d77292856d18b",
+      "sha256": "9a55d5690cce35270a0a2d6911f2d5b1ce8bd558720768281ead2c56efde8f05",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-20T00:27:00.000Z",
+      "reason": "Reviewed exact PR #605 artifact 17338420225 and byte-matched 17337563721. Intentional collapsed business reminder adds 94 px below the unchanged setup cards; existing visual and accessibility thresholds retained."
     },
     {
       "moduleSlug": "outcall",
@@ -387,10 +387,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-mobile-linux.png",
-      "sha256": "8278ca6989553323574a87f325d391e3f57696317c9f7705135ea1a51c297f21",
+      "sha256": "177e5b98a99980690eb0c94ccde1f4096eb527be0339c724106bfdcd63466f34",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-20T00:27:00.000Z",
+      "reason": "Reviewed exact PR #605 artifact 17338420225 and byte-matched 17337563721. Intentional collapsed business reminder adds 94 px below the unchanged setup cards; existing visual and accessibility thresholds retained."
     },
     {
       "moduleSlug": "outcall",
@@ -407,10 +407,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-tablet-linux.png",
-      "sha256": "acf879946d3557c17ad8b40580224a773258f07b2d6372a921e864452c37f516",
+      "sha256": "2d8b9881e28d5cee5dd0f93ea85726fd516689af4856be8d03e506809d92df11",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-20T00:27:00.000Z",
+      "reason": "Reviewed exact PR #605 artifact 17338420225 and byte-matched 17337563721. Intentional collapsed business reminder adds 94 px below the unchanged setup cards; existing visual and accessibility thresholds retained."
     },
     {
       "moduleSlug": "outcall",
