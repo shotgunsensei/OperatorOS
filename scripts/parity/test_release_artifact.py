@@ -17,6 +17,7 @@ TREE, BASE, HEAD, COMMIT = (character * 40 for character in "abcd")
 RELEASE = "operatoros-release.json"
 GATES = "parity/release-gate-results.json"
 MIGRATION = "parity/migration-plan.json"
+NATIVE = "parity/industry-native-proof-audit.json"
 
 
 class ReleaseEvidenceTest(unittest.TestCase):
@@ -85,6 +86,21 @@ class ReleaseEvidenceTest(unittest.TestCase):
         results.insert(0, removed)
         with self.assertRaisesRegex(ValueError, "Required gate evidence"):
             self.check()
+
+    def test_verifies_exact_native_case_ids_not_just_the_green_count(self):
+        cases, groups = ["signed-intake", "phone-handoff"], ["proof-group"]
+        manifest = Path(self.tmp.name) / "native.json"
+        manifest.write_text(json.dumps({"groups": groups, "ids": cases}))
+        doc = {"schemaVersion": 2, "groups": groups, "expected": 2, "unexpected": 0,
+               "passed": True, "results": [{"id": case, "result": "passed"} for case in cases]}
+        self.documents[NATIVE] = doc
+        self.assertEqual(self.check(native_manifest=manifest)["nativeProofCases"], 2)
+        doc["results"][1]["id"] = cases[0]
+        with self.assertRaisesRegex(ValueError, "Required native workflow evidence"):
+            self.check(native_manifest=manifest)
+        del self.documents[NATIVE]
+        with self.assertRaisesRegex(ValueError, "Missing, duplicate, or oversized record"):
+            self.check(native_manifest=manifest)
 
     def test_rejects_duplicate_records_and_changed_migration_bytes(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
