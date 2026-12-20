@@ -10,6 +10,7 @@ test('Phone manager reads recorded overdue/next due and reopens the exact origin
   const origin='http://127.0.0.1:41909',tenant='church-after-service-due-fixture';
   const path='/api/modules/church-ops/industry-operations/service-followups';
   const calls:string[]=[];
+  let staleArchive=true;
   const common={version:2,ownerUserId:'synthetic-owner-account',ownerCurrentMember:true,team:'Sound',task:'Review operational timing',
     status:'acknowledged',assignedAt:'2027-12-01T10:00:00Z',acknowledgedAt:'2027-12-02T10:00:00Z'};
   const source={serviceId:'service',archiveId:'archive',title:'Original campus service',serviceVersion:5,date:'2027-12-01',time:'09:00',
@@ -35,7 +36,7 @@ test('Phone manager reads recorded overdue/next due and reopens the exact origin
     calls.push(route.request().method()+' '+url.pathname);
     if(url.pathname===path+'/manager/queue')return route.fulfill({json:{tasks,nextDueId:'next'}});
     if(url.pathname===path+'/manager/service/archive')return route.fulfill({json:{archive:{...source,id:'archive',
-      cueArchiveTruncated:false,cues:[{id:'cue',status:'done',version:2,time:'09:20'}]}}});
+      serviceVersion:staleArchive?4:source.serviceVersion,cueArchiveTruncated:false,cues:[{id:'cue',status:'done',version:2,time:'09:20'}]}}});
     return route.abort();
   });
   await page.setViewportSize({width:390,height:844});
@@ -53,7 +54,15 @@ test('Phone manager reads recorded overdue/next due and reopens the exact origin
   const late=page.getByRole('article',{name:'Recorded late task'});
   await expect(late).toContainText('Exact owner account: synthetic-owner-account');
   await expect(late).toContainText('source v5');
-  await late.getByRole('button',{name:'Open original archive for Recorded late task',exact:true}).click();
-  await expect(page.getByRole('region',{name:'Original run-sheet archive'})).toContainText('Cue at 09:20 · done · v2');
-  expect(calls).toEqual(['GET '+path+'/manager/queue','GET '+path+'/manager/service/archive']);
+  const open=late.getByRole('button',{name:'Open original archive for Recorded late task',exact:true});
+  await open.click();
+  await expect(page.getByRole('alert')).toContainText('Original archive no longer matches this handoff');
+  await expect(page.getByRole('region',{name:'Original run-sheet archive'})).toHaveCount(0);
+  staleArchive=false;
+  await open.click();
+  await expect(late.getByRole('region',{name:'Original run-sheet archive'})).toContainText('Cue at 09:20 · done · v2');
+  await late.getByRole('button',{name:'Close original archive'}).click();
+  await expect(open).toBeFocused();
+  await expect(page.getByRole('region',{name:'Original run-sheet archive'})).toHaveCount(0);
+  expect(calls).toEqual(['GET '+path+'/manager/queue','GET '+path+'/manager/service/archive','GET '+path+'/manager/service/archive']);
 });
