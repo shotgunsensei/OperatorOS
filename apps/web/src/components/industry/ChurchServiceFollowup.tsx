@@ -156,7 +156,7 @@ const dueLabels:Record<QueueTask['due']['state'],string>={
 };
 export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;disabled:boolean}){
   const [queue,setQueue]=useState<{tasks:QueueTask[];nextDueId:string|null}|null>(null);
-  const [archive,setArchive]=useState<Archive|null>(null),[error,setError]=useState(''),[working,setWorking]=useState(false);
+  const [archive,setArchive]=useState<{taskId:string;record:Archive}|null>(null),[error,setError]=useState(''),[working,setWorking]=useState(false);
   const [lane,setLane]=useState<'all'|'overdue'|'due-today'|'upcoming'|'unverified'|'missing-owner'>('all');
   const [find,setFind]=useState('');
   const busy=useRef(false);
@@ -250,16 +250,29 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
               <button type="button" disabled={working} onClick={()=>setOwnerReview(null)}>Keep current owner</button>
             </form>}
           {row.source?<><p>Archived source: {row.source.title} · {row.source.date} at {row.source.time} · source v{row.source.serviceVersion}</p>
-            <button type="button" disabled={disabled||working} onClick={()=>void load(async()=>{
+            <button type="button" disabled={disabled||working||!!ownerReview} aria-expanded={!disabled&&archive?.taskId===row.id}
+              style={{minHeight:44}} onClick={()=>void load(async()=>{
+                const source=row.source!;
+                setArchive(null);
+                const {archive:record}=await api<{archive:Archive|null}>(tenantId,'/manager/'+source.serviceId+'/archive');
+                if(!record||record.id!==source.archiveId||record.title!==source.title||
+                  record.serviceVersion!==source.serviceVersion||record.date!==source.date||
+                  record.time!==source.time||record.closedAt!==source.closedAt||!Array.isArray(record.cues)){
+                  throw new Error('Original archive no longer matches this handoff. Reopen it or reload the queue.');
+                }
+                setArchive({taskId:row.id,record});
+              })}>Open original archive for {row.title}</button></>:<p>Original archive is unavailable for review.</p>}
+          {!disabled&&archive?.taskId===row.id&&<>
+            <RunSheet archive={archive.record}/>
+            <button type="button" style={{minHeight:44}} onClick={event=>{
+              const opener=event.currentTarget.parentElement?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
               setArchive(null);
-              const result=await api<{archive:Archive}>(tenantId,'/manager/'+row.source!.serviceId+'/archive');
-              if(result.archive.id!==row.source!.archiveId)throw new Error('Source archive changed; reload the queue.');
-              setArchive(result.archive);
-            })}>Open original archive for {row.title}</button></>:<p>Original archive is unavailable for review.</p>}
+              opener?.focus();
+            }}>Close original archive</button>
+          </>}
         </article>)}
       </>}
     </section>}
-    {archive&&<RunSheet archive={archive}/>}
   </details>;
 }
 
