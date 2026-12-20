@@ -83,14 +83,14 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     const path=stop.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
-    try{return await readStopItemTrace(s);}
+    try{return {stopId:s.stop,...await readStopItemTrace(s)};}
     catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/item-trace/evidence',guards,async(request,reply)=>{
     const path=stop.safeParse(request.params),key=itemEvidence.safeParse(request.query);
     if(!path.success||!key.success)return invalid(reply);
     const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
-    try{const result=await readStopItemTrace(s,key.data);return {state:result.state,evidence:result.detail??null};}
+    try{const result=await readStopItemTrace(s,key.data);return {stopId:s.stop,state:result.state,evidence:result.detail??null};}
     catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/candidates',guards,async(request,reply)=>{

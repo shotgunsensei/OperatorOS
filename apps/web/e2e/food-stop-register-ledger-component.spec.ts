@@ -67,7 +67,7 @@ type Review={basisDigest:string;allCashDrawers:boolean;reason:string};
 
 async function mount(page:Page,refund=false,multiCandidate=false){
   let linked=refund,reviewed=false,documented=!refund,failRefresh=false;
-  let mismatchReceipt=false, linkedDrawer=drawer;
+  let mismatchReceipt=false, linkedDrawer=drawer, wrongItemStop=false, wrongEvidenceStop=false;
   const reads:string[]=[];
   const blocked:string[]=[];
   const writeRequests:{id:string;body:Link|Review}[]=[];
@@ -95,7 +95,7 @@ async function mount(page:Page,refund=false,multiCandidate=false){
     }
     if(request.method()==='GET'&&url.pathname===path+'/item-trace'){
       reads.push('item-trace');
-      return route.fulfill({json:{state:reviewed?'reviewed':'stop_unreviewed',register:{grossCents:2260,refundCents:0,netAfterRefundsCents:2260},
+      return route.fulfill({json:{stopId:wrongItemStop?'different-stop':stop,state:reviewed?'reviewed':'stop_unreviewed',register:{grossCents:2260,refundCents:0,netAfterRefundsCents:2260},
         taxCents:160,tipCents:100,receiptCount:1,unknownReceipts:0,groupCount:1,
         rows:[{stationId:drawer,stationLabel:candidate.stationLabel,menuId:'synthetic-menu',itemId:'plain',variantId:'regular',
           name:'Fixture entree',variantName:'Regular',quantity:1,receipts:1,missingPrice:0,missingCost:0,
@@ -104,7 +104,7 @@ async function mount(page:Page,refund=false,multiCandidate=false){
     if(request.method()==='GET'&&url.pathname===path+'/item-trace/evidence'){
       reads.push('item-evidence');
       expect(Object.fromEntries(url.searchParams)).toEqual({stationId:drawer,menuId:'synthetic-menu',itemId:'plain',variantId:'regular'});
-      return route.fulfill({json:{state:reviewed?'reviewed':'stop_unreviewed',evidence:{
+      return route.fulfill({json:{stopId:wrongEvidenceStop?'different-stop':stop,state:reviewed?'reviewed':'stop_unreviewed',evidence:{
         key:{stationId:drawer,menuId:'synthetic-menu',itemId:'plain',variantId:'regular'},receiptCount:1,rows:[{
           receiptId:'aef4ced4-df8e-4fd3-a20a-62237302f240',quantity:1,beforeTaxTipsCents:'2000',ingredientCents:'150',
           contributionCents:reviewed?'1850':null,
@@ -139,7 +139,8 @@ async function mount(page:Page,refund=false,multiCandidate=false){
     blocked.push(request.url());return route.abort('blockedbyclient');
   });
   await page.goto(origin);await page.addScriptTag({content:bundle});
-  return {reads,blocked,writeRequests,markDocumented:()=>{documented=true;},failNextRefresh:()=>{failRefresh=true;},mismatchNextReceipt:()=>{mismatchReceipt=true;}};
+  return {reads,blocked,writeRequests,markDocumented:()=>{documented=true;},failNextRefresh:()=>{failRefresh=true;},mismatchNextReceipt:()=>{mismatchReceipt=true;},
+    itemStopMismatch:(value:boolean)=>{wrongItemStop=value;},evidenceStopMismatch:(value:boolean)=>{wrongEvidenceStop=value;}};
 }
 
 test('390px documented return reveals net amounts but requires a fresh manager review',async({page})=>{
@@ -187,11 +188,21 @@ test('390px closed drawer allocation withholds contribution until manager review
   await expect(report.getByText('Confirm the allocations and recorded direct costs before showing contribution.')).toBeVisible();
   await expect(dollars).toHaveCount(0);
   const trace=report.getByRole('region',{name:'Per-item ingredient contribution'});
+  boundary.itemStopMismatch(true);
+  await trace.getByRole('button',{name:'Load item trace'}).click();
+  await expect(trace.getByRole('alert')).toContainText('did not match this stop');
+  await expect(trace.getByText('Fixture entree · Regular',{exact:true})).toHaveCount(0);
+  boundary.itemStopMismatch(false);
   await trace.getByRole('button',{name:'Load item trace'}).click();
   await expect(trace.getByText('Fixture entree · Regular',{exact:true})).toBeVisible();
   await expect(trace.getByText('$1.50',{exact:true})).toBeVisible();
   await expect(trace.getByText('$18.50',{exact:true})).toHaveCount(0);
   const detail=trace.getByRole('region',{name:'Original receipt evidence'});
+  boundary.evidenceStopMismatch(true);
+  await detail.getByRole('button',{name:'Inspect original receipt evidence'}).click();
+  await expect(detail.getByRole('alert')).toContainText('Receipt evidence could not be verified');
+  await expect(detail.getByRole('heading',{name:/Original receipt/})).toHaveCount(0);
+  boundary.evidenceStopMismatch(false);
   await detail.getByRole('button',{name:'Inspect original receipt evidence'}).click();
   await expect(detail.getByRole('heading',{name:'Original receipt aef4ced4-df8e-4fd3-a20a-62237302f240'})).toBeVisible();
   await expect(detail.getByText('$18.50',{exact:true})).toHaveCount(0);
@@ -234,7 +245,7 @@ test('390px closed drawer allocation withholds contribution until manager review
     basisDigest:basis,allCashDrawers:true,reason:'Checked all cash drawers and the recorded stop costs',
   }});
   expect(boundary.blocked).toEqual([]);
-  expect(boundary.reads).toEqual(['report','candidates','report','item-trace','item-evidence','report','item-trace','item-evidence']);
+  expect(boundary.reads).toEqual(['report','candidates','report','item-trace','item-trace','item-evidence','item-evidence','report','item-trace','item-evidence']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 

@@ -1,3 +1,8 @@
+## 2026-12-19 - Verify Food Truck item evidence belongs to the selected stop
+
+- FT-16: The authorized stop item-trace and receipt evidence reads return the scoped stop ID. The manager desk compares it to the selected stop before showing any amounts or receipts, even when the station, menu and item are the same. It keeps contribution hidden outside a reviewed stop and offers a fresh read after any mismatch. Release the additive API and its web reader together. No new roles, data, mutations or schema.
+- Cloud local: exact scope test, three receipt math tests, four native acceptance contracts, scoped lint and web TypeScript passed. Extended the existing 390px routed browser fixture and signed disposable API fixture for the exact scope; hosted execution pending. Playwright discovery is not browser execution.
+
 ## 2026-12-19 - Verify the OutCall business reminder visual change
 
 - Reviewed the three exact Linux screenshot changes from OutCall PR #605: desktop 1440, tablet 1024, phone 390. The intentional collapsed sample adds 94 px below the existing setup cards. The Playwright actuals match the release artifact byte-for-byte. Only those three PNG baselines and hash-bound approval entries change; no masked regions, threshold, runtime, Windows baseline or test scope changes.
