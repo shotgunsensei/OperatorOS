@@ -1277,6 +1277,18 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await expect(agenda.getByText('1 matching receiving issue in loaded records.')).toBeVisible();
  await expect(agenda.getByLabel('Receiving issue status')).toHaveValue('retained');
  await expect(exact).toHaveCount(0);
+ const batchScope=agenda.getByRole('combobox',{name:'Original intake batch'});
+ await agenda.getByRole('button',{name:'Open exact receiving issue BATCH-PHONE-B'}).click();
+ await expect(exact).toBeVisible();
+ const loadedBatch=batchScope.locator('option').filter({hasText:'BATCH-PHONE-007'});
+ await expect(loadedBatch).toHaveCount(1);
+ await batchScope.selectOption(await loadedBatch.getAttribute('value')??'unavailable');
+ await expect(exact).toHaveCount(0);
+ await expect(agenda.getByLabel('Receiving issue status')).toHaveValue('retained');
+ await expect(finding).toHaveValue('damaged');
+ await expect(agenda.getByRole('button',{name:'Open exact receiving issue BATCH-PHONE-B'})).toBeVisible();
+ await batchScope.selectOption('');
+ await expect(exact).toHaveCount(0);
  await agenda.getByRole('button',{name:'Open exact receiving issue BATCH-PHONE-B'}).click();
  await exact.getByText('Resolve BATCH-PHONE-B for the floor',{exact:true}).click();
  await expect(exact.getByText(/Left in receiving · Condition still unresolved · SYNTH-KEEP-PHONE/)).toBeVisible();
