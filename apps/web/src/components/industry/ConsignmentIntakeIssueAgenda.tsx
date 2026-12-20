@@ -17,6 +17,8 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
  const [finding,setFinding]=useState<FindingFilter>('all');
  const search=useRef<HTMLInputElement>(null);
  const reviewHeading=useRef<HTMLHeadingElement>(null);
+ const reviewTrigger=useRef<HTMLButtonElement|null>(null);
+ const returnFocus=useRef(false);
  const exactTag=tag.trim().toUpperCase();
  function filterByTag(value:string){setTag(value);setOffset(0);setSelected('');}
  const scoped=ops.canManage&&!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
@@ -28,7 +30,20 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
    (finding==='all'||issue.finding===finding)&&(!exactTag||issue.line.sku.trim().toUpperCase()===exactTag));
  const exact=visible.find(issue=>issue.key===selected);
  const selectedEvidence=exact?.key;
- useEffect(()=>{if(selectedEvidence)reviewHeading.current?.focus();},[selectedEvidence]);
+ useEffect(()=>{
+   if(selectedEvidence)reviewHeading.current?.focus();
+   else if(returnFocus.current){
+     returnFocus.current=false;
+     const trigger=reviewTrigger.current;
+     if(trigger?.isConnected&&!trigger.disabled)trigger.focus();
+     else search.current?.focus();
+   }
+ },[selectedEvidence]);
+ function openIssue(key:string,trigger:HTMLButtonElement){
+   if(getActiveTenantId()!==tenantId)return;
+   reviewTrigger.current=trigger;
+   setSelected(key);
+ }
  const first=visible[0];
  const start=Math.min(offset,Math.max(0,(Math.ceil(visible.length/limit)-1)*limit));
  return <details>
@@ -67,9 +82,9 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
      </label>
      {visible.length>0&&<p role="status">{visible.length} matching receiving issue{visible.length===1?'':'s'} in loaded records.</p>}
      {first&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
-       disabled={!canEdit||ops.working||!!exact} onClick={()=>{
+       disabled={!canEdit||ops.working||!!exact} onClick={event=>{
          if(getActiveTenantId()!==tenantId)return;
-         setOffset(0);setSelected(first.key);
+         setOffset(0);openIssue(first.key,event.currentTarget);
        }}>Review first matching issue · {first.line.sku}</button>}
      {withheld>0&&<p>{withheld} original evidence entr{withheld===1?'y':'ies'} withheld: sources or current stock did not match.</p>}
      {!visible.length&&<p role="status">{batchScope&&!batches.has(batchScope)?'The exact selected batch is no longer current in loaded records. Select another batch or show all.':exactTag?'No matching open issue for that exact tag in this view.':finding!=='all'||batchScope?'No open receiving issues match these filters.':'No exact actionable receiving issues in this view.'}</p>}
@@ -77,13 +92,15 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
        <p>{issue.line.sku} · {labels[issue.finding]} · Batch {String(issue.batch.data.reference??'Original receipt')}
        {issue.retained?' · Retained in receiving':''}</p>
        <button type="button" style={buttonStyles.secondary} disabled={!canEdit||ops.working}
-         onClick={()=>{if(getActiveTenantId()===tenantId)setSelected(issue.key);}}>Open exact receiving issue {issue.line.sku}</button>
+         onClick={event=>openIssue(issue.key,event.currentTarget)}>Open exact receiving issue {issue.line.sku}</button>
      </li>)}</ul>
      {start>0&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setOffset(start-limit);setSelected('');}}>Previous receiving issues</button>}
      {start+limit<visible.length&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setOffset(start+limit);setSelected('');}}>More receiving issues</button>}
      {selected&&!exact&&<p role="status">The selected source is no longer current in this view. Review the remaining issues.</p>}
      {exact&&<section aria-label={'Exact original receiving issue '+exact.line.sku}>
        <h3 ref={reviewHeading} tabIndex={-1} style={{margin:0,scrollMarginTop:96}}>Review receiving tag {exact.line.sku}</h3>
+       <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={ops.working}
+         onClick={()=>{returnFocus.current=true;setSelected('');}}>Close receiving issue review</button>
        <p>Original handoff {String(exact.review.data.reference??exact.review.id)} · Current stock version {exact.stock.version}</p>
        <ConsignmentIntakeFloorResolution key={exact.key} ops={ops} review={exact.review} canEdit={canEdit} line={exact.line}/>
      </section>}
