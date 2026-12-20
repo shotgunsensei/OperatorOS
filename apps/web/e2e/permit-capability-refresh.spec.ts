@@ -9,10 +9,11 @@ const {build}=require('esbuild') as typeof import('esbuild');
 test('Permit refresh leaves one current exceptions desk and no stale manager-only controls on a phone',async({page})=>{
   const origin='http://127.0.0.1:41958', tenant='synthetic-permit-refresh';
   const api='/api/modules/permit-warranty/';
-  let manager=true,writes=0,summaryVersion=3;
+  let manager=true,showOriginal=true,writes=0,summaryVersion=3;
   let dueDate='2027-12-05';
   const job={id:'job-1',kind:'project',tenantId:tenant,status:'active',title:'Fixture job',version:1,updatedAt:'2027-06-04T10:00:00Z',
     data:{site:'Fixture East',owner:'Fixture lead',targetDate:'2027-12-05'}};
+  const alternate={...job,id:'job-2',data:{...job.data,site:'Fixture West'}};
   const lead={id:'lead-1',title:'Manager-only synthetic lead',status:'pending',site:'Fixture site',contact:'Fixture contact',
     targetDate:'2027-12-05',scopeNote:'Fixture note',receipt:null};
   const correction={id:'repair',jobId:job.id,jobTitle:job.title,title:'Assigned synthetic repair',kind:'correction',status:'assigned',
@@ -31,7 +32,7 @@ test('Permit refresh leaves one current exceptions desk and no stale manager-onl
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     if(req.method()!=='GET'){writes++;return route.abort();}
-    if(url.pathname===api+'industry-operations')return route.fulfill({json:{records:manager?[job,
+    if(url.pathname===api+'industry-operations')return route.fulfill({json:{records:!showOriginal?[alternate]:manager?[job,
       {...job,id:'warranty',kind:'warranty',title:'Manager-only warranty callback',status:'reported',version:4,
         data:{projectId:job.id,due:dueDate,reported:dueDate,contact:'',note:'Synthetic callback',resolution:''}}]:[job],
       nextCursor:null,capabilities:{manager}}});
@@ -83,5 +84,24 @@ test('Permit refresh leaves one current exceptions desk and no stale manager-onl
   await expect(page.getByRole('button',{name:'Warranty callbacks',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(page.getByRole('heading',{name:'Manager-only warranty callback',exact:true})).toBeFocused();
   await expect(exceptions).toHaveCount(0);
+  showOriginal=false;
+  await refresh.click();
+  const picker=page.getByRole('combobox',{name:'Current project',exact:true});
+  const unavailable=page.getByRole('status').filter({hasText:'The previously open project is no longer available.'});
+  const overview=page.getByRole('region',{name:'Project overview',exact:true});
+  await expect(unavailable).toBeVisible();
+  await expect(picker).toHaveValue('');
+  await expect(overview).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Manager-only warranty callback',exact:true})).toHaveCount(0);
+  showOriginal=true;
+  await refresh.click();
+  await expect(picker).toHaveValue(job.id);
+  await expect(overview).toContainText('Fixture East');
+  showOriginal=false;
+  await refresh.click();
+  await expect(unavailable).toBeVisible();
+  await picker.selectOption(alternate.id);
+  await expect(overview).toContainText('Fixture West');
+  await expect(unavailable).toHaveCount(0);
   expect(writes).toBe(0);
 });

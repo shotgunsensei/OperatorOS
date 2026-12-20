@@ -107,7 +107,14 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   },[evidenceJump]);
   useEffect(() => { if(jump) document.getElementById('construction-record-'+jump.id)?.focus(); }, [jump,records]);
   const projects = records.filter(item => item.kind === 'project');
-  const selected = projects.find(item => item.id === projectId) ?? projects[0];
+  // Pick a default only on the first successful load. A later refresh can
+  // remove access to that job; never quietly open a different job in its place.
+  const firstProjectId = projects[0]?.id;
+  useEffect(() => {
+    if (!projectId && firstProjectId && !loading && !error) setProjectId(firstProjectId);
+  }, [projectId, firstProjectId, loading, error]);
+  const selected = loading || error ? undefined : projects.find(item => item.id === (projectId || firstProjectId));
+  const projectUnavailable = Boolean(projectId && !selected && !loading && !error);
   const projectWords=projectSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const matchedProjects=projectWords.length?projects.filter(item=>{
     const searchable=(item.title+' '+String(item.data.site??'')).toLocaleLowerCase();
@@ -180,8 +187,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </p>}
       </div>}
       <div style={row}>
-        {projects.length > 0 && <label style={{...stack,maxWidth:'100%',minWidth:0}}>Current project
-          <select style={{maxWidth:'100%',minWidth:0}} value={selected?.id ?? ''} onChange={e => { setProjectId(e.target.value); setSelectedPermit(''); }}>
+        {projects.length > 0 && !loading && !error && <label style={{...stack,maxWidth:'100%',minWidth:0}}>Current project
+          <select style={{maxWidth:'100%',minWidth:0}} value={selected?.id ?? ''} aria-describedby={projectUnavailable ? 'permit-project-unavailable' : undefined}
+            onChange={e => { if(e.target.value){setProjectId(e.target.value);setSelectedPermit('');setPacketPermit('');} }}>
+            {projectUnavailable&&<option value="" disabled>Choose a project</option>}
             {selectedOutsideSearch&&<option value={selectedOutsideSearch.id}>{selectedOutsideSearch.title} · {String(selectedOutsideSearch.data.site)} (current)</option>}
             {matchedProjects.map(project => <option key={project.id} value={project.id}>{project.title} · {String(project.data.site)}</option>)}
           </select></label>}
@@ -224,7 +233,9 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
       <label>Target turnover <input name="targetDate" type="date" required /></label>
       <button type="submit" style={buttonStyles.primary} disabled={disabled}>Create project</button>
     </form>}
-    {!selected && !loading && <p>Start a project to track its permits, inspections, closeout, and warranty items together.</p>}
+    {projectUnavailable && <p id="permit-project-unavailable" role="status">The previously open project is no longer available. {projects.length
+      ? 'Choose another project to continue, or refresh to check again.' : 'Refresh to check whether any projects are available.'}</p>}
+    {!selected && !loading && !error && !projectUnavailable && <p>Start a project to track its permits, inspections, closeout, and warranty items together.</p>}
     {selected && <>
       <div style={grid}>
         <section style={panel} aria-label="Project overview">
