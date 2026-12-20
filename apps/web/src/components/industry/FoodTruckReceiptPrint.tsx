@@ -2,13 +2,14 @@
 
 import { useRef, useState } from 'react';
 import type {FoodRegisterReceipt} from '@/lib/auth';
-import { foodReceiptPrintDocument,type ReceiptPaper } from '@/lib/food-receipt-print';
+import { foodReceiptPrintDocument,OriginalReceiptUnavailable,verifyOriginalReceipt,type ReceiptPaper } from '@/lib/food-receipt-print';
 import { buttonStyles } from '@/lib/design-tokens';
 
 const currency=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const usd=(cents:number)=>currency.format(cents/100);
 function originalReceiptFile(receipt:FoodRegisterReceipt) {
-  const lines=['Original receipt '+receipt.id,'Order '+receipt.orderId,'',
+  const {paidAt}=verifyOriginalReceipt(receipt);
+  const lines=['Original receipt '+receipt.id,'Order '+receipt.orderId,'Paid '+paidAt.replace('T',' ').replace('Z',' UTC'),'',
     ...receipt.quote.lines.flatMap(line=>[
       line.quantity+' × '+line.name+(line.variantName?' · '+line.variantName:'')+'  '+usd(line.lineCents),
       ...(line.modifiers??[]).map(m=>'  '+m.name+' '+usd(m.cents)),
@@ -55,7 +56,8 @@ export default function FoodTruckReceiptPrint({receipt}:{receipt:FoodRegisterRec
       await navigator.share({files});
       setShareStatus('The register cannot confirm delivery.');
     }catch(cause){
-      if(cause instanceof DOMException&&cause.name==='AbortError')setShareStatus('Share canceled or unavailable. No delivery was confirmed.');
+      if(cause instanceof OriginalReceiptUnavailable)setError(cause.message);
+      else if(cause instanceof DOMException&&cause.name==='AbortError')setShareStatus('Share canceled or unavailable. No delivery was confirmed.');
       else setError('Could not share this receipt. Use Download original receipt instead.');
     }finally{
       activeShare.current=false;setSharing(false);
@@ -67,7 +69,8 @@ export default function FoodTruckReceiptPrint({receipt}:{receipt:FoodRegisterRec
       setError('');
       setShareStatus('');
       try{downloadOriginalReceipt(receipt);}
-      catch{setError('This browser could not start the text download. Try again or use another browser.');}
+      catch(cause){setError(cause instanceof OriginalReceiptUnavailable?cause.message:
+        'This browser could not start the text download. Try again or use another browser.');}
     }}>Download original receipt</button>
     <button type="button" style={{...buttonStyles.secondary,minHeight:46}} disabled={sharing}
       onClick={()=>void shareOriginalReceipt()}>Share original receipt</button>
@@ -80,7 +83,7 @@ export default function FoodTruckReceiptPrint({receipt}:{receipt:FoodRegisterRec
     {!document&&<button type="button" style={{...buttonStyles.secondary,minHeight:46}} onClick={()=>{
       setError('');setReady(false);
       try{setDocument(foodReceiptPrintDocument(receipt,paper));}
-      catch{setError('This paid receipt could not be verified for printing. Reload the original receipt or download it instead.');}
+      catch(cause){setError(cause instanceof OriginalReceiptUnavailable?cause.message:'Could not open this paid receipt preview. Reload the original receipt.');}
     }}>Preview paid receipt</button>}
     {document&&<>
       <iframe title="Original paid receipt preview" ref={preview} srcDoc={document} sandbox="allow-same-origin allow-modals"
