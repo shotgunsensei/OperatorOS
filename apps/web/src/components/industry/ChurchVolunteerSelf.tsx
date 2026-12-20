@@ -63,15 +63,23 @@ const stepLabels={
 type Step=keyof typeof stepLabels;
 type BriefAcknowledgment={id:string;recordedAt:string};
 type ExactBrief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{briefId:string;steps:Step[];acknowledgment:BriefAcknowledgment|null};
-type Brief={briefId:string|null;basis:string|null;steps:Step[];acknowledgment?:BriefAcknowledgment|null};
+type Brief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{briefId:string|null;basis:string|null;steps:Step[];acknowledgment?:BriefAcknowledgment|null};
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
   const [working,setWorking]=useState(false),[message,setMessage]=useState('');
   const busy=useRef(false);
-  const reload=async ()=>{
+  const loadExact=async ()=>{
     const result=await request<Brief>(tenantId,'/brief-admin/'+encodeURIComponent(slot.id));
-    setReview(result);setSteps(result.steps);setAdult(false);
+    const bound=result?.coverageId===slot.id&&result.coverageVersion===slot.version&&result.serviceVersion===service.version;
+    if(!bound||!Array.isArray(result.steps)||result.steps.some(step=>!Object.hasOwn(stepLabels,step))||
+      new Set(result.steps).size!==result.steps.length||
+      (result.briefId===null?result.steps.length!==0:typeof result.briefId!=='string'||!result.briefId||result.basis!==result.briefId||!result.steps.length)){
+      throw new Error('The role brief did not match this assignment. Refresh before reviewing it.');
+    }
+    return result;
   };
+  function show(result:Brief){setReview(result);setSteps(result.steps);setAdult(false);}
+  const reload=async ()=>show(await loadExact());
   async function run(action:()=>Promise<void>){
     if(disabled||busy.current)return;
     busy.current=true;setWorking(true);setMessage('');
@@ -82,10 +90,16 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
     if(!review)return;
     if(action==='publish'&&(!steps.length||review.briefId||!adult))return;
     if(action==='withdraw'&&!review.briefId)return;
-    const result=await request<{published:boolean}>(tenantId,'/brief',{action,coverageId:slot.id,coverageVersion:slot.version,
+    const result=await request<{briefId:string;published:boolean}>(tenantId,'/brief',{action,coverageId:slot.id,coverageVersion:slot.version,
       serviceVersion:service.version,...(action==='publish'?{steps,basis:review.basis,adultRoleAttested:true}:{briefId:review.briefId})});
-    await reload();
-    setMessage(result.published?'Role brief published privately. Nothing was sent.':'Role brief withdrawn. The previous record was kept.');
+    const current=await loadExact();
+    const matches=action==='publish'?result?.published===true&&!!current.briefId&&current.briefId===result.briefId&&
+      current.steps.length===steps.length&&current.steps.every((step,index)=>step===steps[index]):
+      result?.published===false&&result.briefId===review.briefId&&current.briefId===null&&
+        typeof current.basis==='string'&&current.basis!==review.basis;
+    if(!matches)throw new Error('The exact role brief change could not be confirmed. Load the role brief again before acting.');
+    show(current);
+    setMessage(action==='publish'?'Role brief published privately. Nothing was sent.':'Role brief withdrawn. The previous record was kept.');
   }
   return <details>
     <summary>Private role brief</summary>

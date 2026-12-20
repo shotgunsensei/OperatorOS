@@ -263,14 +263,15 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
         await lock(tx,actor.tenantId);
         const {coverage,service}=await currentRole(tx,actor,coverageId);
         const row=await latestBrief(tx,actor,coverageId);
-        if(!row||!applies(row,coverage.version,service.version))return {briefId:null,basis:row?.id??null,steps:[]};
+        const assignment={coverageId,coverageVersion:coverage.version,serviceVersion:service.version};
+        if(!row||!applies(row,coverage.version,service.version))return {...assignment,briefId:null,basis:row?.id??null,steps:[]};
         const ack=await briefAcknowledgment(tx,actor,row.id);
         const [active]=ack?.createdByUserId?await tx.select({id:items.id}).from(items)
           .innerJoin(tenantUsers,eq(tenantUsers.userId,ack.createdByUserId)).innerJoin(users,eq(users.id,tenantUsers.userId))
           .where(and(...scope(actor.tenantId,'volunteer_identity_link'),eq(items.id,String(ack.data.identityLinkId)),eq(items.status,'active'),
             eq(json('userId'),ack.createdByUserId),eq(json('volunteerId'),String(coverage.data.volunteerId)),
             eq(tenantUsers.tenantId,actor.tenantId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1):[];
-        return {briefId:row.id,basis:row.id,steps:materialSteps.parse(String(row.data.steps).split(',')),
+        return {...assignment,briefId:row.id,basis:row.id,steps:materialSteps.parse(String(row.data.steps).split(',')),
           acknowledgment:ack&&active&&ack.data.coverageVersion===coverage.version&&ack.data.serviceVersion===service.version?acknowledgment(ack):null};
       });
     } catch(error) {return failure(reply,error);}
