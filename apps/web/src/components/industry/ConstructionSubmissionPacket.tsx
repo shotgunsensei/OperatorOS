@@ -7,6 +7,11 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Requirement={label:string;reference:string};
 type Review={requirements:Requirement[];draftVersion:number;missing:string[];readyForReview:boolean;alreadyReady:boolean;reviewToken:string|null;authority:string};
 type Receipt={id:string;externalReference:string;submittedOn:string;method:string};
+type Filing=Pick<Receipt,'externalReference'|'submittedOn'|'method'>;
+type FilingReceipt=Receipt&{packetId:string;packetDigest:string};
+const exactFiling=(receipt:FilingReceipt|null|undefined,packet:Pick<Packet,'id'|'digest'>,expected:Filing):receipt is FilingReceipt=>
+  typeof receipt?.id==='string'&&receipt.id.length>0&&receipt.packetId===packet.id&&receipt.packetDigest===packet.digest&&
+  receipt.externalReference===expected.externalReference&&receipt.submittedOn===expected.submittedOn&&receipt.method===expected.method;
 type ReviewBinding={responseId:string;successorDigest:string;successorReceiptId:string};
 type Deficiency={id:string;requirementIndex:number;requirementLabel:string;reportedOn:string;deficiency:'missing'|'unusable';reference:string;response?:{id:string;successorSerial:number;submittedOn:string}|null;verification?:{id:string;verifiedAt:string};reviewBinding?:ReviewBinding};
 type Packet={id:string;serial:number;digest:string;recordedAt:string;manifest:{requirements:Requirement[]};receipt?:Receipt|null;deficiencies?:Deficiency[]};
@@ -103,14 +108,37 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
   }
   function logReceipt(e:FormEvent<HTMLFormElement>,packet:Packet){
     e.preventDefault();
-    if(!receiptConfirmed)return;
+    if(!receiptConfirmed||working||!canWrite||packet.receipt)return;
     const f=new FormData(e.currentTarget);
     const data={externalReference:value(f,'authorityRef'),submittedOn:value(f,'sentOn'),method:value(f,'method')};
     void run(async signal=>{
-      await request('/'+packet.id+'/receipt',{signal,method:'POST',
-        body:JSON.stringify({...data,requestId:remember('receipt:'+packet.id+':'+JSON.stringify(data))})});
-      await refresh(signal);
-      if(!signal.aborted){setReceiptConfirmed(false);setNotice('Actual submission receipt recorded for version '+packet.serial+'. No authority status changed.');}
+      const exactPath='/'+encodeURIComponent(packet.id)+'/receipt';
+      const requestId=remember('receipt:'+packet.id+':'+packet.digest+':'+JSON.stringify(data));
+      let confirmedReceipt:FilingReceipt|undefined;
+      try{
+        const reply=await request<{receipt:FilingReceipt}>(exactPath,{signal,method:'POST',body:JSON.stringify({...data,requestId})});
+        if(exactFiling(reply?.receipt,packet,data))confirmedReceipt=reply.receipt;
+      }catch{/* The write may have persisted. Check retained evidence before reporting success. */}
+      if(signal.aborted)return;
+      if(!confirmedReceipt){
+        let saved:Packet|undefined;
+        try{
+          const desk=await request<Desk>('',{signal});
+          const same=desk.packets.filter(row=>row.id===packet.id&&row.digest===packet.digest&&row.serial===packet.serial);
+          if(same.length===1)saved=same[0];
+        }catch{/* A missing read is not proof of failure. */}
+        if(signal.aborted)return;
+        const receipt=saved?.receipt as FilingReceipt|null|undefined;
+        if(!exactFiling(receipt,packet,data)){
+          throw new Error('Could not verify the exact submission receipt. The entered evidence was kept. Reload the packet or retry the same receipt.');
+        }
+        confirmedReceipt=receipt;
+      }
+      const receipt=confirmedReceipt;
+      setIndex(old=>old?{...old,packets:old.packets.map(row=>row.id===packet.id&&row.digest===packet.digest&&row.serial===packet.serial?
+        {...row,receipt}:row)}:old);
+      setReceiptConfirmed(false);
+      setNotice('Actual submission receipt recorded for version '+packet.serial+'. No authority status changed.');
     });
   }
   function deficiency(e:FormEvent<HTMLFormElement>,packet:Packet,finding?:Deficiency){
@@ -207,8 +235,8 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
       </>}
       <h5>Ready versions and recorded receipts</h5>
       {!index.packets.length&&<p>No ready packet versions yet.</p>}
-      <ul>{index.packets.map(p=><li key={p.id}><button type="button" style={buttonStyles.secondary} aria-pressed={selected===p.id}
-        onClick={()=>{setSelected(p.id);setReceiptConfirmed(false);}}>Version {p.serial} · {p.receipt?'Receipt recorded':'Internally ready only'}</button></li>)}</ul>
+      <ul>{index.packets.map(p=><li key={p.id}><button type="button" style={buttonStyles.secondary} aria-pressed={selected===p.id} disabled={working}
+        onClick={()=>{setSelected(p.id);setReceiptConfirmed(false);setNotice('');}}>Version {p.serial} · {p.receipt?'Receipt recorded':'Internally ready only'}</button></li>)}</ul>
       {index.nextBefore&&<button type="button" style={buttonStyles.secondary} disabled={working}
         onClick={()=>void run(async signal=>{
           const earlier=await request<Desk>('?before='+String(index.nextBefore),{signal});
