@@ -3,6 +3,7 @@ import {useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
 import {matchConsignmentTag} from './consignment-label';
+import {confirmRetainedMove,matchesMovement,type ReviewedMove} from './consignment-bin-receipt';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 export default function ConsignmentBinCorrection({receipt,tenantId,ops,canEdit,onNotice}:{
@@ -26,14 +27,30 @@ export default function ConsignmentBinCorrection({receipt,tenantId,ops,canEdit,o
     event.preventDefault();
     if(!valid||!item||!canEdit||getActiveTenantId()!==tenantId||ops.working||ops.refreshRequired||working.current)return;
     const fields=new FormData(event.currentTarget);
-    if(fields.get('reviewed')!=='on')return;
+    const reference=String(fields.get('reference')??'').trim().toUpperCase();
+    const reason=String(fields.get('reason')??'').trim();
+    if(fields.get('reviewed')!=='on'||!/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(reference)||reason.length<5||reason.length>180){
+      setError('Enter a valid correction reference and reason, and confirm the physical return.');return;
+    }
+    const stage=item.status;
+    const submission:ReviewedMove={stockId:item.id,expectedVersion:item.version,expectedFrom:String(from),
+      destination:String(back),sku:String(sku),correctsId:receipt.id,reference,reason,reviewed:true};
     working.current=true;setBusy(true);setError('');onNotice('');
     try{
-      await ops.create({kind:'bin_transfer',title:'Physical bin move correction',data:{
-        stockId:item.id,expectedVersion:item.version,expectedFrom:String(from),destination:String(back),sku:String(sku),
-        correctsId:receipt.id,reference:String(fields.get('reference')??''),reason:String(fields.get('reason')??''),reviewed:true,
-      }});
-      onNotice('Bin correction recorded. The original movement, price, stage and balances were preserved.');
+      let recovered=false;
+      try{
+        await ops.create({kind:'bin_transfer',title:'Physical bin move correction',data:submission},
+          saved=>matchesMovement(saved,tenantId,submission,stage));
+      }catch(err){
+        const cause=err instanceof Error?err.cause:undefined;
+        const status=cause&&typeof cause==='object'&&'status' in cause?cause.status:undefined;
+        if(typeof status==='number'&&status>=400&&status<500&&status!==408)throw err;
+        recovered=await confirmRetainedMove(tenantId,submission,stage).catch(()=>false);
+        if(!recovered)throw new Error('Could not verify this exact bin correction. Check the current bin history before recording another move.');
+      }
+      if(getActiveTenantId()!==tenantId)return;
+      onNotice(recovered?'Verified the retained bin correction and current stock location. No move was retried.':
+        'Bin correction recorded. The original movement, price, stage and balances were preserved.');
       ops.reload();
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm this bin correction. Refresh before retrying.');}
     finally{working.current=false;setBusy(false);}
