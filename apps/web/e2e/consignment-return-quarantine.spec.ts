@@ -12,7 +12,7 @@ test('different manager seals received quarantine handoff on phone',async({page}
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  const js=built.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
  const css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.text;
- let saved=false, unavailable=false, sameManager=true, mode:'lost'|'other'|'no-confirmation'|'not-saved'='lost';
+ let saved=false, unavailable=false, sameManager=true, mode:'lost'|'other'|'no-confirmation'|'not-saved'|'rejected'='lost';
  let posts=0,reads=0,failReads=0,stockVersion=2;
  const ref='00000000-0000-4000-8000-000000000003',day=new Date().toISOString().slice(0,10);
  await page.route('**/*',async route=>{
@@ -22,6 +22,7 @@ test('different manager seals received quarantine handoff on phone',async({page}
   expect(route.request().headers()['x-tenant-id']).toBe('shop-fixture');
   if(route.request().method()==='POST'){
     posts++;
+    if(mode==='rejected')return route.fulfill({status:409,json:{error:'The evidence reference was already used.'}});
     expect(route.request().postDataJSON()).toMatchObject({reference:ref,returnVersion:1,stockVersion:2,handoffOn:day,reviewed:true});saved=mode!=='not-saved';
     sameManager=mode!=='other';
     if(mode==='no-confirmation'||mode==='not-saved')failReads=1;
@@ -96,5 +97,27 @@ test('different manager seals received quarantine handoff on phone',async({page}
    expect(posts).toBe(before);
  }
  expect(posts).toBe(4);
+ mode='rejected';saved=false;
+ await open();
+ await page.getByLabel('Actual handoff date (UTC)').fill(day);
+ await page.getByLabel('Opaque custody evidence UUID').fill(ref);
+ await page.getByRole('checkbox').check();
+ const readsBeforeRejection=reads;
+ await page.getByRole('button',{name:'Seal verified handoff'}).click();
+ await expect(page.getByRole('alert')).toContainText('The evidence reference was already used.');
+ expect(reads).toBe(readsBeforeRejection);
+ const checkRejected=page.getByRole('button',{name:'Check original handoff',exact:true});
+ await expect(checkRejected).toBeVisible();
+ await expect(page.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
+ stockVersion=3;
+ await checkRejected.click();
+ await expect(page.getByRole('alert')).toContainText('Could not confirm this handoff attempt');
+ await expect(page.getByLabel('Opaque custody evidence UUID')).toHaveCount(0);
+ stockVersion=2;
+ await checkRejected.click();
+ await expect(page.getByLabel('Opaque custody evidence UUID')).toHaveValue(ref);
+ await expect(page.getByLabel('Actual handoff date (UTC)')).toHaveValue(day);
+ await expect(page.getByRole('checkbox')).not.toBeChecked();
+ expect([posts,reads]).toEqual([5,readsBeforeRejection+2]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
