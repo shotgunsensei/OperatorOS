@@ -57,6 +57,19 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   const monitor=page.getByRole('region',{name:'Private Now/Next monitor',exact:true});
   await expect(monitor.getByRole('heading',{name:'Now: Opening cue',exact:true})).toBeVisible();
   await expect(monitor.getByRole('heading',{name:'Next: Reading cue',exact:true})).toBeVisible();
+  await expect(monitor.getByRole('heading',{name:'Private Now/Next monitor',exact:true})).toBeFocused();
+  const now=monitor.getByRole('article',{name:'Current verified cue'});
+  const queued=monitor.getByRole('article',{name:'Next verified cue'});
+  await expect(queued).toBeVisible();
+  const phoneNow=(await now.boundingBox())!,phoneNext=(await queued.boundingBox())!;
+  expect(phoneNext.y).toBeGreaterThanOrEqual(phoneNow.y+phoneNow.height);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.setViewportSize({width:1000,height:800});
+  const desktopNow=(await now.boundingBox())!,desktopNext=(await queued.boundingBox())!;
+  expect(desktopNext.x).toBeGreaterThanOrEqual(desktopNow.x+desktopNow.width);
+  expect(desktopNext.y).toBeCloseTo(desktopNow.y,0);
+  await page.setViewportSize({width:390,height:844});
+
   await expect(monitor).toContainText('Run sheet v5 · Control v8');
   await expect(monitor.locator('time')).toHaveAttribute('datetime',first);
   await expect(page.getByText('Private cue instruction',{exact:true})).toHaveCount(0);
@@ -119,4 +132,5 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   expect(writes).toEqual([]);
   await monitor.getByRole('button',{name:'Close monitor',exact:true}).click();
   await expect(page.getByRole('region',{name:'Assigned run sheet',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Fixture studio · 2027-12-05 at 09:00',exact:true})).toBeFocused();
 });
