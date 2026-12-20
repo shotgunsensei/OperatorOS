@@ -26,7 +26,7 @@ function fixtureEligibilityThrough(url:URL,start:string){
   return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
 }
 
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean}){
  let wrongReconciliation=session?.reconciliationWrongPackageOnce;
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
@@ -327,8 +327,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
           }));
         }
       }
-      if(old.kind==='class_graduation'&&body.status==='approved')
+      if(old.kind==='class_graduation'&&body.status==='approved'){
         Object.assign(saved.data,{approvedAt:'2027-11-22T14:30:00.000Z',approvedBy:'synthetic-manager'});
+        if(session?.graduationWrongWitness)
+          return r.fulfill({json:{...saved,data:{...saved.data,goalVisitId:'different-unreviewed-visit'}}});
+      }
       if(old.kind==='class_makeup'&&body.status==='approved'){
         const seat=row('new-'+rows.length,'class_enrollment','Makeup class reservation','reserved',
           {classId:old.data.targetClassId,petId:old.data.petId});
@@ -1892,7 +1895,9 @@ test('pet partial-day worker exception shows straddling visits but preserves adj
   expect(records.find(item=>item.id==='later')?.status).toBe('booked');
 });
 
-test('pet manager approves internal graduation only after attendance and measured goal evidence',async({page})=>{
+test('pet manager approves internal graduation only after attendance and measured goal evidence',async({page})=>checkGraduation(page,false));
+test('Pet phone withholds graduation success for a different measured visit until refresh',async({page})=>checkGraduation(page,true));
+async function checkGraduation(page:Page,wrongWitness:boolean){
   await page.setViewportSize({width:390,height:844});
   const classes=['2027-11-14','2027-11-21'].map((date,index)=>row('class-'+index,'group_class','Graduation course','completed',
     {date,seriesId:'series',classLabel:'Graduation course',startTime:'17:15',duration:45,capacity:4}));
@@ -1907,7 +1912,7 @@ test('pet manager approves internal graduation only after attendance and measure
     row('partial','class_graduation','Earlier review','draft',{petId:'birch',petLabel:'Birch',seriesId:'series',seriesLabel:'Graduation course',
       attendance:'[{"date":"2027-11-14","state":"no_attendance"},{"date":"2027-11-21","state":"open"}]',attendedCount:0,requiredCount:2,
       goalLabel:'A different goal',targetPercent:80,minimumTrials:5,metRequirements:false})];
-  await openFixture(page,'pet',records);
+  await openFixture(page,'pet',records,wrongWitness?{userId:'synthetic-manager',manager:true,graduationWrongWitness:true}:undefined);
   const desk=page.getByLabel('Private class graduation review');
   await desk.getByText('Class graduation review',{exact:true}).click();
   const blocked=desk.getByRole('article',{name:'Birch graduation'});
@@ -1933,10 +1938,19 @@ test('pet manager approves internal graduation only after attendance and measure
   await reviewed.getByRole('button',{name:'Approve graduation'}).click();
   confirm=reviewed.getByRole('region',{name:'Confirm this graduation'});
   await confirm.getByRole('button',{name:'Confirm graduation approval'}).click();
+  if(wrongWitness){
+    await expect(page.getByRole('alert').filter({hasText:'The exact saved record could not be verified.'})).toBeVisible();
+    await expect(reviewed.getByText(/Graduation approved/)).toHaveCount(0);
+    await expect(reviewed.getByRole('button',{name:'Approve graduation',exact:true})).toBeDisabled();
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
+    await expect(desk.getByText('Class graduation review',{exact:true})).toBeVisible();
+    if(!await desk.evaluate(details=>(details as HTMLDetailsElement).open))await desk.getByText('Class graduation review',{exact:true}).click();
+  }
   await expect(reviewed.getByText(/Graduation approved/)).toBeVisible();
   expect(records.filter(item=>item.kind==='class_graduation'&&item.status==='approved').map(item=>item.data.petId)).toEqual(['moss']);
+  expect(records.find(item=>item.kind==='class_graduation'&&item.data.petId==='moss')?.version).toBe(2);
   await expect(reviewed.getByRole('button',{name:'Approve graduation'})).toHaveCount(0);
-});
+}
 
 test('pet room planning report distinguishes reserved, turnaround and released seat-minutes',async({page})=>{
   await page.setViewportSize({width:390,height:844});
