@@ -1294,6 +1294,12 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await firstIssue.click();
  await expect(exact.getByRole('heading',{name:'Review receiving tag BATCH-PHONE-B'})).toBeFocused();
  await expect(firstIssue).toBeDisabled();
+ await exact.getByRole('button',{name:'Close receiving issue review',exact:true}).click();
+ await expect(exact).toHaveCount(0);
+ await expect(firstIssue).toBeFocused();
+ await expect(finding).toHaveValue('damaged');
+ await firstIssue.click();
+ await expect(exact.getByRole('heading',{name:'Review receiving tag BATCH-PHONE-B'})).toBeFocused();
  expect(issueWrites).toEqual([]);
  await expect(agenda.getByLabel('Receiving issue status')).toHaveValue('retained');
  await expect(exact).toBeVisible();
