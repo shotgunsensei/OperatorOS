@@ -2999,7 +2999,7 @@ test('Pet independent manager opens a completed care handoff and assigned worker
   })];
   let lane:'manager'|'worker'='manager',status='not_opened';
   const commands:unknown[]=[];
-  let wrongVisit=true, loseAcknowledgment=true;
+  let wrongVisit=true,wrongDate=false,wrongObservation=false,loseAcknowledgment=true;
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   await page.route('**/industry-operations/completed-care-handoff*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -3019,7 +3019,7 @@ test('Pet independent manager opens a completed care handoff and assigned worker
         if(loseAcknowledgment){loseAcknowledgment=false;return route.abort();}
       }
     }
-    return route.fulfill({json:{visitId:wrongVisit?'other-care-visit':'care-visit',visitVersion:1,date:'2027-06-12',observation:'water_and_condition',state:status,
+    return route.fulfill({json:{visitId:wrongVisit?'other-care-visit':'care-visit',visitVersion:1,date:wrongDate?'2027-06-13':'2027-06-12',observation:wrongObservation?'water':'water_and_condition',state:status,
       handoffId:status==='not_opened'?null:'immutable-handoff',acknowledgedAt:status==='acknowledged'?'2027-06-12T14:31:00.000Z':null,
       canOpen:lane==='manager'&&status==='not_opened',canAcknowledge:lane==='worker'&&status==='awaiting_worker'}});
   });
@@ -3032,11 +3032,22 @@ test('Pet independent manager opens a completed care handoff and assigned worker
   await expect(handoff.getByRole('alert')).toContainText('Could not verify');
   await expect(handoff.getByRole('button',{name:'Open staff handoff'})).toHaveCount(0);
   expect(commands).toHaveLength(0);
-  wrongVisit=false;
+  wrongVisit=false;wrongDate=true;
+  await handoff.getByRole('button',{name:'Check handoff status'}).click();
+  await expect(handoff.getByRole('alert')).toContainText('Could not verify');
+  await expect(handoff.getByRole('button',{name:'Open staff handoff'})).toHaveCount(0);
+  wrongDate=false;
   await handoff.getByRole('button',{name:'Check handoff status'}).click();
   await expect(handoff.getByRole('status')).toHaveText('No handoff open');
   expect(commands).toHaveLength(0);
+  wrongObservation=true;
   await handoff.getByRole('button',{name:'Open staff handoff'}).click();
+  await expect(handoff.getByRole('alert')).toContainText('Could not verify');
+  await expect(handoff.getByRole('status')).toHaveCount(0);
+  await expect(handoff.getByRole('button',{name:'Open staff handoff'})).toHaveCount(0);
+  expect(commands).toHaveLength(1);
+  wrongObservation=false;
+  await handoff.getByRole('button',{name:'Check handoff status'}).click();
   await expect(handoff.getByRole('status')).toHaveText('Awaiting assigned worker acknowledgment');
   await expect(handoff.getByRole('button',{name:'Acknowledge staff review'})).toHaveCount(0);
   lane='worker';
