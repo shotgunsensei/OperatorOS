@@ -197,6 +197,7 @@ try {
       'e2e/callcommand-guided-setup.spec.ts',
       'e2e/callcommand-number-inventory-component.spec.ts',
       'e2e/outcall-readiness-component.spec.ts',
+      'e2e/pet-migration-review-component.spec.ts',
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
       'e2e/operational-search-ordering-component.spec.ts',
