@@ -15,6 +15,7 @@ type Preview=ReturnType<typeof previewPetMigration>;
 type Status=Preview['rows'][number]['status'];
 const blankControls:PetMigrationControls={households:'',pets:'',openingCredits:''};
 const controlLabels={households:'Households',pets:'Pets',openingCredits:'Opening credits'};
+const PAGE_SIZE=25;
 const labels:Record<Status,string>={ready:'Ready to review',duplicate:'Exact repeat',blocked:'Blocked',incomplete:'Incomplete evidence'};
 
 export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canManage:boolean}){
@@ -24,19 +25,21 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
   const [reading,setReading]=useState(false);
   const [filter,setFilter]=useState<PetMigrationRowFilter>('all');
   const [sourceLine,setSourceLine]=useState('');
+  const [rowPage,setRowPage]=useState(0);
+  const rowsHeading=useRef<HTMLHeadingElement>(null);
   const [expected,setExpected]=useState<PetMigrationControls>(blankControls);
   const [compared,setCompared]=useState(false);
   const generation=useRef(0);
   const previewCurrent=useRef<(()=>boolean)|null>(null);
   useEffect(()=>{
     generation.current++;previewCurrent.current=null;
-    setPreview(null);setError('');setReading(false);setFilter('all');setSourceLine('');setExpected(blankControls);setCompared(false);
+    setPreview(null);setError('');setReading(false);setFilter('all');setSourceLine('');setRowPage(0);setExpected(blankControls);setCompared(false);
     return ()=>{generation.current++;};
   },[tenantId,canManage,user]);
   const show=canManage&&!loading&&user!==null&&getActiveTenantId()===tenantId;
   if(!show)return null;
   function clear(){
-    generation.current++;previewCurrent.current=null;setPreview(null);setError('');setReading(false);setFilter('all');setSourceLine('');setExpected(blankControls);setCompared(false);
+    generation.current++;previewCurrent.current=null;setPreview(null);setError('');setReading(false);setFilter('all');setSourceLine('');setRowPage(0);setExpected(blankControls);setCompared(false);
   }
   async function run(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -69,8 +72,16 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
     link.href=url;link.download='pet-migration-corrections.csv';link.click();
     window.setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
-  const comparison=compared&&preview&&previewCurrent.current?.()?comparePetMigrationTotals(preview,expected):null;
-  const selection=preview?selectPetMigrationRows(preview,filter,sourceLine):null;
+  const currentPreview=preview&&previewCurrent.current?.()?preview:null;
+  const comparison=compared&&currentPreview?comparePetMigrationTotals(currentPreview,expected):null;
+  const selection=currentPreview?selectPetMigrationRows(currentPreview,filter,sourceLine):null;
+  const totalRows=selection?.rows.length??0;
+  const offset=Math.min(rowPage,Math.max(0,Math.ceil(totalRows/PAGE_SIZE)-1))*PAGE_SIZE;
+  const visibleRows=selection?.rows.slice(offset,offset+PAGE_SIZE)??[];
+  function showPage(next:number){
+    if(!previewCurrent.current?.())return;
+    setRowPage(next);rowsHeading.current?.focus();
+  }
   return <details aria-label="Private Pet migration preview" style={style.panel}>
     <summary>Migration dry run</summary>
     <p>Check up to 500 household, pet, and opening-credit rows from a local CSV. This does not upload the file, create records, verify funds, or merge by name.</p>
@@ -83,17 +94,17 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
       <button type="submit" style={buttonStyles.primary} disabled={reading}>Validate locally</button>
     </form>
     {error&&<p role="alert">{error}</p>}
-    {preview&&<section aria-label="Migration preview results" style={style.panel}>
+    {currentPreview&&<section aria-label="Migration preview results" style={style.panel}>
       <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
         <button type="button" style={buttonStyles.secondary} onClick={clear}>Clear preview</button>
-        {preview.counts.blocked+preview.counts.incomplete>0&&
+        {currentPreview.counts.blocked+currentPreview.counts.incomplete>0&&
           <button type="button" style={buttonStyles.secondary} onClick={downloadCorrections}>Download correction checklist</button>}
       </div>
-      {preview.counts.blocked+preview.counts.incomplete>0&&
+      {currentPreview.counts.blocked+currentPreview.counts.incomplete>0&&
         <p style={style.note}>The checklist lists blocked or incomplete source line numbers and correction reasons only. It doesn’t include names, source references, or credit amounts.</p>}
       <h3>Source rows only</h3>
-      <p>{preview.counts.ready} ready to review · {preview.counts.duplicate} exact repeats · {preview.counts.blocked} blocked · {preview.counts.incomplete} incomplete</p>
-      <p>{preview.totals.households} households · {preview.totals.pets} pets · {preview.totals.openingCredits} opening credits in consistent rows (not posted)</p>
+      <p>{currentPreview.counts.ready} ready to review · {currentPreview.counts.duplicate} exact repeats · {currentPreview.counts.blocked} blocked · {currentPreview.counts.incomplete} incomplete</p>
+      <p>{currentPreview.totals.households} households · {currentPreview.totals.pets} pets · {currentPreview.totals.openingCredits} opening credits in consistent rows (not posted)</p>
       <p style={style.note}>Existing Pet records have no source references to compare. Ready to review does not establish an existing match, ownership, service terms, or credit validity.</p>
       <details><summary>Compare with source totals</summary>
         <p>Enter the three totals from a separate report for the same batch, not the counts shown above. This is a local comparison, not import approval.</p>
@@ -121,22 +132,30 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
           })}</ul>
         </div>}
       </details>
-      <details><summary>Applied header mapping</summary><ul>{preview.headers.map(item=><li key={item.canonical}>{item.header} → {item.canonical}</li>)}</ul></details>
+      <details><summary>Applied header mapping</summary><ul>{currentPreview.headers.map(item=><li key={item.canonical}>{item.header} → {item.canonical}</li>)}</ul></details>
       <fieldset style={{minWidth:0,marginBlock:8}}>
         <legend>Find source rows</legend>
         <label style={{display:'block',marginBottom:8}}>Show migration rows <select value={filter}
-          onChange={event=>setFilter(event.target.value as PetMigrationRowFilter)} style={{maxWidth:'100%'}}>
+          onChange={event=>{setFilter(event.target.value as PetMigrationRowFilter);setRowPage(0);}} style={{maxWidth:'100%'}}>
           <option value="all">All rows</option><option value="corrections">Needs correction</option>
           {Object.entries(labels).map(([status,label])=><option key={status} value={status}>{label}</option>)}
         </select></label>
         <label>Exact CSV line <input inputMode="numeric" maxLength={16} value={sourceLine}
           aria-invalid={selection?.invalidLine||undefined} aria-describedby="pet-migration-row-result"
-          style={{display:'block',maxWidth:'100%'}} onChange={event=>setSourceLine(event.target.value)}/></label>
+          style={{display:'block',maxWidth:'100%'}} onChange={event=>{setSourceLine(event.target.value);setRowPage(0);}}/></label>
       </fieldset>
       <p id="pet-migration-row-result" aria-live="polite">{selection?.invalidLine?'Enter a CSV line number of 2 or higher.':
         selection?.rows.length===0?'No rows match this line and filter.':
-        `${selection?.rows.length??0} of ${preview.rows.length} source rows shown`}</p>
-      <ul>{selection?.rows.map(row=>
+        totalRows>PAGE_SIZE?`Rows ${offset+1}–${offset+visibleRows.length} of ${totalRows} matching source rows`:
+          `${totalRows} of ${currentPreview.rows.length} source rows shown`}</p>
+      <h4 ref={rowsHeading} tabIndex={-1} style={{scrollMarginTop:96}}>Matching source rows</h4>
+      {totalRows>PAGE_SIZE&&<div role="group" aria-label="Migration row pages" style={{display:'flex',flexWrap:'wrap',gap:8}}>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!offset}
+          onClick={()=>showPage(offset/PAGE_SIZE-1)}>Previous rows</button>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={offset+PAGE_SIZE>=totalRows}
+          onClick={()=>showPage(offset/PAGE_SIZE+1)}>Next rows</button>
+      </div>}
+      <ul>{visibleRows.map(row=>
         <li key={row.line}><strong>Line {row.line} · {row.reference} · {row.kind} · {labels[row.status]}</strong>: {row.detail}</li>)}</ul>
     </section>}
   </details>;
