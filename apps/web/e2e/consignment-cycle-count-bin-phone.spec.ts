@@ -8,18 +8,22 @@ async function openCount(page:Page, mismatch=false){
   await page.setViewportSize({width:390,height:844});
   const bundle=await(require('esbuild') as typeof import('esbuild')).build({
     stdin:{resolveDir:web,loader:'tsx',contents:`
-      import React from 'react';
+      import React,{useState} from 'react';
       import {createRoot} from 'react-dom/client';
       import Count from './src/components/industry/ConsignmentCycleCount';
       const stock=(id,title,sku,binCode,status='on_floor')=>({id,title,kind:'stock_item',status,version:2,data:{sku,binCode}});
-      const records=[stock('a','Jacket','TAG-A','A-01'),stock('b','Boots','TAG-B','B-01'),
+      const initialRecords=[stock('a','Jacket','TAG-A','A-01'),stock('b','Boots','TAG-B','B-01'),
         stock('u','Scarf','TAG-U',''),stock('s','Sold hat','TAG-S','A-01','sold'),
         stock('dup-a','Duplicate A','TAG-DUP','A-01'),stock('dup-b','Duplicate B','TAG-DUP','B-01'),
         stock('c','Blue coat','TAG-C','C-01'),stock('d','Red coat','TAG-D','C-01'),stock('e','Sold coat','TAG-E','C-01','sold'),
         ...Array.from({length:13},(_,i)=>stock('bulk'+i,'Bulk '+i,'BULK-'+i,'BIG-01'))];
       window.witness=[];
-      createRoot(document.getElementById('root')).render(<Count canEdit ops={{
-        records,working:false,create:async (record,verify)=>{window.witness.push(record);
+      function Fixture(){
+       const [records,setRecords]=useState(initialRecords),[loading,setLoading]=useState(false);
+       window.finishFixtureRefresh=()=>setLoading(false);
+       window.changeFixtureStock=(id,patch)=>setRecords(rows=>rows.map(row=>row.id===id?{...row,...patch}:row));
+       return <Count canEdit ops={{
+        records,loading,working:false,reload:()=>setLoading(true),create:async (record,verify)=>{window.witness.push(record);
           const lines=JSON.parse(record.data.selection).map(([id,version,observation])=>{
             const item=records.find(row=>row.id===id);
             return {id,version,observation,sku:item.data.sku,title:item.title};
@@ -33,7 +37,9 @@ async function openCount(page:Page, mismatch=false){
           if(verify&&!verify(saved))throw Error('The exact saved record could not be verified. Refresh before trying again.');
           return saved;
         }
-      }}/>);
+      }}/>;
+      }
+      createRoot(document.getElementById('root')).render(<Fixture/>);
     `},bundle:true,write:false,outfile:'consignment-cycle-count-bin.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
@@ -191,4 +197,48 @@ test('phone manager keeps a reviewed count open when the receipt contains a diff
   await expect(seal.getByRole('checkbox')).toBeChecked();
   await expect(page.getByText('Expected 1 · Present 1 · Missing 0')).toBeVisible();
   expect(await page.evaluate(()=>Reflect.get(window,'witness'))).toHaveLength(1);
+});
+
+
+test('phone counter rechecks only changed stock and preserves other observations',async({page})=>{
+  await openCount(page);
+  const expected=page.getByRole('group',{name:'Expected on-floor items',exact:true});
+  for(const name of ['TAG-A · Jacket','TAG-B · Boots','TAG-U · Scarf'])await expected.getByRole('checkbox',{name,exact:true}).check();
+  await page.getByRole('button',{name:'Begin selected count'}).click();
+  const scanner=page.getByRole('textbox',{name:'Scan exact count tag'});
+  for(const tag of ['TAG-A','TAG-B','TAG-U']){await scanner.fill(tag);await scanner.press('Enter');}
+  const seal=page.getByRole('form',{name:'Seal cycle count'});
+  const reference=seal.getByRole('textbox',{name:'Count reference'});
+  const confirmed=seal.getByRole('checkbox');
+  const save=seal.getByRole('button',{name:'Seal reviewed count'});
+  await reference.fill('VERIFY-CURRENT');
+  await confirmed.check();
+  await page.getByRole('checkbox',{name:'Show unchecked items only'}).check();
+  await page.getByRole('button',{name:'Refresh floor records'}).click();
+  await expect(page.getByRole('status')).toContainText('Refreshing floor records');
+  await page.evaluate(()=>{
+    const change=Reflect.get(window,'changeFixtureStock');
+    change('a',{version:3,data:{sku:'TAG-A',binCode:'C-01'}});
+    change('u',{version:3,status:'sold'});
+    Reflect.get(window,'finishFixtureRefresh')();
+  });
+  await expect(save).toBeDisabled();
+  await expect(page.getByText('This exact tag is no longer uniquely available on the floor.')).toBeVisible();
+  await expect(page.getByText(/TAG-A · Jacket · Needs a fresh observation/)).toBeVisible();
+  await page.getByRole('button',{name:'Use current tag: Jacket'}).click();
+  await page.getByRole('button',{name:'Remove from count: Scarf'}).click();
+  await expect(reference).toHaveValue('VERIFY-CURRENT');
+  await expect(page.getByText('Expected 2 · Present 1 · Missing 0')).toBeVisible();
+  await expect(save).toBeDisabled();
+  await scanner.fill('TAG-A');await scanner.press('Enter');
+  await expect(page.getByText('Expected 2 · Present 2 · Missing 0')).toBeVisible();
+  await expect(confirmed).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  await confirmed.check();
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('Count recorded.');
+  const calls=await page.evaluate(()=>Reflect.get(window,'witness'));
+  expect(calls).toHaveLength(1);
+  expect(JSON.parse(calls[0].data.selection)).toEqual([['a',3,'seen'],['b',2,'seen']]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

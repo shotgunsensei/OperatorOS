@@ -60,16 +60,40 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
   const [selected,setSelected]=useState<Selection[]>([]);
   const [begun,setBegun]=useState(false);
   const [uncheckedOnly,setUncheckedOnly]=useState(false);
+  const [reviewedBasis,setReviewedBasis]=useState('');
+  const [draftReference,setDraftReference]=useState(''),[draftDiscrepancy,setDraftDiscrepancy]=useState('');
   const scanner=useRef<HTMLInputElement>(null);
   const referenceInput=useRef<HTMLInputElement>(null);
-  useEffect(()=>{if(begun)scanner.current?.focus();},[begun]);
+  useEffect(()=>{if(begun&&!ops.loading)scanner.current?.focus();},[begun,ops.loading]);
   const [sku,setSku]=useState('');
   const [expectedSku,setExpectedSku]=useState('');
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const missing=selected.filter(row=>row.observation==='missing').length;
   const unchecked=selected.filter(row=>!row.observation);
-  const countRows=uncheckedOnly?unchecked:selected;
+  function currentItem(entry:Selection){
+    const tag=entry.item.data.sku;
+    if(typeof tag!=='string'||!tag.trim())return undefined;
+    const matches=matchConsignmentTag(stock,tag);
+    const item=matches.length===1?matches[0]:undefined;
+    return item?.id===entry.item.id&&item.status==='on_floor'?item:undefined;
+  }
+  const changed=new Map(selected.flatMap(entry=>{
+    const current=currentItem(entry);
+    return current&&current.version===entry.item.version&&recordedBin(current)===recordedBin(entry.item)?[]:[[entry.item.id,current] as const];
+  }));
+  const countRows=uncheckedOnly?selected.filter(row=>!row.observation||changed.has(row.item.id)):selected;
+  const readyToReview=canEdit&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired;
+  const basis=JSON.stringify(selected.map(row=>[row.item.id,row.item.version,row.observation]));
+  const maySeal=readyToReview&&selected.length>0&&!unchecked.length&&!changed.size;
+  function updateChanged(entry:Selection,replace:boolean){
+    if(!readyToReview||!changed.has(entry.item.id))return;
+    const current=changed.get(entry.item.id);
+    if(replace&&!current)return;
+    setSelected(rows=>rows.flatMap(row=>row!==entry?[row]:replace&&current?[{item:current}]:[]));
+    setReviewedBasis('');setError('');setNotice(replace?'Current tag loaded. Count it again before sealing.':'Unavailable tag removed from this unsealed count.');
+    scanner.current?.focus();
+  }
   const namedBin=bin.startsWith('bin:');
   const pendingBinItems=namedBin?visible.filter(item=>!selected.some(entry=>entry.item.id===item.id)):[];
   const binIssue=!namedBin?'':!visible.length?'No current items in this named bin.':
@@ -85,7 +109,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
     setError('');setExpectedSku('');setNotice(pendingBinItems.length+' item(s) added to the expected list; nothing counted yet.');
   }
   function reset(){
-    setSelected([]);setBegun(false);setUncheckedOnly(false);setSku('');setExpectedSku('');setNotice('');setError('');
+    setSelected([]);setBegun(false);setUncheckedOnly(false);setReviewedBasis('');setDraftReference('');setDraftDiscrepancy('');setSku('');setExpectedSku('');setNotice('');setError('');
   }
   function selectExpected(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -115,8 +139,8 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
     const match=matches[0];
     const entry=selected.find(row=>row.item.id===match.id);
     if(!entry){setError('That item is outside this count. No item was counted.');return;}
-    if(match.status!=='on_floor'||match.version!==entry.item.version){
-      setError('Selected stock changed. Start a new count.');return;
+    if(changed.has(entry.item.id)){
+      setError('Selected stock changed. Review that tag before counting it again.');return;
     }
     if(entry.observation==='seen'){setNotice('Tag already counted.');setSku('');return;}
     setSelected(rows=>rows.map(row=>row===entry?{...row,observation:'seen'}:row));
@@ -131,7 +155,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
       referenceInput.current?.focus();
       return;
     }
-    if(!canEdit||ops.working||!selected.length||selected.some(row=>!row.observation)||form.get('reviewed')!=='on')return;
+    if(!maySeal||reviewedBasis!==basis||form.get('reviewed')!=='on')return;
     const discrepancy=missing?String(form.get('discrepancy')??'').trim():'';
     const selection=selected.map(row=>[row.item.id,row.item.version,row.observation] as const);
     try{
@@ -151,6 +175,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
       setError(err instanceof Error?err.message:'Could not confirm the count. Refresh records before retrying.');
     }
   }
+  if(ops.loading)return <p role="status">Refreshing floor records…</p>;
   return <section aria-label="Inventory cycle count" style={panel}>
     <h2>Inventory cycle count</h2>
     <p>Spot-check up to 12 on-floor items. Scanning marks them present; a missing item is documented, never removed from stock automatically.</p>
@@ -198,6 +223,8 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
       </label>)}
       <button type="button" style={buttonStyles.primary} disabled={!canEdit||!selected.length} onClick={()=>{setBegun(true);setExpectedSku('');setNotice('');setError('');}}>Begin selected count</button>
     </fieldset>:<>
+      <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit||ops.working}
+        onClick={()=>{setReviewedBasis('');setNotice('');setError('');ops.reload();}}>Refresh floor records</button>
       <form onSubmit={scan}>
         <label>Scan exact count tag <input ref={scanner} maxLength={48} required value={sku} onChange={event=>setSku(event.target.value)}/></label>{' '}
         <button style={buttonStyles.secondary} disabled={!canEdit}>Count exact tag</button>
@@ -205,10 +232,17 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
       <label style={{display:'flex',gap:space.xs,minHeight:44,alignItems:'center'}}>
         <input type="checkbox" checked={uncheckedOnly} onChange={event=>setUncheckedOnly(event.target.checked)}/> Show unchecked items only
       </label>
-      {uncheckedOnly&&!unchecked.length&&<p>Every item has been checked. Turn off this filter to review or correct an observation.</p>}
+      {uncheckedOnly&&!unchecked.length&&!changed.size&&<p>Every item has been checked. Turn off this filter to review or correct an observation.</p>}
+      {!!changed.size&&<p role="status">Some tags changed after selection. Review only those tags; the other observations stay in this count.</p>}
       <ul>{countRows.map(entry=><li key={entry.item.id}>
-        {String(entry.item.data.sku)} · {entry.item.title} · {entry.observation==='seen'?'Present':entry.observation==='missing'?'Missing':'Not checked'}{' '}
-        {entry.observation==='seen'?<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit||ops.working}
+        {String(entry.item.data.sku)} · {entry.item.title} · {changed.has(entry.item.id)?'Needs a fresh observation':entry.observation==='seen'?'Present':entry.observation==='missing'?'Missing':'Not checked'}{' '}
+        {changed.has(entry.item.id)?<div>
+          {changed.get(entry.item.id)?<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+            disabled={!readyToReview} onClick={()=>updateChanged(entry,true)}>Use current tag: {entry.item.title}</button>:
+            <p>This exact tag is no longer uniquely available on the floor.</p>}
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!readyToReview}
+            onClick={()=>updateChanged(entry,false)}>Remove from count: {entry.item.title}</button>
+        </div>:entry.observation==='seen'?<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit||ops.working}
           aria-label={'Undo present: '+entry.item.title}
           onClick={()=>{
             setSelected(rows=>rows.map(row=>row===entry?{...row,observation:undefined}:row));
@@ -225,11 +259,11 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
         <label>{missing?'Correction work reference':'Count reference'} <input ref={referenceInput} name="reference" required maxLength={80}
           autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="e.g. OPENING-BIN-01"
           aria-describedby="cycle-count-reference-help" aria-invalid={error===countReferenceHelp}
-          onChange={()=>{if(error===countReferenceHelp)setError('');}}/></label>
+          value={draftReference} onChange={event=>{setDraftReference(event.target.value);if(error===countReferenceHelp)setError('');}}/></label>
         <small id="cycle-count-reference-help">{countReferenceHelp}</small>
-        {missing>0&&<label>Discrepancy or follow-up note <textarea name="discrepancy" minLength={5} maxLength={240} required/></label>}
-        <label><input type="checkbox" name="reviewed" required/> I reviewed each selected item and this does not change stock.</label>
-        <div><button style={buttonStyles.primary} disabled={!canEdit||ops.working||ops.refreshRequired||selected.some(row=>!row.observation)}>Seal reviewed count</button>{' '}
+        {missing>0&&<label>Discrepancy or follow-up note <textarea name="discrepancy" value={draftDiscrepancy} onChange={event=>setDraftDiscrepancy(event.target.value)} minLength={5} maxLength={240} required/></label>}
+        <label><input type="checkbox" name="reviewed" required checked={maySeal&&reviewedBasis===basis} disabled={!maySeal} onChange={event=>setReviewedBasis(event.target.checked?basis:'')}/> I reviewed each selected item and this does not change stock.</label>
+        <div><button style={buttonStyles.primary} disabled={!maySeal||reviewedBasis!==basis}>Seal reviewed count</button>{' '}
         <button type="button" style={buttonStyles.secondary} disabled={ops.working} onClick={reset}>Discard this count</button></div>
       </form>
     </>}
