@@ -1,6 +1,6 @@
 'use client';
 
-import { Component, lazy, Suspense, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { useTenant } from '@/components/TenantProvider';
 import { useModuleAccessLevel } from '@/components/ModuleAccessContext';
 import AppLogo from '@/components/AppLogo';
@@ -60,6 +60,7 @@ function Experience({ slug, Legacy, tenantId, canWrite, baseUrl, routePath }: {
   slug: IndustrySlug; Legacy: ComponentType<{ baseUrl?: string; routePath?: string }>; tenantId: string;
   canWrite: boolean; baseUrl?: string; routePath?: string;
 }) {
+  const workArea = useRef<HTMLDivElement>(null);
   const [showEarlierRecords, setShowEarlierRecords] = useState(false);
   const { name, title, detail } = identities[slug];
   const Workspace = workspaces[slug];
@@ -78,10 +79,15 @@ function Experience({ slug, Legacy, tenantId, canWrite, baseUrl, routePath }: {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={brand.hero} alt="" width={768} height={432} decoding="async"/>
       </div>
-      <a className={styles.skip} href="#industry-desk">Skip to the work area</a>
+      <a className={styles.skip} href="#industry-desk" onClick={event=>{
+        if (!workArea.current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        workArea.current.focus({preventScroll:true});
+        workArea.current.scrollIntoView({block:'start'});
+      }}>Skip to the work area</a>
     </header>
     {!canWrite && <p className={styles.readOnly} role="status">You have view-only access to this workspace.</p>}
-    <div id="industry-desk" className={styles.desk} tabIndex={-1}>
+    <div id="industry-desk" ref={workArea} className={styles.desk} tabIndex={-1}>
       <IndustryDeskBoundary name={name}>
         <Suspense fallback={<p role="status">Loading the {name} work area…</p>}>
           {slug==='hoa-property-management'
