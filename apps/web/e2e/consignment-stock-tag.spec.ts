@@ -373,16 +373,19 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       const previous=rows.find(record=>record.id===d.data.stockId)!;
       expect(previous.data.sku).toBe('BATCH-PHONE-B');
       expect(d.data.stockVersion).toBe(previous.version);
+      const source=rows.find(record=>record.id===d.data.handoffId)!;
+      const observation=(JSON.parse(String(source.data.recordedRows)) as Array<{id:string;version:number}>).find(item=>item.id===previous.id)!;
+      const provenance={batchId:String(source.data.batchId),originalObservedVersion:observation.version};
       if(d.data.decision==='retain_received'){
         expect(d.data).toMatchObject({retainedReason:'condition_unresolved',reference:'SYNTH-KEEP-PHONE'});
         const retained=row('fixture-kept-receiving','intake_floor_resolution','Inspected and left in receiving','recorded',{
-          ...d.data,sku:String(previous.data.sku),recordedOn:new Date().toISOString().slice(0,10),
+          ...d.data,...provenance,originalBatchVersion:Number(source.data.batchVersion),sku:String(previous.data.sku),recordedOn:new Date().toISOString().slice(0,10),
         });
         rows.push(retained);return r.fulfill({status:201,json:retained});
       }
       rows[rows.indexOf(previous)]={...previous,status:'on_floor',version:previous.version+1};
       const resolution=row('fixture-floor-release','intake_floor_resolution','Reviewed floor release','recorded',{
-        ...d.data,sku:String(previous.data.sku),recordedOn:new Date().toISOString().slice(0,10),resultingVersion:previous.version+1});
+        ...d.data,...provenance,sku:String(previous.data.sku),recordedOn:new Date().toISOString().slice(0,10),resultingVersion:previous.version+1});
       rows.push(resolution);return r.fulfill({status:201,json:resolution});
     }
     if(d.kind==='intake_review'){

@@ -41,20 +41,38 @@ export function buildIntakeIssueAgenda<T extends Row>(tenantId:string,records:re
      const orig=original.find(entry=>entry.id===line.id)!;
      const reason=finding(line.result,orig.condition);
      if(!reason)continue;
-     const outcomes=decisions.filter(outcome=>outcome.data.handoffId===review.id&&outcome.data.stockId===line.id);
-     if(outcomes.some(outcome=>outcome.status==='recorded'&&outcome.data.expectedFinding===reason&&outcome.data.handoffVersion===review.version&&
-       outcome.data.sku===line.sku&&outcome.data.decision!=='retain_received'))continue;
+     const outcomes=decisions.filter(outcome=>outcome.data.stockId===line.id);
      const key=line.sku.trim().toUpperCase();
      const stockMatches=stock.filter(item=>item.id===line.id||(typeof item.data.sku==='string'&&item.data.sku.trim().toUpperCase()===key));
      const [item]=stockMatches;
-     if(stockMatches.length!==1||item.id!==line.id||item.status!=='received'||!positive(item.version)||item.version<line.version||
+     if(stockMatches.length!==1||item.id!==line.id||!positive(item.version)||item.version<line.version||
        item.data.batchIntakeId!==batch.id||item.data.sku!==line.sku||item.data.batchCondition!==orig.condition||
        item.data.batchCategory!==orig.category||!positive(orig.askingCents)||orig.askingCents!==item.data.askingPriceCents){
        withheld++;continue;
      }
-     const retained=outcomes.some(outcome=>outcome.status==='recorded'&&outcome.data.expectedFinding===reason&&
-       outcome.data.handoffVersion===review.version&&outcome.data.sku===line.sku&&outcome.data.decision==='retain_received'&&
-       outcome.data.stockVersion===item.version);
+     const retainedVersions=new Set<number>();
+     let released=false,invalid=false;
+     for(const outcome of outcomes){
+       const d=outcome.data;
+       if(outcome.status!=='recorded'||d.verified!==true||d.batchId!==batch.id||d.handoffId!==review.id||
+         d.handoffVersion!==review.version||d.expectedFinding!==reason||d.sku!==line.sku||
+         d.originalObservedVersion!==line.version||!positive(d.stockVersion)||d.stockVersion<line.version||d.stockVersion>item.version){
+         invalid=true;break;
+       }
+       if(d.decision==='retain_received'&&d.originalBatchVersion===batch.version&&
+         ['condition_unresolved','tag_unverified','item_not_found','insufficient_evidence'].some(reason=>reason===d.retainedReason)&&
+         !Object.hasOwn(d,'resultingVersion')&&!retainedVersions.has(d.stockVersion)){
+         retainedVersions.add(d.stockVersion);
+       }else if(!Object.hasOwn(d,'decision')&&!released&&d.resultingVersion===d.stockVersion+1&&
+         item.version>=d.resultingVersion&&item.status!=='received'&&
+         (reason!=='condition_review'||(d.conditionReview===true&&d.originalBatchVersion===batch.version))){
+         released=true;
+       }else{invalid=true;break;}
+     }
+     if(invalid){withheld++;continue;}
+     if(released)continue;
+     if(item.status!=='received'){withheld++;continue;}
+     const retained=retainedVersions.has(item.version);
      issues.push({key:JSON.stringify([batch.id,batch.version,review.id,review.version,item.id,item.version]),batch,review,stock:item,line,finding:reason,retained});
    }
  }

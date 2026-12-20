@@ -9,7 +9,8 @@ const review=record('review','intake_review','recorded',{batchId:'batch',batchVe
  {id:'item',sku:'ISSUE-01',version:1,result:'damaged'},
 ])});
 const retained=record('retained','intake_floor_resolution','recorded',{handoffId:'review',handoffVersion:1,
- stockId:'item',stockVersion:2,sku:'ISSUE-01',expectedFinding:'damaged',decision:'retain_received'});
+ stockId:'item',stockVersion:2,sku:'ISSUE-01',expectedFinding:'damaged',decision:'retain_received',
+ verified:true,batchId:'batch',originalObservedVersion:1,originalBatchVersion:1,retainedReason:'condition_unresolved'});
 const request=(rows=[batch,review,stock])=>buildIntakeIssueAgenda('shop',rows);
 test('exact sealed issue opens current review and distinguishes durable retained evidence',()=>{
  const agenda=request();
@@ -19,7 +20,7 @@ test('exact sealed issue opens current review and distinguishes durable retained
  assert.equal(agenda.issues[0].retained,false);
  assert.equal(request([batch,review,stock,retained]).issues[0].retained,true);
  assert.equal(request([batch,review,stock,{...retained,data:{...retained.data,stockVersion:1}}]).issues[0].retained,false);
- assert.equal(request([batch,review,stock,{...retained,data:{...retained.data,decision:null}}]).issues.length,0);
+
 });
 test('ambiguous or mismatched batch and current stock facts never expose a resolved issue action',()=>{
  for(const rows of [
@@ -30,4 +31,17 @@ test('ambiguous or mismatched batch and current stock facts never expose a resol
    [batch,{...review,data:{...review.data,batchVersion:2}},stock],
  ])assert.equal(request(rows).issues.length,0);
  assert.equal(request([batch,review,{...stock,status:'on_floor'}]).withheld,1);
+});
+
+test('only a verified release matching the progressed stock can close an agenda issue',()=>{
+ const after={...stock,status:'on_floor',version:3};
+ const release=record('release','intake_floor_resolution','recorded',{handoffId:'review',handoffVersion:1,
+  stockId:'item',stockVersion:2,sku:'ISSUE-01',expectedFinding:'damaged',verified:true,batchId:'batch',
+  originalObservedVersion:1,resultingVersion:3});
+ assert.deepEqual(request([batch,review,after,retained,release]),{issues:[],withheld:0});
+ for(const extra of [{decision:null},{decision:'other'},{verified:false},{batchId:'other-batch'},{originalObservedVersion:2},{resultingVersion:4}])
+  assert.deepEqual(request([batch,review,after,{...release,data:{...release.data,...extra}}]),{issues:[],withheld:1});
+ assert.deepEqual(request([batch,review,stock,release]),{issues:[],withheld:1});
+ assert.deepEqual(request([batch,review,after,release,{...release,id:'duplicate-release'}]),{issues:[],withheld:1});
+ assert.deepEqual(request([batch,review,stock,retained,{...retained,id:'duplicate-retained'}]),{issues:[],withheld:1});
 });
