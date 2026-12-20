@@ -35,7 +35,12 @@ test.beforeAll(async () => {
               editableTask = {...editableTask,...input,version:5};
               return editableTask;
             },
-            operations: async () => location.hash === '#empty-workspace' ? ({ jobs:[], tasks:[], payments:[], settings:null, metrics:{leads:0,jobs:0,tasks:0,completed_tasks:0,invoiced_cents:'0',collected_cents:'0',outstanding_cents:'0'}, pagination:{limit:50,offset:0,returned:0} }) : ({
+            operations: async (filters={}) => {
+              if (location.hash === '#jobs-filter') {
+                (window.fixtureJobReads ??= []).push(JSON.parse(JSON.stringify(filters)));
+                if(filters.search==='unavailable')throw new Error('Jobs could not be loaded.');
+              }
+              return location.hash === '#empty-workspace' || (location.hash === '#jobs-filter' && (filters.search || filters.status)) ? ({ jobs:[], tasks:[], payments:[], settings:null, metrics:{leads:0,jobs:0,tasks:0,completed_tasks:0,invoiced_cents:'0',collected_cents:'0',outstanding_cents:'0'}, pagination:{limit:50,offset:0,returned:0} }) : ({
               jobs:[
                 {id:'late-site',title:'Unit 4 inspection',status:'scheduled',scheduledStart:'2026-12-06T12:00:00.000Z'},
                 {id:'next-site',title:'Unit 7 installation',status:'scheduled',scheduledStart:'2026-12-06T17:00:00.000Z'},
@@ -45,7 +50,7 @@ test.beforeAll(async () => {
               tasks:location.hash === '#jobs-clear-due' ? [editableTask] : [{id:'permit',jobId:'roof',title:'Confirm the permit',jobTitle:'Roof inspection',status:'blocked',priority:'urgent',dueAt:'2026-08-15T12:00:00.000Z'}],
               metrics:{leads:1,jobs:1,tasks:1,completed_tasks:0,invoiced_cents:'80000',collected_cents:'0',outstanding_cents:'80000'},
               pagination:{limit:50,offset:0,returned:1}
-            }),
+            });},
             savedViews: async () => ({savedViews:[]}),
             revenue: async () => {
               if (++revenueReads === 1) throw new Error('Synthetic revenue outage');
@@ -296,4 +301,35 @@ test('mobile task can clear a date without losing its draft on an unrelated save
   expect(writes).toHaveLength(2);
   expect(writes?.[0]).toEqual(writes?.[1]);
   expect(writes?.[1]).toMatchObject({id:'task-calendar',input:{expectedVersion:4,dueAt:null}});
+});
+
+
+test('phone job search distinguishes no matches from a failed load and clears filters without losing the job task draft', async ({page}) => {
+  await mountJobs(page,'#jobs-filter');
+  const search=page.getByRole('searchbox',{name:'Search jobs'});
+  const status=page.getByLabel('Filter job status');
+  const empty=page.getByTestId('tradeflowkit-operations-empty');
+  await page.getByLabel('New task title').fill('Check the existing access note');
+  await search.fill('unavailable');
+  await expect(page.getByRole('alert').filter({hasText:'Jobs could not be loaded.'})).toBeVisible();
+  await expect(empty).toHaveCount(0);
+  await search.fill('Nonmatching title');
+  await status.selectOption('lead');
+  await expect(empty.getByText('No jobs match these filters',{exact:true})).toBeVisible();
+  await expect(empty.getByText(/Convert a lead/)).toHaveCount(0);
+  await expect(page.getByTestId('tradeflowkit-job-late-site')).toHaveCount(0);
+  const clear=empty.getByRole('button',{name:'Clear job filters'});
+  await clear.focus();
+  await page.keyboard.press('Enter');
+  await expect(search).toHaveValue('');
+  await expect(status).toHaveValue('');
+  await expect(search).toBeFocused();
+  await expect(page.getByTestId('tradeflowkit-job-late-site')).toBeVisible();
+  await expect(page.getByLabel('New task title')).toHaveValue('Check the existing access note');
+  const result=await page.evaluate(()=>{
+    const fixture=window as Window & {fixtureJobReads?:Array<{search?:string;status?:string}>;fixtureTaskRequests?:unknown[]};
+    return {lastRead:fixture.fixtureJobReads?.at(-1),writes:fixture.fixtureTaskRequests??[]};
+  });
+  expect(result).toEqual({lastRead:{},writes:[]});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
