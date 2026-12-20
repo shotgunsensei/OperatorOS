@@ -3,10 +3,10 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import {currentBatchSelection,matchingBatchPlans,type PreventiveBatchChoice as Choice} from './property-preventive-batch-selection';
 import type {PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 
 const root='/api/modules/hoa-property-management/preventive-work-orders';
-type Choice={id:string;unitId:string|null;assetLabel:string;nextDue:string};
 type Entry={planId:string;dueOn:string};
 type Reviewed=Entry&{status:string;sourceDigest:string|null};
 type Review={canCreate:boolean;occurrences:Reviewed[]};
@@ -25,18 +25,23 @@ const statusOf=(error:unknown)=>typeof error==='number'?error:0;
 export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onOpenOrder}:{
  tenantId:string;plans:Choice[];disabled:boolean;onOpenOrder?:(order:PreventiveNativeOrder)=>void;
 }){
- const [selected,setSelected]=useState<string[]>([]),[review,setReview]=useState<Review|null>(null);
+ const [selected,setSelected]=useState<Choice[]>([]),[review,setReview]=useState<Review|null>(null);
  const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState('');
  const [pending,setPending]=useState<Commit|null>(null);
+ const [find,setFind]=useState(''),[onlySelected,setOnlySelected]=useState(false);
  const [created,setCreated]=useState<Array<Receipt&{assetLabel:string}>>([]);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
- const selectedPlans=plans.filter(plan=>selected.includes(plan.id));
+ const {current:selectedPlans,stale}=currentBatchSelection(plans,selected);
+ const selectedIds=new Set(selectedPlans.map(plan=>plan.id));
+ const shown=onlySelected?plans.filter(plan=>selectedIds.has(plan.id)):matchingBatchPlans(plans,find);
+ const hidden=selectedPlans.filter(plan=>!shown.includes(plan)).length;
+ const clearingAllowed=!disabled&&!busy&&!pending;
  const entries=selectedPlans.map(plan=>({planId:plan.id,dueOn:plan.nextDue})).sort((a,b)=>a.planId.localeCompare(b.planId,'en'));
- const reviewMatches=review?.occurrences.length===entries.length&&review.occurrences.every((item,i)=>
+ const reviewMatches=!stale.length&&review?.occurrences.length===entries.length&&review.occurrences.every((item,i)=>
    item.planId===entries[i]?.planId&&item.dueOn===entries[i]?.dueOn);
- const pendingMatches=pending?.occurrences.every((item,i)=>item.planId===entries[i]?.planId&&item.dueOn===entries[i]?.dueOn)&&pending.occurrences.length===entries.length;
+ const pendingMatches=!stale.length&&pending?.occurrences.every((item,i)=>item.planId===entries[i]?.planId&&item.dueOn===entries[i]?.dueOn)&&pending.occurrences.length===entries.length;
  async function request<T>(method:'GET'|'POST'|'PUT',path:string,body:unknown,signal:AbortSignal):Promise<T>{
    if(getActiveTenantId()!==tenantId)throw 403;
    const r=await fetch(root+path,{method,...(method!=='GET'?{body:JSON.stringify(body)}:{}),signal,
@@ -53,12 +58,20 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onO
    try{await action(controller.signal);}
    finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
  }
- function edit(id:string,checked:boolean){
-   setSelected(current=>checked?[...current,id]:current.filter(x=>x!==id));
+ function resetReview(){
    setReview(null);setConfirmed(false);setNotice('');setError('');
  }
+ function edit(plan:Choice,checked:boolean){
+   if(!clearingAllowed)return;
+   setSelected(current=>checked?[...current.filter(pick=>pick.id!==plan.id),plan]:current.filter(pick=>pick.id!==plan.id));
+   resetReview();
+ }
+ function clearChanged(){
+   if(!clearingAllowed)return;
+   setSelected(selectedPlans);resetReview();
+ }
  function reviewSelected(){
-   if(pending||entries.length<2||entries.length>8)return;
+   if(pending||stale.length||entries.length<2||entries.length>8)return;
    setReview(null);setConfirmed(false);
    void run(async signal=>{
      try{
@@ -75,7 +88,7 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onO
    });
  }
  function commit(){
-   if(pending&&!pendingMatches)return;
+   if(stale.length||(pending&&!pendingMatches))return;
    if(!pending&&(!confirmed||!reviewMatches||!review?.canCreate))return;
    const same=pending;
    const input:Commit=same??{requestId:crypto.randomUUID(),internalOrdersConfirmed:true,
@@ -91,7 +104,7 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onO
            r.planId!==input.occurrences[i].planId||r.dueOn!==input.occurrences[i].dueOn||r.sourceDigest!==input.occurrences[i].sourceDigest||
            plans.find(plan=>plan.id===r.planId)?.unitId!==r.unitId))throw 0;
        setCreated(result.receipts.map(r=>({...r,assetLabel:plans.find(plan=>plan.id===r.planId)!.assetLabel})));
-       setSelected([]);setPending(null);setReview(null);setConfirmed(false);
+       setSelected([]);setOnlySelected(false);setPending(null);setReview(null);setConfirmed(false);
        setNotice(result.receipts.length+' internal work orders recorded. None assigned or dispatched.');
      }catch(cause){
        if(signal.aborted)return;
@@ -121,19 +134,34 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onO
      }
    });
  }
- if(plans.length<2&&!pending&&!created.length)return null;
+ if(plans.length<2&&!selected.length&&!pending&&!created.length)return null;
  return <section aria-label="Internal preventive work-order batch" style={panel}>
    <h3 style={{margin:0}}>Create internal work orders together</h3>
    <p>Select 2–8 due inspections. Orders are recorded together, not assigned, scheduled or dispatched. Inspection due dates stay unchanged.</p>
    <fieldset style={{minWidth:0,display:'grid',gap:8}}>
      <legend>Due inspections</legend>
-     {plans.map(plan=><label key={plan.id} style={{minHeight:36}}>
-       <input type="checkbox" checked={selected.includes(plan.id)} onChange={e=>edit(plan.id,e.target.checked)}
-         disabled={busy||disabled||Boolean(pending)||(!selected.includes(plan.id)&&selected.length>=8)}/> {plan.assetLabel} · {plan.nextDue}
+     <label>Find due inspections <input type="search" value={find} maxLength={100}
+       style={{display:'block',boxSizing:'border-box',width:'100%',minWidth:0,minHeight:44}} disabled={busy||disabled}
+       placeholder="Asset or due date (UTC)" onChange={e=>{setFind(e.currentTarget.value);setOnlySelected(false);}}/></label>
+     {(selectedPlans.length>0||onlySelected)&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled}
+       onClick={()=>{setOnlySelected(!onlySelected);if(onlySelected)setFind('');}}>{onlySelected?'Show all due inspections':'Show selected inspections'}</button>}
+     {find&&!onlySelected&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled}
+       onClick={()=>setFind('')}>Clear due inspection search</button>}
+     {(find||selected.length>0||onlySelected)&&<p aria-live="polite">{selectedPlans.length} selected{hidden?' · '+hidden+' kept selected outside this view':''}.</p>}
+     {!shown.length&&<p>{onlySelected?'No current selections yet.':'No due inspections match this search.'}</p>}
+     {stale.length>0&&<div>
+       <p role="alert">Some checked inspections changed or are no longer due. Review their current records before creating orders.</p>
+       <ul>{stale.map(pick=><li key={pick.id}>{pick.assetLabel} · originally due {pick.nextDue} UTC</li>)}</ul>
+       {!pending&&<button type="button" style={buttonStyles.secondary} disabled={!clearingAllowed}
+         onClick={clearChanged}>Remove changed selections</button>}
+     </div>}
+     {shown.map(plan=><label key={plan.id} style={{minHeight:36}}>
+       <input type="checkbox" checked={selectedIds.has(plan.id)} onChange={e=>edit(plan,e.target.checked)}
+         disabled={!clearingAllowed||(!selected.some(pick=>pick.id===plan.id)&&selected.length>=8)}/> {plan.assetLabel} · {plan.nextDue}
      </label>)}
    </fieldset>
    <button type="button" style={buttonStyles.secondary} onClick={reviewSelected}
-     disabled={busy||disabled||Boolean(pending)||entries.length<2}>Review selected inspections</button>
+     disabled={busy||disabled||Boolean(pending)||stale.length>0||entries.length<2}>Review selected inspections</button>
    {reviewMatches&&review&&<section aria-label="Exact batch review">
      <ul>{review.occurrences.map(item=><li key={item.planId}>{plans.find(plan=>plan.id===item.planId)?.assetLabel} · {labels[item.status]}</li>)}</ul>
      {!review.canCreate&&<p>At least one inspection is unavailable. No work orders have been created by this review.</p>}

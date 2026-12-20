@@ -264,10 +264,10 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  const receipts=ids.slice(0,2).map((planId,i)=>({planId,unitId,workOrderId:receiptIds[i],dueOn:due,
    sourceDigest:(i===0?'a':'b').repeat(64),initialState:'reported'}));
  const writes:unknown[]=[];
- let reviews=0;
+ let reviews=0,shiftGate=false;
  await installBundle(context,({path,method,body,headers})=>{
    expect(headers['x-tenant-id']).toBe(tenantId);
-   if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans,units:[{id:unitId,name:'Test unit'}]}};
+   if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans:shiftGate?plans.map(plan=>plan.id===ids[0]?{...plan,nextDue:'2026-02-11'}:plan):plans,units:[{id:unitId,name:'Test unit'}]}};
    if(path==='/batches/review'){
      expect(method).toBe('POST');
      reviews++;
@@ -303,7 +303,28 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  const desk=page.getByRole('region',{name:'Internal preventive work-order batch'});
  await desk.getByRole('checkbox',{name:/Gate/}).check();
  await expect(desk.getByRole('button',{name:'Review selected inspections'})).toBeDisabled();
+ const find=desk.getByLabel('Find due inspections');
+ await find.fill('Roof '+due);
+ await expect(desk.getByRole('checkbox',{name:/Gate/})).toHaveCount(0);
+ await expect(desk.getByText('1 selected · 1 kept selected outside this view.',{exact:true})).toBeVisible();
  await desk.getByRole('checkbox',{name:/Roof/}).check();
+ await desk.getByRole('button',{name:'Show selected inspections'}).click();
+ await expect(desk.getByRole('checkbox',{name:/Gate/})).toBeChecked();
+ await expect(desk.getByRole('checkbox',{name:/Roof/})).toBeChecked();
+ await expect(desk.getByRole('checkbox',{name:/Drain/})).toHaveCount(0);
+ await desk.getByRole('button',{name:'Show all due inspections'}).click();
+ expect(writes).toEqual([]);
+ shiftGate=true;
+ await page.getByRole('button',{name:'Refresh inspection queue'}).click();
+ await expect(desk.getByRole('alert')).toContainText('Some checked inspections changed');
+ await expect(desk.getByRole('button',{name:'Review selected inspections'})).toBeDisabled();
+ await expect(desk.getByRole('checkbox',{name:/Gate/})).not.toBeChecked();
+ await desk.getByRole('button',{name:'Remove changed selections'}).click();
+ shiftGate=false;
+ await page.getByRole('button',{name:'Refresh inspection queue'}).click();
+ await expect(desk.getByRole('checkbox',{name:'Gate · '+due,exact:true})).toBeVisible();
+ await desk.getByRole('checkbox',{name:/Gate/}).check();
+ await expect(desk.getByRole('checkbox',{name:/Roof/})).toBeChecked();
  await desk.getByRole('button',{name:'Review selected inspections'}).click();
  await expect(desk.getByRole('button',{name:'Create 2 internal work orders'})).toBeDisabled();
  await desk.getByRole('checkbox',{name:/Roof/}).uncheck();
