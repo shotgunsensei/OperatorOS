@@ -177,7 +177,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       <button style={buttonStyles.primary} disabled={busy||Boolean(retry)||queue.units.length===0}>Create schedule</button>
     </form>}
     {queue?.plans.length===0&&<p>No recurring inspections yet.</p>}
-    {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveBatchDesk tenantId={tenantId} disabled={busy||Boolean(retry)} onOpenOrder={onOpenOrder}
+    {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveBatchDesk units={queue.units} tenantId={tenantId} disabled={busy||Boolean(retry)} onOpenOrder={onOpenOrder}
       plans={queue.plans.filter(plan=>plan.timing==='overdue'||plan.timing==='due')}/>}
     {queue&&(queue.plans.length>0||inspectionUnit||dueOnly||assetSearch)&&<section aria-label="Inspection schedule filters" style={card}>
       <label style={field}>Find an inspection asset<input type="search" value={assetSearch} maxLength={100}

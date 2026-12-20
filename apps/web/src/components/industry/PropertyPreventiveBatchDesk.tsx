@@ -22,20 +22,25 @@ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:12,overflowWrap:'anywhere'} as const;
 const statusOf=(error:unknown)=>typeof error==='number'?error:0;
 
-export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onOpenOrder}:{
- tenantId:string;plans:Choice[];disabled:boolean;onOpenOrder?:(order:PreventiveNativeOrder)=>void;
+export default function PropertyPreventiveBatchDesk({tenantId,plans,units,disabled,onOpenOrder}:{
+ tenantId:string;plans:Choice[];units:Array<{id:string;name:string}>;disabled:boolean;onOpenOrder?:(order:PreventiveNativeOrder)=>void;
 }){
  const [selected,setSelected]=useState<Choice[]>([]),[review,setReview]=useState<Review|null>(null);
  const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState('');
  const [pending,setPending]=useState<Commit|null>(null);
  const [find,setFind]=useState(''),[onlySelected,setOnlySelected]=useState(false);
+ const [unitFilter,setUnitFilter]=useState('');
+ const searchInput=useRef<HTMLInputElement>(null);
  const [created,setCreated]=useState<Array<Receipt&{assetLabel:string}>>([]);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
  const {current:selectedPlans,stale}=currentBatchSelection(plans,selected);
  const selectedIds=new Set(selectedPlans.map(plan=>plan.id));
- const shown=onlySelected?plans.filter(plan=>selectedIds.has(plan.id)):matchingBatchPlans(plans,find);
+ const unitNames=new Map(units.map(unit=>[unit.id,unit.name]));
+ const unitMissing=Boolean(unitFilter&&!unitNames.has(unitFilter));
+ const unitScope=unitMissing?[]:plans.filter(plan=>!unitFilter||plan.unitId===unitFilter);
+ const shown=onlySelected?plans.filter(plan=>selectedIds.has(plan.id)):matchingBatchPlans(unitScope,find);
  const hidden=selectedPlans.filter(plan=>!shown.includes(plan)).length;
  const clearingAllowed=!disabled&&!busy&&!pending;
  const entries=selectedPlans.map(plan=>({planId:plan.id,dueOn:plan.nextDue})).sort((a,b)=>a.planId.localeCompare(b.planId,'en'));
@@ -140,15 +145,22 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onO
    <p>Select 2–8 due inspections. Orders are recorded together, not assigned, scheduled or dispatched. Inspection due dates stay unchanged.</p>
    <fieldset style={{minWidth:0,display:'grid',gap:8}}>
      <legend>Due inspections</legend>
-     <label>Find due inspections <input type="search" value={find} maxLength={100}
+     <label>Find due inspections <input ref={searchInput} type="search" value={find} maxLength={100}
        style={{display:'block',boxSizing:'border-box',width:'100%',minWidth:0,minHeight:44}} disabled={busy||disabled}
        placeholder="Asset or due date (UTC)" onChange={e=>{setFind(e.currentTarget.value);setOnlySelected(false);}}/></label>
+     <label>Filter due inspections by unit <select value={unitFilter}
+       style={{display:'block',boxSizing:'border-box',width:'100%',minWidth:0,minHeight:44}} disabled={busy||disabled||onlySelected}
+       onChange={e=>setUnitFilter(e.currentTarget.value)}>
+       <option value="">All units</option>
+       {unitMissing&&<option value={unitFilter} disabled>Previously selected unit</option>}
+       {units.map(unit=><option key={unit.id} value={unit.id}>{unit.name}</option>)}
+     </select></label>
      {(selectedPlans.length>0||onlySelected)&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled}
-       onClick={()=>{setOnlySelected(!onlySelected);if(onlySelected)setFind('');}}>{onlySelected?'Show all due inspections':'Show selected inspections'}</button>}
+       onClick={()=>setOnlySelected(!onlySelected)}>{onlySelected?'Return to due inspection filters':'Show selected inspections'}</button>}
      {find&&!onlySelected&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled}
-       onClick={()=>setFind('')}>Clear due inspection search</button>}
-     {(find||selected.length>0||onlySelected)&&<p aria-live="polite">{selectedPlans.length} selected{hidden?' · '+hidden+' kept selected outside this view':''}.</p>}
-     {!shown.length&&<p>{onlySelected?'No current selections yet.':'No due inspections match this search.'}</p>}
+       onClick={()=>{setFind('');searchInput.current?.focus();}}>Clear due inspection search</button>}
+     {(find||unitFilter||selected.length>0||onlySelected)&&<p aria-live="polite">{selectedPlans.length} selected{hidden?' · '+hidden+' kept selected outside this view':''}.</p>}
+     {!shown.length&&<p>{onlySelected?'No current selections yet.':unitMissing?'The selected unit is no longer in this queue. Choose another unit to see its inspections.':'No due inspections match these filters.'}</p>}
      {stale.length>0&&<div>
        <p role="alert">Some checked inspections changed or are no longer due. Review their current records before creating orders.</p>
        <ul>{stale.map(pick=><li key={pick.id}>{pick.assetLabel} · originally due {pick.nextDue} UTC</li>)}</ul>
@@ -157,13 +169,13 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onO
      </div>}
      {shown.map(plan=><label key={plan.id} style={{minHeight:36}}>
        <input type="checkbox" checked={selectedIds.has(plan.id)} onChange={e=>edit(plan,e.target.checked)}
-         disabled={!clearingAllowed||(!selected.some(pick=>pick.id===plan.id)&&selected.length>=8)}/> {plan.assetLabel} · {plan.nextDue}
+         disabled={!clearingAllowed||(!selected.some(pick=>pick.id===plan.id)&&selected.length>=8)}/> {plan.assetLabel} · {unitNames.get(plan.unitId??'')??'Unit not listed'} · {plan.nextDue}
      </label>)}
    </fieldset>
    <button type="button" style={buttonStyles.secondary} onClick={reviewSelected}
      disabled={busy||disabled||Boolean(pending)||stale.length>0||entries.length<2}>Review selected inspections</button>
    {reviewMatches&&review&&<section aria-label="Exact batch review">
-     <ul>{review.occurrences.map(item=><li key={item.planId}>{plans.find(plan=>plan.id===item.planId)?.assetLabel} · {labels[item.status]}</li>)}</ul>
+     <ul>{review.occurrences.map(item=><li key={item.planId}>{plans.find(plan=>plan.id===item.planId)?.assetLabel} · {unitNames.get(plans.find(plan=>plan.id===item.planId)?.unitId??'')??'Unit not listed'} · {item.dueOn} UTC · {labels[item.status]}</li>)}</ul>
      {!review.canCreate&&<p>At least one inspection is unavailable. No work orders have been created by this review.</p>}
      {review.canCreate&&!pending&&<label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy||disabled}/>
        {' '}I reviewed these exact inspections and want to create all internal work orders.</label>}
