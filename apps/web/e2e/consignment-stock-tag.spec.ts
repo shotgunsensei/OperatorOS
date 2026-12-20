@@ -637,6 +637,18 @@ test('manager sees archived payable cents, opens signed source lines, and never 
  const proof=page.getByRole('region',{name:'Payable roll-forward proof'});
  const form=proof.getByRole('form',{name:'Review archived proof'});
  await form.getByLabel('Archived statement').selectOption({label:'2026-11 · Example shop'});
+ await page.route('**/industry-operations/payable-proof/bookkeeper-good?offset=0',route=>{
+  expect(route.request().method()).toBe('GET');
+  expect(route.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+  return route.fulfill({json:{archive:{id:'different-archive',month:'2026-11',consignorTitle:'Example shop',
+    openingCents:900,salePayableCents:0,recordedPaidCents:0,recordedReturnCents:0,adjustmentCents:0,closingCents:900,
+    sourceDigest:'3'.repeat(64)},proof:{verified:true,reason:null,basis:{kind:'retained_preperiod_facts'},totalSources:0,nextOffset:null,lines:[]}}});
+ },{times:1});
+ await form.getByRole('button',{name:'Verify archived sources'}).click();
+ await expect(proof.getByRole('alert')).toContainText('did not match this archived statement or source page');
+ await expect(proof.getByRole('region',{name:'Archived payable totals'})).toHaveCount(0);
+ await expect(proof.getByRole('region',{name:'Verified payable source lines'})).toHaveCount(0);
+ await expect(form.getByLabel('Archived statement')).toHaveValue('bookkeeper-good');
  await form.getByRole('button',{name:'Verify archived sources'}).click();
  await expect(proof.getByText('Closing payable: $9.55',{exact:true})).toBeVisible();
  const sources=proof.getByRole('region',{name:'Verified payable source lines'});
