@@ -1,3 +1,8 @@
+## 2026-12-19 - Verify the OutCall business reminder visual change
+
+- Reviewed the three exact Linux screenshot changes from OutCall PR #605: desktop 1440, tablet 1024, phone 390. The intentional collapsed sample adds 94 px below the existing setup cards. The Playwright actuals match the release artifact byte-for-byte. Only those three PNG baselines and hash-bound approval entries change; no masked regions, threshold, runtime, Windows baseline or test scope changes.
+- Exact #605 hosted gate was 13/14; the screenshot comparison failed at the old heights. The standard browser suite ran 412 tests, including the 390px synthetic local-only reminder. Updated baselines require a new exact hosted run; no deploy or actual sending.
+
 ## 2026-12-19 - Check Church giving cash and checks separately
 
 - CH-17: A manager can optionally compare denomination-based cash and check counts with a same-batch source split. The source components must add up to the recorded giving allocations; offsetting differences are shown explicitly even when the combined deposit equals the giving total. This is a local worksheet only, without donor records, bank proof, payment, posting, or approval.
