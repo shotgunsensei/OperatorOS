@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { auditIndustryAcceptanceLedger } from './lib/industry-acceptance-ledger.mjs';
+import { auditIndustryAcceptanceLedger, compareIndustryAcceptanceLedgers } from './lib/industry-acceptance-ledger.mjs';
 
 const source = readFileSync(new URL('../../docs/INDUSTRY_COMPETITOR_ACCEPTANCE.md', import.meta.url), 'utf8');
 test('the ledger retains every approved workflow and reconciles all six status summaries', () => {
@@ -43,4 +43,38 @@ test('reordering approved IDs cannot bypass the established review sequence', ()
   const result = auditIndustryAcceptanceLedger(before.join('\n'));
   assert.equal(result.totals.total, 108);
   assert.ok(result.errors.includes('Approved workflow rows are out of order: Food Truck Ops'));
+});
+
+test('summarizes missing and gated workflow IDs without upgrading status', () => {
+  const report=auditIndustryAcceptanceLedger(source);
+  assert.deepEqual(report.workflowIdsByStatus.notEvidenced,['CH-16','CH-17','PW-08','HOA-19']);
+  assert.equal(report.workflowIdsByStatus.providerPilotGate.length,report.totals.providerPilotGate);
+  assert.equal(report.workflowIdsByStatus.partial.length,report.totals.partial);
+  assert.equal(report.releaseReadiness,'not-evaluated-by-scope-audit');
+});
+
+test('distinguishes new evidence from an unchanged acceptance classification', () => {
+  const result=compareIndustryAcceptanceLedgers(source,source.replace('No private-care permission and retention workflow proven.','The retention workflow is still not proven.'));
+  assert.deepEqual(result,{errors:[],statusChanges:[],evidenceChanges:['CH-16']});
+});
+
+test('refuses to compare against an incomplete or structurally invalid snapshot', () => {
+  const corrupt=source.replace(/^\| FT-01 \|.*\n/mu,'');
+  const r=compareIndustryAcceptanceLedgers(corrupt,source);
+  assert.ok(r.errors.includes('Baseline: Missing approved workflow: FT-01'));
+  assert.deepEqual(r.statusChanges,[]);
+  assert.deepEqual(r.evidenceChanges,[]);
+});
+
+test('an asserted status change appears separately even when ledger totals are reconciled', () => {
+  const lines=source.split('\n').map(line=>{
+    if(line.startsWith('| CH-16 |'))return line.replace('**Not evidenced**','**Partial**');
+    if(!line.startsWith('| Church Ops |')&&!line.startsWith('| **Total** |'))return line;
+    const cells=line.split('|');
+    cells[3]=' '+(Number(cells[3])+1)+' ';
+    cells[4]=' '+(Number(cells[4])-1)+' ';
+    return cells.join('|');
+  });
+  assert.deepEqual(compareIndustryAcceptanceLedgers(source,lines.join('\n')),
+    {errors:[],statusChanges:[{id:'CH-16',from:'notEvidenced',to:'partial'}],evidenceChanges:[]});
 });
