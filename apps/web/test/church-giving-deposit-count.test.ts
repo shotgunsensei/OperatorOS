@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {churchGivingCount,churchGivingTenderComparison} from '../src/components/industry/church-giving-deposit-count';
+import {churchGivingCount,churchGivingTenderComparison,churchGivingFundComparison} from '../src/components/industry/church-giving-deposit-count';
 
 test('giving deposit counts cash by denomination and adds one independent check total in exact cents',()=>{
   assert.deepEqual(churchGivingCount({'2000':'2','25':'3','1':'4'},'5.21'),{cash:4079,checks:521,total:4600});
@@ -27,4 +27,13 @@ test('tender comparison catches cash and checks offsetting even when the counted
    assert.deepEqual(churchGivingTenderComparison(4600,bad,'0',counted),{status:'invalid'});
  assert.deepEqual(churchGivingTenderComparison(46,'0.46','0',{cash:46,checks:0}),
    {status:'matched',cashVariance:0,checkVariance:0});
+});
+
+test('numbered funds compare exact rows and catch offsetting differences without identifiers',()=>{
+ const first=[{source:'0.09',reviewed:'0.10'},{source:'0.11',reviewed:'0.10'}];
+ assert.deepEqual(churchGivingFundComparison(20,first),{status:'different',variance:[1,-1]});
+ assert.deepEqual(churchGivingFundComparison(20,[{source:'0.20',reviewed:'0.20'}]),{status:'matched',variance:[0]});
+ assert.deepEqual(churchGivingFundComparison(19,first),{status:'allocation-mismatch'});
+ assert.deepEqual(churchGivingFundComparison(20,[{source:'0.20',reviewed:''}]),{status:'invalid'});
+ assert.deepEqual(churchGivingFundComparison(0,Array(7).fill({source:'0',reviewed:'0'})),{status:'invalid'});
 });
