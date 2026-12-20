@@ -5,13 +5,17 @@ import {matchesCampusReview,matchesCampusService,type CampusReview} from './chur
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 type W=ReturnType<typeof useIndustryRecords>;
 const base='/api/modules/church-ops/industry-operations/campus-schedule';
+class CampusRequestRefused extends Error {}
 async function api<T>(tenant:string,path:string,body:unknown):Promise<T>{
   if(getActiveTenantId()!==tenant)throw new Error('Select the same organization again.');
   const response=await fetch(base+path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
     headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reload before reviewing schedules.');
   const result=await response.json();
-  if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not verify the schedule action.');
+  if(!response.ok){
+    if([400,401,403,404,409].includes(response.status))throw new CampusRequestRefused(typeof result?.error==='string'?result.error:'Could not verify the schedule action.');
+    throw new Error('Could not verify the schedule action.');
+  }
   return result as T;
 }
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -110,7 +114,13 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
         <p>Template version effective {exactReview.versionEffectiveFrom}. {exactReview.exceptionId?'A one-date override applies.':'No date override.'} Assignments and run sheets are not copied.</p>
         <button type="button" disabled={blocked} onClick={()=>void transact(async()=>{
           setReview(null);
-          const next=await api<unknown>(tenantId,'/materialize',{seriesId:exactReview.seriesId,date:exactReview.date,digest:exactReview.digest});
+          let next:unknown;
+          try{next=await api<unknown>(tenantId,'/materialize',{seriesId:exactReview.seriesId,date:exactReview.date,digest:exactReview.digest});}
+          catch(e){
+            // The signed endpoint can explicitly explain a refused action. A transport or response failure cannot prove refusal.
+            if(e instanceof CampusRequestRefused)throw e;
+            setVerificationError('Could not confirm this service creation. Check the service list before reviewing the date again.');return;
+          }
           if(!matchesCampusService(next,exactReview)){
             setVerificationError('Could not confirm this service creation. Check the service list before reviewing the date again.');return;
           }

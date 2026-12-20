@@ -160,6 +160,7 @@ try {
       'e2e/pet-renewal-balance-window.spec.ts',
       'e2e/pet-invoice-evidence-sources.spec.ts',
       'e2e/pet-migration-preview-exact-host.spec.ts',
+      'e2e/church-campus-schedule.spec.ts',
       'e2e/church-resource-reservations.spec.ts',
       'e2e/church-overnight-resource.spec.ts',
       'e2e/church-small-group-release.spec.ts',

@@ -43,7 +43,12 @@ test('Phone manager reviews one exact campus date and materializes the confirmed
         date:++previews===1?'2027-12-12':'2027-12-05',time:'09:30',location:'Overflow',
         title:'Morning service',campus:'East campus',timeZone:'America/New_York',versionEffectiveFrom:'2027-12-01',exceptionId:'override',digest:'a'.repeat(64)}}});
     }
-    if(url.pathname===base+'/campus-schedule/materialize'){calls.push(route.request().postDataJSON());return route.fulfill({json:{serviceId:'service',date:'2027-12-05',time:++materializations===1?'10:30':'09:30'}});}
+    if(url.pathname===base+'/campus-schedule/materialize'){
+      calls.push(route.request().postDataJSON());materializations++;
+      if(materializations===2)return route.abort('connectionreset');
+      return route.fulfill({json:{serviceId:'service',date:'2027-12-05',time:'09:30',campusId:'campus',
+        seriesId:materializations===1?'other-series':'series',versionId:'version',exceptionId:'override',digest:'a'.repeat(64)}});
+    }
     return route.abort();
   });
   await page.setViewportSize({width:390,height:844});
@@ -72,8 +77,14 @@ test('Phone manager reviews one exact campus date and materializes the confirmed
   expect(materializations).toBe(1);
   await reviewButton.click();
   await review.getByRole('button',{name:'Create reviewed campus service',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Check the service list');
+  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(review).toHaveCount(0);
+  expect(materializations).toBe(2);
+  await reviewButton.click();
+  await review.getByRole('button',{name:'Create reviewed campus service',exact:true}).click();
   await expect(page.getByRole('status')).toContainText('Service created for 2027-12-05.');
   const selection={seriesId:'series',date:'2027-12-05'};
   const confirm={...selection,digest:'a'.repeat(64)};
-  expect(calls).toEqual([selection,selection,confirm,selection,confirm]);
+  expect(calls).toEqual([selection,selection,confirm,selection,confirm,selection,confirm]);
 });

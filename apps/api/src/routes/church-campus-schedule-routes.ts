@@ -80,7 +80,8 @@ export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,has
             recurringVersionId:resolved.versionId,recurringDate:resolved.date}}).returning();
         await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_campus_service_materialized',
           entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,seriesId:resolved.seriesId,versionId:resolved.versionId}});
-        return {serviceId:saved.id,date:resolved.date,time:resolved.time};
+        return {serviceId:saved.id,date:resolved.date,time:resolved.time,campusId:resolved.campusId,seriesId:resolved.seriesId,
+          versionId:resolved.versionId,exceptionId:resolved.exceptionId,digest:resolved.digest};
       });
     }catch(e){return fail(reply,e);}
   });
