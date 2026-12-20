@@ -9,7 +9,8 @@ const {build}=require('esbuild') as typeof import('esbuild');
 test('Permit refresh leaves one current exceptions desk and no stale manager-only controls on a phone',async({page})=>{
   const origin='http://127.0.0.1:41958', tenant='synthetic-permit-refresh';
   const api='/api/modules/permit-warranty/';
-  let manager=true,writes=0;
+  let manager=true,writes=0,summaryVersion=3;
+  let dueDate='2027-12-05';
   const job={id:'job-1',kind:'project',tenantId:tenant,status:'active',title:'Fixture job',version:1,updatedAt:'2027-06-04T10:00:00Z',
     data:{site:'Fixture East',owner:'Fixture lead',targetDate:'2027-12-05'}};
   const lead={id:'lead-1',title:'Manager-only synthetic lead',status:'pending',site:'Fixture site',contact:'Fixture contact',
@@ -30,9 +31,17 @@ test('Permit refresh leaves one current exceptions desk and no stale manager-onl
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     if(req.method()!=='GET'){writes++;return route.abort();}
-    if(url.pathname===api+'industry-operations')return route.fulfill({json:{records:[job],nextCursor:null,capabilities:{manager}}});
-    if(url.pathname===api+'exception-desk')return route.fulfill({json:{asOf:'2027-12-04',through:'2027-12-11',
-      next:null,manager,rows:manager?[{...correction,id:'warranty',title:'Manager-only warranty callback',kind:'warranty',status:'reported'},correction]:[correction]}});
+    if(url.pathname===api+'industry-operations')return route.fulfill({json:{records:manager?[job,
+      {...job,id:'warranty',kind:'warranty',title:'Manager-only warranty callback',status:'reported',version:4,
+        data:{projectId:job.id,due:dueDate,reported:dueDate,contact:'',note:'Synthetic callback',resolution:''}}]:[job],
+      nextCursor:null,capabilities:{manager}}});
+    if(url.pathname===api+'exception-desk'){
+      const asOf=url.searchParams.get('asOf')!;
+      dueDate=asOf;
+      const through=new Date(Date.parse(asOf+'T00:00:00Z')+7*86400000).toISOString().slice(0,10);
+      return route.fulfill({json:{asOf,through,next:null,manager,rows:manager?[{...correction,id:'warranty',
+        title:'Manager-only warranty callback',kind:'warranty',status:'reported',due:dueDate,version:summaryVersion},correction]:[correction]}});
+    }
     if(url.pathname===api+'job-intake')return route.fulfill(manager?{json:{leads:[lead],hasMore:false}}:{status:403,json:{error:'Manager only'}});
     if(url.pathname===api+'jurisdiction-deadlines')return route.fulfill(manager?{json:{rows:[]}}:{status:403,json:{error:'Manager only'}});
     return route.abort();
@@ -62,6 +71,17 @@ test('Permit refresh leaves one current exceptions desk and no stale manager-onl
   await expect(intake).toHaveCount(1);
   await expect(deadlines).toHaveCount(1);
   await expect(exceptions).toHaveCount(1);
-  await expect(exceptions.getByRole('button',{name:/Open Manager-only warranty/})).toBeVisible();
+  const open=exceptions.getByRole('button',{name:/Open Manager-only warranty/});
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(page.getByRole('alert').filter({hasText:'This follow-up changed or is no longer accessible.'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Warranty callbacks',exact:true})).toHaveAttribute('aria-pressed','false');
+  await expect(exceptions).toHaveCount(1);
+  summaryVersion=4;
+  await exceptions.getByRole('button',{name:'Refresh exceptions'}).click();
+  await open.click();
+  await expect(page.getByRole('button',{name:'Warranty callbacks',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('heading',{name:'Manager-only warranty callback',exact:true})).toBeFocused();
+  await expect(exceptions).toHaveCount(0);
   expect(writes).toBe(0);
 });

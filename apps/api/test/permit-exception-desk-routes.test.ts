@@ -87,7 +87,7 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     await warranty('Future callback outside window','2026-12-21');
     const crew=expectStatus(await add(owner,'crew_milestone','Held electrical milestone',{projectId:a.id,crew:'Electrical',workArea:'North hall',
       start:'2026-12-10',due:'2026-12-11',blocker:'',completed:'',completionNote:'',proofRef:''}),201);
-    expectStatus(await patch(owner,crew,'blocked',{blocker:'Private operational note'}),200);
+    const crewBlocked=expectStatus(await patch(owner,crew,'blocked',{blocker:'Private operational note'}),200);
     const endpoint='/exception-desk?asOf='+asOf;
     const manager=await call(owner,'GET',endpoint);
     assert.equal(manager.headers['cache-control'],'private, no-store');
@@ -117,7 +117,8 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     assert.equal(own.rows[0].version,submitted.version);
     const ownedCorrections=expectStatus(await call(staff,'GET',c.baseCorrection),200);
     assert.equal(ownedCorrections.records.find((row:{id:string})=>row.id===c.c.id)?.version,own.rows[0].version);
-    assert.ok(!Object.hasOwn(results.rows.find((row:{id:string})=>row.id===claim.id)??{},'version'));
+    assert.equal(results.rows.find((row:{id:string})=>row.id===claim.id)?.version,claim.version);
+    assert.equal(results.rows.find((row:{id:string})=>row.id===crew.id)?.version,crewBlocked.version);
     assert.deepEqual(expectStatus(await call(staff,'GET',endpoint+'&kind=warranty'),200).rows,[]);
     assert.deepEqual(expectStatus(await call(unassigned,'GET',endpoint),200).rows.map((x:{id:string})=>x.id),[otherWorker.c.id]);
     assert.deepEqual(expectStatus(await call(other,'GET',endpoint),200).rows.map((x:{id:string})=>x.id),[separate.c.id]);
