@@ -192,3 +192,51 @@ for(const scenario of ['saved','wrong-vendor','denied'] as const){
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 }
+
+test('390px manager verifies exact vendor acceptance without accepting twice',async({page})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42088',tenant='synthetic-exact-acceptance';
+  const root='/api/modules/hoa-property-management/vendor-work';
+  const original={id:'job-a',unitId:'unit-a',vendorId:'vendor-a',instructions:'Inspect the exterior latch.',
+    state:'proof_submitted',proof:'Exterior latch cycled cleanly.',proofDigest:'d'.repeat(64),
+    dispatchedAt:'2026-12-17T02:00:00.000Z',proofAt:'2026-12-17T03:00:00.000Z',revokedAt:null};
+  const accepted={...original,state:'accepted',acceptedAt:'2026-12-17T04:00:00.000Z'};
+  const swapped={...accepted,vendorId:'different-vendor',proof:'Unrelated completion proof.'};
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Work from './src/components/industry/PropertyVendorWork';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Work tenantId={${JSON.stringify(tenant)}} mode="manager"/>);
+  `},bundle:true,write:false,outfile:'vendor-acceptance.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  let reads=0;const writes:unknown[]=[];
+  await page.route('**/*',route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(request.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===root+'/routing-options')return route.fulfill({json:{units:[],vendors:[]}});
+    if(url.pathname===root+'/routing'&&request.method()==='GET'){
+      reads++;
+      return route.fulfill({json:{work:[reads===1?original:reads===2?swapped:accepted]}});
+    }
+    if(url.pathname===root+'/job-a/accept'&&request.method()==='PUT'){
+      writes.push(request.postDataJSON());return route.fulfill({json:swapped});
+    }
+    throw Error('Unexpected '+request.method()+' '+url.pathname);
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:code.outputFiles[0].text});
+  const desk=page.getByRole('region',{name:'Dispatch vendor work'});
+  const accept=desk.getByRole('button',{name:'Accept reviewed work'});
+  await accept.click();
+  await expect(desk.getByRole('alert')).toContainText('Could not verify this exact vendor acceptance.');
+  await expect(accept).toBeDisabled();
+  await expect(desk.getByText('Unrelated completion proof.',{exact:false})).toHaveCount(0);
+  await expect(desk.getByText('Reviewed work accepted.',{exact:true})).toHaveCount(0);
+  await desk.getByRole('button',{name:'Check saved acceptance for job-a'}).click();
+  await expect(desk.getByText('Verified the original reviewed work was accepted.')).toBeVisible();
+  await expect(desk.getByRole('article',{name:'Work job-a'}).getByText('Accepted',{exact:true})).toBeVisible();
+  await expect(desk.getByRole('region',{name:'Unconfirmed vendor acceptances'})).toHaveCount(0);
+  expect(reads).toBe(3);expect(writes).toEqual([{proofDigest:original.proofDigest}]);
+});
