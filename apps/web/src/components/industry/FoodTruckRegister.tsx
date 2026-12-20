@@ -498,6 +498,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean}|null>(null);
   const [search,setSearch]=useState('');
   const searchBox=useRef<HTMLInputElement>(null);
+  const draftHeading=useRef<HTMLHeadingElement>(null);
+  const ticketDraftId=useId();
   const quickPickHint=useId();
   const [quickPickMenu,setQuickPickMenu]=useState<string|null>(null);
   const [availableMenu,setAvailableMenu]=useState<string|null>(null);
@@ -867,6 +869,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
   const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
   const lastDraftLine=cart.at(-1);
+  const draftUnits=cart.reduce((sum,{line})=>sum+line.quantity,0);
   function removeLastDraftLine(){
     if(!composing||busy||operation.current||choice||saveAttempt||!lastDraftLine)return;
     if(cart.length===1){setCashTip('');setDraftMenuId(null);}
@@ -970,6 +973,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         onChange={e=>{setSearch(e.target.value);setQuickPickStatus('');}}/></label>
       {keypadEnabled&&<p id={quickPickHint} style={{margin:0}}>With a keyboard, type a quick pick number or letter here and press Enter.</p>}
       {lastDraftLine&&<div style={row}>
+        <button type="button" style={{...button,minHeight:44}} aria-controls={ticketDraftId}
+          disabled={!!choice} onClick={()=>draftHeading.current?.focus()}>
+          Review draft · {draftUnits} {draftUnits===1?'item':'items'}
+        </button>
         <button type="button" style={{...button,minHeight:44}} disabled={busy||!!choice||!!saveAttempt}
           onClick={removeLastDraftLine}>Remove last added line</button>
         <span>{lastDraftLine.line.quantity} × {lastDraftLine.label}</span>
@@ -1000,8 +1007,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           setSearch('');
           if(activeChoice.keyboard)searchBox.current?.focus();
         }}/>}
-      {cart.length>0&&<section style={section} aria-label="Ticket draft">
-        <h3 style={{margin:0}}>New ticket</h3>
+      {cart.length>0&&<section id={ticketDraftId} style={section} aria-label="Ticket draft">
+        <h3 ref={draftHeading} tabIndex={-1} style={{margin:0,scrollMarginTop:96}}>New ticket</h3>
+        <div><button type="button" style={{...button,minHeight:44}} disabled={!!choice}
+          onClick={()=>searchBox.current?.focus()}>Back to menu search</button></div>
         {outdatedDraft&&!saveAttempt&&<p role="status">The menu changed. Remove the old draft items and add them again to review current prices and modifiers.</p>}
         {unavailableInCart&&!saveAttempt&&<p role="status">Remove sold-out items before holding this ticket.</p>}
         {cart.map((entry,i)=>{

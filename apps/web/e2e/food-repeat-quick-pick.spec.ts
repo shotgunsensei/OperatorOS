@@ -94,6 +94,14 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(page.getByText('Sweet tea removed from the ticket draft.')).toBeVisible();
   await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(1);
   await expect(draft.getByLabel('Ticket note')).toHaveValue('Use the pickup window.');
+  const review=page.getByRole('button',{name:'Review draft · 1 item',exact:true});
+  expect((await review.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+  await review.tap();
+  await expect(draft.getByRole('heading',{name:'New ticket'})).toBeFocused();
+  await draft.getByRole('button',{name:'Back to menu search',exact:true}).tap();
+  await expect(quick).toBeFocused();
+  await expect(quick).toHaveValue('wrap');
+  await expect(draft.getByLabel('Ticket note')).toHaveValue('Use the pickup window.');
   expect(held).toBeUndefined();
   await draft.getByLabel('Ticket note').fill('');
   await repeat.click();
@@ -112,6 +120,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(wrapTile).toBeDisabled();
   await expect(repeat).toBeDisabled();
   await expect(removeLast).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Review draft · 2 items',exact:true})).toBeDisabled();
   expect(held).toBeUndefined();
   const add=page.getByRole('button',{name:'Add to ticket',exact:true});
   await expect(add).toBeDisabled();
@@ -135,6 +144,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(quick).toHaveValue('',{timeout:2500});
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeVisible();
   await expect(draft.getByText('3 × Wrap',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Review draft · 5 items',exact:true})).toBeEnabled();
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
   expect(held).toBeUndefined();
   soldOut=true;await page.clock.runFor(15_050);
