@@ -55,7 +55,7 @@ test('Phone room request retains next-day reset occupancy and exact local phase 
   const day=page.getByLabel('Reservation date',{exact:true});
   await day.fill('2027-12-05');
   const form=page.getByRole('form',{name:'Request a resource'});
-  await form.getByLabel('Booking title',{exact:true}).fill('Overnight sound check');
+  await form.getByLabel('Booking title',{exact:true}).fill('Overnight café sound check');
   await form.getByRole('combobox',{name:'Room or equipment',exact:true}).selectOption('room');
   await form.getByLabel('Setup starts',{exact:true}).fill('22:30');
   await form.getByLabel('Use starts',{exact:true}).fill('23:00');
@@ -82,20 +82,37 @@ test('Phone room request retains next-day reset occupancy and exact local phase 
   const blocker={...base,id:'late-rehearsal',kind:'resource_reservation',status:'approved',title:'Previous late rehearsal',
     data:{resourceId:'room',date:'2027-12-04',setupStart:'22:00',useStart:'23:00',useEnd:'22:45',resetEnd:'23:00',
       useEndDate:'2027-12-05',resetDate:'2027-12-05'}};
-  records.push(blocker);
+  records.push(blocker,{...base,id:'daytime',kind:'resource_reservation',status:'requested',title:'Daytime rehearsal',
+    data:{resourceId:'room',date:'2027-12-06',setupStart:'10:00',useStart:'10:30',useEnd:'11:00',resetEnd:'11:30'}});
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  const search=page.getByRole('searchbox',{name:'Find reservation',exact:true});
+  await form.getByLabel('Booking title',{exact:true}).fill('Unsent Sunday room plan');
+  await expect(page.getByText('Daytime rehearsal',{exact:true})).toBeVisible();
+  await search.fill('cafe');
+  await expect(page.getByText('Overnight café sound check',{exact:true})).toBeVisible();
+  await expect(page.getByText('Daytime rehearsal',{exact:true})).toBeHidden();
+  await expect(page.getByRole('button',{name:'Approve Overnight café sound check',exact:true})).toBeDisabled();
   await page.getByRole('button',{name:'Show conflicting reservation',exact:true}).click();
+  await expect(search).toHaveValue('');
   await expect(day).toHaveValue('2027-12-04');
   await expect(page.getByText('Previous late rehearsal',{exact:true})).toBeFocused();
   await page.getByRole('button',{name:'Back to blocked request',exact:true}).click();
   await expect(day).toHaveValue('2027-12-06');
-  await expect(page.getByText('Overnight sound check',{exact:true})).toBeFocused();
+  await expect(search).toHaveValue('cafe');
+  await expect(form.getByLabel('Booking title',{exact:true})).toHaveValue('Unsent Sunday room plan');
+  await expect(page.getByText('Overnight café sound check',{exact:true})).toBeFocused();
   expect(audit).toHaveLength(1);
+  await search.fill('not a room title');
+  await expect(page.getByText('No reservations match this search and status.',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Clear reservation search',exact:true}).click();
+  await expect(search).toBeFocused();
+  await search.fill('room-01');
+  await expect(page.getByText('Overnight café sound check',{exact:true})).toBeVisible();
   records=records.filter(record=>record.id!==blocker.id);
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
-  await page.getByRole('button',{name:'Approve Overnight sound check',exact:true}).click();
+  await page.getByRole('button',{name:'Approve Overnight café sound check',exact:true}).click();
   await expect(page.getByText('Approved; held',{exact:false})).toBeVisible();
-  expect(audit).toEqual([{kind:'resource_reservation',status:'requested',title:'Overnight sound check',data:{
+  expect(audit).toEqual([{kind:'resource_reservation',status:'requested',title:'Overnight café sound check',data:{
     resourceId:'room',date:'2027-12-05',setupStart:'22:30',useStart:'23:00',useEnd:'00:30',resetEnd:'01:00',
     useEndDate:'2027-12-06',resetDate:'2027-12-06'}},{status:'approved',expectedVersion:1}]);
 });

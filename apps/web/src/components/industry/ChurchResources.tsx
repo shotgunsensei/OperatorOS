@@ -18,6 +18,7 @@ const stageLabel={requested:'Awaiting review',approved:'Active holds',completed:
 const statusLabel:Record<string,string>={requested:'Requested; not held',approved:'Approved; held',rejected:'Rejected',
   cancelled:'Cancelled',completed:'Completed; released'};
 const val=(record:IndustryRecord,key:string)=>String(record.data[key]??'');
+const searchText=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').trim().toLowerCase();
 const optionName=(record:IndustryRecord)=>record.title+' · '+val(record,'code');
 type Props={
   tenantId:string; records:readonly IndustryRecord[]; today:string; canWrite:boolean; canManage:boolean; disabled:boolean;
@@ -27,7 +28,7 @@ type Props={
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<void>;
 };
 type ReservationWitness={id:string;version:number;status:'requested'|'approved';resourceId:string};
-type ConflictJump={tenantId:string;source:ReservationWitness;hold:ReservationWitness;date:string;filter:string;stage:string};
+type ConflictJump={tenantId:string;source:ReservationWitness;hold:ReservationWitness;date:string;filter:string;stage:string;query:string};
 type Decision={id:string;status:'retired'|'cancelled'|'completed'|'released'};
 
 type Alternative={id:string;title:string;code:string;status:'clear'|'unavailable';reason?:string};
@@ -221,6 +222,8 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const [date,setDate]=useState(today);
   const [filter,setFilter]=useState('');
   const [stage,setStage]=useState('');
+  const [query,setQuery]=useState('');
+  const searchInput=useRef<HTMLInputElement>(null);
   const [requestResource,setRequestResource]=useState('');
   const [draftDate,setDraftDate]=useState<string|null>(null);
   const [showResourceForm,setShowResourceForm]=useState(false);
@@ -243,7 +246,13 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const reservations=records.filter(record=>record.kind==='resource_reservation'&&val(record,'date')<=date&&
     (val(record,'resetDate')||val(record,'date'))>=date&&!(date!==val(record,'date')&&val(record,'resetDate')===date&&val(record,'resetEnd')==='00:00')&&
     (!filter||record.data.resourceId===filter)).sort((a,b)=>val(a,'setupStart').localeCompare(val(b,'setupStart'))||a.id.localeCompare(b.id));
-  const visibleReservationCount=stage?reservations.filter(record=>record.status===stage).length:reservations.length;
+  const search=searchText(query);
+  const searchedReservations=reservations.filter(record=>{
+    const resource=resources.find(item=>item.id===record.data.resourceId);
+    return !search||[record.title,resource?.title??'',resource?val(resource,'code'):'']
+      .some(value=>searchText(value).includes(search));
+  });
+  const visibleReservationCount=stage?searchedReservations.filter(record=>record.status===stage).length:searchedReservations.length;
   const canInspect=canWrite&&canManage&&!disabled&&getActiveTenantId()===tenantId;
   function exact(witness:ReservationWitness) {
     const matching=records.filter(record=>record.tenantId===tenantId&&record.id===witness.id);
@@ -261,21 +270,23 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
     const hold:ReservationWitness={id:conflict.id,version:conflict.version,status:'approved',resourceId:resource.id};
     const source:ReservationWitness={id:record.id,version:record.version,status:'requested',resourceId:resource.id};
     if(!exact(hold)||!exact(source))return;
-    setJump({tenantId,source,hold,date,filter,stage});
+    setJump({tenantId,source,hold,date,filter,stage,query});
+    setQuery('');
     setDecision(null);
     setDate(conflict.setupDate);setFilter(resource.id);setStage('approved');setFocusKey(hold.id+':'+hold.version);
   }
   function backToRequest() {
     if(!currentJump||getActiveTenantId()!==tenantId)return;
-    const {source,date,filter,stage}=currentJump;
+    const {source,date,filter,stage,query}=currentJump;
     setDecision(null);
-    setDate(date);setFilter(filter);setStage(stage);setJump(null);
+    setDate(date);setFilter(filter);setStage(stage);setQuery(query);setJump(null);
     setFocusKey(exact(source)?source.id+':'+source.version:'');
   }
   function revealRequest(setup:string) {
     clearJump();
     setDate(setup);
     setFilter('');
+    setQuery('');
     setStage(current=>current===''?'':'requested');
   }
   function addResource(event:FormEvent<HTMLFormElement>) {
@@ -342,6 +353,12 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
           {reservationStages.map(status=><option key={status} value={status}>{stageLabel[status]} ({reservations.filter(record=>record.status===status).length})</option>)}
         </select></label>
       </div>
+      <div style={row}>
+        <label>Find reservation <input type="search" value={query} ref={searchInput} maxLength={160}
+          placeholder="Booking, room or equipment code" onChange={event=>{clearJump();setQuery(event.target.value);}}/></label>
+        {query&&<button type="button" style={buttonStyles.secondary}
+          onClick={()=>{clearJump();setQuery('');searchInput.current?.focus();}}>Clear reservation search</button>}
+      </div>
       {currentJump&&<div style={row}>
         {!matchingHold&&<p role="status">The selected hold is no longer loaded as the same approved reservation.</p>}
         <button type="button" style={buttonStyles.secondary} onClick={backToRequest}>
@@ -361,9 +378,9 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
           </li>;
         })}</ul>
       </section>}
-      {reservations.length>0&&visibleReservationCount===0&&<p role="status">No reservations match this status.</p>}
+      {reservations.length>0&&visibleReservationCount===0&&<p role="status">{search?'No reservations match this search and status.':'No reservations match this status.'}</p>}
       {reservations.length===0 ? <p>No reservations for this date and resource filter.</p> : <ul>
-        {reservations.map(record=>{
+        {searchedReservations.map(record=>{
           const resource=resources.find(item=>item.id===record.data.resourceId);
           const affected=intersectingOutages(record,resource);
           const heldConflict=canInspect
