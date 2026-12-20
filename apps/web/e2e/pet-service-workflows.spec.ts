@@ -1942,9 +1942,14 @@ async function checkGraduation(page:Page,wrongWitness:boolean){
     await expect(page.getByRole('alert').filter({hasText:'The exact saved record could not be verified.'})).toBeVisible();
     await expect(reviewed.getByText(/Graduation approved/)).toHaveCount(0);
     await expect(reviewed.getByRole('button',{name:'Approve graduation',exact:true})).toBeDisabled();
-    await page.getByRole('button',{name:'Refresh',exact:true}).click();
-    await expect(desk.getByText('Class graduation review',{exact:true})).toBeVisible();
-    if(!await desk.evaluate(details=>(details as HTMLDetailsElement).open))await desk.getByText('Class graduation review',{exact:true}).click();
+    const observed=page.waitForResponse(response=>response.request().method()==='GET'&&
+      new URL(response.url()).pathname.endsWith('/pet-service-manager/industry-operations')&&response.ok());
+    await desk.getByRole('button',{name:'Refresh graduation evidence',exact:true}).click();
+    const refreshed=await (await observed).json();
+    expect(refreshed.records.find((record:Row)=>record.kind==='class_graduation'&&record.data.petId==='moss')).toMatchObject({
+      status:'approved',version:2,data:{goalVisitId:'measure'},
+    });
+    await expect(desk).toHaveJSProperty('open',true);
   }
   await expect(reviewed.getByText(/Graduation approved/)).toBeVisible();
   expect(records.filter(item=>item.kind==='class_graduation'&&item.status==='approved').map(item=>item.data.petId)).toEqual(['moss']);

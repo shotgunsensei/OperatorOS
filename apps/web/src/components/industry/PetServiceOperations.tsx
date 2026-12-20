@@ -807,7 +807,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetVisitDispatch ref={dispatchDesk} key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
       <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
-      <PetClassGraduationDesk store={store} ready={ready} canWrite={canWrite}/>
+      <PetClassGraduationDesk key={'graduation:'+tenantId} store={store} ready={ready} canWrite={canWrite}/>
       <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
       <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>

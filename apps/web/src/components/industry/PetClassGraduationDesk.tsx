@@ -32,6 +32,7 @@ const sameDecision=(review:RecordRow,saved:RecordRow,status:'approved'|'voided')
 
 export function PetClassGraduationDesk({store,ready,canWrite}:{store:Store;ready:boolean;canWrite:boolean}){
   const [pet,setPet]=useState('');
+  const [opened,setOpened]=useState(false);
   const [approval,setApproval]=useState<Store['records'][number]|null>(null);
   if(!store.canManage)return null;
   const series=store.records.filter(row=>row.kind==='class_series'&&row.status==='published');
@@ -47,9 +48,13 @@ export function PetClassGraduationDesk({store,ready,canWrite}:{store:Store;ready
       setPet('');
     }catch{}
   }
-  return <details aria-label="Private class graduation review" style={css.panel}>
+  return <details aria-label="Private class graduation review" style={css.panel} open={opened} onToggle={event=>setOpened(event.currentTarget.open)}>
     <summary>Class graduation review</summary>
     <p>Review completion of every issued session and one separately approved measurable goal for the same pet. A missed or cancelled session does not count. This is an internal record, not a customer certificate or message.</p>
+    {store.refreshRequired&&<div style={css.fields}>
+      <p role="status">Refresh graduation evidence before recording another decision. Refreshing does not repeat the save.</p>
+      <div><button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={store.reload}>Refresh graduation evidence</button></div>
+    </div>}
     {canWrite&&series.length>0&&pets.length>0&&<form aria-label="Review class graduation" style={css.fields} onSubmit={event=>void plan(event)}>
       <label style={css.field}>Graduation pet<select value={pet} onChange={event=>setPet(event.target.value)} required style={css.input}>
         <option value="">Choose a pet</option>{pets.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
