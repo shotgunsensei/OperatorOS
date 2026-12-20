@@ -324,7 +324,7 @@ test('390px manager sees oldest unassigned receipts without notes and routes the
   }
   if(path==='/'+returnedId+'/reviewer'&&method==='PUT'){
    expect(body).toEqual({expectedVersion:5,reviewerId:newReviewer});
-   assigned=true;return {status:200,body:{...returned,version:6}};
+   assigned=true;return {status:200,body:{...returned,version:6,reviewerId:newReviewer}};
   }
   return {status:404};
  },'entry');
@@ -363,6 +363,47 @@ test('390px manager sees oldest unassigned receipts without notes and routes the
  await expect(targeted).toHaveCount(0);
  await expect(rows).toHaveCount(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px manager needs the exact reviewer on assignment receipt or signed readback',async({page,context})=>{
+ const id=randomUUID(),reviewer=randomUUID(),otherReviewer=randomUUID();
+ const current={id,status:'received',version:1,reviewerId:null,update:null};
+ let writes=0,readbacks=0,assigned=false;
+ await page.setViewportSize({width:390,height:844});
+ await installBundle(context,({path,method,query,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:false,canRoute:true,canReview:false}};
+  if(path==='/routing-options')return {status:200,body:{units:[],residents:[],reviewers:[{id:reviewer,name:'Reviewer'}]}};
+  if(path==='/routing'&&query.get('attention')==='unassigned')return {status:200,body:assigned?[]:[current]};
+  if(path==='/routing'&&method==='GET'){
+   readbacks++;
+   return {status:200,body:[{...current,version:2,reviewerId:assigned?reviewer:otherReviewer}]};
+  }
+  if(path==='/'+id+'/reviewer'&&method==='PUT'){
+   expect(body).toEqual({expectedVersion:1,reviewerId:reviewer});
+   writes++;if(writes===2)assigned=true;
+   return {status:200,body:{...current,version:2,reviewerId:otherReviewer}};
+  }
+  return {status:404};
+ },'entry');
+ await openFixture(page);
+ const nav=page.getByRole('navigation',{name:'Property workspaces'});
+ await nav.getByRole('button',{name:'More property tools'}).click();
+ await nav.getByRole('button',{name:'Private case routing'}).click();
+ const row=page.getByRole('form',{name:'Private case '+id});
+ const picker=row.getByRole('combobox',{name:'Designated reviewer'});
+ const save=row.getByRole('button',{name:'Save reviewer assignment'});
+ await picker.selectOption(reviewer);await save.click();
+ await expect(page.getByRole('alert')).toContainText('exact reviewer assignment could not be confirmed');
+ await expect(picker).toHaveValue(reviewer);
+ await expect(save).toBeDisabled();
+ await expect(page.getByText('Reviewer assigned.',{exact:true})).toHaveCount(0);
+ expect([writes,readbacks]).toEqual([1,1]);
+ await page.getByRole('button',{name:'Refresh cases'}).click();
+ await expect(save).toBeEnabled();
+ await picker.selectOption(reviewer);await save.click();
+ await expect(page.getByText('Reviewer assigned.',{exact:true})).toBeVisible();
+ await expect(row).toHaveCount(0);
+ expect([writes,readbacks]).toEqual([2,2]);
 });
 
 test('390px resident filters receipt status without losing an open follow-up or issuing a new request',async({page,context})=>{

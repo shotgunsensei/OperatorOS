@@ -296,6 +296,7 @@ try {
       'e2e/permit-inspection-windows.spec.ts',
       'e2e/consignment-physical-handback.spec.ts',
       'e2e/property-private-exact-host.spec.ts',
+      'e2e/property-private-cases.spec.ts',
       'e2e/permit-submission-exact-host.spec.ts',
       'e2e/permit-submission-filing-receipt.spec.ts',
       'e2e/property-vendor-exact-host.spec.ts',

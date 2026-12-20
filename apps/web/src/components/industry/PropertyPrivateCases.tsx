@@ -96,6 +96,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [busy,setBusy]=useState(false);
   const [retryReady,setRetryReady]=useState(false);
   const [receiptStatus,setReceiptStatus]=useState<Status|'all'>('all');
+  const [routingNeedsRefresh,setRoutingNeedsRefresh]=useState(false);
   const [routingFilter,setRoutingFilter]=useState<'unassigned'|'all'>('unassigned');
   const [returnConfirmed,setReturnConfirmed]=useState(false);
   const [returnRetry,setReturnRetry]=useState<ReturnDraft|null>(null);
@@ -139,8 +140,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   },[load,run]);
 
   function refresh() {
-    setSelected(null);setThread(null);
-    void run(async signal=>{const next=await load(signal);if(!signal.aborted)setOverview(next);});
+    setSelected(null);setThread(null);setAnnouncement('');
+    void run(async signal=>{const next=await load(signal);if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}});
   }
   function submitReport(event?:FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -195,11 +196,51 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     });
   }
   function route(event:FormEvent<HTMLFormElement>,item:RouteItem) {
-    event.preventDefault();const user=text(new FormData(event.currentTarget),'reviewer')||null;
+    event.preventDefault();
+    if(routingNeedsRefresh)return;
+    const user=text(new FormData(event.currentTarget),'reviewer')||null;
+    const same=user===item.reviewerId;
+    const version=item.version+(same?0:1);
+    const exact=(row:Partial<RouteItem>|null|undefined)=>row?.id===item.id&&row.reviewerId===user&&
+      row.version===version&&row.status===item.status;
+    setAnnouncement('');
     void run(async signal=>{
-      await request<Receipt>(tenantId,reference(item.id)+'/reviewer',signal,'PUT',{expectedVersion:item.version,reviewerId:user});
+      let confirmed=false;
+      try{
+        const saved=await request<RouteItem>(tenantId,reference(item.id)+'/reviewer',signal,'PUT',{expectedVersion:item.version,reviewerId:user});
+        confirmed=exact(saved);
+      }catch(problem){
+        if(signal.aborted)return;
+        if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+          if([401,403,404].includes(problem.status))setOverview(null);
+          if(problem.status===409)setRoutingNeedsRefresh(true);
+          throw problem;
+        }
+      }
+      if(!confirmed){
+        try{
+          const rows=await request<RouteItem[]>(tenantId,'/routing',signal);
+          const matches=rows.filter(row=>row.id===item.id);
+          confirmed=matches.length===1&&exact(matches[0]);
+        }catch(problem){
+          if(signal.aborted)return;
+          if(problem instanceof CaseError&&[401,403,404].includes(problem.status)){
+            setOverview(null);
+            throw problem;
+          }
+        }
+      }
+      if(signal.aborted)return;
+      if(!confirmed){
+        setRoutingNeedsRefresh(true);
+        setError('The exact reviewer assignment could not be confirmed. Refresh cases before making another change.');
+        return;
+      }
+      // After exact confirmation, never leave the old actionable row on a failed reload.
+      setOverview(null);
+      setAnnouncement(same?(user?'Reviewer already assigned.':'Case already unassigned.'):user?'Reviewer assigned.':'Assignment removed.');
       const next=await load(signal);
-      if(!signal.aborted){setOverview(next);setAnnouncement(user?'Reviewer assigned.':'Assignment removed.');}
+      if(!signal.aborted){setOverview(next);setRoutingNeedsRefresh(false);}
     });
   }
   const threadPath=(id:string)=>reference(id)+'/follow-ups';
@@ -408,12 +449,12 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       {overview.routing?.map(row=><form key={row.id+':'+row.version} aria-label={'Private case '+row.id} style={card} onSubmit={event=>route(event,row)}>
         <strong style={wrap}>{row.id} · {statuses[row.status]}</strong>
         {row.receivedAt&&<small>Received <time dateTime={row.receivedAt}>{row.receivedAt.slice(0,10)}</time> UTC</small>}
-        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy}>
+        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy||routingNeedsRefresh}>
           <option value="">No reviewer</option>
           {row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
           {reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>
-        <button style={buttonStyles.primary} disabled={busy}>Save reviewer assignment</button>
+        <button style={buttonStyles.primary} disabled={busy||routingNeedsRefresh}>Save reviewer assignment</button>
       </form>)}
     </section></div>}
     {overview&&mode==='reviewer'&&<div style={split}>

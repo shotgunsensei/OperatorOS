@@ -122,6 +122,7 @@ if (code === 0) {
     'test/permit-private-closeout-routes.test.ts',
     'test/disposable/property-board-minutes-http.test.ts',
     'test/disposable/property-vendor-closeout-http.test.ts',
+    'test/disposable/property-cases-http.test.ts',
     'test/disposable/property-arc-http.test.ts',
     'test/disposable/property-issue-cure-http.test.ts',
     'test/disposable/property-board-followthrough-http.test.ts',
