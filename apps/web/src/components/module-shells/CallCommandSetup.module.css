@@ -35,3 +35,12 @@
 .checks li { display: flex; gap: 9px; align-items: center; }
 .checks svg { flex-shrink: 0; color: #5eead4; }
 @media(max-width:600px) { .search { grid-template-columns: 1fr; } .steps { grid-template-columns: 1fr; gap: 8px; margin-top: 18px; } .steps li { font-size: 13px; padding: 10px 12px; } .actions > * { flex: 1; } .number { align-items: center; } }
+
+.stepHeading {
+  scroll-margin-top: 6rem;
+}
+
+.stepHeading:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: 4px;
+}
