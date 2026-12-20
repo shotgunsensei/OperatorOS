@@ -113,9 +113,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [scan,setScan]=useState('');
   const scanInput=useRef<HTMLInputElement>(null);
   const receiveInput=useRef<HTMLInputElement>(null);
+  const consignorNameInput=useRef<HTMLInputElement>(null);
   const counterHeading=useRef<HTMLHeadingElement>(null);
   const phoneTools=useRef<HTMLButtonElement>(null);
-  const [counterFocus,setCounterFocus]=useState<'scan'|'receive'|null>(null);
+  const [counterFocus,setCounterFocus]=useState<'scan'|'receive'|'consignor'|null>(null);
   const [,setClock]=useState(0);
   useEffect(()=>{
     if(!ops.records.some(record=>record.kind==='stock_item'&&record.status==='held'))return;
@@ -149,7 +150,13 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [receiptLookup,setReceiptLookup]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
   useEffect(()=>{
-    if(tab!=='Inventory'||!counterFocus)return;
+    if(!counterFocus)return;
+    if(counterFocus==='consignor'){
+      if(tab==='Consignors')consignorNameInput.current?.focus();
+      setCounterFocus(null);
+      return;
+    }
+    if(tab!=='Inventory')return;
     const input=counterFocus==='scan'?scanInput.current:receiveInput.current;
     input?.focus();setCounterFocus(null);
   },[tab,counterFocus]);
@@ -377,6 +384,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         .cs-counter-desk .cs-counter-nav button { min-height:44px }
         .cs-counter-desk .cs-scan-row label { flex:1 1 100%;min-width:0 }
         .cs-counter-desk .cs-scan-row input { min-height:44px;width:100%;box-sizing:border-box }
+        .cs-counter-desk .cs-add-consignor input,.cs-counter-desk .cs-add-consignor button { min-height:44px;box-sizing:border-box }
       }
     `}</style>
     <header className="cs-counter-title" style={{...panel,borderLeft:'4px solid #d97706'}}>
@@ -543,7 +551,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {canWrite && <form style={panel} onSubmit={e=>void run(e,async form=>ops.create({kind:'stock_item',title:text(form,'name'),status:'received',data:{consignorId:text(form,'consignor'),sku:text(form,'sku'),askingPriceCents:amount(text(form,'price'),99_999_999,1),consignorShareBps:amount(text(form,'split'),10_000,0),saleCents:null,saleDate:null,settledDate:null,settlementReference:null}}).then(saved=>{setIntakeConsignor('');return saved;}))}>
           <h2 style={{margin:0}}>Receive an item</h2>
           <label style={field}>Consignor<select name="consignor" required value={intakeConsignor} onChange={event=>setIntakeConsignor(event.target.value)}><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
-          {!consignors.length && <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Consignors')}>Add your first consignor</button>}
+          {!consignors.length && <button type="button" style={buttonStyles.secondary} onClick={()=>{setFormError('');setTab('Consignors');setCounterFocus('consignor');}}>Add your first consignor</button>}
           <label style={field}>Item name<input ref={receiveInput} name="name" required minLength={2} maxLength={160}/></label>
           <label style={field}>SKU or tag number<input name="sku" required maxLength={48}/></label>
           <label style={field}>Asking price (USD)<input name="price" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?"/></label>
@@ -642,9 +650,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {!consignors.length && <p>No consignors are recorded.</p>}
         {consignors.map(c=><article key={c.id} style={panel}><strong>{c.title}</strong><span>{String(c.data.reference)}</span><small>{stock.filter(r=>r.data.consignorId===c.id).length} items · {unsettled.filter(r=>r.data.consignorId===c.id).length} sales awaiting settlement</small><button type="button" style={buttonStyles.secondary} onClick={()=>{setSettlementConsignor(c.id);setTab('Settlements');setFormError('');}}>Open settlements for {c.title}</button></article>)}
       </section>
-      {canWrite && <form style={panel} onSubmit={e=>void run(e,form=>ops.create({kind:'consignor',status:'active',title:text(form,'label'),data:{reference:text(form,'reference')}}))}>
+      {canWrite && <form className="cs-add-consignor" style={panel} onSubmit={e=>void run(e,form=>ops.create({kind:'consignor',status:'active',title:text(form,'label'),data:{reference:text(form,'reference')}}))}>
         <h2 style={{margin:0}}>Add a consignor</h2>
-        <label style={field}>Name or business<input required name="label" minLength={2} maxLength={160}/></label>
+        <label style={field}>Name or business<input ref={consignorNameInput} style={{scrollMarginBlock:104}} required name="label" minLength={2} maxLength={160}/></label>
         <label style={field}>Shop reference<input required name="reference" maxLength={80}/></label>
         <small>Use a shop reference, not a bank account or tax identifier.</small>
         <button disabled={!canEdit} style={buttonStyles.primary}>Save consignor</button>

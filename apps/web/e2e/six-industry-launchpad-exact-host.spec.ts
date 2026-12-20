@@ -136,6 +136,11 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
             await page.keyboard.press('Enter');
           }else await begin.click();
           const firstField=desk.getByRole('textbox',{name:field,exact:true});
+          if(slug==='consignment'){
+            await expect(firstField).toBeFocused();
+            await expect(firstField).toBeInViewport({ratio:1});
+            if(viewport.width===390)expect((await firstField.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+          }
           if(viewport.width===1440){
             await tabTo(page,firstField,slug+' '+field);
             await page.keyboard.type('Synthetic setup preview');
