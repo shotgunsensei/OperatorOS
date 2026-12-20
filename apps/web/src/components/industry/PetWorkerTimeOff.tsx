@@ -79,7 +79,7 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
   const assignments=store.records.filter(row=>row.kind==='service_booking'&&['booked','arrived'].includes(row.status));
   async function preview(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(reviewing||!ready)return;
+    if(reviewing||!ready||store.refreshRequired)return;
     const form=event.currentTarget,f=new FormData(form);
     const from=get(f,'from'),through=partial?from:get(f,'through'),fromTime=get(f,'fromTime'),throughTime=get(f,'throughTime');
     if(!exactDay(from)||!exactDay(through)||through<from){
@@ -88,10 +88,20 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
     if(partial&&(!Number.isFinite(minutes(fromTime))||!Number.isFinite(minutes(throughTime))||minutes(throughTime)<=minutes(fromTime))){
       setDateError('Available-again time must be after the unavailable start on the same day.');return;
     }
+    const worker=qualifying.find(row=>row.id===get(f,'qualification'));
+    if(!worker||typeof worker.data.workerId!=='string'||!worker.data.workerId){
+      setDateError('Choose a current qualified worker before reviewing.');return;
+    }
+    const intent={qualificationId:worker.id,from,through,privateReason:get(f,'reason'),
+      ...(partial?{fromTime,throughTime}:{})};
     setDateError('');setReviewing(true);
     try{
-      await store.create({kind:'worker_time_off',title:'Worker time off',status:'draft',data:{qualificationId:get(f,'qualification'),
-        from,through,privateReason:get(f,'reason'),...(partial?{fromTime,throughTime}:{})}});
+      await store.create({kind:'worker_time_off',title:'Worker time off',status:'draft',data:intent},saved=>
+        saved.kind==='worker_time_off'&&saved.status==='draft'&&saved.version===1&&saved.tenantId===worker.tenantId&&
+        !!saved.id&&!store.records.some(row=>row.id===saved.id)&&saved.data?.workerId===worker.data.workerId&&
+        saved.data.qualificationId===intent.qualificationId&&saved.data.from===from&&saved.data.through===through&&
+        saved.data.fromTime===intent.fromTime&&saved.data.throughTime===intent.throughTime&&saved.data.privateReason===intent.privateReason&&
+        !!reviewedSchedule(saved.data));
       setPartial(false);setFirstDay('');setLastDay('');
       form.reset();
     }catch{}finally{setReviewing(false);}
@@ -119,7 +129,7 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
       </>}
       <label style={css.label}>Private scheduling note<textarea name="reason" style={css.input} maxLength={300} required disabled={reviewing}/></label>
       {dateError&&<p role="alert">{dateError}</p>}
-      <div><button style={buttonStyles.primary} disabled={!ready||reviewing}>Review assigned visits</button></div>
+      <div><button style={buttonStyles.primary} disabled={!ready||store.refreshRequired||reviewing}>Review assigned visits</button></div>
     </form>}
     {!qualifying.length&&<p>Qualify a worker before reviewing their time off.</p>}
     {periods.length>0&&<div role="group" aria-label="Filter recorded time off" style={css.fields}>
@@ -171,9 +181,9 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
             :<p>No open conflicts in the currently loaded agenda. The server rechecks visits and confirmed class staffing before activation.</p>}
         </div>}
         {canWrite&&<div style={css.buttons}>
-          {period.status==='draft'&&<button type="button" style={buttonStyles.primary} disabled={!ready||!reviewed||activeAssignment.length>0}
+          {period.status==='draft'&&<button type="button" style={buttonStyles.primary} disabled={!ready||store.refreshRequired||!reviewed||activeAssignment.length>0}
             onClick={()=>void store.update(period,{status:'active'}).catch(()=>{})}>Activate time off</button>}
-          {period.status!=='withdrawn'&&<button type="button" style={buttonStyles.secondary} disabled={!ready}
+          {period.status!=='withdrawn'&&<button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired}
             onClick={()=>void store.update(period,{status:'withdrawn'}).catch(()=>{})}>Withdraw time off</button>}
         </div>}
       </article>;

@@ -24,6 +24,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'permit-project-site-search', file: 'industry-operations-component.spec.ts', title: '390px Permit desk finds an exact project by site without changing the current job' }),
   Object.freeze({ id: 'permit-proof-return', file: 'permit-inspection-proof-return-exact-host.spec.ts', title: 'signed Permit worker replaces returned exact inspection proof while authority history is preserved' }),
   Object.freeze({ id: 'pet-care-handoff', file: 'pet-care-correction-exact-host.spec.ts', title: 'Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report' }),
+  Object.freeze({ id: 'pet-time-off-exact-draft', file: 'pet-service-workflows.spec.ts', title: 'Pet phone withholds a time-off draft returned for a different worker' }),
   Object.freeze({ id: 'pet-agenda-date-navigation', file: 'pet-service-workflows.spec.ts', title: 'Pet agenda filters same-name workers and next dates by exact assigned account on a phone' }),
   Object.freeze({ id: 'pet-agenda-seven-days', file: 'pet-service-workflows.spec.ts', title: 'Pet agenda shows seven selected calendar days without mixing workers on a phone' }),
   Object.freeze({ id: 'pet-cancellation-review', file: 'pet-service-workflows.spec.ts', title: 'Pet phone reviews and cancels only the exact booked visit without changing the weekly series' }),
@@ -63,7 +64,7 @@ export const industryNativeProofGroups = Object.freeze([
     'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'church-saved-location-schedule', 'consignment-clerk-return', 'consignment-current-holds', 'consignment-checkout-exact-basket', 'consignment-checkout-release', 'consignment-bin-movement-history', 'consignment-archive-close-picker', 'consignment-drawer-exact-source-page', 'consignment-pickup-attestation', 'consignment-pickup-verified-recovery', 'consignment-pickup-unverified-recovery', 'food-receipt-export-validation', 'shared-sign-in',
   ]) }),
   Object.freeze({ id: 'inspection-care-property', authentications: 8, ids: Object.freeze([
-    'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'pet-cancellation-review', 'pet-first-visit', 'pet-first-visit-household-choice', 'pet-time-snapshot-exact-intent', 'pet-graduation-approval-receipt', 'pet-package-credit-ledger-filter',
+    'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-time-off-exact-draft', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'pet-cancellation-review', 'pet-first-visit', 'pet-first-visit-household-choice', 'pet-time-snapshot-exact-intent', 'pet-graduation-approval-receipt', 'pet-package-credit-ledger-filter',
   ]) }),
   // The ordinary full-browser sequence consumes the shared persisted login
   // budget. These two-actor proofs share a separate disposable database;
