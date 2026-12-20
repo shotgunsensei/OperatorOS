@@ -1117,6 +1117,17 @@ test('pet time-off review states the confirmed class to resolve on a phone',asyn
   const worker=desk.getByLabel('Filter time off by worker');
   const state=desk.getByLabel('Filter time off by status');
   await expect(worker).toBeVisible({timeout:3000});
+  const date=desk.getByLabel('Filter time off by appointment day');
+  await desk.getByLabel('Private scheduling note').fill('Keep this new request draft.');
+  await date.fill('2027-06-13');
+  await expect(desk.getByRole('article',{name:'Synthetic sitter time off'})).toBeVisible();
+  await expect(desk.getByRole('article',{name:'Synthetic trainer time off'})).toHaveCount(0);
+  await date.fill('2027-06-14');
+  await expect(desk.getByText('No time-off records match these filters.')).toBeVisible();
+  await desk.getByRole('button',{name:'Clear time-off day'}).click();
+  await expect(date).toBeFocused();
+  await expect(date).toHaveValue('');
+  await expect(desk.getByLabel('Private scheduling note')).toHaveValue('Keep this new request draft.');
   await state.selectOption('active');
   await expect(desk.getByText('Showing 1 of 2 time-off records.')).toBeVisible();
   await expect(desk.getByRole('article',{name:'Synthetic trainer time off'})).toHaveCount(0);
