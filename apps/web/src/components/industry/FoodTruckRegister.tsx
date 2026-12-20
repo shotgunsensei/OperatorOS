@@ -866,6 +866,14 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
   const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
+  const lastDraftLine=cart.at(-1);
+  function removeLastDraftLine(){
+    if(!composing||busy||operation.current||choice||saveAttempt||!lastDraftLine)return;
+    if(cart.length===1){setCashTip('');setDraftMenuId(null);}
+    setCart(current=>current.at(-1)===lastDraftLine?current.slice(0,-1):current);
+    setQuickPickStatus(lastDraftLine.label+' removed from the ticket draft.');
+    searchBox.current?.focus();
+  }
   const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
   function startItem(item:FoodRegisterItem,source:'tile'|'keyboard'|'repeat'){
     if(!menu||!composing||busy||operation.current||choice||saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50)return;
@@ -961,6 +969,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         aria-describedby={keypadEnabled?quickPickHint:undefined} onKeyDown={pickFromKeyboard}
         onChange={e=>{setSearch(e.target.value);setQuickPickStatus('');}}/></label>
       {keypadEnabled&&<p id={quickPickHint} style={{margin:0}}>With a keyboard, type a quick pick number or letter here and press Enter.</p>}
+      {lastDraftLine&&<div style={row}>
+        <button type="button" style={{...button,minHeight:44}} disabled={busy||!!choice||!!saveAttempt}
+          onClick={removeLastDraftLine}>Remove last added line</button>
+        <span>{lastDraftLine.line.quantity} × {lastDraftLine.label}</span>
+      </div>}
       {quickPickStatus&&<p role="status" style={{margin:0}}>{quickPickStatus}</p>}
       {availableOnly&&<p style={{margin:0}}>Hides items marked sold out. It doesn’t change your ticket.</p>}
       {!sorted.length&&<div style={{display:'grid',gap:8,justifyItems:'start'}}>

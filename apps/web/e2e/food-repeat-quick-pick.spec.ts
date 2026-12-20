@@ -85,6 +85,19 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(quick).toHaveValue('wrap');
   await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(2);
   await expect(repeat).toHaveCount(1);
+  const removeLast=page.getByRole('button',{name:'Remove last added line',exact:true});
+  expect((await removeLast.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+  await draft.getByLabel('Ticket note').fill('Use the pickup window.');
+  await removeLast.tap();
+  await expect(quick).toBeFocused();
+  await expect(quick).toHaveValue('wrap');
+  await expect(page.getByText('Sweet tea removed from the ticket draft.')).toBeVisible();
+  await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(1);
+  await expect(draft.getByLabel('Ticket note')).toHaveValue('Use the pickup window.');
+  expect(held).toBeUndefined();
+  await draft.getByLabel('Ticket note').fill('');
+  await repeat.click();
+  await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(2);
   await page.screenshot({path:test.info().outputPath('draft-repeat-390px.png')});
   await quick.fill('wrap');
   const wrapTile=menuTiles.getByRole('button',{name:/Quick pick 8.*Wrap/});
@@ -98,6 +111,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(draft.getByRole('button',{name:'Hold ticket',exact:true})).toBeDisabled({timeout:2000});
   await expect(wrapTile).toBeDisabled();
   await expect(repeat).toBeDisabled();
+  await expect(removeLast).toBeDisabled();
   expect(held).toBeUndefined();
   const add=page.getByRole('button',{name:'Add to ticket',exact:true});
   await expect(add).toBeDisabled();
@@ -156,6 +170,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(repeat).toBeEnabled();
   await draft.getByRole('button',{name:'Hold ticket',exact:true}).click();
   await expect(page.getByRole('button',{name:'Resume Sweet tea · $10.00'})).toBeVisible();
+  await expect(removeLast).toHaveCount(0);
   expect(held).toEqual({expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:['tea','tea','wrap'].map(itemId=>({
     itemId,variantId:'regular',quantity:itemId==='wrap'?3:1,modifierIds:itemId==='wrap'?['beans']:[],
   }))});
