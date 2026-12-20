@@ -225,7 +225,7 @@ test('390px manager filters duplicate issue names by exact unit and stage withou
  const archived={...next,id:randomUUID(),status:'reviewed'};
  const other={...next,id:randomUUID(),title:'Check exterior lighting'};
  const records=[first,next,archived,other],opened:string[]=[];
- let requests=0;
+ let requests=0,mismatch:'unit'|'version'|null='unit';
  await installBundle(context,({path,method,headers})=>{
   requests++;
   expect(headers['x-tenant-id']).toBe(tenantId);
@@ -234,7 +234,9 @@ test('390px manager filters duplicate issue names by exact unit and stage withou
   if(path==='')return {status:200,body:{issues:records}};
   opened.push(path);
   const current=records.find(row=>path==='/'+row.id);
-  return current?{status:200,body:{current,canRoute:false,canAdd:true,canResolve:false}}:{status:404};
+  const received=current?.id===next.id&&mismatch?
+    {...current,...(mismatch==='unit'?{unitId:first.unitId}:{revision:1}),summary:'Unrelated private observation'}:current;
+  return received?{status:200,body:{current:received,canRoute:false,canAdd:true,canResolve:false}}:{status:404};
  });
  await openFixture(page);
  const select=page.getByRole('combobox',{name:'Open existing issue',exact:true});
@@ -257,9 +259,18 @@ test('390px manager filters duplicate issue names by exact unit and stage withou
  await expect(page.getByText('No loaded issues match these filters.')).toBeVisible();
  await page.getByLabel('Find issues by title').fill('patio');
  await select.selectOption(next.id);
+ await expect(page.getByRole('alert')).toContainText('The issue timeline did not match the selected unit or version.');
+ await expect(page.getByRole('region',{name:'Selected issue timeline'})).toHaveCount(0);
+ await expect(page.getByText('Unrelated private observation')).toHaveCount(0);
+ mismatch='version';
+ await select.selectOption(next.id);
+ await expect(page.getByRole('alert')).toContainText('The issue timeline did not match the selected unit or version.');
+ await expect(page.getByRole('region',{name:'Selected issue timeline'})).toHaveCount(0);
+ mismatch=null;
+ await select.selectOption(next.id);
  await expect(page.getByRole('region',{name:'Selected issue timeline'})).toBeVisible();
- expect(opened).toEqual(['/'+first.id,'/'+next.id]);
- expect(requests).toBe(4);
+ expect(opened).toEqual(['/'+first.id,'/'+next.id,'/'+next.id,'/'+next.id]);
+ expect(requests).toBe(6);
 });
 
 test('390px issue desk verifies the saved exact evidence without another submission',async({page,context})=>{
