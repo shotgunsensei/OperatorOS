@@ -460,6 +460,7 @@ async function movementReasonDigest(id:string,reason:string) {
 }
 
 const heldIdPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const heldSearchText=(text:string)=>text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 const heldTicketCode=(id:string)=>heldIdPattern.test(id)?id.slice(-6).toUpperCase():null;
 function findHeldTickets(orders:FoodRegisterOrder[],input:string){
   const query=input.trim().toLowerCase();
@@ -473,12 +474,19 @@ function findHeldTickets(orders:FoodRegisterOrder[],input:string){
     if(matches.length>1)return {matches:[],notice:'This reference matches more than one held ticket. Use the full reference or an item name.'};
     return {matches,notice:''};
   }
-  return {matches:orders.filter(order=>order.quote.lines.some(line=>typeof line?.name==='string'&&line.name.toLowerCase().includes(query))),notice:''};
+  const terms=heldSearchText(query).split(/\s+/u).filter(Boolean);
+  return {matches:orders.filter(order=>order.quote.lines.some(line=>{
+    if(typeof line?.name!=='string')return false;
+    const labels=[line.name,line.variantName,...(Array.isArray(line.modifiers)?line.modifiers.map(modifier=>modifier?.name):[])];
+    const text=heldSearchText(labels.filter(value=>typeof value==='string').join(' '));
+    return terms.every(term=>text.includes(term));
+  })),notice:''};
 }
 
 function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable}:{tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean}) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
   const [heldQuery,setHeldQuery]=useState('');
+  const heldSearch=useRef<HTMLInputElement>(null);
   const [heldRead,setHeldRead]=useState<'loading'|'current'|'unavailable'>('loading');
   const pendingLoaded=heldRead==='current';
   const heldLookup=findHeldTickets(orders,heldQuery);
@@ -660,7 +668,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     resumeRequest.current=controller;
     const currentRequest=()=>!controller.signal.aborted&&resumeRequest.current===controller;
     void run(async()=>{
-      let current:FoodRegisterOrder;
+      let current:Awaited<ReturnType<typeof api.order>>;
       try{current=await api.order(tenant,drawer.id,selection.id,controller.signal);}
       catch(error){
         if(!currentRequest())return;
@@ -672,8 +680,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         throw error;
       }
       if(!currentRequest())return;
-      if(current.id!==selection.id||!Number.isSafeInteger(current.version)||current.version<selection.version||
-        !Number.isSafeInteger(current.remainingCents)||current.remainingCents<0)
+      if(!current||current.id!==selection.id||current.stationId!==stationId||current.drawerId!==drawer.id||
+        !Number.isSafeInteger(current.version)||current.version<selection.version||
+        !Number.isSafeInteger(current.remainingCents)||current.remainingCents<0||!Array.isArray(current.quote?.lines))
         throw new Error('Could not verify this exact held ticket. Refresh before taking cash.');
       if(current.voidedAt||current.remainingCents===0){
         setOrders(value=>value.filter(item=>item.id!==selection.id));
@@ -1019,11 +1028,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {heldRead==='unavailable'&&<p role="alert">Could not verify this drawer’s held tickets.</p>}
       {pendingLoaded&&!orders.length&&<p>No held tickets.</p>}
       {pendingLoaded&&orders.length>0&&<>
-        <label>Find held ticket<input type="search" style={input} value={heldQuery} maxLength={100}
-          placeholder="Item name or #ticket code" autoCapitalize="none" autoComplete="off" spellCheck={false} enterKeyHint="search"
+        <label>Find held ticket<input ref={heldSearch} type="search" style={input} value={heldQuery} maxLength={100}
+          placeholder="Item, size, add-on or #code" autoCapitalize="none" autoComplete="off" spellCheck={false} enterKeyHint="search"
           onChange={event=>setHeldQuery(event.currentTarget.value)}/></label>
         {heldQuery&&<div style={row}>
-          <button type="button" style={button} onClick={()=>setHeldQuery('')}>Clear held ticket search</button>
+          <button type="button" style={button} onClick={()=>{setHeldQuery('');heldSearch.current?.focus();}}>Clear held ticket search</button>
           <p aria-live="polite">{heldLookup.notice||(!heldLookup.matches.length?'No held ticket matches this search.':
             'Showing '+heldLookup.matches.length+' of '+orders.length+' held tickets.')}</p>
         </div>}

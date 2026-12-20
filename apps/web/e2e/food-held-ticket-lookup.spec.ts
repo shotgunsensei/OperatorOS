@@ -7,11 +7,11 @@ test('390px held ticket lookup searches the complete drawer and never resumes fr
   const tenant='synthetic-held-search',station='station',drawer='drawer';
   const ordersPath='/api/modules/food-truck-ops/register/drawers/'+drawer+'/orders';
   const order=(id:string,...names:string[])=>({id,stationId:station,drawerId:drawer,menuId:'menu',channel:'walk-up',
-    voidedAt:null,remainingCents:475,version:1,quote:{lines:names.map(name=>({name}))}});
+    voidedAt:null,remainingCents:475,version:1,quote:{lines:names.map(name=>({name,...(name==='Apple sip'?{variantName:'Grande',modifiers:[{name:'Café shot',cents:100}]}:{})}))}});
   const first=order('00000001-1111-4111-8111-abcdefab1234','Synthetic soup','Apple sip');
   const second=order('00000002-1111-4111-8111-abcdefab1234','Iced tea');
   const third=order('00000003-1111-4111-8111-abcdefab5678','Synthetic wrap');
-  const requests:string[]=[];let heldReads=0,fail=false;
+  const requests:string[]=[];let heldReads=0,resumeReads=0,fail=false;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Register from './src/components/industry/FoodTruckRegister';
@@ -27,7 +27,10 @@ test('390px held ticket lookup searches the complete drawer and never resumes fr
     const prefix='/api/modules/food-truck-ops/register/';
     if(url.pathname===prefix+'stations')return route.fulfill({json:{stations:[{id:station,label:'Test truck',assignedToYou:true,activeDrawer:{id:drawer,floatCents:1000}}],nextCursor:null}});
     if(url.pathname===prefix+'stations/'+station+'/menus/active')return route.fulfill({json:{id:'menu',availability:[],definition:{label:'Test menu',items:[],favoriteItemIds:[]}}});
-    if(url.pathname===ordersPath+'/'+third.id)return route.fulfill({json:{...third,remainingCents:0,version:2}});
+    if(url.pathname===ordersPath+'/'+third.id){
+      resumeReads++;
+      return route.fulfill({json:resumeReads===1?{...third,drawerId:'unrelated-drawer'}:{...third,remainingCents:0,version:2}});
+    }
     if(url.pathname===ordersPath){
       heldReads++;
       if(fail)return route.fulfill({status:503,json:{error:'Unavailable'}});
@@ -43,6 +46,13 @@ test('390px held ticket lookup searches the complete drawer and never resumes fr
   const initial=[...requests];
   await find.fill('Apple sip');await expect(held.getByRole('button',{name:/Resume Synthetic soup/})).toBeVisible();
   await expect(held.getByRole('button',{name:/Resume /})).toHaveCount(1);
+  await find.fill('grande cafe apple');
+  await expect(held.getByRole('button',{name:/Resume Synthetic soup/})).toBeVisible();
+  await find.fill('soup cafe');
+  await expect(held.getByText('No held ticket matches this search.')).toBeVisible();
+  await held.getByRole('button',{name:'Clear held ticket search'}).click();
+  await expect(find).toBeFocused();
+  await expect(held.getByRole('button',{name:/Resume /})).toHaveCount(3);
   await find.fill('#AB1234');await expect(held.getByText(/matches more than one held ticket/)).toBeVisible();
   await expect(held.getByRole('button',{name:/Resume /})).toHaveCount(0);
   await expect(close).toBeDisabled();
@@ -56,9 +66,12 @@ test('390px held ticket lookup searches the complete drawer and never resumes fr
   expect(requests).toEqual(initial);expect(heldReads).toBe(2);
   await find.fill('#ab5678');
   await held.getByRole('button',{name:/Resume Synthetic wrap/}).click();
+  await expect(page.getByText(/Could not verify this exact held ticket/)).toBeVisible();
+  await expect(page.getByLabel('Cash received')).toHaveCount(0);
+  await held.getByRole('button',{name:/Resume Synthetic wrap/}).click();
   await expect(page.getByText('This ticket is no longer payable. No cash was recorded.',{exact:true})).toBeVisible();
   await expect(held.getByRole('button',{name:/Resume /})).toHaveCount(0);
-  expect(requests).toEqual([...initial,'GET '+ordersPath+'/'+third.id]);
+  expect(requests).toEqual([...initial,'GET '+ordersPath+'/'+third.id,'GET '+ordersPath+'/'+third.id]);
   await expect(close).toBeDisabled();
 
   fail=true;
