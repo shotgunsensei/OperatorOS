@@ -36,31 +36,34 @@ export default function OutCallShell({ routePath }: OutCallShellProps) {
     ? moduleAccessLevel === 'user' || moduleAccessLevel === 'manager'
     : Boolean(activeRole)));
   const roleLabel = platformAdmin ? 'Platform administrator' : !canWriteModule ? 'Read-only access' : activeRole === 'owner' ? 'Organization owner' : activeRole === 'admin' ? 'Organization administrator' : 'OutCall user';
-  return <ModuleApplicationShell
-    moduleId="outcall"
-    moduleName="OutCall"
-    theme={OUTCALL_THEME}
-    currentPath={hrefFor(route.canonicalPath)}
-    navigation={navigation}
-    brand={<Link href={hrefFor('/')} className="outcall-brand"><span><PhoneCall size={20}/></span><strong>OutCall</strong></Link>}
-    organization={{ label: 'Organization', value: activeTenant?.name ?? (tenantId ? 'Selected organization' : 'No organization selected'), testId: 'outcall-tenant-badge' }}
-    accessContext={{ label: 'Access', value: roleLabel, testId: 'outcall-role-badge' }}
-    utilityActions={[
-      { label: 'My Apps', href: DEFAULT_OPERATOROS_NAVIGATION_URLS.appsUrl, icon: Grid2X2, testId: 'outcall-return-command-center' },
-      { label: 'Profile', href: DEFAULT_OPERATOROS_NAVIGATION_URLS.profileUrl, icon: UserRound, testId: 'outcall-profile' },
-      { label: 'Help', href: buildOperatorOSHelpUrl({ module: 'outcall', page: route.canonicalPath }), icon: LifeBuoy, testId: 'outcall-help' },
-    ]}
-    page={{ eyebrow: route.eyebrow, title: route.title, subtitle: route.subtitle, actions: route.area === 'compliance' ? null : <Link className="outcall-action" href={hrefFor('/compliance')}><ShieldCheck size={15}/>Safety and privacy</Link>, detailLabel: route.recordId }}
-    state={authLoading || tenantLoading ? 'loading' : !tenantId ? 'empty' : 'ready'}
-    stateMessage={!tenantId ? 'Choose an organization in My Apps before opening its OutCall workspace.' : undefined}
-    pageHeaderTestId="outcall-module-header"
-    mobileNavigation="drawer"
-    testId="outcall-module-shell"
-    dataAttributes={{ 'data-outcall-route': route.area }}
-  >
+  return <>
+    {/* Shell geometry must not wait for the ready-only workspace slot. */}
     <style>{routeCss}</style>
-    {tenantId && <OutCallWorkspace key={`${tenantId}-${route.area}-${route.recordId ?? ''}`} view={route.area} recordId={route.recordId} hrefFor={hrefFor} canWrite={canWriteModule}/>}
-  </ModuleApplicationShell>;
+    <ModuleApplicationShell
+      moduleId="outcall"
+      moduleName="OutCall"
+      theme={OUTCALL_THEME}
+      currentPath={hrefFor(route.canonicalPath)}
+      navigation={navigation}
+      brand={<Link href={hrefFor('/')} className="outcall-brand"><span><PhoneCall size={20}/></span><strong>OutCall</strong></Link>}
+      organization={{ label: 'Organization', value: activeTenant?.name ?? (tenantId ? 'Selected organization' : 'No organization selected'), testId: 'outcall-tenant-badge' }}
+      accessContext={{ label: 'Access', value: roleLabel, testId: 'outcall-role-badge' }}
+      utilityActions={[
+        { label: 'My Apps', href: DEFAULT_OPERATOROS_NAVIGATION_URLS.appsUrl, icon: Grid2X2, testId: 'outcall-return-command-center' },
+        { label: 'Profile', href: DEFAULT_OPERATOROS_NAVIGATION_URLS.profileUrl, icon: UserRound, testId: 'outcall-profile' },
+        { label: 'Help', href: buildOperatorOSHelpUrl({ module: 'outcall', page: route.canonicalPath }), icon: LifeBuoy, testId: 'outcall-help' },
+      ]}
+      page={{ eyebrow: route.eyebrow, title: route.title, subtitle: route.subtitle, actions: route.area === 'compliance' ? null : <Link className="outcall-action" href={hrefFor('/compliance')}><ShieldCheck size={15}/>Safety and privacy</Link>, detailLabel: route.recordId }}
+      state={authLoading || tenantLoading ? 'loading' : !tenantId ? 'empty' : 'ready'}
+      stateMessage={!tenantId ? 'Choose an organization in My Apps before opening its OutCall workspace.' : undefined}
+      pageHeaderTestId="outcall-module-header"
+      mobileNavigation="drawer"
+      testId="outcall-module-shell"
+      dataAttributes={{ 'data-outcall-route': route.area }}
+    >
+      {tenantId && <OutCallWorkspace key={`${tenantId}-${route.area}-${route.recordId ?? ''}`} view={route.area} recordId={route.recordId} hrefFor={hrefFor} canWrite={canWriteModule}/>}
+    </ModuleApplicationShell>
+  </>;
 }
 
 const routeCss = `

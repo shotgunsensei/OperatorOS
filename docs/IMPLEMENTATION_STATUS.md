@@ -1,3 +1,8 @@
+## 2026-12-19 - Stabilize OutCall shell geometry before workspace readiness
+
+- The hosted #606 browser gate observed mobile CLS 0.19084 during the auth/tenant transition. OutCall route styles were inside the shell's ready-only content, so the initial mobile breadcrumb min-width consumed 192 px before the styles shrank the breadcrumb and moved an entire row. Load the existing scoped stylesheet alongside the shell before that transition. No route, access, content, screenshots, quality thresholds, or shared shell CSS changes.
+- The focused structure regression failed against the old rendering and passed with styles present before the shell. Scoped ESLint, web TypeScript, static visual checks and four native proof contracts passed locally. Timing and screenshots still need the exact hosted check; this is not a verified live fix.
+
 ## 2026-12-19 - Verify Food Truck item evidence belongs to the selected stop
 
 - FT-16: The authorized stop item-trace and receipt evidence reads return the scoped stop ID. The manager desk compares it to the selected stop before showing any amounts or receipts, even when the station, menu and item are the same. It keeps contribution hidden outside a reviewed stop and offers a fresh read after any mismatch. Release the additive API and its web reader together. No new roles, data, mutations or schema.
