@@ -105,8 +105,11 @@ test('signed mixed deadline desk preserves exact triage, denies staff and demote
       expectedCorrectionVersion:inspection.c.version,instruction:'Confirm the assigned correction coordination.'};
     expectStatus(await call(staff,'POST',handoff,dispatch),404);
     expectStatus(await call(owner,'POST',handoff,{...dispatch,expectedCorrectionVersion:inspection.c.version+1}),409);
-    const task=expectStatus(await call(owner,'POST',handoff,dispatch),201).task;
-    assert.equal(expectStatus(await call(owner,'POST',handoff,dispatch),200).task.id,task.id);
+    const created=expectStatus(await call(owner,'POST',handoff,dispatch),201);
+    const task=created.task;
+    assert.deepEqual({requestId:created.requestId,reviewId:created.reviewId,sourceSha256:created.sourceSha256},
+      {requestId:dispatch.requestId,reviewId:dispatch.reviewId,sourceSha256:dispatch.expectedSha256});
+    assert.deepEqual(expectStatus(await call(owner,'POST',handoff,dispatch),200),{...created,replayed:true});
     assert.equal(task.status,'assigned');
     assert.deepEqual(expectStatus(await call(unassigned,'GET',inbox),200).tasks,[]);
     assert.deepEqual(expectStatus(await call(other,'GET',inbox),200).tasks,[]);

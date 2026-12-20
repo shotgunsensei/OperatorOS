@@ -181,7 +181,8 @@ export function registerConstructionDeadlineCollisions(app:FastifyInstance,manag
         const [retry]=await tx.select().from(items).where(and(followScope(tenantId),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
         if(retry){
           if(retry.createdByUserId!==actorId||retry.data.inputSha256!==key)throw new Conflict('This request already recorded a different handoff.');
-          return {task:followView(retry,await exactCurrent(tx,tenantId,retry)),replayed:true};
+          return {task:followView(retry,await exactCurrent(tx,tenantId,retry)),requestId:retry.data.requestId,
+            reviewId:retry.data.reviewId,sourceSha256:retry.data.sourceSha256,replayed:true};
         }
         const [group]=await source(tx,tenantId,{due});
         const [currentReview]=await getReviews(tx,tenantId,{exact:due});
@@ -202,7 +203,8 @@ export function registerConstructionDeadlineCollisions(app:FastifyInstance,manag
             reviewId:c.reviewId,assigneeId,sourceSha256:group.sha256,instruction:c.instruction,requestId:c.requestId,inputSha256:key}}).returning();
         await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:followType,entityId:saved.id,
           action:'permit_deadline_follow_through_assigned',metadata:{projectId:target.projectId,correctionId:c.correctionId,version:saved.version}});
-        return {task:followView(saved,true),replayed:false};
+        return {task:followView(saved,true),requestId:saved.data.requestId,reviewId:saved.data.reviewId,
+          sourceSha256:saved.data.sourceSha256,replayed:false};
       });
       return result?reply.code(result.replayed?200:201).send(result):missing(reply);
     }catch(e){return guarded(reply,e);}
