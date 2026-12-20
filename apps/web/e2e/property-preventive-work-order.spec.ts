@@ -488,3 +488,49 @@ for(const scenario of ['lost','wrong-unit','archive-failed'])test('390px next pr
  await expect(page.getByRole('button',{name:'Record one internal work order'})).toHaveCount(0);
  expect(writes).toBe(1);expect(reads).toBe(2);
 });
+
+test('390px filters loaded maintenance work by property and title without losing the open assignment',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const otherUnit=randomUUID(), eastWork=randomUUID(), westWork=randomUUID();
+  const updatedAt='2026-02-10T00:00:00.000Z';
+  const baseRow={tenantId,version:1,updatedAt};
+  let reads=0,writes=0;
+  await installBundle(context,({path,method})=>{
+    if(path!=='/native')return {status:404};
+    if(method!=='GET'){writes++;return {status:409};}
+    reads++;
+    return {status:200,body:{capabilities:{manager:true},records:[
+      {...baseRow,id:unitId,kind:'unit',status:'active',title:'East',data:{propertyName:'Cedar East',unitCode:'101'}},
+      {...baseRow,id:otherUnit,kind:'unit',status:'active',title:'West',data:{propertyName:'Cedar West',unitCode:'101'}},
+      {...baseRow,id:eastWork,kind:'maintenance',status:'reported',title:'Valve leak',
+        data:{unitId,category:'plumbing',priority:'urgent',dueDate:'2026-02-10',description:'Synthetic east issue'}},
+      {...baseRow,id:westWork,kind:'maintenance',status:'reported',title:'Valve leak',
+        data:{unitId:otherUnit,category:'plumbing',priority:'standard',dueDate:'2026-02-10',description:'Do not index this note'}},
+    ]}};
+  },true);
+  await page.goto(origin+'/portal');
+  const queue=page.getByRole('region',{name:'Maintenance due queue'});
+  const input=queue.getByRole('searchbox',{name:'Find open work orders'});
+  const open=queue.getByRole('button',{name:/Open work order.*Valve leak/});
+  await expect(open).toHaveCount(2);
+  await input.fill('eaST valve');
+  await expect(open).toHaveCount(1);
+  await open.click();
+  const details=page.getByRole('region',{name:'Work order details'});
+  await expect(details).toContainText('Cedar East');
+  const assignee=details.locator('input[name="assignee"]');
+  await assignee.fill('Unsent assignment');
+  await input.fill('west valve');
+  await expect(open).toHaveCount(1);
+  await expect(queue).toContainText('Cedar West');
+  await expect(details).toContainText('Cedar East');
+  await expect(assignee).toHaveValue('Unsent assignment');
+  await input.fill('Do not index this note');
+  await expect(queue.getByRole('status')).toHaveText('No open work orders match these filters.');
+  await queue.getByRole('button',{name:'Clear work order search'}).click();
+  await expect(input).toBeFocused();
+  await expect(open).toHaveCount(2);
+  await expect(assignee).toHaveValue('Unsent assignment');
+  expect(reads).toBe(1);
+  expect(writes).toBe(0);
+});

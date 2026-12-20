@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
@@ -29,6 +29,8 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   const [mode,setMode]=useState<Mode>('Work orders');
   const [filter,setFilter]=useState('all');
   const [unitFilter,setUnitFilter]=useState('all');
+  const [workSearch,setWorkSearch]=useState('');
+  const workSearchInput=useRef<HTMLInputElement>(null);
   const [selected,setSelected]=useState('');
   const [reviewTarget,setReviewTarget]=useState<{tenantId:string;id:string;unitId:string;version:number}|null>(null);
   const [reviewUnavailable,setReviewUnavailable]=useState(false);
@@ -39,7 +41,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     if(!dueTarget||ops.loading)return;
     setDueTarget(null);
     if(dueTarget!==tenantId||getActiveTenantId()!==tenantId||ops.error||ops.refreshRequired)return;
-    setSelected('');setFormError('');setUnitFilter('all');setFilter('due');setMode('Work orders');setFocusDue(true);
+    setSelected('');setFormError('');setUnitFilter('all');setWorkSearch('');setFilter('due');setMode('Work orders');setFocusDue(true);
   },[dueTarget,tenantId,ops.loading,ops.error,ops.refreshRequired]);
   useEffect(()=>{
     if(!focusDue)return;
@@ -56,7 +58,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
       r.tenantId===tenantId&&r.kind==='maintenance'&&r.id===reviewTarget.id&&r.version===reviewTarget.version&&
       r.data.unitId===reviewTarget.unitId&&r.status==='awaiting_acceptance');
     if(!exact){setReviewUnavailable(true);return;}
-    setMode('Work orders');setFilter('all');setUnitFilter('all');setFormError('');setSelected(exact.id);
+    setMode('Work orders');setFilter('all');setUnitFilter('all');setWorkSearch('');setFormError('');setSelected(exact.id);
   },[reviewTarget,mode,tenantId,ops.loading,ops.error,ops.refreshRequired,ops.canManage,ops.records]);
   useEffect(()=>{ if(selected) document.getElementById('property-work-order-detail')?.focus(); },[selected,mode]);
   const [formError,setFormError]=useState('');
@@ -70,7 +72,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
       row.id===preventiveOrder.workOrderId&&row.data.unitId===preventiveOrder.unitId);
     if(!exact){setHandoffError(true);return;}
     if(exact.status==='accepted'){setMode('Accepted history');setAcceptedFocus(exact.id);}
-    else{setMode('Work orders');setFilter('all');setUnitFilter('all');setSelected(exact.id);}
+    else{setMode('Work orders');setFilter('all');setUnitFilter('all');setWorkSearch('');setSelected(exact.id);}
   },[preventiveOrder,ops.loading,ops.error,ops.records,ops.canManage,handoffHandled,tenantId]);
   useEffect(()=>{
     if(acceptedFocus&&mode==='Accepted history')document.getElementById('property-accepted-work-'+acceptedFocus)?.focus();
@@ -86,8 +88,13 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   const history=requests.filter(r=>r.status==='accepted');
   const isDue=(r:typeof requests[number])=>typeof r.data.dueDate==='string'&&r.data.dueDate<=today;
   const dueCount=open.filter(isDue).length;
+  const searchTerms=workSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const filtered=open.filter(r=>(unitFilter==='all'||r.data.unitId===unitFilter)
-    && (filter==='all'||(filter==='due'?isDue(r):r.status===filter))).sort((a,b)=>{
+    && (filter==='all'||(filter==='due'?isDue(r):r.status===filter))
+    && searchTerms.every(term=>[r.title,unitLabel(r.data.unitId),r.data.assignee,
+      priorities[String(r.data.priority) as keyof typeof priorities],
+      categories[String(r.data.category) as keyof typeof categories]].some(field=>String(field??'').toLocaleLowerCase().includes(term))))
+    .sort((a,b)=>{
       const due=String(a.data.dueDate).localeCompare(String(b.data.dueDate));
       if (due) return due;
       return Number(b.data.priority==='urgent')-Number(a.data.priority==='urgent');
@@ -97,7 +104,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   const reviews=open.filter(r=>r.status==='awaiting_acceptance')
     .sort((a,b)=>String(a.data.dueDate).localeCompare(String(b.data.dueDate))||a.title.localeCompare(b.title));
   function openOrder(id:string){
-    setMode('Work orders');setFilter('all');setUnitFilter('all');setFormError('');setSelected(id);
+    setMode('Work orders');setFilter('all');setUnitFilter('all');setWorkSearch('');setFormError('');setSelected(id);
   }
   function reviewCurrent(r:typeof requests[number]){
     if(reviewTarget||!ops.canManage||ops.loading||ops.working||ops.error||ops.refreshRequired||r.tenantId!==tenantId||
@@ -146,7 +153,16 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
           <label style={field}>Queue view<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All open</option><option value="due">Due or overdue</option>{Object.entries(phases).filter(([k])=>k!=='accepted').map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
           <label style={field}>Filter by unit<select value={unitFilter} onChange={e=>setUnitFilter(e.target.value)}><option value="all">All units</option>{units.map(u=><option key={u.id} value={u.id}>{unitLabel(u.id)}</option>)}</select></label>
         </div>
-        {!filtered.length&&<p>{open.length?'No open work orders match these filters.':'No open work orders in this workspace.'}</p>}
+        {(open.length>0||workSearch)&&<div style={cluster}>
+          <label style={{...field,minWidth:0}}>Find open work orders
+            <input ref={workSearchInput} type="search" value={workSearch} maxLength={120}
+              onChange={e=>setWorkSearch(e.target.value)} placeholder="Title, property, unit or assignee" style={{maxWidth:'100%'}}/>
+          </label>
+          {workSearch&&<button type="button" style={buttonStyles.secondary} onClick={()=>{
+            setWorkSearch('');workSearchInput.current?.focus();
+          }}>Clear work order search</button>}
+        </div>}
+        {!filtered.length&&<p role={workSearch?'status':undefined}>{open.length?'No open work orders match these filters.':'No open work orders in this workspace.'}</p>}
         <ul style={{display:'grid',gap:space.sm,margin:0,padding:0,listStyle:'none'}}>
           {filtered.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(isDue(r)?'#d97706':'#0f766e')}}>
             <strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {priorities[String(r.data.priority) as keyof typeof priorities]} · {phases[r.status]}</span>
