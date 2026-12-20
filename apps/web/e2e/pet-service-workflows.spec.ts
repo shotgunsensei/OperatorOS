@@ -401,6 +401,44 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  expect(Buffer.concat(shared).toString('utf8')).toBe('Visit report for Moss\nVisit date: 2026-12-06\nOutcome: Completed with adjustments\n\nWe practiced shorter leash sessions today.\n');
  await page.getByRole('region',{name:'Pet visit packages'}).screenshot({path:info.outputPath('pet-visit-wallet.png')});
 });
+test('Pet phone finds released credits in one package without changing balances',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const linked={petId:'pet',packageId:'target-package',date:'2027-02-06',startTime:'09:30',duration:30};
+ const writes:string[]=[];
+ page.on('request',req=>{if(req.url().includes('/industry-operations')&&req.method()!=='GET')writes.push(req.method());});
+ await openFixture(page,'pet',[
+   row('house','household','Willow household','active',{handoff:''}),
+   row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''}),
+   row('target-package','visit_package','Studio training pass','issued',{petId:'pet',credits:5,noShowPolicy:'release'}),
+   row('other-package','visit_package','Old training pass','issued',{petId:'pet',credits:4,noShowPolicy:'release'}),
+   row('cancelled','service_booking','Café leash practice','cancelled',linked),
+   row('completed','service_booking','Café leash practice','completed',{...linked,startTime:'10:30'}),
+   row('reserved','service_booking','Settling practice','booked',{...linked,date:'2027-02-07'}),
+   row('other','service_booking','Café other-package visit','cancelled',{...linked,packageId:'other-package'}),
+ ]);
+ const wallet=page.getByRole('region',{name:'Pet visit packages'});
+ await wallet.getByText('Booking ledger (3)',{exact:true}).click();
+ const ledger=wallet.getByRole('region',{name:'Studio training pass booking ledger',exact:true});
+ const available=wallet.getByRole('article').filter({has:ledger}).getByText('Available',{exact:true}).locator('..');
+ await expect(available.locator('strong')).toHaveText('3');
+ const search=ledger.getByRole('searchbox',{name:'Find a package visit'});
+ const status=ledger.getByRole('combobox',{name:'Credit status'});
+ await status.selectOption('released');
+ await search.fill('cafe 2027-02-06');
+ await expect(ledger.getByRole('listitem')).toHaveCount(1);
+ await expect(ledger.getByText(/09:30 · Café leash practice: Released/)).toBeVisible();
+ await expect(ledger).not.toContainText('other-package');
+ await expect(ledger.getByRole('status')).toContainText('1 of 3 loaded visits shown. Package balances are unchanged.');
+ await search.fill('settling');
+ await expect(ledger.getByText('No loaded visits match these filters.')).toBeVisible();
+ await ledger.getByRole('button',{name:'Clear booking ledger filters'}).click();
+ await expect(search).toBeFocused();
+ await expect(status).toHaveValue('');
+ await expect(ledger.getByRole('listitem')).toHaveCount(3);
+ await expect(available.locator('strong')).toHaveText('3');
+ expect(writes).toEqual([]);
+});
+
 test('pet manager records and reloads a dated eligibility review', async ({page}) => {
   await page.setViewportSize({width:390,height:844});
   await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),
