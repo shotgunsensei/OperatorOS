@@ -20,3 +20,7 @@ migration plan. It does not prove the artifact is live or approve a publish.
 Check hosted module/workflow and visual evidence, provider and daily attempt
 state, and rollback separately. If any evidence disagrees or is missing, don't
 publish. Never post the temporary signed artifact download URL.
+
+Run the verifier's regression tests locally with
+`python3 scripts/parity/test_release_artifact.py`. These tests do not need a
+hosted download or account.
