@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {checkLocalCorrectionFile,MAX_LOCAL_CORRECTION_FILE_BYTES} from '../src/components/industry/construction-local-correction-file.ts';
+import {checkLocalCorrectionBatch,checkLocalCorrectionFile,MAX_LOCAL_CORRECTION_FILE_BYTES} from '../src/components/industry/construction-local-correction-file.ts';
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=','base64');
 const check=(buf:Buffer,name:string,type:string)=>checkLocalCorrectionFile({name,type,size:buf.length,
@@ -24,4 +24,27 @@ test('rejects oversized before reading, MIME or extension mismatch, altered boun
   const huge=Buffer.from(png);huge.writeUInt32BE(10000,16);
   await assert.rejects(check(huge,'repair.png','image/png'),/does not match/);
   await assert.rejects(check(Buffer.from('%PDF-1.7\n% Local structural marker fixture only\n%%EOF active suffix'),'repair.pdf','application/pdf'),/does not match/);
+});
+
+
+test('checks up to four local files in order without echoing filenames or treating copies as distinct',async()=>{
+  const sample=(name:string,type:string)=>({name,type,size:png.length,async arrayBuffer(){return Uint8Array.from(png).buffer;}});
+  const results=await checkLocalCorrectionBatch([
+    sample('private-location.png','image/png'),sample('malformed.pdf','application/pdf'),sample('renamed.png','image/png'),
+  ]);
+  assert.deepEqual(results.map(result=>result.status),['unique','invalid','duplicate']);
+  assert.deepEqual(results.map(result=>result.number),[1,2,3]);
+  assert.equal(results[2].status==='duplicate'&&results[2].sameAs,1);
+  assert.equal(JSON.stringify(results).includes('private-location'),false);
+});
+
+test('oversized batch is refused before reading and a retired check does not read more files',async()=>{
+  let reads=0,active=true;
+  const file={name:'fixture.png',type:'image/png',size:png.length,async arrayBuffer(){
+    reads++;active=false;return Uint8Array.from(png).buffer;
+  }};
+  await assert.rejects(checkLocalCorrectionBatch(Array.from({length:5},()=>file)),/up to four/);
+  assert.equal(reads,0);
+  await assert.rejects(checkLocalCorrectionBatch([file,file],()=>active),/no longer active/);
+  assert.equal(reads,1);
 });

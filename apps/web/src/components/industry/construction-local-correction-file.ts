@@ -35,3 +35,31 @@ export async function checkLocalCorrectionFile(file:LocalFile,subtle:Pick<Subtle
     return {kind,size:file.size,sha256:Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')};
   }finally{bytes.fill(0);}
 }
+
+export const MAX_LOCAL_CORRECTION_BATCH=4;
+type Check=Awaited<ReturnType<typeof checkLocalCorrectionFile>>;
+type BatchRow={number:number}&({status:'invalid';message:string}|{status:'unique';check:Check}|{status:'duplicate';sameAs:number;check:Check});
+
+export async function checkLocalCorrectionBatch(files:readonly LocalFile[],stillActive=()=>true):Promise<BatchRow[]>{
+ if(!files.length||files.length>MAX_LOCAL_CORRECTION_BATCH)throw new Error('Choose up to four files for one local check.');
+ const first=new Map<string,number>(),result:BatchRow[]=[];
+ const assertActive=()=>{if(!stillActive())throw new Error('This local file check is no longer active.');};
+ for(const [index,file] of files.entries()){
+  assertActive();
+  let check:Check;
+  const number=index+1;
+  try{check=await checkLocalCorrectionFile(file);}
+  catch(error){
+   assertActive();
+   const message=error instanceof Error?error.message:'';
+   const safe=message==='Choose a nonempty file no larger than 5 MiB.'||message===malformed().message;
+   result.push({number,status:'invalid',message:safe?message:'This file could not be checked on this device.'});
+   continue;
+  }
+  assertActive();
+  const sameAs=first.get(check.sha256);
+  if(sameAs!==undefined)result.push({number,status:'duplicate',sameAs,check});
+  else{first.set(check.sha256,number);result.push({number,status:'unique',check});}
+ }
+ return result;
+}

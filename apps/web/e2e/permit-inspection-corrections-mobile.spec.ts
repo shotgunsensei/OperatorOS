@@ -192,7 +192,17 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
     await local.setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:png});
     await expect(work.getByRole('status')).toContainText('does not match a supported type');
     await expect(work.getByText(/SHA-256:/)).toHaveCount(0);
+    if(delivery==='lost'){
+      await local.setInputFiles([{name:'synthetic.png',mimeType:'image/png',buffer:png},
+        {name:'different-name.png',mimeType:'image/png',buffer:png},
+        {name:'invalid.pdf',mimeType:'application/pdf',buffer:png}]);
+      await expect(work.getByRole('status')).toContainText('Unique supported: 1 · Duplicates: 1 · Not verified: 1');
+      await expect(work.getByRole('list',{name:'Local repair file results'})).toContainText('Same contents as file 1');
+      await expect(work.getByText('different-name.png',{exact:false})).toHaveCount(0);
+      expect(writes.map(value=>value.actor)).toEqual(['assigner']);
+    }
     await work.getByText('Check a repair file on this device',{exact:true}).click();
+    await expect(work.getByRole('list',{name:'Local repair file results'})).toHaveCount(0);
     await work.getByLabel('Your recorded repair reference').selectOption('proof');
     const submit=work.getByRole('button',{name:'Submit repair proof'});
     await submit.click();

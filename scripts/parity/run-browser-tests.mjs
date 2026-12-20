@@ -258,6 +258,7 @@ try {
       'e2e/food-catering-prep-lane.spec.ts',
       'e2e/church-free-event-attendance-correction.spec.ts',
       'e2e/permit-equipment-warranty-date-review-mobile.spec.ts',
+      'e2e/permit-inspection-corrections-mobile.spec.ts',
       'e2e/property-issue-cure-desk.spec.ts',
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
       'e2e/pet-time-preview-scope.spec.ts',
