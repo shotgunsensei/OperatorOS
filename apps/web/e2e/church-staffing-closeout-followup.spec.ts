@@ -16,6 +16,8 @@ test('390px staffing closeout checks private follow-up receipt: '+mismatch,async
     closedAt:'2027-12-05T15:00:00Z',archiveId:'original-archive',orphanedReceiptCount:0,rows:[
       {roleId:'av',roleVersion:3,role:'Sound desk',state:'matched-arrival',arrivalId:'actual-arrival'},
       {roleId:'room',roleVersion:3,role:'Stage manager',state:'no-arrival-record',arrivalId:null},
+      ...(mismatch==='none'?[{roleId:'doors',roleVersion:2,role:'Door lead',state:'open',arrivalId:null},
+        {roleId:'drinks',roleVersion:4,role:'Drink station',state:'not-confirmed',arrivalId:null}]:[]),
     ]};
   const digest='f'.repeat(64),final={id:'sealed-staffing',summary,digest,sealedAt:'2027-12-05T15:01:00Z'};
   let saved=true,commits=0,reads=0;
@@ -41,7 +43,9 @@ test('390px staffing closeout checks private follow-up receipt: '+mismatch,async
       expect(route.request().headers()['x-tenant-id']).toBe(tenant);
       reads++;
       const receipt=commits&&mismatch==='lost-different-archive'?{...final,summary:{...summary,archiveId:'unrelated-archive'}}:final;
-      return route.fulfill({json:saved?{receipt,followups:commits?[handoff]:[]}:{review:{summary,digest}}});
+      const additional=mismatch==='none'?[{...handoff,id:'closed-doors',roleId:'doors',roleVersion:2,status:'completed',version:3},
+        {...handoff,id:'conflict-a',roleId:'drinks',roleVersion:4},{...handoff,id:'conflict-b',roleId:'drinks',roleVersion:4}]:[];
+      return route.fulfill({json:saved?{receipt,followups:[...additional,...(commits?[handoff]:[])]}:{review:{summary,digest}}});
     }
     if(url.pathname===path+'/staffing-closeout/held/follow-up'){
       expect(route.request().method()).toBe('POST');
@@ -71,7 +75,20 @@ test('390px staffing closeout checks private follow-up receipt: '+mismatch,async
   await expect(desk).toContainText('Stage manager · Role v3 · Confirmed, no arrival recorded');
   await expect(desk).toContainText('Original service archive original-archive');
   await expect(desk.getByRole('button',{name:'Review follow-up for Sound desk',exact:true})).toHaveCount(0);
+  const progress=desk.getByLabel('Filter private follow-up progress');
+  if(mismatch==='none'){
+    await progress.selectOption('unverified');
+    await expect(desk.getByText('Assignment evidence is unverified. Reload before assigning this role.')).toBeVisible();
+    await expect(desk.getByRole('button',{name:'Review follow-up for Drink station'})).toHaveCount(0);
+    await progress.selectOption('completed');
+    await expect(desk.getByText(/Door lead · Role v2/)).toBeVisible();
+    await expect(desk.getByText(/Stage manager · Role v3/)).toHaveCount(0);
+    await progress.selectOption('unassigned');
+    await expect(desk.getByText('Showing 1 of 4 recorded roles.')).toBeVisible();
+    expect(commits).toBe(0);expect(reads).toBe(1);
+  }
   await desk.getByRole('button',{name:'Review follow-up for Stage manager',exact:true}).click();
+  await expect(progress).toBeDisabled();
   const form=desk.getByRole('form',{name:'Assign archived staffing follow-up'});
   const submit=form.getByRole('button',{name:'Assign private staffing follow-up',exact:true});
   await expect(submit).toBeDisabled();
@@ -102,6 +119,9 @@ test('390px staffing closeout checks private follow-up receipt: '+mismatch,async
     return;
   }
   await expect(page.getByText('Private staffing follow-up recorded · private-followup',{exact:true})).toBeVisible();
+  await expect(desk.getByText('No recorded roles match this filter.')).toBeVisible();
+  await progress.selectOption('assigned');
+  await expect(desk.getByText(/Door lead · Role v2/)).toHaveCount(0);
   await expect(desk).toContainText('Private follow-up assigned · Due 2027-12-06');
   await page.reload();await show();
   await expect(desk).toContainText('Private follow-up assigned · Due 2027-12-06');

@@ -14,6 +14,9 @@ const states={
 type Summary={serviceId:string;serviceVersion:number;title:string;date:string;time:string;closedAt:string;archiveId:string;sourceDigest?:string;
   rows:Array<{roleId:string;roleVersion:number;role:string;state:keyof typeof states;arrivalId:string|null}>;orphanedReceiptCount:number};
 type StaffingFilter='all'|'gaps'|keyof typeof states;
+const followupFilters={all:'All follow-up states',unassigned:'Needs assignment',assigned:'Waiting for acknowledgment',
+  acknowledged:'Acknowledged, not completed',completed:'Completed',unverified:'Assignment evidence unverified'} as const;
+type FollowupFilter=keyof typeof followupFilters;
 type Preview={summary:Summary;digest:string};
 type Sealed={id:string;summary:Summary;digest:string;sealedAt:string};
 type OwnerChoice={linkId:string;linkVersion:number;rosterVersion:number};
@@ -50,6 +53,7 @@ class CloseoutResponseError extends Error{
 export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tenantId:string;service:IndustryRecord;disabled:boolean}){
   const [review,setReview]=useState<Preview|null>(null),[sealed,setSealed]=useState<Sealed|null>(null);
   const [filter,setFilter]=useState<StaffingFilter>('all');
+  const [followupFilter,setFollowupFilter]=useState<FollowupFilter>('all');
   const [check,setCheck]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [handoffs,setHandoffs]=useState<Handoff[]>([]);
   const [draft,setDraft]=useState<Summary['rows'][number]|null>(null);
@@ -78,9 +82,14 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     if(summary.serviceId!==service.id||summary.serviceVersion!==service.version)throw new Error('The result does not match this service version.');
   }
   async function load(){
-    setReview(null);setSealed(null);setCheck(false);setFilter('all');setDraft(null);clearOwnerLookup();setMessage('');setHandoffs([]);
+    setReview(null);setSealed(null);setCheck(false);setFilter('all');setFollowupFilter('all');setDraft(null);clearOwnerLookup();setMessage('');setHandoffs([]);
     const body=await request<{review?:Preview;receipt?:Sealed;followups?:Handoff[]}>('?serviceVersion='+service.version);
-    if(body.receipt){validate(body.receipt.summary);setSealed(body.receipt);setHandoffs(body.followups??[]);}
+    if(body.receipt){
+      validate(body.receipt.summary);
+      if(body.followups!==undefined&&(!Array.isArray(body.followups)||body.followups.length>250))
+        throw new Error('Could not verify private follow-up history. Reload before assigning.');
+      setSealed(body.receipt);setHandoffs(body.followups??[]);
+    }
     else if(body.review){validate(body.review.summary);setReview(body.review);}
   }
   async function commit(){
@@ -102,7 +111,9 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
       try{
         const params=new URLSearchParams({serviceVersion:String(service.version),digest:basis.digest});
         const result=await request<{receipt?:Sealed;reviewDigest?:string;followups?:Handoff[]}>('/seal-receipt?'+params);
-        if(result.reviewDigest!==basis.digest)throw new Error('Different review digest.');
+        if(result.reviewDigest!==basis.digest||
+          (result.followups!==undefined&&(!Array.isArray(result.followups)||result.followups.length>250)))
+          throw new Error('Different review evidence.');
         confirm(result.receipt);
         setHandoffs(result.followups??[]);
       }catch{
@@ -179,7 +190,17 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     });
   }
   const asked=sealed?.summary??review?.summary;
-  const shown=asked?.rows.filter(row=>filter==='all'||(filter==='gaps'?row.state!=='matched-arrival':row.state===filter))??[];
+  const evidence=asked?.rows.map(row=>{
+    const matches=sealed&&row.state!=='matched-arrival'?handoffs.filter(item=>item?.roleId===row.roleId&&item.roleVersion===row.roleVersion):[];
+    const match=matches.length===1?matches[0]:null;
+    const handoff=match&&identified(match.id)&&identified(match.ownerUserId)&&Number.isSafeInteger(match.version)&&match.version>0&&
+      /^\d{4}-\d{2}-\d{2}$/.test(match.due)&&['assigned','acknowledged','completed'].includes(match.status)?match:null;
+    const state=handoff?.status??(matches.length?'unverified':'unassigned');
+    return {row,handoff,state};
+  })??[];
+  const shown=evidence.filter(({row,state})=>
+    (filter==='all'||(filter==='gaps'?row.state!=='matched-arrival':row.state===filter))&&
+    (followupFilter==='all'||(row.state!=='matched-arrival'&&state===followupFilter)));
   return <details>
     <summary>Close out adult volunteer staffing</summary>
     <p>Compare the roles at service closure with exact recorded arrivals. No arrival record is not a no-show. Nothing changes assigned coverage or any prior arrival receipt.</p>
@@ -200,14 +221,20 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
           {Object.entries(states).map(([state,label])=><option key={state} value={state}>{label}</option>)}
         </select>
       </label>}
-      {filter!=='all'&&<p>Showing {shown.length} of {asked.rows.length} recorded roles.</p>}
+      {sealed&&!!asked.rows.length&&<label style={{display:'grid',gap:4,maxWidth:320}}>Filter private follow-up progress
+        <select value={followupFilter} disabled={disabled||busy||!!draft} style={{minHeight:44,maxWidth:'100%'}}
+          onChange={event=>setFollowupFilter(event.currentTarget.value as FollowupFilter)}>
+          {Object.entries(followupFilters).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>}
+      {(filter!=='all'||followupFilter!=='all')&&<p>Showing {shown.length} of {asked.rows.length} recorded roles.</p>}
       {asked.rows.length===0?<p>No roles were recorded for this service.</p>:
-        !shown.length?<p>No recorded roles match this filter.</p>:<ul>{shown.map(row=>{
-        const handoff=handoffs.find(item=>item.roleId===row.roleId&&item.roleVersion===row.roleVersion);
+        !shown.length?<p>No recorded roles match this filter.</p>:<ul>{shown.map(({row,handoff,state})=>{
         return <li key={row.roleId} style={{overflowWrap:'anywhere'}}>{row.role} · Role v{row.roleVersion} · {states[row.state]}
           {row.arrivalId?' · Receipt '+row.arrivalId:''}
           {sealed&&row.state!=='matched-arrival'&&(handoff?<p>Private follow-up {handoff.status} · Due {handoff.due} · Task v{handoff.version}
             {' · Owner account '+handoff.ownerUserId+' · Receipt '+handoff.id}</p>:
+            state==='unverified'?<p>Assignment evidence is unverified. Reload before assigning this role.</p>:
             <p><button type="button" disabled={disabled||busy||!!draft} onClick={()=>{setDraft(row);clearOwnerLookup();}}>
               Review follow-up for {row.role}</button></p>)}
         </li>;
