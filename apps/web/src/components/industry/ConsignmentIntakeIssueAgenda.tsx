@@ -13,13 +13,17 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
 }){
  const [selected,setSelected]=useState(''),[offset,setOffset]=useState(0),[filter,setFilter]=useState('all');
  const [tag,setTag]=useState('');
+ const [batchScope,setBatchScope]=useState('');
  const [finding,setFinding]=useState<FindingFilter>('all');
  const search=useRef<HTMLInputElement>(null);
  const exactTag=tag.trim().toUpperCase();
  function filterByTag(value:string){setTag(value);setOffset(0);setSelected('');}
  const scoped=ops.canManage&&!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
  const {issues,withheld}=scoped?buildIntakeIssueAgenda(tenantId,ops.records):{issues:[],withheld:0};
- const visible=issues.filter(issue=>(filter==='all'||issue.retained===(filter==='retained'))&&
+ // Scope by exact immutable evidence, not a receipt reference that may be reused.
+ const batchKey=(issue:(typeof issues)[number])=>JSON.stringify([tenantId,issue.batch.id,issue.batch.version]);
+ const batches=new Map(issues.map(issue=>[batchKey(issue),issue.batch]));
+ const visible=issues.filter(issue=>(!batchScope||batchKey(issue)===batchScope)&&(filter==='all'||issue.retained===(filter==='retained'))&&
    (finding==='all'||issue.finding===finding)&&(!exactTag||issue.line.sku.trim().toUpperCase()===exactTag));
  const exact=visible.find(issue=>issue.key===selected);
  const start=Math.min(offset,Math.max(0,(Math.ceil(visible.length/limit)-1)*limit));
@@ -35,6 +39,16 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
      </label>
      {tag&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
        onClick={()=>{filterByTag('');search.current?.focus();}}>Clear receiving tag filter</button>}
+     {batches.size>0||batchScope?<label style={{display:'grid',gap:space.xs,minWidth:0}}>Original intake batch
+       <select value={batchScope} style={{minHeight:44,minWidth:0,maxWidth:'100%'}}
+         onChange={event=>{setBatchScope(event.currentTarget.value);setOffset(0);setSelected('');}}>
+         <option value="">All loaded batches</option>
+         {batchScope&&!batches.has(batchScope)&&<option value={batchScope}>Previously selected batch is no longer current</option>}
+         {[...batches].map(([key,batch])=><option key={key} value={key}>
+           {String(batch.data.reference??'Original receipt')} · {String(batch.data.receivedOn??'Date not recorded')} · {batch.id.slice(-8)}
+         </option>)}
+       </select>
+     </label>:null}
      <label>Receiving issue status <select value={filter} onChange={event=>{setFilter(event.target.value);setOffset(0);setSelected('');}}>
        <option value="all">All actionable issues</option>
        <option value="new">Not yet retained at this revision</option>
@@ -49,7 +63,7 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
      </label>
      {visible.length>0&&<p role="status">{visible.length} matching receiving issue{visible.length===1?'':'s'} in loaded records.</p>}
      {withheld>0&&<p>{withheld} original evidence entr{withheld===1?'y':'ies'} withheld: sources or current stock did not match.</p>}
-     {!visible.length&&<p role="status">{exactTag?'No matching open issue for that exact tag in this view.':finding!=='all'?'No open receiving issues match these filters.':'No exact actionable receiving issues in this view.'}</p>}
+     {!visible.length&&<p role="status">{batchScope&&!batches.has(batchScope)?'The exact selected batch is no longer current in loaded records. Select another batch or show all.':exactTag?'No matching open issue for that exact tag in this view.':finding!=='all'||batchScope?'No open receiving issues match these filters.':'No exact actionable receiving issues in this view.'}</p>}
      <ul aria-label="Current receiving issues">{visible.slice(start,start+limit).map(issue=><li key={issue.key}>
        <p>{issue.line.sku} · {labels[issue.finding]} · Batch {String(issue.batch.data.reference??'Original receipt')}
        {issue.retained?' · Retained in receiving':''}</p>
