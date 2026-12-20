@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {matchesDeadlineHandoffReceipt} from './construction-deadline-handoff-receipt';
 import {matchesDeadlineReviewReceipt} from './construction-deadline-review-receipt';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -115,8 +116,11 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
     const key=JSON.stringify(input);if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
     busy.current=true;setWorking(true);setError('');setNotice('');
     try{
-      await api('/'+g.due+'/follow-through',{method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
-      pending.current=undefined;setNotice('Internal follow-through assigned to the current correction worker. No notification was sent.');setSeq(n=>n+1);
+      const requestId=pending.current.id;
+      const receipt=await api<unknown>('/'+g.due+'/follow-through',{method:'POST',body:JSON.stringify({...input,requestId})});
+      if(!matchesDeadlineHandoffReceipt(receipt,{...input,requestId,due:g.due,projectId:d.projectId}))
+        throw new Error('The saved handoff did not match this review and correction. Retry the same details to check the original request.');
+      pending.current=undefined;setNotice('Internal follow-through recorded for this exact correction. No notification was sent.');setSeq(n=>n+1);
     }catch(e){setError(e instanceof Error?e.message:'The exact handoff could not be recorded.');}
     finally{busy.current=false;setWorking(false);}
   }

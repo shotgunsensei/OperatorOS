@@ -1,3 +1,8 @@
+## 2026-12-19 - Verify the exact Permit deadline follow-through assignment
+
+- PW-18: A manager's internal follow-through only confirms when the scoped receipt matches the current review digest, date, job, correction revision, original request and wording. The exact same save can be retried with its original request ID after an ambiguous receipt; the draft is not cleared on mismatch. The additive POST receipt and reader release together. No deadline, inspection, assignment eligibility, notifications or schema changes.
+- Cloud local: the new exact assignment test failed first, then passed with four native proof contract tests. Scoped ESLint, web TypeScript, parity runner syntax and diff passed. Extended the signed disposable API fixture and registered a 390px exact-retry phone case; local Playwright discovered it but hosted execution is pending.
+
 ## 2026-12-19 - Add an ordinary hosted phone proof for Pet CSV correction review
 
 - PET-16: Exercise the real manager preview component on a 390px fixture with a synthetic authorization boundary and no external requests. The test reviews an exact source line across a blank line, preserves an independent source-total comparison, downloads only redacted correction rows, and confirms the preview is gone after organization/access change. No application logic, schema, test budgets or separate signed exact-host fixture changed.
