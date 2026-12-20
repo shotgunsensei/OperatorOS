@@ -116,6 +116,7 @@ export default function TradeFlowKitOperations({
     { key: string; rows: TradeFlowKitJobAttachment[] } | { key: string; error: string } | null
   >(null);
   const jobFilesTitle = useRef<HTMLElement>(null);
+  const jobSearch = useRef<HTMLInputElement>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [attachmentBusy, setAttachmentBusy] = useState<string | null>(null);
 
@@ -129,6 +130,8 @@ export default function TradeFlowKitOperations({
   const writeInFlight = useRef(false);
   const viewWriteInFlight = useRef(false);
   const scope = JSON.stringify([tenantKey, view, recordId, canWrite, canManage, search, status]);
+  const jobFiltersActive = Boolean(search || status);
+  const jobsCurrent = dataScope === scope;
   const savedViewScope = JSON.stringify([tenantKey, view, canWrite, canManage]);
   const currentSavedViewScope = useRef(savedViewScope);
   currentSavedViewScope.current = savedViewScope;
@@ -487,7 +490,7 @@ export default function TradeFlowKitOperations({
       {error && view !== 'dashboard' && <div className={`tfk-ops-alert ${conflict ? 'conflict' : ''}`} role="alert" data-testid={conflict ? 'tradeflowkit-conflict-state' : 'tradeflowkit-operations-error'}><AlertTriangle size={17} /><span>{error}</span>{conflict && <button type="button" onClick={() => void load()}>Refresh latest</button>}</div>}
 
       <div className="tfk-ops-toolbar">
-        <label><Search size={15} /><span className="sr-only">Search jobs</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search jobs" maxLength={100} /></label>
+        <label><Search size={15} /><span className="sr-only">Search jobs</span><input ref={jobSearch} type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search jobs" maxLength={100} /></label>
         <select aria-label="Filter job status" value={status} onChange={event => setStatus(event.target.value)}>
           <option value="">All job statuses</option><option value="lead">Lead</option><option value="quoted">Quoted</option><option value="scheduled">Scheduled</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="invoiced">Invoiced</option><option value="paid">Paid</option><option value="canceled">Canceled</option>
         </select>
@@ -506,7 +509,7 @@ export default function TradeFlowKitOperations({
           : <div className="tfk-saved-chips" aria-label="Saved job views">{savedViews.map(view => <div key={view.id} data-testid={`tradeflowkit-saved-view-${view.id}`}><button type="button" className="tfk-saved-apply" onClick={() => applySavedView(view)} disabled={viewPending}>{view.isShared && <Share2 size={12} />}{view.name}</button>{canWrite && view.owned && <button type="button" className="tfk-saved-delete" aria-label={`Delete saved view ${view.name}`} onClick={() => void deleteSavedView(view)} disabled={viewPending}><Trash2 size={12} /></button>}</div>)}</div>}
       </div>
 
-      {canManage && data.jobs.length > 0 && <section className="tfk-bulk-bar" data-testid="tradeflowkit-job-bulk-actions" aria-label="Job batch actions">
+      {canManage && jobsCurrent && data.jobs.length > 0 && <section className="tfk-bulk-bar" data-testid="tradeflowkit-job-bulk-actions" aria-label="Job batch actions">
         <div><CheckCircle2 size={16} /><span><strong>{selectedJobIds.size} selected</strong><small>Choose up to 25 visible jobs. Each selection must still be current.</small></span></div>
         <select aria-label="Bulk job status" value={bulkStatus} onChange={event => setBulkStatus(event.target.value)}>
           <option value="lead">Lead</option><option value="quoted">Quoted</option><option value="scheduled">Scheduled</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="invoiced">Invoiced</option><option value="paid">Paid</option><option value="canceled">Canceled</option>
@@ -515,8 +518,14 @@ export default function TradeFlowKitOperations({
         {selectedJobIds.size > 0 && <button type="button" className="secondary" disabled={pending} onClick={() => setSelectedJobIds(new Set())}>Clear</button>}
       </section>}
 
-      {loading ? <div className="tfk-ops-state" aria-busy="true" data-testid="tradeflowkit-operations-loading"><Loader2 className="spin" size={18} /> Loading operations…</div>
-        : data.jobs.length === 0 ? <div className="tfk-ops-state" data-testid="tradeflowkit-operations-empty"><Wrench size={20} /><div><strong>No jobs in this view</strong><span>Convert a lead or create a customer job in the revenue workflow.</span></div></div>
+      {loading || (!jobsCurrent && !error) ? <div className="tfk-ops-state" aria-busy="true" data-testid="tradeflowkit-operations-loading"><Loader2 className="spin" size={18} /> Loading operations…</div>
+        : error || !jobsCurrent ? null
+        : data.jobs.length === 0 ? <div className="tfk-ops-state" data-testid="tradeflowkit-operations-empty"><Wrench size={20} aria-hidden="true" /><div>
+            {jobFiltersActive ? <><strong>No jobs match these filters</strong><span>Clear the search and status to return to all jobs.</span>
+              <button className="tfk-clear-job-filters" type="button" disabled={pending}
+                onClick={() => { setSearch(''); setStatus(''); jobSearch.current?.focus(); }}>Clear job filters</button></>
+              : <><strong>No jobs in this view</strong><span>Convert a lead or create a customer job in the revenue workflow.</span></>}
+          </div></div>
           : <div className="tfk-ops-layout">
             <aside aria-label="Jobs">
               {data.jobs.map(job => <div className="tfk-job-choice" key={job.id}>
@@ -737,6 +746,8 @@ const css = `
   .tfk-task-date button { min-height:44px; padding:0 8px; border:0; background:transparent; color:var(--tfk-primary-hover); font-weight:800; cursor:pointer; text-decoration:underline; }
   .tfk-record-editor { border:1px solid color-mix(in srgb, var(--tfk-primary) 18%, transparent); border-radius:8px; background:white; padding:11px; display:grid; gap:9px; }.tfk-record-editor label { color:#587067; font-size:11px; font-weight:700; display:grid; gap:4px; }.tfk-record-editor textarea { box-sizing:border-box; width:100%; border:1px solid color-mix(in srgb, var(--tfk-primary) 20%, transparent); border-radius:7px; padding:9px 10px; background:white; color:#10231d; font:inherit; font-size:13px; resize:vertical; }.tfk-editor-grid { display:grid; grid-template-columns:minmax(200px,2fr) minmax(130px,1fr) minmax(120px,1fr); gap:8px; }.tfk-editor-grid.task { grid-template-columns:minmax(180px,2fr) repeat(3,minmax(115px,1fr)); }
   .tfk-task-empty,.tfk-ops-state { min-height:90px; display:flex; align-items:center; justify-content:center; gap:9px; color:#587067; border:1px dashed color-mix(in srgb, var(--tfk-primary) 20%, transparent); border-radius:7px; margin-top:12px; }.tfk-ops-state div { display:grid; gap:3px; }.tfk-ops-state span { font-size:12px; }
+  .tfk-clear-job-filters { min-height:44px; justify-self:start; border:1px solid var(--tfk-primary-hover); border-radius:7px; background:var(--tfk-card); color:var(--tfk-primary-hover); padding:6px 10px; font-weight:800; cursor:pointer; }
+  .tfk-clear-job-filters:focus-visible { outline:2px solid var(--tfk-primary-hover); outline-offset:2px; }
   .tfk-settings { border-top:1px solid color-mix(in srgb, var(--tfk-primary) 14%, transparent); padding-top:15px; display:grid; grid-template-columns:1.4fr repeat(3,minmax(100px,1fr)); gap:9px; align-items:end; }.tfk-settings > div { display:flex; gap:8px; align-items:start; }.tfk-settings > div div { display:grid; }.tfk-settings > div span,.tfk-settings label { color:#587067; font-size:11px; }.tfk-settings label { display:grid; gap:4px; }.tfk-settings button { grid-column:4; }
   .spin { animation:tfk-ops-spin 1s linear infinite; } @keyframes tfk-ops-spin { to { transform:rotate(360deg); } }
   .sr-only { position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0; }
