@@ -4,6 +4,8 @@ function cents(value:string){
  const [whole,middle='']=value.split('.');const n=Number(whole)*100+Number(middle.padEnd(2,'0'));return n>0?n:null;
 }
 export const MAX_JOURNAL_LINES=4;
+// Match the per-entry limit enforced by property period movement.
+const MAX_JOURNAL_ENTRY_CENTS=999_999_999;
 export function checkSplitJournalDraft(debit:readonly DraftLine[],credit:readonly DraftLine[]){
  if(!debit.length||!credit.length||debit.length>MAX_JOURNAL_LINES||credit.length>MAX_JOURNAL_LINES)
   return {ok:false,error:'Enter one to four lines on each side.'} as const;
@@ -17,6 +19,8 @@ export function checkSplitJournalDraft(debit:readonly DraftLine[],credit:readonl
  if(amounts.some(amount=>amount===null))return {ok:false,error:'All amounts must be positive USD with at most two decimals.'} as const;
  const sum=(values:typeof amounts)=>values.reduce<number>((total,value)=>total+(value??0),0);
  const a=sum(amounts.slice(0,debit.length)),b=sum(amounts.slice(debit.length));
+ if(Math.max(a,b)>MAX_JOURNAL_ENTRY_CENTS)
+  return {ok:false,error:'A single journal draft cannot exceed $9,999,999.99 on either side.'} as const;
  if(a!==b)return {ok:false,error:'Debits and credits differ by '+Math.abs(a-b)+' cents.'} as const;
  return {ok:true,fund,amountCents:a} as const;
 }
