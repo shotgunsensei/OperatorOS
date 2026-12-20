@@ -197,6 +197,14 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         </div>
       )}
 
+      {view === 'overview' && <section className={styles.currentStep} aria-label="Your next callback setup step">
+        <div><span className={styles.eyebrow}>Next step</span>
+          <h2>{completedChecks===4?'Review your verified callback setup':'Get your private callback ready'}</h2>
+          <p>This opens a setup page or checklist. It does not send a code, place a call, or set a schedule.</p>
+        </div>
+        <Link href={nextAction.href}>{nextAction.label}</Link>
+      </section>}
+
       <section id="outcall-readiness" className={styles.readiness} tabIndex={-1} style={{ ...cardStyle, marginBottom: space.lg }}>
         <header className={styles.readinessHeader}><div><span className={styles.eyebrow}>Verified-self calling</span><h2 style={{ marginTop: 7, fontSize: 20 }}>Readiness and safety</h2></div><span className={styles.checkCount}>{completedChecks} of 4 checks complete</span></header>
         <progress className={styles.progress} max={4} value={completedChecks} aria-label="Setup checks completed" />
@@ -217,11 +225,14 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
 
       {view === 'overview' && <OutCallRehearsal nextAction={nextAction} canWrite={canWrite} />}
 
-      {view === 'overview' && <section className={styles.nextSteps} aria-label="Prepare your callback">
+      {view === 'overview' && <details className={styles.moreSteps}>
+        <summary>All callback setup pages</summary>
+        <nav className={styles.nextSteps} aria-label="Prepare your callback">
         <Link href={hrefFor('/verification')}><PhoneCall size={20} aria-hidden="true" /><strong>Verify your mobile</strong><span>Only your independently verified number can receive a call.</span><small>{verified ? 'Review verified destination' : 'Open mobile verification'}</small></Link>
         <Link href={hrefFor('/contacts')}><ShieldCheck size={20} aria-hidden="true" /><strong>Prepare a private profile</strong><span>Choose the neutral message you want to hear when a callback arrives.</span><small>{workspace.profiles.length ? 'Review rescue profiles' : 'Create a rescue profile'}</small></Link>
         <Link href={hrefFor('/schedules')}><CalendarClock size={20} aria-hidden="true" /><strong>Review call schedules</strong><span>See planned requests and cancel a scheduled callback before submission.</span><small>Open schedules</small></Link>
-      </section>}
+        </nav>
+      </details>}
 
       {view === 'overview' && canWrite && <OutCallBusinessReminderPreview />}
 
