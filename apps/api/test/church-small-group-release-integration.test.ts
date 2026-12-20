@@ -124,6 +124,14 @@ test('Exact approved adult membership can be released only by its active named l
     const attempts=await Promise.all([release(),release()]);
     assert.deepEqual(attempts.map(row=>row.statusCode).sort(),[200,201]);
     assert.deepEqual(attempts[0].json().receipt,attempts[1].json().receipt);
+    const releaseReceipt=attempts[0].json().receipt;
+    const {memberId,memberVersion,confirmed,...expectedBasis}=releaseCmd;
+    assert.deepEqual(releaseReceipt.basis,expectedBasis);
+    assert.equal(releaseReceipt.memberId,memberId);
+    assert.equal(releaseReceipt.formerMembershipVersion,memberVersion);
+    assert.equal(releaseReceipt.releasedMembershipVersion,memberVersion+1);
+    assert.equal(confirmed,true);
+    assert.ok(Number.isFinite(Date.parse(releaseReceipt.releasedAt)));
     check(await release({...releaseCmd,requestId:randomUUID()}),409);
     const upcoming=check(await groupsApi(leader,'/'+open.id+'/'+meetingB.id),200);
     assert.equal(upcoming.members.some((row:{id:string})=>row.id===exactMember.id),false);

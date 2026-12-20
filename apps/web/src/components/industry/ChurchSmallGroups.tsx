@@ -98,6 +98,16 @@ type EligibleRelease={id:string;version:number;name:string;approvedRequestId:str
 type RosterReleaseSnapshot={groupId:string;groupVersion:number;eligible:EligibleRelease[]};
 type RosterReleaseCommand={groupId:string;groupVersion:number;memberId:string;memberVersion:number;approvedRequestId:string;
   approvedRequestVersion:number;reason:'member-request'|'assignment-ended';requestId:string;confirmed:true};
+type RosterReleaseReceipt={id:string;memberId:string;formerMembershipVersion:number;releasedMembershipVersion:number;
+  releasedAt:string;basis?:Pick<RosterReleaseCommand,'groupId'|'groupVersion'|'approvedRequestId'|'approvedRequestVersion'|'requestId'|'reason'>};
+function matchesRosterRelease(receipt:RosterReleaseReceipt|undefined,command:RosterReleaseCommand):receipt is RosterReleaseReceipt {
+  const basis=receipt?.basis;
+  return !!basis&&typeof receipt.id==='string'&&!!receipt.id.trim()&&receipt.memberId===command.memberId&&
+    receipt.formerMembershipVersion===command.memberVersion&&receipt.releasedMembershipVersion===command.memberVersion+1&&
+    typeof receipt.releasedAt==='string'&&Number.isFinite(Date.parse(receipt.releasedAt))&&
+    basis.groupId===command.groupId&&basis.groupVersion===command.groupVersion&&basis.approvedRequestId===command.approvedRequestId&&
+    basis.approvedRequestVersion===command.approvedRequestVersion&&basis.requestId===command.requestId&&basis.reason===command.reason;
+}
 function GroupRosterRelease({tenant,group,disabled,onReleased,onReleaseBusy}:{tenant:string;group:Group;disabled:boolean;
   onReleased:(memberId:string)=>Promise<void>;onReleaseBusy:(busy:boolean)=>void}){
   const [roster,setRoster]=useState<RosterReleaseSnapshot|null>(null),[selected,setSelected]=useState('');
@@ -127,9 +137,8 @@ function GroupRosterRelease({tenant,group,disabled,onReleased,onReleaseBusy}:{te
     if(!pending)return;
     onReleaseBusy(true);
     try{
-      const {receipt}=await api<{receipt?:{id:string;memberId:string;formerMembershipVersion:number;releasedMembershipVersion:number}}>(tenant,'/roster-release',pending.command);
-      if(typeof receipt?.id!=='string'||!receipt.id.trim()||receipt.memberId!==pending.command.memberId||
-        receipt.formerMembershipVersion!==pending.command.memberVersion||receipt.releasedMembershipVersion!==pending.command.memberVersion+1)
+      const {receipt}=await api<{receipt?:RosterReleaseReceipt}>(tenant,'/roster-release',pending.command);
+      if(!matchesRosterRelease(receipt,pending.command))
         throw new Error('The exact release could not be verified. Retry this same request.');
       setRoster(current=>current?{...current,eligible:current.eligible.filter(row=>row.id!==receipt.memberId)}:null);
       setPending(null);setSelected('');setMessage('Adult membership released · Receipt '+receipt.id);await onReleased(receipt.memberId);
