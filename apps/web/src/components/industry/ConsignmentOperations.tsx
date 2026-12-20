@@ -295,10 +295,18 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     }catch(e){setFormError(e instanceof Error?e.message:'The item could not be added. Refresh records before retrying.');return false;}
   }
   async function releaseFromCheckout(record:typeof stock[number]){
-    if(!canEdit||pendingCheckout)return;
+    if(!canEdit||pendingCheckout||record.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
     setFormError('');
     try {
-      if(record.status==='held'&&record.data.heldByMe===true)await ops.update(record,{status:'on_floor'});
+      if(record.status==='held'&&record.data.heldByMe===true)await ops.update(record,{status:'on_floor'},saved=>{
+        if(saved.id!==record.id||saved.tenantId!==tenantId||saved.kind!=='stock_item'||
+          saved.version!==record.version+1||saved.status!=='on_floor'||saved.title!==record.title||
+          saved.data.sku!==record.data.sku||saved.data.askingPriceCents!==record.data.askingPriceCents||
+          Object.hasOwn(saved.data,'holdUntil')||Object.hasOwn(saved.data,'holdBy')||Object.hasOwn(saved.data,'heldByMe')){
+          throw new Error('Could not verify this exact hold release. Refresh records before changing the basket.');
+        }
+        return true;
+      });
       setBasketIds(ids=>ids.filter(id=>id!==record.id));
     }catch(e){setFormError(e instanceof Error?e.message:'Could not release this item. Refresh before continuing.');}
   }
@@ -528,7 +536,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {canWrite&&!pendingCheckout&&<ConsignmentCheckoutTagScanner key={tenantId} tenantId={tenantId} stock={stock}
           basketIds={basketIds} canEdit={canEdit} onAdd={addToCheckout}/>}
         <button type="button" style={buttonStyles.secondary} onClick={()=>goCounter('scan')}>Open inventory scanner</button>
-        {!basket.length&&<p>No items in this basket. Existing holds can be re-added from Inventory.</p>}
+        {!basket.length&&<p>No items in this basket. Review your active holds above, or scan the next tag.</p>}
         <ul style={{margin:0,padding:0,listStyle:'none',display:'grid',gap:space.sm}}>
           {basket.map(r=><li key={r.id} style={panel}><strong>{r.title}</strong>
             <span>{String(r.data.sku)} · {money(Number(r.data.askingPriceCents))} · {r.status==='held'&&!holdExpired(r)?'held':'not held'}</span>
