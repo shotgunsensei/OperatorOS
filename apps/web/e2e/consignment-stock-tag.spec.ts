@@ -290,6 +290,8 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
         rows[rows.indexOf(audited)]={...audited,data:{...audited.data,destination:'SHOP/FLOOR/Z7'}};
         return r.fulfill({status:201,json:{...audited,data:{...audited.data,expectedVersion:9}}});
       }
+      if(path==='bin-correction-wrong-response'&&d.data.correctsId)
+        return r.fulfill({status:201,json:{...audited,data:{...audited.data,correctsId:'another-bin-move'}}});
       if(path==='binary-bin-move-lost')return r.abort('failed');
       return r.fulfill({status:201,json:audited});
     }
@@ -2715,4 +2717,35 @@ test('phone movement history paginates and finds only the exact tag or correctio
  await expect(history.locator(':scope > details > summary')).toHaveCount(20);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
  expect(writes).toEqual([]);
+});
+
+test('Consignment phone verifies the original bin correction without sending it twice',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const original=row('bin-event-BIN-BROWSER-2','bin_transfer','Stock bin movement','recorded',{
+   stockId:'fixture-bin-lamp',sku:'STORE-LAMP-01',stockTitle:'Brass lamp',expectedVersion:2,
+   expectedFrom:'SHOP/FLOOR/A2',destination:'SHOP/DISPLAY/Z9',reference:'BIN-BROWSER-2',reason:'Placed on verified shelf.',
+   stageAtMove:'on_floor',newVersion:3,reviewed:true,
+ });
+ const rows=[original,{...row('fixture-bin-lamp','stock_item','Brass lamp','on_floor',
+    {sku:'STORE-LAMP-01',askingPriceCents:4400,consignorShareBps:6000,binCode:'SHOP/DISPLAY/Z9',binTransferId:original.id}),version:3}];
+ let writes=0,reads=0;
+ page.on('request',request=>{if(request.url().endsWith('/industry-operations')){
+   if(request.method()==='POST')writes++;if(request.method()==='GET')reads++;
+ }});
+ await start(page,'bin-correction-wrong-response',rows);
+ await page.getByRole('button',{name:'Stock bins',exact:true}).click();
+ const bins=page.getByRole('region',{name:'Stock bins',exact:true});
+ await bins.getByText('BIN-BROWSER-2 · STORE-LAMP-01 · SHOP/FLOOR/A2 to SHOP/DISPLAY/Z9',{exact:true}).click();
+ await bins.getByText('Correct this latest named-bin move',{exact:true}).click();
+ const correction=bins.getByRole('form',{name:'Correct bin move BIN-BROWSER-2'});
+ await correction.getByLabel('Correction evidence reference').fill(' bin-browser-correct ');
+ await correction.getByLabel('Why was this location corrected?').fill('The item was physically put back on its prior shelf.');
+ await correction.getByRole('checkbox').check();
+ const before=reads;
+ await correction.getByRole('button',{name:'Record physically verified correction'}).click();
+ await expect(bins.getByRole('status').filter({hasText:'Verified the retained bin correction and current stock location.'})).toBeVisible();
+ expect(reads).toBeGreaterThan(before);
+ expect(writes).toBe(1);
+ expect(rows.find(item=>item.id===original.id)).toEqual(original);
+ expect(rows.find(item=>item.id==='fixture-bin-lamp')?.data).toMatchObject({binCode:'SHOP/FLOOR/A2',askingPriceCents:4400});
 });

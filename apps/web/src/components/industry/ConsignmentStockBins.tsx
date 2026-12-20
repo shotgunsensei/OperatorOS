@@ -2,50 +2,16 @@
 import {useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {matchConsignmentTag} from './consignment-label';
-import {getActiveTenantId,industryOperationsApi,type IndustryRecord} from '@/lib/auth';
+import {getActiveTenantId} from '@/lib/auth';
 import {currentBinMoveStock,type BinMovePin} from './consignment-bin-selection';
 import {consignmentBinCode as binCode,matchesConsignmentMovementHistory,type BinHistoryDirection} from './consignment-bin-history';
+import {confirmRetainedMove,matchesMovement,type ReviewedMove} from './consignment-bin-receipt';
 import ConsignmentBinCorrection from './ConsignmentBinCorrection';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
 const historyPageSize=20;
 
-type ReviewedMove={stockId:string;expectedVersion:number;expectedFrom:string|null;destination:string;sku:string;
-  reference:string;reason:string;reviewed:true};
-function matchesMovement(row:IndustryRecord,tenantId:string,move:ReviewedMove,stage:string){
-  return row?.tenantId===tenantId&&typeof row.id==='string'&&row.id.length>0&&
-    row.kind==='bin_transfer'&&row.status==='recorded'&&row.data?.correctsId==null&&
-    row.data.stageAtMove===stage&&row.data.newVersion===move.expectedVersion+1&&
-    Object.entries(move).every(([key,value])=>row.data[key]===value);
-}
-async function confirmRetainedMove(tenantId:string,move:ReviewedMove,stage:string){
-  const records=new Map<string,IndustryRecord>();
-  const cursors=new Set<string>();
-  const signal=AbortSignal.timeout(8500);
-  let after:string|undefined;
-  for(let count=0;count<12;count++){
-    if(getActiveTenantId()!==tenantId)return false;
-    const page=await industryOperationsApi.list('consignment',tenantId,after,signal);
-    if(getActiveTenantId()!==tenantId||page.capabilities?.manager!==true)return false;
-    for(const row of page.records){
-      if(row.tenantId!==tenantId||records.has(row.id))return false;
-      records.set(row.id,row);
-    }
-    if(page.nextCursor===null){
-      const rows=[...records.values()];
-      const moves=rows.filter(row=>row.kind==='bin_transfer'&&row.data.reference===move.reference);
-      const stock=matchConsignmentTag(rows.filter(row=>row.kind==='stock_item'),move.sku);
-      return moves.length===1&&stock.length===1&&matchesMovement(moves[0],tenantId,move,stage)&&
-        stock[0].id===move.stockId&&stock[0].data.sku===move.sku&&stock[0].status===stage&&
-        stock[0].version===move.expectedVersion+1&&stock[0].data.binCode===move.destination&&
-        stock[0].data.binTransferId===moves[0].id;
-    }
-    if(!page.nextCursor||cursors.has(page.nextCursor))return false;
-    after=page.nextCursor;cursors.add(after);
-  }
-  return false;
-}
 export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNotice}:{
   tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;notice:string;onNotice:(value:string)=>void;
 }){
