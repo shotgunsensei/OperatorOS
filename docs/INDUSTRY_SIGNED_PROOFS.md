@@ -5,7 +5,7 @@ After building the API and web artifacts from the exact checked-out revision, ru
 
 For a disposable pilot proof only, set `OPERATOROS_HOA_ADVISORY_POLLS_ENABLED=1` in that test process to include the existing exact-host manager and resident/vendor fences case. A separate test-only OPERATOROS_HOA_GOVERNANCE_BUDGET_ENABLED=1 includes the draft budget and no-self-approval check. Neither local flag says anything about production enablement. Keep actual customer records, domains obtained outside the mapped exact localhost proxy, commercial credentials, communications and payments out of this suite.
 
-Run `--suite industry-launchpad` against a fresh disposable database to verify that one signed desktop Launchpad opens all six entitled industry workspaces and a separately named Church producer can advance only their current cue. This checks the authenticated application workspace, not the public marketing catalog.
+Run `--suite industry-launchpad` against a fresh disposable database to verify that one signed Launchpad opens all six entitled industry workspaces at phone and desktop widths and a separately named Church producer can advance only their current cue. The desktop case uses actual Tab and Enter navigation from the work-area skip link into a first-task draft, and the phone case opens the same draft from the visible action. Synthetic entry is read-only: it does not submit or establish that the resulting workflow persists. This checks the authenticated application workspace, not the public marketing catalog.
 
 ## Scope and evidence review for a daily bundle
 
