@@ -31,7 +31,7 @@ import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetClassGraduationDesk } from './PetClassGraduationDesk';
 import { PetClassMakeupDesk } from './PetClassMakeupDesk';
 import { PetGroupClasses } from './PetGroupClasses';
-import { PetPackageWallet, VisitPackagePicker, creditState,petVisitServices } from './PetPackageWallet';
+import { PetPackageWallet, VisitPackagePicker, eligibleVisitPackages, creditState,petVisitServices } from './PetPackageWallet';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -245,6 +245,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const careDraft=usePetCareDraft(tenantId,canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
   const [bookingService,setBookingService]=useState('');
+  const [bookingPackage,setBookingPackage]=useState('');
   const [bookingDate,setBookingDate]=useState(localDate);
   const [bookingWorker,setBookingWorker]=useState('');
   const [bookingRoom,setBookingRoom]=useState('');
@@ -291,6 +292,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const packageAdjustments=store.records.filter(row=>row.kind==='package_adjustment');
   const packages = store.records.filter(row => row.kind === 'visit_package');
   const bookingPet = bookingPetId ? profiles.find(p => p.id === bookingPetId) : pet;
+  const usablePackages=adding==='visit'?eligibleVisitPackages({petId:bookingPet?.id??'',packages,bookings,
+    adjustments:packageAdjustments,freezes:packageFreezes,date:bookingDate,service:bookingService,manager:store.canManage}):[];
+  const bookingChoiceChanged=Boolean((bookingWorker&&!selectedWorker)||(bookingRoom&&!selectedRoom)||
+    (bookingPackage&&!usablePackages.some(row=>row.id===bookingPackage)));
   const petHistory = bookings.filter(row => row.data.petId === pet?.id && ['completed', 'cancelled', 'no_show'].includes(row.status))
     .sort((a, b) => (s(b, 'date') + s(b, 'startTime')).localeCompare(s(a, 'date') + s(a, 'startTime')));
   const { keyFor: staffKey, options: staffOptions, labels: agendaStaffLabels } = buildPetAgendaStaff(
@@ -378,7 +383,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     if(target){target.focus();setFirstVisitFocus(null);}
   },[firstVisitFocus,ready,tenantId]);
   function prepareBooking(id:string){
-    setBookingPetId(id);setBookingDate(day);setBookingService('');setBookingWorker('');setBookingRoom('');setAdding('visit');
+    setBookingPetId(id);setBookingDate(day);setBookingService('');setBookingPackage('');setBookingWorker('');setBookingRoom('');setAdding('visit');
   }
   function beginFirstPet(id:string){
     if(!setupReady||getActiveTenantId()!==tenantId||!activeHouseholds.some(row=>row.id===id))return;
@@ -448,15 +453,25 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
   async function book(event: FormEvent<HTMLFormElement>) {
     const f = fields(event);
-    if(editingVisible)return;
+    if(editingVisible||!canWrite||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId)return;
     const chosen = get(f, 'pet');
-    if (!profiles.some(person => person.id === chosen)) return;
+    if(!profiles.some(person=>person.id===chosen&&person.tenantId===tenantId)||bookingChoiceChanged||get(f,'packageId')!==bookingPackage)return;
+    const title=get(f,'service');
+    const data={
+      petId:chosen,...(get(f,'serviceType')?{serviceType:get(f,'serviceType')}:{}),packageId:get(f,'packageId')||null,
+      date:get(f,'date'),startTime:get(f,'start'),duration:Number(get(f,'duration')),
+      staff:selectedWorker?.title??get(f,'staff'),...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}),
+      location:selectedRoom?s(selectedRoom,'roomLabel'):get(f,'location'),...(selectedRoom?{roomId:selectedRoom.id}:{}),
+      instruction:get(f,'instruction'),followUp:'',
+    };
     try {
-      await store.create({ kind: 'service_booking', title: get(f, 'service'), status: 'booked', data: {
-        petId: chosen,...(get(f,'serviceType')?{serviceType:get(f,'serviceType')}:{}), packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
-        staff: selectedWorker?.title??get(f,'staff'), ...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}), location: selectedRoom?s(selectedRoom,'roomLabel'):get(f,'location'), ...(selectedRoom?{roomId:selectedRoom.id}:{}), instruction: get(f, 'instruction'), followUp: '',
-      } });
-      setDay(get(f, 'date')); setAgendaRange('day'); setFinishingOnly(false); setAgendaStaff(''); setBookingWorker(''); setBookingRoom(''); setAdding(null);
+      await store.create({kind:'service_booking',title,status:'booked',data},saved=>Boolean(saved.id)&&
+        !store.records.some(record=>record.id===saved.id)&&saved.tenantId===tenantId&&saved.kind==='service_booking'&&
+        saved.title===title&&saved.status==='booked'&&saved.version===1&&Object.entries(data).every(([key,value])=>saved.data[key]===value)&&
+        (saved.data.roomId??null)===(data.roomId??null)&&(saved.data.workerQualificationId??null)===(data.workerQualificationId??null)&&
+        (saved.data.serviceType??null)===(data.serviceType??null));
+      setDay(data.date);setAgendaRange('day');setFinishingOnly(false);setAgendaStaff('');setAgendaPet('');setAgendaSearch('');
+      setBookingWorker('');setBookingRoom('');setAdding(null);
     } catch { /* Keep the draft. */ }
   }
   async function changeVisit(row: Row, status: string) {
@@ -527,30 +542,36 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     {canWrite && adding === 'visit' && <form style={css.panel} onSubmit={book} aria-label="Book service">
       <h2 style={{ margin: 0 }}>New visit</h2>
       <div style={css.fields}>
-        <Field label="Pet and household"><select name="pet" value={bookingPet?.id ?? ''} onChange={e=>setBookingPetId(e.target.value)} required style={css.input}><option value="" disabled>Pick a pet</option>{profiles.map(row =>
+        <Field label="Pet and household"><select name="pet" value={bookingPet?.id ?? ''} onChange={e=>{setBookingPetId(e.target.value);setBookingPackage('');}} required style={css.input}><option value="" disabled>Pick a pet</option>{profiles.map(row =>
           <option value={row.id} key={row.id}>{row.title} · {households.find(h => h.id === row.data.householdId)?.title ?? 'Household unavailable'}</option>)}</select></Field>
-        <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} onChange={event=>setBookingService(event.target.value)}>
+        <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} onChange={event=>{setBookingService(event.target.value);setBookingPackage('');}}>
           <option value="">Other or unclassified</option>{Object.entries(petVisitServices).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></Field>
-        <VisitPackagePicker petId={bookingPet?.id??''} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes}
-          date={bookingDate} service={bookingService} manager={store.canManage}/>
+        <VisitPackagePicker usable={usablePackages} bookings={bookings} adjustments={packageAdjustments} manager={store.canManage}
+          value={bookingPackage} onChange={setBookingPackage}/>
         <Field label="Service"><input ref={bookingServiceInput} name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
-        <Field label="Visit date"><input name="date" type="date" value={bookingDate} onChange={event=>setBookingDate(event.target.value)} required style={css.input} /></Field>
+        <Field label="Visit date"><input name="date" type="date" value={bookingDate} onChange={event=>{setBookingDate(event.target.value);setBookingPackage('');}} required style={css.input} /></Field>
         <Field label="Local start time"><input name="start" type="time" required style={css.input} /></Field>
         <Field label="Duration in minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={45} required style={css.input} /></Field>
-        {store.canManage&&workerChoices.length>0&&<Field label="Qualified account"><select value={bookingWorker} onChange={event=>setBookingWorker(event.target.value)} style={css.input}>
+        {store.canManage&&(workerChoices.length>0||bookingWorker)&&<Field label="Qualified account"><select value={bookingWorker} onChange={event=>setBookingWorker(event.target.value)} style={css.input}>
           <option value="">Use a legacy named worker</option>
+          {bookingWorker&&!selectedWorker&&<option value={bookingWorker} disabled>Previously selected worker unavailable</option>}
           {workerChoices.map(worker=><option key={worker.id} value={worker.id}>{worker.title} · through {s(worker,'validThrough')}</option>)}
         </select></Field>}
         {!selectedWorker&&<Field label="Assigned staff member"><input name="staff" required maxLength={100} style={css.input} /></Field>}
-        {roomChoices.length>0&&<Field label="Reserve room"><select value={bookingRoom} style={css.input} onChange={event=>setBookingRoom(event.target.value)}>
+        {(roomChoices.length>0||bookingRoom)&&<Field label="Reserve room"><select value={bookingRoom} style={css.input} onChange={event=>setBookingRoom(event.target.value)}>
           <option value="">Use an external location</option>
+          {bookingRoom&&!selectedRoom&&<option value={bookingRoom} disabled>Previously selected room unavailable</option>}
           {roomChoices.map(room=><option key={room.id} value={room.id}>{s(room,'roomLabel')}</option>)}
         </select></Field>}
         {!selectedRoom&&<Field label="Service location"><input name="location" required maxLength={140} style={css.input} /></Field>}
       </div>
       <Field label="Service handoff (optional)"><textarea name="instruction" maxLength={600} style={css.input} /></Field>
       <p style={css.quiet}>The agenda checks saved visits for conflicts with the same pet or named staff member. Confirm staff availability separately. If you select a package, booking reserves one credit and completion uses it. No notification is sent.</p>
-      <div style={css.row}><button style={buttonStyles.primary} disabled={!ready||editingVisible}>Save appointment</button><button style={buttonStyles.secondary} type="button" onClick={() => setAdding(null)}>Cancel</button></div>
+      {store.refreshRequired&&<p role="status">Refresh and check the agenda for this visit before attempting another save. Your draft is still here.</p>}
+      {bookingChoiceChanged&&!store.loading&&
+        <p role="status">A selected worker, room or package is no longer available. Review the selection before saving.</p>}
+      <div style={css.row}><button style={buttonStyles.primary} disabled={!ready||editingVisible||store.refreshRequired||!!store.error||
+        !bookingPet||bookingChoiceChanged}>Save appointment</button><button style={buttonStyles.secondary} type="button" onClick={() => setAdding(null)}>Cancel</button></div>
     </form>}
 
     <div style={css.grid}>

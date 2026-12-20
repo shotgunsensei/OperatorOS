@@ -27,13 +27,19 @@ export function packageBalance(pack:Row, bookings:Row[], adjustments:Row[]=[]){
   const net=entries.reduce((sum,row)=>sum+(row.data.action==='restore'?1:-1),0);
   return {reserved,used,available:Number(pack.data.credits)+net-reserved-used,visits,entries,net};
 }
-export function VisitPackagePicker({petId,packages,bookings,adjustments,freezes,date,service,manager}:{
+export function eligibleVisitPackages({petId,packages,bookings,adjustments,freezes,date,service,manager}:{
   petId:string;packages:Row[];bookings:Row[];adjustments:Row[];freezes:Row[];date:string;service:string;manager:boolean;
 }){
-  const usable=packages.filter(p=>p.data.petId===petId&&(!manager||packageBalance(p,bookings,adjustments).available>0)&&
+  return packages.filter(p=>p.data.petId===petId&&(!manager||packageBalance(p,bookings,adjustments).available>0)&&
     !freezes.some(row=>row.data.packageId===p.id&&row.status==='active'&&date>=String(row.data.from)&&date<=String(row.data.through))&&
     (!p.data.serviceType||(p.data.serviceType===service&&date>=String(p.data.validFrom)&&date<=String(p.data.validThrough))));
-  return <label style={stack}>Use a visit package<select key={petId+':'+date+':'+service} style={input} name="packageId" defaultValue=""><option value="">No package · book directly</option>
+}
+export function VisitPackagePicker({usable,bookings,adjustments,manager,value,onChange}:{
+  usable:Row[];bookings:Row[];adjustments:Row[];manager:boolean;value:string;onChange:(id:string)=>void;
+}){
+  return <label style={stack}>Use a visit package<select style={input} name="packageId" value={value} onChange={event=>onChange(event.target.value)}>
+    <option value="">No package · book directly</option>
+    {value&&!usable.some(row=>row.id===value)&&<option value={value} disabled>Previously selected package unavailable</option>}
     {usable.map(p=><option key={p.id} value={p.id}>{p.title}{manager?' · '+packageBalance(p,bookings,adjustments).available+' available':''}</option>)}</select></label>;
 }
 const normalizeLedgerSearch=(value:string)=>value.normalize('NFKD').replace(/\p{M}+/gu,'').toLowerCase().trim();
