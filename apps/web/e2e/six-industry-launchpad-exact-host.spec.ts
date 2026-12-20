@@ -144,6 +144,13 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
           await expect(desk.getByRole('button',{name:save,exact:true})).toBeVisible();
           await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),
             {message:'Open workflow should fit the viewport for '+slug}).toBeLessThanOrEqual(1);
+          // Capture the first draft with only synthetic data, after the exact
+          // signed workspace and its no-overflow check have succeeded.
+          await page.screenshot({
+            path:test.info().outputPath(`industry-first-draft-${slug}-${viewport.width}px.png`),
+            animations:'disabled',
+            caret:'hide',
+          });
         });
       }
     }
