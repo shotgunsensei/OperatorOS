@@ -57,20 +57,37 @@ function setupScreen(screen:Window) {
 }
 
 /** Same server-gated pickup station as the manual desk; never admits until staff asks. */
-export function FoodTruckPaidPickupHandoff({tenant,station,receiptId}:{tenant:string;station:string;receiptId:string}) {
+type PaidPickupScope={tenant:string;station:string;receiptId:string};
+export function FoodTruckPaidPickupHandoff(scope:PaidPickupScope) {
+  return <PaidPickupHandoff key={JSON.stringify([scope.tenant,scope.station,scope.receiptId])} {...scope}/>;
+}
+function PaidPickupHandoff({tenant,station,receiptId}:PaidPickupScope) {
   const [pickupCode,setPickupCode]=useState('');
   const [problem,setProblem]=useState('');
   const [retry,setRetry]=useState(false);
   const [busy,setBusy]=useState(false);
   const active=useRef<AbortController|null>(null);
-  useEffect(()=>()=>{active.current?.abort();},[tenant,station,receiptId]);
+  const [offline,setOffline]=useState(false);
+  useEffect(()=>{
+    function lost(){
+      active.current?.abort();active.current=null;
+      setOffline(true);setPickupCode('');setProblem('');setBusy(false);setRetry(true);
+    }
+    const restored=()=>{setOffline(false);};
+    if(!navigator.onLine)lost();
+    window.addEventListener('offline',lost);window.addEventListener('online',restored);
+    return ()=>{
+      active.current?.abort();active.current=null;
+      window.removeEventListener('offline',lost);window.removeEventListener('online',restored);
+    };
+  },[]);
   useEffect(()=>{
     if(!pickupCode)return;
     const timer=setTimeout(()=>setPickupCode(''),20000);
     return ()=>clearTimeout(timer);
   },[pickupCode]);
   async function add(){
-    if(active.current)return;
+    if(active.current||offline||!navigator.onLine)return;
     const controller=new AbortController();
     active.current=controller;setBusy(true);setPickupCode('');setProblem('');setRetry(false);
     try{
@@ -95,10 +112,11 @@ export function FoodTruckPaidPickupHandoff({tenant,station,receiptId}:{tenant:st
     }
   }
   return <section aria-label="Paid pickup handoff" style={{display:'grid',gap:6,minWidth:0}}>
-    <button type="button" style={button} disabled={busy} onClick={()=>void add()}>
+    <button type="button" style={button} disabled={busy||offline} onClick={()=>void add()}>
       {busy?'Checking paid pickup…':retry?'Retry this paid pickup':pickupCode?'Check pickup code again':'Add this paid pickup'}
     </button>
-    {pickupCode&&<p role="status">Give the customer pickup code <strong>{pickupCode}</strong>. It appears on the display only when all prep lanes are ready.</p>}
+    {offline&&<p role="status">Offline. The pickup code is not verified.</p>}
+    {!offline&&pickupCode&&<p role="status">Give the customer pickup code <strong>{pickupCode}</strong>. It appears on the display only when all prep lanes are ready.</p>}
     {problem&&<p role="alert">{problem}</p>}
   </section>;
 }
