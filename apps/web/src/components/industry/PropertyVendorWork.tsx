@@ -5,7 +5,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Work={id:string;unitId?:string;vendorId?:string;revokedAt?:string|null;instructions:string;proof:string|null;
-  state:'dispatched'|'proof_submitted'|'accepted';dispatchedAt?:string;proofAt?:string|null;proofDigest?:string|null};
+  state:'dispatched'|'proof_submitted'|'accepted';dispatchedAt?:string;proofAt?:string|null;acceptedAt?:string|null;proofDigest?:string|null};
 type Dispatch={id:string;body:{unitId:string;vendorId:string;instructions:string}};
 type Choice={id:string;name:string};
 type Directory={units:Choice[];vendors:Choice[]};
@@ -45,6 +45,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
   const [retry,setRetry]=useState(false);
   const [proofNeedsRefresh,setProofNeedsRefresh]=useState<ReadonlySet<string>>(()=>new Set());
   const [pendingRevocations,setPendingRevocations]=useState<ReadonlyMap<string,Work>>(()=>new Map());
+  const [pendingAcceptance,setPendingAcceptance]=useState<ReadonlyMap<string,Work>>(()=>new Map());
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Dispatch|null>(null);
   const form=useRef<HTMLFormElement|null>(null);
@@ -55,7 +56,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
     try{await fn(controller.signal);}catch(cause){
       if(!controller.signal.aborted){
-        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);}
+        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setPendingAcceptance(new Map());}
         setError(cause instanceof WorkError||cause instanceof ProofUnconfirmedError?cause.message:responseMessage);
       }
     }finally{
@@ -183,7 +184,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     }
   }
   function revoke(row:Work){
-    if(mode!=='manager'||active.current||row.revokedAt||pendingRevocations.has(row.id))return;
+    if(mode!=='manager'||active.current||row.revokedAt||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id))return;
     void run(async signal=>{
       try{
         const next=await request<Work>(tenantId,'/'+encodeURIComponent(row.id)+'/revoke',signal,{});
@@ -198,26 +199,52 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       }
     });
   }
-  function accept(id:string,body:{proofDigest:string}){
-    void run(async signal=>{
-      try{
-        const next=await request<Work>(tenantId,'/'+encodeURIComponent(id)+'/accept',signal,body);
-        if(signal.aborted)return;
-        if(next.id!==id||next.state!=='accepted'||next.proofDigest!==body.proofDigest)
-          throw new WorkError(409,'Could not confirm this exact acceptance. Refresh work.');
-        update(next);setNotice('Reviewed work accepted.');
-      }catch(error){
-        if(!signal.aborted&&error instanceof WorkError&&error.status===409){
-          setRows(rows=>rows.filter(row=>row.id!==id));
-        }
-        throw error;
-      }
-    });
+  function exactAcceptance(next:Work|undefined,original:Work):next is Work{
+    return !!next&&next.id===original.id&&next.unitId===original.unitId&&next.vendorId===original.vendorId&&
+      next.instructions===original.instructions&&next.dispatchedAt===original.dispatchedAt&&next.proof===original.proof&&
+      next.proofAt===original.proofAt&&next.proofDigest===original.proofDigest&&next.state==='accepted'&&next.revokedAt===null&&
+      typeof next.acceptedAt==='string'&&typeof next.proofAt==='string'&&Date.parse(next.acceptedAt)>=Date.parse(next.proofAt);
+  }
+  function confirmAcceptance(next:Work,readback:boolean){
+    setPendingAcceptance(current=>{const remaining=new Map(current);remaining.delete(next.id);return remaining;});
+    update(next);
+    setNotice(readback?'Verified the original reviewed work was accepted.':'Reviewed work accepted.');
+  }
+  async function readAcceptance(original:Work,signal:AbortSignal){
+    const unverified='Could not verify this exact vendor acceptance. Check the saved acceptance before taking another action.';
+    try{
+      const overview=await request<{work:Work[]}>(tenantId,'/routing',signal);
+      if(signal.aborted)return;
+      const matches=Array.isArray(overview?.work)?overview.work.filter(row=>row?.id===original.id):[];
+      if(matches.length!==1||!exactAcceptance(matches[0],original))throw new ProofUnconfirmedError(unverified);
+      confirmAcceptance(matches[0],true);
+    }catch(cause){
+      if(cause instanceof WorkError&&[401,403,404].includes(cause.status))throw cause;
+      throw new ProofUnconfirmedError(unverified);
+    }
   }
   function acceptReviewed(row:Work){
-    if(mode!=='manager'||busy||pendingRevocations.has(row.id)||row.revokedAt||row.state!=='proof_submitted'||!row.proof||
+    if(mode!=='manager'||busy||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)||row.revokedAt||
+      row.state!=='proof_submitted'||!row.unitId||!row.vendorId||!row.proof||
+      typeof row.proofAt!=='string'||!Number.isFinite(Date.parse(row.proofAt))||
+      typeof row.dispatchedAt!=='string'||!Number.isFinite(Date.parse(row.dispatchedAt))||
       !row.proofDigest||!(/^[a-f0-9]{64}$/).test(row.proofDigest))return;
-    accept(row.id,{proofDigest:row.proofDigest});
+    void run(async signal=>{
+      try{
+        const next=await request<Work>(tenantId,'/'+encodeURIComponent(row.id)+'/accept',signal,{proofDigest:row.proofDigest});
+        if(signal.aborted)return;
+        if(!exactAcceptance(next,row))throw new ProofUnconfirmedError('Could not confirm this exact acceptance.');
+        confirmAcceptance(next,false);
+      }catch(cause){
+        if(signal.aborted)return;
+        if(cause instanceof WorkError&&cause.status>=400&&cause.status<500&&cause.status!==408){
+          if(cause.status===409)setRows(current=>current.filter(item=>item.id!==row.id));
+          throw cause;
+        }
+        setPendingAcceptance(current=>new Map([...current,[row.id,row]]));
+        await readAcceptance(row,signal);
+      }
+    });
   }
   const visibleRows=mode==='manager'?selectVendorWorkQueue(rows,workQueue,new Set(pendingRevocations.keys())):rows;
   return <section aria-label={mode==='manager'?'Dispatch vendor work':'Your assigned vendor work'} style={card}>
@@ -229,6 +256,11 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       refresh();
     }}>Refresh work</button>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {mode==='manager'&&pendingAcceptance.size>0&&<section aria-label="Unconfirmed vendor acceptances" style={card}>
+      <p>Check the original saved acceptance. This will not send another acceptance.</p>
+      {[...pendingAcceptance.values()].map(row=><button key={row.id} type="button" style={buttonStyles.secondary}
+        disabled={busy} onClick={()=>void run(signal=>readAcceptance(row,signal))}>Check saved acceptance for {row.id}</button>)}
+    </section>}
     {mode==='manager'&&directory&&<form ref={form} style={card} onSubmit={dispatch}>
       <label style={field}>Property unit<select name="unit" required defaultValue="" disabled={busy||retry}>
         <option value="" disabled>Select a unit</option>
@@ -271,10 +303,10 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       </form>}
       {mode==='manager'&&!row.revokedAt&&<>
         {row.state==='proof_submitted'&&(row.proof&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)
-          ? <button type="button" style={buttonStyles.primary} disabled={busy||pendingRevocations.has(row.id)} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
+          ? <button type="button" style={buttonStyles.primary} disabled={busy||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
           : <p>Refresh work before accepting this proof.</p>)}
         <details><summary>Revoke vendor access</summary><p>The vendor will no longer see this assignment. Work history is kept.</p>
-          <button type="button" style={buttonStyles.secondary} disabled={busy||pendingRevocations.has(row.id)} onClick={()=>revoke(row)}>Confirm revocation</button>
+          <button type="button" style={buttonStyles.secondary} disabled={busy||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>revoke(row)}>Confirm revocation</button>
           {pendingRevocations.has(row.id)&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{
             const original=pendingRevocations.get(row.id);if(original)void run(signal=>readRevocation(original,signal));
           }}>Check saved revocation</button>}
