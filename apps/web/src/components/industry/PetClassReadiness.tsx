@@ -3,15 +3,16 @@
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {filterPetReadiness,petReadinessReasonCounts,petReadinessReasonLabels,
+  type ReadinessEntry as Entry,type ReadinessReason} from './pet-class-readiness-filter';
 
-const reasons={
+const reasons:Record<ReadinessReason,string>={
   eligibility_not_clear:'Dated service eligibility or required intake is not clear.',
   prior_attendance_missing:'No attended record for the required earlier class.',
   prior_class_unverified:'Required earlier class could not be verified.',
   pet_record_unverified:'This reservation’s pet record could not be verified.',
 };
 const verdict={blocked:'Blocked by these checks',unknown:'Readiness unknown',checks_passed:'Recorded checks passed'};
-type Entry={reservationId:string;reservationVersion:number;pet:string;verdict:keyof typeof verdict;reasons:(keyof typeof reasons)[]};
 type Filter='all'|keyof typeof verdict;
 type Result={state:'checked';classId:string;version:number;time:{date:string;localTime:string;timeZone:string|null};entries:Entry[]}|
   {state:'unverified';classId:string;version:number;reason:'occurrence_time'|'roster_size'};
@@ -59,16 +60,21 @@ export function PetClassReadiness({classId,version,tenantId,expectedTime,ready,c
   canReview?:(id:string,version:number)=>boolean;onReview?:(id:string,version:number)=>void}){
   const [result,setResult]=useState<Result|null>(null),[working,setWorking]=useState(false),[error,setError]=useState('');
   const [filter,setFilter]=useState<Filter>('all');
+  const [reasonFilter,setReasonFilter]=useState<ReadinessReason|'all'>('all');
+  const [find,setFind]=useState('');
   const entries=result?.state==='checked'?result.entries:[];
   const counts=entries.reduce((total,entry)=>({...total,[entry.verdict]:total[entry.verdict]+1}),
     {blocked:0,unknown:0,checks_passed:0});
-  const visible=filter==='all'?entries:entries.filter(entry=>entry.verdict===filter);
+  const reasonCounts=petReadinessReasonCounts(entries);
+  const visible=filterPetReadiness(entries,filter,reasonFilter,find);
+  const filtered=filter!=='all'||reasonFilter!=='all'||find.trim()!=='';
+  function clearFilters(){setFilter('all');setReasonFilter('all');setFind('');}
   const operation=useRef<AbortController|null>(null);
   useEffect(()=>()=>operation.current?.abort(),[]);
   async function scan(){
     if(!ready||operation.current||getActiveTenantId()!==tenantId)return;
     const controller=new AbortController();operation.current=controller;
-    setWorking(true);setError('');setResult(null);setFilter('all');
+    setWorking(true);setError('');setResult(null);clearFilters();
     try{
       const params=new URLSearchParams({classId,expectedVersion:String(version)});
       const response=await fetch('/api/modules/pet-service-manager/industry-operations/class-readiness?'+params,
@@ -93,14 +99,34 @@ export function PetClassReadiness({classId,version,tenantId,expectedTime,ready,c
     {result?.state==='checked'&&<>
       <p style={css.quiet}>{result.time.date} · {result.time.localTime} {result.time.timeZone??'recorded local time'} · occurrence version {result.version}</p>
       {!result.entries.length&&<p role="status">No reserved pets to check.</p>}
-      {!!result.entries.length&&<label style={css.field}>Filter readiness results
+      {!!result.entries.length&&<>
+      <label style={css.field}>Filter readiness results
         <select value={filter} style={css.input} onChange={event=>setFilter(event.target.value as Filter)}>
           <option value="all">All reservations ({entries.length})</option>
           <option value="blocked">Blocked ({counts.blocked})</option>
           <option value="unknown">Readiness unknown ({counts.unknown})</option>
           <option value="checks_passed">Recorded checks passed ({counts.checks_passed})</option>
         </select>
-      </label>}
+      </label>
+      <details>
+        <summary style={{minHeight:44,alignContent:'center',cursor:'pointer'}}>Find pet or filter by reason</summary>
+        <div style={{display:'grid',gap:8}}>
+          <label style={css.field}>Filter by readiness reason
+            <select value={reasonFilter} style={css.input} onChange={event=>setReasonFilter(event.target.value as ReadinessReason|'all')}>
+              <option value="all">Any recorded reason or no issues</option>
+              {(Object.keys(petReadinessReasonLabels) as ReadinessReason[]).map(key=><option value={key} key={key}>
+                {petReadinessReasonLabels[key]} ({reasonCounts[key]})
+              </option>)}
+            </select>
+          </label>
+          <label style={css.field}>Find a pet in these checks
+            <input type="search" style={css.input} value={find} maxLength={100} onChange={event=>setFind(event.target.value)}/>
+          </label>
+        </div>
+      </details>
+      {filtered&&<div><button type="button" style={buttonStyles.secondary} onClick={clearFilters}>Clear readiness filters</button></div>}
+      {filtered&&!!visible.length&&<p aria-live="polite" style={css.quiet}>Showing {visible.length} of {entries.length} checked reservations.</p>}
+      </>}
       {!!result.entries.length&&!visible.length&&<p role="status">No reservations match this filter.</p>}
       {visible.map(item=><article key={item.reservationId} style={css.panel} aria-label={item.pet+' readiness'}>
         <strong>{item.pet} · {verdict[item.verdict]}</strong>
