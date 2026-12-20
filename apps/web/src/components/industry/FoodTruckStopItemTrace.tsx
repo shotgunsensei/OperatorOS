@@ -3,6 +3,7 @@
 import {useRef,useState,type CSSProperties} from 'react';
 import {foodRegisterApi as api,type FoodStopItemTrace,type FoodStopItemTraceKey,type FoodStopItemEvidence} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import {matchesFoodStopItemScope} from './food-stop-item-scope';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -30,7 +31,7 @@ function ReceiptEvidence({tenant,stop,row}:{tenant:string;stop:string;row:FoodSt
     const {stationId,menuId,itemId,variantId}=row,key={stationId,menuId,itemId,variantId};
     try{
       const result=await api.stopItemEvidence(tenant,stop,key);
-      if(!result||!Object.hasOwn(labels,result.state)||(result.evidence&&!sameKey(result.evidence.key,key)))throw new Error();
+      if(!matchesFoodStopItemScope(result,stop)||(result.evidence&&(!result.evidence.key||!sameKey(result.evidence.key,key))))throw new Error();
       setLoaded(result);
     }catch{setFault('Receipt evidence could not be verified. Reload to try again.');}
     finally{run.current=false;setLoading(false);}
@@ -69,7 +70,12 @@ export default function FoodTruckStopItemTrace({tenant,stop}:{tenant:string;stop
   const displayed=report?.rows.filter(visible).length??0;
   async function load(){
     if(active.current)return;active.current=true;setBusy(true);setError('');setReport(null);
-    try{setReport(await api.stopItemTrace(tenant,stop));}
+    try{
+      const result=await api.stopItemTrace(tenant,stop);
+      if(!matchesFoodStopItemScope(result,stop)||!Array.isArray(result.rows))
+        throw new Error('The item trace did not match this stop. Refresh and try again.');
+      setReport(result);
+    }
     catch(e){setError(e instanceof Error?e.message:'The item trace could not be verified. Refresh to try again.');}
     finally{active.current=false;setBusy(false);}
   }
@@ -106,7 +112,7 @@ export default function FoodTruckStopItemTrace({tenant,stop}:{tenant:string;stop
         <dl>
           <dt>Original sales before tax and tips</dt><dd>{money(row.beforeTaxTipsCents)}</dd>
           <dt>Evidenced ingredient estimate</dt><dd>{money(row.ingredientCents)}</dd>
-          <dt>Ingredient-only contribution estimate</dt><dd>{money(row.contributionCents)}</dd>
+          <dt>Ingredient-only contribution estimate</dt><dd>{money(report.state==='reviewed'?row.contributionCents:null)}</dd>
         </dl>
         {row.missingPrice>0&&<p>Item price cannot be attributed on {row.missingPrice} receipt(s).</p>}
         {row.missingCost>0&&<p>Complete ingredient evidence is missing on {row.missingCost} receipt(s).</p>}

@@ -2189,6 +2189,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(report.cash.recipeCoveredReceipts,1);
     assert.equal(report.contributionCents,null);
     const beforeItem=check(await call('GET',itemTrace,manager),200);
+    assert.equal(beforeItem.stopId,stopId);
     assert.equal(beforeItem.state,'stop_unreviewed');
     assert.equal(beforeItem.taxCents,160);
     assert.equal(beforeItem.tipCents,100);
@@ -2224,6 +2225,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('GET',evidencePath,outsider,undefined,outsider.currentTenantId),404);
     check(await call('GET',evidencePath+'&receiptId='+tracedSale.receiptId,manager),400);
     const detail=check(await call('GET',evidencePath,manager),200);
+    assert.equal(detail.stopId,stopId);
     assert.equal(detail.state,'reviewed');
     assert.deepEqual(detail.evidence.rows,[{receiptId:tracedSale.receiptId,quantity:1,beforeTaxTipsCents:'2000',
       ingredientCents:'150',contributionCents:'1850'}]);

@@ -3410,14 +3410,14 @@ export type FoodSaleUsageEntry={receiptId:string;status:FoodSaleUsageStatus;reco
 export type FoodStopLedgerDrawer={id:string;stationLabel:string;closedAt:string;revision:number};
 export type FoodStopLedgerState='no_drawers'|'no_sales'|'refund_allocation_unknown'|'cash_unreconciled'|
   'drawer_variance'|'direct_costs_missing'|'needs_review'|'reviewed';
-export type FoodStopItemTrace={state:'receipt_limit'|'uncertain'|'refunds_unallocated'|'reviewed'|'stop_unreviewed';
+export type FoodStopItemTrace={stopId:string;state:'receipt_limit'|'uncertain'|'refunds_unallocated'|'reviewed'|'stop_unreviewed';
   register:{grossCents:number|null;refundCents:number|null;netAfterRefundsCents:number|null};
   taxCents:number|null;tipCents:number|null;receiptCount:number;unknownReceipts:number;groupCount?:number;
   rows:{stationId:string;stationLabel:string;menuId:string;itemId:string;variantId:string;name:string;variantName:string;
     quantity:number;receipts:number;missingPrice:number;missingCost:number;beforeTaxTipsCents:string|null;ingredientCents:string|null;
     contributionCents:string|null}[]};
 export type FoodStopItemTraceKey=Pick<FoodStopItemTrace['rows'][number],'stationId'|'menuId'|'itemId'|'variantId'>;
-export type FoodStopItemEvidence={state:FoodStopItemTrace['state'];evidence:null|{
+export type FoodStopItemEvidence={stopId:string;state:FoodStopItemTrace['state'];evidence:null|{
   key:FoodStopItemTraceKey;receiptCount:number;rows:{receiptId:string;quantity:number;beforeTaxTipsCents:string|null;
     ingredientCents:string|null;contributionCents:string|null}[]}};
 export type FoodStationPairInput={left:string;right:string;from:string;through:string};
