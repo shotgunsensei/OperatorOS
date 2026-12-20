@@ -277,15 +277,18 @@ function validPrepAssignment(value:FoodKitchenAssignment):boolean{
 function PrepAssignment({tenant,active}:{tenant:string;active:FoodKitchenLane}) {
   const [basis,setBasis]=useState<FoodKitchenAssignment|null>(null);
   const [staff,setStaff]=useState('');
+  const [staffQuery,setStaffQuery]=useState('');
+  const staffSearch=useRef<HTMLInputElement>(null);
   const [list,setList]=useState<{id:string;name:string}[]>([]);
   const [cursor,setCursor]=useState<string|null>(null);
   const [start,setStart]=useState<number|null>(null);
   const [pending,setPending]=useState<(FoodKitchenAssignment & {commandId:string})|null>(null);
   const [busy,setBusy]=useState(false);
   const writing=useRef(false);
-  const appendLock=useRef(false);
+  const moreRead=useRef<AbortController|null>(null);
+  const [loadingMore,setLoadingMore]=useState(false);
   const activeView=useRef(false);
-  useEffect(()=>{activeView.current=true;return ()=>{activeView.current=false;};},[]);
+  useEffect(()=>{activeView.current=true;return ()=>{activeView.current=false;moreRead.current?.abort();};},[]);
   const current=()=>activeView.current&&getActiveTenantId()===tenant;
   const [message,setMessage]=useState('');
   const [failure,setFailure]=useState('');
@@ -299,18 +302,27 @@ function PrepAssignment({tenant,active}:{tenant:string;active:FoodKitchenLane}) 
       }}).catch(e=>{if(!c.signal.aborted)setFailure(responseText(e,'Could not load lane assignment.'));});
     return ()=>c.abort();
   },[tenant,active.stationId,active.lane,start]);
+  const normalize=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').trim().toLowerCase();
+  const term=normalize(staffQuery);
+  const matches=list.filter(person=>!term||normalize(person.name).includes(term));
+  const visible=[...matches,...list.filter(person=>(person.id===staff||person.id===basis?.staffId)&&
+    !matches.some(match=>match.id===person.id))];
   const reload=()=>{
-    setBasis(null);setPending(null);setFailure('');setMessage('');setStart(v=>(v??0)+1);
+    moreRead.current?.abort();moreRead.current=null;setLoadingMore(false);
+    setBasis(null);setPending(null);setFailure('');setMessage('');setList([]);setCursor(null);setStaffQuery('');setStart(v=>(v??0)+1);
   };
   async function more(){
-    if(!cursor||appendLock.current)return;
-    appendLock.current=true;
+    if(!cursor||moreRead.current||!current())return;
+    const request=new AbortController();
+    moreRead.current=request;setLoadingMore(true);setFailure('');
+    const activeRequest=()=>!request.signal.aborted&&current()&&moreRead.current===request;
     try{
-      const result=await api.cashiers(tenant,cursor);
-      setList(prev=>[...prev,...result.cashiers.filter(candidate=>!prev.some(staff=>staff.id===candidate.id))]);
-      setCursor(result.nextCursor);
-    }catch(e){setFailure(responseText(e,'Could not load more eligible staff.'));}
-    finally{appendLock.current=false;}
+      const result=await api.cashiers(tenant,cursor,request.signal);
+      if(!activeRequest())return;
+      setList(prev=>[...new Map([...prev,...result.cashiers].map(person=>[person.id,person])).values()]);
+      setCursor(result.nextCursor===cursor?null:result.nextCursor);
+    }catch(e){if(activeRequest())setFailure(responseText(e,'Could not load more eligible staff.'));}
+    finally{if(moreRead.current===request){moreRead.current=null;if(current())setLoadingMore(false);}}
   }
   async function save(event:FormEvent){
     event.preventDefault();
@@ -351,13 +363,22 @@ function PrepAssignment({tenant,active}:{tenant:string;active:FoodKitchenLane}) 
   return <form aria-label="Lane staff assignment" style={panel} onSubmit={e=>void save(e)}>
     {failure&&<p role="alert">{failure}</p>}{message&&<p role="status">{message}</p>}
     {!basis&&!failure&&<p role="status">Loading lane staff…</p>}
-    {basis&&<label>Assigned prep staff<select style={input} disabled={busy||!!pending} value={staff} onChange={e=>setStaff(e.currentTarget.value)}>
-      <option value="">Unassigned</option>
-      {basis.staffId&&!list.some(person=>person.id===basis.staffId)&&<option value={basis.staffId}>Current assignment</option>}
-      {list.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
-    </select></label>}
+    {basis&&<>
+      <label>Find eligible staff<input type="search" style={input} ref={staffSearch} value={staffQuery} maxLength={120}
+        disabled={busy||!!pending} placeholder="Filter loaded names" onChange={e=>setStaffQuery(e.currentTarget.value)}/></label>
+      {term&&<div>
+        <p aria-live="polite">{matches.length===0?'No matches in loaded staff':matches.length===1?'1 match in loaded staff':matches.length+' matches in loaded staff'}</p>
+        <button type="button" style={button} disabled={busy||!!pending} onClick={()=>{setStaffQuery('');staffSearch.current?.focus();}}>Clear staff search</button>
+      </div>}
+      <label>Assigned prep staff<select style={input} disabled={busy||!!pending} value={staff} onChange={e=>setStaff(e.currentTarget.value)}>
+        <option value="">Unassigned</option>
+        {basis.staffId&&!list.some(person=>person.id===basis.staffId)&&<option value={basis.staffId}>Current assignment</option>}
+        {visible.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+      </select></label>
+    </>}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-      {cursor&&basis&&<button type="button" style={button} disabled={busy||!!pending} onClick={()=>void more()}>More eligible staff</button>}
+      {cursor&&basis&&<button type="button" style={button} disabled={busy||!!pending||loadingMore} onClick={()=>void more()}>
+        {loadingMore?'Loading eligible staff…':'More eligible staff'}</button>}
       {basis&&<button type="submit" style={button} disabled={busy||(!pending&&(staff||null)===basis.staffId)}>{pending?'Retry assignment':'Save assignment'}</button>}
       <button type="button" style={button} disabled={busy} onClick={reload}>Reload assignment</button>
     </div>
