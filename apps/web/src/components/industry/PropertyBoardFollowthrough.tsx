@@ -1,11 +1,16 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
-import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {badgeStyles,buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/board-followthrough';
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
 const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+const relationGrid={display:'grid',gap:space.sm,minWidth:0,
+  gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,18rem),1fr))'} as const;
+const relationCard={...wrap,display:'grid',alignContent:'start',gap:space.xs,minWidth:0,
+  padding:space.sm,border:'1px solid '+semantic.border,borderRadius:8} as const;
+
 type RecordView={id:string;meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string|null;dueOn:string;directive:string;
   acknowledgment:string|null;acknowledgedAt:string|null;completionStatus?:CompletionStatus};
 type CompletionStatus='none'|'submitted'|'internally-reviewed'|'unavailable';
@@ -237,16 +242,33 @@ function Desk({tenantId}:{tenantId:string}){
     {queue&&!staged.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}
     {view==='assigned-reviews'&&queue?.more&&<p>More reviews are pending. Finish the earliest reviews and reload for the next items.</p>}
     {renderedActions.map(action=><article hidden={!searchMatches.has(action)} style={searchMatches.has(action)?card:{display:'none'}} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
-      <h3 style={wrap}>{action.topic}</h3>
-      <p style={wrap}>{action.meetingTitle} · Signed version {action.revision} ·
-        {action.completion?.status==='internally-reviewed'?' Internally reviewed':' '+dateLabel(action)}
-        {acknowledged(action)&&(!action.completion?' · Acknowledged; completion not tracked':' · Acknowledged')}</p>
-      <p style={wrap}>Signed action: {action.sourceAction}</p>
-      <p>{view==='actions'&&<>Original owner: {name(action.sourceOwnerId)} · </>}Original due {action.sourceDueOn}</p>
-      <p style={wrap}>Signed action digest: {action.sourceDigest}</p>
+      <header style={field}>
+        <small style={wrap}>{action.meetingTitle} · Signed version {action.revision}</small>
+        <h3 style={{...wrap,margin:0}}>{action.topic}</h3>
+        <div aria-label="Action status" role="group" style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+          <span style={dateStatus(action)==='overdue'&&stageOf(action)!=='internally-reviewed'?badgeStyles.warning:badgeStyles.neutral}>
+            {stageOf(action)==='internally-reviewed'?'Internally reviewed':dateLabel(action)}</span>
+          {stageOf(action)!=='internally-reviewed'&&<span style={badgeStyles.neutral}>{stageLabels[stageOf(action)]}</span>}
+          {acknowledged(action)&&<span style={badgeStyles.neutral}>{action.completion?'Acknowledged':'Acknowledged; completion not tracked'}</span>}
+        </div>
+      </header>
+      <div style={relationGrid}>
+        <section aria-label="Original signed action" style={relationCard}>
+          <strong>Original signed action</strong>
+          <span style={wrap}>Signed action: {action.sourceAction}</span>
+          <small>{view==='actions'&&<>Original owner: {name(action.sourceOwnerId)} · </>}Original due {action.sourceDueOn}</small>
+        </section>
+        {action.followthrough&&<section aria-label="Assigned follow-through" style={relationCard}>
+          <strong>Assigned follow-through</strong>
+          <span style={wrap}>{action.followthrough.directive}</span>
+          <small>{view==='actions'&&<>{name(action.followthrough.officerId)} · </>}Follow-through due {action.followthrough.dueOn}</small>
+        </section>}
+      </div>
+      <details style={{minWidth:0}}>
+        <summary style={{minHeight:44,alignContent:'center'}}>Signed action audit details</summary>
+        <p style={{...wrap,marginBlock:space.xs}}>Signed action digest: {action.sourceDigest}</p>
+      </details>
       {action.followthrough?<>
-        <p style={wrap}>{view==='actions'&&<>{name(action.followthrough.officerId)} · </>}
-          Follow-through due {action.followthrough.dueOn}: {action.followthrough.directive}</p>
         {action.followthrough.acknowledgment&&<p style={wrap}>Officer acknowledgment: {action.followthrough.acknowledgment}</p>}
         {action.canAcknowledge&&<form style={field} onSubmit={event=>ack(event,action)}>
           <label style={field}>Acknowledgment notes<textarea name="ack" required minLength={5} maxLength={600} rows={3} disabled={locked}/></label>
