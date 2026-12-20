@@ -257,17 +257,19 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  await page.setViewportSize({width:390,height:844});
  const ids=[randomUUID(),randomUUID(),randomUUID()].sort();
  const due='2026-02-10';
- const plans=ids.map((id,i)=>({id,unitId,assetLabel:['Gate','Roof','Drain'][i],checkScope:'Verify condition',
+ const roofUnit=randomUUID();
+ const units=[{id:unitId,name:'East building'},{id:roofUnit,name:'West building'}];
+ const plans=ids.map((id,i)=>({id,unitId:i===1?roofUnit:unitId,assetLabel:['Gate','Roof','Drain'][i],checkScope:'Verify condition',
    intervalDays:14,firstDue:due,nextDue:due,timing:'overdue'}));
  const receiptIds=[randomUUID(),randomUUID()];
  const reads:string[]=[];
- const receipts=ids.slice(0,2).map((planId,i)=>({planId,unitId,workOrderId:receiptIds[i],dueOn:due,
+ const receipts=ids.slice(0,2).map((planId,i)=>({planId,unitId:plans[i].unitId,workOrderId:receiptIds[i],dueOn:due,
    sourceDigest:(i===0?'a':'b').repeat(64),initialState:'reported'}));
  const writes:unknown[]=[];
  let reviews=0,shiftGate=false;
  await installBundle(context,({path,method,body,headers})=>{
    expect(headers['x-tenant-id']).toBe(tenantId);
-   if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans:shiftGate?plans.map(plan=>plan.id===ids[0]?{...plan,nextDue:'2026-02-11'}:plan):plans,units:[{id:unitId,name:'Test unit'}]}};
+   if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans:shiftGate?plans.map(plan=>plan.id===ids[0]?{...plan,nextDue:'2026-02-11'}:plan):plans,units}};
    if(path==='/batches/review'){
      expect(method).toBe('POST');
      reviews++;
@@ -295,7 +297,7 @@ test('390px manager reviews exact due inspections and retries the same work-orde
      expect(method).toBe('GET');
      return {status:200,body:{capabilities:{manager:true},records:receipts.map((r,i)=>({id:r.workOrderId,tenantId,
        kind:'maintenance',status:'reported',version:1,title:i===0?'Exact renewed gate work':'Exact renewed roof work',
-       updatedAt:'2026-02-10T00:00:00.000Z',data:{unitId,category:'other',dueDate:due}}))}};
+       updatedAt:'2026-02-10T00:00:00.000Z',data:{unitId:r.unitId,category:'other',dueDate:due}}))}};
    }
    return {status:404};
  },'batch');
@@ -304,6 +306,9 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  await desk.getByRole('checkbox',{name:/Gate/}).check();
  await expect(desk.getByRole('button',{name:'Review selected inspections'})).toBeDisabled();
  const find=desk.getByLabel('Find due inspections');
+ const unitFilter=desk.getByRole('combobox',{name:'Filter due inspections by unit'});
+ await unitFilter.selectOption(roofUnit);
+ await expect(desk.getByRole('checkbox',{name:/Drain/})).toHaveCount(0);
  await find.fill('Roof '+due);
  await expect(desk.getByRole('checkbox',{name:/Gate/})).toHaveCount(0);
  await expect(desk.getByText('1 selected · 1 kept selected outside this view.',{exact:true})).toBeVisible();
@@ -312,7 +317,13 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  await expect(desk.getByRole('checkbox',{name:/Gate/})).toBeChecked();
  await expect(desk.getByRole('checkbox',{name:/Roof/})).toBeChecked();
  await expect(desk.getByRole('checkbox',{name:/Drain/})).toHaveCount(0);
- await desk.getByRole('button',{name:'Show all due inspections'}).click();
+ await desk.getByRole('button',{name:'Return to due inspection filters'}).click();
+ await expect(unitFilter).toHaveValue(roofUnit);
+ await expect(find).toHaveValue('Roof '+due);
+ await expect(desk.getByRole('checkbox',{name:/Gate/})).toHaveCount(0);
+ await desk.getByRole('button',{name:'Clear due inspection search'}).click();
+ await expect(find).toBeFocused();
+ await unitFilter.selectOption('');
  expect(writes).toEqual([]);
  shiftGate=true;
  await page.getByRole('button',{name:'Refresh inspection queue'}).click();
@@ -322,11 +333,12 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  await desk.getByRole('button',{name:'Remove changed selections'}).click();
  shiftGate=false;
  await page.getByRole('button',{name:'Refresh inspection queue'}).click();
- await expect(desk.getByRole('checkbox',{name:'Gate · '+due,exact:true})).toBeVisible();
+ await expect(desk.getByRole('checkbox',{name:'Gate · East building · '+due,exact:true})).toBeVisible();
  await desk.getByRole('checkbox',{name:/Gate/}).check();
  await expect(desk.getByRole('checkbox',{name:/Roof/})).toBeChecked();
  await desk.getByRole('button',{name:'Review selected inspections'}).click();
  await expect(desk.getByRole('button',{name:'Create 2 internal work orders'})).toBeDisabled();
+ await expect(desk.getByRole('region',{name:'Exact batch review'})).toContainText('Roof · West building · '+due+' UTC');
  await desk.getByRole('checkbox',{name:/Roof/}).uncheck();
  await expect(desk.getByRole('region',{name:'Exact batch review'})).toHaveCount(0);
  await desk.getByRole('checkbox',{name:/Roof/}).check();
