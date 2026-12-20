@@ -85,14 +85,18 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
       if(current.matchCode!==report.matchCode)
         throw new Error('The tally does not match the loaded approved prep brief. Refresh prep readiness.');
       const exactUtc=(value:string)=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+      const loaded=forLane(report.lines,lane);
+      const expected=new Map(loaded.map(line=>[line.lineNo,line.quantity]));
       if(current.lane!==lane||!exactUtc(current.dueAt)||!exactUtc(current.serviceAt)||current.dueAt>=current.serviceAt||
-        !Array.isArray(current.lines)||!current.lines.length||current.lines.length>20||
+        current.dueAt!==report.dueAt||current.serviceAt!==report.serviceAt||
+        !Array.isArray(current.lines)||!current.lines.length||current.lines.length>20||current.lines.length!==loaded.length||
+        expected.size!==loaded.length||current.lines.some(row=>!row||typeof row!=='object')||
         new Set(current.lines.map(row=>row.lineNo)).size!==current.lines.length)
-        throw new Error('Could not verify the selected prep lane.');
+        throw new Error('Could not verify the selected prep lane. Refresh prep readiness.');
       const rows=current.lines.map(row=>{
         if(!Number.isInteger(row.lineNo)||row.lineNo<1||row.lineNo>20||
-          !Number.isInteger(row.quantity)||row.quantity<1||row.quantity>5000)
-          throw new Error('Could not verify the selected prep lane.');
+          !Number.isInteger(row.quantity)||row.quantity<1||row.quantity>5000||expected.get(row.lineNo)!==row.quantity)
+          throw new Error('Could not verify the selected prep lane. Refresh prep readiness.');
         const shortage=row.state==='shortage'&&row.shortfall!==null&&Number.isInteger(row.shortfall)&&row.shortfall>0&&row.shortfall<=row.quantity;
         if(!shortage&&(!['ready','needs_review'].includes(row.state)||row.shortfall!==null))
           throw new Error('Could not verify the selected prep lane.');

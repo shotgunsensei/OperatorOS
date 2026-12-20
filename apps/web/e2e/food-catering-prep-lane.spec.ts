@@ -27,6 +27,7 @@ test('390px manager can work one approved prep lane and find its next recorded s
   alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
   const methods:string[]=[];
   let denySheet=false,mismatched=false,staleCount=false;
+  let altered:'line'|'quantity'|'window'|'short'|'fresh'|null=null;
   await page.route('**/*',routeHandler=>{
     const req=routeHandler.request(),url=new URL(req.url());
     if(url.origin!==origin)return routeHandler.abort();
@@ -35,8 +36,10 @@ test('390px manager can work one approved prep lane and find its next recorded s
       methods.push(req.method());
       expect(req.headers()['x-tenant-id']).toBe(tenant);
       return denySheet?routeHandler.fulfill({status:404,json:{error:'Prep evidence unavailable'}}):
-        routeHandler.fulfill({json:{lane:'cold',matchCode:mismatched?'afbe3218c1ab':matchCode,dueAt:report.dueAt,serviceAt:report.serviceAt,lines:[
-          {lineNo:2,quantity:20,state:'ready',shortfall:null},{lineNo:3,quantity:20,state:'shortage',shortfall:2},
+        routeHandler.fulfill({json:{lane:'cold',matchCode:mismatched?'afbe3218c1ab':matchCode,dueAt:altered==='window'?'2027-06-01T10:45:00.000Z':report.dueAt,serviceAt:report.serviceAt,lines:[
+          {lineNo:2,quantity:20,state:'ready',shortfall:null},
+          ...(altered==='short'?[]:[{lineNo:altered==='line'?4:3,quantity:altered==='quantity'?19:20,
+            state:altered==='fresh'?'ready':'shortage',shortfall:altered==='fresh'?null:2}]),
         ],contact:'DO NOT EXPORT',price:9999}});
     }
     if(url.pathname===route){
@@ -109,11 +112,23 @@ test('390px manager can work one approved prep lane and find its next recorded s
   expect(content).toContain('Prep due 2027-06-01 11:00 UTC');
   expect(content).toContain('Approved prep match code: '+matchCode);
   expect(content).not.toMatch(/DO NOT EXPORT|9999|fixture salad|Hot prep/);
+  altered='fresh';
+  const [updated]=await Promise.all([page.waitForEvent('download'),prep.getByRole('button',{name:'Download selected lane tally'}).click()]);
+  let refreshed='';
+  for await(const chunk of await updated.createReadStream())refreshed+=chunk;
+  expect(refreshed).toContain('Approved line #3 | Planned 20 | Ready');
+  altered=null;
   mismatched=true;
   let duplicateDownload=false;
   page.on('download',()=>{duplicateDownload=true;});
   await prep.getByRole('button',{name:'Download selected lane tally'}).click();
   await expect(prep.getByRole('alert')).toContainText('The tally does not match the loaded approved prep brief.');
+  mismatched=false;
+  for(const problem of ['line','quantity','window','short'] as const){
+    altered=problem;
+    await prep.getByRole('button',{name:'Download selected lane tally'}).click();
+    await expect(prep.getByRole('alert')).toContainText('Could not verify the selected prep lane.');
+  }
   denySheet=true;
   await prep.getByRole('button',{name:'Download selected lane tally'}).click();
   await expect(prep.getByRole('alert')).toContainText('Prep evidence unavailable');
