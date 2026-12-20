@@ -157,7 +157,7 @@ export function PetPackageWallet({pet,packages,bookings,adjustments,freezes,stor
     {store.canManage&&owned.length>0&&<PetPackageReconciliation key={tenantId+':'+owned.map(row=>row.id+':'+row.version).sort().join(',')}
       tenantId={tenantId} packages={owned} ready={!store.loading&&!store.working&&!store.refreshRequired}/> }
 
-    {owned.map(p=>{const balance=packageBalance(p,bookings,adjustments);return <article key={p.id} style={{...stack,padding:'12px 0',borderTop:'1px solid #776887'}}><strong>{p.title}</strong>
+    {owned.map(p=>{const balance=packageBalance(p,bookings,adjustments);return <article key={p.id} aria-label={p.title+' visit package'} style={{...stack,padding:'12px 0',borderTop:'1px solid #776887'}}><strong>{p.title}</strong>
       {store.canManage&&<div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:8}}>{[['Available',balance.available],['Reserved',balance.reserved],['Used',balance.used]].map(([name,n])=>
         <div key={name} style={{...stack,gap:1}}><strong style={{fontSize:24}}>{n}</strong><small>{name}</small></div>)}</div>}
       {!store.canManage&&<p style={muted}>Balances are checked when booking. The manager sees the complete ledger.</p>}

@@ -419,7 +419,8 @@ test('Pet phone finds released credits in one package without changing balances'
  const wallet=page.getByRole('region',{name:'Pet visit packages'});
  await wallet.getByText('Booking ledger (3)',{exact:true}).click();
  const ledger=wallet.getByRole('region',{name:'Studio training pass booking ledger',exact:true});
- const available=wallet.getByRole('article').filter({has:ledger}).getByText('Available',{exact:true}).locator('..');
+ const available=wallet.getByRole('article',{name:'Studio training pass visit package',exact:true})
+   .getByText('Available',{exact:true}).locator('..');
  await expect(available.locator('strong')).toHaveText('3');
  const search=ledger.getByRole('searchbox',{name:'Find a package visit'});
  const status=ledger.getByRole('combobox',{name:'Credit status'});
