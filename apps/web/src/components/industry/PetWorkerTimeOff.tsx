@@ -1,6 +1,6 @@
 'use client';
 
-import {useState,type CSSProperties,type FormEvent} from 'react';
+import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -51,6 +51,8 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
   const [firstDay,setFirstDay]=useState(''),[lastDay,setLastDay]=useState(''),[dateError,setDateError]=useState('');
   const [reviewing,setReviewing]=useState(false);
   const [workerFilter,setWorkerFilter]=useState(''),[stateFilter,setStateFilter]=useState('');
+  const [appointmentDay,setAppointmentDay]=useState('');
+  const dayInput=useRef<HTMLInputElement>(null);
   if(!store.canManage)return null;
   const roster=store.records.filter(row=>row.kind==='worker_qualification');
   const qualifying=roster.filter(row=>row.status==='qualified');
@@ -71,7 +73,9 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
   for(const [,label] of workers){
     const key=label.trim().toLocaleLowerCase();if(labels.has(key))duplicates.add(key);labels.add(key);
   }
-  const visible=periods.filter(row=>(!workerFilter||row.data.workerId===workerFilter)&&(!stateFilter||row.status===stateFilter));
+  const visible=periods.filter(row=>(!workerFilter||row.data.workerId===workerFilter)&&(!stateFilter||row.status===stateFilter)&&
+    (!appointmentDay||exactDay(appointmentDay)&&exactDay(row.data.from)&&exactDay(row.data.through)&&
+      row.data.from<=appointmentDay&&appointmentDay<=row.data.through));
   const assignments=store.records.filter(row=>row.kind==='service_booking'&&['booked','arrived'].includes(row.status));
   async function preview(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -129,7 +133,14 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
         onChange={event=>setStateFilter(event.currentTarget.value)}>
         <option value="">All statuses</option>{Object.entries(statuses).map(([value,label])=><option value={value} key={value}>{label}</option>)}
       </select></label>
-      {(workerFilter||stateFilter)&&<p>Showing {visible.length} of {periods.length} time-off records.</p>}
+      <label style={css.label}>Filter time off by appointment day
+        <input ref={dayInput} type="date" style={{...css.input,minHeight:44}} value={appointmentDay}
+          onChange={event=>setAppointmentDay(event.currentTarget.value)}/>
+      </label>
+      {appointmentDay&&<div><button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+        onClick={()=>{setAppointmentDay('');dayInput.current?.focus();}}>Clear time-off day</button></div>}
+      {appointmentDay&&<small>Shows records that touch this local calendar day. A partial-day record does not block the entire day.</small>}
+      {(workerFilter||stateFilter||appointmentDay)&&<p>Showing {visible.length} of {periods.length} time-off records.</p>}
       {!visible.length&&<p>No time-off records match these filters.</p>}
     </div>}
     {visible.map(period=>{
