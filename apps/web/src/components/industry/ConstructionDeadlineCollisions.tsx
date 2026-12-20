@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {matchesDeadlineHandoffReceipt} from './construction-deadline-handoff-receipt';
+import {findDeadlineResolutionReceipt,matchesDeadlineResolutionReceipt} from './construction-deadline-resolution-receipt';
 import {matchesDeadlineReviewReceipt} from './construction-deadline-review-receipt';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -49,6 +50,7 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
   const [visible,setVisible]=useState(false),[desk,setDesk]=useState<Desk>(),[selection,setSelection]=useState('');
   const [loading,setLoading]=useState(false),[working,setWorking]=useState(false),[seq,setSeq]=useState(0);
   const [error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [uncertainResolutions,setUncertainResolutions]=useState<ReadonlySet<string>>(new Set());
   const [search,setSearch]=useState(''),[reviewState,setReviewState]=useState<'all'|'needs-review'|Review['decision']>('all');
   const searchBox=useRef<HTMLInputElement>(null);
   const opened=useRef<HTMLDetailsElement>(null);
@@ -124,15 +126,37 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
     }catch(e){setError(e instanceof Error?e.message:'The exact handoff could not be recorded.');}
     finally{busy.current=false;setWorking(false);}
   }
-  async function resolve(e:FormEvent<HTMLFormElement>,task:Task){
-    e.preventDefault();if(!canWrite||busy.current)return;
+  async function resolve(e:FormEvent<HTMLFormElement>,group:Group,task:Task){
+    e.preventDefault();
+    if(!canWrite||busy.current||!desk||!group.current||!task.current||
+      !['acknowledged','returned'].includes(task.status)||uncertainResolutions.has(task.id))return;
     const note=String(new FormData(e.currentTarget).get('resolution')??'').trim();
+    const witness={asOf:desk.asOf,through:desk.through,sha256:group.sha256,reviewId:group.current.id};
     busy.current=true;setWorking(true);setError('');setNotice('');
     try{
-      await api('/follow-through/'+task.id,{method:'PATCH',body:JSON.stringify({action:'resolve',expectedVersion:task.version,note})});
-      setNotice('Coordination follow-through resolved. No deadline or inspection result changed.');setSeq(n=>n+1);
-    }catch(e){setError(e instanceof Error?e.message:'The exact response could not be resolved.');}
-    finally{busy.current=false;setWorking(false);}
+      let confirmed:Task|undefined;
+      try{
+        const reply=await api<{task?:unknown}>('/follow-through/'+encodeURIComponent(task.id),{
+          method:'PATCH',body:JSON.stringify({action:'resolve',expectedVersion:task.version,note}),
+        });
+        if(matchesDeadlineResolutionReceipt(reply?.task,task,note))confirmed=reply.task;
+      }catch{
+        // A lost response is not proof that the change failed. Never repeat the write here.
+      }
+      if(!confirmed&&opened.current?.open){
+        const fresh=await api<unknown>('?asOf='+encodeURIComponent(witness.asOf));
+        confirmed=findDeadlineResolutionReceipt(fresh,witness,task,note);
+      }
+      if(!confirmed||!opened.current?.open)throw new Error('No exact resolution');
+      const receipt=confirmed;
+      setDesk(before=>before&&({...before,groups:before.groups.map(row=>row===group?{
+        ...row,followThrough:row.followThrough?.map(item=>item.id===task.id&&item.version===task.version?receipt:item),
+      }:row)}));
+      setNotice('Coordination follow-through resolved. No deadline or inspection result changed.');
+    }catch{
+      setUncertainResolutions(before=>new Set([...before,task.id]));
+      setError('No exact resolution could be confirmed. Copy your disposition if needed, then reload mixed deadlines before trying again.');
+    }finally{busy.current=false;setWorking(false);}
   }
   const terms=normalize(search).split(/\s+/).filter(Boolean);
   const filtersActive=terms.length>0||reviewState!=='all';
@@ -144,7 +168,7 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
   return <details ref={opened} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}} onToggle={e=>setVisible(e.currentTarget.open)}>
     <summary>Inspection and warranty deadlines on the same date</summary>
     <p>Compare exact dates already recorded for open inspection corrections and warranty follow-up. A shared date does not prove a scheduling conflict, change a deadline, or indicate an authority result.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={()=>setSeq(n=>n+1)}>Reload mixed deadlines</button>
+    <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={()=>{setUncertainResolutions(new Set());setSeq(n=>n+1);}}>Reload mixed deadlines</button>
     {loading&&<p>Checking open dates…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {desk&&<>
       <p>Includes overdue dates and deadlines through {desk.through}.</p>
@@ -196,9 +220,9 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
           <p><strong>{task.current?'Current':'Historical'} follow-through · {task.status}</strong> · {task.instruction}</p>
           {task.workerNote&&<p>Worker response: {task.workerNote}</p>}
           {task.managerNote&&<p>Manager disposition: {task.managerNote}</p>}
-          {canWrite&&task.current&&['acknowledged','returned'].includes(task.status)&&<form style={formStyle} onSubmit={e=>void resolve(e,task)}>
+          {canWrite&&task.current&&['acknowledged','returned'].includes(task.status)&&<form style={formStyle} onSubmit={e=>void resolve(e,g,task)}>
             <label>Manager disposition <textarea name="resolution" required minLength={6} maxLength={300}/></label>
-            <button type="submit" style={buttonStyles.secondary} disabled={working}>Resolve reviewed coordination</button>
+            <button type="submit" style={buttonStyles.secondary} disabled={working||uncertainResolutions.has(task.id)}>Resolve reviewed coordination</button>
           </form>}
         </li>)}</ul>}
         {!!g.history.length&&<details><summary>Mixed deadline review history</summary><History reviews={g.history} currentId={g.current?.id}/></details>}
