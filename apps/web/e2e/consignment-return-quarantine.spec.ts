@@ -88,7 +88,9 @@ test('different manager seals received quarantine handoff on phone',async({page}
      await expect(page.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
    }else{
      await expect(page.getByRole('status')).toContainText('No saved handoff receipt is visible for this unchanged return');
-     await expect(page.getByLabel('Opaque custody evidence UUID')).toHaveValue('');
+     await expect(page.getByLabel('Opaque custody evidence UUID')).toHaveValue(ref);
+     await expect(page.getByLabel('Actual handoff date (UTC)')).toHaveValue(day);
+     await expect(page.getByText(/Date and evidence reference restored/)).toBeVisible();
      await expect(page.getByRole('checkbox')).not.toBeChecked();
    }
    expect(posts).toBe(before);

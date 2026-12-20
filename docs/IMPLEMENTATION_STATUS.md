@@ -1,3 +1,8 @@
+## 2026-12-19 - Recover a Consignment custody draft without carrying the witness attestation
+
+- CS-07: An ambiguous quarantine handoff still blocks a repeat write. If an explicit signed read confirms the exact same return/stock revisions and that no receipt is visible, the desk restores the typed date and opaque evidence UUID in memory. The witness checkbox stays unchecked; no auto-submit. Changed versions, another shop and other managers' receipts do not restore the draft or enable another write.
+- Cloud local: the focused recovery test reproduced the lost details, then passed along with four native proof contracts. Scoped ESLint, web TypeScript, and diff checks passed. The registered 390px quarantine case checks the restored details, missing attestation and unchanged POST count; discovered locally, hosted execution pending. No API, schema or deployment change.
+
 ## 2026-12-19 - Stabilize OutCall shell geometry before workspace readiness
 
 - The hosted #606 browser gate observed mobile CLS 0.19084 during the auth/tenant transition. OutCall route styles were inside the shell's ready-only content, so the initial mobile breadcrumb min-width consumed 192 px before the styles shrank the breadcrumb and moved an entire row. Load the existing scoped stylesheet alongside the shell before that transition. No route, access, content, screenshots, quality thresholds, or shared shell CSS changes.

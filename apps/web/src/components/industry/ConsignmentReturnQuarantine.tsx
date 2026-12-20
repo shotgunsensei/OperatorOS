@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import {recoverUnsavedCustodyDraft} from './consignment-custody-draft';
 type Review={returnId:string;returnVersion:number;stockVersion:number;returnedOn:string;canRecord:boolean;
  handoff:{id:string;reference:string;handoffOn:string;recordedByCurrentManager:boolean}|null};
 type Attempt={tenantId:string;returnId:string;returnVersion:number;stockVersion:number;reference:FormDataEntryValue|null;handoffOn:FormDataEntryValue|null;reviewed:boolean};
@@ -17,11 +18,12 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
  const request=useRef<AbortController|null>(null);
  const [recovery,setRecovery]=useState<Attempt|null>(null);
  const [recovered,setRecovered]=useState(false),[notSaved,setNotSaved]=useState(false);
+ const [restored,setRestored]=useState<ReturnType<typeof recoverUnsavedCustodyDraft>>(null);
  useEffect(()=>()=>request.current?.abort(),[]);
  async function load(event?:FormEvent<HTMLFormElement>){
    event?.preventDefault();
    if(request.current||event&&(!state||!canEdit||!state.canRecord||state.handoff||recovery))return;
-   const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');setRecovered(false);setNotSaved(false);
+   const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');setRecovered(false);setNotSaved(false);setRestored(null);
    const form=event?.currentTarget,fields=form?new FormData(form):null;
    // A previous review is not evidence that the current source still agrees.
    setState(null);
@@ -37,6 +39,7 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
      if(receipt&&tenantId===original.tenantId&&returnId===original.returnId){
        if(matchesOwnHandoff(receipt,original)){setState(receipt);setRecovery(null);setRecovered(true);return;}
        if(explicit&&canEdit&&matchesBasis(receipt,original)&&receipt.canRecord===true&&receipt.handoff===null){
+         setRestored(recoverUnsavedCustodyDraft(receipt,original,{tenantId,returnId}));
          setState(receipt);setRecovery(null);setNotSaved(true);return;
        }
      }
@@ -80,12 +83,13 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
    {busy&&<p role="status">Checking current custody evidence…</p>}
    {error&&<p role="alert">{error}</p>}
    {notSaved&&<p role="status">No saved handoff receipt is visible for this unchanged return. Reverify the physical handoff before submitting.</p>}
+   {restored&&<p>Date and evidence reference restored. Check the witness box again only after reverifying.</p>}
    {recovered&&<p>The handoff was confirmed from the original saved receipt after the request was interrupted. No repeat submission was made.</p>}
    {state?.handoff?<p role="status">Physical handoff to original consignor recorded · {state.handoff.handoffOn} UTC · {state.handoff.reference}</p>:
     state&&!state.canRecord?<p>A different manager must verify the completed handoff.</p>:
     state&&canEdit&&<form onSubmit={load} style={pane}>
-     <label>Actual handoff date (UTC) <input name="day" type="date" min={state.returnedOn} max={new Date().toISOString().slice(0,10)} required/></label>
-     <label>Opaque custody evidence UUID <input name="reference" autoComplete="off" required pattern="[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"/></label>
+     <label>Actual handoff date (UTC) <input name="day" type="date" defaultValue={restored?.handoffOn??''} min={state.returnedOn} max={new Date().toISOString().slice(0,10)} required/></label>
+     <label>Opaque custody evidence UUID <input name="reference" defaultValue={restored?.reference??''} autoComplete="off" required pattern="[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"/></label>
      <label><input type="checkbox" name="reviewed" required/> I witnessed handoff of this exact tagged item to the verified original consignor and checked the retained evidence. Do not enter names or contact details.</label>
      <button style={buttonStyles.primary} disabled={busy}>Seal verified handoff</button>
     </form>}
