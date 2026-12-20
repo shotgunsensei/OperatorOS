@@ -283,6 +283,7 @@ try {
       'e2e/food-void-review-recovery.spec.ts',
       'e2e/permit-warranty-handback.spec.ts',
       'e2e/permit-warranty-same-asset.spec.ts',
+      'e2e/permit-warranty-duplicate-receipt.spec.ts',
       'e2e/permit-crew-completion-handoff.spec.ts',
       'e2e/permit-cross-job-crew-agenda.spec.ts',
       'e2e/permit-trade-bids-mobile.spec.ts',
