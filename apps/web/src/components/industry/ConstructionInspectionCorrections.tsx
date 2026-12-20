@@ -34,6 +34,62 @@ function endpoint(tenantId:string,projectId:string) {
 const statusLabels={assigned:'Assigned',submitted:'Proof submitted',verified:'Verified'};
 const field=(f:FormData,key:string)=>String(f.get(key)??'');
 
+function proofBasis(record:Source) {
+  return JSON.stringify([record.id,record.version,record.title,record.data.inspectionId,
+    record.data.category,record.data.observed,record.data.reference]);
+}
+const searchText=(value:string)=>value.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase();
+function RepairReferencePicker({choices,busy,onSubmit}:{
+  choices:Source[];busy:boolean;onSubmit:(event:FormEvent<HTMLFormElement>)=>void;
+}){
+  const [query,setQuery]=useState('');
+  const [picked,setPicked]=useState<{id:string;basis:string}>();
+  const search=useRef<HTMLInputElement>(null);
+  const counts=new Map<string,number>();
+  for(const proof of choices)counts.set(proof.id,(counts.get(proof.id)??0)+1);
+  const unique=choices.filter(proof=>counts.get(proof.id)===1);
+  const selected=unique.find(proof=>proof.id===picked?.id&&proofBasis(proof)===picked.basis);
+  const words=searchText(query).trim().split(/\s+/).filter(Boolean);
+  const matched=unique.filter(proof=>{
+    const haystack=searchText([proof.title,proof.data.reference,proof.data.observed].join(' '));
+    return words.every(word=>haystack.includes(word));
+  });
+  const options=selected&&!matched.some(proof=>proof.id===selected.id)?[selected,...matched]:matched;
+  return <form style={{...formStyle,minWidth:0}} onSubmit={event=>{
+    if(!selected||busy||field(new FormData(event.currentTarget),'proof')!==selected.id){event.preventDefault();return;}
+    onSubmit(event);
+  }}>
+    {unique.length>1&&<div style={{display:'flex',alignItems:'end',flexWrap:'wrap',gap:space.sm}}>
+      <label style={{display:'grid',gap:4,flex:'1 1 12rem',minWidth:0}}>Filter repair references
+        <input type="search" ref={search} value={query} onChange={event=>setQuery(event.target.value)} disabled={busy}
+          placeholder="Title, reference, or date" autoComplete="off" maxLength={100} style={{minHeight:44,minWidth:0}}/>
+      </label>
+      {query&&<button type="button" onClick={()=>{setQuery('');search.current?.focus();}} disabled={busy}
+        style={{...buttonStyles.secondary,minHeight:44}}>Clear repair filter</button>}
+    </div>}
+    {words.length>0&&matched.length===0&&<small>No other eligible references match.</small>}
+    {picked&&!selected&&<small>The selected reference changed. Choose the current reference before submitting.</small>}
+    {counts.size<choices.length&&<small>Duplicate repair references are unavailable for selection.</small>}
+    <label style={{display:'grid',gap:4,minWidth:0}}>Your recorded repair reference
+      <select name="proof" value={selected?.id??''} required disabled={busy||!unique.length}
+        style={{minHeight:44,minWidth:0,maxWidth:'100%'}} onChange={event=>{
+          const chosen=unique.find(proof=>proof.id===event.target.value);
+          setPicked(chosen?{id:chosen.id,basis:proofBasis(chosen)}:undefined);
+        }}>
+        <option value="" disabled>Select your evidence</option>
+        {options.map(proof=><option key={proof.id} value={proof.id}>{proof.title} · {String(proof.data.reference)}</option>)}
+      </select>
+    </label>
+    {selected&&<section aria-label="Selected repair reference" style={{display:'grid',gap:4,padding:space.sm,
+      border:'1px solid currentColor',borderRadius:8,overflowWrap:'anywhere'}}>
+      <small>Ready for your review</small>
+      <strong>{selected.title}</strong>
+      <span>{String(selected.data.reference)} · Observed {String(selected.data.observed)}</span>
+    </section>}
+    <button type="submit" disabled={busy||!selected} style={{...buttonStyles.secondary,minHeight:44}}>Submit repair proof</button>
+  </form>;
+}
+
 export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId,openEvidence,openReadiness,openRecordedVisit}:{
   tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];focusId?:string;openEvidence?:(inspectionId:string)=>void;
   openRecordedVisit?:(inspectionId:string,attemptId:string,version:number)=>void;
@@ -342,12 +398,10 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
           <button type="button" disabled={working} style={buttonStyles.secondary}
             onClick={()=>openEvidence(String(fail.data.inspectionId))}>Open this inspection’s evidence register</button>}
         {canWrite&&item.canSubmit&&<ConstructionCorrectionLocalFileCheck key={tenantId+':'+projectId+':'+item.id+':'+item.version} tenantId={tenantId}/>}
-        {canWrite&&item.canSubmit&&(proofChoices.length?<form key={item.version+':'+item.data.assigneeId} style={formStyle}
-          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item)}>
-          <label>Your recorded repair reference <select name="proof" defaultValue="" required><option value="" disabled>Select your evidence</option>
-            {proofChoices.map(e=><option key={e.id} value={e.id}>{e.title} · {String(e.data.reference)}</option>)}</select></label>
-          <button type="submit" disabled={working||Boolean(pending)} style={buttonStyles.secondary}>Submit repair proof</button>
-        </form>:<p>First add a dated correction, photo, or report reference to this inspection’s evidence register.</p>)}
+        {canWrite&&item.canSubmit&&(proofChoices.length?<RepairReferencePicker key={item.version+':'+item.data.assigneeId}
+          choices={proofChoices} busy={working||Boolean(pending)}
+          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,
+            evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item)}/>:<p>First add a dated correction, photo, or report reference to this inspection’s evidence register.</p>)}
         {canWrite&&canManage&&item.status==='submitted'&&(passes.length?<form style={formStyle}
           onSubmit={e=>void verifyPassingVisit(e,item)}>
           <label>Passing reinspection <select name="pass" defaultValue="" required><option value="" disabled>Select a recorded pass</option>
