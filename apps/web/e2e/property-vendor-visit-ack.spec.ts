@@ -3,7 +3,7 @@ import {build} from 'esbuild';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
-for(const mode of ['absent','saved','other','changed'] as const)test('390px vendor checks the exact proposed window after a lost acknowledgment ('+mode+')',async({context,page})=>{
+for(const mode of ['absent','saved','other','changed','wrong receipt then saved','wrong receipt then absent'] as const)test('390px vendor checks the exact proposed window after a lost acknowledgment ('+mode+')',async({context,page})=>{
  const tenant=randomUUID(),job=randomUUID(),path='/api/modules/hoa-property-management/vendor-visit-proposals/'+job+'/vendor-window';
  const origin='http://127.0.0.1:48172';
  const app=await build({stdin:{resolveDir:resolve(import.meta.dirname,'../src/components/industry'), loader:'tsx',
@@ -41,7 +41,9 @@ for(const mode of ['absent','saved','other','changed'] as const)test('390px vend
    const receipt={id:url.pathname.split('/').at(-1)!,proposalHash,receiptHash:'b'.repeat(64),recordedAt:'2027-02-11T09:00:00Z'};
    if(attempts===1){
     priorPath=url.pathname;
-    if(mode==='saved'||mode==='other')stored=mode==='saved'?receipt:{...receipt,id:randomUUID()};
+    if(mode==='saved'||mode==='other'||mode==='wrong receipt then saved')stored=mode==='other'?{...receipt,id:randomUUID()}:receipt;
+    if(mode==='wrong receipt then saved')return route.fulfill({status:201,json:{...receipt,proposalHash:'d'.repeat(64)}});
+    if(mode==='wrong receipt then absent')return route.fulfill({status:201,json:{...receipt,id:randomUUID()}});
     return route.abort('failed');
    }
    expect(url.pathname).toBe(priorPath);
@@ -73,11 +75,11 @@ for(const mode of ['absent','saved','other','changed'] as const)test('390px vend
  await expect(ack).toHaveCount(0);
  stale=false;
  await load.click();await check.check();await ack.click();
- if(mode==='absent'){
+ if(mode==='absent'||mode==='wrong receipt then absent'){
   await expect(page.getByRole('alert')).toContainText('No acknowledgment was found for this exact request');
   await ack.click();
   await expect(page.getByRole('status')).toContainText('No visit was booked');
- }else if(mode==='saved'){
+ }else if(mode==='saved'||mode==='wrong receipt then saved'){
   await expect(page.getByRole('status')).toContainText('Visit window acknowledgment saved. No visit was booked.');
   await expect(page.getByRole('alert')).toHaveCount(0);
  }else if(mode==='changed'){
@@ -90,6 +92,11 @@ for(const mode of ['absent','saved','other','changed'] as const)test('390px vend
  }
  await expect(ack).toHaveCount(0);
  expect(reads).toBe(mode==='saved'?4:3);
- expect(attempts).toBe(mode==='absent'?2:1);
+ expect(attempts).toBe(mode==='absent'||mode==='wrong receipt then absent'?2:1);
+ if(mode==='wrong receipt then saved'){
+  await load.click();
+  await expect(page.getByRole('status')).toContainText('Existing acknowledgment verified. No visit was booked.');
+  expect(attempts).toBe(1);
+ }
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
