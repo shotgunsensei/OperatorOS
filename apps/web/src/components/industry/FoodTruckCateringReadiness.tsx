@@ -13,6 +13,8 @@ const utc=(value:string)=>value.slice(0,16).replace('T',' ')+' UTC';
 type Work=()=>Promise<void>;
 type Line=FoodCateringReadiness['lines'][number];
 type Lane=Line['lane']|'all';
+type StatusFilter='all'|'ready'|'shortage'|'needs_review';
+const statusOptions:Record<StatusFilter,string>={all:'All statuses',ready:'Ready',shortage:'Recorded shortage',needs_review:'Needs review'};
 const lanes:readonly Lane[]=['all','hot','cold','pack'];
 const laneLabel=(lane:Lane)=>lane==='all'?'All lanes':labels[lane];
 const forLane=(lines:Line[],lane:Lane)=>lane==='all'?lines:lines.filter(line=>line.lane===lane);
@@ -21,6 +23,9 @@ function shortfall(line:Line){
   return review?.state==='shortage'&&review.shortfall!==null&&Number.isInteger(review.shortfall)&&
     review.shortfall>0&&review.shortfall<=line.quantity?review.shortfall:null;
 }
+
+const readinessState=(line:Line):Exclude<StatusFilter,'all'>=>
+  line.review?.state==='ready'?'ready':shortfall(line)!==null?'shortage':'needs_review';
 
 function measuredPortions(raw:string,planned:number):number|null {
   if(!Number.isInteger(planned)||planned<1||planned>5000||!/^\d{1,4}$/.test(raw))return null;
@@ -45,6 +50,7 @@ function CountedPortions({line,disabled,record,inputRef}:{line:Line;disabled:boo
 
 export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenant:string;inquiry:string;quote:string}){
   const [lane,setLane]=useState<Lane>('all');
+  const [statusFilter,setStatusFilter]=useState<StatusFilter>('all');
   const [report,setReport]=useState<FoodCateringReadiness|null>(null);
   const [handoffs,setHandoffs]=useState<{handoffs:FoodCateringHandoff[];eligible:number[]}|null>(null);
   const [stations,setStations]=useState<FoodRegisterStation[]>([]);
@@ -117,6 +123,7 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
   const reviewShortage=async()=>{
     const latest=await refresh();
     const line=forLane(latest.lines,lane).find(row=>shortfall(row)!==null)??null;
+    if(line)setStatusFilter(current=>current==='shortage'?current:'all');
     setTriage({report:latest,line,mode:'shortage'});
   };
   const countNext=async()=>{
@@ -130,6 +137,7 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
         throw new Error('Could not verify the approved prep lines. Refresh before counting.');
     });
     const line=forLane(latest.lines,lane).find(row=>!row.review||row.review.state==='needs_review')??null;
+    if(line)setStatusFilter(current=>current==='needs_review'?current:'all');
     setTriage({report:latest,line,mode:'count'});
   };
   const run=async(work:Work)=>{
@@ -198,7 +206,9 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     save(line,missing>0?{state:'shortage',revision,shortfall:missing}:{state:'ready',revision},true);
   }
   const visibleLines=report?forLane(report.lines,lane):[];
-  const readyCount=visibleLines.filter(line=>line.review?.state==='ready').length;
+  const shown=visibleLines.filter(line=>statusFilter==='all'||readinessState(line)===statusFilter);
+  const shownSet=new Set(shown);
+  const readyCount=visibleLines.filter(line=>readinessState(line)==='ready').length;
   const shortageCount=visibleLines.filter(line=>shortfall(line)!==null).length;
   const unknownCount=visibleLines.length-readyCount-shortageCount;
   return <section aria-label="Manager prep readiness" style={panel}>
@@ -226,12 +236,20 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
         {lanes.map(value=><button key={value} type="button" style={lane===value?selectedButton:button} aria-pressed={lane===value}
           disabled={disabled} onClick={()=>{setLane(value);setTriage(null);}}>{laneLabel(value)}</button>)}
       </div>
+      <label>Filter prep lines by status <select value={statusFilter} disabled={disabled}
+        onChange={event=>{setStatusFilter(event.currentTarget.value as StatusFilter);setTriage(null);}}
+        style={{display:'block',width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box'}}>
+        {Object.entries(statusOptions).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select></label>
+      {statusFilter!=='all'&&<p>{shown.length} of {visibleLines.length} lines shown. Lane counts and tally cover every line in this lane.</p>}
       {lane!=='all'&&visibleLines.length>0&&<>
         <p>The lane tally omits item names. Use it only beside the original approved prep brief and match the approved line numbers.</p>
         <button type="button" style={button} disabled={disabled||!report.matchCode||!matchPattern.test(report.matchCode)} onClick={()=>void run(downloadLane)}>Download selected lane tally</button></>}
       <p>{visibleLines.length} prep {visibleLines.length===1?'line':'lines'}: {readyCount} ready, {shortageCount} {shortageCount===1?'shortage':'shortages'}, {unknownCount} {unknownCount===1?'needs':'need'} review.</p>
       {visibleLines.length===0&&<p>No approved prep lines in this lane.</p>}
-      {visibleLines.map(line=><article key={line.lineNo+':'+(line.review?.revision??0)} aria-label={line.item+' prep readiness'} style={panel}>
+      {visibleLines.length>0&&shown.length===0&&<p>No approved prep lines match this status in the selected lane.</p>}
+      {report.lines.map(line=><article key={(report.matchCode??'unverified')+':'+line.lineNo+':'+(line.review?.revision??0)}
+        aria-label={line.item+' prep readiness'} hidden={!shownSet.has(line)} style={shownSet.has(line)?panel:{display:'none'}}>
         <h5 tabIndex={-1} style={{margin:0}} ref={node=>{
           if(node)headings.current.set(line.lineNo,node);else headings.current.delete(line.lineNo);
         }}>{line.item}</h5><p>Approved line #{line.lineNo}</p><p>{labels[line.lane]} · Planned quantity {line.quantity}</p>
