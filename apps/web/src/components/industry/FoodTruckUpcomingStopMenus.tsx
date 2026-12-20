@@ -23,12 +23,15 @@ type Show='all'|'ready'|'attention'|'reviewed';
 type DateRange={from:string;to:string};
 const validDay=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&
   new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
+const normalize=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').trim().toLowerCase();
 const day=(n:number)=>new Date(Date.now()+n*86_400_000).toISOString().slice(0,10);
 
 export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
   const [stations,setStations]=useState<FoodRegisterStation[]|null>(null),[after,setAfter]=useState<string|null>(null);
   const [station,setStation]=useState(''),[from,setFrom]=useState(()=>day(0)),[to,setTo]=useState(()=>day(13));
   const [report,setReport]=useState<UpcomingStopMenus|null>(null),[show,setShow]=useState<Show>('all');
+  const [search,setSearch]=useState('');
+  const searchField=useRef<HTMLInputElement>(null);
   const [editing,setEditing]=useState<{stopId:string;preloaded?:FoodPickupMenuReview}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const request=useRef<AbortController|null>(null),working=useRef(false);
@@ -58,7 +61,7 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
       throw new Error('The review no longer matches this station and date range.');
     setReport(r);
   };
-  const clear=()=>{request.current?.abort();setReport(null);setEditing(null);setShow('all');setPreviousRange(null);focusReport.current=false;};
+  const clear=()=>{request.current?.abort();setReport(null);setEditing(null);setShow('all');setSearch('');setPreviousRange(null);focusReport.current=false;};
   function changeRange(range:DateRange){
     if(editing||working.current||!station)return;
     focusReport.current=true;
@@ -80,10 +83,15 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
   const group=(row:Entry):Exclude<Show,'all'>=>row.status==='reviewed'?'reviewed':reviewable(row)?'ready':'attention';
   const ready=entries.filter(row=>group(row)==='ready');
   const reviewed=entries.filter(row=>group(row)==='reviewed').length;
-  const shown=entries.filter(row=>show==='all'||group(row)===show);
+  const query=normalize(search).split(/\s+/u).filter(Boolean);
+  const shown=entries.filter(row=>{
+    if(show!=='all'&&group(row)!==show)return false;
+    const label=normalize([row.title,row.date,row.menu?.label??''].join(' '));
+    return query.every(word=>label.includes(word));
+  });
   // A filter changes only the list, never the currently open review.
   const visible=entries.filter(row=>shown.includes(row)||row.stopId===editing?.stopId);
-  const next=ready[0];
+  const next=shown.find(reviewable);
   function openReview(row:Entry|undefined){
     if(!report||!row||!reviewable(row)||!row.window||!row.candidateMenuId||editing||working.current)return;
     const {stopId,planRevision,window,candidateMenuId}=row;
@@ -126,6 +134,12 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
       {report&&<>
         <h4 ref={heading} tabIndex={-1}>{report.stationLabel}</h4>
         {report.truncated&&<p>Showing the first 12 matching plans. Narrow the dates to inspect the rest.</p>}
+        {!!entries.length&&<div style={{display:'grid',gap:6}}>
+          <label>Find a loaded stop or menu<input ref={searchField} type="search" style={field} value={search}
+            onChange={e=>setSearch(e.target.value)}/></label>
+          {search&&<button type="button" style={button} onClick={()=>{setSearch('');searchField.current?.focus();}}>Clear stop search</button>}
+          {query.length>0&&<p role="status">{shown.length} of {entries.length} loaded stops match.</p>}
+        </div>}
         {!!entries.length&&<label>Show stops<select style={field} value={show} onChange={e=>setShow(e.target.value as Show)}>
           <option value="all">All loaded stops ({entries.length})</option>
           <option value="ready">Ready to review ({ready.length})</option>

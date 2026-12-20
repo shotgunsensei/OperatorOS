@@ -17,7 +17,7 @@ test('390px manager previews the next eligible stop only after its exact menu re
     {...plan,stopId:'paused',title:'Paused earlier stop',status:'paused',window:null},
     {...plan,stopId:'sample',title:'Next eligible stop',status:'unreviewed',window,candidateMenuId},
     {...plan,stopId:'later',title:'Another eligible stop',status:'unreviewed',candidateMenuId:'menu-two',window:{start:'2090-10-20T21:15:00.000Z',end:'2090-10-20T21:45:00.000Z'}},
-    {...plan,stopId:'done',title:'Verified evening stop',status:'reviewed',window,menu:{id:'menu-reviewed',label:'Summer dinner',itemCount:4,reviewedAt:window.start}},
+    {...plan,stopId:'done',title:'Verified café evening stop',status:'reviewed',window,menu:{id:'menu-reviewed',label:'Summer dinner',itemCount:4,reviewedAt:window.start}},
   ]};
   let reviewReads=0,reportReads=0;
   const writes:string[]=[];
@@ -81,9 +81,17 @@ test('390px manager previews the next eligible stop only after its exact menu re
   await expect(next).toHaveCount(0);
   await expect(desk.getByRole('heading',{name:'Next eligible stop'})).toHaveCount(0);
   await filter.selectOption('reviewed');
-  await expect(desk.getByRole('heading',{name:'Verified evening stop'})).toBeVisible();
+  await expect(desk.getByRole('heading',{name:'Verified café evening stop'})).toBeVisible();
   await expect(desk.getByRole('heading',{name:'Paused earlier stop'})).toHaveCount(0);
+  const search=desk.getByRole('searchbox',{name:'Find a loaded stop or menu'});
+  await search.fill('cafe summer');
+  await expect(desk.getByRole('heading',{name:'Verified café evening stop'})).toBeVisible();
   await filter.selectOption('ready');
+  await expect(desk.getByText('No loaded stops match this view.')).toBeVisible();
+  await expect(next).toHaveCount(0);
+  await desk.getByRole('button',{name:'Clear stop search'}).click();
+  await expect(search).toBeFocused();
+  await expect(next).toBeVisible();
   expect(reportReads).toBe(3);
   await desk.getByRole('button',{name:'Open menu review for Next eligible stop'}).click();
   await expect(desk.getByRole('alert')).toContainText('This stop changed before review. Compare station menus again.');
@@ -107,6 +115,10 @@ test('390px manager previews the next eligible stop only after its exact menu re
   await expect(desk.getByText('Current review stays open while filtered.')).toBeVisible();
   await expect(desk.getByRole('heading',{name:'Another eligible stop',exact:true})).toHaveCount(0);
   await filter.selectOption('all');
+  await search.fill('another');
+  await expect(inline).toBeVisible();
+  await expect(desk.getByText('Current review stays open while filtered.')).toBeVisible();
+  await expect(next).toHaveCount(0);
   const later=desk.getByRole('article').filter({has:page.getByRole('heading',{name:'Another eligible stop',exact:true})});
   await expect(later).toHaveCount(1);
   await expect(later.getByRole('region',{name:'Pickup menu review'})).toHaveCount(0);
