@@ -61,9 +61,12 @@ for(const scenario of ['eligible','contradictory','wrong-receipt'] as const){
    await page.getByText('Why some completed visits are not available',{exact:true}).click();
    await expect(page.getByText('Part of a package: 1',{exact:true})).toBeVisible();
    await expect(page.getByText('Invoice already approved: 1',{exact:true})).toBeVisible();
-   const visits=page.getByLabel('Completed visit',{exact:true});
+   const visits=page.getByRole('form',{name:'Draft visit invoice',exact:true})
+     .getByRole('combobox',{name:'Completed visit',exact:true});
+   await expect(visits).toBeVisible();
    await expect(visits.locator('option')).toHaveCount(2);
    await expect(visits.locator('option[value="eligible-visit"]')).toHaveCount(1);
+   await expect(visits.locator('option[value="approved-visit"],option[value="package-visit"]')).toHaveCount(0);
    await expect(page.locator('main')).toHaveAttribute('data-writes','0');
   }
   const desk=page.getByRole('region',{name:'Historical external invoice evidence'});
