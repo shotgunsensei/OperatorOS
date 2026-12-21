@@ -22,6 +22,9 @@ test('390px readiness blocker queue narrows by loaded location and owner without
    blocker('closed-no-date','old','Closed no date',null),
    blocker('foreign-no-date','outside','Foreign no date',null,'another-tenant'),
    blocker('completed-service','old','Former owner'),blocker('future-sound','future','Future owner','2027-06-12'),
+   service('duplicate-service','Duplicated Hall'),{...service('duplicate-service','Duplicated Hall'),version:5,status:'complete'},
+   blocker('invalid-service-basis','duplicate-service','Conflict one'),
+   blocker('duplicate-blocker','west','Conflict two'),{...blocker('duplicate-blocker','west','Conflict two'),version:3,status:'resolved'},
   ];
   createRoot(document.getElementById('root')!).render(<ChurchReadinessQueue tenantId={tenant} records={records} today={today} disabled={false}
     onOpen={target=>document.body.dataset.target=JSON.stringify(target)}/>);
@@ -40,7 +43,8 @@ test('390px readiness blocker queue narrows by loaded location and owner without
  const desk=page.getByRole('region',{name:'Readiness blocker queue'});
  const location=desk.getByLabel('Loaded service location'),owner=desk.getByLabel('Recorded blocker owner');
  await expect(location.getByRole('option',{name:/Outside Hall|Old Hall|Future Hall/})).toHaveCount(0);
- await expect(owner.getByRole('option',{name:'Invalid date'})).toHaveCount(0);
+ await expect(owner.getByRole('option',{name:/Invalid date|Conflict one|Conflict two/})).toHaveCount(0);
+ await expect(location.getByRole('option',{name:'Duplicated Hall'})).toHaveCount(0);
  const query=desk.getByRole('searchbox',{name:'Find a loaded blocker'});
  await query.fill('outside sound');
  await expect(desk.getByText('No loaded blockers match these filters.')).toBeVisible();
