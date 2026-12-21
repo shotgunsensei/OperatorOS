@@ -48,20 +48,24 @@ test('390px exact signed audit distinguishes action acknowledgment from completi
   reads++;
   return {status:200,body:{signedStatus:'historical-signed-version',revision:reads===1?3:2,sourceDigest:(reads===2?'c':'a').repeat(64),
    internalAuditOnly:true,noCompletionOrLegalCertification:true,bundleFingerprint:'b'.repeat(64),
-   items:[{ordinal:1,decision:'recorded',followthrough:'acknowledged-not-verified-complete',dueOn:'2026-12-01'},
+   items:[{ordinal:1,decision:'recorded',followthrough:'acknowledged-not-verified-complete',dueOn:reads===3?'2026-02-29':'2028-02-29'},
     {ordinal:2,decision:'deferred',followthrough:'no-signed-action'}]}};
  });
  await page.goto(origin+'/portal');
  const review=page.getByRole('button',{name:'Review signed version and actions'});
- for(let attempt=0;attempt<2;attempt++){
+ // Reject wrong revision, wrong digest, and a non-leap February 29.
+ for(let attempt=0;attempt<3;attempt++){
   await review.click();
   await expect(page.getByRole('alert')).toContainText('The exact signed version');
   await expect(page.getByText('Audit reference:',{exact:false})).toHaveCount(0);
   await expect(page.getByText(/Acknowledged; completion not verified/)).toHaveCount(0);
+  await expect(page.getByText(/2026-02-29/)).toHaveCount(0);
  }
  await review.click();
  await expect(page.getByText(/Historical signed version/)).toBeVisible();
  await expect(page.getByText(/Acknowledged; completion not verified/)).toBeVisible();
  await expect(page.getByText(/No action in signed minutes/)).toBeVisible();
+ await expect(page.getByText(/2028-02-29/)).toBeVisible();
+ expect(reads).toBe(4);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
