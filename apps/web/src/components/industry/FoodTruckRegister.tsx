@@ -885,6 +885,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
   const touchPicks=menu?.definition.items.flatMap(item=>item.quickPickBadge?[{item,badge:item.quickPickBadge}]:[])??[];
+  const visibleTouchPicks=availableOnly?touchPicks.filter(({item})=>!soldOut.has(item.id)):touchPicks;
   const quickActionLocked=busy||!!choice||!!saveAttempt||outdatedDraft||cart.length>=50;
   function startItem(item:FoodRegisterItem,source:'tile'|'keyboard'|'repeat'|'pad',pad?:HTMLButtonElement){
     if(!menu||!composing||busy||operation.current||choice||saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50)return;
@@ -977,10 +978,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           onClick={()=>{setAvailableMenu(availableOnly?null:menu.id);setQuickPickStatus('');}}>Show available items only</button>
       </div>
       {touchPicks.length>0&&<details key={menu.id} style={{...section,padding:8}}>
-        <summary style={{cursor:'pointer',minHeight:44,paddingBlock:10}}>Quick-pick pad · {touchPicks.length}</summary>
+        <summary style={{cursor:'pointer',minHeight:44,paddingBlock:10}}>Quick-pick pad · {visibleTouchPicks.length}</summary>
         <div role="group" aria-label="Touch quick picks" style={{display:'grid',gap:6,
           gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 96px),1fr))'}}>
-          {touchPicks.map(({item,badge})=>{
+          {!visibleTouchPicks.length&&<p style={{margin:0,gridColumn:'1 / -1'}}>No quick picks are currently available.</p>}
+          {visibleTouchPicks.map(({item,badge})=>{
             const unavailable=soldOut.has(item.id);
             return <button type="button" key={item.id} style={{...button,minHeight:44,minWidth:0,padding:6,overflowWrap:'anywhere'}}
               aria-label={['Add quick pick '+quickPickName(badge),item.name,unavailable?'Sold out':null].filter(Boolean).join(' · ')}
