@@ -217,8 +217,10 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       const fault=path==='pickup-worklist-invalid-load'?++pickupWindowReads:0;
       return r.fulfill({json:{window:fault===1?{...windows,through:d(8)}:windows,
         cases:fault===2?[{...items[0],pickupDueOn:d(8)},items[1]]:items,
-        recentReceipts:rows.filter(row=>row.kind==='pickup_window_receipt').map(row=>({id:row.id,...row.data,
-          ...(path.endsWith('-wrong-read')?{reason:'Different sealed issue, not the submitted evidence.'}:{})}))}});
+        recentReceipts:[...rows.filter(row=>row.kind==='pickup_window_receipt').map(row=>({id:row.id,...row.data,
+          ...(path.endsWith('-wrong-read')?{reason:'Different sealed issue, not the submitted evidence.'}:{})})),
+          ...(path.endsWith('-wrong-reviewed-day')?[{id:'malformed-history',...windows,reference:'OLDER-PICKUP',
+            reason:'Synthetic unreadable historical evidence',reviewedOn:d(0),caseCount:1,snapshot:'[null]'}]:[])]}});
     }
     const data=r.request().postDataJSON();
     expect(data).toMatchObject({...windows,reference:'WINDOW-PHONE-01',reviewed:true,
@@ -1583,7 +1585,14 @@ async function verifyPickupReview(page:Page,variant:'normal'|'wrong-case'|'wrong
    await expect(recover).toBeEnabled();
   }else{
    await expect(page.getByText('Original pickup review found. Nothing was resubmitted.')).toBeVisible();
-   await expect(page.getByRole('region',{name:'Reviewed pickup work lists'}).getByText(/WINDOW-PHONE-01 · 2 reviewed/)).toBeVisible();
+   const recent=page.getByRole('region',{name:'Reviewed pickup work lists'});
+   await expect(recent.getByText(/WINDOW-PHONE-01 · 2 reviewed/)).toBeVisible();
+   if(variant==='wrong-reviewed-day'){
+    await recent.getByText(/OLDER-PICKUP · 1 reviewed/).click();
+    await expect(recent.getByText('Saved pickup evidence could not be verified. Use the original custody records.')).toBeVisible();
+    await recent.getByText(/WINDOW-PHONE-01 · 2 reviewed/).click();
+    await expect(recent.getByText(/WINDOW-CHAIR · Fixture chair · Awaiting handoff/)).toBeVisible();
+   }
   }
   expect(retryPosts).toEqual([]);
   expect(rows.filter(row=>row.kind==='pickup_window_receipt')).toHaveLength(1);

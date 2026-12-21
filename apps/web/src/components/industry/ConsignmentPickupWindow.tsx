@@ -32,8 +32,25 @@ function matchesWindow(data:Snapshot|null,start:string,through:string){
   }
   return true;
 }
-function reviewedRows(raw:string):Case[]{
-  try{const rows=JSON.parse(raw);return Array.isArray(rows)&&rows.length<=8?rows:[];}catch{return [];}
+function reviewedRows(raw:string,start:string,through:string):Case[]{
+  try{
+    const rows=JSON.parse(raw) as unknown;
+    if(!day(start)||!day(through)||start>through||!Array.isArray(rows)||!rows.length||rows.length>8)return [];
+    const ids=new Set<string>();
+    for(const row of rows){
+      if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.id!=='string'||!row.id.trim()||ids.has(row.id)||
+        typeof row.title!=='string'||(row.sku!==null&&typeof row.sku!=='string')||!Number.isSafeInteger(row.version)||row.version<1||
+        row.stage!=='withdrawn'||!day(row.pickupDueOn)||row.pickupDueOn<start||row.pickupDueOn>through||
+        (row.noticeOn!==null&&!day(row.noticeOn))||typeof row.caseState!=='string')return [];
+      const {terms,latest}=row;
+      if(terms!==null&&(!terms||typeof terms.id!=='string'||!day(terms.intakeOn)||!day(terms.expiresOn)||
+        !Number.isSafeInteger(terms.minimumNoticeDays)||terms.minimumNoticeDays<0))return [];
+      if(latest!==null&&(!latest||typeof latest.id!=='string'||(latest.nextCheckOn!==null&&!day(latest.nextCheckOn))||
+        (latest.outcome!==null&&!Object.hasOwn(labels,latest.outcome))))return [];
+      ids.add(row.id);
+    }
+    return rows;
+  }catch{return [];}
 }
 function matchesReview(receipt:Receipt|undefined,submission:Submission):boolean{
   if(!receipt||typeof receipt.id!=='string'||!receipt.id.trim()||receipt.start!==submission.start||
@@ -43,7 +60,7 @@ function matchesReview(receipt:Receipt|undefined,submission:Submission):boolean{
     receipt.caseCount!==submission.cases.length||typeof receipt.sourceCases!=='string'||typeof receipt.snapshot!=='string')return false;
   try{
     const source=JSON.parse(receipt.sourceCases) as Array<{id:string;version:number;previousReviewId:string|null}>;
-    const evidence=reviewedRows(receipt.snapshot);
+    const evidence=reviewedRows(receipt.snapshot,submission.start,submission.through);
     if(!Array.isArray(source)||source.length!==submission.cases.length||evidence.length!==submission.cases.length)return false;
     return submission.cases.every(([id,version,previousReviewId])=>
       source.filter(line=>line?.id===id&&line.version===version&&line.previousReviewId===previousReviewId).length===1&&
@@ -193,11 +210,16 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
       </form>}
       <section aria-label="Reviewed pickup work lists">
         <h3>Recent sealed reviews</h3>
-        {data.recentReceipts.map(receipt=><details key={receipt.id} style={panel}>
-          <summary>{receipt.reference} · {receipt.caseCount} reviewed · {receipt.start} through {receipt.through} UTC</summary>
-          <p>{receipt.reason} · Reviewed {receipt.reviewedOn} UTC · Review {receipt.id}</p>
-          {reviewedRows(receipt.snapshot).map(item=><article key={item.id}><CaseEvidence item={item}/></article>)}
-        </details>)}
+        {data.recentReceipts.map(receipt=>{
+          const evidence=reviewedRows(receipt.snapshot,receipt.start,receipt.through);
+          return <details key={receipt.id} style={panel}>
+            <summary>{receipt.reference} · {receipt.caseCount} reviewed · {receipt.start} through {receipt.through} UTC</summary>
+            <p>{receipt.reason} · Reviewed {receipt.reviewedOn} UTC · Review {receipt.id}</p>
+            {evidence.length>0&&evidence.length===receipt.caseCount?
+              evidence.map(item=><article key={item.id}><CaseEvidence item={item}/></article>):
+              <p>Saved pickup evidence could not be verified. Use the original custody records.</p>}
+          </details>;
+        })}
       </section>
     </>}
   </details>;
