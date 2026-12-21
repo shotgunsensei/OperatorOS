@@ -1,6 +1,6 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
-import {checkSplitJournalDraft,MAX_JOURNAL_LINES} from './property-journal-draft';
+import {checkSplitJournalDraft,formatPropertyJournalHandoff,MAX_JOURNAL_LINES} from './property-journal-draft';
 import {getActiveTenantId} from '@/lib/auth';
 type Source={date:string;cents:number;receipt:string};
 type Vendor=Source&{id:string};
@@ -14,25 +14,50 @@ const queueLabel:Record<QueueState,string>={'source-changed':'Historical only: e
 type Props={tenantId:string;unitId:string;reviewId:string;effectiveOn:string;isCurrent:()=>boolean};
 const root='/api/modules/hoa-property-management/period-evidence-packets';
 const safe=(value:string)=>encodeURIComponent(value);
-function JournalWorksheet({allowed}:{allowed:()=>boolean}){
+function JournalWorksheet({allowed,recheck}:{allowed:()=>boolean;recheck:(signal:AbortSignal)=>Promise<boolean>}){
  const [result,setResult]=useState<ReturnType<typeof checkSplitJournalDraft>|null>(null);
  const [counts,setCounts]=useState({Debit:1,Credit:1});
+ const [handoff,setHandoff]=useState<string|null>(null),[fileError,setFileError]=useState(''),[checking,setChecking]=useState(false);
+ const verification=useRef<AbortController|null>(null);
+ useEffect(()=>()=>verification.current?.abort(),[]);
+ function clearCheck(){
+  verification.current?.abort();verification.current=null;setChecking(false);setResult(null);setHandoff(null);setFileError('');
+ }
+ async function download(){
+  if(!handoff||!allowed()||verification.current)return;
+  const check=new AbortController();
+  verification.current=check;setChecking(true);setFileError('');
+  try{
+   const current=await recheck(check.signal);
+   if(check.signal.aborted||!allowed())return;
+   if(!current)throw new Error('Evidence changed.');
+   const url=URL.createObjectURL(new Blob([handoff],{type:'text/plain;charset=utf-8'}));
+   const link=document.createElement('a');
+   link.href=url;link.download='hoa-balancing-draft.txt';link.click();
+   window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch{
+   if(!check.signal.aborted)setFileError('Could not reverify the exact reviewed packet. No file was created.');
+  }finally{
+   if(verification.current===check){verification.current=null;setChecking(false);}
+  }
+ }
  const sides=['Debit','Credit'] as const;
  function resize(side:typeof sides[number],change:number){
   if(!allowed())return;
-  setResult(null);setCounts(previous=>({...previous,[side]:Math.min(MAX_JOURNAL_LINES,Math.max(1,previous[side]+change))}));
+  clearCheck();setCounts(previous=>({...previous,[side]:Math.min(MAX_JOURNAL_LINES,Math.max(1,previous[side]+change))}));
  }
  function validate(event:FormEvent<HTMLFormElement>){
-  event.preventDefault();if(!allowed()){setResult(null);return;}
+  event.preventDefault();clearCheck();if(!allowed())return;
   const form=new FormData(event.currentTarget);
   const lines=(side:typeof sides[number])=>Array.from({length:counts[side]},(_,i)=>({
    fund:String(form.get(side+'Fund')??''),label:String(form.get(side+'Label'+i)??''),amount:String(form.get(side+'Amount'+i)??'')}));
-  setResult(checkSplitJournalDraft(lines('Debit'),lines('Credit')));
+  const debit=lines('Debit'),credit=lines('Credit');
+  setResult(checkSplitJournalDraft(debit,credit));setHandoff(formatPropertyJournalHandoff(debit,credit));
  }
  return <section aria-label="Local journal draft worksheet">
   <h3>Local journal draft worksheet</h3>
   <p>Split a payment across accounts in one fund. Enter amounts from your own records. This checks whether debit and credit totals match. Nothing is saved or posted, and this is not a bookkeeper approval.</p>
-  <form onSubmit={validate} onChange={()=>setResult(null)} onReset={()=>{setResult(null);setCounts({Debit:1,Credit:1});}}>
+  <form onSubmit={validate} onChange={clearCheck} onReset={()=>{clearCheck();setCounts({Debit:1,Credit:1});}}>
    {sides.map(side=><fieldset key={side} style={{minWidth:0}}><legend>{side}</legend>
     <label>{side} fund <select name={side+'Fund'} required defaultValue=""><option value="">Choose a fund</option><option value="operating">Operating</option><option value="reserve">Reserve</option></select></label>
     {Array.from({length:counts[side]},(_,i)=>{
@@ -48,6 +73,13 @@ function JournalWorksheet({allowed}:{allowed:()=>boolean}){
    <button type="submit">Check draft balance</button>{' '}<button type="reset">Clear local worksheet</button>
   </form>
   {result&&allowed()&&(result.ok?<p role="status">Balanced draft: {result.amountCents} cents on each side in {result.fund}. Not saved or posted.</p>:<p role="alert">{result.error}</p>)}
+  {handoff&&allowed()&&<div>
+   <p>For an internal handoff, download the account labels and amounts you entered. Keep personal details out of labels.</p>
+   <button type="button" style={{minHeight:44}} disabled={checking} onClick={()=>void download()}>
+    {checking?'Rechecking reviewed evidence…':'Download balanced draft handoff'}
+   </button>
+  </div>}
+  {fileError&&<p role="alert">{fileError}</p>}
  </section>;
 }
 export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,effectiveOn,isCurrent}:Props){
@@ -185,7 +217,13 @@ export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,eff
     <p>Independent verification receipt: {original.verificationHash}</p>
    </section>}
    {!busy&&packet.sourceCurrent&&packet.reviewHash&&isCurrent()&&getActiveTenantId()===tenantId&&
-    <JournalWorksheet key={JSON.stringify([tenantId,unitId,reviewId,packet.id,packet.reviewHash])} allowed={()=>isCurrent()&&getActiveTenantId()===tenantId}/>}
+    <JournalWorksheet key={JSON.stringify([tenantId,unitId,reviewId,packet.id,packet.reviewHash])}
+      allowed={()=>isCurrent()&&getActiveTenantId()===tenantId} recheck={async signal=>{
+       const latest=await request<Packet>(signal,path(packet.id));
+       return latest.id===packet.id&&latest.sourceCurrent===true&&latest.reviewHash===packet.reviewHash&&
+        latest.proposalHash===packet.proposalHash&&latest.evidence?.assessment?.receipt===packet.evidence.assessment.receipt&&
+        latest.evidence?.vendor?.receipt===packet.evidence.vendor.receipt&&latest.vendorSourceId===packet.vendorSourceId;
+      }}/>}
    {packet.canReview&&<form onSubmit={event=>void review(event)}>
     <label><input name="scope" type="checkbox" required/> I verified both frozen references and the scope independently.</label>
     <div><button type="submit" disabled={busy}>Review exact evidence packet</button></div>

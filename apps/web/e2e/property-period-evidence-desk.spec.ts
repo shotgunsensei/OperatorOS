@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext } from '@playwright/test';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
 const origin='http://127.0.0.1:48021';
@@ -120,7 +121,26 @@ test('390px two distinct manager views record and review a same-unit period pack
  await journal.getByLabel('Debit line 2 amount (USD)').fill('5.01');
  await journal.getByRole('button',{name:'Check draft balance'}).click();
  await expect(journal.getByRole('status')).toContainText('2001 cents on each side');
+ const exportButton=journal.getByRole('button',{name:'Download balanced draft handoff'});
+ const download=page.waitForEvent('download');
+ await exportButton.click();
+ const exported=await download;
+ expect(exported.suggestedFilename()).toBe('hoa-balancing-draft.txt');
+ const note=await readFile((await exported.path())!,'utf8');
+ expect(note).toContain('DEBIT | Expense | $15.00');
+ expect(note).toContain('DEBIT | Permit fees | $5.01');
+ expect(note).toContain('CREDIT | Bank | $20.01');
+ expect(note).not.toContain(vendor.id);
+ expect(note).not.toContain(assessment.receipt);
+ stale=true;
+ let unexpectedDownload=false;
+ page.once('download',()=>{unexpectedDownload=true;});
+ await exportButton.click();
+ await expect(journal.getByRole('alert')).toContainText('No file was created.');
+ expect(unexpectedDownload).toBe(false);
+ stale=false;
  await journal.getByRole('button',{name:'Remove last debit line'}).click();
+ await expect(exportButton).toHaveCount(0);
  await expect(journal.getByRole('status')).toHaveCount(0);
  await expect(journal.getByLabel('Debit amount (USD)',{exact:true})).toHaveValue('15.00');
  expect(writes).toBe(2);
