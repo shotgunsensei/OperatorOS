@@ -23,9 +23,10 @@ not only the green summary. A plain identity check without this option returns
 `"nativeProofCases": null`; it is not enough for the daily decision.
 
 Also pass `--check-browser-reports` for the daily decision. It requires the
-six exact component fixture filenames and titles, a single successful first
-attempt for each, and a clean report for all 13 visual contracts. A result
-with missing receipt or visual counts has not checked those reports. Keep
+primary browser skip audit with zero skips, six exact component fixture
+filenames and titles with a single successful first attempt each, and a clean
+report for all 13 visual contracts. Require `primarySkippedCases: 0` in the
+result; a missing skip, receipt or visual count is not proof. Keep
 checking the primary hosted browser run log for the exact run and first-pass
 count: its full report is separate from the six component fixtures. The fixtures do not establish signed
 backend or manual workflow acceptance.

@@ -111,12 +111,27 @@ class ReleaseEvidenceTest(unittest.TestCase):
         visuals = {"schemaVersion": 1, "modules": 13, "failures": 0, "failureCounts": {}, "issues": []}
         self.documents["parity/receipt-component-results.json"] = receipts
         self.documents["parity/visual-contract-verification.json"] = visuals
+        self.documents["parity/playwright-skip-audit.json"] = {"schemaVersion": 1, "skipped": []}
         return receipts, visuals, specs
 
     def test_verifies_every_exact_receipt_and_visual_report(self):
         self.browser_reports()
         result = self.check(check_browser_reports=True)
-        self.assertEqual((result["receiptComponentCases"], result["visualModules"]), (6, 13))
+        self.assertEqual((result["receiptComponentCases"], result["visualModules"],
+                          result["primarySkippedCases"]), (6, 13, 0))
+
+    def test_rejects_a_missing_or_nonempty_primary_skip_audit_despite_green_gate(self):
+        self.browser_reports()
+        name = "parity/playwright-skip-audit.json"
+        del self.documents[name]
+        with self.assertRaisesRegex(ValueError, "Missing, duplicate, or oversized record"):
+            self.check(check_browser_reports=True)
+        for audit in ({"schemaVersion": 1, "skipped": ["a required browser workflow"]},
+                      {"schemaVersion": True, "skipped": []},
+                      {"schemaVersion": 1, "skipped": {}}):
+            self.documents[name] = audit
+            with self.subTest(audit=audit), self.assertRaisesRegex(ValueError, "Primary browser skip audit"):
+                self.check(check_browser_reports=True)
 
     def test_rejects_omitting_the_pickup_day_fixture_with_an_adjusted_green_count(self):
         receipts, _, specs = self.browser_reports()
