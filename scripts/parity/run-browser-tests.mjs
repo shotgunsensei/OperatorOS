@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUILD_ROOT, REPOSITORY_ROOT } from './lib/compiler.mjs';
 import {
@@ -320,6 +320,38 @@ try {
       env: runtimeEnv,
     });
     exitCode = browserResult.status;
+    if (suite === 'all' && !focusedPattern && exitCode === 0) {
+      // Exercise these cases from the large component-fixture files without
+      // treating mocked receipts as signed host evidence or replacing artifacts
+      // from the exact-host suite.
+      const receiptCases = [
+        'pet manager approves an exact-cent internal invoice and downloads only billing details',
+        '390px Pet visit invoice waits for the exact draft receipt',
+        '390px Pet visit invoice waits for the exact approved receipt',
+        'manager receives a distinct batch, rejects duplicate input, and opens one immutable intake receipt on a phone',
+      ];
+      const receiptReportPath = join(BUILD_ROOT, 'receipt-component-results.json');
+      rmSync(receiptReportPath, { force: true });
+      const receiptProof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0',
+        '--output=test-results/receipt-components', '--reporter=line,json',
+        '--grep', '(?:' + receiptCases.join('|') + ')$',
+        'e2e/pet-service-workflows.spec.ts', 'e2e/consignment-stock-tag.spec.ts'], {
+        cwd: webRoot, env: { ...runtimeEnv, PLAYWRIGHT_JSON_OUTPUT_FILE: receiptReportPath },
+      });
+      exitCode = receiptProof.status;
+      if (exitCode === 0) {
+        const report = JSON.parse(readFileSync(receiptReportPath, 'utf8'));
+        const specs = (report.suites ?? []).flatMap(function collect(suite) {
+          return [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(collect)];
+        });
+        if (specs.length !== receiptCases.length || !receiptCases.every((title) => {
+          const matches = specs.filter(spec => spec.title === title);
+          const [test] = matches[0]?.tests ?? [];
+          return matches.length === 1 && matches[0].tests.length === 1 && test?.status === 'expected'
+            && test.results.length === 1 && test.results[0].status === 'passed';
+        })) throw new Error('Required receipt component cases did not each run and pass exactly once');
+      }
+    }
   }
   if (nativeProof) {
     const cases = nativeProof.cases.map(({ file }) => 'e2e/' + file);
