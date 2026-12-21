@@ -313,6 +313,9 @@ try {
       'e2e/food-offline-shell.spec.ts',
       'e2e/food-pickup-display-component.spec.ts',
     ];
+    // Keep retries for diagnostic evidence, but a first-attempt failure is
+    // not a clean release result even if Playwright recovers on retry.
+    if (suite === 'all') browserArgs.push('--fail-on-flaky-tests');
     const focusedPattern = process.env.PARITY_BROWSER_GREP?.trim();
     if (focusedPattern) browserArgs.push('--grep', focusedPattern);
     const browserResult = await runCaptured(process.execPath, [playwrightCli, ...browserArgs], {
