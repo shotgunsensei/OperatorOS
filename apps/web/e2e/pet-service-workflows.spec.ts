@@ -26,7 +26,7 @@ function fixtureEligibilityThrough(url:URL,start:string){
   return new Date(Date.parse(start+'T00:00:00Z')+(Number(url.searchParams.get('days'))-1)*86400000).toISOString().slice(0,10);
 }
 
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'|'wrong_intent'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean; timeOffWrongWorker?:boolean; dispatchOpeningWrongNote?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'|'wrong_intent'; reminderReviewWrongVersion?:boolean; makeupCancelWrongReceipt?:boolean; reconciliationWrongPackageOnce?:boolean; graduationWrongWitness?:boolean; timeOffWrongWorker?:boolean; dispatchOpeningWrongNote?:boolean; invoiceWrongReceipt?:'draft'|'approved'}){
  let wrongReconciliation=session?.reconciliationWrongPackageOnce;
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
@@ -259,6 +259,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        ...saved,id:'unrelated-time-receipt',data:{...saved.data,reviewIntentId:'unrelated-intent',snapshotJson:JSON.stringify([[body.data.from,1,5940000,0]])},
      }});
 
+     if(body.kind==='visit_invoice'&&session?.invoiceWrongReceipt==='draft')
+       return r.fulfill({status:201,json:{...saved,data:{...saved.data,totalCents:Number(saved.data.totalCents)+1}}});
      return r.fulfill({status:201,json:saved});
    }
    if(r.request().method()==='PATCH'){
@@ -353,6 +355,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
         rows.push(enrollment);
       }
 
+      if(saved.kind==='visit_invoice'&&body.status==='approved'&&session?.invoiceWrongReceipt==='approved')
+        return r.fulfill({json:{...saved,id:'different-invoice'}});
       return r.fulfill({json:saved});
    }
    return r.abort();
@@ -1270,6 +1274,43 @@ test('pet manager approves an exact-cent internal invoice and downloads only bil
     'Private training · 3 × $10.05','Subtotal: $30.15','Discount: $0.17','Total before any applicable tax: $29.98','Currency: USD','',
   ]);
 });
+
+for(const invoiceWrongReceipt of ['draft','approved'] as const){
+  test('390px Pet visit invoice waits for the exact '+invoiceWrongReceipt+' receipt',async({page})=>{
+    await page.setViewportSize({width:390,height:844});
+    const records=[row('house','household','Synthetic household','active',{}),
+      row('pet','pet_profile','Synthetic Moss','active',{householdId:'house',species:'Dog'}),
+      row('visit','service_booking','Standalone visit','completed',{petId:'pet',date:'2027-12-01',startTime:'10:00',
+        duration:45,staff:'Morgan',location:'North studio',instruction:'',followUp:''})];
+    await openFixture(page,'pet',records,{userId:'test-manager',invoiceWrongReceipt});
+    const desk=page.getByLabel('Pet visit invoices');
+    await desk.getByText('Visit invoices',{exact:true}).click();
+    const form=desk.getByRole('form',{name:'Draft visit invoice'});
+    await form.getByLabel('Completed visit').selectOption('visit');
+    await form.getByLabel('Billing description').fill('Synthetic private training');
+    await form.getByLabel('Unit price in USD').fill('75.00');
+    await form.getByLabel('Discount in USD (optional)').fill('5.00');
+    await form.getByRole('button',{name:'Create invoice draft'}).click();
+    const article=desk.getByRole('article',{name:'Synthetic Moss invoice 1'});
+    if(invoiceWrongReceipt==='draft'){
+      await expect(form.getByRole('alert')).toContainText('Invoice draft not confirmed');
+      await expect(form.getByLabel('Completed visit')).toHaveValue('visit');
+      await expect(form.getByLabel('Billing description')).toHaveValue('Synthetic private training');
+      await expect(form.getByRole('region',{name:'Draft totals preview'})).toContainText('$70.00');
+      await expect(form.getByRole('button',{name:'Create invoice draft'})).toBeDisabled();
+      await expect(article).toHaveCount(0);
+    } else{
+      await expect(article.getByText('Draft for internal review')).toBeVisible();
+      page.once('dialog',dialog=>void dialog.accept());
+      await article.getByRole('button',{name:'Approve invoice'}).click();
+      await expect(desk.getByRole('alert').filter({hasText:'Invoice change not confirmed'})).toBeVisible();
+      await expect(article.getByText('Draft for internal review')).toBeVisible();
+      await expect(article.getByRole('button',{name:'Approve invoice'})).toBeDisabled();
+      await expect(desk.getByRole('button',{name:'Download approved record'})).toHaveCount(0);
+    }
+    expect(records.filter(item=>item.kind==='visit_invoice')).toHaveLength(1);
+  });
+}
 
 test('Pet manager records linked historical invoice evidence and downloads a redacted CSV on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
