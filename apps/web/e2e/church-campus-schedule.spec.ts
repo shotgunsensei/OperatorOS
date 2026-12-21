@@ -40,7 +40,7 @@ test('Phone manager reviews one exact campus date and materializes the confirmed
     if(url.pathname===base+'/campus-schedule/preview'){
       calls.push(route.request().postDataJSON());
       return route.fulfill({json:{review:{campusId:'campus',versionId:'version',seriesId:'series',
-        date:++previews===1?'2027-12-12':'2027-12-05',time:'09:30',location:'Overflow',
+        date:++previews===1?'2027-12-12':'2027-12-05',time:'09:30',location:'Overflow',durationMinutes:previews===2?'721':'60',
         title:'Morning service',campus:'East campus',timeZone:'America/New_York',versionEffectiveFrom:'2027-12-01',exceptionId:'override',digest:'a'.repeat(64)}}});
     }
     if(url.pathname===base+'/campus-schedule/materialize'){
@@ -68,7 +68,12 @@ test('Phone manager reviews one exact campus date and materializes the confirmed
   await expect(review).toHaveCount(0);
   expect(materializations).toBe(0);
   await reviewButton.click();
+  await expect(page.getByRole('alert')).toContainText('Could not verify the preview');
+  await expect(review).toHaveCount(0);
+  expect(materializations).toBe(0);
+  await reviewButton.click();
   await expect(review).toContainText('09:30 (America/New_York) · Overflow');
+  await expect(review).toContainText('60 minute staffing window');
   await expect(review).toContainText('A one-date override applies.');
   await review.getByRole('button',{name:'Create reviewed campus service',exact:true}).click();
   await expect(page.getByRole('alert')).toContainText('Check the service list');
@@ -86,5 +91,5 @@ test('Phone manager reviews one exact campus date and materializes the confirmed
   await expect(page.getByRole('status')).toContainText('Service created for 2027-12-05.');
   const selection={seriesId:'series',date:'2027-12-05'};
   const confirm={...selection,digest:'a'.repeat(64)};
-  expect(calls).toEqual([selection,selection,confirm,selection,confirm,selection,confirm]);
+  expect(calls).toEqual([selection,selection,selection,confirm,selection,confirm,selection,confirm]);
 });

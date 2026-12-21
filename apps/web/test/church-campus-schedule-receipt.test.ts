@@ -22,3 +22,11 @@ test('service confirmation requires the exact materialized campus source',()=>{
   assert.equal(matchesCampusService({serviceId:'service-a'},review),false);
   assert.equal(matchesCampusService({...receipt,serviceId:' '},review),false);
 });
+test('a campus preview requires a whole-minute staffing window or an absent duration',()=>{
+  for(const valid of [undefined,'','1','720']){
+    assert.equal(matchesCampusReview({...review,durationMinutes:valid},selection),true,String(valid));
+  }
+  for(const bad of ['0','721','060','6.5','60 minutes',' ',60,null]){
+    assert.equal(matchesCampusReview({...review,durationMinutes:bad},selection),false,String(bad));
+  }
+});

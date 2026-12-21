@@ -4,6 +4,9 @@ export type CampusReview=Selection&{time:string;location:string;title:string;ver
 type MaterializedSource=Pick<CampusReview,'campusId'|'seriesId'|'versionId'|'exceptionId'|'digest'|'date'|'time'>;
 type ServiceReceipt=MaterializedSource&{serviceId:string};
 const hasText=(value:unknown):value is string=>typeof value==='string'&&Boolean(value.trim());
+// Match the series writer's optional whole-minute range before showing a reviewed window.
+const validDuration=(value:unknown)=>value===undefined||value===''||
+  (typeof value==='string'&&/^[1-9]\d{0,2}$/.test(value)&&Number(value)<=720);
 function exactDay(day:unknown):day is string{
   if(typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day))return false;
   const at=Date.parse(day+'T00:00:00Z');
@@ -15,7 +18,7 @@ export function matchesCampusReview(value:unknown,expected:Selection):value is C
   return hasText(expected.campusId)&&hasText(expected.seriesId)&&hasText(expected.campus)&&hasText(expected.timeZone)&&exactDay(expected.date)&&
     v.campusId===expected.campusId&&v.seriesId===expected.seriesId&&v.campus===expected.campus&&
     v.timeZone===expected.timeZone&&v.date===expected.date&&hasText(v.versionId)&&
-    exactDay(v.versionEffectiveFrom)&&v.versionEffectiveFrom<=expected.date&&
+    exactDay(v.versionEffectiveFrom)&&v.versionEffectiveFrom<=expected.date&&validDuration(v.durationMinutes)&&
     typeof v.time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v.time)&&hasText(v.title)&&hasText(v.location)&&
     (v.exceptionId===null||hasText(v.exceptionId))&&typeof v.digest==='string'&&/^[a-f0-9]{64}$/.test(v.digest);
 }
