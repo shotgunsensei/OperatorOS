@@ -28,6 +28,21 @@ export function checkJournalDraft(debit:DraftLine,credit:DraftLine){
  return checkSplitJournalDraft([debit],[credit]);
 }
 
+export function suggestJournalMissingAmount(debit:readonly DraftLine[],credit:readonly DraftLine[]){
+ if(!debit.length||!credit.length||debit.length>MAX_JOURNAL_LINES||credit.length>MAX_JOURNAL_LINES)return null;
+ const lines=[...debit,...credit];
+ const blanks=lines.flatMap((line,i)=>line.amount.trim()?[]:[i]);
+ if(blanks.length!==1)return null;
+ const index=blanks[0],amounts=lines.map((line,i)=>i===index?0:cents(line.amount.trim()));
+ if(amounts.some(amount=>amount===null))return null;
+ const net=amounts.reduce<number>((total,value,i)=>total+(i<debit.length?1:-1)*(value??0),0);
+ const difference=index<debit.length?-net:net;
+ if(difference<=0||difference>MAX_JOURNAL_ENTRY_CENTS)return null;
+ const amount=Math.floor(difference/100)+'.'+String(difference%100).padStart(2,'0');
+ const completed=lines.map((line,i)=>i===index?{...line,amount}:line);
+ if(!checkSplitJournalDraft(completed.slice(0,debit.length),completed.slice(debit.length)).ok)return null;
+ return index<debit.length?{side:'Debit',line:index+1,amount} as const:{side:'Credit',line:index-debit.length+1,amount} as const;
+}
 
 export function formatPropertyJournalHandoff(debit:readonly DraftLine[],credit:readonly DraftLine[]){
  const verified=checkSplitJournalDraft(debit,credit);

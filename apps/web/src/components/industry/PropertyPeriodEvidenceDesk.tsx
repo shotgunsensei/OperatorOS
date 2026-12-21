@@ -1,6 +1,6 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
-import {checkSplitJournalDraft,formatPropertyJournalHandoff,MAX_JOURNAL_LINES} from './property-journal-draft';
+import {checkSplitJournalDraft,formatPropertyJournalHandoff,MAX_JOURNAL_LINES,suggestJournalMissingAmount} from './property-journal-draft';
 import {getActiveTenantId} from '@/lib/auth';
 type Source={date:string;cents:number;receipt:string};
 type Vendor=Source&{id:string};
@@ -17,11 +17,13 @@ const safe=(value:string)=>encodeURIComponent(value);
 function JournalWorksheet({allowed,recheck}:{allowed:()=>boolean;recheck:(signal:AbortSignal)=>Promise<boolean>}){
  const [result,setResult]=useState<ReturnType<typeof checkSplitJournalDraft>|null>(null);
  const [counts,setCounts]=useState({Debit:1,Credit:1});
+ const [missing,setMissing]=useState('');
+ const formElement=useRef<HTMLFormElement|null>(null);
  const [handoff,setHandoff]=useState<string|null>(null),[fileError,setFileError]=useState(''),[checking,setChecking]=useState(false);
  const verification=useRef<AbortController|null>(null);
  useEffect(()=>()=>verification.current?.abort(),[]);
  function clearCheck(){
-  verification.current?.abort();verification.current=null;setChecking(false);setResult(null);setHandoff(null);setFileError('');
+  verification.current?.abort();verification.current=null;setChecking(false);setResult(null);setHandoff(null);setFileError('');setMissing('');
  }
  async function download(){
   if(!handoff||!allowed()||verification.current)return;
@@ -46,18 +48,28 @@ function JournalWorksheet({allowed,recheck}:{allowed:()=>boolean;recheck:(signal
   if(!allowed())return;
   clearCheck();setCounts(previous=>({...previous,[side]:Math.min(MAX_JOURNAL_LINES,Math.max(1,previous[side]+change))}));
  }
- function validate(event:FormEvent<HTMLFormElement>){
-  event.preventDefault();clearCheck();if(!allowed())return;
-  const form=new FormData(event.currentTarget);
+ function readDraft(element:HTMLFormElement){
+  const form=new FormData(element);
   const lines=(side:typeof sides[number])=>Array.from({length:counts[side]},(_,i)=>({
    fund:String(form.get(side+'Fund')??''),label:String(form.get(side+'Label'+i)??''),amount:String(form.get(side+'Amount'+i)??'')}));
-  const debit=lines('Debit'),credit=lines('Credit');
+  return [lines('Debit'),lines('Credit')] as const;
+ }
+ function validate(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();clearCheck();if(!allowed())return;
+  const [debit,credit]=readDraft(event.currentTarget);
   setResult(checkSplitJournalDraft(debit,credit));setHandoff(formatPropertyJournalHandoff(debit,credit));
+ }
+ function showMissing(){
+  const form=formElement.current;
+  if(!form||!allowed())return;
+  const suggestion=suggestJournalMissingAmount(...readDraft(form));
+  setMissing(suggestion?suggestion.side+' line '+suggestion.line+' would need $'+suggestion.amount+' to balance. Confirm it against your records before entering it.':
+   'No positive balancing amount could be calculated. Check that one amount is blank, all lines use the same fund, and the other amounts and account labels are valid.');
  }
  return <section aria-label="Local journal draft worksheet">
   <h3>Local journal draft worksheet</h3>
   <p>Split a payment across accounts in one fund. Enter amounts from your own records. This checks whether debit and credit totals match. Nothing is saved or posted, and this is not a bookkeeper approval.</p>
-  <form onSubmit={validate} onChange={clearCheck} onReset={()=>{clearCheck();setCounts({Debit:1,Credit:1});}}>
+  <form ref={formElement} onSubmit={validate} onChange={clearCheck} onReset={()=>{clearCheck();setCounts({Debit:1,Credit:1});}}>
    {sides.map(side=><fieldset key={side} style={{minWidth:0}}><legend>{side}</legend>
     <label>{side} fund <select name={side+'Fund'} required defaultValue=""><option value="">Choose a fund</option><option value="operating">Operating</option><option value="reserve">Reserve</option></select></label>
     {Array.from({length:counts[side]},(_,i)=>{
@@ -70,8 +82,10 @@ function JournalWorksheet({allowed,recheck}:{allowed:()=>boolean;recheck:(signal
     <button type="button" style={{minHeight:44}} disabled={counts[side]>=MAX_JOURNAL_LINES} onClick={()=>resize(side,1)}>Add {side.toLowerCase()} line</button>{' '}
     {counts[side]>1&&<button type="button" style={{minHeight:44}} onClick={()=>resize(side,-1)}>Remove last {side.toLowerCase()} line</button>}
    </fieldset>)}
+   <button type="button" style={{minHeight:44}} onClick={showMissing}>Calculate one missing amount</button>{' '}
    <button type="submit">Check draft balance</button>{' '}<button type="reset">Clear local worksheet</button>
   </form>
+  <p aria-live="polite">{allowed()?missing:''}</p>
   {result&&allowed()&&(result.ok?<p role="status">Balanced draft: {result.amountCents} cents on each side in {result.fund}. Not saved or posted.</p>:<p role="alert">{result.error}</p>)}
   {handoff&&allowed()&&<div>
    <p>For an internal handoff, download the account labels and amounts you entered. Keep personal details out of labels.</p>

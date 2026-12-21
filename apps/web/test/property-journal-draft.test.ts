@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {checkJournalDraft as check,checkSplitJournalDraft as split,formatPropertyJournalHandoff as handoff} from '../src/components/industry/property-journal-draft.ts';
+import {checkJournalDraft as check,checkSplitJournalDraft as split,formatPropertyJournalHandoff as handoff,suggestJournalMissingAmount as suggest} from '../src/components/industry/property-journal-draft.ts';
+test('suggests exactly one positive missing amount without editing the worksheet',()=>{
+ const a={fund:'operating',label:'Bank',amount:'20.01'},b={fund:'operating',label:'Expense',amount:'15.00'};
+ const blank={fund:'operating',label:'Permit',amount:''};
+ assert.deepEqual(suggest([b,blank],[a]),{side:'Debit',line:2,amount:'5.01'});
+ assert.deepEqual(suggest([a],[b,blank]),{side:'Credit',line:2,amount:'5.01'});
+ assert.equal(blank.amount,'');
+ for(const patch of [{fund:'reserve'},{label:' bank '},{amount:'0.00'}])
+  assert.equal(suggest([b,{...blank,...patch}],[a]),null);
+ assert.equal(suggest([a,blank],[b]),null);
+ assert.equal(suggest([blank],[{...a,amount:''}]),null);
+ assert.equal(suggest([b,blank],[{...a,amount:'10000000.00'}]),null);
+});
 test('only exact positive cents in the same fund and distinct accounts balance',()=>{
  const a={fund:'operating',label:'Bank',amount:'20.01'},b={fund:'operating',label:'Expense',amount:'20.01'};
  assert.deepEqual(check(a,b),{ok:true,fund:'operating',amountCents:2001});
