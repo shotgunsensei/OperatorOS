@@ -1,5 +1,6 @@
 import {expect,test,type Browser} from '@playwright/test';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
 import {dirname,resolve} from 'node:path';
 
 const web=resolve(import.meta.dirname,'..');
@@ -194,6 +195,19 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
     await local.setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:png});
     await expect(work.getByRole('status')).toHaveText('Local format check passed. Nothing was uploaded or saved.');
     await expect(work.getByText(/SHA-256:/)).toBeVisible();
+    if(delivery==='lost'){
+      const reference=work.getByRole('textbox',{name:'Compare with a known SHA-256 (optional)'});
+      await reference.fill('abc');
+      await expect(work.getByText('Enter all 64 hexadecimal characters.')).toBeVisible();
+      await reference.fill('0'.repeat(64));
+      await expect(work.getByText(/^Does not match\./)).toBeVisible();
+      await reference.fill(createHash('sha256').update(png).digest('hex').toUpperCase());
+      await expect(work.getByText(/^Matches the fingerprint you entered\./)).toBeVisible();
+      await local.setInputFiles({name:'new-selection.png',mimeType:'image/png',buffer:png});
+      await expect(reference).toHaveValue('');
+      await expect(work.getByText(/^Matches the fingerprint you entered\./)).toHaveCount(0);
+      expect(writes.map(value=>value.actor)).toEqual(['assigner']);
+    }
     const photo=work.getByRole('img',{name:'Local preview of repair photo 1'});
     await expect(photo).toHaveCount(0);
     await work.getByRole('button',{name:'Preview photo 1'}).click();

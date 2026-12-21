@@ -63,6 +63,11 @@ export async function checkLocalCorrectionFile(file:LocalFile,subtle:Pick<Subtle
 
 export const MAX_LOCAL_CORRECTION_BATCH=4;
 type Check=Awaited<ReturnType<typeof checkLocalCorrectionFile>>;
+export function compareLocalCorrectionFingerprint(local:Check,reference:string){
+ const cleaned=reference.trim().toLowerCase();
+ if(!/^[a-f0-9]{64}$/.test(cleaned))return 'invalid';
+ return local.sha256===cleaned?'match':'different';
+}
 type BatchRow={number:number}&({status:'invalid';message:string}|{status:'unique';check:Check}|{status:'duplicate';sameAs:number;check:Check});
 
 export async function checkLocalCorrectionBatch(files:readonly LocalFile[],stillActive=()=>true):Promise<BatchRow[]>{
