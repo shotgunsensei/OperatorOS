@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
+import { permitWarrantyPrivateProofObjectType } from './private-proof-attachment.js';
 import { db } from '../db.js';
 import { getSharedProviderStatuses } from './shared-provider-adapters.js';
 import { getSharedSecretVaultReadiness, storeEncryptedSecretReference } from './shared-secret-vault.js';
@@ -441,6 +442,7 @@ export async function createAttachmentDownloadGrant(input: {
     FROM shared_attachments attachment
     WHERE attachment.tenant_id = ${input.tenantId} AND attachment.module_id = ${input.moduleId}
       AND attachment.id = ${input.attachmentId} AND attachment.deleted_at IS NULL
+      AND attachment.object_type <> ${permitWarrantyPrivateProofObjectType}
       AND attachment.scan_status IN ('clean','unavailable')
     RETURNING id, expires_at, max_uses
   `);

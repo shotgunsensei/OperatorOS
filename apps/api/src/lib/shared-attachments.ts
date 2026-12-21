@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { sql } from 'drizzle-orm';
+import { permitWarrantyPrivateProofObjectType } from './private-proof-attachment.js';
 import { db } from '../db.js';
 import { enqueueSharedJob, registerSharedJobHandler } from './shared-background-jobs.js';
 import { isOperatorOSTestEnvironment } from './shared-service-safety.js';
@@ -272,6 +273,7 @@ export async function getAttachmentContent(input: {
     FROM shared_attachments
     WHERE tenant_id = ${input.tenantId} AND module_id = ${input.moduleId}
       AND id = ${input.attachmentId} AND deleted_at IS NULL
+      AND object_type <> ${permitWarrantyPrivateProofObjectType}
       AND (${input.objectType ?? null}::text IS NULL OR object_type = ${input.objectType ?? null})
       AND (${input.objectId ?? null}::text IS NULL OR object_id = ${input.objectId ?? null})
     LIMIT 1
