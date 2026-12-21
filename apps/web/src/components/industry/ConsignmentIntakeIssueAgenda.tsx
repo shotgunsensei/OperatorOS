@@ -88,6 +88,12 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
          {Object.entries(labels).map(([value,label])=><option value={value} key={value}>{label}</option>)}
        </select>
      </label>
+     {!exact&&(tag||batchScope||filter!=='all'||finding!=='all')&&
+       <button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
+         onClick={()=>{
+           filterByTag('');setBatchScope('');setFilter('all');setFinding('all');
+           search.current?.focus();
+         }}>Clear receiving issue filters</button>}
      {visible.length>0&&<p role="status">{visible.length} matching receiving issue{visible.length===1?'':'s'} in loaded records.</p>}
      {first&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
        disabled={!canEdit||ops.working||!!exact} onClick={event=>{
