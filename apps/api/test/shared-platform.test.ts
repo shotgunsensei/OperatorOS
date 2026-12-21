@@ -4,10 +4,14 @@ import { eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { modules, tenantModules } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady, uniqueId } from './_setup.js';
+import { createHash, randomBytes } from 'node:crypto';
+import { getAttachmentContent } from '../src/lib/shared-attachments.js';
+import { permitWarrantyPrivateProofObjectType, readPrivateProofAttachment } from '../src/lib/private-proof-attachment.js';
 import { ensureSharedPlatformTables } from '../src/lib/shared-platform-db-init.js';
 import { getSharedSecretVaultReadiness, resolveEncryptedSecretReference, storeEncryptedSecretReference } from '../src/lib/shared-secret-vault.js';
 import {
   createAttachmentDownloadGrant,
+  consumeAttachmentDownloadGrant,
   createServiceIdentityAndToken,
   authenticateSharedApiToken,
   listProviderConfigurations,
@@ -266,4 +270,44 @@ test('P22-NEGATIVE-001: unscanned attachments cannot receive signed retrieval gr
     () => createAttachmentDownloadGrant({ tenantId: ownerA.currentTenantId!, moduleId, attachmentId: String(fake.rows[0]!.id), actorUserId: ownerA.id }),
     (error: any) => error.code === 'ATTACHMENT_DOWNLOAD_UNAVAILABLE',
   );
+});
+
+test('Permit private file custody never uses ordinary downloads, even for clean files or existing grants', async () => {
+  const tenantId = ownerA.currentTenantId!;
+  const content = Buffer.from('%PDF-1.7\n% disposable private proof');
+  const sha256 = createHash('sha256').update(content).digest('hex');
+  for (const state of ['clean', 'unavailable', 'pending']) {
+    const add = async (objectType: string) => {
+      const objectId = uniqueId('callback');
+      const [{id}] = (await db.execute<{id:string}>(sql`
+        INSERT INTO shared_attachments (tenant_id,module_id,object_type,object_id,original_name,
+          storage_key,size_bytes,detected_mime_type,sha256,created_by_user_id,scan_status,retention_until)
+        VALUES (${tenantId},${moduleId},${objectType},${objectId},'evidence.pdf',
+          ${uniqueId('storage')},${content.length},'application/pdf',${sha256},${ownerA.id},${state},NOW()+interval '1 hour')
+        RETURNING id
+      `)).rows;
+      await db.execute(sql`INSERT INTO shared_attachment_blobs(tenant_id,attachment_id,content,content_length)
+        VALUES (${tenantId},${id},${content},${content.length})`);
+      return {attachmentId:id,objectId,objectType};
+    };
+    const proof = await add(permitWarrantyPrivateProofObjectType);
+    const scope = {tenantId,moduleId,attachmentId:proof.attachmentId};
+    assert.equal(await getAttachmentContent(scope), null);
+    assert.equal(await getAttachmentContent({...scope,objectType:proof.objectType,objectId:proof.objectId}), null);
+    await assert.rejects(createAttachmentDownloadGrant({...scope,actorUserId:ownerA.id}),
+      {code:'ATTACHMENT_DOWNLOAD_UNAVAILABLE'});
+
+    const token=randomBytes(32).toString('base64url');
+    await db.execute(sql`INSERT INTO shared_download_grants
+      (tenant_id,module_id,attachment_id,token_hash,created_by_user_id,expires_at,max_uses)
+      VALUES (${tenantId},${moduleId},${proof.attachmentId},${createHash('sha256').update(token).digest('hex')},
+      ${ownerA.id},NOW()+interval '1 hour',1)`);
+    assert.equal(await consumeAttachmentDownloadGrant(token), null);
+    const exact = await readPrivateProofAttachment({execute:query=>db.execute<{content:unknown;size_bytes:unknown;detected_mime_type:unknown}>(query)},{...scope,objectType:proof.objectType,objectId:proof.objectId,sha256,version:1});
+    assert.deepEqual(exact,state==='clean'?{content,mimeType:'application/pdf'}:null);
+    if(state==='pending')continue;
+    const ordinary=await add('phase22');
+    const grant=await createAttachmentDownloadGrant({tenantId,moduleId,attachmentId:ordinary.attachmentId,actorUserId:ownerA.id});
+    assert.deepEqual((await consumeAttachmentDownloadGrant(grant.token))?.content,content);
+  }
 });
