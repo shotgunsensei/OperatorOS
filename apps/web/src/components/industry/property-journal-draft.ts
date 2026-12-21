@@ -13,7 +13,7 @@ export function checkSplitJournalDraft(debit:readonly DraftLine[],credit:readonl
  if(!['operating','reserve'].includes(fund)||lines.some(line=>line.fund!==fund))
   return {ok:false,error:'Use the same operating or reserve fund for every line.'} as const;
  const names=lines.map(line=>line.label.trim().normalize('NFKC').replace(/ +/g,' ').toLowerCase());
- if(names.some((name,i)=>!name||lines[i].label.length>60||/[\x00-\x1f\x7f]/.test(lines[i].label))||new Set(names).size!==names.length)
+ if(names.some((name,i)=>!name||lines[i].label.length>60||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(lines[i].label))||new Set(names).size!==names.length)
   return {ok:false,error:'Enter a distinct account label for every line. Combine amounts for the same account.'} as const;
  const amounts=lines.map(line=>cents(line.amount.trim()));
  if(amounts.some(amount=>amount===null))return {ok:false,error:'All amounts must be positive USD with at most two decimals.'} as const;
@@ -26,4 +26,16 @@ export function checkSplitJournalDraft(debit:readonly DraftLine[],credit:readonl
 }
 export function checkJournalDraft(debit:DraftLine,credit:DraftLine){
  return checkSplitJournalDraft([debit],[credit]);
+}
+
+
+export function formatPropertyJournalHandoff(debit:readonly DraftLine[],credit:readonly DraftLine[]){
+ const verified=checkSplitJournalDraft(debit,credit);
+ if(!verified.ok)return null;
+ const dollars=(amount:number)=>'$'+Math.floor(amount/100)+'.'+String(amount%100).padStart(2,'0');
+ const rows=(side:string,lines:readonly DraftLine[])=>lines.map(line=>
+  side+' | '+line.label.trim()+' | '+dollars(cents(line.amount.trim())!));
+ return ['HOA journal draft - internal handoff only','Not saved, posted, or bookkeeper-approved.',
+  'Fund: '+(verified.fund==='operating'?'Operating':'Reserve'),'',
+  ...rows('DEBIT',debit),...rows('CREDIT',credit),'','Total per side: '+dollars(verified.amountCents),''].join('\r\n');
 }

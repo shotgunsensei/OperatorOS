@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {checkJournalDraft as check,checkSplitJournalDraft as split} from '../src/components/industry/property-journal-draft.ts';
+import {checkJournalDraft as check,checkSplitJournalDraft as split,formatPropertyJournalHandoff as handoff} from '../src/components/industry/property-journal-draft.ts';
 test('only exact positive cents in the same fund and distinct accounts balance',()=>{
  const a={fund:'operating',label:'Bank',amount:'20.01'},b={fund:'operating',label:'Expense',amount:'20.01'};
  assert.deepEqual(check(a,b),{ok:true,fund:'operating',amountCents:2001});
@@ -32,4 +32,14 @@ test('split drafts use the same per-entry ceiling as period movement',()=>{
   split([max[0],line('Inspection','4000000.00')],[cash[0],line('Escrow','5000000.00')]),
   {ok:false,error:'A single journal draft cannot exceed $9,999,999.99 on either side.'},
  );
+});
+
+test('internal worksheet handoff preserves account labels and exact cents, never an unbalanced draft',()=>{
+ const expense={fund:'operating',label:'Roof expense',amount:'20.01'};
+ const bank={fund:'operating',label:'Cash',amount:'20.01'};
+ assert.match(handoff([expense],[bank])??'',/DEBIT \| Roof expense \| \$20\.01/);
+ assert.match(handoff([expense],[bank])??'',/Not saved, posted, or bookkeeper-approved/);
+ assert.match(handoff([expense],[bank])??'',/Total per side: \$20\.01/);
+ assert.equal(handoff([{...expense,amount:'20.00'}],[bank]),null);
+ assert.equal(handoff([{...expense,label:'Roof\u2028expense'}],[bank]),null);
 });
