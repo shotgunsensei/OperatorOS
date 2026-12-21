@@ -102,6 +102,42 @@ class ReleaseEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing, duplicate, or oversized record"):
             self.check(native_manifest=manifest)
 
+    def browser_reports(self):
+        cases = VERIFIER["RECEIPT_PROOFS"]
+        specs = [{"title": title, "file": file, "tests": [{"status": "expected", "expectedStatus": "passed",
+                  "results": [{"status": "passed", "retry": 0}]}]} for file, title in cases]
+        receipts = {"stats": {"expected": len(cases), "skipped": 0, "unexpected": 0, "flaky": 0},
+                    "suites": [{"suites": [{"specs": specs}]}]}
+        visuals = {"schemaVersion": 1, "modules": 13, "failures": 0, "failureCounts": {}, "issues": []}
+        self.documents["parity/receipt-component-results.json"] = receipts
+        self.documents["parity/visual-contract-verification.json"] = visuals
+        return receipts, visuals, specs
+
+    def test_verifies_every_exact_receipt_and_visual_report(self):
+        self.browser_reports()
+        result = self.check(check_browser_reports=True)
+        self.assertEqual((result["receiptComponentCases"], result["visualModules"]), (4, 13))
+
+    def test_rejects_retried_or_misattributed_receipt_despite_green_summary(self):
+        _, _, specs = self.browser_reports()
+        attempt = specs[0]["tests"][0]["results"][0]
+        attempt["retry"] = 1
+        with self.assertRaisesRegex(ValueError, "first attempt"):
+            self.check(check_browser_reports=True)
+        attempt["retry"] = 0
+        specs[0]["file"] = "other.spec.ts"
+        with self.assertRaisesRegex(ValueError, "Exact receipt cases"):
+            self.check(check_browser_reports=True)
+
+    def test_rejects_missing_or_incomplete_visual_report(self):
+        _, visuals, _ = self.browser_reports()
+        visuals["failureCounts"] = {"layout": 1}
+        with self.assertRaisesRegex(ValueError, "Visual contract evidence"):
+            self.check(check_browser_reports=True)
+        del self.documents["parity/visual-contract-verification.json"]
+        with self.assertRaisesRegex(ValueError, "Missing, duplicate, or oversized record"):
+            self.check(check_browser_reports=True)
+
     def test_rejects_duplicate_records_and_changed_migration_bytes(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             self.check(duplicate=GATES)
