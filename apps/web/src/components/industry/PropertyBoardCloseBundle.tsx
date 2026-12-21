@@ -1,17 +1,10 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
-type Bundle={signedStatus:'current-signed-version'|'historical-signed-version';revision:number;bundleFingerprint:string;
- items:Array<{ordinal:number;decision:string;followthrough:string;dueOn?:string}>};
-const state:Record<string,string>={'no-signed-action':'No action in signed minutes','not-routed':'Not routed',
- 'source-unverified':'Related evidence could not be verified','routed-unacknowledged':'Routed, not acknowledged',
- 'acknowledged-not-verified-complete':'Acknowledged; completion not verified',
- 'internal-completion-review-pending':'Internal completion evidence awaiting review',
- 'internally-reviewed-completion':'Completion evidence reviewed for internal tracking'};
-const decisions:Record<string,string>={none:'No recorded decision',recorded:'Decision recorded',deferred:'Deferred'};
+import {boardCloseDecisions,boardCloseStates,readExactBoardCloseBundle} from './property-board-close-bundle';
 type Props={tenantId:string;meetingId:string;revision:number;digest:string};
 export default function PropertyBoardCloseBundle({tenantId,meetingId,revision,digest}:Props){
- const [bundle,setBundle]=useState<Bundle|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const [bundle,setBundle]=useState<ReturnType<typeof readExactBoardCloseBundle>>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>()=>active.current?.abort(),[tenantId,meetingId,revision,digest]);
  async function load(){
@@ -22,7 +15,8 @@ export default function PropertyBoardCloseBundle({tenantId,meetingId,revision,di
     '/revisions/'+revision+'?digest='+encodeURIComponent(digest),{signal:c.signal,cache:'no-store',redirect:'error',credentials:'same-origin',
      headers:{'X-Tenant-Id':tenantId}});
    if(!response.ok)throw response.status;
-   const data=await response.json() as Bundle;
+   const data=readExactBoardCloseBundle(await response.json(),revision,digest);
+   if(!data)throw new Error('Mismatched audit response');
    if(!c.signal.aborted&&getActiveTenantId()===tenantId)setBundle(data);
   }catch{if(!c.signal.aborted)setError('The exact signed version or its follow-through is unavailable. Reload the meeting.');}
   finally{if(!c.signal.aborted)setBusy(false);}
@@ -34,8 +28,8 @@ export default function PropertyBoardCloseBundle({tenantId,meetingId,revision,di
   {bundle&&<>
    <p>Version {bundle.revision} · {bundle.signedStatus==='current-signed-version'?'Current signed version':'Historical signed version'}</p>
    <p>Internal evidence only. No legal certification or external proof of completion.</p>
-   <ol>{bundle.items.map(item=><li key={item.ordinal}>Agenda item {item.ordinal}: {decisions[item.decision]??'Unknown outcome'}.
-    {' '}{state[item.followthrough]??'Unresolved'}{item.dueOn?' · Due '+item.dueOn:''}</li>)}</ol>
+   <ol>{bundle.items.map(item=><li key={item.ordinal}>Agenda item {item.ordinal}: {boardCloseDecisions[item.decision]}.
+    {' '}{boardCloseStates[item.followthrough]}{item.dueOn?' · Due '+item.dueOn:''}</li>)}</ol>
    <p>Audit reference: {bundle.bundleFingerprint}</p>
   </>}
  </section>;

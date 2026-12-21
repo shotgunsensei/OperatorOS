@@ -203,6 +203,7 @@ try {
       'e2e/pet-invoice-evidence-sources.spec.ts',
       'e2e/permit-deadline-assignment-receipt.spec.ts',
       'e2e/property-period-evidence-desk.spec.ts',
+      'e2e/property-board-close-bundle.spec.ts',
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
       'e2e/operational-search-ordering-component.spec.ts',

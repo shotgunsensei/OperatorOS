@@ -42,14 +42,24 @@ async function installBundle(context:BrowserContext, fixture:(request:{
 
 test('390px exact signed audit distinguishes action acknowledgment from completion',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
+ let reads=0;
  await installBundle(context,({path,method})=>{
   expect(method).toBe('GET');expect(path).toBe('?digest='+'a'.repeat(64));
-  return {status:200,body:{signedStatus:'historical-signed-version',revision:2,bundleFingerprint:'b'.repeat(64),
+  reads++;
+  return {status:200,body:{signedStatus:'historical-signed-version',revision:reads===1?3:2,sourceDigest:(reads===2?'c':'a').repeat(64),
+   internalAuditOnly:true,noCompletionOrLegalCertification:true,bundleFingerprint:'b'.repeat(64),
    items:[{ordinal:1,decision:'recorded',followthrough:'acknowledged-not-verified-complete',dueOn:'2026-12-01'},
     {ordinal:2,decision:'deferred',followthrough:'no-signed-action'}]}};
  });
  await page.goto(origin+'/portal');
- await page.getByRole('button',{name:'Review signed version and actions'}).click();
+ const review=page.getByRole('button',{name:'Review signed version and actions'});
+ for(let attempt=0;attempt<2;attempt++){
+  await review.click();
+  await expect(page.getByRole('alert')).toContainText('The exact signed version');
+  await expect(page.getByText('Audit reference:',{exact:false})).toHaveCount(0);
+  await expect(page.getByText(/Acknowledged; completion not verified/)).toHaveCount(0);
+ }
+ await review.click();
  await expect(page.getByText(/Historical signed version/)).toBeVisible();
  await expect(page.getByText(/Acknowledged; completion not verified/)).toBeVisible();
  await expect(page.getByText(/No action in signed minutes/)).toBeVisible();
