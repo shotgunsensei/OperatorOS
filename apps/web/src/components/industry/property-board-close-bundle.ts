@@ -9,6 +9,11 @@ type Bundle={signedStatus:'current-signed-version'|'historical-signed-version';r
 const record=(value:unknown):Record<string,unknown>|null=>
  value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 const digestShape=/^[a-f0-9]{64}$/u;
+function validDueDay(value:unknown):value is string{
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/u.test(value))return false;
+ const time=Date.parse(value+'T00:00:00Z');
+ return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===value;
+}
 const hasKey=<T extends object>(map:T,key:unknown):key is keyof T=>typeof key==='string'&&Object.hasOwn(map,key);
 
 export function readExactBoardCloseBundle(value:unknown,revision:number,digest:string):Bundle|null{
@@ -22,7 +27,7 @@ export function readExactBoardCloseBundle(value:unknown,revision:number,digest:s
  for(const [index,value] of row.items.entries()){
   const item=record(value);
   if(!item||item.ordinal!==index+1||!hasKey(boardCloseDecisions,item.decision)||!hasKey(boardCloseStates,item.followthrough)||
-    (item.dueOn!==undefined&&(typeof item.dueOn!=='string'||!/^\d{4}-\d{2}-\d{2}$/u.test(item.dueOn))))return null;
+    (item.dueOn!==undefined&&!validDueDay(item.dueOn)))return null;
   items.push({ordinal:item.ordinal,decision:item.decision,followthrough:item.followthrough,
     ...(typeof item.dueOn==='string'?{dueOn:item.dueOn}:{})});
  }

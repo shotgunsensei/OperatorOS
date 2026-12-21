@@ -17,3 +17,13 @@ test('board audit accepts only the requested signed revision and returns only di
  }
  assert.equal(readExactBoardCloseBundle(null,2,digest),null);
 });
+test('board audit rejects impossible due days instead of displaying them as verified',()=>{
+ for (const dueOn of ['2026-02-29','2026-02-30','2026-13-01','2026-12-00']){
+  assert.equal(readExactBoardCloseBundle({...fixture,items:[{...fixture.items[0],dueOn}]},2,digest),null,dueOn);
+ }
+ const leap=readExactBoardCloseBundle({...fixture,items:[{...fixture.items[0],dueOn:'2028-02-29'}]},2,digest);
+ assert.equal(leap?.items[0]?.dueOn,'2028-02-29');
+ const undated=readExactBoardCloseBundle({...fixture,items:[{...fixture.items[0],dueOn:undefined}]},2,digest);
+ assert.ok(undated);
+ assert.equal(Object.hasOwn(undated.items[0],'dueOn'),false);
+});
