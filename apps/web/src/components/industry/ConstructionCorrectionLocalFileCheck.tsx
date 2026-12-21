@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
-import {checkLocalCorrectionBatch} from './construction-local-correction-file';
+import {checkLocalCorrectionBatch,compareLocalCorrectionFingerprint} from './construction-local-correction-file';
 
 export function ConstructionCorrectionLocalFileCheck({tenantId}:{tenantId:string}){
   const generation=useRef(0);
@@ -13,12 +13,16 @@ export function ConstructionCorrectionLocalFileCheck({tenantId}:{tenantId:string
   const [previewFailed,setPreviewFailed]=useState(false);
   const [checks,setChecks]=useState<Awaited<ReturnType<typeof checkLocalCorrectionBatch>>>([]);
   const [message,setMessage]=useState('');
+  const [reference,setReference]=useState('');
+  const oneFile=checks.length===1&&checks[0].status==='unique'?checks[0].check:null;
+  const comparison=oneFile&&reference.trim()&&getActiveTenantId()===tenantId
+    ?compareLocalCorrectionFingerprint(oneFile,reference):null;
   function closePreview(){
     if(activeUrl.current)URL.revokeObjectURL(activeUrl.current);
     activeUrl.current='';setPreview(null);setPreviewFailed(false);
   }
   function clear(){
-    generation.current++;sourceImages.current.clear();closePreview();setChecks([]);setMessage('');
+    generation.current++;sourceImages.current.clear();closePreview();setChecks([]);setMessage('');setReference('');
   }
   useEffect(()=>{
     const images=sourceImages.current;
@@ -72,10 +76,18 @@ export function ConstructionCorrectionLocalFileCheck({tenantId}:{tenantId:string
       </label>
       {message&&<p role="status">{message}</p>}
       {checks.length>0&&<div style={{overflowWrap:'anywhere'}}>
-        {checks.length===1&&checks[0].status==='unique'?<>
-          <p>{checks[0].check.kind} · {checks[0].check.size.toLocaleString()} bytes</p>
-          <p>SHA-256: <code>{checks[0].check.sha256}</code></p>
-          {previewAction(1,checks[0].check.kind)}
+        {oneFile?<>
+          <p>{oneFile.kind} · {oneFile.size.toLocaleString()} bytes</p>
+          <p>SHA-256: <code>{oneFile.sha256}</code></p>
+          {previewAction(1,oneFile.kind)}
+          <label style={{display:'grid',gap:space.xs,marginTop:space.sm}}>Compare with a known SHA-256 (optional)
+            <input type="text" value={reference} onChange={e=>setReference(e.currentTarget.value)}
+              autoComplete="off" spellCheck={false} autoCapitalize="off" style={{width:'100%',maxWidth:'32rem',minHeight:44}}/>
+          </label>
+          <p>Use a fingerprint from the original sender or another source you trust. This checks file contents, not who sent the file or whether it is safe.</p>
+          <p aria-live="polite">{comparison==='match'?'Matches the fingerprint you entered. Nothing was uploaded or saved.':
+            comparison==='different'?'Does not match. Select the original file or confirm the reference before using it.':
+              comparison==='invalid'?'Enter all 64 hexadecimal characters.':''}</p>
         </>:checks.length>1&&<ol aria-label="Local repair file results">
           {checks.map(row=><li key={row.number}>File {row.number}: {row.status==='invalid'?row.message:
             row.status==='duplicate'?`Same contents as file ${row.sameAs}. Remove the duplicate from your evidence packet.`:

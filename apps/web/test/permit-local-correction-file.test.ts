@@ -1,12 +1,21 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {checkLocalCorrectionBatch,checkLocalCorrectionFile,MAX_LOCAL_CORRECTION_FILE_BYTES} from '../src/components/industry/construction-local-correction-file.ts';
+import {checkLocalCorrectionBatch,checkLocalCorrectionFile,compareLocalCorrectionFingerprint,MAX_LOCAL_CORRECTION_FILE_BYTES} from '../src/components/industry/construction-local-correction-file.ts';
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=','base64');
 const jpg=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAADAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAABv/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJoAjEn/2Q==','base64');
 const check=(buf:Buffer,name:string,type:string)=>checkLocalCorrectionFile({name,type,size:buf.length,
   async arrayBuffer(){return Uint8Array.from(buf).buffer;}});
+test('compares a full local fingerprint without accepting truncated or decorated references',async()=>{
+ const local=await check(png,'repair.png','image/png');
+ const reference=createHash('sha256').update(png).digest('hex');
+ assert.equal(compareLocalCorrectionFingerprint(local,' '+reference.toUpperCase()+'\n'),'match');
+ const different=(reference[0]==='a'?'b':'a')+reference.slice(1);
+ assert.equal(compareLocalCorrectionFingerprint(local,different),'different');
+ for(const input of ['',reference.slice(0,-1),'sha256:'+reference,reference.slice(0,16)+' '+reference.slice(16),reference.slice(0,-1)+'g'])
+   assert.equal(compareLocalCorrectionFingerprint(local,input),'invalid');
+});
 test('fingerprints generated PNG, JPEG-framed and PDF-framed fixtures without claiming that they are safe',async()=>{
   const pdf=Buffer.from('%PDF-1.7\n% Local structural marker fixture only\n%%EOF\n');
   for(const [name,type,kind,bytes] of [['repair.png','image/png','PNG',png],['repair.jpeg','image/jpeg','JPEG',jpg],
