@@ -3909,9 +3909,10 @@ test('pet manager time off shows incomplete private evidence without breaking th
   const rows=[worker,another,row('bad-absence','worker_time_off','Synthetic time off','draft',{
     qualificationId:worker.id,workerId:worker.data.workerId,workerLabel:worker.title,from:'2027-06-10',through:'2027-06-10',
     privateReason:'Purpose stays in authorized manager history.',reviewCount:2,reviewVisits:'{unavailable',
-  }),row('good-absence','worker_time_off','Valid other time off','active',{
+  }),row('good-absence','worker_time_off','Valid other time off','draft',{
     qualificationId:another.id,workerId:another.data.workerId,workerLabel:'Other healthy record',from:'2027-06-13',
-    through:'2027-06-13',privateReason:'Unrelated schedule note.',reviewCount:0,reviewVisits:'[]',
+    through:'2027-06-13',privateReason:'Unrelated schedule note.',reviewCount:1,
+    reviewVisits:JSON.stringify([{date:'2027-06-13',time:'10:30',title:'Synthetic lesson',kind:'class'}]),
   })];
   await openFixture(page,'pet',rows,{userId:'synthetic-manager',manager:true});
   let writes=0;
@@ -3923,8 +3924,15 @@ test('pet manager time off shows incomplete private evidence without breaking th
   await expect(bad.getByRole('alert')).toContainText('Could not verify the original scheduling evidence');
   await expect(bad.getByRole('button',{name:'Activate time off'})).toBeDisabled();
   await expect(bad.getByRole('button',{name:'Withdraw time off'})).toBeEnabled();
-  await expect(bad.getByText(/No open conflicts/)).toHaveCount(0);
-  await expect(desk.getByRole('article',{name:'Other healthy record time off',exact:true})).toBeVisible();
+  await expect(bad.getByLabel('Current assigned visit conflicts')).toHaveCount(0);
+  const healthy=desk.getByRole('article',{name:'Other healthy record time off',exact:true});
+  const liveVisits=healthy.getByLabel('Current assigned visit conflicts');
+  await expect(liveVisits).toContainText('No assigned visit conflicts in the loaded agenda. This does not check current class staffing.');
+  await expect(liveVisits).toContainText('The original review found confirmed class staffing.');
+  await expect(liveVisits).toContainText('The server rechecks assigned visits and confirmed class staffing');
+  await expect(healthy.getByText(/Confirmed class: Synthetic lesson/)).toBeHidden();
+  await healthy.getByText('Private note and original review (1)',{exact:true}).click();
+  await expect(healthy.getByText(/Confirmed class: Synthetic lesson/)).toBeVisible();
   const qualified=desk.getByLabel('Qualified worker');
   await expect(qualified.getByRole('option',{name:/Synthetic trainer.*0001/})).toHaveCount(1);
   await expect(qualified.getByRole('option',{name:/Synthetic trainer.*0002/})).toHaveCount(1);

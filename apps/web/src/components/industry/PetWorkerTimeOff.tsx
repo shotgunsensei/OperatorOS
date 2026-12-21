@@ -178,7 +178,9 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
         </details>
         {period.status==='draft'&&reviewed&&<div aria-label="Current assigned visit conflicts">
           {activeAssignment.length?<ul>{activeAssignment.map(visit=><li key={visit.id}>{visit.data.date} · {visit.data.startTime} · {visit.title}</li>)}</ul>
-            :<p>No open conflicts in the currently loaded agenda. The server rechecks visits and confirmed class staffing before activation.</p>}
+            :<p>No assigned visit conflicts in the loaded agenda. This does not check current class staffing.</p>}
+          {previewList.some(entry=>entry.kind==='class')&&<p>The original review found confirmed class staffing. Check for a replacement or release in Class staffing before activating.</p>}
+          <small>The server rechecks assigned visits and confirmed class staffing before blocking assignments.</small>
         </div>}
         {canWrite&&<div style={css.buttons}>
           {period.status==='draft'&&<button type="button" style={buttonStyles.primary} disabled={!ready||store.refreshRequired||!reviewed||activeAssignment.length>0}
