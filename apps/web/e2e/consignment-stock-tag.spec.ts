@@ -1212,14 +1212,17 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  const secondFinding=handoff.getByRole('combobox',{name:/^BATCH-PHONE-B/});
  const advance=handoff.getByRole('button',{name:'Next unchecked tag',exact:true});
  const handoffRef=handoff.getByLabel('Handoff evidence reference');
+ await expect(handoff.getByText(/^0 of 2 findings selected\./)).toBeVisible();
  await advance.click({timeout:3500});
  await expect(firstFinding).toBeFocused();
  await expect(firstFinding).toHaveValue('');
  await firstFinding.selectOption('present');
+ await expect(handoff.getByText(/^1 of 2 findings selected\./)).toBeVisible();
  await advance.click();
  await expect(secondFinding).toBeFocused();
  await expect(secondFinding).toHaveValue('');
  await secondFinding.selectOption('damaged');
+ await expect(handoff.getByText('2 of 2 findings selected. Confirm the evidence reference before sealing.')).toBeVisible();
  await advance.click();
  await expect(handoffRef).toBeFocused();
  await expect(firstFinding).toHaveValue('present');

@@ -42,12 +42,22 @@ export default function ConsignmentIntakeReview({ops,batch,canEdit,onOpenMatched
   onOpenMatched?:(batch:Ops['records'][number],review:Ops['records'][number],exact:Ops['records'][number])=>void;
 }){
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [progress,setProgress]=useState<{key:string;count:number}|null>(null);
   const handoffForm=useRef<HTMLFormElement>(null),nextHint=useId();
   const original=lines(batch.data.receiptRows),review=ops.records.find(row=>row.kind==='intake_review'&&row.data.batchId===batch.id);
   const stock=original.map(line=>ops.records.find(row=>row.id===line.id&&row.kind==='stock_item'&&row.status==='received'&&row.data.batchIntakeId===batch.id&&row.data.sku===line.sku));
   const actionable=original.length>0&&stock.every(Boolean)&&original.length===batch.data.itemCount;
   // Draft findings belong only to the exact observed revisions, never to a refreshed version.
   const draftKey=JSON.stringify([batch.tenantId,batch.id,batch.version,stock.map(item=>item?{id:item.id,version:item.version}:null)]);
+  const checkedCount=progress?.key===draftKey?progress.count:0;
+  function countFindings(form:HTMLFormElement){
+    const data=new FormData(form);
+    const count=original.filter(line=>{
+      const value=data.get(line.id);
+      return typeof value==='string'&&Object.prototype.hasOwnProperty.call(outcomes,value);
+    }).length;
+    setProgress({key:draftKey,count});
+  }
   function focusNextFinding(){
     const form=handoffForm.current;
     if(!form||!canEdit||busy||!actionable)return;
@@ -89,10 +99,13 @@ export default function ConsignmentIntakeReview({ops,batch,canEdit,onOpenMatched
     {!actionable?<p role="status">One or more original items are no longer available in the received stage. No review can be sealed here.</p>:
     <div key={draftKey} style={{display:'grid',gap:12,minWidth:0}}>
     <HandoffTagScanner original={original} form={handoffForm} disabled={busy||!canEdit}/>
-    <form ref={handoffForm} aria-label="Review physical intake handoff" onSubmit={submit} style={{display:'grid',gap:12,minWidth:0}}>
+    <form ref={handoffForm} aria-label="Review physical intake handoff" onSubmit={submit}
+      onChange={e=>countFindings(e.currentTarget)} style={{display:'grid',gap:12,minWidth:0}}>
       <button type="button" style={buttonStyles.secondary} disabled={busy||!canEdit} onClick={focusNextFinding}
         aria-describedby={nextHint}>Next unchecked tag</button>
       <p id={nextHint}>Jumps to the first tag without a finding, then to the evidence reference. Nothing is marked or saved.</p>
+      <p aria-live="polite">{checkedCount} of {original.length} findings selected. {checkedCount===original.length?
+        'Confirm the evidence reference before sealing.':'Only findings you select count; scanning a tag just opens it.'}</p>
       {original.map(line=><label key={line.id}>{line.sku}<select name={line.id} defaultValue="" required style={{width:'100%'}}>
         <option value="">Choose physical finding</option>{Object.entries(outcomes).map(([value,text])=><option key={value} value={value}>{text}</option>)}
       </select></label>)}
