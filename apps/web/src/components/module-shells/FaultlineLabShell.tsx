@@ -81,6 +81,9 @@ export default function FaultlineLabShell({ routePath }: FaultlineLabShellProps)
   }, [pathname]);
 
   return (
+    <>
+    {/* Layout rules must already apply before authentication and workspace loading resolve. */}
+    <style>{routeCss}</style>
     <ModuleApplicationShell
       moduleId="faultlinelab"
       moduleName="FaultlineLab"
@@ -103,7 +106,6 @@ export default function FaultlineLabShell({ routePath }: FaultlineLabShellProps)
       testId="faultlinelab-module-shell"
       dataAttributes={{ 'data-faultlinelab-route': route.area }}
     >
-      <style>{routeCss}</style>
       {tenantId && route.area !== 'settings' && (
         <FaultlineLabWorkspace
           key={`${tenantId}-${route.area}-${route.recordId ?? route.challengeId ?? ''}`}
@@ -128,6 +130,7 @@ export default function FaultlineLabShell({ routePath }: FaultlineLabShellProps)
         </section>
       )}
     </ModuleApplicationShell>
+    </>
   );
 }
 

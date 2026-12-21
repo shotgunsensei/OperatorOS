@@ -3,9 +3,10 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 
-test('OutCall layout styles render beside the shell rather than inside its ready-only content',()=>{
-  const file=ts.createSourceFile('OutCallShell.tsx',
-    readFileSync(new URL('../src/components/module-shells/OutCallShell.tsx',import.meta.url),'utf8'),
+for(const module of ['OutCall','FaultlineLab']) test(module+' layout styles render before ready-only shell content',()=>{
+  const name=module+'Shell.tsx';
+  const file=ts.createSourceFile(name,
+    readFileSync(new URL('../src/components/module-shells/'+name,import.meta.url),'utf8'),
     ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
   let shell:ts.JsxElement|undefined;
   const walk=(node:ts.Node)=>{
