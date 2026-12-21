@@ -133,6 +133,22 @@ class ReleaseEvidenceTest(unittest.TestCase):
             with self.subTest(audit=audit), self.assertRaisesRegex(ValueError, "Primary browser skip audit"):
                 self.check(check_browser_reports=True)
 
+    def test_refuses_missing_short_and_retried_primary_inventory(self):
+        self.browser_reports()
+        audit = self.documents["parity/playwright-skip-audit.json"]
+        options = dict(check_browser_reports=True, expected_primary_tests=477)
+        with self.assertRaisesRegex(ValueError, "Exact primary first-pass"):
+            self.check(**options)
+        for primary in ({"selected": 476, "firstPass": 476}, {"selected": 477, "firstPass": 476},
+                        {"selected": 477, "firstPass": "477"}):
+            audit["primary"] = primary
+            with self.subTest(primary=primary), self.assertRaisesRegex(ValueError, "Exact primary first-pass"):
+                self.check(**options)
+        audit["primary"] = {"selected": 477, "firstPass": 477}
+        self.assertEqual(self.check(**options)["primaryFirstPassCases"], 477)
+        with self.assertRaisesRegex(ValueError, "requires browser reports"):
+            self.check(expected_primary_tests=477)
+
     def test_rejects_omitting_the_pickup_day_fixture_with_an_adjusted_green_count(self):
         receipts, _, specs = self.browser_reports()
         specs[:] = [spec for spec in specs if "wrong-reviewed-day" not in spec["title"]]

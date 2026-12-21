@@ -40,12 +40,15 @@ def sha(value, length):
 
 
 def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_version,
-           native_manifest=None, check_browser_reports=False):
+           native_manifest=None, check_browser_reports=False, expected_primary_tests=None):
     for value in (commit, tree, base, head):
         sha(value, 40)
     for value in (zip_hash, migration_hash):
         sha(value, 64)
     require(base != head, "Expected distinct ordered merge parents")
+    if expected_primary_tests is not None:
+        require(check_browser_reports and type(expected_primary_tests) is int and expected_primary_tests > 0,
+                "Expected primary test count requires browser reports and a positive integer")
     native_count = None
     browser_checks = {}
     with path.open("rb") as artifact:
@@ -90,6 +93,13 @@ def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_ve
                         and skip_audit["schemaVersion"] == 1 and skip_audit.get("skipped") == [],
                         "Primary browser skip audit is not clean")
                 browser_checks = verify_browser_reports(receipts, visuals) | {"primarySkippedCases": 0}
+                if expected_primary_tests is not None:
+                    primary = skip_audit.get("primary")
+                    require(isinstance(primary, dict) and type(primary.get("selected")) is int
+                            and type(primary.get("firstPass")) is int
+                            and primary["selected"] == expected_primary_tests == primary["firstPass"],
+                            "Exact primary first-pass test count does not match")
+                    browser_checks["primaryFirstPassCases"] = primary["firstPass"]
     headers = subprocess.check_output(
         ["git", "--no-replace-objects", "cat-file", "-p", commit], text=True, encoding="utf-8"
     ).split("\n\n", 1)[0].splitlines()
@@ -151,6 +161,8 @@ def main():
                         help="independently reviewed JSON object containing ordered groups and case ids")
     parser.add_argument("--check-browser-reports", action="store_true",
                         help="require a clean primary skip audit, six first-pass component fixtures and 13 visual contracts")
+    parser.add_argument("--expected-primary-tests", type=int,
+                        help="require an independently expected exact first-pass primary test count")
     args = parser.parse_args()
     try:
         print(json.dumps(verify(**vars(args)), sort_keys=True))
