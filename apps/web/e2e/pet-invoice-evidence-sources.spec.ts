@@ -21,10 +21,15 @@ const refund=receipt('refund-a',2,'refund',1500,payment.id);
 const intact=receipt('untouched',3,'payment',2000,null);
 const reversed=receipt('was-reversed',4,'payment',1000,null);
 const reversal=receipt('reverse-a',5,'reversal',1000,reversed.id);
+const completed=(id:string,data:Record<string,unknown>={})=>({id,tenantId:tenant,kind:'service_booking',
+ status:'completed',title:'Completed fixture visit',data:{date:'2026-01-02',...data}});
 for(const scenario of ['eligible','contradictory','wrong-receipt'] as const){
  test('390px Pet invoice offers only eligible historical adjustment sources: '+scenario,async({page})=>{
   await page.setViewportSize({width:390,height:844});
-  const records=[invoice,payment,refund,intact,reversed,scenario==='contradictory'?{...reversal,data:{...reversal.data,amountCents:900}}:reversal];
+  const records=[{...invoice,data:{...invoice.data,visitId:'approved-visit'}},payment,refund,intact,reversed,
+   scenario==='contradictory'?{...reversal,data:{...reversal.data,amountCents:900}}:reversal,
+   ...(scenario==='eligible'?[completed('approved-visit'),completed('package-visit',{packageId:'package-fixture'}),
+    completed('eligible-visit')]:[])];
   const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';
     import {PetVisitInvoiceDesk} from './src/components/industry/PetVisitInvoiceDesk';
     localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
@@ -52,6 +57,15 @@ for(const scenario of ['eligible','contradictory','wrong-receipt'] as const){
   await page.goto(origin);
   await page.addScriptTag({content:bundle.outputFiles[0].text});
   await page.getByText('Visit invoices',{exact:true}).click();
+  if(scenario==='eligible'){
+   await page.getByText('Why some completed visits are not available',{exact:true}).click();
+   await expect(page.getByText('Part of a package: 1',{exact:true})).toBeVisible();
+   await expect(page.getByText('Invoice already approved: 1',{exact:true})).toBeVisible();
+   const visits=page.getByLabel('Completed visit',{exact:true});
+   await expect(visits.locator('option')).toHaveCount(2);
+   await expect(visits.locator('option[value="eligible-visit"]')).toHaveCount(1);
+   await expect(page.locator('main')).toHaveAttribute('data-writes','0');
+  }
   const desk=page.getByRole('region',{name:'Historical external invoice evidence'});
   const record=desk.getByRole('button',{name:'Record historical evidence'});
   const csv=desk.getByRole('button',{name:'Download redacted evidence CSV'});

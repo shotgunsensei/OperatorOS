@@ -4,6 +4,7 @@ import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {useIndustryRecords} from './useIndustryRecords';
+import {petVisitInvoiceEligibility} from './pet-invoice-eligibility';
 
 type Store=ReturnType<typeof useIndustryRecords>;
 type Row=Store['records'][number];
@@ -200,8 +201,10 @@ export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite
   const writable=canWrite&&ready&&!store.working&&!store.refreshRequired;
   if(!store.canManage)return null;
   const invoices=store.records.filter(row=>row.kind==='visit_invoice');
-  const visits=store.records.filter(row=>row.kind==='service_booking'&&row.status==='completed'&&!row.data.packageId&&
-    !invoices.some(invoice=>invoice.data.visitId===row.id&&invoice.status!=='voided'));
+  const availability=store.records.filter(row=>row.kind==='service_booking'&&row.status==='completed')
+    .map(visit=>({visit,status:petVisitInvoiceEligibility(visit,invoices)}));
+  const visits=availability.filter(item=>item.status==='eligible').map(item=>item.visit);
+  const excluded=availability.length-visits.length;
   const pets=store.records.filter(row=>row.kind==='pet_profile');
   async function create(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -264,6 +267,19 @@ export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite
       </fieldset>
     </form>}
     {canWrite&&!visits.length&&<p>No completed standalone visits are available to invoice.</p>}
+    {canWrite&&excluded>0&&<details style={css.panel}>
+      <summary>Why some completed visits are not available</summary>
+      <p>Counts reflect only visits and invoice history loaded here.</p>
+      <ul>{([
+        ['package','Part of a package'],
+        ['draft','Invoice draft already exists'],
+        ['approved','Invoice already approved'],
+        ['existing','Other invoice record needs review'],
+      ] as const).map(([status,label])=>{
+        const count=availability.filter(item=>item.status===status).length;
+        return count>0?<li key={status}>{label}: {count}</li>:null;
+      })}</ul>
+    </details>}
     {decisionError&&<p role="alert">{decisionError}</p>}
     {invoices.map(row=><article key={row.id} aria-label={String(row.data.petName)+' invoice '+row.data.invoiceRevision} style={css.panel}>
       <strong>{row.data.petName} · {row.data.visitDate} · Revision {row.data.invoiceRevision}</strong>
