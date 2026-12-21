@@ -1,0 +1,14 @@
+type RecordIdentity={id:string;kind:string};
+
+export function assertUniqueConsignmentStockPage<T extends RecordIdentity>(
+  loaded:ReadonlyMap<string,T>,page:readonly T[],
+) {
+  const inPage=new Map<string,T>();
+  for(const row of page){
+    const previous=inPage.get(row.id)??loaded.get(row.id);
+    if(previous&&(previous.kind==='stock_item'||row.kind==='stock_item')){
+      throw new Error('Stock records changed while loading. Refresh before using this workspace.');
+    }
+    inPage.set(row.id,row);
+  }
+}

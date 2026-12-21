@@ -433,7 +433,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       shelfTagBusy={tagPrintBusy} shelfTagError={tagPrintError} onShelfTag={(record,application)=>void downloadStockTag(record,'standard',application)}/>}
     {!ops.error&&(ops.loading||ops.canManage)&&tab==='Cycle count'&&<ConsignmentCycleCount key={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='POS review'&&<PosReviewDesk key={tenantId} ops={ops} canEdit={canEdit}/>}
-    {ops.error && <p role="alert">{ops.error}</p>}
+    {ops.error && <section aria-label="Consignment loading problem" style={panel}>
+      <p role="alert" style={{margin:0}}>{ops.error}</p>
+      <button type="button" onClick={ops.reload} disabled={ops.loading||ops.working}
+        style={buttonStyles.secondary}>Retry loading stock</button>
+    </section>}
     {formError && <p role="alert">{formError}</p>}
     {ops.refreshRequired && <p role="status">Refresh records before saving another change.</p>}
     {ops.loading && <p role="status">Loading shop records.</p>}
