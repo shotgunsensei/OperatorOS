@@ -324,11 +324,22 @@ try {
     if (suite === 'all') browserArgs.push('--fail-on-flaky-tests');
     const focusedPattern = process.env.PARITY_BROWSER_GREP?.trim();
     if (focusedPattern) browserArgs.push('--grep', focusedPattern);
+    const requireFullBrowserAudit = suite === 'all' && !focusedPattern;
+    const auditPath = join(BUILD_ROOT, 'playwright-skip-audit.json');
+    if (requireFullBrowserAudit) rmSync(auditPath, { force: true });
     const browserResult = await runCaptured(process.execPath, [playwrightCli, ...browserArgs], {
       cwd: webRoot,
-      env: runtimeEnv,
+      env: { ...runtimeEnv, OPERATOROS_FULL_BROWSER_GATE: requireFullBrowserAudit ? '1' : '0' },
     });
     exitCode = browserResult.status;
+    if (requireFullBrowserAudit && exitCode === 0) {
+      const audit = JSON.parse(readFileSync(auditPath, 'utf8'));
+      const selected = audit.primary?.selected;
+      if (audit.schemaVersion !== 1 || !Array.isArray(audit.skipped) || audit.skipped.length !== 0
+        || !Number.isSafeInteger(selected) || selected < 1 || audit.primary.firstPass !== selected) {
+        throw new Error('Required full browser run has no clean first-pass inventory');
+      }
+    }
     if (suite === 'all' && !focusedPattern && exitCode === 0) {
       // Exercise these cases from the large component-fixture files without
       // treating mocked receipts as signed host evidence or replacing artifacts

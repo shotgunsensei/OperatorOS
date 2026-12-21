@@ -10,21 +10,26 @@ export default class FailOnSkippedReporter implements Reporter {
   }
 
   async onEnd(result: FullResult): Promise<{ status: FullResult['status'] } | void> {
-    const skipped = (this.suite?.allTests() ?? [])
+    const tests = this.suite?.allTests() ?? [];
+    const skipped = tests
       .filter((test) => test.outcome() === 'skipped' || test.results.some((entry) => entry.status === 'skipped'))
       .map((test) => ({
         title: test.titlePath().join(' > '),
         file: test.location.file,
         line: test.location.line,
       }));
+    const primary = process.env.OPERATOROS_FULL_BROWSER_GATE === '1';
+    const firstPass = tests.filter(test => test.expectedStatus === 'passed' && test.outcome() === 'expected'
+      && test.results.length === 1 && test.results[0].status === 'passed' && test.results[0].retry === 0).length;
     const outputPath = resolve(process.cwd(), '../../build/parity/playwright-skip-audit.json');
     mkdirSync(resolve(outputPath, '..'), { recursive: true });
     writeFileSync(outputPath, `${JSON.stringify({
       schemaVersion: 1,
       policy: 'Every Playwright test selected by the Phase 21 release gate is required; a skipped result fails the run.',
       skipped,
+      ...(primary ? { primary: { selected: tests.length, firstPass } } : {}),
     }, null, 2)}\n`);
-    if (skipped.length > 0) return { status: 'failed' };
+    if (skipped.length > 0 || (primary && (tests.length === 0 || firstPass !== tests.length))) return { status: 'failed' };
     if (result.status === 'passed') return;
     return { status: result.status };
   }
