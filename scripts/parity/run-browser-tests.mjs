@@ -337,12 +337,14 @@ try {
         '390px Pet visit invoice waits for the exact draft receipt',
         '390px Pet visit invoice waits for the exact approved receipt',
         'manager receives a distinct batch, rejects duplicate input, and opens one immutable intake receipt on a phone',
+        'manager verifies the exact dated pickup work-list receipt on a phone (wrong-reviewed-day)',
+        'pet manager time off shows incomplete private evidence without breaking the rest of the desk',
       ];
       const receiptReportPath = join(BUILD_ROOT, 'receipt-component-results.json');
       rmSync(receiptReportPath, { force: true });
       const receiptProof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0',
         '--output=test-results/receipt-components', '--reporter=line,json',
-        '--grep', '(?:' + receiptCases.join('|') + ')$',
+        '--grep', '(?:' + receiptCases.map(title => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')$',
         'e2e/pet-service-workflows.spec.ts', 'e2e/consignment-stock-tag.spec.ts'], {
         cwd: webRoot, env: { ...runtimeEnv, PLAYWRIGHT_JSON_OUTPUT_FILE: receiptReportPath },
       });

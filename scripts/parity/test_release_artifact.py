@@ -116,7 +116,14 @@ class ReleaseEvidenceTest(unittest.TestCase):
     def test_verifies_every_exact_receipt_and_visual_report(self):
         self.browser_reports()
         result = self.check(check_browser_reports=True)
-        self.assertEqual((result["receiptComponentCases"], result["visualModules"]), (4, 13))
+        self.assertEqual((result["receiptComponentCases"], result["visualModules"]), (6, 13))
+
+    def test_rejects_omitting_the_pickup_day_fixture_with_an_adjusted_green_count(self):
+        receipts, _, specs = self.browser_reports()
+        specs[:] = [spec for spec in specs if "wrong-reviewed-day" not in spec["title"]]
+        receipts["stats"]["expected"] = len(specs)
+        with self.assertRaisesRegex(ValueError, "Receipt component totals"):
+            self.check(check_browser_reports=True)
 
     def test_rejects_retried_or_misattributed_receipt_despite_green_summary(self):
         _, _, specs = self.browser_reports()
