@@ -3,7 +3,7 @@
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
 import {ConstructionCrewPredecessors,type DependencyMilestone} from './ConstructionCrewPredecessors';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
-import {appointmentWindow,localDay,nextActiveCrewDay,shiftDay,windowForDay} from './permit-crew-next-active-day';
+import {appointmentWindow,localDay,nextActiveCrewDay,previousActiveCrewDay,shiftDay,windowForDay} from './permit-crew-next-active-day';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -158,6 +158,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   const previousDay=agendaDate?shiftDay(agendaDate,-1):'';
   const nextDay=agendaDate?shiftDay(agendaDate,1):'';
   const nextActiveDay=nextActiveCrewDay(appointments??[],agendaDate?nextDay:shiftDay(localDay(new Date()),1));
+  const previousActiveDay=previousActiveCrewDay(appointments??[],agendaDate?previousDay:shiftDay(localDay(new Date()),-1));
   function slot(prior?:Appointment){
     const key=prior?.id??'new',review=windowResult?.key===key?windowResult.report:undefined;
     return <form style={stack} onInput={()=>clearPreflight(key)} onSubmit={e=>schedule(e,prior)}>
@@ -202,6 +203,8 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         <button type="button" style={buttonStyles.secondary} onClick={()=>setAgendaDate(localDay(new Date()))}>Today</button>
         <button type="button" style={buttonStyles.secondary} disabled={!previousDay} onClick={()=>setAgendaDate(previousDay)}>Previous day</button>
         <button type="button" style={buttonStyles.secondary} disabled={!nextDay} onClick={()=>setAgendaDate(nextDay)}>Next day</button>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!previousActiveDay}
+          onClick={()=>setAgendaDate(previousActiveDay)}>Previous day with an active appointment</button>
         <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!nextActiveDay}
           onClick={()=>setAgendaDate(nextActiveDay)}>Next day with an active appointment</button>
         <button type="button" style={buttonStyles.secondary} disabled={!agendaDate} onClick={()=>setAgendaDate('')}>All loaded appointments</button>
@@ -212,7 +215,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
           visibleCount+' loaded crew '+(visibleCount===1?'appointment overlaps':'appointments overlap')+' this local day.'}
       </p>
       {!!agendaDate&&unverifiedCount>0&&<p style={{margin:0}}>{unverifiedCount} loaded {unverifiedCount===1?'appointment has an unverified time':'appointments have unverified times'}; use All loaded appointments to review {unverifiedCount===1?'it':'them'}.</p>}
-      <small>The shortcut uses loaded scheduled and acknowledged appointments only. This view does not check availability or change an appointment.</small>
+      <small>These shortcuts use loaded scheduled and acknowledged appointments only. This view does not check availability or change an appointment.</small>
     </section>}
 
     {canManage&&canWrite&&!!appointments&&team.length>0&&(available.length?

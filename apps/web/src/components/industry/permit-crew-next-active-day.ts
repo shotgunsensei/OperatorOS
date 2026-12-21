@@ -40,3 +40,18 @@ export function nextActiveCrewDay(appointments:readonly CrewWindowSource[],first
   }
   return earliest;
 }
+
+export function previousActiveCrewDay(appointments:readonly CrewWindowSource[],lastDay:string){
+  const boundary=windowForDay(lastDay);
+  if(!boundary)return '';
+  let latest='';
+  for(const appointment of appointments){
+    if(appointment.status!=='scheduled'&&appointment.status!=='acknowledged')continue;
+    const range=appointmentWindow(appointment);
+    if(!range||range.start>=boundary.end)continue;
+    // End is exclusive; midnight is not work on the next local day.
+    const day=range.end>=boundary.end?lastDay:localDay(new Date(range.end-1));
+    if(day&&(!latest||day>latest))latest=day;
+  }
+  return latest;
+}

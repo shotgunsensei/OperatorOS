@@ -59,7 +59,7 @@ test('phone crew agenda uses local service days while preserving appointment act
   await expect(board.getByRole('heading',{name:/Monday crew/})).toHaveCount(0);
   await expect(midnight).toBeHidden();
   await expect(board.getByText(/1 loaded appointment has an unverified time/)).toBeVisible();
-  await board.getByRole('button',{name:'Next day'}).click();
+  await board.getByRole('button',{name:'Next day',exact:true}).click();
   await expect(day).toHaveValue('2026-03-09');
   await expect(board.getByRole('heading',{name:/Monday crew/})).toBeVisible();
   await expect(board.getByRole('heading',{name:/Overnight framing/})).toHaveCount(0);
@@ -69,7 +69,15 @@ test('phone crew agenda uses local service days while preserving appointment act
   await expect(board.getByRole('heading',{name:/Saturday crew/})).toBeVisible();
   await expect(board.getByRole('heading',{name:/Cancelled crew/})).toHaveCount(0);
   await expect(nextActive).toBeDisabled();
-  await day.fill('2026-03-07');
+  const previousActive=board.getByRole('button',{name:'Previous day with an active appointment'});
+  await previousActive.click();
+  await expect(day).toHaveValue('2026-03-09');
+  await expect(board.getByRole('heading',{name:/Monday crew/})).toBeVisible();
+  await previousActive.click();
+  await expect(day).toHaveValue('2026-03-08');
+  await previousActive.click();
+  await expect(day).toHaveValue('2026-03-07');
+  await expect(previousActive).toBeDisabled();
   await expect(midnight).toBeVisible();
   await expect(draft).toHaveValue('Preserve this reviewed draft');
   await day.fill('2026-03-10');
