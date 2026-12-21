@@ -18,7 +18,7 @@ test('390px Consignment blocks conflicting stock pages and recovers on one clean
    data:{sku:'MUG-1',askingPriceCents:1000}};
  const replacement={...original,title:'Current mug',version:2,data:{sku:'MUG-2',askingPriceCents:1000}};
  const reads:string[]=[],writes:string[]=[];
- let refreshed=false;
+ let phase:'cycle'|'conflict'|'current'='cycle';
  await page.route('**/*',async route=>{
    const request=route.request(),url=new URL(request.url());
    if(url.hostname!=='desk.invalid')return route.abort();
@@ -31,7 +31,12 @@ test('390px Consignment blocks conflicting stock pages and recovers on one clean
    const after=url.searchParams.get('after')??'first';
    reads.push(after);
    const result={capabilities:{manager:true}};
-   if(refreshed)return route.fulfill({json:{...result,records:[replacement],nextCursor:null}});
+   if(phase==='current')return route.fulfill({json:{...result,records:[replacement],nextCursor:null}});
+   if(phase==='cycle'){
+     if(reads.length>3)return route.abort();
+     const nextCursor=after==='page-two'?'page-three':'page-two';
+     return route.fulfill({json:{...result,records:after==='first'?[original]:[],nextCursor}});
+   }
    if(after==='first')return route.fulfill({json:{...result,records:[original],nextCursor:'page-two'}});
    expect(after).toBe('page-two');
    return route.fulfill({json:{...result,records:[replacement],nextCursor:null}});
@@ -39,10 +44,16 @@ test('390px Consignment blocks conflicting stock pages and recovers on one clean
  await page.goto('https://desk.invalid/stock-pages');
  await page.addStyleTag({content:css});
  await page.addScriptTag({content:js});
+ await expect(page.getByRole('alert')).toHaveText('Could not finish loading all records. Refresh to try again.');
+ await expect(page.getByRole('region',{name:'Checkout tag scanner'})).toHaveCount(0);
+ expect(reads).toEqual(['first','page-two','page-three']);
+ expect(writes).toEqual([]);
+ phase='conflict';
+ await page.getByRole('button',{name:'Retry loading stock'}).click();
  await expect(page.getByRole('alert')).toHaveText('Stock records changed while loading. Refresh before using this workspace.');
  await expect(page.getByRole('region',{name:'Checkout tag scanner'})).toHaveCount(0);
- expect(reads).toEqual(['first','page-two']);
- refreshed=true;
+ expect(reads).toEqual(['first','page-two','page-three','first','page-two']);
+ phase='current';
  await page.getByRole('button',{name:'Retry loading stock'}).click();
  await page.getByRole('button',{name:'Checkout',exact:true}).click();
  const scanner=page.getByRole('region',{name:'Checkout tag scanner'});
@@ -52,6 +63,6 @@ test('390px Consignment blocks conflicting stock pages and recovers on one clean
  await tag.fill('MUG-2');await tag.press('Enter');
  await expect(scanner.getByText('Current mug',{exact:true})).toBeVisible();
  await expect(scanner.getByRole('button',{name:'Hold and add scanned item'})).toBeEnabled();
- expect(reads).toEqual(['first','page-two','first']);
+ expect(reads).toEqual(['first','page-two','page-three','first','page-two','first']);
  expect(writes).toEqual([]);
 });

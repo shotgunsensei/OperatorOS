@@ -40,6 +40,7 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
       if (getActiveTenantId() !== tenantId) throw new Error('Select this organization to view its workspace.');
       const all = new Map<string, IndustryRecord>();
       let after: string | undefined;
+      const seenCursors = new Set<string>();
       let manager: boolean | undefined;
       do {
         const page = await industryOperationsApi.list(slug, tenantId, after, controller.signal);
@@ -54,7 +55,12 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
         }
         if (slug === 'consignment') assertUniqueConsignmentStockPage(all, page.records);
         for (const row of page.records) all.set(row.id, row);
-        if (page.nextCursor && page.nextCursor === after) throw new Error('Could not finish loading all records.');
+        if (page.nextCursor != null) {
+          if (typeof page.nextCursor !== 'string' || !page.nextCursor.trim() || seenCursors.has(page.nextCursor)) {
+            throw new Error('Could not finish loading all records. Refresh to try again.');
+          }
+          seenCursors.add(page.nextCursor);
+        }
         after = page.nextCursor ?? undefined;
       } while (after);
       setRecords([...all.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
