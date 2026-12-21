@@ -436,3 +436,10 @@ test('the full release primary browser suite fails if a retry masks a failure', 
   const ordinary = runner.split("if (suite === 'e2e' || suite === 'all') {")[1]?.split('const browserResult =')[0];
   assert.match(ordinary ?? '', /suite === 'all'\) browserArgs\.push\('--fail-on-flaky-tests'\)/u);
 });
+
+test('primary hosted release runs the Pet invoice adjustment and eligibility component scenarios', () => {
+  const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts', 'parity', 'run-browser-tests.mjs'), 'utf8');
+  const ordinary = runner.split("if (suite === 'e2e' || suite === 'all') {")[1]?.split('const focusedPattern =')[0];
+  assert.equal(ordinary?.split("'e2e/pet-invoice-evidence-sources.spec.ts'").length, 2,
+    'the release suite must include the Pet invoice fixture exactly once');
+});
