@@ -443,3 +443,10 @@ test('primary hosted release runs the Pet invoice adjustment and eligibility com
   assert.equal(ordinary?.split("'e2e/pet-invoice-evidence-sources.spec.ts'").length, 2,
     'the release suite must include the Pet invoice fixture exactly once');
 });
+
+test('primary hosted release runs the Church campus staffing preview phone case', () => {
+  const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts', 'parity', 'run-browser-tests.mjs'), 'utf8');
+  const ordinary = runner.split("if (suite === 'e2e' || suite === 'all') {")[1]?.split('const focusedPattern =')[0];
+  assert.equal(ordinary?.split("'e2e/church-campus-schedule.spec.ts'").length, 2,
+    'the primary release suite must include the Church campus fixture exactly once');
+});
