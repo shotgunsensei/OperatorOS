@@ -547,9 +547,49 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(scheduledInline.getByRole('heading',{name:'Pickup menu review',exact:true})).toBeFocused();
   await expect(scheduledInline.getByText('Future pickup lemonade · Standard',{exact:true})).toBeVisible();
   const scheduleConfirm=scheduledInline.getByRole('form',{name:'Confirm pickup menu'});
-  await scheduleConfirm.getByRole('checkbox').check();
-  await scheduleConfirm.getByRole('button',{name:'Confirm scheduled pickup menu',exact:true}).click();
-  await expect(menuDesk.getByText('Reviewed menu covers the whole window.')).toBeVisible();
+  await test.step('An invalid menu review timestamp never confirms a save; recheck is read-only',async()=>{
+    const stationId=station.split('/').at(-1)!;
+    const menuWrites:string[]=[];
+    const observe=(req:import('@playwright/test').Request)=>{
+      const path=new URL(req.url()).pathname;
+      if(req.method()==='PUT'&&path.includes('/stations/'+stationId+'/pickup-plan/menu-review/'))menuWrites.push(path);
+    };
+    page.on('request',observe);
+    try {
+      // Preserve Chromium's real signed same-origin read/write path. Corrupt only the
+      // first exact readback, after the command has been accepted by the test server.
+      await page.evaluate(id=>{
+        const native=window.fetch;
+        let readPath='';
+        window.fetch=async(input,init)=>{
+          const target=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin);
+          const method=init?.method||(input instanceof Request?input.method:'GET');
+          const response=await native(input,init);
+          if(target.origin!==location.origin||!response.ok)return response;
+          const prefix='/stations/'+id+'/pickup-plan/menu-review';
+          if(method==='PUT'&&target.pathname.startsWith('/api/modules/food-truck-ops/register/stops/')&&target.pathname.includes(prefix+'/')){
+            readPath=target.pathname.slice(0,target.pathname.lastIndexOf('/'));
+          }else if(method==='GET'&&readPath&&target.pathname===readPath){
+            window.fetch=native;
+            const body=await response.json();
+            if(body.status!=='reviewed')throw Error('Expected the exact signed menu readback');
+            return Response.json({...body,reviewedAt:'1'});
+          }
+          return response;
+        };
+      },stationId);
+      await scheduleConfirm.getByRole('checkbox').check();
+      await scheduleConfirm.getByRole('button',{name:'Confirm scheduled pickup menu',exact:true}).click();
+      await expect(scheduledInline.getByRole('alert')).toContainText('not verified for this exact pickup window');
+      await expect(menuDesk.getByText('Reviewed menu covers the whole window.')).toHaveCount(0);
+      expect(menuWrites).toHaveLength(1);
+      await scheduledInline.getByRole('button',{name:'Recheck saved menu review',exact:true}).click();
+      await expect(menuDesk.getByText('Reviewed menu covers the whole window.')).toBeVisible();
+      expect(menuWrites).toHaveLength(1);
+    } finally {
+      page.off('request',observe);
+    }
+  });
   const scheduledReview=capacityDesk.getByRole('region',{name:'Pickup menu review'});
   await scheduledReview.getByRole('button',{name:'Check scheduled pickup menu'}).click();
   await expect(scheduledReview.getByText('Reviewed station menu for this pickup plan.',{exact:true})).toBeVisible();
