@@ -88,7 +88,7 @@ export default function OperatorOSEcosystemHeader({
         .operatoros-ecosystem-header__link { min-height:44px; }
         @media (max-width:760px) { .operatoros-ecosystem-header { padding:10px 12px; } .operatoros-ecosystem-header__nav { width:100%; display:flex; justify-content:flex-end; gap:6px; } .operatoros-ecosystem-header__context { flex-basis:100%; } .operatoros-ecosystem-header__link { justify-content:center; white-space:normal; text-align:center; } }
         @media (max-width:760px) {
-          /* OutCall normally needs two context lines once the account has loaded.
+          /* Some modules need two context lines once the account has loaded.
              Reserve that space without clipping the context or moving navigation. */
           .operatoros-ecosystem-header[data-reserve-mobile-context] .operatoros-ecosystem-header__context { min-block-size:2lh; }
         }
@@ -124,7 +124,7 @@ export default function OperatorOSEcosystemHeader({
       `}</style>
       <header className="operatoros-ecosystem-header" style={chromeStyle} data-brand-motif={identity?.motif}
         data-compact-workspace-context={compactWorkspaceContext ? '' : undefined}
-        data-reserve-mobile-context={moduleSlug === 'outcall' ? '' : undefined}
+        data-reserve-mobile-context={moduleSlug === 'outcall' || moduleSlug === 'faultlinelab' ? '' : undefined}
         data-stable-mobile-context={stableMobileContext ? '' : undefined} data-testid={`${moduleSlug}-ecosystem-header`}>
         <div className="operatoros-ecosystem-header__row">
           <div className="operatoros-ecosystem-header__identity">
