@@ -123,6 +123,8 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   expect(reads).toEqual(['2027-04-03']);
   await quickFind.fill('clinic air');
   await expect(agenda).not.toContainText('Library');
+  await shiftStart.fill('09:00');
+  await shiftEnd.fill('11:00');
   const handoff=agenda.getByRole('button',{name:'Download verified crew handoff',exact:true});
   await expect(handoff).toBeVisible({timeout:3500});
   const download=page.waitForEvent('download');
@@ -132,6 +134,9 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   const contents=await readFile((await file.path())!,'utf8');
   expect(contents).toContain('Review only: yes');
   expect(contents).toContain('Clinic · Air handler');
+  expect(contents).toContain('Window: 2027-04-03 09:00 to 2027-04-03 11:00 UTC');
+  expect(contents).toContain('Recorded appointment: 2027-04-03 10:00 to 2027-04-03 12:00 UTC');
+  expect(contents).toContain('Within this handoff window: 2027-04-03 10:00 to 2027-04-03 11:00 UTC · Continues after window');
   expect(contents).toContain('Unverified on the whole day: 1');
   expect(contents).not.toMatch(/Warehouse|Library|Crew A|Crew B|clinic air/);
   changed=true;
