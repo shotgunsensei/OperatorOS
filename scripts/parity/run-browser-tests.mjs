@@ -242,6 +242,7 @@ try {
       'e2e/church-no-show.spec.ts',
       'e2e/church-coverage-shortlist.spec.ts',
       'e2e/church-readiness-filters.spec.ts',
+      'e2e/permit-crew-daily-agenda.spec.ts',
       'e2e/church-newcomer-intake.spec.ts',
       'e2e/church-adult-service-door.spec.ts',
       'e2e/church-staffing-closeout-followup.spec.ts',
