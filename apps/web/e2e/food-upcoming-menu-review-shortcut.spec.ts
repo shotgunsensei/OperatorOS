@@ -19,7 +19,7 @@ test('390px manager previews the next eligible stop only after its exact menu re
     {...plan,stopId:'later',title:'Another eligible stop',status:'unreviewed',candidateMenuId:'menu-two',window:{start:'2090-10-20T21:15:00.000Z',end:'2090-10-20T21:45:00.000Z'}},
     {...plan,stopId:'done',title:'Verified café evening stop',status:'reviewed',window,menu:{id:'menu-reviewed',label:'Summer dinner',itemCount:4,reviewedAt:window.start}},
   ]};
-  let reviewReads=0,reportReads=0;
+  let reviewReads=0,reportReads=0,duplicateNext=true;
   const writes:string[]=[];
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
@@ -40,6 +40,10 @@ test('390px manager previews the next eligible stop only after its exact menu re
       const narrowed=reportReads===1;
       const expected=narrowed?{from:plan.date,to:plan.date}:{from,to};
       expect(Object.fromEntries(url.searchParams)).toEqual(expected);
+      if(duplicateNext){
+        duplicateNext=false;
+        return handler.fulfill({json:{...report,entries:[report.entries[3],{...report.entries[3],planRevision:4}]}});
+      }
       reportReads++;
       return handler.fulfill({json:narrowed?{...report,...expected,truncated:false,entries:report.entries.slice(0,2)}:report});
     }
@@ -60,6 +64,11 @@ test('390px manager previews the next eligible stop only after its exact menu re
   await desk.getByLabel('First station-local service date').fill(from);
   await desk.getByLabel('Last station-local service date').fill(to);
   const compare=desk.getByRole('button',{name:'Compare station menus'});
+  await compare.click();
+  await expect(desk.getByRole('alert')).toContainText('conflicting or unverified stop identities');
+  await expect(desk.getByRole('article')).toHaveCount(0);
+  await expect(desk.getByText('Reviewed menu covers the whole window.')).toHaveCount(0);
+  expect(reviewReads).toBe(0);
   await compare.click();
   const next=desk.getByRole('button',{name:'Check next menu to review',exact:true});
   await expect(next).toBeVisible();

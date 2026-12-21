@@ -59,6 +59,11 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
     if(ac.signal.aborted)return;
     if(getActiveTenantId()!==tenant||r.stationId!==station||r.from!==range.from||r.to!==range.to)
       throw new Error('The review no longer matches this station and date range.');
+    const stopIds=new Set<string>();
+    if(!Array.isArray(r.entries)||r.entries.length>12||r.entries.some(row=>{
+      if(!row||typeof row.stopId!=='string'||!row.stopId.trim()||stopIds.has(row.stopId))return true;
+      stopIds.add(row.stopId);return false;
+    }))throw new Error('This comparison has conflicting or unverified stop identities. Compare station menus again.');
     setReport(r);
   };
   const clear=()=>{request.current?.abort();setReport(null);setEditing(null);setShow('all');setSearch('');setPreviousRange(null);focusReport.current=false;};
@@ -78,7 +83,7 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
   const entries=report?.entries??[];
   function reviewable(row:Entry){
     return row.status==='unreviewed'&&!!row.window&&!!row.candidateMenuId&&Number.isSafeInteger(row.planRevision)&&
-      row.planRevision>0&&entries.filter(entry=>entry.stopId===row.stopId).length===1;
+      row.planRevision>0;
   }
   const group=(row:Entry):Exclude<Show,'all'>=>row.status==='reviewed'?'reviewed':reviewable(row)?'ready':'attention';
   const ready=entries.filter(row=>group(row)==='ready');
