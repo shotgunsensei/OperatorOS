@@ -3,8 +3,9 @@
 // Never pass a prayer, name, contact detail, note, or attachment to this policy.
 type Scope={tenantId:string;caseId:string};
 type CareCase=Scope&{subjectId:string;version:number;status:'open'|'withdrawn'|'closed';retentionUntil:number};
-type StaffAccess=Scope&{assigneeId:string;caseVersion:number;role:'care_assignee'|'coordinator';status:'active'|'revoked';expiresAt:number};
-type Permission=Scope&{
+type AssignmentIdentity={assignmentId:string;assignmentVersion:number};
+type StaffAccess=Scope&AssignmentIdentity&{assigneeId:string;caseVersion:number;assignedAt:number;role:'care_assignee'|'coordinator';status:'active'|'revoked';expiresAt:number};
+type Permission=Scope&AssignmentIdentity&{
   subjectId:string;consentedBy:string;assigneeId:string;caseVersion:number;
   status:'granted'|'revoked';purpose:'assigned_care_followup';recordedAt:number;expiresAt:number;
 };
@@ -26,8 +27,13 @@ export function churchCareAudience(care:CareCase,actor:Actor,
     row.assigneeId===actor.actorId&&row.caseVersion===care.version);
   if(assigned.length!==1||permissions.length!==1)return 'withhold';
   const [assignment]=assigned,[permission]=permissions;
-  return assignment.role==='care_assignee'&&assignment.status==='active'&&instant(assignment.expiresAt)&&now<assignment.expiresAt&&
+  // A replacement assignment cannot inherit consent from an older grant,
+  // even when its assignee and case revision did not change.
+  return id(assignment.assignmentId)&&instant(assignment.assignmentVersion)&&
+    permission.assignmentId===assignment.assignmentId&&permission.assignmentVersion===assignment.assignmentVersion&&
+    instant(assignment.assignedAt)&&assignment.assignedAt<=now&&
+    assignment.role==='care_assignee'&&assignment.status==='active'&&instant(assignment.expiresAt)&&now<assignment.expiresAt&&
     permission.consentedBy===care.subjectId&&permission.purpose==='assigned_care_followup'&&permission.status==='granted'&&
-    instant(permission.recordedAt)&&permission.recordedAt<=now&&instant(permission.expiresAt)&&now<permission.expiresAt
+    instant(permission.recordedAt)&&assignment.assignedAt<=permission.recordedAt&&permission.recordedAt<=now&&instant(permission.expiresAt)&&now<permission.expiresAt
     ?'assigned-care':'withhold';
 }
