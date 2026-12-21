@@ -38,7 +38,8 @@ function reviewedRows(raw:string):Case[]{
 function matchesReview(receipt:Receipt|undefined,submission:Submission):boolean{
   if(!receipt||typeof receipt.id!=='string'||!receipt.id.trim()||receipt.start!==submission.start||
     receipt.through!==submission.through||receipt.reference!==submission.reference||receipt.reason!==submission.reason||
-    typeof receipt.reviewedOn!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(receipt.reviewedOn)||
+    !day(receipt.reviewedOn)||!day(submission.start)||
+    Date.parse(submission.start+'T00:00:00Z')-Date.parse(receipt.reviewedOn+'T00:00:00Z')!==86_400_000||
     receipt.caseCount!==submission.cases.length||typeof receipt.sourceCases!=='string'||typeof receipt.snapshot!=='string')return false;
   try{
     const source=JSON.parse(receipt.sourceCases) as Array<{id:string;version:number;previousReviewId:string|null}>;
@@ -47,7 +48,7 @@ function matchesReview(receipt:Receipt|undefined,submission:Submission):boolean{
     return submission.cases.every(([id,version,previousReviewId])=>
       source.filter(line=>line?.id===id&&line.version===version&&line.previousReviewId===previousReviewId).length===1&&
       evidence.filter(line=>line?.id===id&&line.version===version&&line.stage==='withdrawn'&&
-        typeof line.pickupDueOn==='string'&&line.pickupDueOn>=submission.start&&line.pickupDueOn<=submission.through&&
+        day(line.pickupDueOn)&&line.pickupDueOn>=submission.start&&line.pickupDueOn<=submission.through&&
         (line.latest===null?null:line.latest?.id)===previousReviewId).length===1);
   }catch{return false;}
 }

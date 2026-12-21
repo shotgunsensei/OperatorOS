@@ -233,6 +233,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     if(path.endsWith('-wrong-case')){
       return r.fulfill({status:201,json:{...result,snapshot:JSON.stringify([{...items[0],latest:{...items[0].latest,id:'different-review'}},items[1]])}});
     }
+    if(path.endsWith('-wrong-reviewed-day'))return r.fulfill({status:201,json:{...result,reviewedOn:d(-1)}});
     if(path.endsWith('-wrong-window')||path.endsWith('-wrong-read'))return r.fulfill({status:201,json:{...result,through:d(8)}});
     if(path.endsWith('-wrong-source'))return r.fulfill({status:201,json:{...result,sourceCases:JSON.stringify([
       {id:items[0].id,version:items[0].version,previousReviewId:items[0].latest?.id},
@@ -1499,9 +1500,9 @@ test('390px Consignment shows no pickup work list until its requested date range
 test('390px consignment attestation stays with the exact selected pickup cases',async({page})=>verifyPickupReview(page,'normal'));
 test('manager verifies the exact dated pickup work-list receipt on a phone (wrong-case)',async({page})=>verifyPickupReview(page,'wrong-case'));
 test('manager verifies the exact dated pickup work-list receipt on a phone (wrong-read)',async({page})=>verifyPickupReview(page,'wrong-read'));
-for(const variant of ['wrong-window','wrong-source'] as const)
+for(const variant of ['wrong-window','wrong-source','wrong-reviewed-day'] as const)
 test('manager verifies the exact dated pickup work-list receipt on a phone ('+variant+')',async({page})=>verifyPickupReview(page,variant));
-async function verifyPickupReview(page:Page,variant:'normal'|'wrong-case'|'wrong-window'|'wrong-source'|'wrong-read'){
+async function verifyPickupReview(page:Page,variant:'normal'|'wrong-case'|'wrong-window'|'wrong-source'|'wrong-read'|'wrong-reviewed-day'){
  await page.setViewportSize({width:390,height:844});
  const rows:Row[]=[];
  await start(page,'pickup-worklist-phone-'+variant,rows);
