@@ -83,7 +83,11 @@ test('390px cashier repeats a simple marked item directly from the draft without
   const teaKey=pad.getByRole('button',{name:'Add quick pick 7 · Sweet tea',exact:true});
   const wrapKey=pad.getByRole('button',{name:'Add quick pick 8 · Wrap',exact:true});
   await expect(pad.getByRole('button',{name:'Add quick pick K · Chips',exact:true})).toBeVisible();
-  await expect(pad.getByRole('button',{name:'Add quick pick Coffee · Café frío',exact:true})).toBeVisible();
+  const cafeKey=pad.getByRole('button',{name:'Add quick pick Coffee · Café frío',exact:true});
+  await expect(cafeKey).toBeVisible();
+  await expect(teaKey).toHaveAccessibleDescription('$2.00 · Adds one');
+  await expect(wrapKey).toHaveAccessibleDescription('Base $2.00 · Review item choices');
+  await expect(cafeKey).toHaveAccessibleDescription('Base from $2.00 · Review item choices');
   expect((await teaKey.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
   await wrapKey.tap();
   await expect(page.getByRole('heading',{name:'Wrap',exact:true})).toBeFocused();
