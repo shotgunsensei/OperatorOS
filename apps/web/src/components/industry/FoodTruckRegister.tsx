@@ -19,6 +19,7 @@ import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
+import {orderedFoodQuickPicks} from './food-quick-pick-order';
 import {foodRegisterMenuMatcher} from './food-register-menu-search';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
@@ -884,7 +885,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     searchBox.current?.focus();
   }
   const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
-  const touchPicks=menu?.definition.items.flatMap(item=>item.quickPickBadge?[{item,badge:item.quickPickBadge}]:[])??[];
+  const touchPicks=orderedFoodQuickPicks(menu?.definition.items.flatMap(item=>item.quickPickBadge?[{item,badge:item.quickPickBadge}]:[])??[]);
   const visibleTouchPicks=availableOnly?touchPicks.filter(({item})=>!soldOut.has(item.id)):touchPicks;
   const quickActionLocked=busy||!!choice||!!saveAttempt||outdatedDraft||cart.length>=50;
   function startItem(item:FoodRegisterItem,source:'tile'|'keyboard'|'repeat'|'pad',pad?:HTMLButtonElement){
