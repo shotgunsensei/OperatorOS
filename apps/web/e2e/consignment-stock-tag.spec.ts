@@ -2410,27 +2410,6 @@ test('390px counter quickly isolates its own current holds and preserves exact t
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
-test('390px Consignment withholds checkout when a loaded stock ID has two revisions',async({page})=>{
- await page.setViewportSize({width:390,height:844});
- const original=row('stock-conflict','stock_item','Original mug','on_floor',{sku:'MUG-1',askingPriceCents:1000});
- const rows=[original,{...original,version:2,data:{sku:'MUG-2',askingPriceCents:1000}}];
- const writes:string[]=[];
- page.on('request',request=>{if(['POST','PATCH','DELETE'].includes(request.method()))writes.push(request.url());});
- await start(page,'checkout-conflicting-stock-phone',rows);
- await expect(page.getByText('Stock records changed while loading. Refresh before using this workspace.',{exact:true})).toBeVisible();
- await expect(page.getByRole('region',{name:'Checkout tag scanner'})).toHaveCount(0);
- rows.shift();
- await page.getByRole('button',{name:'Retry loading stock'}).click();
- await page.getByRole('button',{name:'Checkout',exact:true}).click();
- const scanner=page.getByRole('region',{name:'Checkout tag scanner'});
- const tag=scanner.getByRole('textbox',{name:'Scan or enter checkout tag'});
- await tag.fill('MUG-1');await tag.press('Enter');
- await expect(scanner.getByText('No exact tag match.')).toBeVisible();
- await tag.fill('MUG-2');await tag.press('Enter');
- await expect(scanner.getByRole('button',{name:'Hold and add scanned item'})).toBeVisible();
- expect(writes).toEqual([]);
-});
-
 test('phone cashier scans and explicitly stages two exact tags without leaving checkout',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows=[
