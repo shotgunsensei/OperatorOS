@@ -271,6 +271,31 @@ test('commercial workspace excludes MSP configuration and cost-bearing routes re
 });
 
 test('managed-number search, provisioning, replay, tenant isolation, reconciliation, and safe release scheduling are real', async () => {
+  const searchPath = '/v1/modules/callcommand-ai/product/commercial/numbers/search';
+  const query = { country: 'US', numberType: 'local', areaCode: '910', limit: 20 };
+  const unlinked = await app.inject({ method: 'POST', url: searchPath, headers: authHeaders(ownerB), payload: query });
+  assert.equal(unlinked.statusCode, 409, unlinked.body);
+  assert.equal(unlinked.json().code, 'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED');
+  assert.equal(unlinked.json().providerActionConfirmed, false);
+  const nothingCreated = await db.execute(sql`SELECT id FROM callcommand_telephony_accounts WHERE tenant_id=${ownerB.currentTenantId}`);
+  assert.equal(nothingCreated.rows.length, 0);
+
+  const { storeEncryptedSecretReference } = await import('../src/lib/shared-secret-vault.js');
+  const providerAccountSid = `AC${randomBytes(16).toString('hex')}`;
+  const secret = await storeEncryptedSecretReference({
+    tenantId: owner.currentTenantId,
+    moduleId: moduleRow.id,
+    purpose: 'callcommand.twilio-subaccount-auth-token',
+    reference: JSON.stringify({ provider: 'twilio', providerAccountId: providerAccountSid, authToken: 'testinventorycredential12345678' }),
+    actorUserId: owner.id,
+  });
+  await db.execute(sql`
+    INSERT INTO callcommand_telephony_accounts(
+      tenant_id,created_by_user_id,provider,account_mode,provider_account_sid,
+      secret_reference_id,status,health_status,last_health_at,verified_at
+    ) VALUES (${owner.currentTenantId},${owner.id},'twilio','platform',${providerAccountSid},
+      ${String(secret.id)},'active','healthy',NOW(),NOW())
+  `);
   const search = await app.inject({
     method: 'POST',
     url: '/v1/modules/callcommand-ai/product/commercial/numbers/search',

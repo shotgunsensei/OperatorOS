@@ -534,6 +534,58 @@ async function providerOperation<T>(
   }
 }
 
+type TwilioNumberInventory = Pick<
+  CallCommandNumberProvider<TwilioProviderCredentials, TwilioCreatedSubaccountCredential>, 'searchVoiceNumbers'
+>;
+
+function createNumberApi(factory: TwilioNumberApiFactory, credentials: TwilioProviderCredentials, timeoutMs?: number) {
+  const safe = validateCredentials(credentials);
+  return factory({
+    parentAccountSid: safe.accountSid,
+    ...(safe.apiKeySid ? { apiKeySid: safe.apiKeySid } : {}),
+    authToken: safe.authToken,
+    timeoutMs: boundedTimeout(timeoutMs),
+  });
+}
+
+/** This handle has no account creation, purchase, routing or release actions. */
+export function createTwilioCallCommandNumberInventory(
+  apiFactory: TwilioNumberApiFactory = productionTwilioApiFactory,
+): TwilioNumberInventory {
+  return {
+    async searchVoiceNumbers(input) {
+      const accountSid = validateAccountSid(input.providerAccountId);
+      const normalized = normalizeSearch(input);
+      const api = createNumberApi(apiFactory, input.credentials, input.timeoutMs);
+      const raw = await providerOperation('PROVIDER_SEARCH_FAILED', 'Twilio phone number search failed', () => (
+        normalized.numberType === 'toll_free'
+          ? api.searchTollFreeNumbers(accountSid, normalized.country, normalized.request)
+          : api.searchLocalNumbers(accountSid, normalized.country, normalized.request)
+      ));
+      const safe: SafeAvailablePhoneNumber[] = [];
+      for (const candidate of raw.slice(0, normalized.request.limit)) {
+        const capabilities = normalizeCapabilities(candidate.capabilities);
+        const country = safeProviderText(candidate.isoCountry, 2)?.toUpperCase();
+        if (!capabilities.voice || country !== normalized.country || !E164.test(String(candidate.phoneNumber ?? ''))) continue;
+        safe.push({
+          provider: 'twilio',
+          phoneNumber: String(candidate.phoneNumber),
+          friendlyName: safeProviderText(candidate.friendlyName, 64) ?? String(candidate.phoneNumber),
+          isoCountry: country,
+          locality: safeProviderText(candidate.locality, 64),
+          region: safeProviderText(candidate.region, 64),
+          postalCode: safeProviderText(candidate.postalCode, 16),
+          numberType: normalized.numberType,
+          addressRequirement: normalizeAddressRequirement(candidate.addressRequirements),
+          capabilities,
+          cost: costMetadata(),
+        });
+      }
+      return safe;
+    },
+  };
+}
+
 export class TwilioCallCommandNumberProvider implements CallCommandNumberProvider<TwilioProviderCredentials, TwilioCreatedSubaccountCredential> {
   private readonly allowedWebhookOrigins: ReadonlySet<string>;
   private readonly apiFactory: TwilioNumberApiFactory;
@@ -547,13 +599,7 @@ export class TwilioCallCommandNumberProvider implements CallCommandNumberProvide
   }
 
   private api(credentials: TwilioProviderCredentials, timeoutMs?: number): TwilioNumberApi {
-    const safe = validateCredentials(credentials);
-    return this.apiFactory({
-      parentAccountSid: safe.accountSid,
-      ...(safe.apiKeySid ? { apiKeySid: safe.apiKeySid } : {}),
-      authToken: safe.authToken,
-      timeoutMs: boundedTimeout(timeoutMs),
-    });
+    return createNumberApi(this.apiFactory, credentials, timeoutMs);
   }
 
   async ensureTenantAccount(input: EnsureTenantAccountInput<TwilioProviderCredentials, TwilioCreatedSubaccountCredential>): Promise<SafeTenantProviderAccount> {
@@ -595,35 +641,8 @@ export class TwilioCallCommandNumberProvider implements CallCommandNumberProvide
     };
   }
 
-  async searchVoiceNumbers(input: SearchVoiceNumbersInput<TwilioProviderCredentials>): Promise<SafeAvailablePhoneNumber[]> {
-    const accountSid = validateAccountSid(input.providerAccountId);
-    const normalized = normalizeSearch(input);
-    const api = this.api(input.credentials, input.timeoutMs);
-    const raw = await providerOperation('PROVIDER_SEARCH_FAILED', 'Twilio phone number search failed', () => (
-      normalized.numberType === 'toll_free'
-        ? api.searchTollFreeNumbers(accountSid, normalized.country, normalized.request)
-        : api.searchLocalNumbers(accountSid, normalized.country, normalized.request)
-    ));
-    const safe: SafeAvailablePhoneNumber[] = [];
-    for (const candidate of raw.slice(0, normalized.request.limit)) {
-      const capabilities = normalizeCapabilities(candidate.capabilities);
-      const country = safeProviderText(candidate.isoCountry, 2)?.toUpperCase();
-      if (!capabilities.voice || country !== normalized.country || !E164.test(String(candidate.phoneNumber ?? ''))) continue;
-      safe.push({
-        provider: 'twilio',
-        phoneNumber: String(candidate.phoneNumber),
-        friendlyName: safeProviderText(candidate.friendlyName, 64) ?? String(candidate.phoneNumber),
-        isoCountry: country,
-        locality: safeProviderText(candidate.locality, 64),
-        region: safeProviderText(candidate.region, 64),
-        postalCode: safeProviderText(candidate.postalCode, 16),
-        numberType: normalized.numberType,
-        addressRequirement: normalizeAddressRequirement(candidate.addressRequirements),
-        capabilities,
-        cost: costMetadata(),
-      });
-    }
-    return safe;
+  searchVoiceNumbers(input: SearchVoiceNumbersInput<TwilioProviderCredentials>): Promise<SafeAvailablePhoneNumber[]> {
+    return createTwilioCallCommandNumberInventory(this.apiFactory).searchVoiceNumbers(input);
   }
 
   async provisionNumber(input: ProvisionNumberInput<TwilioProviderCredentials>): Promise<SafeProvisionedPhoneNumber> {

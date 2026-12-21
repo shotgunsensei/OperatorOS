@@ -4,6 +4,7 @@ import {
   buildOpenAiRealtimeAcceptConfig,
   buildOpenAiSipDialTwiml,
   CallCommandNumberProviderError,
+  createTwilioCallCommandNumberInventory,
   escapeTwiml,
   TwilioCallCommandNumberProvider,
   type TwilioNumberApi,
@@ -497,4 +498,18 @@ test('transfer targets are canonicalized and accepted only by exact server allow
   assert.throws(() => validateTransferTarget('sip:agent@evil.example;transport=tls', ['sip:agent@example.com;transport=tls']));
   assert.throws(() => validateTransferTarget('sip:agent@example.com;transport=udp', ['sip:agent@example.com;transport=tls']));
   assert.throws(() => validateTransferTarget('tel:+15551234567\r\nX-Header: injected', ['tel:+15551234567']));
+});
+
+test('an existing tenant can search voice inventory with no routing or mutation capability', async () => {
+  const api = new FakeTwilioApi();
+  const inventory = createTwilioCallCommandNumberInventory(() => api);
+  assert.deepEqual(Object.keys(inventory), ['searchVoiceNumbers']);
+  const credentials = { accountSid: TENANT_SID, authToken: SUBACCOUNT_AUTH_TOKEN };
+  const numbers = await inventory.searchVoiceNumbers({ credentials, providerAccountId: TENANT_SID,
+    country: 'US', numberType: 'local', limit: 8 });
+  assert.deepEqual(numbers.map(number => number.phoneNumber), [PHONE]);
+  assert.equal(api.searchCalls[0].accountSid, TENANT_SID);
+  assert.deepEqual([api.createCalls.length, api.provisionCalls.length, api.updateCalls.length, api.releaseCalls.length], [0, 0, 0, 0]);
+  assert.throws(() => new TwilioCallCommandNumberProvider({ allowedWebhookOrigins: [], apiFactory: () => api }),
+    (error: unknown) => error instanceof CallCommandNumberProviderError && error.code === 'INVALID_INPUT');
 });

@@ -31,7 +31,7 @@ test('390px guided number search separates provider errors, no matches, and a ve
     }
     if(url.pathname===root+'/numbers/search'&&req.method()==='POST'){
       requests.push(req.postDataJSON());
-      if(phase==='unconfigured')return route.fulfill({status:409,json:{code:'CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE',error:'Internal provider config'}});
+      if(phase==='unconfigured')return route.fulfill({status:409,json:{code:'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED',error:'Internal provider config'}});
       if(phase==='no-results')return route.fulfill({json:{numbers:[]}});
       const candidate={phoneE164:phase==='wrong-country'?'+19105550100':'+19105550101',isoCountry:'US',numberType:'local',capabilities:{voice:true}};
       if(phase==='wrong-country')return route.fulfill({json:{numbers:[{...candidate,isoCountry:'CA'}]}});
