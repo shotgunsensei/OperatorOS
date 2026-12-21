@@ -56,8 +56,20 @@ const css={
     borderRadius:7,border:'1px solid '+semantic.border},
 } satisfies Record<string,CSSProperties>;
 
-export function PetClassReadiness({classId,version,tenantId,expectedTime,ready,canReview,onReview}:{classId:string;version:number;tenantId:string;expectedTime:OccurrenceTime;ready:boolean;
-  canReview?:(id:string,version:number)=>boolean;onReview?:(id:string,version:number)=>void}){
+type Props={classId:string;version:number;tenantId:string;expectedTime:OccurrenceTime;ready:boolean;
+  canReview?:(id:string,version:number)=>boolean;onReview?:(id:string,version:number)=>void};
+
+export function PetClassReadiness(props:Props){
+  const {classId,version,tenantId,expectedTime,ready}=props;
+  if(!ready||getActiveTenantId()!==tenantId)return <section aria-label="Pre-class roster readiness" style={css.panel}>
+    <strong>Pre-class roster readiness</strong>
+    <p role="status" style={css.quiet}>Reload the current roster before checking readiness.</p>
+  </section>;
+  const scope=JSON.stringify([tenantId,classId,version,expectedTime.date,expectedTime.localTime,expectedTime.timeZone]);
+  return <ReadinessCheck key={scope} {...props}/>;
+}
+
+function ReadinessCheck({classId,version,tenantId,expectedTime,canReview,onReview}:Props){
   const [result,setResult]=useState<Result|null>(null),[working,setWorking]=useState(false),[error,setError]=useState('');
   const [filter,setFilter]=useState<Filter>('all');
   const [reasonFilter,setReasonFilter]=useState<ReadinessReason|'all'>('all');
@@ -72,7 +84,7 @@ export function PetClassReadiness({classId,version,tenantId,expectedTime,ready,c
   const operation=useRef<AbortController|null>(null);
   useEffect(()=>()=>operation.current?.abort(),[]);
   async function scan(){
-    if(!ready||operation.current||getActiveTenantId()!==tenantId)return;
+    if(operation.current||getActiveTenantId()!==tenantId)return;
     const controller=new AbortController();operation.current=controller;
     setWorking(true);setError('');setResult(null);clearFilters();
     try{
@@ -90,7 +102,7 @@ export function PetClassReadiness({classId,version,tenantId,expectedTime,ready,c
   return <section aria-label="Pre-class roster readiness" style={css.panel}>
     <strong>Pre-class roster readiness</strong>
     <p style={css.quiet}>Checks saved reservations for dated eligibility, required intake, and prior class attendance. This is a point-in-time check, not attendance, enrollment, or confirmed availability.</p>
-    <div><button type="button" disabled={!ready||working} style={buttonStyles.secondary} onClick={()=>void scan()}>
+    <div><button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>void scan()}>
       {working?'Checking roster…':'Check reserved roster'}</button></div>
     {error&&<p role="alert">{error}</p>}
     {result?.state==='unverified'&&<p role="status">{result.reason==='occurrence_time'
@@ -134,7 +146,7 @@ export function PetClassReadiness({classId,version,tenantId,expectedTime,ready,c
         {item.reasons.length>0&&<ul style={{marginBlock:0,paddingInlineStart:20}}>{item.reasons.map(reason=><li key={reason}>{reasons[reason]}</li>)}</ul>}
         {item.verdict==='blocked'&&
           canReview?.(item.reservationId,item.reservationVersion)&&
-          <button type="button" disabled={!ready||working} style={buttonStyles.secondary}
+          <button type="button" disabled={working} style={buttonStyles.secondary}
             onClick={()=>{if(getActiveTenantId()===tenantId)onReview?.(item.reservationId,item.reservationVersion);}}>Review blocked reservation</button>}
       </article>)}
     </>}
