@@ -98,6 +98,15 @@ test('390px readiness blocker queue narrows by loaded location and owner without
  await due.selectOption('today');
  await expect(reviewDate).toBeEnabled();
  await expect(desk.getByText('Choose a calendar date to view due blockers.')).toBeVisible();
+ const reset=desk.getByRole('button',{name:'Reset to today’s due blockers'});
+ await reset.click();
+ await expect(reviewDate).toHaveValue('2027-06-10');
+ await expect(due).toHaveValue('current');
+ await expect(due).toBeFocused();
+ await expect(reset).toHaveCount(0);
+ await expect(desk.getByRole('button',{name:/Open Check sound/})).toHaveCount(4);
+ await expect(desk.getByText('Overdue as of review date · 2027-06-09 · Stage')).toBeVisible();
+ await expect(page.locator('body')).toHaveAttribute('data-target',JSON.stringify({tenantId:tenant,serviceId:'west',serviceVersion:4,blockerId:'bad-date',blockerVersion:2}));
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
  expect(writes).toBe(0);
 });

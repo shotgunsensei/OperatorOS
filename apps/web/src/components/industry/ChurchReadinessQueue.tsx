@@ -23,6 +23,7 @@ export default function ChurchReadinessQueue({tenantId,records,today,disabled,on
   const [locationFilter,setLocationFilter]=useState(''),[ownerFilter,setOwnerFilter]=useState('');
   const [query,setQuery]=useState('');
   const searchInput=useRef<HTMLInputElement>(null);
+  const rangeInput=useRef<HTMLSelectElement>(null);
   const locationInput=useRef<HTMLSelectElement>(null);
   const clearFilters=()=>{setLocationFilter('');setOwnerFilter('');setOffset(0);};
   const allowed=!disabled&&getActiveTenantId()===tenantId;
@@ -52,13 +53,16 @@ export default function ChurchReadinessQueue({tenantId,records,today,disabled,on
       <p>Open blockers from the service plans loaded in this workspace, across locations. Opening one does not change its status or notify anyone.</p>
       {!allowed?<p role="status">Refresh or reselect this workspace to check open blockers.</p>:<>
         <label style={field}>Readiness review date <input style={control} type="date" value={date} disabled={undated} onChange={e=>{setDate(e.target.value);clearFilters();}}/></label>
-        <label style={field}>Blockers due <select style={control} value={range} onChange={e=>{setRange(e.target.value as ChurchReadinessRange);clearFilters();}}>
+        <label style={field}>Blockers due <select ref={rangeInput} style={control} value={range} onChange={e=>{setRange(e.target.value as ChurchReadinessRange);clearFilters();}}>
           <option value="current">Due on or before review date</option>
           <option value="overdue">Overdue before review date</option>
           <option value="today">Due on review date only</option>
           <option value="week">Next 7 calendar days after review date</option>
           <option value="undated">Missing or invalid due date</option>
         </select></label>
+        {(date!==today||range!=='current'||filtered)&&<button type="button" style={action} onClick={()=>{
+          setDate(today);setRange('current');setQuery('');clearFilters();rangeInput.current?.focus();
+        }}>Reset to today’s due blockers</button>}
         {undated&&<p style={{color:semantic.textMuted}}>These open blockers still need review. No date or urgency is assumed.</p>}
         {eligible.length>0&&<>
           <label style={field}>Find a loaded blocker
