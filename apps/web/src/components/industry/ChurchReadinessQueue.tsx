@@ -4,11 +4,11 @@ import {useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
 import {churchReadinessDueDay,churchReadinessInRange,type ChurchReadinessRange} from './church-readiness-due';
+import {churchReadinessSourceIndex} from './church-readiness-source-index';
 import type {IndustryRecord} from './useIndustryRecords';
 
 export type ChurchBlockerTarget={tenantId:string;serviceId:string;serviceVersion:number;blockerId:string;blockerVersion:number};
 const pageSize=12;
-const version=(v:number)=>Number.isSafeInteger(v)&&v>0;
 const recorded=(value:unknown)=>typeof value==='string'&&value.trim()?value:null;
 const filterKey=(value:string|null)=>JSON.stringify(value);
 const normalize=(value:string)=>value.normalize('NFKD').replace(/\p{M}/gu,'').trim().toLowerCase();
@@ -28,11 +28,10 @@ export default function ChurchReadinessQueue({tenantId,records,today,disabled,on
   const allowed=!disabled&&getActiveTenantId()===tenantId;
   const anchor=churchReadinessDueDay(date);
   const undated=range==='undated';
-  const services=new Map(records.filter(row=>row.tenantId===tenantId&&row.kind==='service'&&row.status==='planned'&&version(row.version))
-    .map(row=>[row.id,row]));
-  const eligible=allowed&&(undated||Number.isFinite(anchor))?records.flatMap(blocker=>{
-    if(blocker.tenantId!==tenantId||blocker.kind!=='service_blocker'||blocker.status!=='open'||
-      !version(blocker.version)||typeof blocker.data.serviceId!=='string')return [];
+  const services=churchReadinessSourceIndex(records,tenantId,'service','planned');
+  const blockers=churchReadinessSourceIndex(records,tenantId,'service_blocker','open');
+  const eligible=allowed&&(undated||Number.isFinite(anchor))?[...blockers.values()].flatMap(blocker=>{
+    if(typeof blocker.data.serviceId!=='string')return [];
     const service=services.get(blocker.data.serviceId),due=churchReadinessDueDay(blocker.data.due);
     if(!service||!churchReadinessInRange(blocker.data.due,anchor,range))return [];
     return [{blocker,service,due,location:recorded(service.data.location),owner:recorded(blocker.data.owner)}];
