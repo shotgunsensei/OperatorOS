@@ -11,12 +11,12 @@ test('inspection manager compares two internal UTC alternatives and editing clea
  await page.setViewportSize({width:390,height:844});
  const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionInspectionSchedule} from './src/components/industry/ConstructionInspectionSchedule';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionInspectionSchedule tenantId="lab-org" projectId="project-a" inspectionId="i" sourceRevision="v1" canWrite onSaved={()=>{}} onClose={()=>{}}/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-inspection-windows.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
 
- let calls=0,moves=0;
+ let calls=0,moves=0,teamReads=0;
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());
   if(u.origin!==origin)return r.abort();
   if(u.pathname==='/')return r.fulfill({contentType:'text/html',body:'<main></main>'});
-  if(u.pathname.endsWith('/team'))return r.fulfill({json:{team:[{id:'worker-syn',name:'Synthetic worker'}]}});
+  if(u.pathname.endsWith('/team'))return r.fulfill({json:++teamReads===1?{team:null}:{team:[{id:'worker-syn',name:'Synthetic worker'}]}});
   if(u.pathname.endsWith('/schedule-moves')){
    if(r.request().method()!=='GET'){moves++;return r.abort();}
    return r.fulfill({json:{current:{id:'i',version:1,permitVersion:1,status:'scheduled',date:'2027-01-05',authorityRecord:null,canMove:true},history:[]}});
@@ -46,6 +46,11 @@ test('inspection manager compares two internal UTC alternatives and editing clea
  await page.goto(origin);
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  await page.getByText('Internal inspection schedule and move history').click();
+ await expect(page.getByRole('alert')).toContainText('The Permit team could not be verified.');
+ await expect(page.getByText('Current internal date: 2027-01-05')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Compare windows',exact:true})).toHaveCount(0);
+ expect(calls).toBe(0);expect(moves).toBe(0);
+ await page.getByRole('button',{name:'Reload inspection schedule',exact:true}).click();
  await page.getByLabel('Permit worker').selectOption('worker-syn');
  await page.getByLabel('First window start').fill('2027-01-06T10:00');
  await page.getByLabel('First window end').fill('2027-01-06T09:00');
