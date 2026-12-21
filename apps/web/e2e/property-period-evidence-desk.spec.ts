@@ -118,7 +118,13 @@ test('390px two distinct manager views record and review a same-unit period pack
  await expect(journal.getByRole('status')).toHaveCount(0);
  await journal.getByLabel('Debit amount (USD)',{exact:true}).fill('15.00');
  await journal.getByLabel('Debit line 2 account label').fill('Permit fees');
+ await journal.getByRole('button',{name:'Calculate one missing amount'}).click();
+ await expect(journal.getByText(/^Debit line 2 would need \$5\.01/)).toBeVisible();
+ await expect(journal.getByLabel('Debit line 2 amount (USD)')).toHaveValue('');
+ await expect(journal.getByRole('button',{name:'Download balanced draft handoff'})).toHaveCount(0);
+ expect(writes).toBe(2);
  await journal.getByLabel('Debit line 2 amount (USD)').fill('5.01');
+ await expect(journal.getByText(/^Debit line 2 would need/)).toHaveCount(0);
  await journal.getByRole('button',{name:'Check draft balance'}).click();
  await expect(journal.getByRole('status')).toContainText('2001 cents on each side');
  const exportButton=journal.getByRole('button',{name:'Download balanced draft handoff'});
