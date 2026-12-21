@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
-import {clipCrewAppointment} from './permit-crew-window';
+import {clipCrewAppointment,crewHandoffTiming} from './permit-crew-window';
 
 const status={scheduled:'Scheduled',acknowledged:'Acknowledged',field_blocked:'Field blocked'} as const;
 type Row={project:string;milestone:string;worker:string|null;status:keyof typeof status;startsAt:string;endsAt:string};
@@ -112,9 +112,9 @@ function CrewAgenda({tenantId}:{tenantId:string}){
       const lines=['Internal crew handoff · '+date+' UTC','Window: '+window,'Review only: '+(reviewOnly?'yes':'no'),
         'Listed verified appointments: '+visible.length,'Unverified on the whole day: '+fresh.unverified,
         'Staff names omitted. Not a confirmation of availability.','',
-        ...visible.flatMap(row=>[line(row.project)+' · '+line(row.milestone),status[row.status]+
+        ...plotted.flatMap(({row,slice})=>[line(row.project)+' · '+line(row.milestone),status[row.status]+
           ' · '+(row.worker===null?'Assignee not verified':'Assignee verified'),
-          stamp(row.startsAt)+' to '+stamp(row.endsAt)+' UTC',''])];
+          ...crewHandoffTiming(row.startsAt,row.endsAt,slice),''])];
       const url=URL.createObjectURL(new Blob([lines.join('\n')+'\n'],{type:'text/plain;charset=utf-8'}));
       try{
         const link=document.createElement('a');link.href=url;link.download='crew-handoff-'+date+'-utc.txt';link.click();
