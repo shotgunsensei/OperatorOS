@@ -32,6 +32,16 @@ const validDay=(value:unknown):value is string=>{
   return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===value;
 };
 const hasText=(v:unknown):v is string=>typeof v==='string'&&Boolean(v.trim());
+function verifiedTeam(value:unknown):Worker[]{
+  if(!Array.isArray(value))throw Error('The Permit team response could not be verified.');
+  const seen=new Set<string>();
+  const result:Worker[]=[];
+  for(const row of value){
+    if(!row||!hasText(row.id)||!hasText(row.name)||seen.has(row.id))throw Error('The Permit team response could not be verified.');
+    seen.add(row.id);result.push({id:row.id,name:row.name});
+  }
+  return result;
+}
 const validAuthority=(row:Authority|null)=>row===null||Boolean(row&&hasText(row.id)&&validVersion(row.version)&&
   validDay(row.date)&&hasText(row.reference)&&hasText(row.outcome));
 const sameAuthority=(a:Authority|null,b:Authority|null)=>a===null?b===null:
@@ -70,9 +80,13 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     if(!opened)return;
     const c=new AbortController();
     setReport(undefined);setError('');clearComparison();setTeam([]);
-    if(canWrite)void api<{team:Worker[]}>({signal:c.signal},'/api/modules/permit-warranty/inspection-corrections/team')
-      .then(x=>{if(!c.signal.aborted)setTeam(x.team);})
-      .catch(()=>{if(!c.signal.aborted)setCapacityError('The Permit team could not be loaded. Reload this schedule.');});
+    if(canWrite)void api<{team:unknown}>({signal:c.signal},'/api/modules/permit-warranty/inspection-corrections/team')
+      .then(x=>{
+        if(c.signal.aborted)return;
+        const verified=verifiedTeam(x?.team);
+        setTeam(verified);
+      })
+      .catch(()=>{if(!c.signal.aborted)setCapacityError('The Permit team could not be verified. Reload this schedule.');});
     void api<Report>({signal:c.signal}).then(x=>{
       if(c.signal.aborted)return;
       const current=x?.current;
