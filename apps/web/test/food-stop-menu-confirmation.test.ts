@@ -16,3 +16,12 @@ test('stop-menu confirmation requires exact write and current read of the origin
   assert.equal(matchesStopMenuReadback({...saved,menu:{...saved.menu,id:'different'}},expected),false);
   assert.equal(matchesStopMenuReadback({...saved,reviewedAt:null},expected),false);
 });
+
+test('stop-menu readback refuses noncanonical receipt times and invalid window boundaries',()=>{
+  for(const reviewedAt of ['1','2090-02-30T11:00:00.000Z','2090-06-01T11:00:00','2090-06-01T11:00:00Z']){
+    assert.equal(matchesStopMenuReadback({...saved,reviewedAt},expected),false,reviewedAt);
+  }
+  const invalid={...expected,windowEnd:expected.windowStart};
+  assert.equal(matchesStopMenuReadback({...saved,...invalid},invalid),false);
+  assert.equal(matchesStopMenuReadback(saved,expected),true);
+});
