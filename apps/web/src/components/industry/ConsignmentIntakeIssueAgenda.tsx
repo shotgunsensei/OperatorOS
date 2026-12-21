@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -16,6 +16,7 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
  const [batchScope,setBatchScope]=useState('');
  const [finding,setFinding]=useState<FindingFilter>('all');
  const search=useRef<HTMLInputElement>(null);
+ const scanHint=useId();
  const reviewHeading=useRef<HTMLHeadingElement>(null);
  const reviewTrigger=useRef<HTMLButtonElement|null>(null);
  const returnFocus=useRef(false);
@@ -39,7 +40,7 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
      else search.current?.focus();
    }
  },[selectedEvidence]);
- function openIssue(key:string,trigger:HTMLButtonElement){
+ function openIssue(key:string,trigger:HTMLButtonElement|null){
    if(getActiveTenantId()!==tenantId)return;
    reviewTrigger.current=trigger;
    setSelected(key);
@@ -52,10 +53,17 @@ export default function ConsignmentIntakeIssueAgenda({tenantId,ops,canEdit}:{
    <p>Open a current physical issue across signed batch handoffs. This does not change receiving or floor stock until the existing review is explicitly confirmed.</p>
    {!scoped?<p role="status">Refresh or reselect the shop before opening a receiving issue.</p>:<>
      <label style={{display:'grid',gap:space.xs}}>Filter by exact receiving tag
-       <input ref={search} type="search" value={tag} maxLength={64} autoComplete="off" autoCapitalize="none"
+       <input ref={search} type="search" aria-describedby={scanHint} value={tag} maxLength={64} autoComplete="off" autoCapitalize="none"
          spellCheck={false} style={{minHeight:44,minWidth:0,boxSizing:'border-box'}}
-         onChange={event=>filterByTag(event.target.value)} onKeyDown={event=>{if(event.key==='Enter')event.preventDefault();}}/>
+         onChange={event=>filterByTag(event.target.value)} onKeyDown={event=>{
+           if(event.key!=='Enter'||event.nativeEvent.isComposing)return;
+           event.preventDefault();
+           if(!exactTag||!canEdit||ops.working||getActiveTenantId()!==tenantId||visible.length!==1)return;
+           if(exact){reviewHeading.current?.focus();return;}
+           openIssue(visible[0].key,null);
+         }}/>
      </label>
+     <small id={scanHint}>Scan or type a full tag, then press Enter to open its exact review. Nothing is saved or moved.</small>
      {tag&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,justifySelf:'start'}}
        onClick={()=>{filterByTag('');search.current?.focus();}}>Clear receiving tag filter</button>}
      {batches.size>0||batchScope?<label style={{display:'grid',gap:space.xs,minWidth:0}}>Original intake batch
