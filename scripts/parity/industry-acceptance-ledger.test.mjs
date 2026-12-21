@@ -54,7 +54,11 @@ test('summarizes missing and gated workflow IDs without upgrading status', () =>
 });
 
 test('distinguishes new evidence from an unchanged acceptance classification', () => {
-  const result=compareIndustryAcceptanceLedgers(source,source.replace('No private-care permission and retention workflow proven.','The retention workflow is still not proven.'));
+  const row=/^(\| CH-16 \|.+?) \|$/mu;
+  assert.match(source,row,'The approved CH-16 evidence row must be present');
+  const syntheticEvidence=source.replace(row,'$1 Test-only observation does not change the workflow classification. |');
+  assert.notEqual(syntheticEvidence,source);
+  const result=compareIndustryAcceptanceLedgers(source,syntheticEvidence);
   assert.deepEqual(result,{errors:[],statusChanges:[],evidenceChanges:['CH-16']});
 });
 
