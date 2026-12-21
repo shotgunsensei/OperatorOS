@@ -238,6 +238,10 @@ function Desk({tenantId}:{tenantId:string}){
       <small>Search the topic and meeting title in the loaded view.</small>
       {search&&<button type="button" style={buttonStyles.secondary} disabled={!queue||locked} onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear action search</button>}
     </div>
+    {view==='actions'&&queue&&(filter!=='all'||stage!=='all')&&<button type="button"
+      style={{...buttonStyles.secondary,minHeight:44}} disabled={locked} onClick={()=>{
+        setFilter('all');setStage('all');setSearch('');searchInput.current?.focus();
+      }}>Reset action filters</button>}
     {noSearchMatches&&<p role="status">No loaded actions match this search.</p>}
     {queue&&!staged.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}
     {view==='assigned-reviews'&&queue?.more&&<p>More reviews are pending. Finish the earliest reviews and reload for the next items.</p>}
