@@ -1,6 +1,6 @@
 'use client';
 
-import {useId,useState,type FormEvent} from 'react';
+import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {downloadFieldReport} from './field-service-reports';
@@ -26,6 +26,9 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
  const [sourceTender,setSourceTender]=useState({cash:'',checks:''});
  const [fundLines,setFundLines]=useState<{source:string;reviewed:string}[]>([]);
  const [proof,setProof]=useState<ChurchGivingWorksheetResult|null>(null);
+ const [blind,setBlind]=useState<'off'|'count'|'locked'>('off');
+ const blindTitle=useRef<HTMLHeadingElement>(null);
+ useEffect(()=>{if(blind!=='off')blindTitle.current?.focus();},[blind]);
  function clearResult(){setError('');setProof(null);}
  function clearTender(){setVerifyTender(false);setSourceTender({cash:'',checks:''});}
  function switchCount(){
@@ -34,10 +37,21 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
   setValues({...values,counted:''});clearResult();
  }
  function reset(){
-  setValues(blank);setFundLines([]);setQuantities({});setCheckTotal('');setDenominated(false);clearTender();clearResult();
+  setValues(blank);setFundLines([]);setQuantities({});setCheckTotal('');setDenominated(false);setBlind('off');clearTender();clearResult();
+ }
+ function startBlind(){
+  setValues(blank);setFundLines([]);setQuantities({});setCheckTotal('');setDenominated(true);
+  setBlind('count');clearTender();clearResult();
  }
  function compare(event:FormEvent<HTMLFormElement>){
   event.preventDefault();setError('');setProof(null);
+  if(getActiveTenantId()!==tenantId)return;
+  if(blind==='count'){
+   if(!checkTotal.trim()||!churchGivingCount(quantities,checkTotal)){
+    setError('Finish the bill and coin count and enter the counted checks total, using 0 if there are no checks.');return;
+   }
+   setBlind('locked');return;
+  }
   if(!denominated&&fields.some(([key])=>!values[key].trim())){
    setError('Enter all three totals. Enter 0 for a category with no giving.');return;
   }
@@ -83,16 +97,23 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
    <p>Use totals only. Nothing is saved or sent by OperatorOS, and this does not post, reconcile, or approve a deposit. A handoff file is saved only if you download it.</p>
   </div>
   <form noValidate aria-label="Giving totals" onSubmit={compare} autoComplete="off" style={{display:'grid',gap:space.sm,minWidth:0}}>
-   {fields.filter(([key])=>!denominated||key!=='counted').map(([key,label])=><label key={key} style={{display:'grid',gap:space.xs,width:'min(100%, 22rem)'}}>
+   {blind!=='off'&&<div>
+    <h4 ref={blindTitle} tabIndex={-1}>{blind==='count'?'Count cash and checks before viewing source amounts':'Count locked for comparison'}</h4>
+    <p>{blind==='count'?'Source totals are hidden. Count the deposit before entering them.':'The counted amounts cannot be edited in this comparison. Start a fresh count if they need correction.'}</p>
+   </div>}
+   {blind!=='count'&&fields.filter(([key])=>!denominated||key!=='counted').map(([key,label])=><label key={key} style={{display:'grid',gap:space.xs,width:'min(100%, 22rem)'}}>
     {label}
     <input inputMode="decimal" value={values[key]} autoComplete="off" spellCheck={false} placeholder="0.00" aria-required="true"
      style={{minHeight:44,minWidth:0,width:'100%',boxSizing:'border-box'}}
      onChange={event=>{setValues({...values,[key]:event.target.value});clearResult();}}/>
    </label>)}
-   <button type="button" style={{...buttonStyles.secondary,minHeight:44,width:'fit-content'}} onClick={switchCount}>
-    {denominated?'Enter one counted deposit total instead':'Count cash by denomination'}
-   </button>
-   {denominated&&<fieldset style={{minWidth:0}}>
+   {blind==='off'&&<div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
+    <button type="button" style={{...buttonStyles.secondary,minHeight:44}} onClick={switchCount}>
+     {denominated?'Enter one counted deposit total instead':'Count cash by denomination'}
+    </button>
+    <button type="button" style={{...buttonStyles.secondary,minHeight:44}} onClick={startBlind}>Start blind cash and check count</button>
+   </div>}
+   {denominated&&<fieldset disabled={blind==='locked'} style={{minWidth:0}}>
     <legend>Independent cash and check count</legend>
     <p>Count each bill or coin once. Blank quantities count as zero. Enter only the combined check amount, not individual checks.</p>
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 7rem),1fr))',gap:space.sm}}>
@@ -110,7 +131,7 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
       onChange={event=>{setCheckTotal(event.target.value);clearResult();}}/>
     </label>
    </fieldset>}
-   {denominated&&<fieldset style={{minWidth:0}}>
+   {denominated&&blind!=='count'&&<fieldset style={{minWidth:0}}>
     <legend>Optional source cash and checks</legend>
     <label><input type="checkbox" checked={verifyTender} onChange={event=>{
      setVerifyTender(event.target.checked);setSourceTender({cash:'',checks:''});clearResult();
@@ -126,7 +147,7 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
      </label>)}
     </>}
    </fieldset>}
-   <details style={{minWidth:0}} onToggle={event=>{
+   {blind!=='count'&&<details style={{minWidth:0}} onToggle={event=>{
     if(!event.currentTarget.open&&fundLines.length){setFundLines([]);clearResult();}
    }}>
     <summary>Compare designated funds separately (optional)</summary>
@@ -144,10 +165,11 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
       onClick={()=>{setFundLines(lines=>[...lines,blankFund()]);clearResult();}}>Add fund line</button>
     {fundLines.length>0&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
       onClick={()=>{setFundLines(lines=>lines.slice(0,-1));clearResult();}}>Remove last fund line</button>}
-   </details>
+   </details>}
    {error&&<p role="alert">{error}</p>}
    <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
-    <button type="submit" style={{...buttonStyles.primary,minHeight:44}}>Compare counted deposit</button>
+    <button type="submit" style={{...buttonStyles.primary,minHeight:44}}>{blind==='count'?'Lock count and enter source totals':'Compare counted deposit'}</button>
+    {blind==='locked'&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} onClick={startBlind}>Start a fresh blind count</button>}
     <button type="button" style={{...buttonStyles.secondary,minHeight:44}}
       onClick={reset}>Clear worksheet</button>
    </div>
