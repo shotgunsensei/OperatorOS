@@ -44,6 +44,15 @@ function download(row:Row){
   link.click();
   window.setTimeout(()=>URL.revokeObjectURL(href),1000);
 }
+const receiptKeys=['visitId','lineLabel','quantity','unitCents','discountCents','subtotalCents','totalCents','invoiceRevision','petName','visitDate'] as const;
+function verifiesInvoiceDecision(saved:Row,prior:Row,status:'approved'|'voided'){
+  if(saved.kind!=='visit_invoice'||saved.status!==status||saved.tenantId!==prior.tenantId||
+    saved.id!==prior.id||saved.version!==prior.version+1||!receiptKeys.every(key=>saved.data[key]===prior.data[key]))return false;
+  return status==='approved'?
+    typeof saved.data.approvedAt==='string'&&Number.isFinite(Date.parse(saved.data.approvedAt))&&
+    typeof saved.data.approvedBy==='string'&&Boolean(saved.data.approvedBy.trim()):
+    !saved.data.approvedAt&&!saved.data.approvedBy;
+}
 const labels:Record<string,string>={draft:'Draft for internal review',approved:'Approved for handoff',voided:'Voided before approval'};
 
 const evidenceLabel={payment:'External payment evidence',refund:'External refund evidence',reversal:'External reversal evidence'};
@@ -187,6 +196,8 @@ function EvidenceDesk({invoice,store,canWrite,ready}:{invoice:Row;store:Store;ca
 export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [error,setError]=useState('');
   const [preview,setPreview]=useState<ReturnType<typeof draftAmounts>>(null);
+  const [decisionError,setDecisionError]=useState('');
+  const writable=canWrite&&ready&&!store.working&&!store.refreshRequired;
   if(!store.canManage)return null;
   const invoices=store.records.filter(row=>row.kind==='visit_invoice');
   const visits=store.records.filter(row=>row.kind==='service_booking'&&row.status==='completed'&&!row.data.packageId&&
@@ -200,38 +211,60 @@ export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite
       setError('Enter valid USD amounts with at most two decimal places. The discount must be smaller than the subtotal.');
       return;
     }
+    const visit=visits.find(row=>row.id===get(form,'visit')),lineLabel=get(form,'description');
+    if(!visit||!writable||getActiveTenantId()!==visit.tenantId)return;
+    const pet=pets.find(row=>row.id===visit.data.petId&&row.tenantId===visit.tenantId);
+    if(!pet||!lineLabel){setError('Select a completed visit and enter its billing description.');return;}
+    const petName=pet.title.replace(/[\x00-\x1f\x7f]+/g,' ').trim()||'Pet';
     setError('');
     try{
-      await store.create({kind:'visit_invoice',status:'draft',title:'Visit invoice',data:{visitId:get(form,'visit'),
-        lineLabel:get(form,'description'),quantity:amounts.quantity,unitCents:amounts.unitCents,discountCents:amounts.discountCents}});
-      node.reset();setPreview(null);
-    }catch{}
+      await store.create({kind:'visit_invoice',status:'draft',title:'Visit invoice',data:{visitId:visit.id,
+        lineLabel,quantity:amounts.quantity,unitCents:amounts.unitCents,discountCents:amounts.discountCents}},saved=>
+        saved.kind==='visit_invoice'&&saved.status==='draft'&&saved.tenantId===visit.tenantId&&saved.version===1&&
+        Boolean(saved.id)&&saved.data.visitId===visit.id&&saved.data.visitDate===visit.data.date&&
+        saved.data.petName===petName&&saved.data.lineLabel===lineLabel&&
+        Number.isSafeInteger(saved.data.invoiceRevision)&&Number(saved.data.invoiceRevision)>0&&
+        !saved.data.approvedAt&&!saved.data.approvedBy&&
+        Object.entries(amounts).every(([key,value])=>saved.data[key]===value));
+      if(node.isConnected&&getActiveTenantId()===visit.tenantId){node.reset();setPreview(null);}
+    }catch{
+      if(node.isConnected&&getActiveTenantId()===visit.tenantId)setError('Invoice draft not confirmed. Refresh and check this visit before retrying.');
+    }
+  }
+  async function decide(row:Row,status:'approved'|'voided'){
+    if(!writable||getActiveTenantId()!==row.tenantId)return;
+    setDecisionError('');
+    try{await store.update(row,{status},saved=>verifiesInvoiceDecision(saved,row,status));}
+    catch{if(getActiveTenantId()===row.tenantId)setDecisionError('Invoice change not confirmed. Refresh and check this exact invoice before retrying.');}
   }
   return <details aria-label="Pet visit invoices" style={css.panel}>
     <summary>Visit invoices</summary>
     <p>Managers can prepare one approved internal record per completed standalone visit. Package visits are excluded. No tax calculation, payment, or email is performed here.</p>
     {canWrite&&visits.length>0&&<form style={css.fields} aria-label="Draft visit invoice" onChange={event=>setPreview(draftAmounts(new FormData(event.currentTarget)))} onSubmit={event=>void create(event)}>
-      <label style={css.label}>Completed visit<select name="visit" style={css.input} required defaultValue="">
-        <option value="">Choose a completed standalone visit</option>
-        {visits.map(visit=><option value={visit.id} key={visit.id}>
-          {visit.data.date} · {pets.find(pet=>pet.id===visit.data.petId)?.title??'Pet'} · {visit.title}
-        </option>)}
-      </select></label>
-      <label style={css.label}>Billing description<input name="description" style={css.input} placeholder="Private training session" maxLength={120} required/></label>
-      <label style={css.label}>Units<input name="quantity" type="number" min={1} max={20} step={1} defaultValue={1} style={css.input} required/></label>
-      <label style={css.label}>Unit price in USD<input name="unit" inputMode="decimal" placeholder="75.00" style={css.input} required/></label>
-      <label style={css.label}>Discount in USD (optional)<input name="discount" inputMode="decimal" placeholder="0.00" style={css.input}/></label>
-      <section aria-label="Draft totals preview" style={css.panel}>
-        <strong>Draft totals preview</strong>
-        <div aria-live="polite">{preview?<p>Subtotal {money(preview.subtotalCents)} · Discount {money(preview.discountCents)}<br/>
-          <strong>Total before any applicable tax: {money(preview.totalCents)}</strong></p>:
-          <p>Enter valid units, unit price and optional discount to see the total.</p>}</div>
-        <small>Preview only. Nothing is saved, sent or charged.</small>
-      </section>
-      {error&&<p role="alert">{error}</p>}
-      <div><button style={buttonStyles.primary} disabled={!ready}>Create invoice draft</button></div>
+      <fieldset disabled={store.working} style={{...css.fields,minWidth:0,border:0,margin:0,padding:0}}>
+        <label style={css.label}>Completed visit<select name="visit" style={css.input} required defaultValue="">
+          <option value="">Choose a completed standalone visit</option>
+          {visits.map(visit=><option value={visit.id} key={visit.id}>
+            {visit.data.date} · {pets.find(pet=>pet.id===visit.data.petId)?.title??'Pet'} · {visit.title}
+          </option>)}
+        </select></label>
+        <label style={css.label}>Billing description<input name="description" style={css.input} placeholder="Private training session" maxLength={120} required/></label>
+        <label style={css.label}>Units<input name="quantity" type="number" min={1} max={20} step={1} defaultValue={1} style={css.input} required/></label>
+        <label style={css.label}>Unit price in USD<input name="unit" inputMode="decimal" placeholder="75.00" style={css.input} required/></label>
+        <label style={css.label}>Discount in USD (optional)<input name="discount" inputMode="decimal" placeholder="0.00" style={css.input}/></label>
+        <section aria-label="Draft totals preview" style={css.panel}>
+          <strong>Draft totals preview</strong>
+          <div aria-live="polite">{preview?<p>Subtotal {money(preview.subtotalCents)} · Discount {money(preview.discountCents)}<br/>
+            <strong>Total before any applicable tax: {money(preview.totalCents)}</strong></p>:
+            <p>Enter valid units, unit price and optional discount to see the total.</p>}</div>
+          <small>Preview only. Nothing is saved, sent or charged.</small>
+        </section>
+        {error&&<p role="alert">{error}</p>}
+        <div><button style={buttonStyles.primary} disabled={!writable}>Create invoice draft</button></div>
+      </fieldset>
     </form>}
     {canWrite&&!visits.length&&<p>No completed standalone visits are available to invoice.</p>}
+    {decisionError&&<p role="alert">{decisionError}</p>}
     {invoices.map(row=><article key={row.id} aria-label={String(row.data.petName)+' invoice '+row.data.invoiceRevision} style={css.panel}>
       <strong>{row.data.petName} · {row.data.visitDate} · Revision {row.data.invoiceRevision}</strong>
       <p>{labels[row.status]}</p>
@@ -239,16 +272,16 @@ export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite
         Subtotal {money(row.data.subtotalCents)} · Discount {money(row.data.discountCents)}<br/>
         <strong>Total before any applicable tax: {money(row.data.totalCents)}</strong></p>
       {row.status==='draft'&&canWrite&&<div style={css.buttons}>
-        <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={()=>{
+        <button type="button" disabled={!writable} style={buttonStyles.primary} onClick={()=>{
           if(window.confirm('Approve this exact billing record? It will be locked and will not be sent or charged.'))
-            void store.update(row,{status:'approved'}).catch(()=>{});
+            void decide(row,'approved');
         }}>Approve invoice</button>
-        <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{
+        <button type="button" disabled={!writable} style={buttonStyles.secondary} onClick={()=>{
           if(window.confirm('Void this draft and retain it in the history?'))
-            void store.update(row,{status:'voided'}).catch(()=>{});
+            void decide(row,'voided');
         }}>Void invoice draft</button>
       </div>}
-      {row.status==='approved'&&<><div><button type="button" style={buttonStyles.secondary} onClick={()=>download(row)}>Download approved record</button></div>
+      {row.status==='approved'&&<><div><button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired||store.working} onClick={()=>{if(getActiveTenantId()===row.tenantId)download(row);}}>Download approved record</button></div>
         <EvidenceDesk key={row.id+':'+row.version} invoice={row} store={store} canWrite={canWrite} ready={ready}/>
       </>}
     </article>)}
