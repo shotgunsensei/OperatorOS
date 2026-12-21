@@ -21,7 +21,10 @@ export default class FailOnSkippedReporter implements Reporter {
     const primary = process.env.OPERATOROS_FULL_BROWSER_GATE === '1';
     const firstPass = tests.filter(test => test.expectedStatus === 'passed' && test.outcome() === 'expected'
       && test.results.length === 1 && test.results[0].status === 'passed' && test.results[0].retry === 0).length;
-    const outputPath = resolve(process.cwd(), '../../build/parity/playwright-skip-audit.json');
+    // Focused/deployed runs also use this reporter. Never let a later lane
+    // replace the required primary inventory in the packaged evidence.
+    const auditName = primary ? 'playwright-skip-audit.json' : 'playwright-secondary-skip-audit.json';
+    const outputPath = resolve(process.cwd(), '../../build/parity', auditName);
     mkdirSync(resolve(outputPath, '..'), { recursive: true });
     writeFileSync(outputPath, `${JSON.stringify({
       schemaVersion: 1,
