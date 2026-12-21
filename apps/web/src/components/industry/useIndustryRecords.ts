@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getActiveTenantId, industryOperationsApi, type IndustryCreate, type IndustryPatch,
   type IndustryRecord, type IndustrySlug } from '@/lib/auth';
+import { assertUniqueConsignmentStockPage } from './consignment-stock-page';
 
 export type { IndustryData, IndustryRecord } from '@/lib/auth';
 
@@ -51,6 +52,7 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
         if (getActiveTenantId() !== tenantId || page.records.some(row => row.tenantId !== tenantId)) {
           throw new Error('Organization changed. Reopen the workspace.');
         }
+        if (slug === 'consignment') assertUniqueConsignmentStockPage(all, page.records);
         for (const row of page.records) all.set(row.id, row);
         if (page.nextCursor && page.nextCursor === after) throw new Error('Could not finish loading all records.');
         after = page.nextCursor ?? undefined;
