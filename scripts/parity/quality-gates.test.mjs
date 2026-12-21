@@ -430,3 +430,9 @@ test('six industry workflow databases remain required by the release gate', () =
   for (const path of required) assert.ok(runner.indexOf("'" + path + "'") > verifyAt, path);
   assert.match(runner, /requiredTestExitCode\(result.status, summary\)/u);
 });
+
+test('the full release primary browser suite fails if a retry masks a failure', () => {
+  const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts', 'parity', 'run-browser-tests.mjs'), 'utf8');
+  const ordinary = runner.split("if (suite === 'e2e' || suite === 'all') {")[1]?.split('const browserResult =')[0];
+  assert.match(ordinary ?? '', /suite === 'all'\) browserArgs\.push\('--fail-on-flaky-tests'\)/u);
+});
