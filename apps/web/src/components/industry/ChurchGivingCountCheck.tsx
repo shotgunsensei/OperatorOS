@@ -28,6 +28,7 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
  const [proof,setProof]=useState<ChurchGivingWorksheetResult|null>(null);
  const [blind,setBlind]=useState<'off'|'count'|'locked'>('off');
  const blindTitle=useRef<HTMLHeadingElement>(null);
+ const fundSummary=useRef<HTMLElement>(null);
  useEffect(()=>{if(blind!=='off')blindTitle.current?.focus();},[blind]);
  function clearResult(){setError('');setProof(null);}
  function clearTender(){setVerifyTender(false);setSourceTender({cash:'',checks:''});}
@@ -147,10 +148,8 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
      </label>)}
     </>}
    </fieldset>}
-   {blind!=='count'&&<details style={{minWidth:0}} onToggle={event=>{
-    if(!event.currentTarget.open&&fundLines.length){setFundLines([]);clearResult();}
-   }}>
-    <summary>Compare designated funds separately (optional)</summary>
+   {blind!=='count'&&<details style={{minWidth:0}}>
+    <summary ref={fundSummary}>Compare designated funds separately (optional)</summary>
     <p>Write the fund order on your own worksheet and enter amounts only, in that same order. Do not enter names, donors or account details.</p>
     {fundLines.map((amounts,index)=><fieldset key={index} style={{minWidth:0,marginBlock:space.sm,display:'grid',gap:space.sm}}>
       <legend>Fund {index+1}</legend>
@@ -163,8 +162,12 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
     </fieldset>)}
     <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={fundLines.length>=churchGivingMaxFundLines}
       onClick={()=>{setFundLines(lines=>[...lines,blankFund()]);clearResult();}}>Add fund line</button>
-    {fundLines.length>0&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
-      onClick={()=>{setFundLines(lines=>lines.slice(0,-1));clearResult();}}>Remove last fund line</button>}
+    {fundLines.length>0&&<>
+     <button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+      onClick={()=>{setFundLines(lines=>lines.slice(0,-1));clearResult();}}>Remove last fund line</button>
+     <button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+      onClick={()=>{setFundLines([]);clearResult();fundSummary.current?.focus();}}>Clear fund lines</button>
+    </>}
    </details>}
    {error&&<p role="alert">{error}</p>}
    <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
