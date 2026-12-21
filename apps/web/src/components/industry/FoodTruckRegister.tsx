@@ -1,5 +1,6 @@
 'use client';
 
+import {quickPickPreview} from './food-quick-pick-preview';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterCashResult, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
@@ -502,6 +503,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const draftHeading=useRef<HTMLHeadingElement>(null);
   const ticketDraftId=useId();
   const quickPickHint=useId();
+  const touchPickDetails=useId();
   const [quickPickMenu,setQuickPickMenu]=useState<string|null>(null);
   const [availableMenu,setAvailableMenu]=useState<string|null>(null);
   const [quickPickStatus,setQuickPickStatus]=useState('');
@@ -983,13 +985,19 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <div role="group" aria-label="Touch quick picks" style={{display:'grid',gap:6,
           gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 96px),1fr))'}}>
           {!visibleTouchPicks.length&&<p style={{margin:0,gridColumn:'1 / -1'}}>No quick picks are currently available.</p>}
-          {visibleTouchPicks.map(({item,badge})=>{
+          {visibleTouchPicks.map(({item,badge},index)=>{
             const unavailable=soldOut.has(item.id);
+            const preview=quickPickPreview(item),detailId=touchPickDetails+'-'+index;
+            const detail=preview.baseCents===null?'Price unavailable':
+              (preview.review?(preview.from?'Base from ':'Base '):'')+usd(preview.baseCents);
+            const description=unavailable?'Sold out':detail+' · '+(preview.review?'Review item choices':'Adds one');
             return <button type="button" key={item.id} style={{...button,minHeight:44,minWidth:0,padding:6,overflowWrap:'anywhere'}}
               aria-label={['Add quick pick '+quickPickName(badge),item.name,unavailable?'Sold out':null].filter(Boolean).join(' · ')}
+              aria-describedby={detailId}
               disabled={quickActionLocked||unavailable}
               onClick={event=>{setQuickPickStatus('');startItem(item,'pad',event.currentTarget);}}>
-              <FoodTruckQuickPick badge={badge}/>{item.name}{unavailable&&<small style={{display:'block'}}>Sold out</small>}
+              <FoodTruckQuickPick badge={badge}/>{item.name}
+              <small id={detailId} style={{display:'block',marginTop:3}}>{description}</small>
             </button>;
           })}
         </div>
