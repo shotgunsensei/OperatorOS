@@ -15,9 +15,16 @@ const states={
 };
 type View={classVersion:number;state:keyof typeof states;staffingId?:string|null;qualificationId?:string|null;
   localDate?:string;localTime?:string;timeZone?:string;canReplace?:boolean};
-export function PetClassStaffing({tenantId,session,qualified,ready}:{
-  tenantId:string;session:IndustryRecord;qualified:IndustryRecord[];ready:boolean;
-}){
+type Props={tenantId:string;session:IndustryRecord;qualified:IndustryRecord[];ready:boolean};
+export function PetClassStaffing(props:Props){
+  if(!props.ready)return <section aria-label="Class trainer staffing" style={{...cardStyle,padding:12,minWidth:0,overflowWrap:'anywhere'}}>
+    <strong>Trainer staffing</strong>
+    <p role="status">Reload the current roster before checking trainer staffing.</p>
+  </section>;
+  // Unmounting the current check clears its receipt and aborts any pending read.
+  return <CurrentTrainerStaffing {...props}/>;
+}
+function CurrentTrainerStaffing({tenantId,session,qualified,ready}:Props){
   const [view,setView]=useState<View|null>(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [replacing,setReplacing]=useState(false),[replacementReason,setReplacementReason]=useState('trainer_unavailable'),
     [notice,setNotice]=useState('');
