@@ -21,6 +21,10 @@ RECEIPT_PROOFS = {
      "pet manager approves an exact-cent internal invoice and downloads only billing details"),
     ("pet-service-workflows.spec.ts", "390px Pet visit invoice waits for the exact draft receipt"),
     ("pet-service-workflows.spec.ts", "390px Pet visit invoice waits for the exact approved receipt"),
+    ("consignment-stock-tag.spec.ts",
+     "manager verifies the exact dated pickup work-list receipt on a phone (wrong-reviewed-day)"),
+    ("pet-service-workflows.spec.ts",
+     "pet manager time off shows incomplete private evidence without breaking the rest of the desk"),
 }
 
 
@@ -142,7 +146,7 @@ def main():
     parser.add_argument("--native-manifest", type=Path,
                         help="independently reviewed JSON object containing ordered groups and case ids")
     parser.add_argument("--check-browser-reports", action="store_true",
-                        help="require all four first-pass receipt fixtures and 13 clean visual contracts")
+                        help="require all six first-pass component fixtures and 13 clean visual contracts")
     args = parser.parse_args()
     try:
         print(json.dumps(verify(**vars(args)), sort_keys=True))
