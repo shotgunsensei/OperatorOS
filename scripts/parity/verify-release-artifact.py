@@ -14,6 +14,15 @@ STEPS = (
     "visual-contract-static exact-host-visual-accessibility production-preflight"
 ).split()
 
+RECEIPT_PROOFS = {
+    ("consignment-stock-tag.spec.ts",
+     "manager receives a distinct batch, rejects duplicate input, and opens one immutable intake receipt on a phone"),
+    ("pet-service-workflows.spec.ts",
+     "pet manager approves an exact-cent internal invoice and downloads only billing details"),
+    ("pet-service-workflows.spec.ts", "390px Pet visit invoice waits for the exact draft receipt"),
+    ("pet-service-workflows.spec.ts", "390px Pet visit invoice waits for the exact approved receipt"),
+}
+
 
 def require(condition, message):
     if not condition:
@@ -26,13 +35,15 @@ def sha(value, length):
     return value
 
 
-def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_version, native_manifest=None):
+def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_version,
+           native_manifest=None, check_browser_reports=False):
     for value in (commit, tree, base, head):
         sha(value, 40)
     for value in (zip_hash, migration_hash):
         sha(value, 64)
     require(base != head, "Expected distinct ordered merge parents")
     native_count = None
+    browser_checks = {}
     with path.open("rb") as artifact:
         require(hashlib.file_digest(artifact, "sha256").hexdigest() == zip_hash,
                 "Artifact digest mismatch")
@@ -67,6 +78,10 @@ def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_ve
                 expected = json.loads(native_manifest.read_text(encoding="utf-8"))
                 _, native = read("parity/industry-native-proof-audit.json")
                 native_count = verify_native_workflows(native, expected)
+            if check_browser_reports:
+                _, receipts = read("parity/receipt-component-results.json")
+                _, visuals = read("parity/visual-contract-verification.json")
+                browser_checks = verify_browser_reports(receipts, visuals)
     headers = subprocess.check_output(
         ["git", "--no-replace-objects", "cat-file", "-p", commit], text=True, encoding="utf-8"
     ).split("\n\n", 1)[0].splitlines()
@@ -74,7 +89,33 @@ def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_ve
             [f"tree {tree}", f"parent {base}", f"parent {head}"], "Merge tree or ordered parents mismatch")
     return {"commit": commit, "tree": tree, "build": build, "checks": len(STEPS),
             "databaseVersion": database_version, "artifactSha256": zip_hash,
-            "migrationSha256": migration_hash, "nativeProofCases": native_count}
+            "migrationSha256": migration_hash, "nativeProofCases": native_count, **browser_checks}
+
+
+def verify_browser_reports(receipts, visuals):
+    stats = receipts["stats"]
+    for key, count in (("expected", len(RECEIPT_PROOFS)), ("unexpected", 0), ("skipped", 0), ("flaky", 0)):
+        require(type(stats.get(key)) is int and stats[key] == count, "Receipt component totals are not clean")
+    stack, seen = list(receipts["suites"]), set()
+    while stack:
+        suite = stack.pop()
+        stack.extend(suite.get("suites", []))
+        for spec in suite.get("specs", []):
+            case = (spec["file"], spec["title"])
+            require(case in RECEIPT_PROOFS and case not in seen, "Exact receipt cases do not match")
+            seen.add(case)
+            tests = spec["tests"]
+            require(len(tests) == 1 and tests[0]["status"] == "expected"
+                    and tests[0]["expectedStatus"] == "passed", "Receipt case did not pass on the first attempt")
+            attempts = tests[0]["results"]
+            require(len(attempts) == 1 and attempts[0]["status"] == "passed"
+                    and type(attempts[0]["retry"]) is int and attempts[0]["retry"] == 0,
+                    "Receipt case did not pass on the first attempt")
+    require(seen == RECEIPT_PROOFS, "Exact receipt cases do not match")
+    require(visuals["schemaVersion"] == 1 and type(visuals["modules"]) is int
+            and visuals["modules"] == 13 and type(visuals["failures"]) is int and visuals["failures"] == 0
+            and visuals["failureCounts"] == {} and visuals["issues"] == [], "Visual contract evidence is not clean")
+    return {"receiptComponentCases": len(seen), "visualModules": visuals["modules"]}
 
 
 def verify_native_workflows(audit, expected):
@@ -100,6 +141,8 @@ def main():
     parser.add_argument("--database-version", required=True, type=int)
     parser.add_argument("--native-manifest", type=Path,
                         help="independently reviewed JSON object containing ordered groups and case ids")
+    parser.add_argument("--check-browser-reports", action="store_true",
+                        help="require all four first-pass receipt fixtures and 13 clean visual contracts")
     args = parser.parse_args()
     try:
         print(json.dumps(verify(**vars(args)), sort_keys=True))

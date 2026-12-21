@@ -22,6 +22,13 @@ ZIP. Its `groups` and `ids` arrays must match the ordered group and case IDs in
 not only the green summary. A plain identity check without this option returns
 `"nativeProofCases": null`; it is not enough for the daily decision.
 
+Also pass `--check-browser-reports` for the daily decision. It requires the
+four exact receipt fixture filenames and titles, a single successful first
+attempt for each, and a clean report for all 13 visual contracts. A result
+with missing receipt or visual counts has not checked those reports. Keep
+checking the primary hosted browser run log for the exact run and first-pass
+count: its full report is separate from the four receipt fixtures.
+
 A result verifies the artifact identity, required 14 ordered checks and unchanged
 migration plan. It does not prove the artifact is live or approve a publish.
 Check hosted module/workflow and visual evidence, provider and daily attempt
