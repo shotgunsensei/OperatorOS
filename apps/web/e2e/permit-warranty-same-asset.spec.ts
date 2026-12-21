@@ -70,9 +70,9 @@ test('390px warranty review withholds success for an unrelated written turnover 
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
   const claim={id:'claim-a',version:4,reported:'2026-11-12'},asset={id:'asset-a',assetTag:'PUMP-A',name:'Pump',edition:2,
-    startsOn:'2026-01-01',endsOn:'2026-12-31',writtenReference:'WRITTEN-A'};
+    startsOn:'2026-01-01',endsOn:'2026-12-31',writtenReference:'WRITTEN-A',sha256:'c'.repeat(64)};
   const install={id:'install-a',reference:'INSTALLED-A',title:'Pump signoff',entrySha256:'a'.repeat(64)};
-  const comparison={projectId:'job-a',claim,asset,installation:{packetVersion:1,entryId:install.id,...install},
+  const comparison={projectId:'job-a',claim,asset,installation:{packetId:'packet-a',packetVersion:1,packetSha256:'d'.repeat(64),entryId:install.id,...install},
     dateFinding:'within_recorded_dates',legalCoverageDetermined:false,sha256:'b'.repeat(64)};
   const reason='The written dates and physical pump signoff were checked.';
   const review={id:'review-a',projectId:'job-a',claimId:claim.id,recordedAt:'2026-11-12T11:00:00Z',sourceSha256:comparison.sha256,
@@ -87,7 +87,7 @@ test('390px warranty review withholds success for an unrelated written turnover 
     if(request.method()==='POST'){
       commands.push(request.postDataJSON());
       return route.fulfill({status:commands.length===1?201:200,json:{replayed:commands.length>1,review:commands.length===1?
-        {...review,snapshot:{...comparison,installation:{...comparison.installation,entryId:'wrong-install'}}}:review}});
+        {...review,snapshot:{...comparison,installation:{...comparison.installation,reference:'WRITTEN-FOR-DIFFERENT-INSTALL'}}}:review}});
     }
     return route.fulfill({json:{claim,assets:[asset],installEntries:url.searchParams.has('assetId')?[install]:[],
       comparison:url.searchParams.has('entryId')?comparison:null,current:commands.length?review:null,history:commands.length?[review]:[]}});

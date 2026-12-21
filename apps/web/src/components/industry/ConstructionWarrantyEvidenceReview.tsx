@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {ConstructionWarrantySameAsset} from './ConstructionWarrantySameAsset';
+import {matchesWarrantyComparison} from './construction-warranty-compare-receipt';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Asset={id:string;assetTag:string;name:string;edition:number};
 type Installation={id:string;title:string;reference:string;entrySha256:string};
@@ -61,7 +62,7 @@ export function ConstructionWarrantyEvidenceReview({tenantId,projectId,claimId,c
       if(!receipt||typeof receipt.id!=='string'||!receipt.id||receipt.projectId!==projectId||
         receipt.claimId!==claimId||receipt.sourceSha256!==source.sha256||receipt.previousReviewId!==input.previousReviewId||
         receipt.decision!==input.decision||receipt.reason!==input.reason||receipt.legalCoverageDetermined!==false||
-        basis?.projectId!==projectId||basis.sha256!==source.sha256||basis.legalCoverageDetermined!==false||
+        !matchesWarrantyComparison(basis,source)||basis?.projectId!==projectId||
         basis.claim?.id!==claimId||basis.claim.version!==claimVersion||basis.asset?.id!==assetId||
         basis.installation?.entryId!==entryId){
         throw new Error('The exact warranty review receipt could not be verified. Retry the same review without changing its details.');
