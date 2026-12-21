@@ -132,7 +132,7 @@ test('390px property manager verifies the original dispatch without sending anot
   expect(reads).toBe(3);expect(writes).toBe(1);
 });
 
-for(const scenario of ['saved','wrong-vendor','denied'] as const){
+for(const scenario of ['saved','wrong-vendor','refresh-revoked','denied'] as const){
   test('390px manager reconciles '+scenario+' revocation without replaying it',async({page})=>{
     const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42088',tenant='synthetic-exact-revoke';
     const root='/api/modules/hoa-property-management/vendor-work',at='2026-12-17T02:00:00.000Z';
@@ -158,11 +158,11 @@ for(const scenario of ['saved','wrong-vendor','denied'] as const){
         reads++;
         if(reads===1)return route.fulfill({json:{work:[original]}});
         if(scenario==='denied')return route.fulfill({status:403,json:{error:'Access removed'}});
-        return route.fulfill({json:{work:[scenario==='wrong-vendor'&&reads===2?{...revoked,vendorId:'other-vendor'}:revoked]}});
+        return route.fulfill({json:{work:[(scenario==='wrong-vendor'||scenario==='refresh-revoked')&&reads===2?{...revoked,vendorId:'other-vendor'}:revoked]}});
       }
       if(url.pathname===root+'/job-a/revoke'&&request.method()==='PUT'){
         writes++;expect(request.postDataJSON()).toEqual({});
-        if(scenario==='wrong-vendor')return route.fulfill({json:{...revoked,vendorId:'other-vendor'}});
+        if(scenario==='wrong-vendor'||scenario==='refresh-revoked')return route.fulfill({json:{...revoked,vendorId:'other-vendor'}});
         return route.abort('failed');
       }
       throw Error('Unexpected '+request.method()+' '+url.pathname);
@@ -184,11 +184,20 @@ for(const scenario of ['saved','wrong-vendor','denied'] as const){
       await expect(desk.getByRole('alert')).toContainText('Could not confirm the original revocation');
       await expect(job.getByRole('button',{name:'Confirm revocation'})).toBeDisabled();
       await expect(desk.getByText('Vendor access revoked',{exact:true})).toHaveCount(0);
-      await job.getByRole('button',{name:'Check saved revocation'}).click();
+      if(scenario==='refresh-revoked'){
+        await desk.getByRole('button',{name:'Refresh work',exact:true}).click();
+        const recovery=desk.getByRole('region',{name:'Unconfirmed vendor revocations'});
+        await expect(job.getByText('Revocation not yet verified', {exact:true})).toBeVisible();
+        await expect(job.getByRole('button',{name:'Confirm revocation'})).toHaveCount(0);
+        await recovery.getByRole('button',{name:'Check saved revocation for job-a'}).click();
+        await expect(recovery).toHaveCount(0);
+      }else{
+        await job.getByRole('button',{name:'Check saved revocation'}).click();
+      }
       await expect(desk.getByText('Confirmed vendor access was revoked. Work history is retained.')).toBeVisible();
       await expect(job.getByRole('button',{name:'Check saved revocation'})).toHaveCount(0);
     }
-    expect(reads).toBe(scenario==='wrong-vendor'?3:2);expect(writes).toBe(1);
+    expect(reads).toBe(scenario==='refresh-revoked'?4:scenario==='wrong-vendor'?3:2);expect(writes).toBe(1);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 }

@@ -56,7 +56,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
     try{await fn(controller.signal);}catch(cause){
       if(!controller.signal.aborted){
-        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setPendingAcceptance(new Map());}
+        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setPendingAcceptance(new Map());setPendingRevocations(new Map());}
         setError(cause instanceof WorkError||cause instanceof ProofUnconfirmedError?cause.message:responseMessage);
       }
     }finally{
@@ -247,6 +247,10 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     });
   }
   const visibleRows=mode==='manager'?selectVendorWorkQueue(rows,workQueue,new Set(pendingRevocations.keys())):rows;
+  // A general refresh can show a saved revocation or a bounded list that
+  // omits it. Keep the exact read-back action without calling revoke again.
+  const detachedRevocations=[...pendingRevocations.values()].filter(original=>
+    !rows.some(row=>row.id===original.id&&!row.revokedAt));
   return <section aria-label={mode==='manager'?'Dispatch vendor work':'Your assigned vendor work'} style={card}>
     <h2>{mode==='manager'?'Private vendor dispatch':'Your assigned work'}</h2>
     <button disabled={busy||retry} type="button" style={buttonStyles.secondary} onClick={()=>{
@@ -256,6 +260,11 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       refresh();
     }}>Refresh work</button>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {mode==='manager'&&detachedRevocations.length>0&&<section aria-label="Unconfirmed vendor revocations" style={card}>
+      <p>Check the original saved revocation. This will not revoke the assignment again.</p>
+      {detachedRevocations.map(row=><button key={row.id} type="button" style={buttonStyles.secondary}
+        disabled={busy} onClick={()=>void run(signal=>readRevocation(row,signal))}>Check saved revocation for {row.id}</button>)}
+    </section>}
     {mode==='manager'&&pendingAcceptance.size>0&&<section aria-label="Unconfirmed vendor acceptances" style={card}>
       <p>Check the original saved acceptance. This will not send another acceptance.</p>
       {[...pendingAcceptance.values()].map(row=><button key={row.id} type="button" style={buttonStyles.secondary}
@@ -289,7 +298,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     </div>}
     {!visibleRows.length&&!busy&&<p>{rows.length?'No loaded assignments match this queue.':'No work assignments to show.'}</p>}
     {visibleRows.map(row=><article key={row.id} aria-label={'Work '+row.id} style={card}>
-      <strong>{row.revokedAt?'Vendor access revoked':statuses[row.state]}</strong>
+      <strong>{pendingRevocations.has(row.id)&&row.revokedAt?'Revocation not yet verified':row.revokedAt?'Vendor access revoked':statuses[row.state]}</strong>
       <small style={wrap}>Reference {row.id}</small>
       {mode==='manager'&&row.unitId&&<small style={wrap}>Unit: {directory?.units.find(choice=>choice.id===row.unitId)?.name??row.unitId}</small>}
       <p style={wrap}>{row.instructions}</p>
