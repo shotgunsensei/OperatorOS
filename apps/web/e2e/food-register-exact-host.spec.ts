@@ -67,7 +67,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
       SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')`,[tenant,cashierId])).rowCount).toBe(1);
   }finally{await pg.end();}
   const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
-  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true});
   try{
     type Context=typeof expo;
     const login=async(context:Context,email:string)=>{
@@ -240,7 +240,16 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
         await expect(tiles.getByRole('button')).toHaveCount(3);
         await expect(tiles.getByRole('button',{name:/Quick pick 7.*Synthetic iced tea.*5[.]00/})).toBeVisible();
         await expect(tiles.getByRole('button',{name:/Quick pick Meal.*Synthetic soup.*Sold out/})).toBeDisabled();
-        await tiles.getByRole('button',{name:/Quick pick W.*Synthetic wheat wrap.*5[.]00/}).click();
+        const summary=counterPage.getByText('Quick-pick pad · 3',{exact:true});
+        await summary.tap();
+        const pad=counterPage.getByRole('group',{name:'Touch quick picks'});
+        const tea=pad.getByRole('button',{name:'Add quick pick 7 · Synthetic iced tea',exact:true});
+        const wrap=pad.getByRole('button',{name:'Add quick pick W · Synthetic wheat wrap',exact:true});
+        await expect(pad.getByRole('button',{name:'Add quick pick Meal · Synthetic soup · Sold out',exact:true})).toBeDisabled();
+        expect((await tea.boundingBox())?.height??0).toBeGreaterThanOrEqual(44);
+        await wrap.tap();
+        await expect(counterPage.getByRole('heading',{name:'Synthetic wheat wrap',exact:true})).toBeFocused();
+        await expect(tea).toBeDisabled();
         await expect(counterPage.getByText('Allergy note: Contains wheat',{exact:true})).toBeVisible();
         const add=counterPage.getByRole('button',{name:'Add to ticket',exact:true});
         await expect(add).toBeDisabled();
@@ -248,7 +257,16 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
         await counterPage.getByRole('checkbox',{name:/Synthetic beans/}).check();
         await expect(add).toBeEnabled();
         await expect(add).toHaveAccessibleDescription('');
-        await counterPage.getByRole('button',{name:'Cancel',exact:true}).click();
+        await counterPage.getByRole('button',{name:'Cancel',exact:true}).tap();
+        await expect(wrap).toBeFocused();
+        const menuSearch=counterPage.getByRole('searchbox',{name:'Find a menu item'});
+        await menuSearch.fill('synthetic cookie');
+        await tea.tap();
+        await expect(counterPage.getByRole('region',{name:'Ticket draft'})).toContainText('Synthetic iced tea');
+        await expect(menuSearch).toHaveValue('synthetic cookie');
+        await counterPage.getByRole('button',{name:'Remove last added line',exact:true}).tap();
+        await expect(counterPage.getByRole('region',{name:'Ticket draft'})).toHaveCount(0);
+        await menuSearch.fill('');
         await all.click();
         await expect(tiles.getByRole('button',{name:/Synthetic cookie/})).toBeVisible();
         await expect(counterPage.getByRole('region',{name:'Ticket draft'})).toHaveCount(0);
