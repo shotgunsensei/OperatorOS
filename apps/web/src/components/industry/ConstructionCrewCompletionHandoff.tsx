@@ -31,12 +31,14 @@ export function ConstructionCrewCompletionHandoff({tenantId,path,appointmentId,a
     const response=await fetch(path,{credentials:'same-origin',cache:'no-store',signal,method:body?'POST':'GET',
       headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
     if(getActiveTenantId()!==tenantId)throw new Error('The organization changed. Reopen the project.');
-    const data=await response.json();
+    const data=await response.json().catch(()=>null);
     if(!response.ok){
-      const message=typeof data.error==='string'?data.error:'Could not confirm this exact handoff.';
+      const message=typeof data?.error==='string'?data.error:response.status===409?
+        'The handoff must be refreshed.':'Could not confirm this exact handoff.';
       if([400,403,404,409,422].includes(response.status))throw new HandoffRefused(message);
       throw new Error(message);
     }
+    if(!data||typeof data!=='object'||Array.isArray(data))throw new Error('The original handoff receipt could not be verified.');
     return data as T;
   }
   async function load(scope:AbortController){

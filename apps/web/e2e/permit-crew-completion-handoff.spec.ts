@@ -3,8 +3,8 @@ import { build } from 'esbuild';
 import { dirname,resolve } from 'node:path';
 import { createRequire } from 'node:module';
 
-for(const scenario of ['lost-offer','mismatched-review','refused-offer'] as const)test('390px exact field-work handoff '+scenario,async({page})=>{
-  const manager=scenario==='mismatched-review',refused=scenario==='refused-offer';
+for(const scenario of ['lost-offer','mismatched-review','refused-offer','refused-non-json-offer'] as const)test('390px exact field-work handoff '+scenario,async({page})=>{
+  const manager=scenario==='mismatched-review',refused=scenario.startsWith('refused-');
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42087';
   const require=createRequire(resolve(web,'package.json'));
   const path='/api/modules/permit-warranty/projects/synthetic-job/crew-dispatch/exact-appointment/completion-handoff';
@@ -33,7 +33,9 @@ for(const scenario of ['lost-offer','mismatched-review','refused-offer'] as cons
     expect(body).toMatchObject({expectedVersion:2,expectedMilestoneVersion:3,...(manager?
       {action:'review',offerId:source.id,offerSha256:source.sha256,decision:'ready_for_manager_completion'}:
       {action:'offer',workOn:'2026-12-14',reference:'FIELD-ALCOVE-01',previousReceiptId:null})});
-    if(refused&&attempts.length===1)return route.fulfill({status:409,json:{error:'The handoff must be refreshed.'}});
+    if(refused&&attempts.length===1)return scenario==='refused-non-json-offer'?
+      route.fulfill({status:409,contentType:'text/html',body:'<p>Conflict</p>'}):
+      route.fulfill({status:409,json:{error:'The handoff must be refreshed.'}});
     current??={...source,id:'saved-exact-receipt',status:manager?'ready':'submitted'};
     if(scenario==='lost-offer'&&attempts.length===1)return route.abort('connectionreset');
     return route.fulfill({status:attempts.length===1?201:200,json:{appointmentId:'exact-appointment',requestId:manager&&attempts.length===1?'different-command':body.requestId,
