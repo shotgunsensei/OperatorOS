@@ -70,7 +70,7 @@ test('production-artifact acceptance cannot select or call inherited live provid
     const { inspectCallCommandRealtimeReadiness } = await import('../src/lib/callcommand-realtime.js');
     const { transcribeCallAudio } = await import('../src/lib/callcommand-phase35.js');
     const { fetchAutomationPacksSnapshot } = await import('../src/lib/ninjamation-phase36.js');
-    const { createCallCommandCommercialNumberProvider } = await import('../src/routes/callcommand-commercial-routes.js');
+    const { createCallCommandCommercialNumberProvider, createCallCommandCommercialNumberInventory } = await import('../src/routes/callcommand-commercial-routes.js');
     const { runAgentLoop } = await import('../src/agent.js');
 
     assert.equal(getAiProvider().name, 'test');
@@ -130,6 +130,10 @@ test('production-artifact acceptance cannot select or call inherited live provid
       (error: any) => error?.code === 'CALLCOMMAND_PROVIDER_ACTION_DISABLED_DURING_ACCEPTANCE',
     );
     assert.equal(commercialProviderFactoryCalls, 0);
+    assert.throws(
+      () => createCallCommandCommercialNumberInventory(process.env),
+      (error: any) => error?.code === 'CALLCOMMAND_PROVIDER_ACTION_DISABLED_DURING_ACCEPTANCE',
+    );
 
     const events: Array<Record<string, unknown>> = [];
     const agentResult = await runAgentLoop(

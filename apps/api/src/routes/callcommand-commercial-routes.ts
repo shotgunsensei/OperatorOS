@@ -17,6 +17,7 @@ import {
   type TwilioCreatedSubaccountCredential,
   type TwilioProviderCredentials,
   TwilioCallCommandNumberProvider,
+  createTwilioCallCommandNumberInventory,
 } from '../lib/callcommand-number-provider.js';
 import {
   createOrUpdateCallCommandLaneCheckout,
@@ -201,6 +202,12 @@ export function createCallCommandCommercialNumberProvider(
   env: NodeJS.ProcessEnv = process.env,
   factory: CommercialNumberProviderFactory = allowedWebhookOrigins => new TwilioCallCommandNumberProvider({ allowedWebhookOrigins }),
 ): CommercialNumberProvider {
+  assertCommercialTelephonyEnabled(env);
+  const webhook = webhookConfiguration(env);
+  return factory([webhook.origin]);
+}
+
+function assertCommercialTelephonyEnabled(env: NodeJS.ProcessEnv) {
   if (isOperatorOSProductionArtifactTestEnvironment(env)) {
     throw new CallCommandCommercialError(
       'Commercial telephony provider actions are disabled during deterministic acceptance',
@@ -208,8 +215,11 @@ export function createCallCommandCommercialNumberProvider(
       503,
     );
   }
-  const webhook = webhookConfiguration(env);
-  return factory([webhook.origin]);
+}
+
+export function createCallCommandCommercialNumberInventory(env: NodeJS.ProcessEnv = process.env) {
+  assertCommercialTelephonyEnabled(env);
+  return createTwilioCallCommandNumberInventory();
 }
 
 function numberProvider(): CommercialNumberProvider {
@@ -1349,9 +1359,16 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
   app.post(`${base}/commercial/numbers/search`, { preHandler: admins }, async (request, reply) => {
     try {
       const value = body(request);
-      const account = await ensureTelephonyAccount(request);
+      const provider = numberProviderTestOverride ?? createCallCommandCommercialNumberInventory();
+      const account = await activeTelephonyAccount(tenant(request));
+      if (!account) {
+        throw new CallCommandCommercialError(
+          'Connect Twilio for this organization before searching for numbers',
+          'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED',
+          409,
+        );
+      }
       const credentials = await storedAccountCredentials(account);
-      const provider = numberProvider();
       let numbers;
       try {
         numbers = await provider.searchVoiceNumbers({

@@ -274,7 +274,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
   async function searchNumbers() {
     if (!canAdmin) return;
-    setBusy('number-search'); setError(''); setNotice(''); setNumberChargeConfirmed(false); setConnectionPlan(null);
+    setBusy('number-search'); setError(''); setNotice(''); setNumberChargeConfirmed(false); setConnectionPlan(null); setAvailableNumbers([]);
     try {
       const result = await moduleShellApi.callcommand.commercialSearchNumbers(numberSearch) as Row;
       const requestKey = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;

@@ -30,7 +30,8 @@ function exactNumberInventory(value: unknown, search: NumberSearch): AvailableNu
 }
 function numberSearchMessage(error: unknown) {
   const detail = error as Row | undefined;
-  if (detail?.code === 'CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE'
+  if (detail?.code === 'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED'
+    || detail?.code === 'CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE'
     || detail?.code === 'CALLCOMMAND_TENANT_TELEPHONY_CREDENTIAL_MISSING'
     || detail?.code === 'CALLCOMMAND_TENANT_TELEPHONY_CREDENTIAL_INVALID') {
     return 'OperatorOS support needs to check the Twilio connection before you can search for numbers. Your receptionist settings are saved.';

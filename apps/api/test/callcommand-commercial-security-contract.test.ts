@@ -391,3 +391,19 @@ test('managed commercial inbound routing enforces lifecycle and number billing a
   assert.match(incoming, /c\.billing_status IN \('included','active'\)/);
   assert.match(incoming, /c\.billing_status='grace_period' AND c\.billing_grace_expires_at>NOW\(\)/);
 });
+
+test('number inventory checks tenant linkage without creating a carrier account or requiring routing', () => {
+  const search = between(commercialRoutes,
+    'app.post(`${base}/commercial/numbers/search`',
+    'app.post(`${base}/commercial/numbers/billing`');
+  assert.match(search, /preHandler: admins/);
+  assert.match(search, /createCallCommandCommercialNumberInventory\(\)/);
+  assert.match(search, /activeTelephonyAccount\(tenant\(request\)\)/);
+  assert.match(search, /CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED/);
+  assert.match(search, /storedAccountCredentials\(account\)/);
+  assert.doesNotMatch(search, /ensureTelephonyAccount|webhookConfiguration|provisionNumber|parentTwilioCredentials/);
+  const purchaseProvider = between(commercialRoutes,
+    'export function createCallCommandCommercialNumberProvider(',
+    'function assertCommercialTelephonyEnabled(');
+  assert.match(purchaseProvider, /webhookConfiguration\(env\)/);
+});
