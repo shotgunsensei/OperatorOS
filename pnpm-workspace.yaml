@@ -67,6 +67,8 @@ overrides:
   node-forge: "1.4.3"
   "next>postcss": ">=8.5.18"
   picomatch: "4.0.5"
+  # GHSA-rwwr-mcmf-whxp — all three native build-tool paths share this parser.
+  "plist@<5.0.1": "5.2.2"
   postcss-selector-parser: "7.1.6"
   "qs": ">=6.16.1"
   "recharts>lodash": ">=4.18.0"
