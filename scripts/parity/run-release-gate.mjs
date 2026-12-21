@@ -1,11 +1,10 @@
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
-import {
-  BUILD_ROOT,
-  REPOSITORY_ROOT,
-  writeJson,
-} from './lib/compiler.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PNPM, run } from './lib/process.mjs';
+
+const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const BUILD_ROOT = join(REPOSITORY_ROOT, 'build', 'parity');
 
 const planOnly = process.argv.includes('--plan');
 const testEnv = { ...process.env, APP_ENV: 'test', NODE_ENV: 'test' };
@@ -39,6 +38,11 @@ if (planOnly) {
 
 mkdirSync(BUILD_ROOT, { recursive: true });
 const results = [];
+let stoppedAfter = null;
+// A failed prerequisite makes any release impossible. Preserve its report
+// instead of commissioning the expensive browser/DB lanes for a known-red candidate.
+const prerequisites = new Set(['faultlinelab-source-catalog', 'phase39-production-hardening']);
+
 for (const step of steps) {
   const startedAt = new Date().toISOString();
   const started = Date.now();
@@ -52,14 +56,21 @@ for (const step of steps) {
     durationMs: Date.now() - started,
   };
   results.push(result);
-  writeJson(join(BUILD_ROOT, 'release-gate-results.json'), {
+  if (status !== 0 && prerequisites.has(step.id)) stoppedAfter = step.id;
+  const report = {
     schemaVersion: 1,
     complete: results.length === steps.length,
     passed: results.filter((entry) => entry.status === 'PASS').length,
     failed: results.filter((entry) => entry.status === 'FAIL').length,
     results,
-  });
+    ...(stoppedAfter ? { stoppedAfter, notRun: steps.slice(results.length).map(({ id }) => id) } : {}),
+  };
+  writeFileSync(join(BUILD_ROOT, 'release-gate-results.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   process.stdout.write(`[verify:release] ${result.status} ${step.id} (${result.durationMs}ms)\n`);
+  if (stoppedAfter) {
+    process.stdout.write(`[verify:release] Stopped after failed prerequisite ${stoppedAfter}; remaining checks not run.\n`);
+    break;
+  }
 }
 const failed = results.filter((result) => result.status === 'FAIL');
 process.stdout.write(`${JSON.stringify({ steps: results.length, passed: results.length - failed.length, failed: failed.length, failedSteps: failed.map((result) => result.id), artifact: 'build/parity/release-gate-results.json' }, null, 2)}\n`);

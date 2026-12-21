@@ -83,6 +83,26 @@ export function passesDependencyPolicy(report, commandExitCode, exceptionIntegri
     && Object.keys(report.advisories).length === 0;
 }
 
+// Preserve the remediation coordinates without logging raw registry responses,
+// vulnerability descriptions, arbitrary URLs, dependency paths, or commands.
+export function summarizeDependencyAdvisories(advisories) {
+  if (!advisories || typeof advisories !== 'object' || Array.isArray(advisories)) return [];
+  const safe = (value, pattern, max) =>
+    typeof value === 'string' && value.length <= max && pattern.test(value) ? value : null;
+  return Object.entries(advisories).slice(0, 100).map(([id, entry]) => ({
+    id: safe(id, /^(?:[0-9]{1,16}|GHSA-[a-z0-9-]{14})$/, 20),
+    package: safe(entry?.module_name, /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i, 214),
+    severity: safe(entry?.severity, /^(?:info|low|moderate|high|critical)$/, 10),
+    affected: safe(entry?.vulnerable_versions, /^[a-z0-9<>=~^*.| +_-]+$/i, 160),
+    patched: safe(entry?.patched_versions, /^[a-z0-9<>=~^*.| +_-]+$/i, 160),
+    ghsa: typeof entry?.github_advisory_id === 'string'
+      ? safe(entry.github_advisory_id, /^GHSA-[a-z0-9]{4}(?:-[a-z0-9]{4}){2}$/i, 19)
+      : typeof entry?.url === 'string'
+        ? (/^https:\/\/github\.com\/advisories\/(GHSA-[a-z0-9]{4}(?:-[a-z0-9]{4}){2})$/i.exec(entry.url)?.[1] ?? null)
+        : null,
+  }));
+}
+
 function auditDependencies() {
   const executable = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'corepack';
   const args = process.platform === 'win32'
@@ -116,6 +136,7 @@ function auditDependencies() {
     ignoredGhsas,
     exceptionIntegrity,
     unresolvedAdvisories,
+    advisoryDetails: summarizeDependencyAdvisories(report?.advisories),
     completeReport,
     pass: passesDependencyPolicy(report, result.status, exceptionIntegrity),
   };

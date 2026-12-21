@@ -99,6 +99,7 @@ jobs:
           path: |
             build/parity/**
             build/operatoros-release.json
+            build/phase39/security-scan.json
 
       - name: Upload Playwright reports, screenshots, traces, and videos
         if: always()

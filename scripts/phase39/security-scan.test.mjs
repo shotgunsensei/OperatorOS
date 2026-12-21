@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isCompleteDependencyAudit, passesDependencyPolicy, scanText } from './security-scan.mjs';
+import { isCompleteDependencyAudit, passesDependencyPolicy, scanText, summarizeDependencyAdvisories } from './security-scan.mjs';
 
 test('dependency scan fails closed for empty, malformed, or incomplete audit responses', () => {
   for (const report of [null, {}, { parseError: true }, { advisories: {} }, { metadata: { dependencies: 12, vulnerabilities: { high: 0 } }, advisories: {} }]) {
@@ -38,4 +38,20 @@ test('dependency policy rejects raw high counts even when an advisory is filtere
   assert.equal(passesDependencyPolicy(clean, 0, false), false);
   assert.equal(passesDependencyPolicy({ ...clean, advisories: { unresolved: {} } }, 0, true), false);
   assert.equal(passesDependencyPolicy({}, 0, true), false);
+});
+
+test('dependency audit retains only bounded remediation coordinates', () => {
+  const rows = summarizeDependencyAdvisories({
+    1253785: {
+      module_name: '@example/library', severity: 'high', vulnerable_versions: '>=1.0.0 <1.1.0',
+      patched_versions: '>=1.1.0', url: 'https://github.com/advisories/GHSA-1234-5678-9abc',
+      overview: 'Raw registry response is not a release artifact.', findings: [{paths: ['do not log']}],
+    },
+    bad_key: {module_name: 'https://example.invalid/package', severity: 'command', url: 'https://example.invalid/token', patched_versions: '1.1.0; command'},
+  });
+  assert.deepEqual(rows, [
+    {id: '1253785', package: '@example/library', severity: 'high', affected: '>=1.0.0 <1.1.0', patched: '>=1.1.0', ghsa: 'GHSA-1234-5678-9abc'},
+    {id: null, package: null, severity: null, affected: null, patched: null, ghsa: null},
+  ]);
+  assert.deepEqual(summarizeDependencyAdvisories(null), []);
 });
