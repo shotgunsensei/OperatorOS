@@ -85,7 +85,11 @@ def verify(path, zip_hash, commit, tree, base, head, migration_hash, database_ve
             if check_browser_reports:
                 _, receipts = read("parity/receipt-component-results.json")
                 _, visuals = read("parity/visual-contract-verification.json")
-                browser_checks = verify_browser_reports(receipts, visuals)
+                _, skip_audit = read("parity/playwright-skip-audit.json")
+                require(isinstance(skip_audit, dict) and type(skip_audit.get("schemaVersion")) is int
+                        and skip_audit["schemaVersion"] == 1 and skip_audit.get("skipped") == [],
+                        "Primary browser skip audit is not clean")
+                browser_checks = verify_browser_reports(receipts, visuals) | {"primarySkippedCases": 0}
     headers = subprocess.check_output(
         ["git", "--no-replace-objects", "cat-file", "-p", commit], text=True, encoding="utf-8"
     ).split("\n\n", 1)[0].splitlines()
@@ -146,7 +150,7 @@ def main():
     parser.add_argument("--native-manifest", type=Path,
                         help="independently reviewed JSON object containing ordered groups and case ids")
     parser.add_argument("--check-browser-reports", action="store_true",
-                        help="require all six first-pass component fixtures and 13 clean visual contracts")
+                        help="require a clean primary skip audit, six first-pass component fixtures and 13 visual contracts")
     args = parser.parse_args()
     try:
         print(json.dumps(verify(**vars(args)), sort_keys=True))
