@@ -56,7 +56,7 @@ export function registerChurchGivingReviewPilotRoutes(app:FastifyInstance,pilot?
     if(!body.success) return reply.code(400).send({error:'Confirm the anonymous numbered allocations in whole cents.'});
     try{
       const receipt=await prepareGivingPilotBatch(pilot.pool,who,body.data.requestId,body.data.allocations);
-      return receipt ? {receipt} : unavailable(reply);
+      return receipt ? {receipt:{...receipt,requestId:body.data.requestId}} : unavailable(reply);
     }catch{return pending(reply);}
   });
   app.get(batchPath,readOptions,async(request,reply)=>{

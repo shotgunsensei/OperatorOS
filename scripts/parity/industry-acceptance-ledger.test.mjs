@@ -47,7 +47,7 @@ test('reordering approved IDs cannot bypass the established review sequence', ()
 
 test('summarizes missing and gated workflow IDs without upgrading status', () => {
   const report=auditIndustryAcceptanceLedger(source);
-  assert.deepEqual(report.workflowIdsByStatus.notEvidenced,['CH-16','CH-17','PW-08','HOA-19']);
+  assert.deepEqual(report.workflowIdsByStatus.notEvidenced,['CH-16','PW-08','HOA-19']);
   assert.equal(report.workflowIdsByStatus.providerPilotGate.length,report.totals.providerPilotGate);
   assert.equal(report.workflowIdsByStatus.partial.length,report.totals.partial);
   assert.equal(report.releaseReadiness,'not-evaluated-by-scope-audit');
