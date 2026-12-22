@@ -12,6 +12,7 @@ const nonnegativeInteger = (value: unknown): value is number => typeof value ===
 const money = (cents: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100);
 const message = (error: unknown) => (error as Row)?.error || (error as Row)?.message || 'We could not complete that step. Your saved settings are still here.';
 type NumberSearch = { areaCode: string; numberType: 'local' | 'toll_free' };
+const areaCodeError = 'Enter a valid three-digit US area code starting with 2–9, or leave it blank.';
 type AvailableNumber = { phoneE164: string; locality?: string | null; region?: string | null };
 function exactNumberInventory(value: unknown, search: NumberSearch): AvailableNumber[] {
   const numbers = (value as Row | null)?.numbers;
@@ -54,6 +55,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const [step, setStep] = useState(1);
   const previousReadyStep = useRef<number | null>(null);
   const stepHeading = useRef<HTMLHeadingElement>(null);
+  const areaCodeInput = useRef<HTMLInputElement>(null);
   const [order, setOrder] = useState<Row | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState('');
@@ -144,13 +146,20 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   function editSearch(next: NumberSearch) {
     setSearch(next); clearInventory(); setError('');
   }
-  async function searchNumbers() {
-    clearInventory();
-    const requested = search;
-    const tenant = getActiveTenantId();
-    if (requested.numberType === 'local' && requested.areaCode && !/^\d{3}$/.test(requested.areaCode)) {
-      throw new Error('Enter a three-digit US area code or leave it blank.');
+  function submitNumberSearch(requested: NumberSearch) {
+    if (!canAdmin || lock.current) return;
+    if (requested.numberType === 'local' && requested.areaCode && !/^[2-9][0-9]{2}$/.test(requested.areaCode)) {
+      clearInventory();
+      setError(areaCodeError);
+      areaCodeInput.current?.focus();
+      return;
     }
+    setSearch(requested);
+    return run('Finding numbers', () => searchNumbers(requested));
+  }
+  async function searchNumbers(requested: NumberSearch) {
+    clearInventory();
+    const tenant = getActiveTenantId();
     try {
       const result = await api.commercialSearchNumbers({
         numberType: requested.numberType, areaCode: requested.numberType === 'local' ? requested.areaCode : undefined, country: 'US', limit: 8,
@@ -191,7 +200,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       <ol className={styles.steps}>{['Your business', 'Your number', 'Start answering'].map((label, index) => <li key={label} className={step === index + 1 ? styles.current : undefined} aria-current={step === index + 1 ? 'step' : undefined}>{index + 1}. {label}</li>)}</ol>
     </header>
     {!canAdmin && <p className={styles.notice}>An organization owner or administrator can set up phone service. You can review the saved setup.</p>}
-    {error && <div role="alert" className={styles.error}>{error}</div>}
+    {error && <div id={error === areaCodeError ? "callcommand-area-code-error" : undefined} role="alert" className={styles.error}>{error}</div>}
     {notice && <div role="status" className={styles.notice}>{notice}</div>}
     {!loaded ? <p role="status">Loading your saved setup…</p> : step === 1 ? <form className={styles.panel} onSubmit={e => { e.preventDefault(); void run('Saving your receptionist', saveReceptionist); }}>
       <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>1. Tell your receptionist about your business</h3>
@@ -208,14 +217,14 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     </form> : step === 2 ? <section className={styles.panel}>
       <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>2. Choose your business number</h3>
       <div className={styles.price}><strong>{amount === null ? 'Pricing unavailable' : amount === 0 ? 'Your first local number is included' : `${money(amount)} / month`}</strong><p className={styles.muted}>Additional local numbers: {prices ? money(prices.additionalLocalMonthlyCents) : 'unavailable'}/month each. Toll-free numbers: {prices ? money(prices.tollFreeMonthlyCents) : 'unavailable'}/month each. Your CallCommand subscription and call usage are separate.</p></div>
-      <form className={`${styles.search} ${styles.actions}`} onSubmit={e => { e.preventDefault(); void run('Finding numbers', searchNumbers); }}>
+      <form className={`${styles.search} ${styles.actions}`} noValidate onSubmit={e => { e.preventDefault(); void submitNumberSearch(search); }}>
         <label className={styles.field}>Number type<select value={search.numberType} disabled={!!busy} onChange={e => editSearch({ ...search, numberType: e.target.value === 'toll_free' ? 'toll_free' : 'local' })}><option value="local">US local number</option><option value="toll_free">US toll-free number</option></select></label>
-        <label className={styles.field}>Preferred area code<input inputMode="numeric" maxLength={3} pattern="[0-9]{3}|" value={search.areaCode} disabled={!!busy || search.numberType === 'toll_free'} placeholder="e.g. 910" onChange={e => editSearch({ ...search, areaCode: e.target.value.replace(/\D/g, '').slice(0,3) })}/></label>
+        <label className={styles.field}>Preferred area code<input ref={areaCodeInput} inputMode="numeric" maxLength={3} aria-invalid={error === areaCodeError || undefined} aria-describedby={error === areaCodeError ? "callcommand-area-code-error" : undefined} value={search.areaCode} disabled={!!busy || search.numberType === 'toll_free'} placeholder="e.g. 910" onChange={e => editSearch({ ...search, areaCode: e.target.value.replace(/\D/g, '').slice(0,3) })}/></label>
         <button className={styles.secondary} disabled={!canAdmin || !!busy}>{busy || 'Find numbers'}</button>
       </form>
       {emptySearch && search.numberType === 'local' && search.areaCode && (
-        <div className={styles.actions}><button type="button" className={styles.secondary} disabled={!!busy}
-          onClick={() => editSearch({ ...search, areaCode: '' })}>Clear area code to broaden search</button></div>
+        <div className={styles.actions}><button type="button" className={styles.secondary} disabled={!canAdmin || !!busy}
+          onClick={() => { stepHeading.current?.focus(); void submitNumberSearch({ numberType: 'local', areaCode: '' }); }}>Search all US local numbers</button></div>
       )}
       <ul className={styles.numbers}>{numbers.map(n => <li key={n.phoneE164} className={`${styles.number} ${selected?.phoneE164 === n.phoneE164 ? styles.selected : ''}`}><div><strong>{n.phoneE164}</strong><span className={styles.muted}>{[n.locality,n.region].filter(Boolean).join(', ') || 'US business number'}</span></div><button className={styles.secondary} disabled={!!busy} aria-pressed={selected?.phoneE164 === n.phoneE164} onClick={() => { setSelected(n); setApprovedQuote(null); selectionKey.current = `setup:${crypto.randomUUID()}`; }}>{selected?.phoneE164 === n.phoneE164 ? 'Selected' : 'Choose this number'}</button></li>)}</ul>
       {selected && amount === null && <p className={styles.notice}>Current number pricing is unavailable. Refresh the setup before approving a number. Nothing was purchased.</p>}
