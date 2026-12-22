@@ -26,6 +26,7 @@ function normalized(value:unknown):Line[] | null{
       (row.side!=='debit'&&row.side!=='credit')||!Number.isSafeInteger(row.cents)||row.cents<=0||row.cents>999_999_999)return null;
     all.push({accountId:row.accountId,side:row.side,cents:row.cents});
   }
+  if(all.filter(line=>line.side==='debit').length>4||all.filter(line=>line.side==='credit').length>4)return null;
   return all.sort((a,b)=>a.accountId<b.accountId?-1:a.accountId>b.accountId?1:0);
 }
 async function transaction<T>(pool:Pool,task:(db:PoolClient)=>Promise<T>){
