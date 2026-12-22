@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import { eq } from 'drizzle-orm';
+import { closeDatabasePool, databasePool, db } from '../src/db.js';
+import { signToken } from '../src/lib/auth.js';
+import { SESSION_COOKIE_NAME } from '../../../packages/auth/index.js';
+import { tenantModules, tenantUserModuleAccess, tenantUsers, users } from '../src/schema.js';
+import { registerChurchCareConsentRoutes } from '../src/routes/church-care-consent-routes.js';
+import { createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
+
+test('signed Church care consent is subject-only, reviewable by the assignee, and disabled by default', {
+  skip: process.env.CHURCH_CARE_SIGNED_FIXTURE !== '1' && 'Requires a fresh disposable signed pilot fixture.',
+}, async () => {
+  const url = new URL(databasePool.options.connectionString ?? '');
+  assert.ok(process.env.NODE_ENV === 'test' && url.protocol === 'postgresql:' &&
+    url.hostname === '127.0.0.1' && url.username === 'church_fixture' &&
+    url.pathname === '/operatoros_church_care_test');
+  const app = fastify();
+  const standard = fastify();
+  try {
+    await ensureSchemaReady();
+    await databasePool.query(await readFile(new URL('./fixtures/church-care-consent-schema.sql', import.meta.url), 'utf8'));
+    const [subject, worker, admin, outsider, noModule, viewer, platform] = await Promise.all(
+      Array.from({ length: 7 }, () => createTestUser()),
+    );
+    await db.update(users).set({ platformRole: 'super_admin' }).where(eq(users.id, platform.id));
+    const tenant = subject.currentTenantId;
+    const module = await createTestModule('church-ops');
+    await db.insert(tenantUsers).values([worker, admin, noModule, viewer, platform].map(user => ({
+      userId: user.id, tenantId: tenant, role: user === admin ? 'admin' as const : 'member' as const,
+    })));
+    await db.insert(tenantModules).values([tenant, outsider.currentTenantId].map(tenantId => ({
+      tenantId, moduleId: module.id, source: 'admin' as const, status: 'enabled' as const, allowAllMembers: false,
+    })));
+    await db.insert(tenantUserModuleAccess).values([subject, worker, admin, outsider, viewer, platform].map(user => ({
+      tenantId: user === outsider ? user.currentTenantId : tenant, userId: user.id, moduleId: module.id,
+      accessLevel: user === viewer ? 'viewer' as const : 'user' as const,
+    })));
+    const caseId = randomUUID();
+    const assignmentId = randomUUID();
+    const path = '/v1/modules/church-ops/industry-operations/private-care/' + caseId;
+    const token = (user: typeof subject) => signToken({
+      userId: user.id, email: user.email, role: user.role, tokenVersion: user.tokenVersion, sessionType: 'platform',
+    });
+    const headers = (user: typeof subject, tenantId: string) => ({
+      authorization: 'Bearer ' + token(user), 'x-tenant-id': tenantId,
+    });
+    await app.register(cookie);
+    registerChurchCareConsentRoutes(standard);
+    registerChurchCareConsentRoutes(app, { tenantId: tenant, pool: databasePool });
+    await app.ready();
+    await standard.ready();
+    const get = (user: typeof subject, tenantId = tenant) => app.inject({ url: path, headers: headers(user, tenantId) });
+    const post = (user: typeof subject, payload: object) => app.inject({
+      method: 'POST', url: path + '/consent', headers: headers(user, tenant), payload,
+    });
+    const grant = { caseVersion: 1, assignmentId, assignmentVersion: 1, requestId: randomUUID(), action: 'grant', confirmed: true };
+    const moduleRequest = (moduleId: string, tenantId: string, requestedTenantId?: string) => app.inject({
+      url: path,
+      cookies: { [SESSION_COOKIE_NAME]: signToken({
+        userId: worker.id, email: worker.email, role: worker.role, tokenVersion: worker.tokenVersion,
+        sessionType: 'module', tenantId, moduleId,
+      }) },
+      headers: requestedTenantId ? { 'x-tenant-id': requestedTenantId } : {},
+    });
+    const revoke = { ...grant, action: 'revoke', requestId: randomUUID() };
+    const status = async (input: PromiseLike<{statusCode: number; body: string; json: () => any}>, expected: number) => {
+      const reply = await input;
+      assert.equal(reply.statusCode, expected, reply.body);
+      return reply.json();
+    };
+    await databasePool.query(`insert into church_care_pilot.cases
+      (tenant_id,id,subject_id,version,retention_until,assignment_id,assignment_version,assignee_id,assigned_at,assignment_until)
+      values ($1,$2,$3,1,clock_timestamp()+interval '10 minutes',$4,1,$5,
+        clock_timestamp()-interval '1 minute',clock_timestamp()+interval '8 minutes')`,
+      [tenant, caseId, subject.id, assignmentId, worker.id]);
+
+    assert.equal(standard.hasRoute({ method: 'GET', url: '/v1/modules/church-ops/industry-operations/private-care/:caseId' }), false);
+    await status(app.inject({ url: path }), 401);
+    await status(get(outsider, outsider.currentTenantId), 404);
+    await status(get(outsider), 404);
+    await status(get(admin), 404);
+    await status(get(platform), 404);
+    await status(get(noModule), 403);
+    await status(get(worker), 404);
+    assert.deepEqual(await status(get(subject), 200), { access: 'subject' });
+    assert.equal((await get(subject)).headers['cache-control'], 'private, no-store');
+    await status(post(worker, grant), 404);
+    await status(post(admin, grant), 404);
+    await status(post(viewer, grant), 403);
+    await status(post(subject, { ...grant, confirmed: false }), 400);
+    await status(post(subject, { ...grant, subjectId: admin.id }), 400);
+    const recorded = await status(post(subject, grant), 200);
+    assert.equal(recorded.receipt.requestId, grant.requestId);
+    assert.deepEqual(await status(post(subject, grant), 200), recorded);
+    assert.deepEqual(await status(get(worker), 200), { access: 'assigned-care' });
+    assert.deepEqual(await status(moduleRequest('church-ops', tenant), 200), { access: 'assigned-care' });
+    await status(moduleRequest('tradeflowkit', tenant), 403);
+    await status(moduleRequest('church-ops', tenant, worker.currentTenantId), 403);
+    await status(post(worker, revoke), 404);
+    await status(post(subject, revoke), 200);
+    await status(get(worker), 404);
+    await status(moduleRequest('church-ops', tenant), 404);
+    await status(post(subject, grant), 404);
+    assert.equal((await databasePool.query('select count(*)::int as n from church_care_pilot.consent_events')).rows[0]?.n, 2);
+  } finally {
+    await app.close();
+    await standard.close();
+    await closeDatabasePool();
+  }
+});

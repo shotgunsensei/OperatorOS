@@ -1,0 +1,74 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Pool } from 'pg';
+import { z } from 'zod';
+import { churchCareAccess, recordChurchCareConsent } from '../lib/industry/church-care-consent-store.js';
+import { requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
+
+const slug = 'church-ops';
+const path = '/v1/modules/church-ops/industry-operations/private-care/:caseId';
+const uuid = z.string().uuid();
+const version = z.number().int().positive().max(2_147_483_647);
+const consentCommand = z.object({
+  caseVersion: version,
+  assignmentId: uuid,
+  assignmentVersion: version,
+  requestId: uuid,
+  action: z.enum(['grant', 'revoke']),
+  confirmed: z.literal(true),
+}).strict();
+
+type RequestContext = FastifyRequest & {
+  tenantContext?: TenantContext;
+  user?: { id: string; status: string; deletedAt?: Date | null };
+};
+type Pilot = { tenantId: string; pool: Pick<Pool, 'query' | 'connect'> };
+const unavailable = (reply: FastifyReply) => reply.code(404).send({ error: 'Private care record is unavailable.' });
+
+function pilotActor(request: FastifyRequest, tenantId: string) {
+  const { tenantContext, user } = request as RequestContext;
+  if (!tenantContext || tenantContext.tenantId !== tenantId || tenantContext.status !== 'active' ||
+    tenantContext.viaPlatformRole || !tenantContext.membershipRole || tenantContext.membershipRole === 'viewer' ||
+    !user || user.status !== 'active' || user.deletedAt) return null;
+  return { tenantId: tenantContext.tenantId, actorId: user.id, active: true };
+}
+
+// No production registration. An isolated operator must explicitly supply
+// one exact tenant and its pilot storage; there is no environment/default switch.
+export function registerChurchCareConsentRoutes(app: FastifyInstance, pilot?: Pilot) {
+  if (!pilot) return;
+  const tenantId = uuid.parse(pilot.tenantId);
+  const options = {
+    onRequest: async (_request: FastifyRequest, reply: FastifyReply) => {
+      reply.header('Cache-Control', 'private, no-store');
+    },
+    bodyLimit: 1024,
+  };
+  const moduleAccess = requireTenantModuleAccess(slug);
+  app.get(path, { ...options, preHandler: [moduleAccess] }, async (request, reply) => {
+    const actor = pilotActor(request, tenantId);
+    const keys = z.object({ caseId: uuid }).safeParse(request.params);
+    if (!actor || !keys.success) return unavailable(reply);
+    let access;
+    try {
+      access = await churchCareAccess(pilot.pool, { tenantId, caseId: keys.data.caseId }, actor);
+    } catch {
+      return reply.code(503).send({ error: 'Private care access could not be confirmed. Try again.' });
+    }
+    return access === 'withhold' ? unavailable(reply) : { access };
+  });
+  app.post(path + '/consent', { ...options, preHandler: [moduleAccess, requireTenantModuleWriteAccess] },
+    async (request, reply) => {
+      const actor = pilotActor(request, tenantId);
+      const keys = z.object({ caseId: uuid }).safeParse(request.params);
+      if (!actor || !keys.success) return unavailable(reply);
+      const input = consentCommand.safeParse(request.body);
+      if (!input.success) return reply.code(400).send({ error: 'Confirm the exact current sharing decision.' });
+      let receipt;
+      try {
+        receipt = await recordChurchCareConsent(pilot.pool, { tenantId, caseId: keys.data.caseId }, actor, input.data);
+      } catch {
+        return reply.code(503).send({ error: 'Sharing decision could not be confirmed. Retry the same request.' });
+      }
+      return receipt ? { receipt } : unavailable(reply);
+    });
+}
