@@ -10,13 +10,23 @@ CREATE TABLE church_care_pilot.cases (
   version integer NOT NULL CHECK (version > 0),
   status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','withdrawn','closed')),
   retention_until timestamptz NOT NULL,
-  assignment_id text NOT NULL,
-  assignment_version integer NOT NULL CHECK (assignment_version > 0),
-  assignee_id text NOT NULL CHECK (assignee_id <> subject_id),
-  assigned_at timestamptz NOT NULL,
-  assignment_until timestamptz NOT NULL CHECK (assignment_until > assigned_at),
+  intake_request_id text,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  assignment_id text,
+  assignment_version integer CHECK (assignment_version > 0),
+  assignee_id text CHECK (assignee_id <> subject_id),
+  assigned_at timestamptz,
+  assignment_until timestamptz CHECK (assignment_until > assigned_at),
   assignment_active boolean NOT NULL DEFAULT true,
-  PRIMARY KEY (tenant_id, id)
+  PRIMARY KEY (tenant_id, id),
+  UNIQUE (tenant_id, subject_id, intake_request_id),
+  CHECK (
+    (assignment_id IS NULL AND assignment_version IS NULL AND assignee_id IS NULL
+      AND assigned_at IS NULL AND assignment_until IS NULL AND NOT assignment_active)
+    OR
+    (assignment_id IS NOT NULL AND assignment_version IS NOT NULL AND assignee_id IS NOT NULL
+      AND assigned_at IS NOT NULL AND assignment_until IS NOT NULL)
+  )
 );
 
 CREATE TABLE church_care_pilot.consent_events (

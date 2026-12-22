@@ -41,9 +41,10 @@ test('signed Church care consent is subject-only, reviewable by the assignee, an
       tenantId: user === outsider ? user.currentTenantId : tenant, userId: user.id, moduleId: module.id,
       accessLevel: user === viewer ? 'viewer' as const : 'user' as const,
     })));
-    const caseId = randomUUID();
+    const entry = '/v1/modules/church-ops/industry-operations/private-care';
+    let caseId: string;
     const assignmentId = randomUUID();
-    const path = '/v1/modules/church-ops/industry-operations/private-care/' + caseId;
+    const path = () => entry + '/' + caseId;
     const token = (user: typeof subject) => signToken({
       userId: user.id, email: user.email, role: user.role, tokenVersion: user.tokenVersion, sessionType: 'platform',
     });
@@ -55,16 +56,16 @@ test('signed Church care consent is subject-only, reviewable by the assignee, an
     registerChurchCareConsentRoutes(app, { tenantId: tenant, pool: databasePool });
     await app.ready();
     await standard.ready();
-    const get = (user: typeof subject, tenantId = tenant) => app.inject({ url: path, headers: headers(user, tenantId) });
+    const get = (user: typeof subject, tenantId = tenant) => app.inject({ url: path(), headers: headers(user, tenantId) });
     const preview = (user: typeof subject, tenantId = tenant) => app.inject({
-      url: path + '/consent', headers: headers(user, tenantId),
+      url: path() + '/consent', headers: headers(user, tenantId),
     });
     const post = (user: typeof subject, payload: object) => app.inject({
-      method: 'POST', url: path + '/consent', headers: headers(user, tenant), payload,
+      method: 'POST', url: path() + '/consent', headers: headers(user, tenant), payload,
     });
     const grant = { caseVersion: 1, assignmentId, assignmentVersion: 1, expectedAssigneeId: worker.id, requestId: randomUUID(), action: 'grant', confirmed: true };
     const moduleRequest = (moduleId: string, tenantId: string, requestedTenantId?: string) => app.inject({
-      url: path,
+      url: path(),
       cookies: { [SESSION_COOKIE_NAME]: signToken({
         userId: worker.id, email: worker.email, role: worker.role, tokenVersion: worker.tokenVersion,
         sessionType: 'module', tenantId, moduleId,
@@ -77,14 +78,38 @@ test('signed Church care consent is subject-only, reviewable by the assignee, an
       assert.equal(reply.statusCode, expected, reply.body);
       return reply.json();
     };
-    await databasePool.query(`insert into church_care_pilot.cases
-      (tenant_id,id,subject_id,version,retention_until,assignment_id,assignment_version,assignee_id,assigned_at,assignment_until)
-      values ($1,$2,$3,1,clock_timestamp()+interval '10 minutes',$4,1,$5,
-        clock_timestamp()-interval '1 minute',clock_timestamp()+interval '8 minutes')`,
-      [tenant, caseId, subject.id, assignmentId, worker.id]);
+    const create = (user: typeof subject, payload: object, tenantId = tenant) => app.inject({
+      method: 'POST', url: entry, headers: headers(user, tenantId), payload,
+    });
+    const intake = { requestId: randomUUID(), confirmed: true };
+    assert.equal(standard.hasRoute({ method: 'POST', url: entry }), false);
+    await status(create(outsider, intake, outsider.currentTenantId), 404);
+    await status(create(viewer, intake), 403);
+    await status(create(subject, { ...intake, subjectId: worker.id }), 400);
+    await status(create(subject, { ...intake, note: 'Synthetic sensitive text' }), 400);
+    const attempts = await Promise.all([create(subject, intake), create(subject, intake)]);
+    assert.deepEqual(attempts.map(reply => reply.statusCode).sort(), [200, 201]);
+    for (const attempt of attempts) assert.equal(attempt.headers['cache-control'], 'private, no-store');
+    assert.deepEqual(attempts[0].json(), attempts[1].json());
+    const opened = attempts[0].json().receipt;
+    caseId = opened.caseId;
+    assert.equal(opened.requestId, intake.requestId);
+    assert.ok(Date.parse(opened.retentionUntil) > Date.now());
+    assert.deepEqual(await status(get(subject), 200), { access: 'subject' });
+    await status(get(worker), 404);
+    await status(preview(subject), 404);
+    await status(post(subject, grant), 404);
+    assert.equal((await databasePool.query('select count(*)::int as n from church_care_pilot.cases')).rows[0]?.n, 1);
+    assert.equal((await databasePool.query('select count(*)::int as n from church_care_pilot.consent_events')).rows[0]?.n, 0);
+    // Authorized coordinator assignment is a later slice. Seed only that
+    // transition here; the subject intake was created through the real route.
+    await databasePool.query(`update church_care_pilot.cases set assignment_id=$3,
+      assignment_version=1, assignee_id=$4, assigned_at=clock_timestamp()-interval '1 minute',
+      assignment_until=clock_timestamp()+interval '8 minutes', assignment_active=true
+      where tenant_id=$1 and id=$2`, [tenant, caseId, assignmentId, worker.id]);
 
     assert.equal(standard.hasRoute({ method: 'GET', url: '/v1/modules/church-ops/industry-operations/private-care/:caseId' }), false);
-    await status(app.inject({ url: path }), 401);
+    await status(app.inject({ url: path() }), 401);
     await status(get(outsider, outsider.currentTenantId), 404);
     await status(get(outsider), 404);
     await status(get(admin), 404);

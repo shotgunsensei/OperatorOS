@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { churchCareAccess, churchCareConsentPreview, recordChurchCareConsent } from '../lib/industry/church-care-consent-store.js';
+import { churchCareAccess, churchCareConsentPreview, openChurchCareIntake, recordChurchCareConsent } from '../lib/industry/church-care-consent-store.js';
 import { requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
 const slug = 'church-ops';
-const path = '/v1/modules/church-ops/industry-operations/private-care/:caseId';
+const entry = '/v1/modules/church-ops/industry-operations/private-care';
+const path = entry + '/:caseId';
 const uuid = z.string().uuid();
 const version = z.number().int().positive().max(2_147_483_647);
 const consentCommand = z.object({
@@ -45,6 +46,19 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pilot?: Pi
     bodyLimit: 1024,
   };
   const moduleAccess = requireTenantModuleAccess(slug);
+  app.post(entry, { ...options, preHandler: [moduleAccess, requireTenantModuleWriteAccess] }, async (request, reply) => {
+    const actor = pilotActor(request, tenantId);
+    if (!actor) return unavailable(reply);
+    const input = z.object({ requestId: uuid, confirmed: z.literal(true) }).strict().safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Confirm opening your own private care request.' });
+    let outcome;
+    try {
+      outcome = await openChurchCareIntake(pilot.pool, tenantId, actor, input.data.requestId);
+    } catch {
+      return reply.code(503).send({ error: 'Private request could not be confirmed. Retry the same request.' });
+    }
+    return outcome ? reply.code(outcome.created ? 201 : 200).send({ receipt: outcome.receipt }) : unavailable(reply);
+  });
   app.get(path, { ...options, preHandler: [moduleAccess] }, async (request, reply) => {
     const actor = pilotActor(request, tenantId);
     const keys = z.object({ caseId: uuid }).safeParse(request.params);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import { churchCareAudience } from './church-care-audience.js';
 
@@ -18,8 +19,8 @@ type ConsentRequest = {
 type Decision = { requestId: string; action: Action; recordedAt: string; expiresAt: string };
 type CaseRow = {
   subject_id: string; version: number; status: 'open' | 'withdrawn' | 'closed';
-  retention_until: Date; assignment_id: string; assignment_version: number;
-  assignee_id: string; assigned_at: Date; assignment_until: Date; assignment_active: boolean;
+  retention_until: Date; assignment_id: string | null; assignment_version: number | null;
+  assignee_id: string | null; assigned_at: Date | null; assignment_until: Date | null; assignment_active: boolean;
 };
 type EventRow = {
   request_id: string; action: Action; recorded_at: Date; expires_at: Date;
@@ -35,13 +36,34 @@ type PreviewRow = {
 type Query = Pick<PoolClient, 'query'>;
 const id = (value: unknown) => typeof value === 'string' && /^[\w-]{1,80}$/.test(value);
 const revision = (value: number) => Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
-const allowedActor = (scope: Scope, actor: Actor) => actor.active === true &&
-  scope.tenantId === actor.tenantId && [scope.tenantId, scope.caseId, actor.actorId].every(id);
+const validIdentity = (tenantId: string, actor: Actor) => actor.active === true &&
+  tenantId === actor.tenantId && [tenantId, actor.actorId].every(id);
+const allowedActor = (scope: Scope, actor: Actor) => validIdentity(scope.tenantId, actor) && id(scope.caseId);
 const row = async <T extends QueryResultRow>(db: Query, sql: string, values: unknown[]) =>
   (await db.query<T>(sql, values)).rows[0];
 
 const currentEventWhere = `e.tenant_id=c.tenant_id AND e.case_id=c.id AND e.case_version=c.version
   AND e.assignment_id=c.assignment_id AND e.assignment_version=c.assignment_version`;
+
+// A subject opens only their own opaque request. No assignment, content or
+// dispatch side effects. The seven-day access window is synthetic pilot policy,
+// not authorization to delete data or a production retention promise.
+export async function openChurchCareIntake(db: Query, tenantId: string, actor: Actor, requestId: string) {
+  if (!validIdentity(tenantId, actor) || !id(requestId)) return null;
+  type IntakeRow = { id: string; created_at: Date; retention_until: Date };
+  const key = [tenantId, actor.actorId, requestId];
+  const added = await row<IntakeRow>(db, `INSERT INTO church_care_pilot.cases
+    (tenant_id,subject_id,intake_request_id,id,version,created_at,retention_until,assignment_active)
+    VALUES ($1,$2,$3,$4,1,statement_timestamp(),statement_timestamp()+interval '168 hours',false)
+    ON CONFLICT (tenant_id,subject_id,intake_request_id) DO NOTHING
+    RETURNING id,created_at,retention_until`, [...key, randomUUID()]);
+  const intake = added ?? await row<IntakeRow>(db, `SELECT id,created_at,retention_until FROM church_care_pilot.cases
+    WHERE tenant_id=$1 AND subject_id=$2 AND intake_request_id=$3 AND status='open'
+      AND retention_until>statement_timestamp()`, key);
+  if (!intake) return null;
+  return { created: !!added, receipt: { caseId: intake.id, requestId,
+    openedAt: intake.created_at.toISOString(), retentionUntil: intake.retention_until.toISOString() } };
+}
 
 // Deliberately unregistered pilot storage. Read authority, never content.
 export async function churchCareAccess(db: Query, scope: Scope, actor: Actor): Promise<Audience> {
@@ -56,16 +78,20 @@ export async function churchCareAccess(db: Query, scope: Scope, actor: Actor): P
     ) d ON true
     WHERE c.tenant_id=$1 AND c.id=$2`, [scope.tenantId, scope.caseId]);
   if (!state) return 'withhold';
-  const assignment = { ...scope, caseVersion: state.version,
-    assignmentId: state.assignment_id, assignmentVersion: state.assignment_version, assigneeId: state.assignee_id };
+  const assignment = state.assignment_id && state.assignment_version && state.assignee_id &&
+    state.assigned_at && state.assignment_until ? {
+      ...scope, caseVersion: state.version, assignmentId: state.assignment_id,
+      assignmentVersion: state.assignment_version, assigneeId: state.assignee_id,
+      assignedAt: state.assigned_at.getTime(), expiresAt: state.assignment_until.getTime(),
+    } : null;
   const decision = state.decision;
   return churchCareAudience({
     ...scope, subjectId: state.subject_id, version: state.version, status: state.status,
     retentionUntil: state.retention_until.getTime(),
   }, actor, {
-    assignments: [{ ...assignment, assignedAt: state.assigned_at.getTime(), role: 'care_assignee',
-      status: state.assignment_active ? 'active' : 'revoked', expiresAt: state.assignment_until.getTime() }],
-    permissions: decision ? [{ ...assignment, assigneeId: decision.assignee_id, subjectId: decision.subject_id,
+    assignments: assignment ? [{ ...assignment, role: 'care_assignee',
+      status: state.assignment_active ? 'active' : 'revoked' }] : [],
+    permissions: assignment && decision ? [{ ...assignment, assigneeId: decision.assignee_id, subjectId: decision.subject_id,
       consentedBy: decision.subject_id, purpose: 'assigned_care_followup',
       status: decision.action === 'grant' ? 'granted' : 'revoked',
       recordedAt: decision.recorded_ms, expiresAt: decision.expires_ms }] : [],
@@ -138,7 +164,7 @@ async function recordLocked(db: Query, scope: Scope, actor: Actor, request: Cons
     WHERE tenant_id=$1 AND id=$2 AND subject_id=$3 FOR UPDATE`, [...key, actor.actorId]);
   if (!state || state.status !== 'open' || !state.assignment_active || state.version !== request.caseVersion ||
     state.assignment_id !== request.assignmentId || state.assignment_version !== request.assignmentVersion ||
-    state.assignee_id !== request.expectedAssigneeId) return null;
+    state.assignee_id !== request.expectedAssigneeId || !state.assigned_at || !state.assignment_until) return null;
 
   const now = (await row<{ at: Date }>(db, 'SELECT clock_timestamp() AS at', []))?.at;
   const expiresAt = new Date(Math.min(state.retention_until.getTime(), state.assignment_until.getTime()));
