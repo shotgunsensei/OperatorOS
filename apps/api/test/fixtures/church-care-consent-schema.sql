@@ -3,6 +3,16 @@
 CREATE SCHEMA church_care_pilot;
 REVOKE ALL ON SCHEMA church_care_pilot FROM PUBLIC;
 
+CREATE TABLE church_care_pilot.recipients (
+  tenant_id text NOT NULL,
+  id text NOT NULL,
+  recipient_id text NOT NULL,
+  active boolean NOT NULL DEFAULT true,
+  valid_until timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, id),
+  UNIQUE (tenant_id, recipient_id)
+);
+
 CREATE TABLE church_care_pilot.cases (
   tenant_id text NOT NULL,
   id text NOT NULL,
@@ -13,6 +23,8 @@ CREATE TABLE church_care_pilot.cases (
   intake_request_id text,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   assignment_id text,
+  assignment_roster_id text,
+  assignment_request_id text,
   assignment_version integer CHECK (assignment_version > 0),
   assignee_id text CHECK (assignee_id <> subject_id),
   assigned_at timestamptz,
@@ -20,6 +32,9 @@ CREATE TABLE church_care_pilot.cases (
   assignment_active boolean NOT NULL DEFAULT true,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, subject_id, intake_request_id),
+  FOREIGN KEY (tenant_id, assignment_roster_id) REFERENCES church_care_pilot.recipients(tenant_id, id),
+  CHECK ((assignment_roster_id IS NULL) = (assignment_request_id IS NULL)),
+  CHECK (assignment_roster_id IS NULL OR assignment_id IS NOT NULL),
   CHECK (
     (assignment_id IS NULL AND assignment_version IS NULL AND assignee_id IS NULL
       AND assigned_at IS NULL AND assignment_until IS NULL AND NOT assignment_active)

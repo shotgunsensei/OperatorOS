@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { churchCareAccess, churchCareConsentPreview, openChurchCareIntake, recordChurchCareConsent } from '../lib/industry/church-care-consent-store.js';
+import { churchCareAccess, churchCareConsentPreview, churchCareRecipientOptions, openChurchCareIntake, recordChurchCareConsent, selectChurchCareRecipient } from '../lib/industry/church-care-consent-store.js';
 import { requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
 const slug = 'church-ops';
@@ -70,6 +70,32 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pilot?: Pi
       return reply.code(503).send({ error: 'Private care access could not be confirmed. Try again.' });
     }
     return access === 'withhold' ? unavailable(reply) : { access };
+  });
+  app.get(path + '/recipients', { ...options, preHandler: [moduleAccess] }, async (request, reply) => {
+    const actor = pilotActor(request, tenantId);
+    const keys = z.object({ caseId: uuid }).safeParse(request.params);
+    if (!actor || !keys.success) return unavailable(reply);
+    try {
+      const recipients = await churchCareRecipientOptions(pilot.pool, { tenantId, caseId: keys.data.caseId }, actor);
+      return recipients ? { recipients } : unavailable(reply);
+    } catch {
+      return reply.code(503).send({ error: 'Care recipients could not be confirmed. Try again.' });
+    }
+  });
+  app.post(path + '/recipient', { ...options, preHandler: [moduleAccess, requireTenantModuleWriteAccess] }, async (request, reply) => {
+    const actor = pilotActor(request, tenantId);
+    const keys = z.object({ caseId: uuid }).safeParse(request.params);
+    if (!actor || !keys.success) return unavailable(reply);
+    const parsed = z.object({
+      caseVersion: version, rosterId: uuid, expectedAssigneeId: uuid, requestId: uuid, confirmed: z.literal(true),
+    }).strict().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Confirm the exact care recipient.' });
+    try {
+      const outcome = await selectChurchCareRecipient(pilot.pool, { tenantId, caseId: keys.data.caseId }, actor, parsed.data);
+      return outcome ? reply.code(outcome.created ? 201 : 200).send({ receipt: outcome.receipt }) : unavailable(reply);
+    } catch {
+      return reply.code(503).send({ error: 'Recipient selection could not be confirmed. Retry the same request.' });
+    }
   });
   app.get(path + '/consent', { ...options, preHandler: [moduleAccess] }, async (request, reply) => {
     const actor = pilotActor(request, tenantId);

@@ -20,18 +20,28 @@ type Decision = { requestId: string; action: Action; recordedAt: string; expires
 type CaseRow = {
   subject_id: string; version: number; status: 'open' | 'withdrawn' | 'closed';
   retention_until: Date; assignment_id: string | null; assignment_version: number | null;
+  assignment_roster_id: string | null;
   assignee_id: string | null; assigned_at: Date | null; assignment_until: Date | null; assignment_active: boolean;
 };
 type EventRow = {
   request_id: string; action: Action; recorded_at: Date; expires_at: Date;
   assignee_id: string; subject_id: string;
 };
-type Snapshot = CaseRow & { observed_at: Date; decision: {
+type Snapshot = CaseRow & { observed_at: Date; assignment_eligible: boolean; decision: {
   action: Action; subject_id: string; assignee_id: string; recorded_ms: number; expires_ms: number;
 } | null };
 type PreviewRow = {
   version: number; assignment_id: string; assignment_version: number; assignee_id: string;
   recipient_name: string; expires_at: Date; action: Action | null;
+};
+type RosterRow = {
+  version: number; roster_id: string | null; recipient_id: string | null; recipient_name: string | null;
+  available_until: Date | null;
+};
+type AssignmentRequest = { caseVersion: number; rosterId: string; expectedAssigneeId: string; requestId: string };
+type AssignmentRow = {
+  assignment_id: string; assignment_version: number; assignee_id: string;
+  assigned_at: Date; assignment_until: Date;
 };
 type Query = Pick<PoolClient, 'query'>;
 const id = (value: unknown) => typeof value === 'string' && /^[\w-]{1,80}$/.test(value);
@@ -42,6 +52,22 @@ const allowedActor = (scope: Scope, actor: Actor) => validIdentity(scope.tenantI
 const row = async <T extends QueryResultRow>(db: Query, sql: string, values: unknown[]) =>
   (await db.query<T>(sql, values)).rows[0];
 
+const activeRosterWhere = `r.active AND r.valid_until>statement_timestamp()
+  AND u.status='active' AND u.deleted_at IS NULL AND m.role IN ('owner','admin','member')`;
+const rosterJoins = `JOIN public.users u ON u.id::text=r.recipient_id
+  JOIN public.tenant_users m ON m.user_id=u.id AND m.tenant_id::text=r.tenant_id`;
+const assignedRosterWhere = `r.tenant_id=c.tenant_id AND r.id=c.assignment_roster_id AND r.recipient_id=c.assignee_id`;
+const assignedRosterAvailable = `(c.assignment_roster_id IS NULL OR EXISTS (
+  SELECT 1 FROM church_care_pilot.recipients r WHERE ${assignedRosterWhere} AND r.active
+    AND r.valid_until>statement_timestamp()
+))`;
+const assignedRosterActive = `(c.assignment_roster_id IS NULL OR EXISTS (
+  SELECT 1 FROM church_care_pilot.recipients r ${rosterJoins} WHERE ${assignedRosterWhere} AND ${activeRosterWhere}
+))`;
+const safeDisplayName = (name: string) => {
+  const value = name.trim();
+  return value && value.length <= 100 && !/[@\p{Cc}\p{Cf}]/u.test(value) ? value : null;
+};
 const currentEventWhere = `e.tenant_id=c.tenant_id AND e.case_id=c.id AND e.case_version=c.version
   AND e.assignment_id=c.assignment_id AND e.assignment_version=c.assignment_version`;
 
@@ -65,10 +91,64 @@ export async function openChurchCareIntake(db: Query, tenantId: string, actor: A
     openedAt: intake.created_at.toISOString(), retentionUntil: intake.retention_until.toISOString() } };
 }
 
+export async function churchCareRecipientOptions(db: Query, scope: Scope, actor: Actor) {
+  if (!allowedActor(scope, actor)) return null;
+  const { rows } = await db.query<RosterRow>(`SELECT c.version,o.*
+    FROM church_care_pilot.cases c
+    LEFT JOIN LATERAL (
+      SELECT r.id AS roster_id,r.recipient_id,u.name AS recipient_name,
+        least(r.valid_until,c.retention_until) AS available_until
+      FROM church_care_pilot.recipients r ${rosterJoins}
+      WHERE r.tenant_id=c.tenant_id AND r.recipient_id<>c.subject_id AND ${activeRosterWhere}
+      ORDER BY u.name,r.id LIMIT 30
+    ) o ON true
+    WHERE c.tenant_id=$1 AND c.id=$2 AND c.subject_id=$3 AND c.status='open'
+      AND c.assignment_id IS NULL AND c.retention_until>statement_timestamp()`,
+    [scope.tenantId, scope.caseId, actor.actorId]);
+  if (!rows.length) return null;
+  return rows.flatMap(row => {
+    const displayName = row.recipient_name && safeDisplayName(row.recipient_name);
+    return row.roster_id && row.recipient_id && displayName && row.available_until ? [{
+      rosterId: row.roster_id, recipientId: row.recipient_id, displayName,
+      caseVersion: row.version, availableUntil: row.available_until.toISOString(),
+    }] : [];
+  });
+}
+
+// Assign one reviewed recipient without granting access. The row predicate
+// prevents a second appointment even when requests race on different recipients.
+export async function selectChurchCareRecipient(db: Query, scope: Scope, actor: Actor, input: AssignmentRequest) {
+  if (!allowedActor(scope, actor) || !revision(input.caseVersion) ||
+    ![input.rosterId, input.expectedAssigneeId, input.requestId].every(id)) return null;
+  const key = [scope.tenantId, scope.caseId, actor.actorId, input.caseVersion,
+    input.rosterId, input.expectedAssigneeId, input.requestId];
+  const selected = await row<AssignmentRow>(db, `UPDATE church_care_pilot.cases c SET
+      assignment_id=$8,assignment_version=1,assignment_roster_id=r.id,assignment_request_id=$7,
+      assignee_id=r.recipient_id,assigned_at=statement_timestamp(),
+      assignment_until=least(c.retention_until,r.valid_until),assignment_active=true
+    FROM church_care_pilot.recipients r ${rosterJoins}
+    WHERE c.tenant_id=$1 AND c.id=$2 AND c.subject_id=$3 AND c.version=$4
+      AND c.status='open' AND c.assignment_id IS NULL AND c.retention_until>statement_timestamp()
+      AND r.tenant_id=c.tenant_id AND r.id=$5 AND r.recipient_id=$6 AND r.recipient_id<>c.subject_id
+      AND ${activeRosterWhere} AND char_length(trim(u.name)) BETWEEN 1 AND 100 AND u.name !~ '[@[:cntrl:]]'
+    RETURNING c.assignment_id,c.assignment_version,c.assignee_id,c.assigned_at,c.assignment_until`, [...key, randomUUID()]);
+  const saved = selected ?? await row<AssignmentRow>(db, `SELECT assignment_id,assignment_version,assignee_id,
+      assigned_at,assignment_until FROM church_care_pilot.cases c
+    WHERE c.tenant_id=$1 AND c.id=$2 AND c.subject_id=$3 AND c.version=$4
+      AND c.assignment_roster_id=$5 AND c.assignee_id=$6 AND c.assignment_request_id=$7
+      AND c.status='open' AND c.assignment_active AND c.assignment_until>statement_timestamp()
+      AND c.retention_until>statement_timestamp() AND ${assignedRosterActive}`, key);
+  if (!saved) return null;
+  return { created: !!selected, receipt: {
+    requestId: input.requestId, assignmentId: saved.assignment_id, assignmentVersion: saved.assignment_version,
+    recipientId: saved.assignee_id, selectedAt: saved.assigned_at.toISOString(), expiresAt: saved.assignment_until.toISOString(),
+  } };
+}
+
 // Deliberately unregistered pilot storage. Read authority, never content.
 export async function churchCareAccess(db: Query, scope: Scope, actor: Actor): Promise<Audience> {
   if (!allowedActor(scope, actor)) return 'withhold';
-  const state = await row<Snapshot>(db, `SELECT c.*, clock_timestamp() observed_at, d.decision
+  const state = await row<Snapshot>(db, `SELECT c.*, clock_timestamp() observed_at, d.decision, ${assignedRosterAvailable} AS assignment_eligible
     FROM church_care_pilot.cases c
     LEFT JOIN LATERAL (
       SELECT json_build_object('action',e.action,'subject_id',e.subject_id,'assignee_id',e.assignee_id,
@@ -90,7 +170,7 @@ export async function churchCareAccess(db: Query, scope: Scope, actor: Actor): P
     retentionUntil: state.retention_until.getTime(),
   }, actor, {
     assignments: assignment ? [{ ...assignment, role: 'care_assignee',
-      status: state.assignment_active ? 'active' : 'revoked' }] : [],
+      status: state.assignment_active && state.assignment_eligible ? 'active' : 'revoked' }] : [],
     permissions: assignment && decision ? [{ ...assignment, assigneeId: decision.assignee_id, subjectId: decision.subject_id,
       consentedBy: decision.subject_id, purpose: 'assigned_care_followup',
       status: decision.action === 'grant' ? 'granted' : 'revoked',
@@ -114,14 +194,14 @@ export async function churchCareConsentPreview(db: Query, scope: Scope, actor: A
       FROM church_care_pilot.consent_events e WHERE ${currentEventWhere} ORDER BY e.ordinal DESC LIMIT 1
     ) d ON true
     WHERE c.tenant_id=$1 AND c.id=$2 AND c.subject_id=$3 AND c.status='open' AND c.assignment_active
-      AND c.assigned_at<=statement_timestamp()
+      AND c.assigned_at<=statement_timestamp() AND ${assignedRosterActive}
       AND least(c.retention_until,c.assignment_until,coalesce(d.expires_at,c.assignment_until))>statement_timestamp()
       AND (d.action IS NULL OR (d.subject_id=c.subject_id AND d.assignee_id=c.assignee_id
         AND d.recorded_at>=c.assigned_at AND d.recorded_at<=statement_timestamp()))`,
     [scope.tenantId, scope.caseId, actor.actorId]);
   if (!preview) return null;
-  const recipientDisplayName = preview.recipient_name.trim();
-  if (!recipientDisplayName || recipientDisplayName.length > 100 || /[@\p{Cc}\p{Cf}]/u.test(recipientDisplayName)) return null;
+  const recipientDisplayName = safeDisplayName(preview.recipient_name);
+  if (!recipientDisplayName) return null;
   return {
     caseVersion: preview.version,
     assignmentId: preview.assignment_id,
@@ -166,6 +246,12 @@ async function recordLocked(db: Query, scope: Scope, actor: Actor, request: Cons
     state.assignment_id !== request.assignmentId || state.assignment_version !== request.assignmentVersion ||
     state.assignee_id !== request.expectedAssigneeId || !state.assigned_at || !state.assignment_until) return null;
 
+  // A cancelled roster offer immediately withholds staff reads and new
+  // grants. The subject can still sign an explicit revocation.
+  if (request.action === 'grant' && state.assignment_roster_id && !await row(db, `SELECT 1
+    FROM church_care_pilot.recipients r ${rosterJoins} WHERE r.tenant_id=$1 AND r.id=$2
+      AND r.recipient_id=$3 AND ${activeRosterWhere} FOR SHARE OF r,u,m`,
+    [scope.tenantId, state.assignment_roster_id, state.assignee_id])) return null;
   const now = (await row<{ at: Date }>(db, 'SELECT clock_timestamp() AS at', []))?.at;
   const expiresAt = new Date(Math.min(state.retention_until.getTime(), state.assignment_until.getTime()));
   if (!now || now < state.assigned_at || now >= expiresAt) return null;
