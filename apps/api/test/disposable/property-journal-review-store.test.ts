@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {Pool} from 'pg';
-import {savePropertyJournalProposal,recordPropertyJournalReview,readPropertyJournalReview} from '../src/lib/industry/property-journal-review-pilot.js';
+import {savePropertyJournalProposal,recordPropertyJournalReview,readPropertyJournalReview} from '../../src/lib/industry/property-journal-review-pilot.js';
 
 const url=process.env.HOA_JOURNAL_FIXTURE_DATABASE_URL;
 test('one split journal is independently reviewed without posting and reopens as historical if its exact source changes',{skip:!url},async()=>{
@@ -14,7 +14,7 @@ test('one split journal is independently reviewed without posting and reopens as
   assert.equal(target.pathname,'/operatoros_hoa_journal_test');
   const db=new Pool({connectionString:url});
   try{
-    await db.query(await readFile(new URL('./fixtures/property-journal-review-pilot.sql',import.meta.url),'utf8'));
+    await db.query(await readFile(new URL('../fixtures/property-journal-review-pilot.sql',import.meta.url),'utf8'));
     await db.query(`INSERT INTO property_journal_pilot.members(tenant_id,user_id,role) VALUES
       ('a','prep','preparer'),('a','review','reviewer'),('a','other','reviewer'),('b','review','reviewer')`);
     const packetId=randomUUID(),staleId=randomUUID();

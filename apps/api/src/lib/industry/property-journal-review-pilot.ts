@@ -98,3 +98,16 @@ export async function readPropertyJournalReview(db:Pool,actor:Actor,proposalId:s
       (m.role='reviewer' AND m.user_id=r.reviewed_by))`,[actor.tenantId,proposalId,actor.actorId]);
   return row?receipt(row):null;
 }
+
+// A reviewer sees only exact current, not-yet-reviewed immutable proposals.
+export async function previewPropertyJournalProposal(db:Pool,actor:Actor,proposalId:string){
+  if(!id(actor.tenantId)||!id(actor.actorId)||!uuid(proposalId))return null;
+  const {rows:[row]}=await db.query<Proposal&Evidence>(`SELECT p.*,e.fund_id,e.period_id,e.chart_version
+    FROM ${ns}.proposals p JOIN ${ns}.evidence e USING(tenant_id,packet_id,revision)
+    JOIN ${ns}.members m ON m.tenant_id=p.tenant_id AND m.user_id=$3 AND m.role='reviewer' AND m.active
+    WHERE p.tenant_id=$1 AND p.proposal_id=$2 AND e.current AND p.prepared_by<>m.user_id AND
+      NOT EXISTS (SELECT 1 FROM ${ns}.reviews r WHERE r.tenant_id=p.tenant_id AND r.proposal_id=p.proposal_id)`,
+    [actor.tenantId,proposalId,actor.actorId]);
+  return row ? {proposalId:row.proposal_id,packetId:row.packet_id,revision:row.revision,fundId:row.fund_id,
+    periodId:row.period_id,chartVersion:row.chart_version,lines:row.lines,balancedCents:row.balanced_cents} : null;
+}
