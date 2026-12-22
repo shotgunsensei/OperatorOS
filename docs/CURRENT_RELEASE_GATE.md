@@ -49,3 +49,14 @@ is retained for evidence, not as an instruction or a current baseline.
    build, timestamp and DB; smoke the intended signed workflows and record the
    outcome separately from the GitHub result. Test release is not commercial
    acceptance.
+
+### Required API fixtures and fail-fast runs
+
+A failed required API gate (including missing, skipped, cancelled, or todo
+tests) stops the release run before apply/reapply, production build, or browser
+checks. The report records the failed step and checks not run; it cannot
+qualify a release. A passing candidate still runs all 14 checks in order.
+For an isolated pilot, provision and run its disposable fixtures explicitly
+before asking for full release verification. Do not fold a fixture-dependent
+test into the mandatory API glob unless its fixture can run in hosted CI.
+Use the individual targeted commands when diagnosing multiple failures.
