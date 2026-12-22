@@ -116,3 +116,16 @@ export async function readGivingPilotReview(db:Pool,actor:Actor,batchId:string){
     [actor.tenantId,batchId,actor.actorId]);
   return row ? receipt(actor.tenantId,row,row) : null;
 }
+
+// The reviewer confirms the exact immutable batch without seeing the values
+// they're supposed to count independently.
+export async function previewGivingPilotBatch(db:Pool,actor:Actor,batchId:string){
+  if(!validActor(actor) || !uuid(batchId)) return null;
+  const {rows:[row]}=await db.query<{batch_id:string; fund_count:number}>(`SELECT b.batch_id,
+    jsonb_array_length(b.allocations) AS fund_count FROM ${table}.batches b
+    JOIN ${table}.members m ON m.tenant_id=b.tenant_id AND m.user_id=$3
+    WHERE b.tenant_id=$1 AND b.batch_id=$2 AND b.prepared_by<>$3 AND m.role='reviewer' AND m.active
+      AND NOT EXISTS (SELECT 1 FROM ${table}.reviews r WHERE r.tenant_id=b.tenant_id AND r.batch_id=b.batch_id)`,
+    [actor.tenantId,batchId,actor.actorId]);
+  return row ? {batchId:row.batch_id,version:1 as const,fundCount:row.fund_count} : null;
+}
