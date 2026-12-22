@@ -13,9 +13,9 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | Consignment | 2 | 15 | 0 | 1 | 18 |
 | Church Ops | 0 | 13 | 2 | 3 | 18 |
 | Permit & Warranty | 1 | 15 | 1 | 1 | 18 |
-| HOA & Small Property | 0 | 16 | 1 | 2 | 19 |
+| HOA & Small Property | 0 | 17 | 0 | 2 | 19 |
 | Pet Service Business Manager | 1 | 13 | 0 | 4 | 18 |
-| **Total** | 6 | 86 | 4 | 12 | 108 |
+| **Total** | 6 | 87 | 3 | 12 | 108 |
 
 ## Food Truck Ops
 
@@ -130,7 +130,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | HOA-16 | Private document versions and role-aware signed downloads or approved records request releases. | **Partial**. Private internal policy index retains superseded version evidence. Exact-version request history is scoped to the originating manager and assigned officer. The assigned officer can start or continue private preparation from a queue; opening or changing that request rechecks its frozen document revision and digest and never substitutes a newer copy. The requester or current assigned officer can download a redacted receipt for an exact internal closure; it contains no document, reference, note, or recipient data. No uploaded documents, signed document downloads, outside release or delivery. |
 | HOA-17 | Eligibility-frozen nonbinding polling first; binding elections only with approved bylaws/jurisdiction rules and audit. | **Partial**. Flagged-off by default. An eligible staff officer can freeze a nonbinding choice poll; one response per eligible officer and only group-safe aggregates after closing. Advisory creation, response and closure confirm only the same poll after a fresh read. After an acknowledged save with an unconfirmed read, the officer can check again without repeating the write. This does not expose individual responses. No binding, anonymous, proxy or weighted election. |
 | HOA-18 | Targeted notices/events with preferences, approvals, delivery logs and acknowledgement distinct from legal service. | **Provider/pilot gate**. No approved sends or delivery acknowledgement proof. |
-| HOA-19 | Verified double-entry HOA ledger with operating/reserve funds and chart, adjusting entries, trial balance, balance sheet and income/expense report. Close and reconcile against bookkeeper-approved policy before promising accounting replacement. | **Not evidenced**. No bookkeeper-verified double entry or statements; no accounting replacement claim. An exact current, independently reviewed evidence packet can open a local same-fund debit/credit worksheet. Both sides are manually entered, with up to four distinct account lines per side for a split expense. It totals positive exact USD cents and rejects mixed funds, repeated accounts or imbalance. Nothing persists or posts, and verified evidence amounts never populate the worksheet. |
+| HOA-19 | Verified double-entry HOA ledger with operating/reserve funds and chart, adjusting entries, trial balance, balance sheet and income/expense report. Close and reconcile against bookkeeper-approved policy before promising accounting replacement. | **Partial**. A synthetic isolated pilot saves a balanced operating/reserve proposal against one exact evidence revision, chart and period. Signed 390px preparer and desktop reviewer tested independent review, identical retry after a lost response, and historical reopening after evidence changed. No ledger posting, opening balances, statements, reconciled close, or bookkeeper approval. The existing browser-only flow uses a current independently reviewed evidence packet that can open a local same-fund debit/credit worksheet. Both sides are manually entered, with up to four distinct account lines per side for a split expense. It totals positive exact USD cents and rejects mixed funds, repeated accounts or imbalance. That local worksheet does not save or post anything, and verified evidence amounts never populate it. |
 
 ## Pet Service Business Manager
 
