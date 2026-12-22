@@ -1,7 +1,9 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {commandConstructionCorrection,CorrectionError,listConstructionCorrections,listCorrectionTeam} from '../lib/industry/construction-correction-store.js';
+import {commandConstructionCorrection,CorrectionError,getConstructionCorrectionFile,listConstructionCorrections,listCorrectionTeam,stageConstructionCorrectionFile} from '../lib/industry/construction-correction-store.js';
+
+import {parsePrivateCorrectionFile,privateCorrectionFileBodyLimit,PrivateCorrectionFileInputError} from '../lib/industry/construction-private-correction-file.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/inspection-corrections';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
@@ -9,12 +11,13 @@ const project=z.object({projectId:uuid}).strict();
 const change=project.extend({id:uuid});
 const assign=z.object({action:z.literal('assign'),failureId:uuid,assigneeId:uuid,instructions:z.string().trim().min(1).max(750)}).strict();
 const version=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const privateFileSelection=z.object({id:uuid,attachmentVersion:version.max(2_147_483_647),sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 const update=z.discriminatedUnion('action',[
   z.object({action:z.literal('reassign'),requestId:uuid,expectedVersion:version,expectedAssigneeId:uuid,
     assigneeId:uuid,reason:z.string().trim().min(6).max(200)}).strict(),
   z.object({action:z.literal('return'),requestId:uuid,expectedVersion:version,expectedEvidenceId:uuid,expectedEvidenceVersion:version,
     reason:z.string().trim().min(6).max(400)}).strict(),
-  z.object({action:z.literal('submit'),expectedVersion:version,evidenceId:uuid}).strict(),
+  z.object({action:z.literal('submit'),expectedVersion:version,evidenceId:uuid,privateFile:privateFileSelection.optional()}).strict(),
   z.object({action:z.literal('verify'),expectedVersion:version,reinspectionId:uuid}).strict(),
 ]);
 function failure(reply:FastifyReply,error:unknown) {
@@ -22,22 +25,67 @@ function failure(reply:FastifyReply,error:unknown) {
   return reply.code(error.status).send({code:'INSPECTION_CORRECTION_REJECTED',error:error.message});
 }
 const query=z.object({}).strict();
+const filePath=change.extend({fileId:uuid});
+const proofQuery=z.object({
+  revision:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(z.number().max(2_147_483_647)),
+  sha256:z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+const downloadNames:Readonly<Record<string,string>>={
+  'application/pdf':'inspection-proof.pdf','image/png':'inspection-proof.png','image/jpeg':'inspection-proof.jpg',
+};
 const bad=(reply:FastifyReply)=>reply.code(400).send({code:'INSPECTION_CORRECTION_INVALID',error:'Check the correction request.'});
 const onRequest=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 
-export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean) {
+export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean,
+  options:{privateFilePilotTenantId?:string}={}) {
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
   const write=[...read,requireTenantModuleWriteAccess];
+  const pilot=uuid.safeParse(options.privateFilePilotTenantId);
+  const privateFilesAvailable=(tenantId:string)=>pilot.success&&pilot.data===tenantId;
+  const unavailable=(reply:FastifyReply)=>reply.code(404).send({code:'PRIVATE_FILE_UNAVAILABLE',error:'Current private proof file not available.'});
   const scope=(r:FastifyRequest,projectId:string)=>{
     const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string}};
     return {tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(r),projectId};
   };
+  // Register nowhere by default; a disposable pilot can name one exact tenant.
+  if(pilot.success){
+    const privateFile=base+'/:id/private-files';
+    app.post(privateFile,{onRequest,preHandler:write,bodyLimit:privateCorrectionFileBodyLimit},async(r,reply)=>{
+      const p=change.safeParse(r.params);
+      if(!p.success||!query.safeParse(r.query).success)return bad(reply);
+      try{
+        const audience=scope(r,p.data.projectId);
+        if(!privateFilesAvailable(audience.tenantId))return unavailable(reply);
+        const result=await stageConstructionCorrectionFile(audience,p.data.id,parsePrivateCorrectionFile(r.body));
+        return reply.code(result.duplicate?200:201).send(result);
+      }catch(err){
+        if(err instanceof PrivateCorrectionFileInputError)return reply.code(400).send({code:'PRIVATE_FILE_INPUT_INVALID',error:err.message});
+        return failure(reply,err);
+      }
+    });
+    for(const mode of ['status','download'] as const){
+      app.get(privateFile+'/:fileId/'+mode,{onRequest,preHandler:write},async(r,reply)=>{
+        const p=filePath.safeParse(r.params),q=proofQuery.safeParse(r.query);
+        if(!p.success||!q.success)return bad(reply);
+        try{
+          const audience=scope(r,p.data.projectId);
+          if(!privateFilesAvailable(audience.tenantId))return unavailable(reply);
+          const result=await getConstructionCorrectionFile(audience,p.data.id,q.data.revision,p.data.fileId,q.data.sha256,mode==='status');
+          if(mode==='status')return reply.send({file:result.file});
+          const name=downloadNames[result.file.mimeType];
+          if(!result.content||!name)return unavailable(reply);
+          return reply.type(result.file.mimeType).header('Content-Disposition',`attachment; filename="${name}"`)
+            .header('X-Content-Type-Options','nosniff').send(result.content);
+        }catch(err){return failure(reply,err);}
+      });
+    }
+  }
   app.get(base,{onRequest,preHandler:read},async(r,reply)=>{
     const p=project.safeParse(r.params);
     if(!p.success||!query.safeParse(r.query).success)return bad(reply);
     try{
       const audience=scope(r,p.data.projectId);
-      return reply.send({records:await listConstructionCorrections(audience),capabilities:{manager:audience.manager}});
+      return reply.send({records:await listConstructionCorrections(audience),capabilities:{manager:audience.manager,...(privateFilesAvailable(audience.tenantId)?{privateFiles:true}:{})}});
     }
     catch(err){return failure(reply,err);}
   });
@@ -56,7 +104,9 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
   app.patch(base+'/:id',{onRequest,preHandler:write,bodyLimit:1024},async(r,reply)=>{
     const p=change.safeParse(r.params),b=update.safeParse(r.body);
     if(!p.success||!b.success||!query.safeParse(r.query).success)return bad(reply);
-    try{return reply.send({record:await commandConstructionCorrection(scope(r,p.data.projectId),p.data.id,b.data)});}
+    const audience=scope(r,p.data.projectId);
+    if(b.data.action==='submit'&&b.data.privateFile&&!privateFilesAvailable(audience.tenantId))return bad(reply);
+    try{return reply.send({record:await commandConstructionCorrection(audience,p.data.id,b.data)});}
     catch(err){return failure(reply,err);}
   });
 }
