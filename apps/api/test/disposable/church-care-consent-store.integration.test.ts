@@ -2,11 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { Pool } from 'pg';
-import { churchCareAccess, recordChurchCareConsent } from '../src/lib/industry/church-care-consent-store.ts';
+import { churchCareAccess, recordChurchCareConsent } from '../../src/lib/industry/church-care-consent-store.ts';
 
-test('CH-16 subject grant and revocation survive reconnect; replacement and replay never reshare', {
-  skip: !process.env.CHURCH_CARE_FIXTURE_DATABASE_URL && 'Requires an explicitly provisioned disposable PostgreSQL instance.',
-}, async () => {
+test('CH-16 subject grant and revocation survive reconnect; replacement and replay never reshare', async () => {
   const raw = process.env.CHURCH_CARE_FIXTURE_DATABASE_URL;
   const url = raw ? new URL(raw) : null;
   assert.ok(process.env.NODE_ENV === 'test' && url?.protocol === 'postgresql:' &&
@@ -19,7 +17,7 @@ test('CH-16 subject grant and revocation survive reconnect; replacement and repl
   const worker = { ...subject, actorId: 'test-care-worker' };
   const grant = { caseVersion: 1, assignmentId: 'test-assignment', assignmentVersion: 1, expectedAssigneeId: worker.actorId, requestId: 'test-grant-one', action: 'grant' } as const;
   try {
-    await pool.query(await readFile(new URL('./fixtures/church-care-consent-schema.sql', import.meta.url), 'utf8'));
+    await pool.query(await readFile(new URL('../fixtures/church-care-consent-schema.sql', import.meta.url), 'utf8'));
     await pool.query(`insert into church_care_pilot.cases
       (tenant_id,id,subject_id,version,retention_until,assignment_id,assignment_version,assignee_id,assigned_at,assignment_until)
       values ($1,$2,$3,1,clock_timestamp()+interval '10 minutes','test-assignment',1,$4,

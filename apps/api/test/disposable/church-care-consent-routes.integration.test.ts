@@ -5,25 +5,23 @@ import test from 'node:test';
 import fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import { eq } from 'drizzle-orm';
-import { closeDatabasePool, databasePool, db } from '../src/db.js';
-import { signToken } from '../src/lib/auth.js';
-import { SESSION_COOKIE_NAME } from '../../../packages/auth/index.js';
-import { tenantModules, tenantUserModuleAccess, tenantUsers, users } from '../src/schema.js';
-import { registerChurchCareConsentRoutes } from '../src/routes/church-care-consent-routes.js';
-import { createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
+import { closeDatabasePool, databasePool, db } from '../../src/db.js';
+import { signToken } from '../../src/lib/auth.js';
+import { SESSION_COOKIE_NAME } from '../../../../packages/auth/index.js';
+import { tenantModules, tenantUserModuleAccess, tenantUsers, users } from '../../src/schema.js';
+import { registerChurchCareConsentRoutes } from '../../src/routes/church-care-consent-routes.js';
+import { createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
-test('signed Church care consent is subject-only, reviewable by the assignee, and disabled by default', {
-  skip: process.env.CHURCH_CARE_SIGNED_FIXTURE !== '1' && 'Requires a fresh disposable signed pilot fixture.',
-}, async () => {
+test('signed Church care consent is subject-only, reviewable by the assignee, and disabled by default', async () => {
   const url = new URL(databasePool.options.connectionString ?? '');
-  assert.ok(process.env.NODE_ENV === 'test' && url.protocol === 'postgresql:' &&
+  assert.ok(process.env.NODE_ENV === 'test' && process.env.CHURCH_CARE_SIGNED_FIXTURE === '1' && url.protocol === 'postgresql:' &&
     url.hostname === '127.0.0.1' && url.username === 'church_fixture' &&
     url.pathname === '/operatoros_church_care_test');
   const app = fastify();
   const standard = fastify();
   try {
     await ensureSchemaReady();
-    await databasePool.query(await readFile(new URL('./fixtures/church-care-consent-schema.sql', import.meta.url), 'utf8'));
+    await databasePool.query(await readFile(new URL('../fixtures/church-care-consent-schema.sql', import.meta.url), 'utf8'));
     const [subject, worker, admin, outsider, noModule, viewer, platform] = await Promise.all(
       Array.from({ length: 7 }, () => createTestUser()),
     );
