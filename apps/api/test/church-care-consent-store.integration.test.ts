@@ -17,7 +17,7 @@ test('CH-16 subject grant and revocation survive reconnect; replacement and repl
   const scope = { tenantId: 'test-church', caseId: 'test-case' };
   const subject = { tenantId: scope.tenantId, actorId: 'test-subject', active: true };
   const worker = { ...subject, actorId: 'test-care-worker' };
-  const grant = { caseVersion: 1, assignmentId: 'test-assignment', assignmentVersion: 1, requestId: 'test-grant-one', action: 'grant' } as const;
+  const grant = { caseVersion: 1, assignmentId: 'test-assignment', assignmentVersion: 1, expectedAssigneeId: worker.actorId, requestId: 'test-grant-one', action: 'grant' } as const;
   try {
     await pool.query(await readFile(new URL('./fixtures/church-care-consent-schema.sql', import.meta.url), 'utf8'));
     await pool.query(`insert into church_care_pilot.cases

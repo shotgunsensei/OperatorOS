@@ -29,6 +29,7 @@ test('signed Church care consent is subject-only, reviewable by the assignee, an
     );
     await db.update(users).set({ platformRole: 'super_admin' }).where(eq(users.id, platform.id));
     const tenant = subject.currentTenantId;
+    await db.update(users).set({ name: 'Assigned Care Worker' }).where(eq(users.id, worker.id));
     const module = await createTestModule('church-ops');
     await db.insert(tenantUsers).values([worker, admin, noModule, viewer, platform].map(user => ({
       userId: user.id, tenantId: tenant, role: user === admin ? 'admin' as const : 'member' as const,
@@ -55,10 +56,13 @@ test('signed Church care consent is subject-only, reviewable by the assignee, an
     await app.ready();
     await standard.ready();
     const get = (user: typeof subject, tenantId = tenant) => app.inject({ url: path, headers: headers(user, tenantId) });
+    const preview = (user: typeof subject, tenantId = tenant) => app.inject({
+      url: path + '/consent', headers: headers(user, tenantId),
+    });
     const post = (user: typeof subject, payload: object) => app.inject({
       method: 'POST', url: path + '/consent', headers: headers(user, tenant), payload,
     });
-    const grant = { caseVersion: 1, assignmentId, assignmentVersion: 1, requestId: randomUUID(), action: 'grant', confirmed: true };
+    const grant = { caseVersion: 1, assignmentId, assignmentVersion: 1, expectedAssigneeId: worker.id, requestId: randomUUID(), action: 'grant', confirmed: true };
     const moduleRequest = (moduleId: string, tenantId: string, requestedTenantId?: string) => app.inject({
       url: path,
       cookies: { [SESSION_COOKIE_NAME]: signToken({
@@ -89,6 +93,25 @@ test('signed Church care consent is subject-only, reviewable by the assignee, an
     await status(get(worker), 404);
     assert.deepEqual(await status(get(subject), 200), { access: 'subject' });
     assert.equal((await get(subject)).headers['cache-control'], 'private, no-store');
+    await status(preview(worker), 404);
+    await status(preview(admin), 404);
+    await status(preview(platform), 404);
+    await status(preview(outsider, outsider.currentTenantId), 404);
+    const unshared = await status(preview(subject), 200);
+    assert.deepEqual(unshared, { preview: {
+      caseVersion: 1, assignmentId, assignmentVersion: 1, expectedAssigneeId: worker.id,
+      recipientDisplayName: 'Assigned Care Worker', state: 'not-shared', expiresAt: unshared.preview.expiresAt,
+    } });
+    assert.ok(Date.parse(unshared.preview.expiresAt) > Date.now());
+    assert.equal((await preview(subject)).headers['cache-control'], 'private, no-store');
+    await databasePool.query('UPDATE church_care_pilot.cases SET assignee_id=$1 WHERE tenant_id=$2 AND id=$3',
+      [admin.id, tenant, caseId]);
+    await status(post(subject, grant), 404);
+    await databasePool.query('UPDATE church_care_pilot.cases SET assignee_id=$1 WHERE tenant_id=$2 AND id=$3',
+      [worker.id, tenant, caseId]);
+    await db.update(users).set({ status: 'suspended' }).where(eq(users.id, worker.id));
+    await status(preview(subject), 404);
+    await db.update(users).set({ status: 'active' }).where(eq(users.id, worker.id));
     await status(post(worker, grant), 404);
     await status(post(admin, grant), 404);
     await status(post(viewer, grant), 403);
@@ -97,12 +120,15 @@ test('signed Church care consent is subject-only, reviewable by the assignee, an
     const recorded = await status(post(subject, grant), 200);
     assert.equal(recorded.receipt.requestId, grant.requestId);
     assert.deepEqual(await status(post(subject, grant), 200), recorded);
+    assert.equal((await status(preview(subject), 200)).preview.state, 'shared');
+    await status(preview(worker), 404);
     assert.deepEqual(await status(get(worker), 200), { access: 'assigned-care' });
     assert.deepEqual(await status(moduleRequest('church-ops', tenant), 200), { access: 'assigned-care' });
     await status(moduleRequest('tradeflowkit', tenant), 403);
     await status(moduleRequest('church-ops', tenant, worker.currentTenantId), 403);
     await status(post(worker, revoke), 404);
     await status(post(subject, revoke), 200);
+    assert.equal((await status(preview(subject), 200)).preview.state, 'revoked');
     await status(get(worker), 404);
     await status(moduleRequest('church-ops', tenant), 404);
     await status(post(subject, grant), 404);

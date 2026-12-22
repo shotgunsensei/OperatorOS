@@ -11,6 +11,7 @@ type ConsentRequest = {
   caseVersion: number;
   assignmentId: string;
   assignmentVersion: number;
+  expectedAssigneeId: string;
   requestId: string;
   action: Action;
 };
@@ -27,6 +28,10 @@ type EventRow = {
 type Snapshot = CaseRow & { observed_at: Date; decision: {
   action: Action; subject_id: string; assignee_id: string; recorded_ms: number; expires_ms: number;
 } | null };
+type PreviewRow = {
+  version: number; assignment_id: string; assignment_version: number; assignee_id: string;
+  recipient_name: string; expires_at: Date; action: Action | null;
+};
 type Query = Pick<PoolClient, 'query'>;
 const id = (value: unknown) => typeof value === 'string' && /^[\w-]{1,80}$/.test(value);
 const revision = (value: number) => Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
@@ -67,13 +72,49 @@ export async function churchCareAccess(db: Query, scope: Scope, actor: Actor): P
   }, state.observed_at.getTime());
 }
 
+// A subject must review one current, identifiable person before granting.
+export async function churchCareConsentPreview(db: Query, scope: Scope, actor: Actor) {
+  if (!allowedActor(scope, actor)) return null;
+  const preview = await row<PreviewRow>(db, `SELECT c.version, c.assignment_id, c.assignment_version, c.assignee_id,
+      recipient.name AS recipient_name, least(c.retention_until,c.assignment_until,
+        coalesce(d.expires_at,c.assignment_until)) AS expires_at, d.action
+    FROM church_care_pilot.cases c
+    JOIN public.users recipient ON recipient.id::text=c.assignee_id
+      AND recipient.status='active' AND recipient.deleted_at IS NULL
+    JOIN public.tenant_users membership ON membership.user_id=recipient.id AND membership.tenant_id::text=c.tenant_id
+      AND membership.role IN ('owner','admin','member')
+    LEFT JOIN LATERAL (
+      SELECT e.action,e.expires_at,e.recorded_at,e.subject_id,e.assignee_id
+      FROM church_care_pilot.consent_events e WHERE ${currentEventWhere} ORDER BY e.ordinal DESC LIMIT 1
+    ) d ON true
+    WHERE c.tenant_id=$1 AND c.id=$2 AND c.subject_id=$3 AND c.status='open' AND c.assignment_active
+      AND c.assigned_at<=statement_timestamp()
+      AND least(c.retention_until,c.assignment_until,coalesce(d.expires_at,c.assignment_until))>statement_timestamp()
+      AND (d.action IS NULL OR (d.subject_id=c.subject_id AND d.assignee_id=c.assignee_id
+        AND d.recorded_at>=c.assigned_at AND d.recorded_at<=statement_timestamp()))`,
+    [scope.tenantId, scope.caseId, actor.actorId]);
+  if (!preview) return null;
+  const recipientDisplayName = preview.recipient_name.trim();
+  if (!recipientDisplayName || recipientDisplayName.length > 100 || /[@\p{Cc}\p{Cf}]/u.test(recipientDisplayName)) return null;
+  return {
+    caseVersion: preview.version,
+    assignmentId: preview.assignment_id,
+    assignmentVersion: preview.assignment_version,
+    expectedAssigneeId: preview.assignee_id,
+    recipientDisplayName,
+    expiresAt: preview.expires_at.toISOString(),
+    state: preview.action === 'grant' ? 'shared' as const :
+      preview.action === 'revoke' ? 'revoked' as const : 'not-shared' as const,
+  };
+}
+
 // Caller authorizes the signed tenant actor; the locked record authorizes the
 // exact subject, current assignment and single immutable grant/revoke pair.
 export async function recordChurchCareConsent(
   pool: Pick<Pool, 'connect'>, scope: Scope, actor: Actor, request: ConsentRequest,
 ): Promise<Decision | null> {
   if (!allowedActor(scope, actor) || !id(request.requestId) || !id(request.assignmentId) ||
-    !revision(request.caseVersion) || !revision(request.assignmentVersion) ||
+    !id(request.expectedAssigneeId) || !revision(request.caseVersion) || !revision(request.assignmentVersion) ||
     (request.action !== 'grant' && request.action !== 'revoke')) return null;
   const client = await pool.connect();
   let discard = false;
@@ -96,7 +137,8 @@ async function recordLocked(db: Query, scope: Scope, actor: Actor, request: Cons
   const state = await row<CaseRow>(db, `SELECT * FROM church_care_pilot.cases
     WHERE tenant_id=$1 AND id=$2 AND subject_id=$3 FOR UPDATE`, [...key, actor.actorId]);
   if (!state || state.status !== 'open' || !state.assignment_active || state.version !== request.caseVersion ||
-    state.assignment_id !== request.assignmentId || state.assignment_version !== request.assignmentVersion) return null;
+    state.assignment_id !== request.assignmentId || state.assignment_version !== request.assignmentVersion ||
+    state.assignee_id !== request.expectedAssigneeId) return null;
 
   const now = (await row<{ at: Date }>(db, 'SELECT clock_timestamp() AS at', []))?.at;
   const expiresAt = new Date(Math.min(state.retention_until.getTime(), state.assignment_until.getTime()));

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { churchCareAccess, recordChurchCareConsent } from '../lib/industry/church-care-consent-store.js';
+import { churchCareAccess, churchCareConsentPreview, recordChurchCareConsent } from '../lib/industry/church-care-consent-store.js';
 import { requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
 const slug = 'church-ops';
@@ -12,6 +12,7 @@ const consentCommand = z.object({
   caseVersion: version,
   assignmentId: uuid,
   assignmentVersion: version,
+  expectedAssigneeId: uuid,
   requestId: uuid,
   action: z.enum(['grant', 'revoke']),
   confirmed: z.literal(true),
@@ -55,6 +56,18 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pilot?: Pi
       return reply.code(503).send({ error: 'Private care access could not be confirmed. Try again.' });
     }
     return access === 'withhold' ? unavailable(reply) : { access };
+  });
+  app.get(path + '/consent', { ...options, preHandler: [moduleAccess] }, async (request, reply) => {
+    const actor = pilotActor(request, tenantId);
+    const keys = z.object({ caseId: uuid }).safeParse(request.params);
+    if (!actor || !keys.success) return unavailable(reply);
+    let preview;
+    try {
+      preview = await churchCareConsentPreview(pilot.pool, { tenantId, caseId: keys.data.caseId }, actor);
+    } catch {
+      return reply.code(503).send({ error: 'Sharing details could not be confirmed. Try again.' });
+    }
+    return preview ? { preview } : unavailable(reply);
   });
   app.post(path + '/consent', { ...options, preHandler: [moduleAccess, requireTenantModuleWriteAccess] },
     async (request, reply) => {
