@@ -47,7 +47,7 @@ test('reordering approved IDs cannot bypass the established review sequence', ()
 
 test('summarizes missing and gated workflow IDs without upgrading status', () => {
   const report=auditIndustryAcceptanceLedger(source);
-  assert.deepEqual(report.workflowIdsByStatus.notEvidenced,['CH-16','CH-17','PW-08','HOA-19']);
+  assert.deepEqual(report.workflowIdsByStatus.notEvidenced,['CH-17','PW-08','HOA-19']);
   assert.equal(report.workflowIdsByStatus.providerPilotGate.length,report.totals.providerPilotGate);
   assert.equal(report.workflowIdsByStatus.partial.length,report.totals.partial);
   assert.equal(report.releaseReadiness,'not-evaluated-by-scope-audit');
@@ -72,7 +72,7 @@ test('refuses to compare against an incomplete or structurally invalid snapshot'
 
 test('an asserted status change appears separately even when ledger totals are reconciled', () => {
   const lines=source.split('\n').map(line=>{
-    if(line.startsWith('| CH-16 |'))return line.replace('**Not evidenced**','**Partial**');
+    if(line.startsWith('| CH-17 |'))return line.replace('**Not evidenced**','**Partial**');
     if(!line.startsWith('| Church Ops |')&&!line.startsWith('| **Total** |'))return line;
     const cells=line.split('|');
     cells[3]=' '+(Number(cells[3])+1)+' ';
@@ -80,5 +80,5 @@ test('an asserted status change appears separately even when ledger totals are r
     return cells.join('|');
   });
   assert.deepEqual(compareIndustryAcceptanceLedgers(source,lines.join('\n')),
-    {errors:[],statusChanges:[{id:'CH-16',from:'notEvidenced',to:'partial'}],evidenceChanges:[]});
+    {errors:[],statusChanges:[{id:'CH-17',from:'notEvidenced',to:'partial'}],evidenceChanges:[]});
 });
