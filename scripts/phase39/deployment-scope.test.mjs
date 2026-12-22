@@ -150,6 +150,21 @@ test('Replit provider detection uses provider evidence and excludes the interact
   }, ''), false);
 });
 
+test('observed Dec 22 provider installer accepts only the exact new toolchain and retains the pinned build', () => {
+  const runtime={platform:'linux',arch:'x64',execPath:'/usr/local/bin/node',nodeVersion:'v20.20.2'};
+  const ua='pnpm/10.34.7 npm/? node/v20.20.2 linux x64';
+  for (const environment of [{},{REPLIT_DEV_DOMAIN:'example.replit.dev'}]) {
+    const allowed=isReplitProviderInstallEnvironment(environment,runtime,ua);
+    assert.equal(allowed,true);
+    assert.equal(evaluatePackageManager(ua,{allowReplitProviderVersion:allowed}).mode,'replit-provider-scan');
+  }
+  assert.equal(evaluatePackageManager(ua).pass,false);
+  assert.equal(isReplitProviderInstallEnvironment({}, {...runtime,nodeVersion:'v20.20.3'},ua),false);
+  assert.equal(isReplitProviderInstallEnvironment({}, {...runtime,arch:'arm64'},ua),false);
+  assert.equal(isReplitProviderInstallEnvironment({}, runtime,'pnpm/10.34.8 npm/? node/v20.20.2 linux x64'),false);
+  assert.equal(evaluatePackageManager('pnpm/10.34.5 npm/? node/v20.20.2 linux x64').mode,'pinned');
+});
+
 test('dependency lock classifier recognizes duplicate historical lock names', () => {
   assert.equal(isDependencyLockfile('pnpm-lock.yaml'), true);
   assert.equal(isDependencyLockfile('apps/modules/example/source/pnpm-lock (1).yaml'), true);

@@ -15,9 +15,18 @@ export const CURRENT_REPLIT_SECURITY_SCAN = Object.freeze({
   platform: 'linux',
   arch: 'x64',
 });
+// Replit build bd2d84aa-f4ff-4c24-ae0c-090e78671a2a (2026-12-22) failed
+// in the provider's pre-build install, before our pinned frozen install.
+export const REPLIT_DEC22_PROVIDER_INSTALL = Object.freeze({
+  pnpmVersion: '10.34.7',
+  nodeVersion: 'v20.20.2',
+  platform: 'linux',
+  arch: 'x64',
+});
 export const REPLIT_SECURITY_SCAN_TOOLCHAINS = Object.freeze([
   OBSERVED_REPLIT_SECURITY_SCAN,
   CURRENT_REPLIT_SECURITY_SCAN,
+  REPLIT_DEC22_PROVIDER_INSTALL,
 ]);
 export const REPLIT_PROVIDER_ENVIRONMENT_KEYS = Object.freeze([
   'REPL_ID',
