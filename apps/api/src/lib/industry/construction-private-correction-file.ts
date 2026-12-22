@@ -63,3 +63,18 @@ export function readPrivateCorrectionPin(encoded:unknown,currentRevision:number)
     return {id:v.id,attachmentVersion:v.attachmentVersion,sha256:v.sha256,stagedRevision:v.stagedRevision};
   } catch { return null; }
 }
+
+/**
+ * Read-only classification, never a deletion authorization. If the assignment
+ * has ever changed since staging, preserve the bytes for regulated review.
+ */
+export function reviewAbandonedPrivateCorrectionFile(input:{
+  correctionId:string; currentVersion:number; status:string; assigneeId:string;
+  hasSubmittedPin:boolean; objectId:string; createdBy:string; expired:boolean;
+}):'expired_unsubmitted_current_draft'|'preserve' {
+  if(!uuid.test(input.correctionId)||!uuid.test(input.assigneeId)||!Number.isInteger(input.currentVersion)||
+    input.currentVersion<1||input.currentVersion>limit||input.status!=='assigned'||input.hasSubmittedPin||
+    !input.expired||input.createdBy!==input.assigneeId||
+    input.objectId!==`correction:${input.correctionId}:${input.currentVersion}:${input.assigneeId}`)return 'preserve';
+  return 'expired_unsubmitted_current_draft';
+}

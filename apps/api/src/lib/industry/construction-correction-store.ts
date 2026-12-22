@@ -5,7 +5,7 @@ import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
 import { createAttachmentWithOutcome,detectAttachmentMimeType,postgresAttachmentStorage } from '../shared-attachments.js';
 import { permitWarrantyPrivateProofObjectType,readPrivateProofAttachment } from '../private-proof-attachment.js';
-import { canStagePrivateCorrectionFile,parsePrivateCorrectionFile,PrivateCorrectionFileInputError,readPrivateCorrectionPin,type PrivateCorrectionSelection } from './construction-private-correction-file.js';
+import { canStagePrivateCorrectionFile,parsePrivateCorrectionFile,PrivateCorrectionFileInputError,readPrivateCorrectionPin,reviewAbandonedPrivateCorrectionFile,type PrivateCorrectionSelection } from './construction-private-correction-file.js';
 import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
 
 const slug='permit-warranty';
@@ -114,6 +114,30 @@ async function assertPinnedPrivateFile(tx:Tx,s:Scope,r:Row,p:PrivateCorrectionSe
   const row=await exactPrivateFile(tx,s,r,moduleId,objectId,p.id,p.sha256,p.attachmentVersion);
   if(!row||!await readCleanPrivateFile(tx,s,moduleId,objectId,row))
     throw blocked('The selected private proof was not found as the exact current scanned file. Reload before continuing.');
+}
+
+/**
+ * Read-only operator tooling seam for ONE explicitly named file. No route,
+ * scheduler, or mutation uses this result. It never reads file bytes.
+ */
+export async function reviewConstructionDraftRetention(s:Scope,id:string,revision:number,fileId:string){
+  if(!s.manager)return 'preserve' as const;
+  return db.transaction(async tx=>{
+    try {
+      const {r,moduleId,objectId}=await privateFileContext(tx,s,id,revision);
+      const {rows}=await tx.execute<{object_id:string;created_by_user_id:string;expired:boolean}>(sql`
+        SELECT object_id,created_by_user_id,retention_until<=statement_timestamp() AS expired
+        FROM shared_attachments WHERE tenant_id=${s.tenantId} AND module_id=${moduleId}
+          AND object_type=${privateProofType} AND object_id=${objectId} AND id=${fileId}
+          AND deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until IS NOT NULL
+        LIMIT 1`);
+      const row=rows[0];
+      if(!row)return 'preserve' as const;
+      return reviewAbandonedPrivateCorrectionFile({correctionId:r.id,currentVersion:r.version,status:r.status,
+        assigneeId:String(r.data.assigneeId),hasSubmittedPin:Object.hasOwn(r.data,'privateFile'),
+        objectId:row.object_id,createdBy:row.created_by_user_id,expired:row.expired===true});
+    }catch(error){if(error instanceof CorrectionError)return 'preserve' as const;throw error;}
+  });
 }
 
 // This is staged custody only, not proof submission or manager sign-off.

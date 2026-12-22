@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
   canStagePrivateCorrectionFile, maxPrivateCorrectionFileBytes, parsePrivateCorrectionFile,
-  PrivateCorrectionFileInputError, readPrivateCorrectionPin,
+  PrivateCorrectionFileInputError, readPrivateCorrectionPin, reviewAbandonedPrivateCorrectionFile,
 } from '../src/lib/industry/construction-private-correction-file.js';
 
 const bytes = Buffer.from('%PDF-1.7\n%Synthetic correction file\n');
@@ -47,4 +47,14 @@ test('submitted pin binds an older staging revision and exact file identity', ()
   assert.equal(readPrivateCorrectionPin(JSON.stringify({...pin,sha256:'mismatch'}),5),null);
   assert.equal(readPrivateCorrectionPin(JSON.stringify({...pin,id:'other'}),5),null);
   assert.equal(readPrivateCorrectionPin(JSON.stringify({...pin,unexpected:'field'}),5),null);
+});
+
+test('retention review recognizes an exact expired current draft and preserves uncertain or submitted files',()=>{
+  const correctionId='10000000-0000-4000-8000-000000000001',worker='20000000-0000-4000-8000-000000000002';
+  const draft={correctionId,currentVersion:4,status:'assigned',assigneeId:worker,hasSubmittedPin:false,
+    objectId:`correction:${correctionId}:4:${worker}`,createdBy:worker,expired:true};
+  assert.equal(reviewAbandonedPrivateCorrectionFile(draft),'expired_unsubmitted_current_draft');
+  for(const change of [{expired:false},{objectId:'unlinked'},{currentVersion:5},{status:'verified'},
+    {hasSubmittedPin:true},{createdBy:'another-worker'},{assigneeId:'another-worker'},{correctionId:'invalid'}])
+    assert.equal(reviewAbandonedPrivateCorrectionFile({...draft,...change}),'preserve');
 });

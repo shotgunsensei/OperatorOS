@@ -9,6 +9,7 @@ import {moduleWorkflowItems as items,tenantModules,tenantUsers,tenantUserModuleA
 import {signToken} from '../src/lib/auth.js';
 import {permitWarrantyPrivateProofObjectType} from '../src/lib/private-proof-attachment.js';
 import {ATTACHMENT_SCAN_JOB,setAttachmentScannerForTests} from '../src/lib/shared-attachments.js';
+import {reviewConstructionDraftRetention} from '../src/lib/industry/construction-correction-store.js';
 import {processSharedJob} from '../src/lib/shared-background-jobs.js';
 import {registerConstructionCorrectionRoutes} from '../src/routes/construction-correction-routes.js';
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
@@ -132,6 +133,22 @@ test('private correction file pilot stages once and protects clean bytes across 
     await scanExactFixture(oldFile,{bytes,...proof},'unavailable');
     const archivedStatus=archivedPath+'/'+oldFile+'/status?revision='+archived.version+'&sha256='+proof.sha256;
     assert.equal((await request(worker,'GET',archivedStatus)).json().file.scanStatus,'unavailable');
+    const managerScope={tenantId,projectId:project.id,actorId:owner.id,manager:true};
+    assert.equal(await reviewConstructionDraftRetention(managerScope,archived.id,archived.version,oldFile),'preserve');
+    await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()-interval '1 second'
+      WHERE id=${oldFile} AND tenant_id=${tenantId}`);
+    assert.equal(await reviewConstructionDraftRetention(managerScope,archived.id,archived.version,oldFile),'expired_unsubmitted_current_draft');
+    assert.equal(await reviewConstructionDraftRetention({...managerScope,tenantId:outside.currentTenantId},archived.id,archived.version,oldFile),'preserve');
+    assert.equal(await reviewConstructionDraftRetention({...managerScope,manager:false},archived.id,archived.version,oldFile),'preserve');
+    assert.equal(await reviewConstructionDraftRetention(managerScope,archived.id,archived.version+1,oldFile),'preserve');
+    assert.equal((await request(worker,'GET',archivedStatus)).statusCode,404);
+    const retained=await db.execute(sql`SELECT file.deleted_at,blob.content FROM shared_attachments file
+      JOIN shared_attachment_blobs blob ON blob.tenant_id=file.tenant_id AND blob.attachment_id=file.id
+      WHERE file.tenant_id=${tenantId} AND file.id=${oldFile}`);
+    assert.deepEqual(retained.rows,[{deleted_at:null,content:bytes}]);
+    await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()+interval '1 day'
+      WHERE id=${oldFile} AND tenant_id=${tenantId}`);
+
     await db.execute(sql`DELETE FROM shared_attachment_blobs WHERE tenant_id=${tenantId} AND attachment_id=${oldFile}`);
     await db.execute(sql`UPDATE shared_attachments SET blob_purged_at=NOW() WHERE tenant_id=${tenantId} AND id=${oldFile}`);
     assert.equal((await request(worker,'POST',archivedPath,{...input,expectedVersion:archived.version})).statusCode,409);
@@ -156,6 +173,8 @@ test('private correction file pilot stages once and protects clean bytes across 
     assert.equal(sent.statusCode,200,sent.body);
     assert.equal(sent.json().record.status,'submitted');
     const sentVersion=sent.json().record.version;
+    assert.equal(await reviewConstructionDraftRetention(managerScope,review.id,sentVersion,pending.id),'preserve');
+
     const currentDownload=baseReview+'/private-files/'+pending.id+'/download?revision='+sentVersion+'&sha256='+pending.sha256;
     const managerProof=await request(owner,'GET',currentDownload);
     assert.equal(managerProof.statusCode,200,managerProof.body);
