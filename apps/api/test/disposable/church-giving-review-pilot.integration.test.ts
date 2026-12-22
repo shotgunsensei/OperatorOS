@@ -2,18 +2,22 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { Pool } from 'pg';
-import { prepareGivingPilotBatch, recordGivingPilotReview, readGivingPilotReview } from '../src/lib/industry/church-giving-review-pilot.js';
+import { prepareGivingPilotBatch, recordGivingPilotReview, readGivingPilotReview } from '../../src/lib/industry/church-giving-review-pilot.js';
 
 const url = process.env.CHURCH_GIVING_FIXTURE_DATABASE_URL;
 const request = (n:number) => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
-test('anonymous CH-17 exact cents persist once, reopen and enforce independent reviewed membership', {skip: !url}, async () => {
-  const target = new URL(url!);
+test('anonymous CH-17 exact cents persist once, reopen and enforce independent reviewed membership', async () => {
+  assert.ok(url,'Provision a fresh disposable giving fixture.');
+  const target = new URL(url);
+  assert.equal(process.env.NODE_ENV,'test');
+  assert.equal(target.protocol,'postgresql:');
+  assert.equal(target.username,'church_fixture');
   assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
   assert.equal(target.hostname,'127.0.0.1');
   assert.equal(target.pathname,'/operatoros_church_giving_test');
   const db = new Pool({connectionString:url});
   try {
-    await db.query(await readFile(new URL('./fixtures/church-giving-review-schema.sql',import.meta.url),'utf8'));
+    await db.query(await readFile(new URL('../fixtures/church-giving-review-schema.sql',import.meta.url),'utf8'));
     await db.query(`INSERT INTO church_giving_pilot.members(tenant_id,user_id,role) VALUES
       ('a','prep','preparer'),('a','review','reviewer'),('a','second','reviewer'),('b','review','reviewer')`);
     const prep={tenantId:'a',actorId:'prep'}, reviewer={tenantId:'a',actorId:'review'};

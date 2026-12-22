@@ -5,25 +5,28 @@ import test from 'node:test';
 import fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import {eq} from 'drizzle-orm';
-import {SESSION_COOKIE_NAME} from '../../../packages/auth/index.js';
-import {closeDatabasePool,databasePool,db} from '../src/db.js';
-import {signToken} from '../src/lib/auth.js';
-import {registerChurchGivingReviewPilotRoutes} from '../src/routes/church-giving-review-pilot-routes.js';
-import {tenantModules,tenantUserModuleAccess,tenantUsers,users} from '../src/schema.js';
-import {createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+import {SESSION_COOKIE_NAME} from '../../../../packages/auth/index.js';
+import {closeDatabasePool,databasePool,db} from '../../src/db.js';
+import {signToken} from '../../src/lib/auth.js';
+import {registerChurchGivingReviewPilotRoutes} from '../../src/routes/church-giving-review-pilot-routes.js';
+import {tenantModules,tenantUserModuleAccess,tenantUsers,users} from '../../src/schema.js';
+import {createTestModule,createTestUser,ensureSchemaReady} from '../_setup.js';
 
 test('signed Church sessions prepare a blind-reviewed exact batch, reopen it and fail closed', {
-  skip:process.env.CHURCH_GIVING_SIGNED_FIXTURE!=='1',timeout:40_000,
+  timeout:40_000,
 },async()=>{
   const target=new URL(databasePool.options.connectionString??'');
   assert.equal(process.env.NODE_ENV,'test');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.equal(process.env.CHURCH_GIVING_SIGNED_FIXTURE,'1');
+  assert.equal(target.protocol,'postgresql:');
   assert.equal(target.hostname,'127.0.0.1');
   assert.equal(target.username,'church_fixture');
   assert.equal(target.pathname,'/operatoros_church_giving_test');
   const app=fastify(), standard=fastify();
   try{
     await ensureSchemaReady();
-    await databasePool.query(await readFile(new URL('./fixtures/church-giving-review-schema.sql',import.meta.url),'utf8'));
+    await databasePool.query(await readFile(new URL('../fixtures/church-giving-review-schema.sql',import.meta.url),'utf8'));
     const [preparer,reviewer,other,outsider,admin]=await Promise.all(Array.from({length:5},()=>createTestUser()));
     const tenantId=preparer.currentTenantId;
     await db.update(users).set({platformRole:'super_admin'}).where(eq(users.id,admin.id));
