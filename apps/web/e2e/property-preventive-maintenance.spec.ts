@@ -224,3 +224,34 @@ test('390px manager verifies the exact newly created inspection schedule without
   expect(attempts).toEqual(Array.from({length:3},()=>attempts[0]));
   expect(attempts[0].body).toEqual({unitId:unit.id,assetLabel:'  '+asset+'  ',checkScope:'  '+scope+'  ',intervalDays:14,firstDue});
 });
+
+test('390px preventive field worksheet is exact, fresh, filtered and never records an inspection',async({page,context})=>{
+ const other={id:randomUUID(),name:'Other unit'};
+ const make=(unitId:string,assetLabel:string,timing:string)=>({id:randomUUID(),unitId,assetLabel,
+  checkScope:'Check <latch>.',intervalDays:14,firstDue:'2026-12-12',nextDue:'2026-12-12',timing});
+ const gate=make(unit.id,'Access gate','due'),otherGate=make(other.id,'Other unit gate','overdue'),future=make(unit.id,'Future gate','upcoming');
+ let reads=0;const writes:string[]=[];
+ await installBundle(context,({path,method,headers})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(method!=='GET')writes.push(method);
+  if(path==='/missed-exceptions/access')return {status:200,body:{enabled:false}};
+  if(path!=='')return {status:404};
+  reads++;
+  return {status:200,body:{units:[unit,other],plans:[reads===1?gate:{...gate,nextDue:'2026-12-13'},otherGate,future]}};
+ });
+ await page.setViewportSize({width:390,height:844});await openFixture(page);
+ const region=page.getByRole('region',{name:'Inspection schedule filters'});
+ await region.getByLabel('Filter inspection schedules by unit').selectOption(unit.id);
+ await region.getByRole('searchbox',{name:'Find an inspection asset'}).fill('gate');
+ const button=region.getByRole('button',{name:'Download due inspection route (1)'});
+ const downloads:string[]=[];page.on('download',d=>downloads.push(d.suggestedFilename()));
+ await button.click();await expect(page.getByRole('alert')).toContainText('The inspection route changed');
+ expect(downloads).toEqual([]);
+ await expect(page.getByRole('article',{name:'Access gate'})).toContainText('2026-12-13');
+ const event=page.waitForEvent('download');await button.click();const download=await event;
+ const {readFile}=await import('node:fs/promises');
+ const html=await readFile((await download.path())!,'utf8');
+ expect(html).toContain('2026-12-13');expect(html).toContain('Check &lt;latch&gt;');
+ expect(html).not.toContain('Other unit gate');expect(html).not.toContain('Future gate');
+ expect(writes).toEqual([]);expect(reads).toBe(3);
+});

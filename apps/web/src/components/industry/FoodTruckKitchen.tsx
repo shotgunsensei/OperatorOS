@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type FoodKitchenCursor, type FoodKitchenAssignment, type FoodKitchenState, type FoodKitchenCommand, type FoodKitchenTicket } from '@/lib/auth';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
+import {buildFoodPrepTally,prepTallyTicketKey} from './food-kitchen-prep-tally';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:12,padding:'clamp(12px, 3vw, 20px)'} satisfies CSSProperties;
@@ -84,6 +85,7 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
   const focusRequest=useRef<number|null>(null);
   const automaticFocus=useRef(false);
   const firstHeading=useRef<HTMLHeadingElement|null>(null);
+  const ticketHeadings=useRef(new Map<string,HTMLHeadingElement>());
   const [focusTarget,setFocusTarget]=useState<string|null>(null);
   const currentView=viewGeneration===refresh&&!offline;
   const isCurrent=()=>fresh.current&&navigator.onLine;
@@ -105,6 +107,7 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
     matches.length>1?'More than one ticket has this number on this page. Clear the search and review each ticket.':
     !match?'No exact ticket number on this page.':
     excludedByAllergy?'The matching ticket is hidden by the allergy-note filter.':'One exact ticket on this page.';
+  const tally=state==='active'&&currentView&&view&&!pending&&!busy&&!showingAllergyNotes&&!search&&!itemSearch?buildFoodPrepTally(pageTickets):null;
   const first=visibleTickets?.[0];
   const firstKey=first?exactIdentity(first):null;
   useEffect(()=>{
@@ -236,6 +239,24 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
         `${visibleTickets.length} of ${pageTickets.length} tickets on this page match the current filters.`}</p>
         <button type="button" style={button} onClick={()=>{setItemQuery('');itemFilter.current?.focus();}} disabled={busy||!!pending}>Clear prep item filter</button></>}
     </details>}
+    {tally&&pageTickets.length>0&&<details style={{...panel,padding:12}}>
+      <summary style={{cursor:'pointer',minHeight:32,fontWeight:700}}>Prep tally for this page</summary>
+      <p style={{margin:0}}>Planning only. Plain item and variant quantities are grouped; modified, allergy-note and incomplete lines stay on their own tickets. Always check the full ticket, even when no allergy note is recorded.</p>
+      {view?.next&&<p role="status">More tickets exist. These totals cover this page only, not the whole lane.</p>}
+      <section aria-label="Plain prep quantities">
+        {tally.plain.length?<ul style={{margin:0,paddingInlineStart:20}}>{tally.plain.map(item=><li key={JSON.stringify([item.name,item.variantName])}><strong>{item.quantity} × {item.name}</strong> · {item.variantName}</li>)}</ul>:<p>No plain item quantities to group.</p>}
+      </section>
+      {tally.special.length>0&&<section aria-label="Tickets needing individual attention" style={{display:'grid',gap:8}}>
+        <strong>Review individual tickets</strong>
+        {tally.special.map(ticket=>{
+          const exact=prepTallyTicketKey(ticket);
+          const index=pageTickets.findIndex(item=>prepTallyTicketKey(item)===exact);
+          return <button key={exact} type="button" style={button} onClick={()=>ticketHeadings.current.get(exact)?.focus()}>
+            Ticket {ticket.orderId.slice(-6).toUpperCase()} · position {index+1} · {ticket.count} individual {ticket.count===1?'line':'lines'}
+          </button>;
+        })}
+      </section>}
+    </details>}
     {state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&<button type="button" style={button} disabled={!!pending||busy||offline}
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
@@ -249,7 +270,11 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
     {!search&&!itemSearch&&!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
     {visibleTickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
-      <h4 tabIndex={-1} ref={index===0?firstHeading:undefined} style={{margin:0}}>Ticket {ticketNumber(ticket)}</h4>
+      <h4 tabIndex={-1} ref={node=>{
+        const exact=prepTallyTicketKey(ticket);
+        if(index===0)firstHeading.current=node;
+        if(node)ticketHeadings.current.set(exact,node);else ticketHeadings.current.delete(exact);
+      }} style={{margin:0}}>Ticket {ticketNumber(ticket)}</h4>
       {ticket.expedited&&<p><strong>Manager-approved priority</strong></p>}
       <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
       {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}

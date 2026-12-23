@@ -170,9 +170,9 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const template=rows.find(item=>item.id===body.data.templateId)!;
        const known=rows.filter(item=>item.kind==='reminder_preference'&&item.data.householdId===pet.data.householdId&&
          item.data.channel===template.data.channel).at(-1);
-       const decision=known?.data.preference==='allowed'?'reviewed_no_send':known?.data.preference==='declined'?'excluded_opt_out':'excluded_no_preference';
+       const decision=visit.status!=='booked'?'excluded_not_booked':known?.data.preference==='allowed'?'reviewed_no_send':known?.data.preference==='declined'?'excluded_opt_out':'excluded_no_preference';
        Object.assign(saved.data,{channel:template.data.channel,templateRevision:template.data.revision,visitVersion:visit.version,
-         visitDate:visit.data.date,visitTime:visit.data.startTime,decision,preview:decision==='reviewed_no_send'?
+         visitDate:visit.data.date,visitTime:visit.data.startTime,preferenceId:known?.id??null,decision,preview:decision==='reviewed_no_send'?
            String(template.data.body).replace('{{pet}}',pet.title).replace('{{date}}',String(visit.data.date)).replace('{{time}}',String(visit.data.startTime)):''});
      }
      if(body.kind==='reminder_review'&&session?.reminderReviewWrongVersion)
@@ -1570,6 +1570,50 @@ test('pet no-send reminder withholds a mismatched review receipt and preserves t
   expect(records.filter(item=>item.kind==='reminder_review')).toHaveLength(1);
 });
 
+test('pet reminder review worklist selects exact unreviewed bookings and never queues a send',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('first','service_booking','Training first','booked',{petId:'pet',date:'2027-06-09',startTime:'09:00',duration:45}),
+    row('second','service_booking','Training second','booked',{petId:'pet',date:'2027-06-10',startTime:'10:00',duration:45}),
+    row('cancelled','service_booking','Cancelled training','cancelled',{petId:'pet',date:'2027-06-10',startTime:'08:00',duration:45}),
+    row('wording','reminder_template','Reminder wording','approved',{channel:'email',revision:1,body:'Reminder for {{pet}}.'}),
+    row('allowed','reminder_preference','Contact preference','recorded',{householdId:'house',channel:'email',preference:'allowed',source:'written_record',preferenceRevision:1})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Private reminder review');
+  await desk.getByText('Private reminder review',{exact:true}).click();
+  const form=desk.getByRole('form',{name:'Review an appointment reminder'});
+  await form.getByLabel('Approved wording').selectOption('wording');
+  await form.getByLabel('Review visit date').selectOption('2027-06-10');
+  const next=form.getByRole('button',{name:'Select next unreviewed booked visit'});
+  const visit=form.getByLabel('Reminder visit');
+  await next.click();
+  await expect(visit).toHaveValue('second');
+  expect(records.filter(item=>item.kind==='reminder_review')).toHaveLength(0);
+  await form.getByRole('button',{name:'Record no-send review'}).click();
+  await expect(desk.getByText('Current exact review',{exact:true})).toBeVisible();
+  await expect(next).toBeDisabled();
+  await visit.selectOption('second');
+  await expect(form.getByText('This exact visit, wording and preference were already reviewed.')).toBeVisible();
+  await expect(form.getByRole('button',{name:'Record no-send review'})).toBeDisabled();
+  await desk.getByText('Record household preference',{exact:true}).click();
+  const prefs=desk.getByRole('form',{name:'Record contact preference'});
+  await prefs.getByLabel('Preference household').selectOption('house');
+  await prefs.getByLabel('Recorded preference').selectOption('declined');
+  await prefs.getByLabel('Preference source').selectOption('written_record');
+  await prefs.getByRole('button',{name:'Record preference'}).click();
+  await expect(desk.getByText(/Historical review —/)).toBeVisible();
+  await next.click();
+  await expect(visit).toHaveValue('second');
+  await form.getByRole('button',{name:'Record no-send review'}).click();
+  await expect(desk.getByText('Excluded · household declined this channel')).toBeVisible();
+  const reviews=records.filter(item=>item.kind==='reminder_review');
+  expect(reviews).toHaveLength(2);
+  expect(reviews.map(item=>item.data.visitId)).toEqual(['second','second']);
+  expect(reviews[0].data.preferenceId).toBe('allowed');
+  expect(reviews[1].data.preferenceId).not.toBe('allowed');
+});
+
 test('pet interrupted care choices stay only in tab and require explicit live recovery',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const session={userId:'active-worker'};
@@ -2221,7 +2265,7 @@ test('pet manager retains an exact practice acknowledgement without claiming own
 });
 
 
-test('Pet manager downloads a separate owner-safe practice correction on a phone',async({page})=>{
+for(const changed of [false,true]) test('Pet manager downloads a separate owner-safe practice correction on a phone '+(changed?'after changed edition':'without changed edition'),async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-12-01';
   const records=[
@@ -2248,16 +2292,27 @@ test('Pet manager downloads a separate owner-safe practice correction on a phone
   await form.getByRole('button',{name:'Record practice correction'}).click();
   expect(writes).toHaveLength(0);
   await form.getByRole('checkbox').check();
+  if(changed){
+    records.push(row('corrected-new','homework_edition','Practice','approved',{topic:'practice',label:'Practice',revision:3,instructions:'Start with two slow steps.',video:''}));
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
+    // A current refresh may close the review. Reopen it if necessary, but never inherit consent.
+    if(!await form.isVisible())await handoff.getByRole('button',{name:'Review practice correction'}).click();
+    await expect(form).toContainText('Start with two slow steps.');
+    await expect(form.getByRole('checkbox')).not.toBeChecked();
+    await form.getByRole('button',{name:'Record practice correction'}).click();
+    expect(writes).toHaveLength(0);
+    await form.getByRole('checkbox').check();
+  }
   await form.getByRole('button',{name:'Record practice correction'}).click();
   await expect(handoff.getByRole('status')).toContainText('The original remains historical and nothing was sent.');
   expect(writes).toEqual([{kind:'homework_correction',title:'Practice correction addendum',status:'recorded',data:{visitId:'visit',
-    visitVersion:1,handoffId:'handoff',handoffVersion:1,editionId:'corrected',editionVersion:1,reason:'incorrect_practice',managerVerified:true}}]);
+    visitVersion:1,handoffId:'handoff',handoffVersion:1,editionId:changed?'corrected-new':'corrected',editionVersion:1,reason:'incorrect_practice',managerVerified:true}}]);
   const download=page.waitForEvent('download');
   await handoff.getByRole('button',{name:'Download practice correction addendum'}).click();
   const file=await download;
   const body=await readFile((await file.path())!,'utf-8');
-  expect(body).toContain('Start with one slow step.');
-  expect(body).toContain('Original edition: 1 · corrected edition: 2');
+  expect(body).toContain(changed?'Start with two slow steps.':'Start with one slow step.');
+  expect(body).toContain('Original edition: 1 · corrected edition: '+(changed?3:2));
   expect(body).not.toMatch(/PRIVATE|Original historical instructions/);
   expect(records.find(row=>row.id==='visit')).toMatchObject({version:1,status:'completed',data:{homeworkEditionId:'original'}});
   expect(await handoff.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);

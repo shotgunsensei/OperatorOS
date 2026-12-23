@@ -392,16 +392,21 @@ test('managed commercial inbound routing enforces lifecycle and number billing a
   assert.match(incoming, /c\.billing_status='grace_period' AND c\.billing_grace_expires_at>NOW\(\)/);
 });
 
-test('number inventory checks tenant linkage without creating a carrier account or requiring routing', () => {
+test('number inventory uses exact linked account or bounded new-tenant public catalog without provisioning', () => {
   const search = between(commercialRoutes,
     'app.post(`${base}/commercial/numbers/search`',
     'app.post(`${base}/commercial/numbers/billing`');
   assert.match(search, /preHandler: admins/);
   assert.match(search, /createCallCommandCommercialNumberInventory\(\)/);
-  assert.match(search, /activeTelephonyAccount\(tenant\(request\)\)/);
+  assert.match(search, /activeTelephonyAccount\(tenantId\)/);
   assert.match(search, /CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED/);
   assert.match(search, /storedAccountCredentials\(account\)/);
-  assert.doesNotMatch(search, /ensureTelephonyAccount|webhookConfiguration|provisionNumber|parentTwilioCredentials/);
+  assert.match(search, /SELECT 1 FROM callcommand_telephony_accounts[\s\S]*?WHERE tenant_id=\$\{tenantId\} AND provider='twilio'/);
+  assert.match(search, /if \(prior.rows.length\)/);
+  assert.match(search, /if \(country !== 'US'\)/);
+  assert.match(search, /parentTwilioCredentials\(\)/);
+  assert.match(search, /inventorySource, availabilityNotReserved: true/);
+  assert.doesNotMatch(search, /ensureTelephonyAccount|webhookConfiguration|provisionNumber|requestCallCommandNumberBilling|value\.providerAccountId|value\.credentials/);
   const purchaseProvider = between(commercialRoutes,
     'export function createCallCommandCommercialNumberProvider(',
     'function assertCommercialTelephonyEnabled(');

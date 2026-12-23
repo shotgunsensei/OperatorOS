@@ -5,14 +5,10 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 import ConsignmentReturnQuarantine from './ConsignmentReturnQuarantine';
 import ConsignmentReturnMediumReview from './ConsignmentReturnMediumReview';
+import {eligibleReturnLines,returnEvidenceScope,exactSavedLineReturn} from './consignment-exact-return-evidence';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
-type Line={id:string;title:string;sku:string;proceedsCents:number};
-function lines(value:unknown):Line[]{
-  if(typeof value!=='string'||value.length>6000)return [];
-  try{const list=JSON.parse(value);return Array.isArray(list)&&list.length<=8?list:[];}catch{return [];}
-}
 const cents=(value:string)=>{
   if(!/^\d{1,6}(?:\.\d{1,2})?$/.test(value.trim()))throw new Error('Enter an exact USD amount with at most two decimal places.');
   const [major,small='']=value.trim().split('.');
@@ -42,9 +38,7 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
       for(let pageNumber=0;pageNumber<20;pageNumber++){
         const page=await industryOperationsApi.list('consignment',pending.tenantId,cursor,controller.signal);
         if(!current()||page.capabilities?.manager!==true||page.records.some(row=>row.tenantId!==pending.tenantId))break;
-        matches.push(...page.records.filter(row=>row.kind==='checkout_line_return'&&row.status==='recorded'&&
-          row.version===1&&row.data.recordedByMe===true&&
-          Object.entries(pending.data).every(([key,value])=>row.data[key]===value)));
+        matches.push(...page.records.filter(row=>exactSavedLineReturn(pending.tenantId,pending.data,row)));
         if(!page.nextCursor){
           if(current()&&matches.length===1){setVerified(matches[0].id);setPending(null);return;}
           break;
@@ -60,19 +54,22 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
     }
     if(current())setError('Could not confirm this exact return. Do not record the refund again based on this check.');
   }
-  const history=ops.records.filter(record=>record.kind==='checkout_line_return'&&record.data.checkoutId===receipt.id);
-  const eligible=lines(receipt.data.receiptLines).filter(line=>ops.records.some(stock=>stock.id===line.id&&stock.kind==='stock_item'&&
-    stock.status==='sold'&&stock.data.checkoutReceiptId===receipt.id));
+  const history=ops.records.filter(record=>record.tenantId===receipt.tenantId&&record.kind==='checkout_line_return'&&record.data.checkoutId===receipt.id);
+  const eligible=eligibleReturnLines(receipt,ops.records);
   const selectedLine=eligible.find(line=>line.id===selected);
+  const stock=selectedLine&&ops.records.find(row=>row.id===selectedLine.id&&row.tenantId===receipt.tenantId&&row.kind==='stock_item'&&
+    row.status==='sold'&&row.data.checkoutReceiptId===receipt.id);
+  const evidenceKey=returnEvidenceScope(receipt,selectedLine,stock);
+  const locked=!!pending||!!verified||checking||ops.working;
   async function record(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!canEdit||pending||verified||submitting.current||getActiveTenantId()!==receipt.tenantId)return;
     setError('');
     const form=new FormData(event.currentTarget);
-    const stock=ops.records.find(row=>row.id===selected&&row.kind==='stock_item'&&row.status==='sold');
     if(!selectedLine||!stock)return;
     let attempt:IndustryData|undefined;
     try{
+      if(form.get('reviewed')!=='on')throw new Error('Confirm the selected original line and completed outside refund.');
       const refundedItemCents=cents(String(form.get('amount')??''));
       if(refundedItemCents!==selectedLine.proceedsCents)throw new Error('Use exactly the original selected item proceeds.');
       attempt={
@@ -81,8 +78,10 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
         disposition:String(form.get('disposition')??''),reason:String(form.get('reason')??'').trim(),
       };
       submitting.current=true;
+      const exact=attempt;
       await ops.create({kind:'checkout_line_return',title:'Recorded original checkout line return',
-        data:{...attempt,reviewed:form.get('reviewed')==='on'}});
+        data:{...exact,reviewed:true}},saved=>exactSavedLineReturn(receipt.tenantId,exact,saved));
+      setSelected('');
       onReturned();
     }catch(err){
       const cause=err instanceof Error?err.cause:undefined;
@@ -107,21 +106,23 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
       <details style={panel}>
         <summary>Record one original receipt item return</summary>
         <form aria-label="Record one original receipt item return" onSubmit={record} style={panel}>
-          <label>Original receipt item <select value={selected} onChange={e=>setSelected(e.target.value)} required>
+          <label>Original receipt item <select value={selectedLine?.id??''} disabled={locked} onChange={e=>{setSelected(e.target.value);setError('');}} required>
             <option value="">Choose one original item</option>
             {eligible.map(line=><option key={line.id} value={line.id}>{line.sku} · {line.title} · {usd.format(line.proceedsCents/100)}</option>)}
           </select></label>
+          <fieldset key={evidenceKey} disabled={locked||!selectedLine} style={{display:'grid',gap:space.sm,minWidth:0,border:0,padding:0,margin:0}}>
           <label>Original external checkout reference <input name="original" maxLength={90} defaultValue={String(receipt.data.tenderReference)} required/></label>
           <label>Completed external refund reference <input name="refund" maxLength={90} required/></label>
           <label>Actual external refund date (UTC) <input name="date" type="date" min={String(receipt.data.recordedOn)} max={today} required/></label>
-          <label>Exact externally refunded item amount (USD) <input key={selected} name="amount" inputMode="decimal"
+          <label>Exact externally refunded item amount (USD) <input name="amount" inputMode="decimal"
             defaultValue={selectedLine?(selectedLine.proceedsCents/100).toFixed(2):''} required/></label>
           <label>Observed stock disposition <select name="disposition" defaultValue="" required><option value="">Choose disposition</option>
             <option value="quarantine">Held out of stock for inspection</option><option value="returned_to_consignor">Already handed back to consignor</option>
           </select></label>
           <label>Refund evidence note <textarea name="reason" minLength={8} maxLength={180} required/></label>
           <label><input type="checkbox" name="reviewed" required/> I verified this line’s full outside refund and its actual stock disposition.</label>
-          <button type="submit" disabled={!canEdit||!selected||!!pending||!!verified}>Record original item return</button>
+          </fieldset>
+          <button type="submit" disabled={!canEdit||!selectedLine||locked}>Record original item return</button>
         </form>
       </details>}
     {history.map(item=><details key={item.id} style={panel}>

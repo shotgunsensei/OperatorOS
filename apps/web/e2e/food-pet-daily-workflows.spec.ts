@@ -116,14 +116,16 @@ test('pet front desk can isolate a staff agenda and jump past days with no activ
 
 test('phone register holds a real-shaped ticket and recovers a lost final cash response without asking for cash again',async({page})=>{
  await page.setViewportSize({width:390,height:844});
- const definition={label:'Lunch menu',favoriteItemIds:['taco'],taxBasisPoints:800,items:[{
-   id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',variants:[{id:'regular',name:'Regular',priceCents:500}],
-   modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans',cents:25}]}],
+ const definition={label:'Lunch menu',favoriteItemIds:['taco'],taxBasisPoints:800,effectiveAt:null,items:[{
+   id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',variants:[{id:'regular',name:'Regular at order time',priceCents:500}],
+   modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans at order time',cents:25}]}],
  }]};
  const drawer={id:'drawer-one',floatCents:5000};
- const quote={totalCents:567,taxCents:42,tipCents:0,lines:[{name:'Taco combo',variantName:'Regular at order time',quantity:1,lineCents:525,modifiers:[{name:'Beans at order time',cents:25}]}]};
+ const quote={subtotalCents:525,discountCents:0,taxableCents:525,taxBasisPoints:800,totalCents:567,taxCents:42,tipCents:0,
+   lines:[{itemId:'taco',variantId:'regular',name:'Taco combo',variantName:'Regular at order time',allergyNotes:'Contains wheat',quantity:1,
+     baseCents:500,unitCents:525,lineCents:525,modifiers:[{id:'beans',name:'Beans at order time',cents:25}]}]};
  let active=false;
- let ticket:{id:string;version:number;remainingCents:number;quote:typeof quote;channel:string;voidedAt:null}|undefined;
+ let ticket:{id:string;stationId:string;drawerId:string;menuId:string;note:string;version:number;remainingCents:number;quote:typeof quote;channel:string;voidedAt:null}|undefined;
  const commands=new Map<string,{version:number;receiptId:string|null;changeCents:number;remainingCents:number;receivedCents:number;
    appliedCents:number;drawerId:string;orderId:string;operationId:string}>();
  let lost=false;
@@ -145,7 +147,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
    }
    if(path.includes('/orders/')&&method==='PUT'){
      expect(r.request().postDataJSON()).toMatchObject({expectedMenuId:'menu-one',lines:[{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]});
-     ticket={id:path.split('/').at(-1)!,version:1,remainingCents:567,quote,channel:'walk-up',voidedAt:null};
+     ticket={id:path.split('/').at(-1)!,stationId:'station-one',drawerId:drawer.id,menuId:'menu-one',note:'',version:1,remainingCents:567,quote,channel:'walk-up',voidedAt:null};
      return r.fulfill({status:201,json:ticket});
    }
    if(path.endsWith('/cash')){
@@ -170,7 +172,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
      return r.fulfill({status:201,json:{drawerId:drawer.id,closedAt:'2026-12-14T00:00:00Z',openingFloatCents:5000,appliedCashCents:567,refundedCashCents:0,
        countedCents:3550,expectedCents:3567,varianceCents:-17,movementNetCents:-2000}});
    }
-   if(path.endsWith('/receipts/receipt-one'))return r.fulfill({json:{id:'receipt-one',orderId:ticket!.id,drawerId:drawer.id,stationId:'station-one',totalCents:567,quote,tenders:[
+   if(path.endsWith('/receipts/receipt-one'))return r.fulfill({json:{id:'receipt-one',orderId:ticket!.id,drawerId:drawer.id,stationId:'station-one',issuedAt:'2026-12-14T00:00:00Z',totalCents:567,quote,tenders:[
      {receivedCents:200,appliedCents:200,changeCents:0},{receivedCents:500,appliedCents:367,changeCents:133},
    ]}});
    return r.abort();
@@ -203,11 +205,26 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  expect(commands.size).toBe(0);
  await page.keyboard.press('Tab');
  await expect(page.getByLabel('Cash received')).toBeFocused();
- await page.getByLabel('Cash received').fill('2.00');
+ const tender=payment.getByRole('group',{name:'Quick cash tender'});
+ await tender.getByRole('button',{name:'Exact cash $5.67',exact:true}).click();
+ await expect(payment.getByLabel('Cash received')).toHaveValue('5.67');
+ await expect(payment.getByText('Exact tender — no change. Cash is not recorded yet.')).toBeVisible();
+ await tender.getByRole('button',{name:'$10.00',exact:true}).click();
+ await expect(payment.getByLabel('Cash received')).toHaveValue('10.00');
+ await expect(payment.getByText('Estimated change $4.33. Cash is not recorded yet.')).toBeVisible();
+ await payment.getByLabel('Cash received').fill('2.00');
+ await expect(payment.getByText('Estimated remaining balance $3.67. Cash is not recorded yet.')).toBeVisible();
+ expect(commands.size).toBe(0);
  expect(resumeReads).toBe(2);
  await page.getByRole('button',{name:'Record cash'}).click();
  await expect(page.getByText('Balance due $3.67')).toBeVisible();
- await page.getByLabel('Cash received').fill('5.00');
+ await expect(payment.getByLabel('Cash received')).toHaveValue('');
+ await expect(tender.getByRole('button',{name:'Exact cash $5.67',exact:true})).toHaveCount(0);
+ await tender.getByRole('button',{name:'Exact cash $3.67',exact:true}).click();
+ await expect(payment.getByLabel('Cash received')).toHaveValue('3.67');
+ await tender.getByRole('button',{name:'$5.00',exact:true}).click();
+ await expect(payment.getByText('Estimated change $1.33. Cash is not recorded yet.')).toBeVisible();
+ expect(commands.size).toBe(1);
  await page.getByRole('button',{name:'Record cash'}).click();
  await expect(page.getByRole('button',{name:'Recover cash result'})).toBeVisible();
  await page.reload();await page.addScriptTag({content:bundle});

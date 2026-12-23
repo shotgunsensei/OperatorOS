@@ -1,0 +1,31 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {reminderBasis,exactReminderReview} from '../src/components/industry/pet-reminder-worklist.ts';
+const row=(id:string,kind:string,status:string,data:Record<string,unknown>,version=1)=>({id,kind,status,data,version,tenantId:'tenant'});
+const visit=row('visit','service_booking','booked',{petId:'pet',date:'2027-06-09',startTime:'09:00'},2);
+const template=row('word','reminder_template','approved',{channel:'email',revision:1});
+const pet=row('pet','pet_profile','active',{householdId:'house'});
+const house=row('house','household','active',{});
+const pref=(id:string,preference:string,preferenceRevision:number)=>row(id,'reminder_preference','recorded',{householdId:'house',channel:'email',preference,preferenceRevision});
+test('exact no-send basis follows current preference, even on cancelled visits; missing identity fails closed',()=>{
+  const rows=[visit,template,pet,house];
+  const noPref=reminderBasis(visit,template,rows);
+  assert.equal(noPref?.preferenceId,null);assert.equal(noPref?.decision,'excluded_no_preference');
+  const yes=reminderBasis(visit,template,[...rows,pref('yes','allowed',1)]);
+  assert.equal(yes?.decision,'reviewed_no_send');assert.equal(yes?.preferenceId,'yes');
+  const no=reminderBasis(visit,template,[...rows,pref('yes','allowed',1),pref('no','declined',2)]);
+  assert.equal(no?.decision,'excluded_opt_out');assert.equal(no?.preferenceId,'no');
+  const cancelled=reminderBasis({...visit,status:'cancelled'},template,[...rows,pref('no','declined',2)]);
+  assert.equal(cancelled?.decision,'excluded_not_booked');
+  assert.equal(reminderBasis(visit,template,[visit,template,pet]),null);
+  assert.equal(reminderBasis(visit,template,[...rows,pref('conflict1','allowed',2),pref('conflict2','declined',2)]),null);
+});
+test('receipt binds exact preference id and disposition as well as visit wording, date and version',()=>{
+  const basis=reminderBasis(visit,template,[visit,template,pet,house,pref('yes','allowed',1)])!;
+  const saved=row('review','reminder_review','recorded',{...basis,preview:'Reminder for Moss.'});
+  assert.equal(exactReminderReview(saved,basis),true);
+  assert.equal(exactReminderReview({...saved,data:{...saved.data,preferenceId:'wrong'}},basis),false);
+  assert.equal(exactReminderReview({...saved,data:{...saved.data,decision:'excluded_opt_out',preview:''}},basis),false);
+  assert.equal(exactReminderReview({...saved,data:{...saved.data,visitVersion:3}},basis),false);
+  assert.equal(exactReminderReview({...saved,tenantId:'other'},basis),false);
+});

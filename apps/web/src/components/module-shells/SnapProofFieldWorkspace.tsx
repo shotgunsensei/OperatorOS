@@ -15,6 +15,7 @@ import {
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import SharedCustomerPicker from './SharedCustomerPicker';
 import SnapProofTemplateHelp from './SnapProofTemplateHelp';
+import { matchesSnapProofGuide } from './snapproof-guide-search';
 
 export type SnapProofFieldTab =
   | 'customers'
@@ -1328,11 +1329,13 @@ function Templates({
   ownsWorkspace: () => boolean;
 }) {
   const [templateId, setTemplateId] = useState('');
+  const [guideSearch, setGuideSearch] = useState('');
   const [jobId, setJobId] = useState('');
   const [reviewKey, setReviewKey] = useState('');
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
-  const template = templates.find((item) => item.id === templateId);
+  const visibleTemplates = templates.filter(item => matchesSnapProofGuide(item, guideSearch));
+  const template = visibleTemplates.find((item) => item.id === templateId);
   const eligibleJobs = jobs.filter((item) => ['draft', 'in_progress'].includes(item.status) && ['draft', 'collecting'].includes(item.proofStatus));
   const target = eligibleJobs.find((item) => item.id === jobId);
   const attached = Boolean(template && target?.templateId === template.id);
@@ -1343,6 +1346,10 @@ function Templates({
   const selectionKey = JSON.stringify([target?.id, target?.templateId, version, template?.id, template?.name, template?.defaultJobType, template?.sections]);
   const reviewing = replacing && reviewKey === selectionKey;
   useEffect(() => { if (reviewing) reviewHeading.current?.focus(); }, [reviewing]);
+  useEffect(() => {
+    if (templateId && !template) { setTemplateId(''); setJobId(''); setReviewKey(''); }
+    else if (jobId && !target) { setJobId(''); setReviewKey(''); }
+  }, [templateId, template, jobId, target]);
 
   function apply(expectedVersion: number) {
     if (!target || !template || saving || !ownsWorkspace()) return;
@@ -1360,8 +1367,21 @@ function Templates({
     >
       <SnapProofTemplateHelp />
       <h3>1. Choose a capture guide</h3>
+      <label style={{ display: 'grid', gap: 6 }}>
+        Search capture guides
+        <input style={input} value={guideSearch} disabled={saving} placeholder="Search by job type or capture step"
+          onChange={event => {
+            const next = event.target.value;
+            setGuideSearch(next);
+            setReviewKey('');
+            if (template && !matchesSnapProofGuide(template, next)) { setTemplateId(''); setJobId(''); }
+          }} />
+      </label>
+      <p role="status">{visibleTemplates.length} of {templates.length} capture guides</p>
+      {guideSearch && <button type="button" style={quiet} disabled={saving} onClick={() => { setGuideSearch(''); setReviewKey(''); }}>Clear search</button>}
+      {!visibleTemplates.length && <p>No capture guides match this search.</p>}
       <div style={grid}>
-        {templates.map((item) => {
+        {visibleTemplates.map((item) => {
           const Icon = icons[item.icon as keyof typeof icons] || ClipboardCheck;
           const active = templateId === item.id;
           return (
@@ -1371,7 +1391,8 @@ function Templates({
               aria-pressed={active}
               style={{ ...quiet, ...card, alignItems: 'start', textAlign: 'left', justifyContent: 'start',
                 borderColor: active ? colors.green : colors.line, borderWidth: 2 }}
-              onClick={() => { setTemplateId(item.id); setReviewKey(''); }}
+              disabled={saving}
+              onClick={() => { if (templateId !== item.id) setJobId(''); setTemplateId(item.id); setReviewKey(''); }}
             >
               <Icon size={20} aria-hidden="true" style={{ flexShrink: 0, color: active ? colors.green : colors.muted }} />
               <span>

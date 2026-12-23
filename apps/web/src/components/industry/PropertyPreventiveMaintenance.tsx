@@ -5,6 +5,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import PropertyPreventiveExceptions, {PropertyPreventiveExceptionQueue} from './PropertyPreventiveExceptions';
 import PropertyPreventiveBatchDesk from './PropertyPreventiveBatchDesk';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {preventiveRoute,samePreventiveRoute,printPreventiveRoute} from './property-preventive-print-route';
 
 const root='/api/modules/hoa-property-management/preventive-maintenance';
 type Timing='blocked'|'overdue'|'due'|'upcoming';
@@ -28,7 +29,9 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:u
     ...(body===undefined?{}:{body:JSON.stringify(body)})});
   if(getActiveTenantId()!==tenantId)throw new PreventiveError(403);
   if(!result.ok)throw new PreventiveError(result.status);
-  return await result.json() as T;
+  const payload=await result.json() as T;
+  if(getActiveTenantId()!==tenantId)throw new PreventiveError(403);
+  return payload;
 }
 
 /** Mount only after the server confirms an unfenced HOA routing manager. */
@@ -155,6 +158,24 @@ function Desk({tenantId,onOpenOrder}:Props){
   const shownPlans=queue?.plans.filter(plan=>!filterMissing&&
     (!inspectionUnit||plan.unitId===inspectionUnit)&&(!dueOnly||plan.timing==='overdue'||plan.timing==='due')&&
     searchTerms.every(term=>plan.assetLabel.toLowerCase().includes(term)))??[];
+  const route=preventiveRoute(queue,inspectionUnit,assetSearch);
+  function downloadRoute(){
+    if(!route?.length||active.current||unresolved.current)return;
+    const reviewed=route,unit=inspectionUnit,search=assetSearch;
+    void run(async signal=>{
+      const fresh=await request<Queue>(tenantId,'',signal);
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      const latest=preventiveRoute(fresh,unit,search);
+      setQueue(fresh);
+      if(!samePreventiveRoute(reviewed,latest)){
+        setError('The inspection route changed. Review the refreshed schedules before downloading again.');return;
+      }
+      const url=URL.createObjectURL(new Blob([printPreventiveRoute(reviewed)],{type:'text/html;charset=utf-8'}));
+      const link=document.createElement('a');link.href=url;link.download='preventive-inspection-route.html';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setNotice('Due inspection worksheet downloaded. No inspections or work orders were recorded.');
+    });
+  }
   return <section aria-label="Preventive maintenance" style={card}>
     <h2 style={{margin:0}}>Preventive maintenance</h2>
     <p>Set a recurring asset inspection and record the actual check. Dates are UTC. Nothing is dispatched automatically.</p>
@@ -193,6 +214,9 @@ function Desk({tenantId,onOpenOrder}:Props){
         onClick={()=>setDueOnly(value=>!value)}>Due or overdue only</button>
       {(inspectionUnit||dueOnly||assetSearch)&&<button type="button" style={buttonStyles.secondary} disabled={busy||Boolean(retry)}
         onClick={()=>{setInspectionUnit('');setDueOnly(false);setAssetSearch('');}}>Clear schedule filters</button>}
+      <button type="button" style={buttonStyles.secondary} disabled={busy||Boolean(retry)||!route?.length}
+        onClick={downloadRoute}>Download due inspection route ({route?.length??0})</button>
+      <small>Includes due and overdue checks matching the current unit and asset search only. Review the refreshed queue before any changed route is printed.</small>
       {filterMissing?<p role="status">The selected unit is no longer in this queue.</p>:
         shownPlans.length===0&&queue.plans.length>0?<p role="status">No schedules match these filters.</p>:null}
     </section>}

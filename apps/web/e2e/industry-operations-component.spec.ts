@@ -543,3 +543,57 @@ test('390px Property manager downloads only an exact redacted visit handoff and 
   expect(writes).toEqual([]);
   expect(downloads).toEqual(['maintenance-handoff-'+date+'.txt']);
 });
+
+test('390px HOA issue quick picks preserve custom input, exclude inactive units and reopen urgent work',async({page})=>{
+  const tenantId='fictional-industry-tenant',slug='hoa-property-management';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const unit={...base,id:'unit',kind:'unit',title:'Example Court',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}};
+  const retired={...unit,id:'retired',status:'retired',data:{...unit.data,unitCode:'Retired B'}};
+  const ordinary={...base,id:'ordinary',kind:'maintenance',title:'Routine grass cut',status:'reported',data:{unitId:unit.id,category:'grounds',priority:'standard',description:'Routine',dueDate:'2026-12-06'}};
+  const records:unknown[]=[unit,retired,ordinary];
+  let writes=0;
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    if(url.pathname==='/api/modules/'+slug+'/private-cases/access')return route.fulfill({json:{portalOnly:false,canReview:true,canRoute:true,followups:true}});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations'){
+      expect(req.headers()['x-tenant-id']).toBe(tenantId);
+      if(req.method()==='GET')return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records}});
+      expect(req.method()).toBe('POST');writes++;
+      const sent=req.postDataJSON();
+      expect(sent).toMatchObject({kind:'maintenance',title:'Check pump leak',status:'reported',data:{unitId:'unit',category:'plumbing',priority:'urgent',description:'Water below valve',dueDate:'2026-12-07',assignee:null,scheduledDate:null}});
+      const saved={...base,id:'new-order',...sent};
+      records.push(saved);return route.fulfill({status:201,json:saved});
+    }
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  const form=page.getByRole('form',{name:'Report an issue'});
+  await expect(form.getByLabel('Linked unit').locator('option[value="retired"]')).toHaveCount(0);
+  await form.getByLabel('Linked unit').selectOption('unit');
+  await form.getByRole('button',{name:'Water leak',exact:true}).click();
+  await expect(form.getByLabel('Issue title')).toHaveValue('Water leak');
+  await expect(form.getByLabel('Category')).toHaveValue('plumbing');
+  await form.getByLabel('Issue title').fill('Check pump leak');
+  await form.getByLabel('What needs attention?').fill('Water below valve');
+  await form.getByRole('button',{name:'Power or lighting'}).click();
+  await expect(form.getByLabel('Issue title')).toHaveValue('Check pump leak');
+  await expect(form.getByLabel('Category')).toHaveValue('plumbing');
+  await expect(form.getByLabel('What needs attention?')).toHaveValue('Water below valve');
+  await form.getByRole('group',{name:'Quick priority'}).getByRole('button',{name:'Urgent',exact:true}).click();
+  await form.getByRole('group',{name:'Quick deadline'}).getByRole('button',{name:'Tomorrow',exact:true}).click();
+  await expect(form.getByLabel('Due date')).toHaveValue('2026-12-07');
+  await form.getByRole('button',{name:'Add to due queue'}).click();
+  const queue=page.getByRole('region',{name:'Maintenance due queue'});
+  await expect(queue).toContainText('Check pump leak');
+  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await queue.getByLabel('Queue view').selectOption('urgent');
+  await expect(queue).toContainText('Check pump leak');
+  await expect(queue).not.toContainText('Routine grass cut');
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(writes).toBe(1);
+});

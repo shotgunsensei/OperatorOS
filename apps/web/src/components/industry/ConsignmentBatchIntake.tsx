@@ -42,6 +42,11 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
 }){
   const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(''),[error,setError]=useState('');
   const [uncertain,setUncertain]=useState<Intent|null>(null),[checking,setChecking]=useState(false);
+  const skuInputs=useRef<Record<number,HTMLInputElement|null>>({}),titleInputs=useRef<Record<number,HTMLInputElement|null>>({});
+  const focusNextSku=useRef<number|null>(null);
+  const skus=rows.map(row=>row.sku.trim().toUpperCase());
+  const duplicateAt=(index:number)=>!!skus[index]&&skus.some((sku,i)=>i!==index&&sku===skus[index]);
+  useEffect(()=>{if(focusNextSku.current!==null){skuInputs.current[focusNextSku.current]?.focus();focusNextSku.current=null;}},[rows.length]);
   const formRef=useRef<HTMLFormElement>(null),locked=useRef(false),reader=useRef<AbortController|null>(null),mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;reader.current?.abort();};},[]);
   const parties=ops.records.filter(item=>item.kind==='consignor');
@@ -123,8 +128,11 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
         <label>Reviewed consignor share (%) <input name="share" inputMode="decimal" maxLength={6} required/></label>}
       {rows.map((row,index)=><fieldset key={index} style={panel}>
         <legend>Intake item {index+1}</legend>
-        <label>Item title <input value={row.title} onChange={e=>update(index,'title',e.target.value)} minLength={2} maxLength={96} required/></label>
-        <label>Exact item SKU <input value={row.sku} onChange={e=>update(index,'sku',e.target.value)} maxLength={48} required/></label>
+        <label>Exact item SKU <input ref={node=>{skuInputs.current[index]=node;}} value={row.sku} onChange={e=>update(index,'sku',e.target.value)}
+          onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(row.sku.trim()&&!duplicateAt(index))titleInputs.current[index]?.focus();}}}
+          aria-invalid={duplicateAt(index)||undefined} maxLength={48} required/></label>
+        {duplicateAt(index)&&<small role="status">Duplicate staged tag. Each item needs its own SKU.</small>}
+        <label>Item title <input ref={node=>{titleInputs.current[index]=node;}} value={row.title} onChange={e=>update(index,'title',e.target.value)} minLength={2} maxLength={96} required/></label>
         <label>Asking price (USD) <input value={row.price} onChange={e=>update(index,'price',e.target.value)} inputMode="decimal" maxLength={9} required/></label>
         <label>Condition <select value={row.condition} onChange={e=>update(index,'condition',e.target.value)} required>
           {Object.entries(conditions).map(([key,label])=><option key={key} value={key}>{label}</option>)}
@@ -132,7 +140,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
         <label>Category <input value={row.category} onChange={e=>update(index,'category',e.target.value)} minLength={2} maxLength={32} required/></label>
         {rows.length>1&&<button type="button" style={buttonStyles.secondary} onClick={()=>setRows(current=>current.filter((_,i)=>i!==index))}>Remove item {index+1}</button>}
       </fieldset>)}
-      <button type="button" style={buttonStyles.secondary} disabled={rows.length>=8||!canEdit} onClick={()=>setRows(current=>[...current,blank()])}>Add another intake item</button>
+      <button type="button" style={buttonStyles.secondary} disabled={rows.length>=8||!canEdit} onClick={()=>{focusNextSku.current=rows.length;setRows(current=>[...current,blank()]);}}>Add another intake item</button>
       <label><input name="verified" type="checkbox" required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
       <button style={buttonStyles.primary} disabled={!canEdit||!parties.length||!!uncertain}>Seal reviewed batch intake</button>
       </fieldset>

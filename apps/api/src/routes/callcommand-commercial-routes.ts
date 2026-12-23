@@ -1,3 +1,4 @@
+import {setupOrderView} from '../lib/callcommand-setup-order-view.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { BillingWebhookBindingError } from '../lib/billing-webhook-binding.js';
@@ -340,6 +341,15 @@ async function ensureTelephonyAccount(request: FastifyRequest): Promise<Row> {
 }
 
 function providerFailure(error: unknown, fallbackCode: string): CallCommandCommercialError {
+  const code = (error as any)?.code;
+  if (fallbackCode === 'CALLCOMMAND_NUMBER_SEARCH_FAILED') {
+    if (code === 'PROVIDER_SEARCH_AUTH_REQUIRED') return new CallCommandCommercialError(
+      'The configured Twilio number inventory connection needs administrator review', code, 409);
+    if (code === 'PROVIDER_SEARCH_RATE_LIMITED') return new CallCommandCommercialError(
+      'The number inventory service is temporarily rate limited', code, 503);
+    if (code === 'PROVIDER_SEARCH_FILTER_REJECTED' || code === 'INVALID_INPUT') return new CallCommandCommercialError(
+      'Review the number search filters and try again', 'PROVIDER_SEARCH_FILTER_REJECTED', 400);
+  }
   const retryable = (error as any)?.retryable === true;
   return new CallCommandCommercialError(
     retryable ? 'The telephony provider is temporarily unavailable' : 'The telephony provider rejected this operation',
@@ -987,14 +997,15 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
     } catch (error) { return fail(reply, error); }
   });
 
-  app.get(`${base}/commercial/setup`, { preHandler: reads }, async request => {
+  app.get(`${base}/commercial/setup`, { preHandler: reads }, async (request,reply) => {
+    reply.header('Cache-Control','private, no-store');
     const orders = await db.execute(sql`
-      SELECT id,phone_e164,number_type,profile_id,flow_id,channel_id,status,monthly_amount_cents,last_error_code,expires_at
+      SELECT id,tenant_id,phone_e164,number_type,profile_id,flow_id,channel_id,status,monthly_amount_cents,idempotency_key,last_error_code,expires_at
       FROM callcommand_setup_orders WHERE tenant_id=${tenant(request)} AND status<>'canceled'
       ORDER BY created_at DESC,id DESC LIMIT 1
     `);
     const order = orders.rows[0] as Row | undefined;
-    return { order: order ? { ...camel(order), phone: order.phone_e164 } : null };
+    return { order: setupOrderView(order,tenant(request)) };
   });
 
   app.post(`${base}/commercial/setup/orders`, { preHandler: admins }, async (request, reply) => {
@@ -1047,7 +1058,7 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
           const inventory = (await db.execute(sql`SELECT COUNT(*)::int AS local FROM callcommand_channels WHERE tenant_id=${tenant(request)}
             AND acquisition_mode='platform_provisioned' AND number_type='local' AND lifecycle_state<>'RELEASED' AND deleted_at IS NULL`)).rows[0] as Row;
           const catalog = getCallCommandNumberCatalog();
-          const currentAmount = order.number_type === 'toll_free' ? catalog.tollFree.unitAmountCents : Number(inventory.local) < 1 ? 0 : catalog.local.unitAmountCents;
+          const currentAmount = order.number_type === 'toll_free' ? catalog.tollFree.unitAmountCents : Number(inventory.local) < catalog.includedLocalNumbers ? 0 : catalog.local.unitAmountCents;
           if (currentAmount !== Number(order.monthly_amount_cents)) throw new CallCommandCommercialError('The number price has changed since you selected it. Choose the number again to review the updated price.', 'CALLCOMMAND_SETUP_PRICE_CHANGED', 409);
         }
         if (!inspectCallCommandRealtimeReadiness().ready) throw new CallCommandCommercialError('The voice service needs OperatorOS support. Your selection is saved.', 'CALLCOMMAND_REALTIME_NOT_CONFIGURED', 409);
@@ -1360,21 +1371,44 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
     try {
       const value = body(request);
       const provider = numberProviderTestOverride ?? createCallCommandCommercialNumberInventory();
-      const account = await activeTelephonyAccount(tenant(request));
-      if (!account) {
-        throw new CallCommandCommercialError(
-          'Connect Twilio for this organization before searching for numbers',
-          'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED',
-          409,
-        );
+      const tenantId = tenant(request);
+      const account = await activeTelephonyAccount(tenantId);
+      const country = String(value.country ?? 'US').trim().toUpperCase();
+      let credentials: TwilioProviderCredentials;
+      let providerAccountId: string;
+      const inventorySource = account ? 'tenant_account' : 'platform_public_catalog';
+      if (account) {
+        // A linked but incomplete credential must never fall back to platform credentials.
+        credentials = await storedAccountCredentials(account);
+        providerAccountId = String(account.provider_account_sid);
+      } else {
+        // A new organization has no subaccount until explicit number provisioning.
+        // An old disabled, revoked, archived or otherwise unavailable account is not a new organization.
+        const prior = await db.execute(sql`
+          SELECT 1 FROM callcommand_telephony_accounts
+          WHERE tenant_id=${tenantId} AND provider='twilio' LIMIT 1
+        `);
+        if (prior.rows.length) {
+          throw new CallCommandCommercialError(
+            'The existing organization phone connection needs review before searching for numbers',
+            'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED', 409,
+          );
+        }
+        if (country !== 'US') {
+          throw new CallCommandCommercialError('New organization inventory is limited to US voice numbers',
+            'CALLCOMMAND_NUMBER_COUNTRY_UNSUPPORTED', 400);
+        }
+        // Only the bounded inventory interface receives the server-only parent credentials.
+        // No creation, number reservation, provisioning, routing or billing occurs on this path.
+        credentials = await parentTwilioCredentials();
+        providerAccountId = credentials.accountSid;
       }
-      const credentials = await storedAccountCredentials(account);
       let numbers;
       try {
         numbers = await provider.searchVoiceNumbers({
           credentials,
-          providerAccountId: String(account.provider_account_sid),
-          country: String(value.country ?? 'US'),
+          providerAccountId,
+          country,
           numberType: value.numberType === 'toll_free' ? 'toll_free' : 'local',
           areaCode: value.areaCode ? String(value.areaCode) : undefined,
           locality: value.locality ? String(value.locality) : undefined,
@@ -1384,10 +1418,12 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
           limit: value.limit === undefined ? 20 : Number(value.limit),
         });
       } catch (error) { throw providerFailure(error, 'CALLCOMMAND_NUMBER_SEARCH_FAILED'); }
-      await activity(request, 'callcommand.number.search.completed', 'telephony_account', String(account.id), 'Completed a bounded voice-number search', {
-        country: String(value.country ?? 'US').toUpperCase(), numberType: value.numberType === 'toll_free' ? 'toll_free' : 'local', resultCount: numbers.length,
+      await activity(request, 'callcommand.number.search.completed', account ? 'telephony_account' : 'tenant',
+        account ? String(account.id) : tenantId, 'Completed a bounded voice-number search', {
+          country, numberType: value.numberType === 'toll_free' ? 'toll_free' : 'local', resultCount: numbers.length, inventorySource,
       });
-      return { numbers: numbers.map(number => ({ ...number, phone: number.phoneNumber, phoneE164: number.phoneNumber })) };
+      return { inventorySource, availabilityNotReserved: true,
+        numbers: numbers.map(number => ({ ...number, phone: number.phoneNumber, phoneE164: number.phoneNumber })) };
     } catch (error) { return fail(reply, error); }
   });
 

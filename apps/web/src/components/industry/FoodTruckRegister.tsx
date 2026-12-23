@@ -1,6 +1,10 @@
 'use client';
 
 import {quickPickPreview} from './food-quick-pick-preview';
+import {quickCashTenders,cashTenderEstimate} from './food-quick-cash-tender';
+import {foodDraftEntry,changeFoodDraftQuantity,type FoodDraftEntry} from './food-draft-line';
+import {quoteRegisterMenuSelection} from '@operatoros/sdk/food-register-pricing';
+import {exactHeldQuote,type HeldAttempt} from './food-exact-held-quote';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterCashResult, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
@@ -26,6 +30,7 @@ import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
 import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
 import { readWorkspaceOfflineSetup, stageWorkspaceOfflineSetup } from './food-offline-workspace';
+import {drawerCloseMarkerKey,readDrawerCloseMarker,exactDrawerCloseReceipt,type DrawerCloseMarker} from './food-exact-drawer-close';
 
 const button = { ...buttonStyles.secondary, minHeight: 46, whiteSpace:'normal' } satisfies CSSProperties;
 const primary = { ...buttonStyles.primary, minHeight:46, whiteSpace:'normal' } satisfies CSSProperties;
@@ -51,6 +56,12 @@ function code(error:unknown) {
 const text = (form:FormData,name:string) => String(form.get(name)??'');
 const dollar = (form:FormData,name:string) => cents(text(form,name));
 const key = () => globalThis.crypto.randomUUID();
+type CloseRecovery={marker:DrawerCloseMarker|null;unreadable:boolean};
+function loadCloseRecovery(tenant:string,station:string):CloseRecovery {
+  try{return {marker:readDrawerCloseMarker(sessionStorage.getItem(drawerCloseMarkerKey(tenant,station)),tenant,station),unreadable:false};}
+  catch{return {marker:null,unreadable:true};}
+}
+
 export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantId:string;canWrite:boolean;canManage:boolean}) {
   const [stations,setStations]=useState<FoodRegisterStation[]>([]);
   const [stationId,setStationId]=useState('');
@@ -58,6 +69,8 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
   const [menuEpoch,setMenuEpoch]=useState(0);
   const [error,setError]=useState('');
   const [loading,setLoading]=useState(true);
+  const [,notifyCloseChange]=useState(0);
+  const [sealedStation,setSealedStation]=useState('');
   useEffect(()=>{
     const controller=new AbortController();
     async function load() {
@@ -78,11 +91,14 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
     return()=>controller.abort();
   },[tenantId,epoch]);
   const station=stations.find(value=>value.id===stationId)??stations.find(value=>value.assignedToYou)??stations[0];
-  const reload=()=>{setError('');setLoading(true);setEpoch(value=>value+1);};
+  const closeRecovery=station?loadCloseRecovery(tenantId,station.id):{marker:null,unreadable:false};
+  const sealedHere=!!station&&sealedStation===station.id;
+  const closeBlocked=!!closeRecovery.marker||closeRecovery.unreadable||sealedHere;
+  const reload=()=>{setError('');setLoading(true);setSealedStation('');setEpoch(value=>value+1);};
   return <section style={section} aria-label="Mobile register">
     <h2 style={{margin:0}}>Register</h2>
     <p style={{margin:0}}>Cash only. An internet connection is required. Sales are tracked separately from the stop run sheet.</p>
-    {canWrite&&canManage&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{
+    {canWrite&&canManage&&!closeBlocked&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{
       // Leave the cashier's current shift mounted; refresh the station list without
       // resetting the selected drawer or the draft.
       if(station)setStationId(station.id);
@@ -91,21 +107,22 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
     {loading&&<p role="status">Loading stations…</p>}
     {error&&<div><p role="alert">{error}</p><button style={button} onClick={reload}>Reload stations</button></div>}
     {!loading&&!error&&(!station?<p>No register is assigned to you. Ask a manager to set one up.</p>:<>
-      <label>Register station<select style={input} value={station.id} onChange={e=>setStationId(e.target.value)}>
+      <label>Register station<select style={input} disabled={closeBlocked} value={station.id} onChange={e=>setStationId(e.target.value)}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
-      {canWrite&&canManage&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
+      {canWrite&&canManage&&!closeBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      {canWrite&&canManage&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
+      {canWrite&&canManage&&!closeBlocked&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      {canWrite&&canManage&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      {station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
+      {canWrite&&canManage&&!closeBlocked&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
+      {!closeBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
         <FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      <RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>
+      {!closeBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>}
       {station.assignedToYou&&canWrite
-        ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage}/>
+        ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} sealedHere={sealedHere}
+          onCloseChange={()=>notifyCloseChange(n=>n+1)} onSeal={()=>setSealedStation(station.id)} reloadStation={reload}/>
         :<>
-          {canManage&&canWrite&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
+          {canManage&&canWrite&&!closeBlocked&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
             tenant={tenantId} drawer={station.activeDrawer.id}/>}
           <p role="status">Only the assigned cashier can take orders on this register.</p>
         </>}
@@ -317,8 +334,27 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
   </details>;
 }
 
-function Station({tenant,station,menuEpoch,canManage}:{tenant:string;station:FoodRegisterStation;menuEpoch:number;canManage:boolean}) {
+function Station({tenant,station,menuEpoch,canManage,closeRecovery,sealedHere,onCloseChange,onSeal,reloadStation}:{
+  tenant:string;station:FoodRegisterStation;menuEpoch:number;canManage:boolean;closeRecovery:CloseRecovery;sealedHere:boolean;
+  onCloseChange:()=>void;onSeal:()=>void;reloadStation:()=>void;
+}) {
   const [drawer,setDrawer]=useState(station.activeDrawer);
+  const [verifiedOriginal,setVerifiedOriginal]=useState<FoodRegisterCloseReceipt|null>(null);
+  const [checkingOriginal,setCheckingOriginal]=useState(false);
+  const [closeError,setCloseError]=useState('');
+  const marker=closeRecovery.marker;
+  const rotated=!!marker&&(!drawer||drawer.id!==marker.drawerId||drawer.floatCents!==marker.openingFloatCents);
+  async function recoverOriginalClose(){
+    if(!marker||checkingOriginal||getActiveTenantId()!==tenant)return;
+    setCheckingOriginal(true);setCloseError('');
+    try{
+      const saved=await api.savedClose(tenant,marker.drawerId);
+      if(getActiveTenantId()!==tenant||!exactDrawerCloseReceipt(saved,marker))throw Error('Could not verify this exact drawer close. Check the saved closing count.');
+      sessionStorage.removeItem(drawerCloseMarkerKey(tenant,station.id));
+      setVerifiedOriginal(saved);onSeal();onCloseChange();
+    }catch(e){setCloseError(message(e));}
+    finally{setCheckingOriginal(false);}
+  }
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null);
   const [menuState,setMenuState]=useState('Loading the current menu…');
   const [menuRevision,setMenuRevision]=useState(0);
@@ -347,7 +383,7 @@ function Station({tenant,station,menuEpoch,canManage}:{tenant:string;station:Foo
   },[tenant,station.id,menuRevision,menuEpoch]);
   async function open(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(busy.current)return;
+    if(busy.current||marker||closeRecovery.unreadable||sealedHere)return;
     const amount=dollar(new FormData(e.currentTarget),'float');
     if(amount===null){setOpenError('Enter opening cash in dollars, with up to two decimal places.');return;}
     const command=openingRef.current??{id:key(),amount};
@@ -359,19 +395,32 @@ function Station({tenant,station,menuEpoch,canManage}:{tenant:string;station:Foo
     } catch(err) {setOpenError(message(err));}
     finally{busy.current=false;setOpening(false);}
   }
+  if(closeRecovery.unreadable)return <p role="alert">This tab cannot verify its original closing count. Ask a manager to reconcile the drawer before opening or using another register.</p>;
+  if(verifiedOriginal)return <section aria-label="Drawer reconciliation" style={section}>
+    <h3>Original drawer closed</h3><p>Counted {usd(verifiedOriginal.countedCents)} · Expected {usd(verifiedOriginal.expectedCents)}</p>
+    <p>{verifiedOriginal.varianceCents===0?'Balanced':(verifiedOriginal.varianceCents<0?'Short ':'Over ')+usd(Math.abs(verifiedOriginal.varianceCents))}</p>
+    <button style={button} type="button" onClick={reloadStation}>Reload station</button>
+  </section>;
+  if(rotated&&marker)return <section aria-label="Original drawer closing count recovery" style={section}>
+    <p role="status">The original drawer is no longer active. Closing count {usd(marker.countedCents)} remains unconfirmed. Check its saved close before using another drawer.</p>
+    <button type="button" style={button} disabled={checkingOriginal} onClick={()=>void recoverOriginalClose()}>Check saved drawer close</button>
+    {closeError&&<p role="alert">{closeError}</p>}
+  </section>;
   return <>
     {menuState&&<div><p role="status">{menuState}</p><button style={button} onClick={()=>{
       setMenuState('Loading the current menu…');setMenuRevision(n=>n+1);
     }}>Refresh menu</button></div>}
-    {!drawer&&<form style={{display:'grid',gap:8}} onSubmit={e=>void open(e)}>
+    {!drawer&&!marker&&!sealedHere&&<form style={{display:'grid',gap:8}} onSubmit={e=>void open(e)}>
       <label>Opening cash<input name="float" style={input} inputMode="decimal" required placeholder="0.00"/></label>
       <div><button style={primary} disabled={opening}>Open drawer</button></div>
       {openError&&<p role="alert">{openError}</p>}
     </form>}
     {drawer&&<>
-      <OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />
+      {!marker&&!sealedHere&&<OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />}
       <Shift key={drawer.id} tenant={tenant} stationId={station.id} drawer={drawer} menu={menu} canManage={canManage}
-        pickupDisplayAvailable={station.pickupDisplayAvailable===true} refreshMenu={()=>setMenuRevision(value=>value+1)}/>
+        pickupDisplayAvailable={station.pickupDisplayAvailable===true&&!sealedHere} refreshMenu={()=>setMenuRevision(value=>value+1)}
+        recoveredClose={marker} onCloseChange={onCloseChange} onSeal={onSeal}/>
+      {sealedHere&&<button type="button" style={button} onClick={reloadStation}>Reload station</button>}
     </>}
   </>;
 }
@@ -485,7 +534,10 @@ function findHeldTickets(orders:FoodRegisterOrder[],input:string){
   })),notice:''};
 }
 
-function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable}:{tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean}) {
+function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable,recoveredClose,onCloseChange,onSeal}:{
+  tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean;
+  recoveredClose:DrawerCloseMarker|null;onCloseChange:()=>void;onSeal:()=>void;
+}) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
   const [heldQuery,setHeldQuery]=useState('');
   const heldSearch=useRef<HTMLInputElement>(null);
@@ -495,7 +547,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const shortCodeCounts=new Map<string,number>();
   for(const order of orders){const short=heldTicketCode(order.id);if(short)shortCodeCounts.set(short,(shortCodeCounts.get(short)??0)+1);}
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
-  const [cart,setCart]=useState<{line:FoodRegisterSelection;label:string}[]>([]);
+  const [cart,setCart]=useState<FoodDraftEntry[]>([]);
   const [draftMenuId,setDraftMenuId]=useState<string|null>(null);
   const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean;pad?:HTMLButtonElement}|null>(null);
   const [search,setSearch]=useState('');
@@ -510,11 +562,13 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [channel,setChannel]=useState<FoodRegisterOrderInput['channel']>('walk-up');
   const [note,setNote]=useState('');
   const [cashTip,setCashTip]=useState('');
-  const [saveAttempt,setSaveAttempt]=useState<{id:string;order:FoodRegisterOrderInput}|null>(null);
+  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(null);
   const [recovery,setRecovery]=useState<Recovery>(()=>loadCash(tenant,drawer.id));
   const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
   const [receipts,setReceipts]=useState<FoodRegisterReceiptSummary[]>([]);
   const [cashValue,setCashValue]=useState('');
+  const cashFullOnly=(ticket?.quote.discountCents??0)>0;
+  const cashEstimate=ticket?cashTenderEstimate(ticket.remainingCents,cents(cashValue),cashFullOnly):null;
   const [change,setChange]=useState<number|null>(null);
   const [fault,setFault]=useState('');
   const [notice,setNotice]=useState('');
@@ -523,8 +577,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [movement,setMovement]=useState<MovementRecovery>(()=>loadMovement(movementKey));
   const movementPending=movement.pending;
   const movementBlocked=!!movementPending||movement.unreadable;
-  const [closePending,setClosePending]=useState<number|null>(null);
-  const [countedCash,setCountedCash]=useState('');
+  const [closePending,setClosePending]=useState<number|null>(recoveredClose?.countedCents??null);
+  const [countedCash,setCountedCash]=useState(recoveredClose?(recoveredClose.countedCents/100).toFixed(2):'');
   const [busy,setBusy]=useState(false);
   const operation=useRef(false);
   const resumeRequest=useRef<AbortController|null>(null);
@@ -607,8 +661,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   function add(item:FoodRegisterItem,line:FoodRegisterSelection) {
     if(!menu||soldOut.has(item.id)||outdatedDraft)return false;
+    const entry=foodDraftEntry(item,line);
+    if(!entry){setFault('Review the exact item variant, modifier choices and quantity before adding it.');return false;}
     setDraftMenuId(menu.id);
-    setCart(value=>[...value,{line,label:item.name}]);setChoice(null);
+    setCart(value=>value.length<50?[...value,entry]:value);setChoice(null);
     return true;
   }
   function clearHeldDraft() {
@@ -627,14 +683,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         }
         throw error;
       }
-      const {order}=attempt,quote=recorded?.quote;
-      if(getActiveTenantId()!==tenant||recorded?.id!==attempt.id||recorded.drawerId!==drawer.id||recorded.stationId!==stationId||
-        recorded.menuId!==order.expectedMenuId||recorded.channel!==order.channel||recorded.note!==order.note.trim()||
-        !Number.isSafeInteger(recorded.version)||recorded.version<1||!Number.isSafeInteger(recorded.remainingCents)||recorded.remainingCents<0||
-        (recorded.voidedAt!==null&&(typeof recorded.voidedAt!=='string'||!Number.isFinite(Date.parse(recorded.voidedAt))))||
-        !quote||!Number.isSafeInteger(quote.totalCents)||quote.totalCents<recorded.remainingCents||quote.tipCents!==order.tipCents||
-        !Array.isArray(quote.lines)||quote.lines.length!==order.lines.length||
-        quote.lines.some((line,i)=>!line||line.quantity!==order.lines[i].quantity)){
+      if(getActiveTenantId()!==tenant||!exactHeldQuote(recorded,attempt,stationId,drawer.id)){
         throw new Error('Could not verify this exact held ticket. Keep the original draft and check again.');
       }
       const isStillHeld=!recorded.voidedAt&&recorded.remainingCents>0;
@@ -648,13 +697,23 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(!menu||!cart.length||choice||recovery.command||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
-    const attempt=saveAttempt??{id:key(),order:{expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line)}};
+    let attempt=saveAttempt;
+    if(!attempt){
+      const order:FoodRegisterOrderInput={expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line)};
+      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order)};}
+      catch{setFault('Could not price this exact ticket. Review the menu and item choices before holding it.');return;}
+    }
+    const original=attempt;
     await run(async()=>{
-      setSaveAttempt(attempt);
+      setSaveAttempt(original);
       try {
-        const order=await api.create(tenant,drawer.id,attempt.id,attempt.order);
-        setOrders(value=>[order,...value.filter(o=>o.id!==order.id)]);
+        const order=await api.create(tenant,drawer.id,original.id,original.order);
+        if(getActiveTenantId()!==tenant||!exactHeldQuote(order,original,stationId,drawer.id))
+          throw new Error('Could not verify this exact held ticket. Keep the original draft and check again.');
+        const stillHeld=!order.voidedAt&&order.remainingCents>0;
+        setOrders(value=>stillHeld?[order,...value.filter(o=>o.id!==original.id)]:value.filter(o=>o.id!==original.id));
         clearHeldDraft();
+        if(!stillHeld)setNotice('The original ticket is no longer payable. Checking it did not record cash.');
       } catch(error) {
         const reason=code(error);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT')setSaveAttempt(null);
@@ -812,15 +871,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setMovement({pending:null,unreadable:false});form.reset();setNotice('Cash movement recorded.');
     });
   }
+  const closingMarker=(count:number):DrawerCloseMarker=>({tenant,station:stationId,drawerId:drawer.id,openingFloatCents:drawer.floatCents,countedCents:count});
   function showExactDrawerClose(record:FoodRegisterCloseReceipt,count:number){
-    const invalid=()=>new Error('Could not verify this exact drawer close. Check the saved closing count.');
-    if(getActiveTenantId()!==tenant||!record||record.drawerId!==drawer.id||typeof record.closedAt!=='string'||
-      !Number.isFinite(Date.parse(record.closedAt))||record.countedCents!==count||record.openingFloatCents!==drawer.floatCents||
-      ![record.openingFloatCents,record.appliedCashCents,record.movementNetCents,record.refundedCashCents,record.expectedCents,record.varianceCents]
-        .every(Number.isSafeInteger)||record.appliedCashCents<0||record.refundedCashCents<0)throw invalid();
-    const expected=BigInt(record.openingFloatCents)+BigInt(record.appliedCashCents)+BigInt(record.movementNetCents)-BigInt(record.refundedCashCents);
-    if(expected!==BigInt(record.expectedCents)||BigInt(count)-expected!==BigInt(record.varianceCents))throw invalid();
-    setClosing(record);setTicket(null);setClosePending(null);
+    if(getActiveTenantId()!==tenant||!exactDrawerCloseReceipt(record,closingMarker(count)))
+      throw new Error('Could not verify this exact drawer close. Check the saved closing count.');
+    sessionStorage.removeItem(drawerCloseMarkerKey(tenant,stationId));
+    setClosing(record);setTicket(null);setClosePending(null);onSeal();onCloseChange();
   }
   async function checkSavedClose(){
     if(closing||closePending===null||getActiveTenantId()!==tenant)return;
@@ -838,11 +894,16 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setNotice('');
       const count=closePending??amount;
       if(count!==amount)throw new Error('Retry with the original count to recover the closing result.');
-      setClosePending(count);
+      // Store the blind physical count before the immutable request. If storage fails,
+      // do not send a closing command that this tab cannot recover after reload.
+      const basis=closingMarker(count);
+      sessionStorage.setItem(drawerCloseMarkerKey(tenant,stationId),JSON.stringify(basis));
+      setClosePending(count);onCloseChange();
       try{showExactDrawerClose(await api.close(tenant,drawer.id,count),count);}
       catch(error){
         if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING'){
-          setClosePending(null);
+          sessionStorage.removeItem(drawerCloseMarkerKey(tenant,stationId));
+          setClosePending(null);onCloseChange();
           setFault(message(error));
           if(heldBasis&&heldRequest.current===heldBasis&&!heldBasis.signal.aborted){
             const request=await reloadHeldOrders();
@@ -952,7 +1013,16 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         {!!line.modifiers?.length&&<p style={{margin:0}}>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</p>}
       </div>)}
       <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
-        <label>Cash received<input style={input} inputMode="decimal" value={cashValue} onChange={e=>setCashValue(e.target.value)} required/></label>
+        <label>Cash received<input style={input} inputMode="decimal" value={cashValue} disabled={busy} onChange={e=>setCashValue(e.target.value)} required/></label>
+        <div role="group" aria-label="Quick cash tender" style={{...tiles,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,92px),1fr))'}}>
+          {quickCashTenders(ticket.remainingCents,cashFullOnly).map(pick=><button key={pick.cents} type="button"
+            aria-pressed={cents(cashValue)===pick.cents} style={cents(cashValue)===pick.cents?primary:button} disabled={busy}
+            onClick={()=>{if(!operation.current&&getActiveTenantId()===tenant)setCashValue((pick.cents/100).toFixed(2));}}>
+            {pick.kind==='exact'?'Exact cash '+usd(pick.cents):usd(pick.cents)}
+          </button>)}
+        </div>
+        {cashEstimate&&<p aria-live="polite" style={{margin:0}}>{cashEstimate.kind==='remaining'?'Estimated remaining balance '+usd(cashEstimate.cents):
+          cashEstimate.kind==='change'?'Estimated change '+usd(cashEstimate.cents):'Exact tender — no change'}. Cash is not recorded yet.</p>}
         <div style={row}><button style={primary} disabled={busy}>Record cash</button>
           <button type="button" style={button} disabled={busy} onClick={()=>{setTicket(null);setCashValue('');}}>Return to held tickets</button></div>
       </form>
@@ -1013,7 +1083,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         </button>
         <button type="button" style={{...button,minHeight:44}} disabled={busy||!!choice||!!saveAttempt}
           onClick={removeLastDraftLine}>Remove last added line</button>
-        <span>{lastDraftLine.line.quantity} × {lastDraftLine.label}</span>
+        <span>{lastDraftLine.line.quantity} × {lastDraftLine.label}{lastDraftLine.choiceLabel?' · '+lastDraftLine.choiceLabel:''}</span>
       </div>}
       {quickPickStatus&&<p role="status" style={{margin:0}}>{quickPickStatus}</p>}
       {availableOnly&&<p style={{margin:0}}>Hides items marked sold out. It doesn’t change your ticket.</p>}
@@ -1053,8 +1123,23 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           const repeatable=item?.quickPickBadge&&item.variants.length===1&&item.variants[0].id===variantId&&
             item.modifierGroups.length===0&&!item.allergyNotes&&quantity===1&&modifierIds.length===0&&
             cart.findIndex(prior=>prior.line.itemId===itemId)===i;
+          const editLocked=busy||!!saveAttempt||!!choice||outdatedDraft||soldOut.has(itemId);
+          const revise=(next:number)=>{
+            if(editLocked||operation.current)return;
+            setCart(current=>changeFoodDraftQuantity(current,entry,next));
+          };
           return <div key={i} style={row}>
-            <span>{quantity>1?quantity+' × ':''}{entry.label}{soldOut.has(itemId)?' · Sold out':''}</span>
+            <div style={{flex:'1 1 160px',minWidth:0}}>
+              <span>{quantity>1?quantity+' × ':''}{entry.label}{soldOut.has(itemId)?' · Sold out':''}</span>
+              {entry.choiceLabel&&<small style={{display:'block',color:semantic.textMuted,overflowWrap:'anywhere'}}>{entry.choiceLabel}</small>}
+            </div>
+            <div role="group" aria-label={'Quantity for '+entry.label+' line '+(i+1)} style={{...row,alignItems:'center'}}>
+              <button type="button" style={{...button,minWidth:44}} disabled={editLocked||quantity<=1}
+                aria-label={'Decrease quantity for '+entry.label+' line '+(i+1)} onClick={()=>revise(quantity-1)}>−</button>
+              <span aria-live="polite">{quantity}</span>
+              <button type="button" style={{...button,minWidth:44}} disabled={editLocked||quantity>=100}
+                aria-label={'Increase quantity for '+entry.label+' line '+(i+1)} onClick={()=>revise(quantity+1)}>+</button>
+            </div>
             {item&&repeatable&&<button type="button" style={button}
               disabled={busy||!!saveAttempt||!!choice||outdatedDraft||soldOut.has(itemId)||cart.length>=50}
               aria-label={'Add one more '+item.name} onClick={()=>{if(!choice)startItem(item,'repeat');}}>Add one more</button>}
@@ -1179,6 +1264,10 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
           value={quantityText} disabled={blocked} onChange={e=>setQuantityText(e.currentTarget.value)} /></label>
         <button type="button" style={{...button,minWidth:46}} aria-label="Increase quantity"
           disabled={blocked||!validQuantity||quantity>=100} onClick={()=>setQuantityText(String(quantity+1))}>+</button>
+      </div>
+      <div role="group" aria-label="Quick quantity" style={{...row,marginTop:6}}>
+        {[1,2,3,5,10].map(value=><button key={value} type="button" style={{...(validQuantity&&quantity===value?primary:button),minWidth:44}}
+          aria-pressed={validQuantity&&quantity===value} aria-label={'Set quantity to '+value} disabled={blocked} onClick={()=>setQuantityText(String(value))}>{value}</button>)}
       </div>
       {item.modifierGroups.length>0&&<p style={{margin:'4px 0 0'}}>The same choices apply to every item in this quantity.</p>}
     </div>

@@ -1,8 +1,11 @@
 'use client';
 
 import Link from 'next/link';
+import {exactLinkReview,linkActionAllowed,type LinkPair,type LinkReview} from './church-volunteer-link-review';
 import { MySubstitutionOffers } from './ChurchSubstitutionOffer';
 import ChurchSelfAvailability from './ChurchSelfAvailability';
+import {confirmThenRefreshVolunteerResponse} from './church-volunteer-response-refresh';
+import {assignmentDates,assignmentMatches,exactReviewAssignment} from './church-volunteer-date-review';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
@@ -19,35 +22,54 @@ async function request<T>(tenant:string,path:string,body?:unknown):Promise<T> {
     headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
   if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reload before proceeding.');
   const payload=await result.json();
-  if(!result.ok)throw new Failure(result.status,typeof payload.error==='string'?payload.error:'Could not verify this request.');
+  if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reload before proceeding.');
+  if(!result.ok)throw new Failure(result.status,typeof payload?.error==='string'?payload.error:'Could not verify this request.');
   return payload as T;
 }
 export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId:string;roster:IndustryRecord[];disabled:boolean}) {
   const [message,setMessage]=useState(''),[working,setWorking]=useState(false);
+  const [pair,setPair]=useState<LinkPair>({userId:'',volunteerId:''}),[review,setReview]=useState<LinkReview|null>(null);
   const busy=useRef(false);
+  function edit(next:LinkPair){setPair(next);setReview(null);setMessage('');}
+  async function load(exact:LinkPair){
+    const result=exactLinkReview(exact,await request<unknown>(tenantId,'/link?'+new URLSearchParams(exact)));
+    if(!result)throw new Error('This review did not match the selected pair. Check again.');
+    setReview(result);return result;
+  }
   async function change(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if(busy.current||disabled)return;
-    const form=new FormData(event.currentTarget);
-    const action=(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='revoke'?'revoke':'link';
-    busy.current=true;setWorking(true);setMessage('');
+    if(busy.current||disabled||!pair.userId.trim()||!pair.volunteerId)return;
+    const action=(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
+    const exact={...pair,userId:pair.userId.trim()};
+    if((action==='link'||action==='revoke')&&!linkActionAllowed(exact,review,action))return;
+    busy.current=true;setWorking(true);setMessage('');setReview(null);
     try {
-      const result=await request<{linked:boolean}>(tenantId,'/link',{action,userId:String(form.get('userId')).trim(),volunteerId:String(form.get('volunteerId'))});
-      setMessage(result.linked?'Link saved. The volunteer can open My Church assignments after signing in.':'Link revoked.');
-    } catch(error) {setMessage(error instanceof Error?error.message:'The link change was not confirmed.');}
+      if(action==='link'||action==='revoke'){
+        try{await request(tenantId,'/link',{action,...exact});}catch{/* Reopen exact pair even if response was lost. */}
+      }
+      const result=await load(exact);
+      setMessage(result.state==='linked'?'This exact link is currently active. Assignment access also depends on active membership and roster status.':
+        result.state==='available'?'This exact pair has no active link and is available to link.':
+        result.state==='conflict'?'An active link conflicts with this pair. Review the original exact link.':
+        'This exact pair is unavailable. Verify the roster and tenant membership.');
+    } catch(error) {setMessage(error instanceof Error?error.message:'The link state could not be confirmed. Check the exact pair again.');}
     finally {busy.current=false;setWorking(false);}
   }
+  const exact={...pair,userId:pair.userId.trim()};
   return <details>
     <summary>Link a volunteer to an existing account</summary>
-    <p>Use the exact user ID of the confirmed member in this organization, not a name or email guess. Linking does not give the volunteer access to the full Church Ops workspace.</p>
+    <p>Select the roster entry and exact existing member ID, then review the pair before linking or revoking. This does not grant full Church Ops access.</p>
     <form onSubmit={change}>
-      <label>Roster entry <select name="volunteerId" required defaultValue="">
+      <fieldset disabled={disabled||working}>
+      <label>Roster entry <select name="volunteerId" required value={pair.volunteerId} onChange={e=>edit({...pair,volunteerId:e.target.value})}>
         <option value="">Choose an exact roster entry</option>
         {roster.map(row=><option key={row.id} value={row.id}>{row.title} · {String(row.data.team)} · {row.status} · {row.id.slice(0,8)}</option>)}
       </select></label>
-      <label>Existing tenant member user ID <input name="userId" required maxLength={36} autoComplete="off"/></label>
-      <button type="submit" value="link" disabled={disabled||working}>Link exact account</button>
-      <button type="submit" value="revoke" disabled={disabled||working}>Revoke exact link</button>
+      <label>Existing tenant member user ID <input name="userId" required maxLength={36} autoComplete="off" value={pair.userId} onChange={e=>edit({...pair,userId:e.target.value})}/></label>
+      <button type="submit" value="check">Check exact pair</button>
+      <button type="submit" value="link" disabled={!linkActionAllowed(exact,review,'link')}>Link exact account</button>
+      <button type="submit" value="revoke" disabled={!linkActionAllowed(exact,review,'revoke')}>Revoke exact link</button>
+      </fieldset>
     </form>
     <p role="status">{message}</p>
     <Link href="/church-volunteer">My Church assignments</Link>
@@ -126,7 +148,11 @@ export default function ChurchVolunteerSelf() {
   const [scope,setScope]=useState('');
   const [assignmentView,setAssignmentView]=useState<'all'|'assigned'|'confirmed'>('all');
   const [assignmentLocation,setAssignmentLocation]=useState('');
+  const [assignmentDate,setAssignmentDate]=useState('');
   const [pending,setPending]=useState<Pending|null>(null);
+  const [reviewRow,setReviewRow]=useState<Assignment|null>(null);
+  const reviewRef=useRef<HTMLElement>(null);
+  const reviewTrigger=useRef<HTMLButtonElement|null>(null);
   const [working,setWorking]=useState(false),[result,setResult]=useState(''),[error,setError]=useState('');
   const [brief,setBrief]=useState<ExactBrief|null>(null);
   const [briefChecked,setBriefChecked]=useState(false);
@@ -135,11 +161,12 @@ export default function ChurchVolunteerSelf() {
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
       setBrief(null);setAssignments(null);setScope('');setPending(null);setResult('');setError('Organization changed. Load assignments again.');
-      setAssignmentView('all');setAssignmentLocation('');
+      setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
   },[]);
+  useEffect(()=>{if(pending)reviewRef.current?.focus();else setReviewRow(null);},[pending]);
   async function run(action:()=>Promise<void>) {
     if(busy.current)return;
     busy.current=true;setWorking(true);setError('');
@@ -151,6 +178,7 @@ export default function ChurchVolunteerSelf() {
     setBrief(null);setAssignments(null);
     const tenant=getActiveTenantId();
     if(!tenant)throw new Error('Sign in and select your organization first.');
+    if(scope&&scope!==tenant){setResult('');setPending(null);setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');}
     setScope(tenant);
     const result=await request<{assignments:Assignment[]}>(tenant,'');
     if(!Array.isArray(result.assignments))throw new Error('Could not verify the schedule.');
@@ -214,22 +242,57 @@ export default function ChurchVolunteerSelf() {
   async function send() {
     setBrief(null);
     if(!pending)return;
+    const command=pending,tenant=scope;
+    function clearChangedOrganization(){
+      setAssignments(null);setScope('');setPending(null);setResult('');setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');
+    }
     try {
-      const receipt=await request<{receiptId:string;response:Response}>(scope,'/respond',pending);
-      if(!receipt.receiptId||receipt.response!==pending.response)throw new Error('Could not verify the saved response.');
-      setResult((receipt.response==='accept'?'Assignment accepted.':'Assignment declined. The role is open again.')+' Receipt: '+receipt.receiptId);
-      setPending(null);await reload();
+      const outcome=await confirmThenRefreshVolunteerResponse(command.response,
+        ()=>request<{receiptId:string;response:Response}>(tenant,'/respond',command),
+        receipt=>{
+          if(getActiveTenantId()!==tenant)throw new Error('Organization changed.');
+          setResult((receipt.response==='accept'?'Assignment accepted.':'Assignment declined. The role is open again.')+' Receipt: '+receipt.receiptId);
+          setPending(null);
+        },
+        async()=>{if(getActiveTenantId()!==tenant)throw new Error('Organization changed.');await reload();});
+      if(getActiveTenantId()!==tenant){clearChangedOrganization();setError('Organization changed. Load assignments again.');return;}
+      if(!outcome.scheduleRefreshed){
+        setAssignments(null);
+        setError('Your response was saved. The schedule could not be refreshed. Load my assignments to check the current schedule.');
+      }
     } catch(e) {
+      if(getActiveTenantId()!==tenant){clearChangedOrganization();throw new Error('Organization changed. Load assignments again.');}
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setAssignments(null);throw e;}
       throw new Error('The response could not be confirmed. Retry this same response before taking another action.');
     }
   }
+  function startReview(row:Assignment,response:Response,trigger:HTMLButtonElement){
+    if(busy.current||pending||getActiveTenantId()!==scope)return;
+    setResult('');setError('');setBrief(null);setBriefChecked(false);
+    reviewTrigger.current=trigger;setReviewRow(row);
+    setPending({coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response,requestId:crypto.randomUUID()});
+  }
   const locations=[...new Set((assignments??[]).map(row=>row.location).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
-  const visibleAssignments=assignments?.filter(row=>(assignmentView==='all'||row.status===assignmentView)&&
-    (!assignmentLocation||row.location===assignmentLocation));
-  function changeAssignmentView(view:'all'|'assigned'|'confirmed',location:string) {
+  const dates=assignmentDates(assignments??[]);
+  const visibleAssignments=assignments?.filter(row=>assignmentMatches(row,assignmentView,assignmentLocation,assignmentDate));
+  function changeAssignmentView(view:'all'|'assigned'|'confirmed',location:string,date:string) {
     if(busy.current||pending)return;
-    setAssignmentView(view);setAssignmentLocation(location);setBrief(null);setBriefChecked(false);
+    setAssignmentView(view);setAssignmentLocation(location);setAssignmentDate(date);setBrief(null);setBriefChecked(false);
+  }
+  function cancelReview(){
+    if(busy.current||error)return;
+    const trigger=reviewTrigger.current;setPending(null);setReviewRow(null);
+    requestAnimationFrame(()=>{if(getActiveTenantId()===scope)trigger?.focus();});
+  }
+  function responseReview(row:Assignment){
+    if(!pending||!exactReviewAssignment(row,pending))return null;
+    return <section ref={reviewRef} tabIndex={-1} aria-label="Review assignment response" style={{padding:12,border:'1px solid currentColor',marginBlock:8}}>
+      <strong>{row.service}: {row.role}</strong>
+      <p>{row.date} at {row.time} · {row.location}</p>
+      <p>{pending.response==='accept'?'Confirm that you can serve.':'Declining reopens the role for another volunteer.'}</p>
+      <button type="button" style={{minHeight:44}} disabled={working} onClick={()=>void run(send)}>{error?'Retry same response':pending.response==='accept'?'Confirm acceptance':'Confirm decline'}</button>
+      {!error&&<button type="button" style={{minHeight:44}} disabled={working} onClick={cancelReview}>Go back</button>}
+    </section>;
   }
   return <main style={{maxWidth:'42rem',margin:'auto',padding:'1rem'}}>
     <h1>My Church assignments</h1>
@@ -240,30 +303,33 @@ export default function ChurchVolunteerSelf() {
     {error&&<p role="alert">{error}</p>}
     {result&&<p role="status">{result}</p>}
     {assignments?.length===0&&<p>No current assignments were found for this account.</p>}
-    {assignments&&(assignments.length>1||assignmentView!=='all'||assignmentLocation)&&<fieldset disabled={working||!!pending} style={{minWidth:0}}>
+    {assignments&&(assignments.length>1||assignmentView!=='all'||assignmentLocation||assignmentDate)&&<fieldset disabled={working||!!pending} style={{minWidth:0}}>
       <legend>Find my assignments</legend>
       <label style={{display:'block'}}>Assignment status <select value={assignmentView} onChange={e=>{
         const value=e.target.value;
-        if(value==='all'||value==='assigned'||value==='confirmed')changeAssignmentView(value,assignmentLocation);
+        if(value==='all'||value==='assigned'||value==='confirmed')changeAssignmentView(value,assignmentLocation,assignmentDate);
       }}>
         <option value="all">All statuses</option><option value="assigned">Awaiting confirmation</option><option value="confirmed">Confirmed</option>
       </select></label>
       <label style={{display:'block'}}>Assignment location <select style={{maxWidth:'100%'}} value={assignmentLocation}
-        onChange={e=>changeAssignmentView(assignmentView,e.target.value)}>
+        onChange={e=>changeAssignmentView(assignmentView,e.target.value,assignmentDate)}>
         <option value="">All locations</option>
         {assignmentLocation&&!locations.includes(assignmentLocation)&&<option value={assignmentLocation} disabled>Previously selected location</option>}
         {locations.map(location=><option value={location} key={location}>{location}</option>)}
       </select></label>
+      <label style={{display:'block'}}>Service date <select value={assignmentDate} onChange={e=>changeAssignmentView(assignmentView,assignmentLocation,e.target.value)}>
+        <option value="">All service dates</option>
+        {assignmentDate&&!dates.includes(assignmentDate)&&<option value={assignmentDate} disabled>Previously selected service date</option>}
+        {dates.map(date=><option value={date} key={date}>{date}</option>)}
+      </select></label>
       <p aria-live="polite">Showing {visibleAssignments?.length??0} of {assignments.length} assignments</p>
-      {(assignmentView!=='all'||assignmentLocation)&&<button type="button" onClick={()=>changeAssignmentView('all','')}>Clear assignment filters</button>}
+      {(assignmentView!=='all'||assignmentLocation||assignmentDate)&&<button type="button" onClick={()=>changeAssignmentView('all','','')}>Clear assignment filters</button>}
       {assignments.length>0&&visibleAssignments?.length===0&&<p>No assignments match these filters.</p>}
     </fieldset>}
     {visibleAssignments?.map(row=><article key={row.coverageId} style={{paddingBlock:'1rem',borderBottom:'1px solid currentColor'}}>
       <h2>{row.service}: {row.role}</h2>
       <p>{row.date} at {row.time} · {row.location} · {row.status==='confirmed'?'Confirmed':'Awaiting confirmation'}</p>
-      {row.status==='assigned'&&<button type="button" disabled={working||!!pending} onClick={()=>setPending({
-        coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response:'accept',requestId:crypto.randomUUID(),
-      })}>Review acceptance</button>}
+      {row.status==='assigned'&&<button type="button" disabled={working||!!pending} style={{minHeight:44}} onClick={e=>startReview(row,'accept',e.currentTarget)}>Review acceptance</button>}
       {row.status==='confirmed'&&<button type="button" disabled={working||!!pending}
         onClick={()=>void run(()=>downloadCalendar(row))}>Download service calendar file</button>}
       {row.status==='confirmed'&&<button type="button" disabled={working||!!pending}
@@ -277,14 +343,9 @@ export default function ChurchVolunteerSelf() {
         </>}
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}
-      <button type="button" disabled={working||!!pending} onClick={()=>setPending({
-        coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response:'decline',requestId:crypto.randomUUID(),
-      })}>Review decline</button>
+      <button type="button" disabled={working||!!pending} style={{minHeight:44}} onClick={e=>startReview(row,'decline',e.currentTarget)}>Review decline</button>
+      {responseReview(row)}
     </article>)}
-    {pending&&<section aria-label="Review assignment response">
-      <p>{pending.response==='accept'?'Confirm that you can serve.':'Declining reopens the role for another volunteer.'}</p>
-      <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry same response':pending.response==='accept'?'Confirm acceptance':'Confirm decline'}</button>
-      {!error&&<button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>}
-    </section>}
+    {pending&&reviewRow&&!visibleAssignments?.some(row=>exactReviewAssignment(row,pending))&&responseReview(reviewRow)}
   </main>;
 }

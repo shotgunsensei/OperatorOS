@@ -10,6 +10,8 @@ import {getActiveTenantId} from '@/lib/auth';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buildPetAgendaStaff } from './pet-agenda-staff';
+import {bookingDayOffset,quickServiceTitle,plannedVisitEnd,bookingPetChoices,defaultBookingPet,searchBookingPets,exactBookingPet} from './pet-booking-quick-picks';
+import {visitAgendaStatusMatches,type VisitAgendaMode} from './pet-care-flag-worklist';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
@@ -244,9 +246,14 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const careDraft=usePetCareDraft(tenantId,canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
+  const [bookingTenant,setBookingTenant]=useState('');
+  const [bookingHousehold,setBookingHousehold]=useState('');
+  const [bookingPetSearch,setBookingPetSearch]=useState('');
   const [bookingService,setBookingService]=useState('');
   const [bookingPackage,setBookingPackage]=useState('');
   const [bookingDate,setBookingDate]=useState(localDate);
+  const [bookingStart,setBookingStart]=useState('');
+  const [bookingDuration,setBookingDuration]=useState('45');
   const [bookingWorker,setBookingWorker]=useState('');
   const [bookingRoom,setBookingRoom]=useState('');
   const [day, setDay] = useState(localDate);
@@ -255,7 +262,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [agendaRange, setAgendaRange] = useState<'day' | 'week' | 'all'>('day');
   const showAllDays = agendaRange === 'all';
   const [showRecorded, setShowRecorded] = useState(false);
-  const [finishingOnly,setFinishingOnly]=useState(false);
+  const [agendaMode,setAgendaMode]=useState<VisitAgendaMode>('ordinary');
+  const finishingOnly=agendaMode==='checkins';
+  const flagsOnly=agendaMode==='flags';
   const [agendaStaff, setAgendaStaff] = useState('');
   const [agendaPet, setAgendaPet] = useState('');
   const [agendaSearch, setAgendaSearch] = useState('');
@@ -291,7 +300,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const packageFreezes=store.records.filter(row=>row.kind==='package_freeze');
   const packageAdjustments=store.records.filter(row=>row.kind==='package_adjustment');
   const packages = store.records.filter(row => row.kind === 'visit_package');
-  const bookingPet = bookingPetId ? profiles.find(p => p.id === bookingPetId) : pet;
+  const eligibleBookingPets=bookingPetChoices(store.records,tenantId);
+  const bookingPet=bookingTenant===tenantId?exactBookingPet(eligibleBookingPets,bookingPetId,bookingHousehold):undefined;
+  const filteredBookingPets=searchBookingPets(eligibleBookingPets,bookingPetSearch,bookingPet?.id??'');
   const usablePackages=adding==='visit'?eligibleVisitPackages({petId:bookingPet?.id??'',packages,bookings,
     adjustments:packageAdjustments,freezes:packageFreezes,date:bookingDate,service:bookingService,manager:store.canManage}):[];
   const bookingChoiceChanged=Boolean((bookingWorker&&!selectedWorker)||(bookingRoom&&!selectedRoom)||
@@ -327,10 +338,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const profile = petById.get(s(row,'petId'));
     const searchable = [row.title, profile?.title, profile && householdNames.get(s(profile,'householdId'))]
       .join(' ').toLocaleLowerCase();
-    return agendaSearchTerms.every(term => searchable.includes(term)) && matchesStaff && (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet)) &&
-      (!finishingOnly || row.status==='arrived');
+    return agendaSearchTerms.every(term => searchable.includes(term)) && matchesStaff && (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet));
   };
-  const bookedDays = [...new Set(bookings.filter(row => ['booked', 'arrived'].includes(row.status)&&
+  const bookedDays = [...new Set(bookings.filter(row => visitAgendaStatusMatches(row,tenantId,agendaMode,false)&&
     matchesAgendaFilters(row)).map(row=>s(row,'date')).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)))].sort();
   const previousBookedDay=bookedDays.filter(value=>value<day).at(-1);
   const nextBookedDay=bookedDays.find(value=>value>day);
@@ -340,7 +350,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
   const weekDates = agendaRange === 'week' ? sevenAgendaDates(day) : [];
   const agenda = bookings.filter(row => (showAllDays ||
-    (agendaRange === 'week' ? weekDates.includes(s(row, 'date')) : row.data.date === day)) && matchesAgendaFilters(row) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
+    (agendaRange === 'week' ? weekDates.includes(s(row, 'date')) : row.data.date === day)) && matchesAgendaFilters(row) && visitAgendaStatusMatches(row,tenantId,agendaMode,showRecorded))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
   const visibleEdit=editing?.kind==='cancel'&&editing.tenantId!==tenantId?null:editing;
@@ -360,7 +370,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
       row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
     if(editingVisible||!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
-    setEditing(null);setDay(date);setAgendaRange('day');setShowRecorded(true);setFinishingOnly(false);setAgendaStaff('');setAgendaPet('');setAgendaSearch('');
+    setEditing(null);setDay(date);setAgendaRange('day');setShowRecorded(true);setAgendaMode('ordinary');setAgendaStaff('');setAgendaPet('');setAgendaSearch('');
     setInspecting({id,version,roomId,date});
   }
   useEffect(()=>{
@@ -371,9 +381,20 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const target=document.getElementById('pet-agenda-booking-'+row.id);
     target?.focus();
     setInspecting(null);
-  },[inspecting,day,showRecorded,finishingOnly,selectedStaff,agendaPet,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
+  },[inspecting,day,showRecorded,agendaMode,selectedStaff,agendaPet,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
 
   const setupReady=canWrite&&ready&&!store.refreshRequired&&!store.error;
+  const bookingShortcutsReady=setupReady&&!editingVisible&&getActiveTenantId()===tenantId;
+  const plannedEnd=plannedVisitEnd(bookingStart,Number(bookingDuration));
+  function chooseBookingCategory(category:string,quickLabel?:string){
+    if(!bookingShortcutsReady)return;
+    if(category!==bookingService){setBookingService(category);setBookingPackage('');}
+    if(quickLabel&&bookingServiceInput.current)bookingServiceInput.current.value=quickServiceTitle(bookingServiceInput.current.value,quickLabel);
+  }
+  function chooseBookingDate(date:string){
+    if(!bookingShortcutsReady)return;
+    if(date!==bookingDate){setBookingDate(date);setBookingPackage('');}
+  }
   const activeHouseholds=households.filter(row=>row.tenantId===tenantId&&row.status==='active');
   const pinnedHouseholdMissing=guide?.step==='pet'&&!activeHouseholds.some(row=>row.id===guide.householdId);
   useEffect(()=>{
@@ -382,8 +403,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       firstVisitFocus==='pet'?petNameInput.current:bookingServiceInput.current;
     if(target){target.focus();setFirstVisitFocus(null);}
   },[firstVisitFocus,ready,tenantId]);
-  function prepareBooking(id:string){
-    setBookingPetId(id);setBookingDate(day);setBookingService('');setBookingPackage('');setBookingWorker('');setBookingRoom('');setAdding('visit');
+  function prepareBooking(id:string,householdId=eligibleBookingPets.find(choice=>choice.id===id)?.householdId??''){
+    setBookingTenant(tenantId);setBookingHousehold(householdId);setBookingPetSearch('');setBookingPetId(id);setBookingDate(day);setBookingStart('');setBookingDuration('45');setBookingService('');setBookingPackage('');setBookingWorker('');setBookingRoom('');setAdding('visit');
   }
   function beginFirstPet(id:string){
     if(!setupReady||getActiveTenantId()!==tenantId||!activeHouseholds.some(row=>row.id===id))return;
@@ -430,7 +451,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           saved.title!==get(f,'name')||saved.data.householdId!==guide.householdId){
           clearGuide();setAdding(null);setFirstVisitError('Could not confirm this pet in the intended household. Refresh before booking.');return;
         }
-        clearGuide();prepareBooking(saved.id);setFirstVisitFocus('visit');
+        clearGuide();prepareBooking(saved.id,String(saved.data.householdId));setFirstVisitFocus('visit');
       }else setAdding(null);
       setPetId(saved.id);
     } catch { /* Keep the draft. */ }
@@ -455,7 +476,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const f = fields(event);
     if(editingVisible||!canWrite||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId)return;
     const chosen = get(f, 'pet');
-    if(!profiles.some(person=>person.id===chosen&&person.tenantId===tenantId)||bookingChoiceChanged||get(f,'packageId')!==bookingPackage)return;
+    if(bookingTenant!==tenantId||!bookingPet||chosen!==bookingPet.id||bookingChoiceChanged||get(f,'packageId')!==bookingPackage)return;
     const title=get(f,'service');
     const data={
       petId:chosen,...(get(f,'serviceType')?{serviceType:get(f,'serviceType')}:{}),packageId:get(f,'packageId')||null,
@@ -470,7 +491,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         saved.title===title&&saved.status==='booked'&&saved.version===1&&Object.entries(data).every(([key,value])=>saved.data[key]===value)&&
         (saved.data.roomId??null)===(data.roomId??null)&&(saved.data.workerQualificationId??null)===(data.workerQualificationId??null)&&
         (saved.data.serviceType??null)===(data.serviceType??null));
-      setDay(data.date);setAgendaRange('day');setFinishingOnly(false);setAgendaStaff('');setAgendaPet('');setAgendaSearch('');
+      setDay(data.date);setAgendaRange('day');setAgendaMode('ordinary');setAgendaStaff('');setAgendaPet('');setAgendaSearch('');
       setBookingWorker('');setBookingRoom('');setAdding(null);
     } catch { /* Keep the draft. */ }
   }
@@ -520,7 +541,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   return <section aria-label="Pet Service Operations" style={css.shell}>
     <div style={css.row}>
       {canWrite && (profiles.length>0?<button style={buttonStyles.primary} type="button" disabled={!ready||editingVisible} aria-expanded={adding === 'visit'}
-        onClick={()=>{clearGuide();if(adding==='visit')setAdding(null);else prepareBooking(pet?.id??'');}}>Book service</button>:
+        onClick={()=>{clearGuide();if(adding==='visit')setAdding(null);else prepareBooking(defaultBookingPet(eligibleBookingPets,''));}}>Book service</button>:
         <button ref={setupButton} style={{...buttonStyles.primary,minHeight:44}} type="button" disabled={!setupReady||!!guide}
           onClick={startFirstVisit}>Set up first visit</button>)}
       <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={()=>{if(guide)cancelGuide();store.reload();}}>Refresh</button>
@@ -541,17 +562,33 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
 
     {canWrite && adding === 'visit' && <form style={css.panel} onSubmit={book} aria-label="Book service">
       <h2 style={{ margin: 0 }}>New visit</h2>
+      <div role="group" aria-label="Quick visit category" style={css.row}>
+        {Object.entries(petVisitServices).map(([category,label])=><button key={category} type="button"
+          aria-pressed={bookingService===category} disabled={!bookingShortcutsReady}
+          style={{...(bookingService===category?buttonStyles.primary:buttonStyles.secondary),minHeight:44}}
+          onClick={()=>chooseBookingCategory(category,label)}>{label}</button>)}
+      </div>
+      <div role="group" aria-label="Quick visit date" style={css.row}>
+        {[[0,'Agenda day'],[1,'Next day'],[7,'Next week']].map(([offset,label])=>{
+          const date=bookingDayOffset(day,Number(offset));
+          return <button key={offset} type="button" aria-pressed={!!date&&bookingDate===date}
+            disabled={!bookingShortcutsReady||!date} style={{...buttonStyles.secondary,minHeight:44}}
+            onClick={()=>{if(date)chooseBookingDate(date);}}>{label}</button>;
+        })}
+      </div>
       <div style={css.fields}>
-        <Field label="Pet and household"><select name="pet" value={bookingPet?.id ?? ''} onChange={e=>{setBookingPetId(e.target.value);setBookingPackage('');}} required style={css.input}><option value="" disabled>Pick a pet</option>{profiles.map(row =>
-          <option value={row.id} key={row.id}>{row.title} · {households.find(h => h.id === row.data.householdId)?.title ?? 'Household unavailable'}</option>)}</select></Field>
-        <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} onChange={event=>{setBookingService(event.target.value);setBookingPackage('');}}>
+        <Field label="Find pet or household"><input type="search" value={bookingTenant===tenantId?bookingPetSearch:''} maxLength={120} disabled={!bookingShortcutsReady||bookingTenant!==tenantId} style={{...css.input,minHeight:44}} placeholder="Pet name, household or species" onChange={event=>setBookingPetSearch(event.target.value)}/></Field>
+        <Field label="Pet and household"><select name="pet" value={bookingPet?.id ?? ''} disabled={!bookingShortcutsReady||bookingTenant!==tenantId} onChange={e=>{const choice=eligibleBookingPets.find(choice=>choice.id===e.target.value);if(!choice)return;setBookingPetId(choice.id);setBookingHousehold(choice.householdId);setBookingPackage('');}} required style={{...css.input,minHeight:44}}><option value="" disabled>Pick a pet</option>{filteredBookingPets.map(choice=>
+          <option value={choice.id} key={choice.id}>{choice.label}</option>)}</select></Field>
+        {bookingTenant!==tenantId?<p role="status" style={css.quiet}>The workspace changed. Cancel and open a new booking.</p>:bookingPetId&&!bookingPet?<p role="status" style={css.quiet}>The selected pet or household changed or is no longer active. Choose the intended active pet before saving.</p>:!filteredBookingPets.length?<p style={css.quiet}>No active pets match this search.</p>:null}
+        <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} disabled={!bookingShortcutsReady} onChange={event=>chooseBookingCategory(event.target.value)}>
           <option value="">Other or unclassified</option>{Object.entries(petVisitServices).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></Field>
         <VisitPackagePicker usable={usablePackages} bookings={bookings} adjustments={packageAdjustments} manager={store.canManage}
           value={bookingPackage} onChange={setBookingPackage}/>
         <Field label="Service"><input ref={bookingServiceInput} name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
-        <Field label="Visit date"><input name="date" type="date" value={bookingDate} onChange={event=>{setBookingDate(event.target.value);setBookingPackage('');}} required style={css.input} /></Field>
-        <Field label="Local start time"><input name="start" type="time" required style={css.input} /></Field>
-        <Field label="Duration in minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={45} required style={css.input} /></Field>
+        <Field label="Visit date"><input name="date" type="date" value={bookingDate} disabled={!bookingShortcutsReady} onChange={event=>chooseBookingDate(event.target.value)} required style={css.input} /></Field>
+        <Field label="Local start time"><input name="start" type="time" value={bookingStart} onChange={event=>setBookingStart(event.target.value)} required style={css.input} /></Field>
+        <Field label="Duration in minutes"><input name="duration" type="number" min={5} max={480} step={1} value={bookingDuration} onChange={event=>setBookingDuration(event.target.value)} required style={css.input} /></Field>
         {store.canManage&&(workerChoices.length>0||bookingWorker)&&<Field label="Qualified account"><select value={bookingWorker} onChange={event=>setBookingWorker(event.target.value)} style={css.input}>
           <option value="">Use a legacy named worker</option>
           {bookingWorker&&!selectedWorker&&<option value={bookingWorker} disabled>Previously selected worker unavailable</option>}
@@ -565,6 +602,12 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         </select></Field>}
         {!selectedRoom&&<Field label="Service location"><input name="location" required maxLength={140} style={css.input} /></Field>}
       </div>
+      <div role="group" aria-label="Quick visit duration" style={css.row}>
+        {[15,30,45,60,90].map(minutes=><button key={minutes} type="button" aria-pressed={Number(bookingDuration)===minutes}
+          disabled={!bookingShortcutsReady} style={{...buttonStyles.secondary,minHeight:44}}
+          onClick={()=>setBookingDuration(String(minutes))}>{minutes} min</button>)}
+      </div>
+      {plannedEnd&&<p style={css.quiet}>Planned end: {plannedEnd.time}{plannedEnd.nextDay?' (next day)':''}. Confirm availability separately.</p>}
       <Field label="Service handoff (optional)"><textarea name="instruction" maxLength={600} style={css.input} /></Field>
       <p style={css.quiet}>The agenda checks saved visits for conflicts with the same pet or named staff member. Confirm staff availability separately. If you select a package, booking reserves one credit and completion uses it. No notification is sent.</p>
       {store.refreshRequired&&<p role="status">Refresh and check the agenda for this visit before attempting another save. Your draft is still here.</p>}
@@ -598,12 +641,15 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} disabled={editingVisible} onClick={() => setAgendaRange(showAllDays ? 'day' : 'all')}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
           <button type="button" style={buttonStyles.secondary} aria-pressed={agendaRange === 'week'} disabled={editingVisible} onClick={() => setAgendaRange(agendaRange === 'week' ? 'day' : 'week')}>Show 7 days</button>
           <button type="button" style={buttonStyles.secondary} disabled={editingVisible} onClick={()=>jumpAgendaDate(localDate())}>Today</button>
-          {agendaRange==='day'&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} disabled={editingVisible} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous {finishingOnly?'check-in':'booked'} day: {previousBookedDay}</button>}
-          {agendaRange==='day'&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} disabled={editingVisible} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next {finishingOnly?'check-in':'booked'} day: {nextBookedDay}</button>}
+          {agendaRange==='day'&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} disabled={editingVisible} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous {flagsOnly?'care-flag':finishingOnly?'check-in':'booked'} day: {previousBookedDay}</button>}
+          {agendaRange==='day'&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} disabled={editingVisible} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next {flagsOnly?'care-flag':finishingOnly?'check-in':'booked'} day: {nextBookedDay}</button>}
           <button type="button" style={{...buttonStyles.secondary,minHeight:44}} aria-pressed={finishingOnly} disabled={editingVisible}
-            onClick={()=>setFinishingOnly(value=>!value)}>Show check-ins to finish</button>
-          <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded&&!finishingOnly} disabled={finishingOnly||editingVisible} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
+            onClick={()=>setAgendaMode(value=>value==='checkins'?'ordinary':'checkins')}>Show check-ins to finish</button>
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} aria-pressed={flagsOnly} disabled={editingVisible}
+            onClick={()=>setAgendaMode(value=>value==='flags'?'ordinary':'flags')}>Show recorded care flags</button>
+          <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded&&agendaMode==='ordinary'} disabled={agendaMode!=='ordinary'||editingVisible} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
+        {flagsOnly&&<p role="status" style={css.quiet}>{agenda.length} displayed {agenda.length===1?'visit':'visits'} with recorded care flags. These original observations do not establish an open or resolved handoff. Check the exact visit handoff separately.</p>}
         {editingVisible&&<p style={css.quiet}>Save or cancel the open visit form before changing the agenda or opening another visit.</p>}
         {(weekDates.length > 0 || onlyUnlinkedStaff) && <p role="status" style={css.quiet}>
           {weekDates.length > 0 && <>Showing {weekDates[0]} through {weekDates.at(-1)}{onlyUnlinkedStaff ? '. ' : ''}</>}

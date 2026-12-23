@@ -1,6 +1,8 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {officerFilterOptions,officerFilterMatches} from './hoa-board-officer-filter';
+import {boardOpenChecklist,sameBoardChecklist,printBoardChecklist} from './hoa-board-open-checklist';
 import {badgeStyles,buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/board-followthrough';
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
@@ -92,6 +94,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [filter,setFilter]=useState<'all'|DueTiming|'acknowledged'|'internally-reviewed'>('all');
   const [search,setSearch]=useState('');
   const [stage,setStage]=useState<'all'|Stage>('all');
+  const [officerFilter,setOfficerFilter]=useState('all');
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
@@ -183,9 +186,29 @@ function Desk({tenantId}:{tenantId:string}){
       witness:{id,meetingId,revision,itemId,sourceDigest,officerId,dueOn,directive},notes});
   }
   const locked=busy||Boolean(retry);
+  const checklist=view==='actions'?boardOpenChecklist(queue):null;
+  function downloadChecklist(){
+    if(!checklist?.rows.length||view!=='actions'||active.current||pending.current||getActiveTenantId()!==tenantId)return;
+    const reviewed=checklist;
+    void run(async signal=>{
+      const fresh=await request<Queue>(tenantId,'',signal);
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      const latest=boardOpenChecklist(fresh);
+      if(!sameBoardChecklist(reviewed,latest)){
+        setQueue(null);
+        setError('Current open board actions changed. Reload current signed actions and review before downloading again.');return;
+      }
+      const url=URL.createObjectURL(new Blob([printBoardChecklist(reviewed)],{type:'text/html;charset=utf-8'}));
+      const link=document.createElement('a');link.href=url;link.download='open-board-action-checklist.html';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setMessage('Internal open action checklist downloaded. No board actions were changed or notices sent.');
+    });
+  }
   const name=(id:string|null)=>(id&&queue?.officers.find(p=>p.id===id)?.name)||'Previously designated officer';
+  const officerOptions=officerFilterOptions(queue?.officers??[]);
   const timingMatches=queue?.current.filter(action=>{
     if(view==='assigned-reviews')return action.completion?.status==='submitted'&&action.completion.canVerify;
+    if(!officerFilterMatches(action,queue?.officers??[],officerFilter))return false;
     if(filter==='all')return true;
     if(filter==='acknowledged')return acknowledged(action);
     if(filter==='internally-reviewed')return action.completion?.status==='internally-reviewed';
@@ -219,18 +242,29 @@ function Desk({tenantId}:{tenantId:string}){
     </div>
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>refresh(view)}>
       {view==='actions'?'Reload current signed actions':'Reload my assigned reviews'}</button>
+    {view==='actions'&&queue&&<div style={field}>
+      <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={locked||!checklist?.rows.length} onClick={downloadChecklist}>Download open action checklist ({checklist?.rows.length??0})</button>
+      <small>Internal working copy of all loaded open actions, irrespective of the filters below. Excludes completion evidence, signed action wording and superseded records. Reloads the exact current list before download.</small>
+      {checklist?.partial&&<p role="status">Only part of the current action queue is loaded.</p>}
+    </div>}
     {view==='actions'&&<label style={field}>Action timing<select value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
       <option value="all">All current signed actions</option><option value="overdue">Overdue</option><option value="due">Due today</option>
       <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
       <option value="internally-reviewed">Completion reviewed internally</option>
     </select></label>}
+    {view==='actions'&&<label style={field}>Responsible officer<select value={officerFilter} disabled={!queue||locked} onChange={event=>setOfficerFilter(event.target.value)}>
+      <option value="all">All responsible officers</option>
+      <option value="unverified">Officer unavailable or not verified</option>
+      {officerFilter!=='all'&&officerFilter!=='unverified'&&!officerOptions.some(option=>option.key===officerFilter)&&<option value={officerFilter} disabled>Previously selected officer unavailable</option>}
+      {officerOptions.map(option=><option key={option.key} value={option.key}>{option.label}</option>)}
+    </select><small>Uses the assigned follow-through officer when present, otherwise the original signed owner.</small></label>}
     {view==='actions'&&<div style={field}>
       <label style={field}>Follow-through stage<select value={stage} disabled={!queue||locked} onChange={event=>setStage(event.target.value as typeof stage)}>
         <option value="all">All follow-through stages{queue?' ('+timingMatches.length+')':''}</option>
         {(Object.entries(stageLabels) as [Stage,string][]).map(([id,label])=>
           <option key={id} value={id}>{label}{queue?' ('+(stageCounts.get(id)??0)+')':''}</option>)}
       </select></label>
-      <small>Counts are for loaded current actions matching the timing filter. Submitted evidence is not completion.</small>
+      <small>Counts are for loaded current actions matching the timing and responsible-officer filters. Submitted evidence is not completion.</small>
     </div>}
     <div style={field}>
       <label style={field}>Find signed action<input ref={searchInput} type="search" value={search} maxLength={120}
@@ -238,9 +272,9 @@ function Desk({tenantId}:{tenantId:string}){
       <small>Search the topic and meeting title in the loaded view.</small>
       {search&&<button type="button" style={buttonStyles.secondary} disabled={!queue||locked} onClick={()=>{setSearch('');searchInput.current?.focus();}}>Clear action search</button>}
     </div>
-    {view==='actions'&&queue&&(filter!=='all'||stage!=='all')&&<button type="button"
+    {view==='actions'&&queue&&(filter!=='all'||stage!=='all'||officerFilter!=='all')&&<button type="button"
       style={{...buttonStyles.secondary,minHeight:44}} disabled={locked} onClick={()=>{
-        setFilter('all');setStage('all');setSearch('');searchInput.current?.focus();
+        setFilter('all');setStage('all');setOfficerFilter('all');setSearch('');searchInput.current?.focus();
       }}>Reset action filters</button>}
     {noSearchMatches&&<p role="status">No loaded actions match this search.</p>}
     {queue&&!staged.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}

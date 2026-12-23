@@ -1,6 +1,7 @@
 import {expect,test} from '@playwright/test';
 import {build} from 'esbuild';
 import {resolve} from 'node:path';
+import {quoteRegisterMenuSelection,registerMenuDefinition} from '@operatoros/sdk/food-register-pricing';
 
 test.use({hasTouch:true});
 
@@ -9,13 +10,14 @@ test('390px cashier repeats a simple marked item directly from the draft without
   const tenant='synthetic-quick-repeat',station='station',drawer='drawer';
   const prefix='/api/modules/food-truck-ops/register/';
   const menuItem=(id:string,name:string,number:number)=>({id,name,quickPickBadge:{kind:'number',value:number},
-    variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]});
+    allergyNotes:'',variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]});
   const tea=menuItem('tea','Sweet tea',7),wrap={...menuItem('wrap','Wrap',8),allergyNotes:'Contains wheat',
     modifierGroups:[{id:'side',name:'Side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans',cents:0}]}]};
   const cookie={...menuItem('cookie','Cookie',9),quickPickBadge:undefined};
   const chips={...menuItem('chips','Chips',10),quickPickBadge:{kind:'letter',value:'K'}};
-  const cafe={id:'cafe',name:'Café frío',quickPickBadge:{kind:'icon',value:'coffee'},variants:[
+  const cafe={id:'cafe',name:'Café frío',allergyNotes:'',quickPickBadge:{kind:'icon',value:'coffee'},variants:[
     {id:'small',name:'Small plain',priceCents:200},{id:'large',name:'Large vanilla',priceCents:300}],modifierGroups:[]};
+  const definition=registerMenuDefinition.parse({label:'Test menu',items:[tea,wrap,cookie,cafe,chips],favoriteItemIds:[],taxBasisPoints:0,effectiveAt:null});
   let menuId='menu-one',soldOut=false,held:unknown;
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
@@ -36,11 +38,13 @@ test('390px cashier repeats a simple marked item directly from the draft without
     if(path==='stations'&&method==='GET')return route.fulfill({json:{stations:[
       {id:station,label:'Test truck',assignedToYou:true,activeDrawer:{id:drawer,floatCents:1000}}],nextCursor:null}});
     if(path==='stations/'+station+'/menus/active'&&method==='GET')return route.fulfill({json:{id:menuId,
-      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition:{label:'Test menu',items:[tea,wrap,cookie,cafe,chips],favoriteItemIds:[]}}});
+      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
     if(path.startsWith('drawers/'+drawer+'/orders/')&&method==='PUT'){
-      held=req.postDataJSON();
-      return route.fulfill({status:201,json:{id:'held',remainingCents:1000,version:1,quote:{lines:[{name:'Sweet tea'}]}}});
+      const input=req.postDataJSON();held=input;
+      const quote=quoteRegisterMenuSelection(definition,input);
+      return route.fulfill({status:201,json:{id:path.split('/').at(-1),stationId:station,drawerId:drawer,menuId,
+        channel:input.channel,note:input.note.trim(),voidedAt:null,remainingCents:quote.totalCents,version:1,quote}});
     }
     return route.abort();
   });
@@ -152,7 +156,8 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(page.getByRole('button',{name:'Decrease quantity',exact:true})).toBeDisabled();
   await page.getByRole('button',{name:'Increase quantity',exact:true}).tap();
   await expect(quantity).toHaveValue('2');
-  await quantity.fill('3');
+  await page.getByRole('button',{name:'Set quantity to 3',exact:true}).tap();
+  await expect(quantity).toHaveValue('3');
   await expect(add).toHaveAccessibleDescription('Side: choose 1 more.',{timeout:3000});
   const disabledColor=await add.evaluate(button=>getComputedStyle(button).backgroundColor);
   await page.getByRole('checkbox',{name:'Beans'}).check();
@@ -166,6 +171,12 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await add.click();
   await expect(quick).toHaveValue('',{timeout:2500});
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeVisible();
+  await expect(draft.getByText('3 × Wrap',{exact:true})).toBeVisible();
+  await expect(draft.getByText('Side: Beans',{exact:false})).toBeVisible();
+  await draft.getByRole('button',{name:'Increase quantity for Wrap line 3',exact:true}).tap();
+  await expect(draft.getByText('4 × Wrap',{exact:true})).toBeVisible();
+  await expect(draft.getByText('Side: Beans',{exact:false})).toBeVisible();
+  await draft.getByRole('button',{name:'Decrease quantity for Wrap line 3',exact:true}).tap();
   await expect(draft.getByText('3 × Wrap',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Review draft · 5 items',exact:true})).toBeEnabled();
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);

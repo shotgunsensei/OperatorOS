@@ -10,6 +10,7 @@ import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
 import { OutCallRehearsal } from './VoiceRehearsal';
 import { OutCallBusinessReminderPreview } from './OutCallBusinessReminderPreview';
+import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile} from './outcall-exact-setup';
 
 type Row = Record<string, any>;
 type Workspace = {
@@ -47,12 +48,15 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [notice, setNotice] = useState('');
   const [phone, setPhone] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
-  const [verificationStarted, setVerificationStarted] = useState(false);
+  const [verificationPhone,setVerificationPhone]=useState<string|null>(null);
+  const canonicalPhone=normalizeOutCallPhone(phone);
   const [profile, setProfile] = useState({ name: '', message: '' });
   const [editingProfileId, setEditingProfileId] = useState('');
   const [trigger, setTrigger] = useState({ profileId: '', phrase: '', neutralReply: 'Request received.', delaySeconds: 0 });
   const [editingTriggerId, setEditingTriggerId] = useState('');
   const [runAt, setRunAt] = useState('');
+  const [scheduleProfile,setScheduleProfile]=useState('');
+  const initializedScheduleProfile=useRef(false);
   const [privacyPassword, setPrivacyPassword] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
   const pendingSchedule = useRef<{ profileId: string; idempotencyKey: string; runAt?: string } | null>(null);
@@ -85,6 +89,12 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
     return () => window.clearInterval(timer);
   }, [load]);
 
+  useEffect(()=>{
+    if(!workspace||initializedScheduleProfile.current)return;
+    initializedScheduleProfile.current=true;
+    setScheduleProfile(initialCallbackProfile(workspace.profiles));
+  },[workspace]);
+
   async function run(name: string, action: () => Promise<unknown>, success: string) {
     if (!canWrite || busy) return;
     setBusy(name); setError(''); setNotice('');
@@ -111,6 +121,12 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const verified = !!workspace.settings?.phoneVerifiedAt;
   const providerReady = workspace.provider.ready;
   const hasProfile = workspace.profiles.length > 0;
+  const scheduleProfileValid=validCallbackProfile(workspace.profiles,scheduleProfile);
+  const canVerify=canWrite&&accepted&&providerReady&&!busy&&!!canonicalPhone;
+  function resetVerification(){
+    if(busy)return;
+    setVerificationPhone(null);setVerificationCode('');setError('');setNotice('');
+  }
   const completedChecks = [accepted, verified, hasProfile, providerReady].filter(Boolean).length;
   const prepareProfile = { href: hrefFor('/contacts'), label: 'Prepare a private profile' };
   const nextAction = !accepted ? { href: '#outcall-readiness', label: 'Review safety acknowledgement' }
@@ -241,28 +257,37 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
           <h2 style={{ marginTop: 0, fontSize: 18 }}>Verified mobile</h2>
           {verified ? <p><CheckCircle2 size={16} /> {workspace.settings?.phoneMasked}</p> : (
             <>
-              <label>Mobile number, including country code<input type="tel" inputMode="tel" autoComplete="tel" data-testid="input-outcall-phone" style={input} value={phone} onChange={e => setPhone(e.target.value)} placeholder="+1 555 123 4567" disabled={!canWrite} /></label>
+              <label>Mobile number, including country code<input type="tel" inputMode="tel" autoComplete="tel" data-testid="input-outcall-phone" style={input} value={phone} onChange={e => {setPhone(e.target.value);setVerificationCode('');setNotice('');setError('');}} placeholder="+1 555 123 4567" disabled={!canWrite||!!busy||!!verificationPhone} /></label>
               <p style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>We send a one-time code to confirm this is your number. It is the only destination OutCall can call.</p>
               {workspace.provider.name === 'test' ? (
-                <button data-testid="button-outcall-verify-phone" style={button} disabled={!canWrite || !accepted || !!busy || !providerReady || !phone}
-                  onClick={() => run('phone', () => moduleShellApi.outcall.verifyPhone(phone, '000000'), 'Phone ownership verified.')}>
+                <button data-testid="button-outcall-verify-phone" style={button} disabled={!canVerify}
+                  onClick={() => {if(!canonicalPhone)return;void run('phone',async()=>{
+                    const result=await moduleShellApi.outcall.verifyPhone(canonicalPhone,'000000');
+                    if(!exactVerificationReceipt(canonicalPhone,result,'verified'))throw new Error('Phone ownership verification could not be confirmed.');
+                  },'Phone ownership verified.');}}>
                   Verify phone
                 </button>
-              ) : !verificationStarted ? (
-                <button data-testid="button-outcall-start-verification" style={button} disabled={!canWrite || !accepted || !!busy || !providerReady || !phone}
-                  onClick={() => run('phone-start', async () => {
-                    await moduleShellApi.outcall.startPhoneVerification(phone);
-                    setVerificationStarted(true);
-                  }, 'Verification code sent.')}>
+              ) : !verificationPhone ? (
+                <button data-testid="button-outcall-start-verification" style={button} disabled={!canVerify}
+                  onClick={() => {if(!canonicalPhone)return;void run('phone-start',async()=>{
+                    const result=await moduleShellApi.outcall.startPhoneVerification(canonicalPhone);
+                    if(!exactVerificationReceipt(canonicalPhone,result,'started'))throw new Error('The verification request could not be confirmed. No delivery is confirmed.');
+                    setVerificationPhone(canonicalPhone);setVerificationCode('');
+                  },'Verification requested. SMS delivery is not confirmed.');}}>
                   Send verification code
                 </button>
               ) : (
-                <div style={{ display: 'flex', gap: 10, marginTop: 10, alignItems: 'end' }}>
-                  <label style={{ flex: 1 }}>Verification code<input data-testid="input-outcall-verification-code" inputMode="numeric" autoComplete="one-time-code" style={input} value={verificationCode} onChange={e => setVerificationCode(e.target.value)} disabled={!canWrite} /></label>
-                  <button data-testid="button-outcall-confirm-verification" style={button} disabled={!canWrite || !!busy || !verificationCode}
-                    onClick={() => run('phone-confirm', () => moduleShellApi.outcall.confirmPhoneVerification(phone, verificationCode), 'Phone ownership verified.')}>
-                    Confirm
-                  </button>
+                <div style={{display:'grid',gap:10,marginTop:10}}>
+                  <p>Verification requested for {maskedOutCallPhone(verificationPhone)}. Enter the code you receive.</p>
+                  <label>Verification code<input data-testid="input-outcall-verification-code" inputMode="numeric" autoComplete="one-time-code" style={input} value={verificationCode} onChange={e=>setVerificationCode(e.target.value)} disabled={!canWrite||!!busy} maxLength={10}/></label>
+                  <button data-testid="button-outcall-confirm-verification" style={button}
+                    disabled={!canVerify||workspace.provider.name!=='twilio'||canonicalPhone!==verificationPhone||!/^\d{4,10}$/.test(verificationCode)}
+                    onClick={()=>{if(!verificationPhone||canonicalPhone!==verificationPhone)return;void run('phone-confirm',async()=>{
+                      const result=await moduleShellApi.outcall.confirmPhoneVerification(verificationPhone,verificationCode);
+                      if(!exactVerificationReceipt(verificationPhone,result,'verified'))throw new Error('Phone ownership verification could not be confirmed.');
+                      setVerificationCode('');setVerificationPhone(null);
+                    },'Phone ownership verified.');}}>Confirm</button>
+                  <button type="button" style={button} disabled={!canWrite||!!busy} onClick={resetVerification}>Change number or request again</button>
                 </div>
               )}
             </>
@@ -323,13 +348,23 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         {['schedules', 'calls', 'reminders', 'history'].includes(view) && <section id="outcall-schedule" tabIndex={-1} style={cardStyle}>
           <h2 style={{ marginTop: 0, fontSize: 18 }}>{view === 'history' ? 'Call delivery history' : view === 'calls' ? 'Call requests' : view === 'reminders' ? 'Exit-call reminders' : 'Schedule an exit call'}</h2>
           <p style={{ color: semantic.textMuted }}>Calls can only go to your verified number.</p>
-          {['schedules', 'reminders'].includes(view) && <><label>When to call (optional)<input type="datetime-local" style={{ ...input, marginBottom: 10 }} value={runAt} onChange={event => setRunAt(event.target.value)} disabled={!canWrite || scheduleUnresolved} /></label>
+          {['schedules', 'reminders'].includes(view) && <>
+          {verified&&<p>Verified callback destination: {workspace.settings?.phoneMasked||'Number verified (masked receipt unavailable)'}</p>}
+          <label>Rescue profile for callback<select aria-label="Rescue profile for callback" style={{...input,marginBottom:10}} value={scheduleProfile}
+            disabled={!canWrite||!!busy||scheduleUnresolved} onChange={event=>setScheduleProfile(event.target.value)}>
+            <option value="">Choose a rescue profile</option>
+            {scheduleProfile&&!scheduleProfileValid&&<option value={scheduleProfile} disabled>Previously selected profile unavailable</option>}
+            {workspace.profiles.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+          </select></label>
+          {scheduleProfile&&!scheduleProfileValid&&<p role="status">The selected profile is no longer available. {scheduleUnresolved?'Only the same uncertain request may be retried.':'Choose another profile before requesting a call.'}</p>}
+          <label>When to call (optional)<input type="datetime-local" style={{ ...input, marginBottom: 10 }} value={runAt} onChange={event => setRunAt(event.target.value)} disabled={!canWrite || scheduleUnresolved} /></label>
           <button data-testid="button-outcall-schedule" style={button}
-            disabled={!canWrite || !verified || !providerReady || workspace.profiles.length === 0 || !!busy || uncheckedCancellation !== null}
+            disabled={!canWrite||!accepted||!verified||!providerReady||(!scheduleUnresolved&&!scheduleProfileValid)||!!busy||uncheckedCancellation!==null}
             onClick={() => run('call', async () => {
               const retry = pendingSchedule.current !== null;
+              if(!retry&&!scheduleProfileValid)throw new Error('Choose the exact rescue profile before requesting a call.');
               pendingSchedule.current ??= {
-                profileId: workspace.profiles[0].id,
+                profileId: scheduleProfile,
                 idempotencyKey: crypto.randomUUID(),
                 ...(runAt ? { runAt: new Date(runAt).toISOString() } : {}),
               };
