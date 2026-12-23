@@ -596,7 +596,7 @@ test('390px rejects settlement witnesses for the wrong statement, digest, consig
 });
 test('manager compares selected and remaining unpaid shares without recording a payout on a phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});
- const archives=[row('bookkeeper-subset','period_statement','Closed native statement','closed',{month:'2026-11',consignorTitle:'Subset shop',closingCents:1958})];
+ const archives=[row('bookkeeper-subset','period_statement','Closed native statement','closed',{month:'2026-11',periodThrough:'2026-11-30',consignorId:'subset-seller',consignorTitle:'Subset shop',closingCents:1958})];
  await start(page,'payable-subset-phone',archives);
  await page.getByRole('button',{name:'Payable proof',exact:true}).click();
  await page.getByText('Review a subset of unpaid items',{exact:true}).click();
@@ -618,7 +618,7 @@ test('manager compares selected and remaining unpaid shares without recording a 
 for(const source of ['version','cent'] as const)test('phone payout subset hides mismatched '+source+' evidence about a selected share',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const archive=row('bookkeeper-subset','period_statement','Closed native statement','closed',
-   {month:'2026-11',periodThrough:'2026-11-30',consignorTitle:'Subset shop',closingCents:1958});
+   {month:'2026-11',periodThrough:'2026-11-30',consignorId:'subset-seller',consignorTitle:'Subset shop',closingCents:1958});
  const decisionReads:unknown[]=[],otherWrites:string[]=[];
  page.on('request',req=>{
    if(req.method()==='GET')return;

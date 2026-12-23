@@ -7,7 +7,7 @@ let js:string;
 test.beforeAll(async()=>{
  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:[
   "import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentPayoutSubset';",
-  "localStorage.setItem('activeTenantId','shop-fixture');createRoot(document.getElementById('root')).render(<C tenantId='shop-fixture' statements={[{id:'close-fixture',version:1,data:{month:'2026-11',periodThrough:'2026-11-30',closingCents:1500,consignorTitle:'PRIVATE consignor'}}]}/>);",
+  "localStorage.setItem('activeTenantId','shop-fixture');createRoot(document.getElementById('root')).render(<C tenantId='shop-fixture' statements={[{id:'close-fixture',version:1,tenantId:'shop-fixture',kind:'period_statement',status:'closed',data:{consignorId:'synthetic-consignor',month:'2026-11',periodThrough:'2026-11-30',closingCents:1500,consignorTitle:'PRIVATE consignor'}}]}/>);",
  ].join('\n')},write:false,bundle:true,outfile:'payout-subset.js',platform:'browser',format:'iife',jsx:'automatic',
  define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});

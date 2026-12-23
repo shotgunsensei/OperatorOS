@@ -39,17 +39,37 @@ function verifies(value:Preview|null,statement:IndustryRecord,selection:Ref[],pr
     t.unreconciledCents===t.closingCents-open-t.recordedAfterCents-t.reversedAfterCents;
 }
 
+// Historical archives remain in Payable roll-forward proof. The payout preview
+// can only use the newest visible close for each exact consignor.
+function latestArchives(statements:IndustryRecord[],tenantId:string){
+  const groups=new Map<string,{row:IndustryRecord;through:string;tied:boolean}>();
+  for(const row of statements){
+    const {consignorId,periodThrough}=row.data;
+    if(row.tenantId!==tenantId||row.kind!=='period_statement'||row.status!=='closed'||
+      typeof consignorId!=='string'||!consignorId||typeof periodThrough!=='string'||
+      !/^\d{4}-\d{2}-\d{2}$/.test(periodThrough))continue;
+    const prev=groups.get(consignorId);
+    if(!prev||periodThrough>prev.through)groups.set(consignorId,{row,through:periodThrough,tied:false});
+    else if(periodThrough===prev.through&&(row.id!==prev.row.id||row.version!==prev.row.version))prev.tied=true;
+  }
+  return Array.from(groups.values()).filter(item=>!item.tied)
+    .sort((a,b)=>b.through.localeCompare(a.through)||a.row.id.localeCompare(b.row.id)).map(item=>item.row);
+}
+
 export default function ConsignmentPayoutSubset({tenantId,statements}:{tenantId:string;statements:IndustryRecord[]}){
   const [id,setId]=useState(''),[checkedPreview,setPreview]=useState<Preview|null>(null),[chosen,setChosen]=useState<Ref[]>([]);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[search,setSearch]=useState('');
   const controller=useRef<AbortController|null>(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
-  const statement=statements.find(s=>s.id===id);
+  const latest=latestArchives(statements,tenantId);
+  const statement=latest.find(s=>s.id===id);
   const preview=checkedPreview&&statement&&belongsTo(checkedPreview,statement)?checkedPreview:null;
   const matches=preview?.lines.filter(line=>!search.trim()||[line.sku,line.title].some(text=>text.toLowerCase().includes(search.trim().toLowerCase())))??[];
   const matchesSelection=!busy&&!!preview&&preview.selectedIds.length===chosen.length&&chosen.every(ref=>preview.selectedIds.includes(ref.id));
   function change(id:string){controller.current?.abort();setBusy(false);setId(id);setPreview(null);setChosen([]);setError('');setSearch('');}
-  useEffect(()=>{controller.current?.abort();setBusy(false);},[tenantId,statement?.id,statement?.version]);
+  useEffect(()=>{
+    controller.current?.abort();setBusy(false);setPreview(null);setChosen([]);setError('');setSearch('');
+  },[tenantId,statement?.id,statement?.version]);
   async function check(selection:Ref[],download=false){
     if(!statement)return;
     controller.current?.abort();
@@ -98,12 +118,13 @@ export default function ConsignmentPayoutSubset({tenantId,statements}:{tenantId:
     <summary>Review a subset of unpaid items</summary>
     <p>Compare selected original unpaid lines with a closed statement. This preview does not mark items paid, move money, or change the archive.</p>
     <form aria-label="Load payout subset" style={pane} onSubmit={load}>
-      <label>Statement for subset review <select required value={id} onChange={e=>change(e.target.value)} style={{maxWidth:'100%'}}>
+      <label>Statement for subset review <select required value={statement?.id??''} onChange={e=>change(e.target.value)} style={{maxWidth:'100%'}}>
         <option value="">Choose the most recent closed statement</option>
-        {statements.map(s=><option key={s.id} value={s.id}>{String(s.data.month)} · {String(s.data.consignorTitle??'Consignor')}</option>)}
+        {latest.map(s=><option key={s.id} value={s.id}>{String(s.data.month)} · {String(s.data.consignorTitle??'Consignor')}</option>)}
       </select></label>
       <button type="submit" style={buttonStyles.primary} disabled={!statement||busy}>Load current unpaid lines</button>
     </form>
+    {!latest.length&&<p>No unambiguous latest closed statements are available for a payout preview.</p>}
     {error&&<p role="alert">{error}</p>}
     {busy&&<p role="status">Checking exact stock and statement records.</p>}
     {preview&&<section aria-label="Payout subset review" style={pane}>

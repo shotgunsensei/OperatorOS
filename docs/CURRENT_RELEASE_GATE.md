@@ -1,11 +1,11 @@
 # OperatorOS active release brief
 
-## Current checkpoint: 2026-12-21, 4:30 p.m. ET
+## Current checkpoint: 2026-12-21, evening ET
 
 | State | Evidence |
 | --- | --- |
 | Live | #450, source `e8744d8972be6c11a629756ee3611453d068b6a9`, build `06ac805d07a6f289363cd571`, DB v134 on [public](https://operatoros.net/readyz) and [app](https://app.operatoros.net/readyz) hosts. |
-| Tested draft, not deployed | [#759](https://github.com/shotgunsensei/OperatorOS/pull/759), head `6fae393affb047c2b6baec3ee58e12947c205141`; [run](https://github.com/shotgunsensei/OperatorOS/actions/runs/50895377717) and independently verified exact artifact preserve all 477 first-pass cases and the unchanged v134 plan. |
+| Tested draft, not deployed | [#763](https://github.com/shotgunsensei/OperatorOS/pull/763), head `9689452f7093de1376c681c4f6e82bd82a68144d`; [run](https://github.com/shotgunsensei/OperatorOS/actions/runs/50921359247) and independently verified archive preserve all 477 first-pass cases and the unchanged v134 plan. Not Replit staging evidence. |
 | Rollback | `rollback/operatoros-pr450-live-2026-12-20-v134` matches #450 source. |
 | Publish decision | Dec. 21 skipped. Last Replit success was visible but complete same-day attempt history, exact staged identity, and independent signed-in phone/desktop acceptance of the candidate were unverified. No Dot attempt. |
 
@@ -49,3 +49,39 @@ is retained for evidence, not as an instruction or a current baseline.
    build, timestamp and DB; smoke the intended signed workflows and record the
    outcome separately from the GitHub result. Test release is not commercial
    acceptance.
+
+### Required API fixtures and fail-fast runs
+
+A failed required API gate (including missing, skipped, cancelled, or todo
+tests) stops the release run before apply/reapply, production build, or browser
+checks. The report records the failed step and checks not run; it cannot
+qualify a release. A passing candidate still runs all 14 checks in order.
+For an isolated pilot, provision and run its disposable fixtures explicitly
+before asking for full release verification. Do not fold a fixture-dependent
+test into the mandatory API glob unless its fixture can run in hosted CI.
+Use the individual targeted commands when diagnosing multiple failures.
+
+
+### Same-day attempt evidence
+
+The Replit connector's latest publish status cannot prove the full attempt
+history or staged Git tree. Obtain the authoritative deployment attempt
+history from the existing OperatorOS app, including manual, failed, cancelled,
+unknown and pending attempts, and reconcile it separately with the durable
+release ledger. Treat missing data as unknown, not “no attempts.” Do not make
+a deployment merely to obtain evidence.
+
+The read-only consistency check takes two independently verified JSON
+records, each with `complete`, `coversFrom`, `coversThrough`, and `attempts`
+(each attempt has exact `startedAt` and `status`). The verified coverage must
+span Eastern midnight through the actual 4:30 p.m. Eastern decision time.
+Keep the raw records private and do not set `complete` from a latest-status
+response or an unverified empty list.
+
+```sh
+python3 scripts/parity/replit_attempt_window.py --decision-at "$DECISION_AT" provider-history.json release-ledger.json
+```
+
+Even a clear attempt window does not authorize a publish. Confirm the exact
+staged store, runtime and Git identity, signed phone/desktop acceptance, DB plan
+and rollback independently as described above.

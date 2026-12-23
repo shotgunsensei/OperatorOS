@@ -78,8 +78,10 @@ export function registerConsignmentPayoutSubset(app:FastifyInstance,hasManagerAc
         typeof closingCents!=='number'||!Number.isSafeInteger(closingCents)||typeof sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(sourceDigest))
         return {ok:false as const,code:409 as const,error:'This exact closed statement cannot be verified for review.'};
       const party=sql`${items.data}->>'consignorId' = ${consignorId}`;
-      const [latest]=await tx.select({id:items.id}).from(items).where(and(...statementLane,party))
-        .orderBy(desc(sql`${items.data}->>'periodThrough'`)).limit(1);
+      const [latest,next]=await tx.select({id:items.id,through:sql<string>`${items.data}->>'periodThrough'`})
+        .from(items).where(and(...statementLane,party)).orderBy(desc(sql`${items.data}->>'periodThrough'`)).limit(2);
+      if(latest&&next&&latest.through===next.through)
+        return {ok:false as const,code:409 as const,error:'The latest closed statement is ambiguous. Review the archive before preparing a payout.'};
       if(latest?.id!==archive.id)return {ok:false as const,code:409 as const,error:'Choose the most recent closed statement for this consignor.'};
       const rows=await tx.select({id:items.id,status:items.status,title:items.title,version:items.version,data:items.data}).from(items)
         .where(and(...lane,eq(items.itemType,'industry_v1:stock_item'),party,inArray(items.status,['sold','settled','sale_returned'])))

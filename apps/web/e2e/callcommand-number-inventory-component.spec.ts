@@ -32,6 +32,7 @@ test('390px guided number search separates provider errors, no matches, and a ve
     if(url.pathname===root+'/numbers/search'&&req.method()==='POST'){
       requests.push(req.postDataJSON());
       if(phase==='unconfigured')return route.fulfill({status:409,json:{code:'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED',error:'Internal provider config'}});
+      if(phase==='offline')return route.fulfill({status:503,json:{code:'CALLCOMMAND_NUMBER_SEARCH_FAILED',error:'Internal provider error'}});
       if(phase==='no-results')return route.fulfill({json:{numbers:[]}});
       const candidate={phoneE164:phase==='wrong-country'?'+19105550100':'+19105550101',isoCountry:'US',numberType:'local',capabilities:{voice:true}};
       if(phase==='wrong-country')return route.fulfill({json:{numbers:[{...candidate,isoCountry:'CA'}]}});
@@ -60,6 +61,10 @@ test('390px guided number search separates provider errors, no matches, and a ve
     greeting:'Thanks for calling our service desk. How can I help today?'}]);
   const search=wizard.getByRole('button',{name:'Find numbers',exact:true});
   const area=wizard.getByLabel('Preferred area code');
+  await area.fill('19');await search.click();
+  await expect(wizard.getByRole('alert')).toContainText('Enter a valid three-digit US area code');
+  await expect(area).toBeFocused();
+  expect(requests).toEqual([]);
   await area.fill('910');await search.click();
   await wizard.getByRole('button',{name:'Choose this number'}).click();
   await wizard.getByRole('checkbox').check();
@@ -73,9 +78,12 @@ test('390px guided number search separates provider errors, no matches, and a ve
   await expect(wizard.getByText('Internal provider config',{exact:false})).toHaveCount(0);
   phase='no-results';await search.click();
   await expect(wizard.getByRole('status')).toContainText('No local numbers matched area code 919');
-  await wizard.getByRole('button',{name:'Clear area code to broaden search'}).click();
+  phase='offline';
+  await wizard.getByRole('button',{name:'Search all US local numbers'}).click();
   await expect(area).toHaveValue('');
-  expect(requests).toHaveLength(3);
+  await expect(wizard.getByRole('alert')).toContainText('Number search is temporarily unavailable');
+  await expect(wizard.getByText('Internal provider error',{exact:false})).toHaveCount(0);
+  expect(requests).toHaveLength(4);
   phase='wrong-country';await search.click();
   await expect(wizard.getByRole('alert')).toContainText('could not verify that the returned numbers match');
   await expect(wizard.getByRole('button',{name:'Choose this number'})).toHaveCount(0);
@@ -85,6 +93,7 @@ test('390px guided number search separates provider errors, no matches, and a ve
     {areaCode:'910',numberType:'local',country:'US',limit:8},
     {areaCode:'919',numberType:'local',country:'US',limit:8},
     {areaCode:'919',numberType:'local',country:'US',limit:8},
+    {areaCode:'',numberType:'local',country:'US',limit:8},
     {areaCode:'',numberType:'local',country:'US',limit:8},
     {areaCode:'',numberType:'local',country:'US',limit:8},
   ]);

@@ -41,7 +41,7 @@ const results = [];
 let stoppedAfter = null;
 // A failed prerequisite makes any release impossible. Preserve its report
 // instead of commissioning the expensive browser/DB lanes for a known-red candidate.
-const prerequisites = new Set(['faultlinelab-source-catalog', 'phase39-production-hardening']);
+const prerequisites = new Set(['faultlinelab-source-catalog', 'phase39-production-hardening', 'api']);
 
 for (const step of steps) {
   const startedAt = new Date().toISOString();
