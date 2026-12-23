@@ -60,6 +60,9 @@ export default function SnapProofShell({ routePath }: SnapProofShellProps) {
       : <Link className="snapproof-action" href={hrefFor('/jobs')}><BriefcaseBusiness size={15} />Open jobs</Link>;
 
   return (
+    <>
+    {/* Keep shell sizing stable during auth and organization loading. */}
+    <style>{routeCss}</style>
     <ModuleApplicationShell
       moduleId="snapproofos"
       moduleName="SnapProofOS"
@@ -82,9 +85,9 @@ export default function SnapProofShell({ routePath }: SnapProofShellProps) {
       testId="snapproofos-module-shell"
       dataAttributes={{ 'data-snapproofos-route': route.area }}
     >
-      <style>{routeCss}</style>
       {tenantId && <SnapProofWorkspace key={`${tenantId}-${route.area}-${route.recordId ?? ''}`} view={route.area} recordId={route.recordId} tenantKey={tenantId} hrefFor={hrefFor} canWrite={canWriteModule} canManage={canManageModule} />}
     </ModuleApplicationShell>
+    </>
   );
 }
 
