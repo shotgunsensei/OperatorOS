@@ -221,12 +221,19 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     expect(afterHolds.filter(row=>[dishId,vaseId].includes(row.id)).map(row=>[row.id,row.version,row.data.holdUntil]).sort()).toEqual(snapshot);
     page.off('request',countRecoveryWrites);
     expect(recoveryWrites).toBe(0);
-    // Returning to Checkout remounts the drawer. Wait for the restored shift ID
-    // before editing its quote-bound form so attestation does not target the loading form.
+    // Returning to Checkout remounts the drawer. Open its read-only details
+    // and verify the exact existing float before editing the quote-bound form.
+    // No tender is restored, so the cash-specific link is not rendered until
+    // the cashier explicitly selects Cash.
+    const restoredDrawer=checkout.getByRole('form',{name:'Blind close cash shift'});
+    if(!(await restoredDrawer.isVisible()))await checkout.getByText('My cash drawer shift',{exact:true}).click();
+    await expect(restoredDrawer.getByText(/Opening float \$10\.00/)).toBeVisible();
     const linkToDrawer=checkout.getByRole('checkbox',{name:/Link this already accepted cash/});
-    await expect(linkToDrawer).toBeVisible();
+    await expect(linkToDrawer).toHaveCount(0);
     const tenderMethod=checkout.getByRole('combobox', { name: 'Already accepted tender' });
     await tenderMethod.selectOption('cash');
+    await expect(linkToDrawer).toBeVisible();
+    await expect(linkToDrawer).not.toBeChecked();
     await checkout.getByRole('textbox', { name: 'External receipt or unique cash drawer reference' }).fill(reference);
     await checkout.getByRole('textbox', { name: 'Tax charged externally (USD)' }).fill('1.25');
     await checkout.getByRole('textbox', { name: 'Full tender already accepted (USD)' }).fill('32.26');

@@ -1368,6 +1368,7 @@ function TorqueCreditBalanceChip({ href }: { href: string }) {
 function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean; creditScope:string }) {
   const searchParams = useSearchParams();
   const requestedDiagnostic = searchParams.get('diagnostic') ?? '';
+  const requestedPurchase = searchParams.get('purchase') ?? '';
   // Null means the ordinary first choice; an explicit empty choice must stay empty.
   const [diagnosticChoice, setSelectedDiagnosticId] = useState<string | null>(requestedDiagnostic || null);
   const [intent, setIntent] = useState<TorquePurchaseIntent|null>(null);
@@ -1382,7 +1383,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostic
   const creditRead = useRef(0);
   const mounted = useRef(false);
   const [purchaseStatus, setPurchaseStatus] = useState<TorqueTokenPurchaseStatus | null>(null);
-  const [purchaseReference, setPurchaseReference] = useState(searchParams.get('purchase') ?? '');
+  const [purchaseReference, setPurchaseReference] = useState(requestedPurchase);
   const statusRead=useRef(0);
   const purchaseInFlight=useRef(false);
   const [busy, setBusy] = useState('');
@@ -1430,13 +1431,20 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostic
       intentRef.current=existing;
       setIntent(existing);
       if(existing?.purchaseId)setPurchaseReference(existing.purchaseId);
+      else {
+        // The canonical module rewrite can hydrate the router query after the
+        // initial render. Resolve the actual browser return reference before
+        // enabling checkout or starting exact status verification.
+        const browserPurchase=new URLSearchParams(window.location.search).get('purchase') ?? '';
+        if(browserPurchase || requestedPurchase)setPurchaseReference(browserPurchase || requestedPurchase);
+      }
       // Preserve the exact return ID for a saved but not yet bound checkout.
       // The scoped server receipt must match the original request key before binding.
       setStorageReady(true);
     } catch {
       setStorageError('The saved checkout reference could not be read. Check purchase history or contact support before starting another checkout.');
     }
-  },[storageKey]);
+  },[storageKey,requestedPurchase]);
 
   const refreshPurchaseStatus = useCallback(async (purchaseId = purchaseReference) => {
     if (!purchaseId || !mounted.current) return null;

@@ -1384,7 +1384,15 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       }
     }, unboundMarker);
     await page.goto(purchaseStatusUrl);
+    await expect(page).toHaveURL(purchaseStatusUrl);
     const credits = page.getByTestId('torqueshed-credits-route');
+    await expect(credits).toBeVisible({ timeout: 30_000 });
+    const authoritativeReturn=await browserJson<Record<string, unknown>>(page, `/api/modules/torqueshed/token-purchases/${purchase.id}/status`);
+    expect(authoritativeReturn.status,JSON.stringify(authoritativeReturn.body)).toBe(200);
+    expect(authoritativeReturn.body).toMatchObject({purchaseId:purchase.id,idempotencyKey:checkoutRequestKey,diagnosticSessionId:purchase.diagnosticSessionId,packageKey:purchase.packageKey,providerMode:purchase.providerMode,catalogVersion:purchase.catalogVersion,authority:'operatoros_ledger',state:'credited',terminal:true,credited:true});
+    expect(Number(authoritativeReturn.body.units)).toBe(Number(purchase.units));
+    expect(Number(authoritativeReturn.body.amountMinor)).toBe(Number(purchase.amountMinor));
+    expect(String(authoritativeReturn.body.currency).toLowerCase()).toBe(purchase.currency.toLowerCase());
     await expect(credits.getByTestId('torque-purchase-status')).toContainText('Credits added', { timeout: 30_000 });
     await expect(credits).toContainText('25,000', { timeout: 30_000 });
     await page.goto(`${diagnosticUrl}/assist`);
