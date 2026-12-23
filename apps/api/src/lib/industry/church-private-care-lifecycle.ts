@@ -1,5 +1,5 @@
 import {sql} from 'drizzle-orm';
-import type {db} from '../db.js';
+import type {db} from '../../db.js';
 type Executor=Pick<typeof db,'execute'>;
 
 // Call within the preexisting authorized tenant hard-delete transaction, not from a normal care route.

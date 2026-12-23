@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import {db} from '../db.js';
+import {db} from '../../db.js';
 
 // Add this initializer to the central ordered release contract only after review.
 export const churchPrivateCareSchema = `-- CH-16 additive candidate; root must assign the ordered migration version.
