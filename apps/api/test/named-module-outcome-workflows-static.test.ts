@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { reviewedScriptIdentity } from '../../web/src/lib/scriptops-reviewed-download.ts';
 import { buildBrandSvgConcept } from '../../web/src/components/module-shells/BrandSvgConceptExporter.tsx';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -95,7 +96,13 @@ test('Script Ops and SnapProof expose only qualified, non-executing handoffs', (
   const scripts = read('apps/web/src/components/module-shells/NinjamationShell.tsx');
   const snap = read('apps/web/src/components/module-shells/SnapProofFieldWorkspace.tsx');
 
-  assert.match(scripts, /detail\.script\.status === 'approved'[\s\S]{0,1800}ninjamation\.script_to_techdeck/);
+  assert.match(scripts, /reviewedScriptIdentity\(detail\.script\) && \(\s*<div[^>]*>\s*<OutcomeWorkflowAction\s+workflowKey="ninjamation\.script_to_techdeck"/);
+  const approved = { id: 'script-a', status: 'approved', syncState: 'active', currentVersionNumber: 1, contentSha256: 'a'.repeat(64) };
+  assert.equal(reviewedScriptIdentity(approved)?.id, approved.id);
+  assert.equal(reviewedScriptIdentity({ ...approved, status: 'pending' }), null);
+  assert.equal(reviewedScriptIdentity({ ...approved, syncState: 'retired' }), null);
+  assert.equal(reviewedScriptIdentity({ ...approved, currentVersionNumber: 0 }), null);
+  assert.equal(reviewedScriptIdentity({ ...approved, contentSha256: '' }), null);
   assert.match(scripts, /One draft TechDeck runbook/);
   assert.match(scripts, /does not execute the script, change an endpoint, or approve the runbook/);
 
