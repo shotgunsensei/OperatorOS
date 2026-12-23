@@ -48,7 +48,10 @@ overrides:
   "@vitejs/plugin-react>@babel/core": "7.29.6"
   "@xmldom/xmldom": ">=0.9.12"
   "ajv>fast-uri": "4.2.3"
-  "axios@^1": "1.20.0"
+  # GHSA-6746-99mh-37fc (Twilio HTTP client).
+  "axios@^1": "1.21.0"
+  # GHSA-42h4-gpjh-8xhf / GHSA-67qx-9g9r-35qr (mail parser).
+  "htmlparser2@10.1.0>domutils": "4.1.0"
   compression: "1.8.2"
   "decode-uri-component": "0.5.1"
   "express>body-parser": "2.4.0"

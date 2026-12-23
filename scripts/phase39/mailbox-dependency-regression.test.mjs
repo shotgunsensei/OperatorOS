@@ -40,3 +40,35 @@ test('maintained MIME parser preserves bounded offline operational-email parsing
   assert.equal(message.attachments.length, 0);
   assert.equal(message.messageId, '<offline-regression@example.invalid>');
 });
+
+test('patched DOM dependency preserves HTML-only MIME text conversion', async () => {
+  const mailRequire = createRequire(apiRequire.resolve('mailparser'));
+  const htmlRequire = createRequire(mailRequire.resolve('html-to-text'));
+  const parserRequire = createRequire(htmlRequire.resolve('htmlparser2'));
+  assert.match(parserRequire.resolve('domutils'), /domutils@4\.1\.0(?:\/|\\)/);
+  const document = htmlRequire('htmlparser2').parseDocument('<main><p>Hello <b>world</b></p></main>');
+  assert.match(parserRequire('domutils').textContent(document), /Hello world/);
+  const message = await simpleParser(Buffer.from([
+    'From: Synthetic <sender@example.invalid>',
+    'To: Synthetic <recipient@example.invalid>',
+    'Subject: Offline HTML regression',
+    'Content-Type: text/html; charset=utf-8',
+    '',
+    '<h1>Appointment</h1><table><tr><td>Room</td><td>42</td></tr></table><p><a href="https://example.invalid">Link</a></p>',
+  ].join('\r\n')));
+  assert.match(message.text, /Appointment/i);
+  assert.match(message.text, /42/);
+  assert.match(message.text, /Link/i);
+  assert.match(message.html, /table/);
+});
+
+test('Twilio resolves the fixed Axios HTTP client without carrier requests', async () => {
+  const twilioRequire = createRequire(apiRequire.resolve('twilio'));
+  const axios = twilioRequire('axios');
+  assert.equal(axios.VERSION, '1.21.0');
+  assert.equal(typeof apiRequire('twilio'), 'function');
+  const response = await axios.get('https://example.invalid', {
+    adapter: async config => ({ data: { fixture: true }, status: 200, statusText: 'OK', headers: {}, config }),
+  });
+  assert.deepEqual(response.data, { fixture: true });
+});
