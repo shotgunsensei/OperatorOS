@@ -171,7 +171,9 @@ for (const width of [390, 1440]) {
     const start = taskbar.getByRole('button', { name: 'Start', exact: true });
     await expect(taskbar.getByRole('link', { name: 'TradeFlowKit', exact: true })).toBeVisible();
     await expect(desktop.getByRole('region', { name: 'Industry apps' }).getByRole('link')).toHaveCount(6);
-    await expect(desktop.getByRole('region', { name: 'Lunch Break' }).getByRole('link')).toHaveCount(5);
+    const lunch=desktop.getByRole('region',{name:'Lunch Break'});
+    await expect(lunch.locator('a[href^="/lunch-break#"]')).toHaveCount(6);
+    await expect(lunch.getByRole('link',{name:'Shotgun Ninjas: Shadow Ducks',exact:true})).toHaveAttribute('href','/lunch-break#shadow-ducks');
     await expect(desktop.locator('details')).toHaveCount(0);
     await expect(desktop.getByTestId('img-app-logo-church-ops')).toHaveAttribute('data-app-brand', 'logo');
     await expect(desktop.getByTestId('img-app-logo-pet-service-manager')).toHaveAttribute('data-app-brand', 'logo');
@@ -196,6 +198,8 @@ for (const width of [390, 1440]) {
     const menu = desktop.getByRole('region', { name: 'Start menu' });
     const search = menu.getByRole('searchbox', { name: 'Search workspace apps' });
     await expect(search).toBeFocused();
+    await search.fill('shadow ducks');
+    await expect(menu.getByRole('link',{name:'Shotgun Ninjas: Shadow Ducks',exact:true})).toHaveAttribute('href','/lunch-break#shadow-ducks');
     await search.fill('permit');
     const result = menu.getByRole('link', { name: 'Permit & Warranty' });
     await expect(result).toHaveAttribute('href', '/app/apps/permit-warranty');

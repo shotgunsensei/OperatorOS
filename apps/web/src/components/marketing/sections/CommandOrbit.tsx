@@ -3,6 +3,7 @@
 import React from 'react';
 import { CreditCard, KeyRound, Network, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { brand } from '@/lib/brand';
+import ShadowDucksDiscovery from '@/components/ShadowDucksDiscovery';
 import OperatorMark from '../../brand/OperatorMark';
 import { MARKETING_MODULES, type MarketingPackageType } from '@/lib/marketing-catalog';
 
@@ -301,6 +302,9 @@ export default function CommandOrbit() {
           })}
         </aside>
       </div>
+      <section aria-label="Separate public game website" style={{marginTop:22}}>
+        <ShadowDucksDiscovery surface="ecosystem-map"/>
+      </section>
     </section>
   );
 }
