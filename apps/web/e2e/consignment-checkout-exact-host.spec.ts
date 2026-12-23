@@ -242,6 +242,7 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await expect(tenderMethod).toHaveValue('cash');
     let savedReceipt: InventoryRecord | undefined;
     let checkoutWrites=0;
+    let browserResponseLost=false;
     const exactCheckout=appOrigin+operationsPath;
     const recoveryPath=exactCheckout+'/checkout-recovery';
     await page.route(exactCheckout,async route=>{
@@ -256,13 +257,17 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
       expect(posted.status(),await posted.text()).toBe(201);
       savedReceipt=await posted.json() as InventoryRecord;
       await route.abort('failed');
+      browserResponseLost=true;
     });
     await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
     const recovery=checkout.getByRole('region',{name:'Recover unconfirmed checkout'});
     await expect(recovery.getByText(/Do not take another tender/)).toBeVisible();
     await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
     await expect(scanner).toHaveCount(0);
-    expect(savedReceipt?.id).toBeTruthy();
+    // The recovery screen is visible immediately after the durable marker is
+    // saved, before the deliberately withheld network response necessarily ends.
+    await expect.poll(()=>browserResponseLost && !!savedReceipt?.id,{timeout:30_000}).toBe(true);
+    expect(checkoutWrites).toBe(1);
     const created=savedReceipt!;
     const [checked]=await Promise.all([
       page.waitForResponse(res=>res.url()===recoveryPath&&res.request().method()==='POST'),

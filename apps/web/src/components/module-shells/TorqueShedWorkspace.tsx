@@ -1477,7 +1477,8 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostic
       if (next.state === 'credited' && next.credited) {
         setNotice('Credits added. Refreshing the authoritative available balance.');
         await load();
-      } else setNotice(purchaseMessage(next));
+      } else setNotice(['creating_checkout','checkout_open','payment_pending'].includes(next.state)
+        ? 'Verifying payment. Returning from checkout does not add credits by itself.' : purchaseMessage(next));
       return next;
     } catch (next) {
       if(mounted.current&&read===statusRead.current)setError(translateTorqueShedError(next));

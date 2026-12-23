@@ -1326,6 +1326,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       delete marker.purchaseId;
       return {storageKey,marker};
     }, {userId:purchase.userId,tenantId:purchase.tenantId,requestKey:checkoutRequestKey});
+    expect(unboundMarker.marker).toMatchObject({key:checkoutRequestKey,diagnosticSessionId:purchase.diagnosticSessionId,packageKey:purchase.packageKey,providerMode:purchase.providerMode,catalogVersion:purchase.catalogVersion,units:Number(purchase.units),amountMinor:Number(purchase.amountMinor),currency:purchase.currency.toLowerCase()});
     const eventId = `evt_torqueshed_browser_${suffix}`;
     const payment = await browserJson<Record<string, unknown>>(
       page,

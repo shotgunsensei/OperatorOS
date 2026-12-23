@@ -3,7 +3,7 @@ import { db } from '../db.js';
 import { getPaymentProviderAdapter, type ProviderState } from './shared-provider-adapters.js';
 import { loadReleaseMetadata } from './release-metadata.js';
 import { isOperatorOSDeterministicProviderTestEnvironment } from './shared-service-safety.js';
-import { torqueShedCatalogReadiness } from './torqueshed-credit-catalog.js';
+import { torqueShedCatalogReadiness, TORQUESHED_CREDIT_CATALOG_VERSION } from './torqueshed-credit-catalog.js';
 
 export const TORQUE_CREDIT_REQUIRED_WEBHOOK_EVENTS = Object.freeze([
   'checkout.session.completed',
@@ -229,7 +229,7 @@ export async function getTorqueCreditPurchaseReadiness(input: {
     databaseReady: await torqueBillingDatabaseReady(),
     moduleBaseUrl: input.moduleBaseUrl,
     catalog: input.catalog ?? (deterministic
-      ? { state: 'test', version: 'phase42-deterministic-v1', mode: 'test' }
+      ? { state: 'test', version: TORQUESHED_CREDIT_CATALOG_VERSION, mode: 'test' }
       : configuredMode
         ? await torqueShedCatalogReadiness(configuredMode)
         : { state: 'unavailable', version: null, mode: null }),
