@@ -10,6 +10,11 @@ test('external verification check shares start lock, serializes provider calls a
  assert.ok(lock>0&&rowLock>lock&&provider>rowLock);
  assert.match(check,/callcommand-transfer-verification:\$\{tenant\(request\)\}:\$\{targetId\}/);
  assert.match(check,/attempt_count<5/);
+ // Credential rejection is unavailable, not a user's failed OTP attempt.
+ const unavailable=check.indexOf("if (provider.status === 'provider_unavailable')");
+ const counted=check.indexOf('const attempts = Number(target.attempt_count ?? 0) + 1');
+ assert.ok(unavailable>provider&&counted>unavailable);
+ assert.match(check.slice(unavailable,counted),/return \{kind:'unavailable'/);
  assert.match(check,/expires_at>clock_timestamp\(\)/);
  assert.match(check,/RETURNING id/);
  assert.match(check,/if\s*\(!changed\.rows\.length\)/);

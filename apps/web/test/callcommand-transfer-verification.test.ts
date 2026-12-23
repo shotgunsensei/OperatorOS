@@ -14,6 +14,10 @@ test('pending is not delivery; only confirmed approval or already verified quali
 });
 test('provider errors explain the next action and only valid OTP qualifies',()=>{
   assert.match(transferVerificationError({code:'TWILIO_VERIFY_NOT_CONFIGURED'}).message,/Twilio Verify/);
+  const auth=transferVerificationError({code:'TWILIO_VERIFY_AUTH_REQUIRED',status:503});
+  assert.match(auth.message,/credentials or permissions/);
+  assert.match(auth.message,/No SMS delivery or code approval is confirmed/);
+  assert.equal(auth.clearCode,false);
   assert.equal(transferVerificationError({code:'CALLCOMMAND_TRANSFER_VERIFICATION_EXPIRED'}).clearCode,true);
   assert.equal(transferVerificationError({verification:{status:'failed',attemptsRemaining:0}}).clearCode,true);
   assert.match(transferVerificationError({verification:{status:'pending',attemptsRemaining:2}}).message,/2 attempts remaining/);

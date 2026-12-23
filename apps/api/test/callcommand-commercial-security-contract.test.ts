@@ -416,7 +416,11 @@ test('number inventory uses exact linked account or bounded new-tenant public ca
   assert.match(search, /SELECT 1 FROM callcommand_telephony_accounts[\s\S]*?WHERE tenant_id=\$\{tenantId\} AND provider='twilio'/);
   assert.match(search, /if \(prior.rows.length\)/);
   assert.match(search, /if \(country !== 'US'\)/);
-  assert.match(search, /parentTwilioCredentials\(\)/);
+  assert.match(search, /parentTwilioInventoryCredentials\(\)/);
+  const inventoryCredentials = between(commercialRoutes, 'async function parentTwilioInventoryCredentials(', 'function parseStoredTwilioCredential(');
+  assert.match(inventoryCredentials, /resolveTelephonyRestCredentials\(\)/);
+  const provisionCredentials = between(commercialRoutes, 'async function parentTwilioCredentials(', 'async function parentTwilioInventoryCredentials(');
+  assert.match(provisionCredentials, /resolveTelephonyConfig\(\)/);
   assert.match(search, /inventorySource, availabilityNotReserved: true/);
   assert.doesNotMatch(search, /ensureTelephonyAccount|webhookConfiguration|provisionNumber|requestCallCommandNumberBilling|value\.providerAccountId|value\.credentials/);
   const purchaseProvider = between(commercialRoutes,
