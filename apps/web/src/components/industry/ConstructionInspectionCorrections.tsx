@@ -5,6 +5,8 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
 import {classifyCorrectionReadback,findConfirmedCorrectionSubmission,type PendingCorrectionSubmission} from './construction-correction-confirmation';
 import {ConstructionCorrectionLocalFileCheck} from './ConstructionCorrectionLocalFileCheck';
+import {ConstructionPrivateCorrectionDownload,ConstructionPrivateCorrectionUpload,type PrivateFileChoice} from './ConstructionPrivateCorrectionProof';
+import {readPrivateFilePin,type PrivateFileSelection} from './construction-correction-private-file';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Source={id:string;title:string;data:Fields;version?:number};
@@ -97,6 +99,8 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
 }){
   const [corrections,setCorrections]=useState<Correction[]>();
   const [team,setTeam]=useState<Member[]>();
+  const [privateFilePilot,setPrivateFilePilot]=useState(false);
+  const [privateChoices,setPrivateChoices]=useState<Record<string,PrivateFileChoice>>({});
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [working,setWorking]=useState(false);
@@ -115,10 +119,10 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
 
   useEffect(()=>{
     const ctrl=new AbortController();
-    request.current=ctrl;setMayReload(false);setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setUnverifiedPass(undefined);setWorking(false);inFlight.current=false;managerTicket.current=undefined;
+    request.current=ctrl;setPrivateFilePilot(false);setPrivateChoices({});setMayReload(false);setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setUnverifiedPass(undefined);setWorking(false);inFlight.current=false;managerTicket.current=undefined;
     const get=endpoint(tenantId,projectId);
-    void get<{records:Correction[]}>('',{signal:ctrl.signal}).then(v=>{
-      if(!ctrl.signal.aborted)setCorrections(v.records);
+    void get<{records:Correction[];capabilities?:{privateFiles?:boolean}}>('',{signal:ctrl.signal}).then(v=>{
+      if(!ctrl.signal.aborted){setCorrections(v.records);setPrivateFilePilot(v.capabilities?.privateFiles===true);}
     },e=>{
       if(ctrl.signal.aborted)return;
       if(getActiveTenantId()===tenantId&&(!(e instanceof ReplyError)||e.status>=500)){
@@ -137,7 +141,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   },[focusId,corrections]);
 
   function clearDenied(){
-    setCorrections(undefined);setTeam(undefined);setPending(undefined);setUnverifiedPass(undefined);setNotice('');
+    setCorrections(undefined);setTeam(undefined);setPrivateFilePilot(false);setPrivateChoices({});setPending(undefined);setUnverifiedPass(undefined);setNotice('');
   }
   function reflectReadback(records:Correction[],ticket:PendingCorrectionSubmission,explicit:boolean,form?:HTMLFormElement){
     setCorrections(records);
@@ -180,7 +184,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
     }
   }
   async function change(event:FormEvent<HTMLFormElement>,url:string,method:'POST'|'PATCH',
-    payload:(f:FormData)=>Record<string,string|number>,message:string,submission?:Correction){
+    payload:(f:FormData)=>Record<string,string|number>,message:string,submission?:Correction,privateFile?:PrivateFileSelection){
     event.preventDefault();
     if(inFlight.current||!request.current||(submission&&pending))return;
     const form=event.currentTarget,fields=new FormData(form),{signal}=request.current;
@@ -191,9 +195,9 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
       if(submission&&command.action==='submit'&&typeof command.evidenceId==='string'&&command.evidenceId&&
         typeof submission.data.assigneeId==='string'&&typeof submission.data.failureId==='string')
         ticket={id:submission.id,version:submission.version,evidenceId:command.evidenceId,assigneeId:submission.data.assigneeId,
-          failureId:submission.data.failureId,knownSaved:false};
+          failureId:submission.data.failureId,knownSaved:false,...(privateFile?{privateFile}:{})};
       if(submission&&!ticket)throw new Error('This assignment or evidence could not be verified. Reload it before submitting.');
-      const receipt=await api<{record?:Correction}>(url,{signal,method,body:JSON.stringify(command)});
+      const receipt=await api<{record?:Correction}>(url,{signal,method,body:JSON.stringify(privateFile?{...command,privateFile}:command)});
       if(ticket){
         const confirmed=receipt.record?.data&&findConfirmedCorrectionSubmission([receipt.record],ticket,projectId);
         ticket={...ticket,knownSaved:!!confirmed&&confirmed.data.failureId===ticket.failureId};
@@ -264,7 +268,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
       if(matching.length!==1||row.status!=='verified'||row.version!==item.version+1||
         row.data.projectId!==projectId||row.data.failureId!==item.data.failureId||
         row.data.assigneeId!==item.data.assigneeId||row.data.evidenceId!==item.data.evidenceId||
-        row.data.reinspectionId!==reinspectionId||typeof row.data.verifiedBy!=='string'||!row.data.verifiedBy||
+        row.data.reinspectionId!==reinspectionId||row.data.privateFile!==item.data.privateFile||typeof row.data.verifiedBy!=='string'||!row.data.verifiedBy||
         row.data.verifiedBy===item.data.assigneeId||typeof row.data.verifiedAt!=='string'||!Number.isFinite(Date.parse(row.data.verifiedAt))){
         setUnverifiedPass(item.id);return;
       }
@@ -353,6 +357,9 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         String(e.data.observed)>=String(fail?.data.occurred));
       const passes=attempts.filter(a=>matches(a)&&a.data.outcome==='passed'&&a.data.reference&&
         !!proof&&String(a.data.occurred)>=String(proof.data.observed));
+      const fileKey=[tenantId,projectId,item.id,item.version,item.data.assigneeId].join(':');
+      const privateChoice=privateChoices[fileKey],privateFile=privateFilePilot?privateChoice?.clean:undefined;
+      const submittedFile=privateFilePilot?readPrivateFilePin(item.data.privateFile,item.version):null;
       const recorded=passes.find(a=>a.id===item.data.reinspectionId&&Number.isSafeInteger(a.version));
       const managerTeamMember=team?.find(m=>m.id===item.data.assigneeId);
       const alternatives=team?.filter(m=>m.id!==item.data.assigneeId)??[];
@@ -362,6 +369,9 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         <small>Due {String(item.data.due)}</small>
         <p>{String(item.data.instructions)}</p>
         {proof&&<small>Submitted reference: {proof.title} · {String(proof.data.reference)}</small>}
+        {canManage&&canWrite&&submittedFile&&['submitted','verified'].includes(item.status)&&
+          <ConstructionPrivateCorrectionDownload key={fileKey} tenantId={tenantId} projectId={projectId}
+            correctionId={item.id} version={item.version} file={submittedFile} disabled={working}/>}
         {!!item.returns?.length&&<details><summary>Returned proof history</summary><ol>{item.returns.map(r=><li key={r.id}>
           {evidence.find(e=>e.id===r.evidenceId)?.title??'Earlier repair proof'} · v{r.evidenceVersion} · {r.reason}
         </li>)}</ol></details>}
@@ -397,11 +407,14 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         {canWrite&&item.canSubmit&&typeof fail?.data.inspectionId==='string'&&openEvidence&&
           <button type="button" disabled={working} style={buttonStyles.secondary}
             onClick={()=>openEvidence(String(fail.data.inspectionId))}>Open this inspection’s evidence register</button>}
-        {canWrite&&item.canSubmit&&<ConstructionCorrectionLocalFileCheck key={tenantId+':'+projectId+':'+item.id+':'+item.version} tenantId={tenantId}/>}
+        {canWrite&&item.canSubmit&&(privateFilePilot?<ConstructionPrivateCorrectionUpload key={fileKey}
+          tenantId={tenantId} correctionId={item.id} version={item.version} disabled={working||Boolean(pending)} api={api}
+          onChoice={choice=>setPrivateChoices(previous=>({...previous,[fileKey]:choice}))}/>:
+          <ConstructionCorrectionLocalFileCheck key={fileKey} tenantId={tenantId}/>)}
         {canWrite&&item.canSubmit&&(proofChoices.length?<RepairReferencePicker key={item.version+':'+item.data.assigneeId}
-          choices={proofChoices} busy={working||Boolean(pending)}
+          choices={proofChoices} busy={working||Boolean(pending)||Boolean(privateFilePilot&&privateChoice?.selected&&!privateFile)}
           onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,
-            evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item)}/>:<p>First add a dated correction, photo, or report reference to this inspection’s evidence register.</p>)}
+            evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item,privateFile)}/>:<p>First add a dated correction, photo, or report reference to this inspection’s evidence register.</p>)}
         {canWrite&&canManage&&item.status==='submitted'&&(passes.length?<form style={formStyle}
           onSubmit={e=>void verifyPassingVisit(e,item)}>
           <label>Passing reinspection <select name="pass" defaultValue="" required><option value="" disabled>Select a recorded pass</option>

@@ -1,6 +1,8 @@
 'use client';
 import ChurchStaffingCloseout from './ChurchStaffingCloseout';
 import ChurchGivingCountCheck from './ChurchGivingCountCheck';
+import ChurchPrivateCare from './ChurchPrivateCare';
+import { ChurchGivingLedgerEntry } from './ChurchGivingLedger';
 import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
@@ -49,7 +51,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [capacityReceipt,setCapacityReceipt]=useState<(ChurchCapacityReceipt&{tenantId:string})|null>(null);
   const confirmedCapacity=canManage&&canWrite&&capacityReceipt?.tenantId===tenantId?capacityReceipt:null;
   const [newcomerReceipt,setNewcomerReceipt]=useState<{tenantId:string;id:string}|null>(null);
-  const [view, setView] = useState<'services' | 'roster' | 'resources' | 'giving'>('services');
+  const [view, setView] = useState<'services' | 'roster' | 'resources' | 'giving' | 'care'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceLocation,setServiceLocation]=useState('');
   const [serviceId, setServiceId] = useState('');
@@ -175,7 +177,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const confirmed = slots.filter(r => r.status === 'confirmed').length;
   const disabled = working || loading || refreshRequired;
   const givingAllowed=canWrite&&canManage&&!disabled&&!error&&getActiveTenantId()===tenantId;
-  const activeView=view==='giving'&&!givingAllowed?'services':view;
+  const activeView=(view==='giving'&&!givingAllowed||view==='care'&&!canWrite)?'services':view;
   const ready = slots.length > 0 && confirmed === slots.length && conflictedSlots.length===0 && !disabled && !error;
 
   async function handle(action: () => Promise<unknown>, success?: () => void) {
@@ -243,14 +245,17 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <button type="button" aria-pressed={activeView === 'roster'} style={activeView === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
         <button type="button" aria-pressed={activeView==='resources'} style={activeView==='resources'?buttonStyles.primary:buttonStyles.secondary}
           onClick={()=>{setView('resources');setShowCreate(false);}}>Rooms and equipment</button>
+        {canWrite&&<button type="button" aria-pressed={activeView==='care'} style={activeView==='care'?buttonStyles.primary:buttonStyles.secondary}
+          onClick={()=>{setView('care');setShowCreate(false);}}>Private care</button>}
         {givingAllowed&&<button type="button" aria-pressed={activeView==='giving'} style={activeView==='giving'?buttonStyles.primary:buttonStyles.secondary}
           onClick={()=>{setView('giving');setShowCreate(false);}}>Check a giving deposit</button>}
         <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError('');setCueNotice(null); void reload(); }}>Refresh</button>
       </nav>
     </header>
+    {activeView==='giving'&&canWrite&&!disabled&&!error&&getActiveTenantId()===tenantId&&<ChurchGivingLedgerEntry key={tenantId+':finance-ledger'} tenantId={tenantId}/>}
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading church records…</p>}
-    {activeView==='giving' ? <ChurchGivingCountCheck key={tenantId} tenantId={tenantId}/> : activeView === 'roster' ? <div style={tiles}>
+    {activeView==='care' ? <ChurchPrivateCare key={tenantId} tenantId={tenantId}/> : activeView==='giving' ? <ChurchGivingCountCheck key={tenantId} tenantId={tenantId}/> : activeView === 'roster' ? <div style={tiles}>
       <section style={pane}>
         <h3>Teams & volunteers</h3>
         {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId+':volunteer-links'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}

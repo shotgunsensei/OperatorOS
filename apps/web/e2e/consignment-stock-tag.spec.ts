@@ -1169,6 +1169,7 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
   const scan=group.getByLabel('Exact item SKU');
   await scan.fill(sku);await scan.press('Enter');
   if(index===1)await expect(group.getByLabel('Item title')).toBeFocused();
+  else await expect(scan).toBeFocused(); // Duplicate tag must not advance the scanner.
   await group.getByLabel('Item title').fill(title);
   await group.getByLabel('Asking price (USD)').fill(price);
   await group.getByLabel('Condition').selectOption('excellent');
@@ -1194,8 +1195,8 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  const nextScan=form.getByRole('group',{name:'Intake item 2'}).getByLabel('Exact item SKU');
  await nextScan.fill('BATCH-PHONE-B');await nextScan.press('Enter');
  await expect(form.getByRole('checkbox',{name:/reviewed the physical items/})).not.toBeChecked();
- await form.getByRole('checkbox',{name:/reviewed the physical items/}).check();
  await expect(form.getByRole('group',{name:'Intake item 2'}).getByLabel('Item title')).toBeFocused();
+ await form.getByRole('checkbox',{name:/reviewed the physical items/}).check();
  expect(rows.filter(item=>item.kind==='stock_item')).toHaveLength(0);
  await form.getByRole('button',{name:'Seal reviewed batch intake'}).click();
  await expect(desk.getByText('All batch items received. One intake receipt was sealed; no sales or balances changed.',{exact:true})).toBeVisible();

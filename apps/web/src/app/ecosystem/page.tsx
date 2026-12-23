@@ -5,6 +5,9 @@ import { ArrowUpRight } from 'lucide-react';
 import MarketingLayout from '@/components/marketing/MarketingLayout';
 import FinalCta from '@/components/marketing/sections/FinalCta';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
+import AppLogo from '@/components/AppLogo';
+import CatalogAppArtwork from '@/components/CatalogAppArtwork';
+import ShadowDucksDiscovery from '@/components/ShadowDucksDiscovery';
 import { brand } from '@/lib/brand';
 import {
   getAllModules,
@@ -81,6 +84,9 @@ export default function EcosystemPage() {
           testId="ecosystem-section-additional"
         />
       )}
+      <section aria-label="Free Lunch Break game" style={{ maxWidth: brand.contentMaxWidth, margin: '0 auto', padding: '0 24px 32px', boxSizing: 'border-box', width: '100%' }}>
+        <ShadowDucksDiscovery surface="public-ecosystem" />
+      </section>
       <FinalCta />
     </MarketingLayout>
   );
@@ -95,6 +101,7 @@ function EcosystemHeader() {
         maxWidth: brand.contentMaxWidth,
         margin: '0 auto',
         width: '100%',
+        boxSizing: 'border-box',
         textAlign: 'center',
         backgroundImage: brand.heroRadial,
       }}
@@ -172,6 +179,7 @@ function ModuleSection({
         maxWidth: brand.contentMaxWidth,
         margin: '0 auto',
         width: '100%',
+        boxSizing: 'border-box',
       }}
     >
       <div style={{ marginBottom: 28 }}>
@@ -265,7 +273,9 @@ function ModuleCard({ module: m, prominent }: { module: EcosystemModule; promine
         display: 'flex',
         flexDirection: 'column',
         gap: prominent ? 16 : 12,
-        padding: prominent ? 28 : 22,
+        padding: prominent ? 'clamp(14px, 3vw, 28px)' : 'clamp(14px, 3vw, 22px)',
+        minWidth: 0,
+        boxSizing: 'border-box',
         minHeight: prominent ? 300 : 240,
         borderRadius: prominent ? 20 : 14,
         background: prominent
@@ -275,15 +285,19 @@ function ModuleCard({ module: m, prominent }: { module: EcosystemModule; promine
         boxShadow: prominent ? '0 28px 84px rgba(0,229,255,0.08)' : undefined,
       }}
     >
+      <CatalogAppArtwork slug={m.slug} />
       <div
         style={{
           display: 'flex',
           alignItems: 'flex-start',
           justifyContent: 'space-between',
           gap: 12,
+          flexWrap: 'wrap',
         }}
       >
-        <h3
+        <div style={{ display: 'flex', alignItems: 'center', flex: '1 1 150px', gap: 10, minWidth: 0 }}>
+          <AppLogo name={m.name} slug={m.slug} iconKey={m.iconKey} size={40} />
+          <h3
           data-testid={`ecosystem-name-${m.slug}`}
           style={{
             fontFamily: brand.fontDisplay,
@@ -291,10 +305,13 @@ function ModuleCard({ module: m, prominent }: { module: EcosystemModule; promine
             fontWeight: prominent ? 800 : 600,
             color: brand.textPrimary,
             margin: 0,
+            minWidth: 0,
+            overflowWrap: 'anywhere',
           }}
         >
           {m.name}
-        </h3>
+          </h3>
+        </div>
         <span
           data-testid={`ecosystem-status-${m.slug}`}
           style={{
@@ -384,13 +401,13 @@ function ModuleCard({ module: m, prominent }: { module: EcosystemModule; promine
           pointerEvents: launchable ? 'auto' : 'none',
         }}
       >
-        <span>
+        <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
           {launchable ? 'Launch' : 'Coming soon'}{' '}
           <span style={{ color: brand.textMuted, fontWeight: 500 }}>
             {m.ecosystemUrl.replace(/^https?:\/\//, '')}
           </span>
         </span>
-        <ArrowUpRight size={14} />
+        <ArrowUpRight size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
       </ModuleLaunchLink>
     </div>
   );

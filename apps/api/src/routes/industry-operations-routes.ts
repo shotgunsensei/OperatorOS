@@ -26,7 +26,9 @@ import {enforcePetEligibilityDesk,listPetEligibilityDesk,validPetDeskDate} from 
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../db.js';
+import { db,databasePool } from '../db.js';
+import { registerChurchCareConsentRoutes } from './church-care-consent-routes.js';
+import { mountChurchGivingLedgerIfEnabled } from './church-giving-ledger-routes.js';
 import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
@@ -268,6 +270,8 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 }
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
+  registerChurchCareConsentRoutes(app,databasePool);
+  await mountChurchGivingLedgerIfEnabled(app);
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
   await registerChurchRosterDuplicateReviewRoutes(app, hasManagerAccess);
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);

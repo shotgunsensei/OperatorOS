@@ -6,7 +6,7 @@ import {registerMenuDefinition} from '@operatoros/sdk/food-register-pricing';
 test('390px opening cash recovers the exact original drawer after a lost response and reload',async({page})=>{
  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41995';
  const tenant='synthetic-opening',station='station-a',cashier='cashier-a',prefix='/api/modules/food-truck-ops/register/';
- const definition=registerMenuDefinition.parse({label:'Test menu',items:[{id:'tea',name:'Sweet tea',variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]}],favoriteItemIds:[],taxBasisPoints:0,effectiveAt:null});
+ const definition=registerMenuDefinition.parse({label:'Test menu',items:[{id:'tea',name:'Sweet tea',allergyNotes:'',variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]}],favoriteItemIds:[],taxBasisPoints:0,effectiveAt:null});
  const commands:{id:string;floatCents:number}[]=[];let saved:any=null;
  const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
    import React from 'react';import {createRoot} from 'react-dom/client';

@@ -6,6 +6,11 @@ import { useAuth } from './AuthProvider';
 import { useTenant, type TenantSummary } from './TenantProvider';
 import { toolModulesApi } from '@/lib/auth';
 import { colors } from '@/lib/design-tokens';
+import AppLogo from './AppLogo';
+import CatalogAppArtwork from './CatalogAppArtwork';
+
+// Tool product slugs remain unchanged; map only their visual identity.
+const toolArt = { officeexit: 'officeexit', vendortrust365: 'vendortrust' } as const;
 
 const descriptions = {
   officeexit: 'All ten current OfficeExit 2026 features, including Publisher Rescue, for your entire tenant. No per-user, device or site limits.',
@@ -63,8 +68,12 @@ export default function IndependentToolsCatalog() {
       </p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 16 }}>
         {TOOL_MODULE_CATALOG.map(tool => (
-          <article key={tool.slug} data-testid={`independent-tool-${tool.slug}`} style={{ padding: 20, border: `1px solid ${colors.border}`, borderRadius: 12, background: colors.bgSecondary }}>
-            <h3 style={{ margin: '0 0 10px', fontSize: 17, color: colors.text }}>{tool.name}</h3>
+          <article key={tool.slug} data-testid={`independent-tool-${tool.slug}`} style={{ padding: 20, minWidth: 0, boxSizing: 'border-box', border: `1px solid ${colors.border}`, borderRadius: 12, background: colors.bgSecondary }}>
+            <CatalogAppArtwork slug={toolArt[tool.slug]} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, margin: '12px 0 10px' }}>
+              <AppLogo name={tool.name} slug={toolArt[tool.slug]} size={36} />
+              <h3 style={{ margin: 0, fontSize: 17, color: colors.text, minWidth: 0, overflowWrap: 'anywhere' }}>{tool.name}</h3>
+            </div>
             <p style={{ margin: '0 0 12px', fontSize: 14, lineHeight: 1.6, color: colors.textDim }}>{descriptions[tool.slug]}</p>
             <p style={{ margin: '0 0 10px', color: colors.text, fontSize: 15 }}>$99 USD once for your entire tenant.</p>
             <p style={{ margin: 0, color: colors.textMuted, fontSize: 13 }}>Purchase and download are not open yet. Future major-version coverage has not been decided.</p>

@@ -37,3 +37,16 @@ test('only a fresh exact writable assignment with still-eligible evidence permit
   assert.deepEqual(classifyCorrectionReadback([record],ticket,'job',false),{status:'confirmed',record});
   assert.deepEqual(classifyCorrectionReadback([saved],ticket,'job',true),{status:'changed'});
 });
+
+test('proof with a private file requires the exact saved file and never confirms reference-only on mismatch',()=>{
+  const privateFile={id:'12345678-1111-2222-3333-123456789abc',attachmentVersion:2,sha256:'a'.repeat(64)};
+  const expected={...pending,privateFile};
+  const pinned={...saved,data:{...saved.data,privateFile:JSON.stringify({...privateFile,stagedRevision:pending.version})}};
+  assert.equal(findConfirmedCorrectionSubmission([pinned],expected,'job'),pinned);
+  assert.equal(findConfirmedCorrectionSubmission([saved],expected,'job'),undefined);
+  assert.equal(findConfirmedCorrectionSubmission([pinned],pending,'job'),undefined);
+  for(const over of [{attachmentVersion:3},{stagedRevision:2},{sha256:'b'.repeat(64)}]){
+    const wrong={...pinned,data:{...pinned.data,privateFile:JSON.stringify({...privateFile,stagedRevision:pending.version,...over})}};
+    assert.equal(findConfirmedCorrectionSubmission([wrong],expected,'job'),undefined);
+  }
+});
