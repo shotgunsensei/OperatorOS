@@ -380,7 +380,8 @@ test('390px Church coordinator filters same-name services by their saved locatio
   const records=[
     service('north','North Hall','North crew opens the north entrance.'),
     service('south','South Hall','South crew opens the south entrance.'),
-    {...base,id:'south-role',title:'South greeter',kind:'coverage',status:'confirmed',data:{serviceId:'south',assignment:'Fictional role',handoff:''}},
+    {...base,id:'south-volunteer',title:'South volunteer',kind:'volunteer',status:'active',data:{team:'Fictional role'}},
+    {...base,id:'south-role',title:'South greeter',kind:'coverage',status:'confirmed',data:{serviceId:'south',volunteerId:'south-volunteer',assignment:'Fictional role',handoff:''}},
   ];
   await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
   await page.setViewportSize({width:390,height:844});

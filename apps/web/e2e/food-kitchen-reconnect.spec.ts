@@ -44,7 +44,8 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await page.addScriptTag({content:code.outputFiles[0].text});
   await page.getByLabel('Prep lane').selectOption(station+':hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
-  await expect(queue.getByText(/Old bowl/)).toBeVisible();
+  const oldTicket=queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 123456',exact:true})});
+  await expect(oldTicket.getByText(/Old bowl/)).toBeVisible();
   await context.setOffline(true);
   await expect(queue.getByText(/Prep queue paused offline/)).toBeVisible();
   await expect(queue.getByText(/Old bowl/)).toHaveCount(0);
@@ -56,7 +57,8 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
     await expect(queue.getByRole('button',{name:'Mark ready'})).toHaveCount(0);
     expect(writes).toEqual([]);
   }finally{unlock();}
-  await expect(queue.getByText(/Fresh bowl/)).toBeVisible();
+  const freshTicket=queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 654321',exact:true})});
+  await expect(freshTicket.getByText(/Fresh bowl/)).toBeVisible();
   await queue.getByRole('button',{name:'Mark ready'}).click();
   await expect(queue.getByRole('alert')).toContainText('Retry the original action');
   await expect(queue.getByText('Ticket marked ready.')).toHaveCount(0);

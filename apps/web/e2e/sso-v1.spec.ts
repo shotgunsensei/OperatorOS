@@ -1317,6 +1317,15 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       };
     };
     const purchase = purchaseBody.purchase;
+    const checkoutRequestKey = (await purchaseReply.request().allHeaders())['idempotency-key'];
+    expect(checkoutRequestKey).toBeTruthy();
+    const unboundMarker = await page.evaluate(({userId,tenantId,requestKey}) => {
+      const storageKey='torqueshed:checkout-intent:'+JSON.stringify([userId,tenantId]);
+      const marker=JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+      if(!marker || marker.key!==requestKey)throw new Error('Expected the original checkout request marker');
+      delete marker.purchaseId;
+      return {storageKey,marker};
+    }, {userId:purchase.userId,tenantId:purchase.tenantId,requestKey:checkoutRequestKey});
     const eventId = `evt_torqueshed_browser_${suffix}`;
     const payment = await browserJson<Record<string, unknown>>(
       page,
@@ -1366,6 +1375,14 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
 
     const diagnosticUrl = `https://torqueshed.operatoros.net/diagnostics/${diagnostic.id}`;
     const purchaseStatusUrl = `https://torqueshed.operatoros.net/billing/credits?diagnostic=${diagnostic.id}&purchase=${purchase.id}`;
+    // Reproduce navigation after dispatch but before the checkout response
+    // persisted its purchase ID. Retain the actual browser's original quote/key.
+    await page.addInitScript(({storageKey,marker}) => {
+      if(location.hostname==='torqueshed.operatoros.net' && location.search.includes('purchase=') && !sessionStorage.getItem(storageKey+':e2e-return-restored')) {
+        sessionStorage.setItem(storageKey+':e2e-return-restored','1');
+        sessionStorage.setItem(storageKey,JSON.stringify(marker));
+      }
+    }, unboundMarker);
     await page.goto(purchaseStatusUrl);
     const credits = page.getByTestId('torqueshed-credits-route');
     await expect(credits.getByTestId('torque-purchase-status')).toContainText('Credits added', { timeout: 30_000 });

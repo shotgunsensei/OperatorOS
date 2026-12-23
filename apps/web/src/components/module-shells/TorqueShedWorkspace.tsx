@@ -1430,7 +1430,8 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostic
       intentRef.current=existing;
       setIntent(existing);
       if(existing?.purchaseId)setPurchaseReference(existing.purchaseId);
-      else if(existing)setPurchaseReference('');
+      // Preserve the exact return ID for a saved but not yet bound checkout.
+      // The scoped server receipt must match the original request key before binding.
       setStorageReady(true);
     } catch {
       setStorageError('The saved checkout reference could not be read. Check purchase history or contact support before starting another checkout.');
@@ -1440,7 +1441,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostic
   const refreshPurchaseStatus = useCallback(async (purchaseId = purchaseReference) => {
     if (!purchaseId || !mounted.current) return null;
     const active=intentRef.current;
-    if(active && active.purchaseId!==purchaseId)return null;
+    if(active?.purchaseId && active.purchaseId!==purchaseId)return null;
     const read=++statusRead.current;
     try {
       const next = await moduleShellApi.torqueshed.getTorqueTokenPurchaseStatus(purchaseId);
@@ -1449,6 +1450,15 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostic
       if(!exactPurchaseStatus(purchaseId,next,current)) {
         setNotice('The exact checkout status could not be verified. No credit or payment outcome is confirmed.');
         return null;
+      }
+      if(current && !current.purchaseId && !next.terminal){
+        const bound={...current,purchaseId};
+        if(!rememberIntent(bound)){
+          // The persisted unbound request remains valid for exact read-only
+          // recovery. In-memory identity blocks another purchase meanwhile.
+          intentRef.current=bound;
+          setIntent(bound);
+        }
       }
       setPurchaseStatus(next);
       setPurchaseReference(purchaseId);
@@ -1584,7 +1594,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostic
           <p>{intent.packageKey} · {intent.units.toLocaleString()} credits · {new Intl.NumberFormat(undefined,{style:'currency',currency:intent.currency.toUpperCase()}).format(intent.amountMinor/100)}. The original diagnostic, quote and request key are retained in this browser.</p>
           <button type="button" style={button} disabled={!canWrite||Boolean(busy)||!canResume||!selectedDiagnosticExists||!ledger||!creditLoadFinished||Boolean(storageError)}
             onClick={()=>void purchase(intent.packageKey)}>{intent.purchaseId?'Resume exact checkout':'Retry exact checkout'}</button>
-          {intent.purchaseId && <button type="button" style={button} disabled={Boolean(busy)} onClick={()=>void refreshPurchaseStatus(intent.purchaseId)}>Check exact purchase status</button>}
+          {(intent.purchaseId || purchaseReference) && <button type="button" style={button} disabled={Boolean(busy)} onClick={()=>void refreshPurchaseStatus(intent.purchaseId ?? purchaseReference)}>Check exact purchase status</button>}
           {!canResume && <p>Current pricing or payment mode could not be matched. Check the original status before retrying.</p>}
         </div>}
         {!intent && returnLocked && <div role="status"><p>Verify the returned purchase before opening another checkout.</p><button type="button" style={button} onClick={()=>void refreshPurchaseStatus()}>Check purchase status</button></div>}

@@ -93,7 +93,10 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
   const station=stations.find(value=>value.id===stationId)??stations.find(value=>value.assignedToYou)??stations[0];
   const closeRecovery=station?loadCloseRecovery(tenantId,station.id):{marker:null,unreadable:false};
   const sealedHere=!!station&&sealedStation===station.id;
-  const closeBlocked=!!closeRecovery.marker||closeRecovery.unreadable||sealedHere;
+  // A verified close seals the drawer until reload; it does not prevent the manager
+  // from reviewing independent inventory. Uncertain closes still block that review.
+  const closeUncertain=!!closeRecovery.marker||closeRecovery.unreadable;
+  const closeBlocked=closeUncertain||sealedHere;
   const reload=()=>{setError('');setLoading(true);setSealedStation('');setEpoch(value=>value+1);};
   return <section style={section} aria-label="Mobile register">
     <h2 style={{margin:0}}>Register</h2>
@@ -114,7 +117,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&!closeBlocked&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      {canWrite&&canManage&&!closeBlocked&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
+      {canWrite&&canManage&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       {!closeBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
         <FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       {!closeBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>}

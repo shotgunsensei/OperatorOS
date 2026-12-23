@@ -568,7 +568,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           style={{...(bookingService===category?buttonStyles.primary:buttonStyles.secondary),minHeight:44}}
           onClick={()=>chooseBookingCategory(category,label)}>{label}</button>)}
       </div>
-      <div role="group" aria-label="Quick visit date" style={css.row}>
+      <div role="group" aria-label="Calendar shortcuts" style={css.row}>
         {[[0,'Agenda day'],[1,'Next day'],[7,'Next week']].map(([offset,label])=>{
           const date=bookingDayOffset(day,Number(offset));
           return <button key={offset} type="button" aria-pressed={!!date&&bookingDate===date}
@@ -578,7 +578,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       </div>
       <div style={css.fields}>
         <Field label="Find pet or household"><input type="search" value={bookingTenant===tenantId?bookingPetSearch:''} maxLength={120} disabled={!bookingShortcutsReady||bookingTenant!==tenantId} style={{...css.input,minHeight:44}} placeholder="Pet name, household or species" onChange={event=>setBookingPetSearch(event.target.value)}/></Field>
-        <Field label="Pet and household"><select name="pet" value={bookingPet?.id ?? ''} disabled={!bookingShortcutsReady||bookingTenant!==tenantId} onChange={e=>{const choice=eligibleBookingPets.find(choice=>choice.id===e.target.value);if(!choice)return;setBookingPetId(choice.id);setBookingHousehold(choice.householdId);setBookingPackage('');}} required style={{...css.input,minHeight:44}}><option value="" disabled>Pick a pet</option>{filteredBookingPets.map(choice=>
+        <Field label="Pet and household"><select aria-label="Pet and household" name="pet" value={bookingPet?.id ?? ''} disabled={!bookingShortcutsReady||bookingTenant!==tenantId} onChange={e=>{const choice=eligibleBookingPets.find(choice=>choice.id===e.target.value);if(!choice)return;setBookingPetId(choice.id);setBookingHousehold(choice.householdId);setBookingPackage('');}} required style={{...css.input,minHeight:44}}><option value="" disabled>Pick a pet</option>{filteredBookingPets.map(choice=>
           <option value={choice.id} key={choice.id}>{choice.label}</option>)}</select></Field>
         {bookingTenant!==tenantId?<p role="status" style={css.quiet}>The workspace changed. Cancel and open a new booking.</p>:bookingPetId&&!bookingPet?<p role="status" style={css.quiet}>The selected pet or household changed or is no longer active. Choose the intended active pet before saving.</p>:!filteredBookingPets.length?<p style={css.quiet}>No active pets match this search.</p>:null}
         <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} disabled={!bookingShortcutsReady} onChange={event=>chooseBookingCategory(event.target.value)}>

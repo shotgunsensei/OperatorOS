@@ -46,5 +46,10 @@ export function exactPurchaseStatus(purchaseId:string,value:unknown,intent?:Torq
     value.terminal!==terminalStates.has(value.state)||value.credited!==(value.state==='credited')||
     typeof value.packageKey!=='string'||integer(value.units)===null||integer(value.amountMinor)===null||!currency(value.currency)||
     !isRecord(value.settlementPolicy)||typeof value.settlementPolicy.state!=='string'||integer(value.settlementPolicy.units)===null)return false;
-  return !intent||intent.purchaseId===purchaseId&&matchesReceiptFields(intent,value);
+  if(!intent)return true;
+  if(!matchesReceiptFields(intent,value))return false;
+  // A return can arrive before the checkout response was bound in storage.
+  // A matching quote alone is not proof: a distinct purchase can share it.
+  if(!intent.purchaseId)return value.idempotencyKey===intent.key;
+  return intent.purchaseId===purchaseId&&(value.idempotencyKey===undefined||value.idempotencyKey===intent.key);
 }

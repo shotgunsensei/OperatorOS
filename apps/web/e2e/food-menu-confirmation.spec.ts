@@ -97,7 +97,10 @@ test('390px copies a menu item as an independent reviewed draft',async({page})=>
  await expect(copy.getByLabel('Variant price')).toHaveValue('3.25');
  await expect(copy.getByLabel('Allergy notes')).toHaveValue('Lemon');
  await expect(copy.getByLabel('Pin as favorite')).not.toBeChecked();
- await copy.getByLabel('Item name').fill('Peach tea');await copy.getByLabel('Variant price').fill('4.25');
+ await copy.getByLabel('Item name').fill('Peach tea');
+ const renamedCopy=page.locator('details').filter({has:page.locator('summary',{hasText:'Peach tea'})});
+ await expect(renamedCopy.getByLabel('Variant price')).toHaveValue('3.25');
+ await renamedCopy.getByLabel('Variant price').fill('4.25');
  expect(writes).toHaveLength(0);
  await page.getByRole('button',{name:'Publish menu',exact:true}).click();
  await expect(page.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();

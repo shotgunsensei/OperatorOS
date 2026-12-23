@@ -30,3 +30,13 @@ test('only authoritative matched terminal statuses release the pending intent',(
   assert.equal(exactPurchaseStatus(id,{...status,state:'paid_pending_credit',terminal:false,credited:false},{...intent,purchaseId:id}),true);
   assert.equal(exactPurchaseStatus(id,{...status,state:'paid_pending_credit',terminal:true,credited:false},{...intent,purchaseId:id}),false);
 });
+
+test('unbound return requires the exact original request key and immutable receipt before recovery',()=>{
+  const status={purchaseId:id,diagnosticSessionId:diagnostic,packageKey:quote.key,units:25000,amountMinor:500,currency:'usd',providerMode:'test',catalogVersion:'v1',authority:'operatoros_ledger',state:'credited',terminal:true,credited:true,balance:25000,settlementPolicy:{state:'none',units:0}};
+  assert.equal(exactPurchaseStatus(id,status,intent),false);
+  assert.equal(exactPurchaseStatus(id,{...status,idempotencyKey:'different-key'},intent),false);
+  assert.equal(exactPurchaseStatus(id,{...status,idempotencyKey:intent.key,amountMinor:501},intent),false);
+  assert.equal(exactPurchaseStatus(id,{...status,idempotencyKey:intent.key},intent),true);
+  assert.equal(exactPurchaseStatus(id,{...status,idempotencyKey:intent.key,state:'payment_pending',terminal:false,credited:false},intent),true);
+  assert.equal(exactPurchaseStatus(id,{...status,idempotencyKey:'different-key'},{...intent,purchaseId:id}),false);
+});

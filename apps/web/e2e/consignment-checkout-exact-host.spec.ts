@@ -189,7 +189,7 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
       await expect(checkoutTag).toBeFocused();
     }
     await expect(checkout.getByText('Listed item proceeds:', { exact: false })).toContainText('$31.01');
-    // Reopen the desk before tender. Re-adding exact existing holds must not renew them.
+    // Reopen the desk before tender. Restoring the exact saved unpaid basket must not renew holds or restore tender.
     const beforeHolds = JSON.parse((await api('GET', operationsPath)).body).records as Array<InventoryRecord & {data:{holdUntil:string}}>;
     const snapshot = beforeHolds.filter(row=>[dishId,vaseId].includes(row.id)).map(row=>[row.id,row.version,row.data.holdUntil]).sort();
     expect(snapshot).toHaveLength(2);
@@ -200,13 +200,22 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     page.on('request',countRecoveryWrites);
     await page.reload();
     await page.getByRole('button',{name:'Checkout',exact:true}).click();
-    await scanner.getByText('My active holds (2)',{exact:true}).click();
-    const myHolds=scanner.getByRole('region',{name:'My active checkout holds'});
+    const restore=checkout.getByRole('region',{name:'Restore unpaid basket'});
+    await expect(restore.getByText('Original unpaid basket · 2 held item(s)')).toBeVisible();
+    await expect(restore.getByText(/No tender or payment approval will be restored/)).toBeVisible();
+    await expect(scanner).toHaveCount(0);
+    await expect(restore.getByRole('listitem').filter({hasText:'Dish'})).toContainText(skuA);
+    await expect(restore.getByRole('listitem').filter({hasText:'Vase'})).toContainText(skuB);
+    await restore.getByRole('button',{name:'Restore exact held basket'}).click();
+    await expect(restore).toHaveCount(0);
+    await expect(scanner).toBeVisible();
     for(const title of ['Dish','Vase']){
-      await myHolds.getByRole('button',{name:new RegExp('^Review held '+title)}).click();
-      await scanner.getByRole('button',{name:'Add held scanned item',exact:true}).click();
       await expect(checkout.getByRole('button',{name:'Remove '+title+' from basket'})).toBeVisible();
     }
+    await expect(checkout.getByRole('combobox',{name:'Already accepted tender'})).toHaveValue('');
+    await expect(checkout.getByRole('textbox',{name:'External receipt or unique cash drawer reference'})).toHaveValue('');
+    await expect(checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'})).toHaveValue('');
+    await expect(checkout.getByRole('checkbox',{name:/verified every held item/})).not.toBeChecked();
     await expect(checkout.getByText('Listed item proceeds:',{exact:false})).toContainText('$31.01');
     const afterHolds = JSON.parse((await api('GET', operationsPath)).body).records as typeof beforeHolds;
     expect(afterHolds.filter(row=>[dishId,vaseId].includes(row.id)).map(row=>[row.id,row.version,row.data.holdUntil]).sort()).toEqual(snapshot);

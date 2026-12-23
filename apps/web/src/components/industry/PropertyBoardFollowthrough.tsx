@@ -1,5 +1,5 @@
 'use client';
-import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {useCallback,useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {officerFilterOptions,officerFilterMatches} from './hoa-board-officer-filter';
 import {boardOpenChecklist,sameBoardChecklist,printBoardChecklist} from './hoa-board-open-checklist';
@@ -95,6 +95,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [search,setSearch]=useState('');
   const [stage,setStage]=useState<'all'|Stage>('all');
   const [officerFilter,setOfficerFilter]=useState('all');
+  const officerFilterId=useId();
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
@@ -252,12 +253,16 @@ function Desk({tenantId}:{tenantId:string}){
       <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
       <option value="internally-reviewed">Completion reviewed internally</option>
     </select></label>}
-    {view==='actions'&&<label style={field}>Responsible officer<select value={officerFilter} disabled={!queue||locked} onChange={event=>setOfficerFilter(event.target.value)}>
-      <option value="all">All responsible officers</option>
-      <option value="unverified">Officer unavailable or not verified</option>
-      {officerFilter!=='all'&&officerFilter!=='unverified'&&!officerOptions.some(option=>option.key===officerFilter)&&<option value={officerFilter} disabled>Previously selected officer unavailable</option>}
-      {officerOptions.map(option=><option key={option.key} value={option.key}>{option.label}</option>)}
-    </select><small>Uses the assigned follow-through officer when present, otherwise the original signed owner.</small></label>}
+    {view==='actions'&&<div style={field}>
+      <label htmlFor={officerFilterId}>Responsible officer</label>
+      <select id={officerFilterId} aria-describedby={officerFilterId+'-help'} value={officerFilter} disabled={!queue||locked} onChange={event=>setOfficerFilter(event.target.value)}>
+        <option value="all">All responsible officers</option>
+        <option value="unverified">Officer unavailable or not verified</option>
+        {officerFilter!=='all'&&officerFilter!=='unverified'&&!officerOptions.some(option=>option.key===officerFilter)&&<option value={officerFilter} disabled>Previously selected officer unavailable</option>}
+        {officerOptions.map(option=><option key={option.key} value={option.key}>{option.label}</option>)}
+      </select>
+      <small id={officerFilterId+'-help'}>Uses the assigned follow-through officer when present, otherwise the original signed owner.</small>
+    </div>}
     {view==='actions'&&<div style={field}>
       <label style={field}>Follow-through stage<select value={stage} disabled={!queue||locked} onChange={event=>setStage(event.target.value as typeof stage)}>
         <option value="all">All follow-through stages{queue?' ('+timingMatches.length+')':''}</option>

@@ -66,7 +66,7 @@ test('390px Pet single visit withholds a mismatched booking receipt and keeps th
   await form.getByLabel('Service location').fill('Fixture site');
   const credits=form.getByLabel('Use a visit package');
   await credits.selectOption('pass');
-  await form.getByRole('group',{name:'Quick visit date'}).getByRole('button',{name:'Next week',exact:true}).click();
+  await form.getByRole('group',{name:'Calendar shortcuts',exact:true}).getByRole('button',{name:'Next week',exact:true}).click();
   await expect(credits).toHaveValue('');
   await form.getByLabel('Visit date').fill('2027-06-06');
   await credits.selectOption('pass');

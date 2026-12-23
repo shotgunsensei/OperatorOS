@@ -449,6 +449,8 @@ test('390px responsible officer filter preserves draft and uses exact current as
   const stage=page.getByRole('combobox',{name:'Follow-through stage',exact:true});
   const reassigned=page.getByRole('article',{name:'Reassigned exact action',exact:true});
   const unavailable=page.getByRole('article',{name:'Unavailable current officer',exact:true});
+  await expect(officer).toHaveAccessibleName('Responsible officer');
+  await expect(officer).toHaveAccessibleDescription('Uses the assigned follow-through officer when present, otherwise the original signed owner.');
   await expect(officer.locator('option[value="officer:'+one.id+'"]')).toHaveText('Same Officer · '+one.id.slice(-6));
   await expect(officer.locator('option[value="officer:'+two.id+'"]')).toHaveText('Same Officer · '+two.id.slice(-6));
   await officer.selectOption('officer:'+one.id);
