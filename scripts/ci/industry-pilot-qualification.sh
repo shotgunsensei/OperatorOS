@@ -59,8 +59,9 @@ SQL
   "${isolated[@]}" PGPASSWORD="$password" "$pg/psql"     -h 127.0.0.1 -p "$port" -U church_fixture -d "$database" -X -v ON_ERROR_STOP=1 -At     -c "SELECT current_database() || '|' || current_user || '|' || host(inet_server_addr()) || '|' || current_setting('listen_addresses') || '|' || inet_server_port()"     | grep -Fx "$database|church_fixture|127.0.0.1|127.0.0.1|$port"
 }
 verify_tap() {
-  local log=$1
-  grep -Fxq '# tests 1' "$log" && grep -Fxq '# pass 1' "$log" &&
+  local log=$1 expected=$2
+  [[ $expected =~ ^[1-9][0-9]*$ ]] &&
+    grep -Fxq "# tests $expected" "$log" && grep -Fxq "# pass $expected" "$log" &&
     grep -Fxq '# fail 0' "$log" && grep -Fxq '# cancelled 0' "$log" &&
     grep -Fxq '# skipped 0' "$log" && grep -Fxq '# todo 0' "$log"
 }
@@ -68,13 +69,13 @@ failures=0
 status_file="$artifact/summary.tsv"
 printf 'fixture\tverdict\tport\tdatabase\n' > "$status_file"
 run_fixture() {
-  local label=$1 port=$2 database=$3 file=$4
-  shift 4
+  local label=$1 port=$2 database=$3 file=$4 expected=$5
+  shift 5
   local log="$artifact/$label.log"
   echo "::group::$label"
   if start_cluster "$port" "$database" &&
      "${isolated[@]}" "DATABASE_URL=postgresql://church_fixture:$password@127.0.0.1:$port/$database"        "HOA_CLOSE_FIXTURE_DATABASE_URL=postgresql://church_fixture:$password@127.0.0.1:$port/$database"        "$@" "$node_bin" --import tsx --test --test-concurrency=1 --test-reporter=tap "$file" 2>&1 | tee "$log" &&
-     verify_tap "$log" && stop_cluster "$port"; then
+     verify_tap "$log" "$expected" && stop_cluster "$port"; then
     printf '%s\tPASS\t%s\t%s\n' "$label" "$port" "$database" >> "$status_file"
   else
     printf '%s\tFAIL\t%s\t%s\n' "$label" "$port" "$database" >> "$status_file"
@@ -86,11 +87,11 @@ run_fixture() {
 
 # Use actual signed SQL/HTTP/storage fixtures; no change to db:apply/release
 # manifest, no full API suite, no duplicate first-pass release browser tests.
-run_fixture CH16-signed-db 55449 operatoros_church_care_test   apps/api/test/disposable/church-care-consent-routes.integration.test.ts CHURCH_CARE_INTEGRATED_FIXTURE=1
-run_fixture CH16-signed-phone 55450 operatoros_church_care_test   apps/web/test/pilots/church-private-care-signed.test.ts CHURCH_CARE_INTEGRATED_FIXTURE=1
-run_fixture CH17-signed-db 55451 operatoros_church_giving_test   apps/api/test/disposable/church-giving-ledger-http.test.ts
-run_fixture HOA19-durable-db 55452 operatoros_hoa_journal_close_test   apps/api/test/pilots/property-journal-close-pilot-db.fixture.ts
-run_fixture PW08-signed-phone-desktop 55453 operatoros_permit_custody_test   apps/web/test/pilots/permit-correction-custody-signed.test.ts PERMIT_CUSTODY_SIGNED_FIXTURE=1
+run_fixture CH16-signed-db 55449 operatoros_church_care_test   apps/api/test/disposable/church-care-consent-routes.integration.test.ts 1 CHURCH_CARE_INTEGRATED_FIXTURE=1
+run_fixture CH16-signed-phone 55450 operatoros_church_care_test   apps/web/test/pilots/church-private-care-signed.test.ts 1 CHURCH_CARE_INTEGRATED_FIXTURE=1
+run_fixture CH17-signed-db 55451 operatoros_church_giving_test   apps/api/test/disposable/church-giving-ledger-http.test.ts 1
+run_fixture HOA19-durable-db 55452 operatoros_hoa_journal_close_test   apps/api/test/pilots/property-journal-close-pilot-db.fixture.ts 2
+run_fixture PW08-signed-phone-desktop 55453 operatoros_permit_custody_test   apps/web/test/pilots/permit-correction-custody-signed.test.ts 1 PERMIT_CUSTODY_SIGNED_FIXTURE=1
 
 # These three local component specs are not signed real-DB proofs. Run them
 # separately using the standard safety-mapped browser config, with one attempt
