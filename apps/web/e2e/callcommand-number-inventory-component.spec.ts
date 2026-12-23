@@ -10,22 +10,28 @@ test('390px guided number search separates provider errors, no matches, and a ve
     import Setup from './src/components/module-shells/CallCommandSetup';
     localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
     const app=createRoot(document.getElementById('root')!);
-    const render=(includedLocalNumbers)=>app.render(<Setup product={{profiles:[],flows:[],calls:[]}}
-      commercial={{numbers:[],pricing:{managedNumbers:{includedLocalNumbers,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}}}}
-      canAdmin={true} refresh={async()=>{}} hrefFor={(x)=>x}/>);
+    let voice=true,price=1;const render=(includedLocalNumbers)=>{price=includedLocalNumbers;app.render(<Setup actorId="fixture-actor" product={{profiles:[],flows:[],calls:[]}}
+      commercial={{numbers:[],readiness:{realtimeConfigured:voice},pricing:{managedNumbers:{includedLocalNumbers,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}}}}
+      canAdmin={true} refresh={async()=>{}} hrefFor={(x)=>x}/>);};
+    window.addEventListener('voice-fixture',event=>{voice=event.detail;render(price);});
     window.addEventListener('pricing-fixture',event=>render(event.detail));
     render(1);
   `},bundle:true,write:false,outfile:'guide-number.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src')}});
   const requests:unknown[]=[],savedDrafts:unknown[]=[];
-  let phase='valid';
+  let phase='valid', setupReads=0;
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
     expect(req.headers()['x-tenant-id']).toBe(tenant);
-    if(url.pathname===root+'/setup'&&req.method()==='GET')return route.fulfill({json:{order:null}});
+    if(url.pathname===root+'/setup'&&req.method()==='GET'){
+      setupReads++;
+      if(setupReads===1)return route.fulfill({status:503,json:{error:'Internal database setup error'}});
+      if(setupReads===2)return route.fulfill({json:{}});
+      return route.fulfill({json:{order:null}});
+    }
     if(url.pathname===root+'/setup/receptionist'&&req.method()==='POST'){
       savedDrafts.push(req.postDataJSON());return route.fulfill({json:{profileId:'profile',flowId:'flow'}});
     }
@@ -33,6 +39,9 @@ test('390px guided number search separates provider errors, no matches, and a ve
       requests.push(req.postDataJSON());
       if(phase==='unconfigured')return route.fulfill({status:409,json:{code:'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED',error:'Internal provider config'}});
       if(phase==='offline')return route.fulfill({status:503,json:{code:'CALLCOMMAND_NUMBER_SEARCH_FAILED',error:'Internal provider error'}});
+      if(phase==='provider-auth')return route.fulfill({status:409,json:{code:'PROVIDER_SEARCH_AUTH_REQUIRED',error:'Raw provider credential error'}});
+      if(phase==='rate-limit')return route.fulfill({status:503,json:{code:'PROVIDER_SEARCH_RATE_LIMITED',error:'Raw provider throttle detail'}});
+      if(phase==='filters')return route.fulfill({status:400,json:{code:'PROVIDER_SEARCH_FILTER_REJECTED',error:'Raw provider filter detail'}});
       if(phase==='no-results')return route.fulfill({json:{numbers:[]}});
       const candidate={phoneE164:phase==='wrong-country'?'+19105550100':'+19105550101',isoCountry:'US',numberType:'local',capabilities:{voice:true}};
       if(phase==='wrong-country')return route.fulfill({json:{numbers:[{...candidate,isoCountry:'CA'}]}});
@@ -42,7 +51,16 @@ test('390px guided number search separates provider errors, no matches, and a ve
   });
   await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
   const wizard=page.getByTestId('callcommand-guided-setup');
+  await expect(wizard.getByRole('alert')).toContainText('could not verify your saved setup');
+  await expect(wizard.getByLabel('Business name',{exact:true})).toHaveCount(0);
+  await expect(wizard.getByText('Internal database setup error',{exact:false})).toHaveCount(0);
+  await wizard.getByRole('button',{name:'Retry loading setup'}).click();
+  await expect(wizard.getByRole('alert')).toContainText('could not verify your saved setup');
+  await expect(wizard.getByLabel('Business name',{exact:true})).toHaveCount(0);
+  expect(savedDrafts).toEqual([]);expect(requests).toEqual([]);
+  await wizard.getByRole('button',{name:'Retry loading setup'}).click();
   await wizard.getByLabel('Business name',{exact:true}).fill('Synthetic service business');
+  expect(setupReads).toBe(3);
   await wizard.getByLabel('What should callers know?',{exact:true}).fill('Take a callback message.');
   const preview=wizard.getByRole('region',{name:'Rehearse your first call'});
   const greeting=wizard.getByRole('textbox',{name:/^Greeting/});
@@ -76,6 +94,14 @@ test('390px guided number search separates provider errors, no matches, and a ve
   phase='unconfigured';await search.click();
   await expect(wizard.getByRole('alert')).toContainText('OperatorOS support needs to check the Twilio connection');
   await expect(wizard.getByText('Internal provider config',{exact:false})).toHaveCount(0);
+  phase='provider-auth';await search.click();
+  await expect(wizard.getByRole('alert')).toContainText('OperatorOS support needs to check the Twilio connection');
+  phase='rate-limit';await search.click();
+  await expect(wizard.getByRole('alert')).toContainText('too many requests right now');
+  phase='filters';await search.click();
+  await expect(wizard.getByRole('alert')).toContainText('Try fewer filters');
+  await expect(wizard.getByText('Raw provider',{exact:false})).toHaveCount(0);
+  await expect(wizard.getByRole('button',{name:'Choose this number'})).toHaveCount(0);
   phase='no-results';await search.click();
   await expect(wizard.getByRole('status')).toContainText('No local numbers matched area code 919');
   phase='offline';
@@ -83,7 +109,7 @@ test('390px guided number search separates provider errors, no matches, and a ve
   await expect(area).toHaveValue('');
   await expect(wizard.getByRole('alert')).toContainText('Number search is temporarily unavailable');
   await expect(wizard.getByText('Internal provider error',{exact:false})).toHaveCount(0);
-  expect(requests).toHaveLength(4);
+  expect(requests).toHaveLength(7);
   phase='wrong-country';await search.click();
   await expect(wizard.getByRole('alert')).toContainText('could not verify that the returned numbers match');
   await expect(wizard.getByRole('button',{name:'Choose this number'})).toHaveCount(0);
@@ -91,6 +117,9 @@ test('390px guided number search separates provider errors, no matches, and a ve
   await expect(wizard.getByRole('button',{name:'Choose this number'})).toBeVisible();
   expect(requests).toEqual([
     {areaCode:'910',numberType:'local',country:'US',limit:8},
+    {areaCode:'919',numberType:'local',country:'US',limit:8},
+    {areaCode:'919',numberType:'local',country:'US',limit:8},
+    {areaCode:'919',numberType:'local',country:'US',limit:8},
     {areaCode:'919',numberType:'local',country:'US',limit:8},
     {areaCode:'919',numberType:'local',country:'US',limit:8},
     {areaCode:'',numberType:'local',country:'US',limit:8},
@@ -109,9 +138,202 @@ test('390px guided number search separates provider errors, no matches, and a ve
   await expect(wizard.getByText('I approve $5.00 per month',{exact:false})).toBeVisible();
   await approval.check();
   await expect(checkout).toBeEnabled();
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('voice-fixture',{detail:false})));
+  await expect(approval).not.toBeChecked();await expect(approval).toBeDisabled();await expect(checkout).toBeDisabled();
+  await expect(wizard.getByText('The voice service is not configured.',{exact:false})).toBeVisible();
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('voice-fixture',{detail:true})));
+  await expect(approval).toBeEnabled();await expect(approval).not.toBeChecked();await expect(checkout).toBeDisabled();
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('pricing-fixture',{detail:null})));
   await expect(wizard.getByText('Current number pricing is unavailable',{exact:false})).toBeVisible();
   await expect(approval).toHaveCount(0);
   await expect(checkout).toHaveCount(0);
+  await page.evaluate(()=>localStorage.setItem('activeTenantId','another-organization'));
+  await search.click();
+  await expect(wizard.getByRole('alert')).toContainText('Organization changed. Reopen CallCommand setup.');
+  expect(requests).toHaveLength(9);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px guided setup retries only the selected order and gates activation on exact verified connection',async({page})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42088',tenant='callcommand-exact-fixture';
+  const root='/api/modules/callcommand-ai/product/commercial';
+  const id='44444444-4444-4444-8444-444444444444',channelId='33333333-3333-4333-8333-333333333333';
+  const phone='+19105550101',profileId='profile',flowId='flow';
+  const product={profiles:[{id:profileId,productMode:'general',status:'active',businessName:'Synthetic Desk',businessDescription:'Take callback messages.'}],
+    flows:[{id:flowId,productMode:'general',status:'active'}],calls:[]};
+  const prices={managedNumbers:{includedLocalNumbers:1,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}};
+  const requests:any[]=[],activations:unknown[]=[];let continues=0,lookupReads=0,order:any=null;
+  await page.clock.install();
+  let connection:'missing-workflow'|'wrong-phone'|'ready'='missing-workflow',realtimeEnabled=false;
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';import Setup from './src/components/module-shells/CallCommandSetup';
+    import {moduleShellApi} from './src/lib/auth';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    const app=createRoot(document.getElementById('root')!);
+    let workspace={numbers:[],pricing:${JSON.stringify(prices)},readiness:{realtimeConfigured:true}};
+    const refresh=async()=>{workspace=await moduleShellApi.callcommand.commercialWorkspace();render();};
+    const render=()=>app.render(<Setup actorId="fixture-actor" product={${JSON.stringify(product)}} commercial={workspace} canAdmin={true} refresh={refresh} hrefFor={x=>x}/>);
+    render();
+  `},bundle:true,write:false,outfile:'guide-exact.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===root+'/setup'&&req.method()==='GET')return route.fulfill({json:{order:order&&requests.length===1&&lookupReads===0?{...order,id:'55555555-5555-4555-8555-555555555555'}:order}});
+    if(url.pathname===root+'/setup/orders/by-key'&&req.method()==='GET'){lookupReads++;expect(url.searchParams.get('key')).toBe(requests[0].idempotencyKey);return route.fulfill({json:{order:lookupReads===1?null:lookupReads===2?{...order,monthlyAmountCents:999}:order}});}
+    if(url.pathname===root+'/setup/receptionist'&&req.method()==='POST')return route.fulfill({json:{profileId,flowId}});
+    if(url.pathname===root+'/numbers/search'&&req.method()==='POST')return route.fulfill({json:{numbers:[{phoneE164:phone,isoCountry:'US',numberType:'local',capabilities:{voice:true}}]}});
+    if(url.pathname===root+'/setup/orders'&&req.method()==='POST'){
+      const choice=req.postDataJSON();requests.push(choice);
+      order={id,tenantId:tenant,phone,profileId,flowId,monthlyAmountCents:0,idempotencyKey:choice.idempotencyKey,status:'selected',channelId:null};
+      return route.fulfill({json:{orderId:id}});
+    }
+    if(url.pathname===root+'/setup/orders/'+id+'/continue'&&req.method()==='POST'){
+      continues++;order={...order,status:'ready',channelId};return route.fulfill({json:{state:'ready',channelId}});
+    }
+    if(url.pathname===root+'/workspace'&&req.method()==='GET'){
+      const actualPhone=connection==='wrong-phone'?'+19105550102':phone;
+      return route.fulfill({json:{pricing:prices,readiness:{realtimeConfigured:true},runtime:{realtimeEnabled},numbers:order?.channelId?[{
+        id:channelId,dialNumber:actualPhone,profileId,activeFlowId:flowId,status:'active',lifecycleState:'ACTIVE',
+        providerReady:true,profileReady:true,workflowReady:connection!=='missing-workflow',providerNumberStatus:'active',providerVerifiedAt:'2026-12-22T12:00:00Z',
+        healthStatus:'healthy',healthCheckedAt:'2026-12-22T12:00:00Z',routingMode:'general',billingStatus:'included',acquisitionMode:'platform_provisioned',numberType:'local'
+      }]:[]}});
+    }
+    if(url.pathname===root+'/runtime-settings'&&req.method()==='PATCH'){
+      activations.push(req.postDataJSON());if(activations.length===1)return route.fulfill({json:{activationChannelId:'wrong',runtime:{realtimeEnabled:true}}});
+      realtimeEnabled=true;return route.fulfill({json:{activationChannelId:channelId,runtime:{realtimeEnabled:true}}});
+    }
+    throw Error('Unexpected fixture request '+req.method()+' '+url.pathname);
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
+  const wizard=page.getByTestId('callcommand-guided-setup');
+  await wizard.getByRole('button',{name:'Save and choose a number'}).click();
+  await wizard.getByRole('button',{name:'Find numbers'}).click();
+  await wizard.getByRole('button',{name:'Choose this number'}).click();
+  await wizard.getByRole('checkbox').check();
+  await wizard.getByRole('button',{name:'Connect my included number'}).click();
+  await expect(wizard.getByRole('alert')).toContainText('did not match your exact number');
+  expect(continues).toBe(0);
+  // A refresh after the dispatch preserves the signed actor's reviewed request.
+  const storageKey='callcommand:setup-selection:'+JSON.stringify(['fixture-actor',tenant]);
+  const durable=await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)!),storageKey);
+  expect(durable).toMatchObject({actor:'fixture-actor',tenant,phone,idempotencyKey:requests[0].idempotencyKey,monthlyAmountCents:0});
+  await page.reload();await page.addScriptTag({content:code.outputFiles[0].text});
+  await expect(wizard.getByText('Review the original number selection.',{exact:false})).toBeVisible();
+  expect(requests).toHaveLength(1);expect(continues).toBe(0);
+  await expect(wizard.getByLabel('Preferred area code')).toBeDisabled();
+  await wizard.getByRole('button',{name:'Check original selection'}).click();
+  await expect(wizard.getByText('The original selection is not visible yet.',{exact:false})).toBeVisible();
+  await wizard.getByRole('button',{name:'Check original selection'}).click();
+  await expect(wizard.getByRole('alert')).toContainText('did not match your reviewed number');
+  await wizard.getByRole('button',{name:'Check original selection'}).click();
+  await expect(wizard.getByRole('heading',{name:'3. Start answering calls'})).toBeVisible();
+  await page.clock.runFor(5000);
+  expect(requests).toHaveLength(1);expect(lookupReads).toBe(3);expect(continues).toBe(0);
+  expect(await page.evaluate(key=>sessionStorage.getItem(key),storageKey)).toBeNull();
+  await wizard.getByRole('button',{name:'Check progress'}).click();
+  expect(continues).toBe(0);
+  await wizard.getByRole('button',{name:'Continue saved setup'}).click();
+  await expect.poll(()=>continues).toBe(1);
+  await expect(wizard.getByText('Exact answering workflow — Not verified')).toBeVisible();
+  await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toHaveCount(0);
+  connection='wrong-phone';
+  await wizard.getByRole('button',{name:'Check progress'}).click();
+  await expect(wizard.getByText('Matching phone number — Not verified')).toBeVisible();
+  await expect(wizard.getByRole('button',{name:'Check and repair connection'})).toHaveCount(0);
+  connection='ready';
+  await wizard.getByRole('button',{name:'Check progress'}).click();
+  const activate=wizard.getByRole('button',{name:'Turn on my receptionist'});
+  await expect(activate).toBeVisible();
+  await activate.click();
+  await expect(wizard.getByRole('alert')).toContainText('Answering activation was not confirmed');
+  await expect(wizard.getByRole('link',{name:'Call your receptionist'})).toHaveCount(0);
+  await activate.click();
+  await expect(wizard.getByRole('link',{name:'Call your receptionist'})).toHaveAttribute('href','tel:'+phone);
+  expect(activations).toEqual([1,2].map(()=>({realtimeEnabled:true,activationChannelId:channelId,activationOnly:true,activationSetupOrderId:id})));
+});
+
+test('390px uncertain purchase recovers the original line, repairs routing and requires explicit activation',async({page})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42089',tenant='callcommand-recovery-fixture';
+  const root='/api/modules/callcommand-ai/product/commercial';
+  const id='44444444-4444-4444-8444-444444444444',numberOrderId='55555555-5555-4555-8555-555555555555',channelId='33333333-3333-4333-8333-333333333333';
+  const phone='+19105550604',profileId='profile',flowId='flow';
+  const product={profiles:[{id:profileId,productMode:'general',status:'active',businessName:'Synthetic desk',businessDescription:'Take callback messages.'}],
+    flows:[{id:flowId,productMode:'general',status:'active'}],calls:[]};
+  const prices={managedNumbers:{includedLocalNumbers:1,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}};
+  let order:any={id,tenantId:tenant,phone,profileId,flowId,monthlyAmountCents:500,idempotencyKey:'setup-recovery-fixture',
+    status:'selected',channelId:null,lastErrorCode:'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED'};
+  let reviews=0,recoveries=0,repairs=0,activations=0,continues=0,cancels=0,active=false,healthy=false;
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';import Setup from './src/components/module-shells/CallCommandSetup';
+    import {moduleShellApi} from './src/lib/auth';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    const app=createRoot(document.getElementById('root')!);
+    let workspace={numbers:[],pricing:${JSON.stringify(prices)},readiness:{realtimeConfigured:true},runtime:{realtimeEnabled:true}};
+    const refresh=async()=>{workspace=await moduleShellApi.callcommand.commercialWorkspace();render();};
+    const render=()=>app.render(<Setup actorId="fixture-actor" product={${JSON.stringify(product)}} commercial={workspace} canAdmin={true} refresh={refresh} hrefFor={x=>x}/>);
+    render();
+  `},bundle:true,write:false,outfile:'guide-recovery.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===root+'/setup'&&req.method()==='GET')return route.fulfill({json:{order}});
+    if(url.pathname===root+'/setup/orders/'+id+'/continue'&&req.method()==='POST'){continues++;throw Error('Uncertain order must not auto-continue');}
+    if(url.pathname===root+'/setup/orders/'+id+'/cancel'&&req.method()==='POST'){cancels++;throw Error('Uncertain order cannot be canceled');}
+    if(url.pathname===root+'/setup/orders/'+id+'/provider-review'&&req.method()==='GET'){
+      reviews++;
+      return route.fulfill({json:{tenantId:tenant,setupOrderId:id,phone:reviews===1?'+19105550601':phone,
+        numberOrderId,ownership:'confirmed',changed:false,readyForLiveCalls:false}});
+    }
+    if(url.pathname===root+'/setup/orders/'+id+'/recover-existing'&&req.method()==='POST'){
+      recoveries++;expect(req.postDataJSON()).toEqual({numberOrderId,phone,confirmExistingOwnership:true});
+      order={...order,status:'attention',channelId,lastErrorCode:'NUMBER_RECOVERED_REPAIR_REQUIRED'};
+      // Actual local write succeeded, but the browser must not trust a wrong response.
+      return route.fulfill({json:{tenantId:tenant,setupOrderId:id,phone,numberOrderId,channelId:'wrong',state:'attention',duplicate:false,readyForLiveCalls:false}});
+    }
+    if(url.pathname===root+'/numbers/'+channelId+'/repair'&&req.method()==='POST'){
+      repairs++;healthy=true;order={...order,status:'ready',lastErrorCode:null};
+      return route.fulfill({json:{tenantId:tenant,channelId,phone,repaired:true,readyForActivation:true,readyForLiveCalls:false,lifecycleState:'ACTIVE'}});
+    }
+    if(url.pathname===root+'/workspace'&&req.method()==='GET'){
+      return route.fulfill({json:{pricing:prices,readiness:{realtimeConfigured:true},runtime:{realtimeEnabled:true},numbers:order?.channelId?[{
+        id:channelId,dialNumber:phone,profileId,activeFlowId:flowId,status:active?'active':'paused',lifecycleState:healthy?'ACTIVE':'RECONCILIATION_REQUIRED',
+        providerReady:true,profileReady:true,workflowReady:true,providerNumberStatus:'active',providerVerifiedAt:'2026-12-22T12:00:00Z',
+        healthStatus:healthy?'healthy':'unknown',healthCheckedAt:healthy?'2026-12-22T12:05:00Z':null,routingMode:'general',billingStatus:'active',
+        acquisitionMode:'platform_provisioned',numberType:'local'
+      }]:[]}});
+    }
+    if(url.pathname===root+'/runtime-settings'&&req.method()==='PATCH'){
+      activations++;expect(req.postDataJSON()).toEqual({realtimeEnabled:true,activationChannelId:channelId,activationOnly:true,activationSetupOrderId:id});
+      active=true;return route.fulfill({json:{activationChannelId:channelId,runtime:{realtimeEnabled:true}}});
+    }
+    throw Error('Unexpected fixture request '+req.method()+' '+url.pathname);
+  });
+  await page.setViewportSize({width:390,height:844});await page.clock.install();await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
+  const wizard=page.getByTestId('callcommand-guided-setup');
+  await expect(wizard.getByText('Number ownership needs review')).toBeVisible();
+  await page.clock.runFor(5000);expect(continues).toBe(0);
+  await expect(wizard.getByRole('button',{name:'Choose another number'})).toHaveCount(0);
+  await wizard.getByRole('button',{name:'Check progress'}).click();expect(continues).toBe(0);
+  const review=wizard.getByRole('button',{name:'Check provider ownership'});
+  await review.click();await expect(wizard.getByRole('alert')).toContainText('exact provider review could not be verified');
+  await expect(wizard.getByRole('button',{name:'Recover existing number (no new purchase)'})).toHaveCount(0);
+  await review.click();
+  await wizard.getByRole('button',{name:'Recover existing number (no new purchase)'}).click();
+  await expect(wizard.getByRole('alert')).toContainText('exact recovered line could not be verified');
+  await wizard.getByRole('button',{name:'Check progress'}).click();
+  await expect(wizard.getByText('Number ownership needs review')).toHaveCount(0);
+  const repair=wizard.getByRole('button',{name:'Check and repair connection'});
+  await expect(repair).toBeVisible();await repair.click();
+  await expect(wizard.getByText('Phone routing is verified.',{exact:false})).toBeVisible();
+  await expect(wizard.getByRole('link',{name:'Call your receptionist'})).toHaveCount(0);
+  const activate=wizard.getByRole('button',{name:'Turn on my receptionist'});
+  await expect(activate).toBeVisible();await activate.click();
+  await expect(wizard.getByRole('link',{name:'Call your receptionist'})).toHaveAttribute('href','tel:'+phone);
+  expect({reviews,recoveries,repairs,activations,continues,cancels}).toEqual({reviews:2,recoveries:1,repairs:1,activations:1,continues:0,cancels:0});
 });

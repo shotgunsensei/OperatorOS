@@ -2,12 +2,13 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {reviewWarrantyServiceWindow} from './construction-warranty-service-window';
+import {confirmsWarrantyAcceptance} from './permit-warranty-acceptance-receipt';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
-type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
+type Visit={id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
 type Team={id:string;name:string};
 type ServiceUpdate=Record<string,string|number|null>;
 class ServiceRejected extends Error {
@@ -63,6 +64,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   const [message,setMessage]=useState('');
   const [working,setWorking]=useState(false);
   const [unverifiedArrival,setUnverifiedArrival]=useState<Visit>();
+  const [unverifiedAcceptance,setUnverifiedAcceptance]=useState<{visit:Visit;attempt:ServiceUpdate}>();
   const ctrl=useRef<AbortController>();
   const saving=useRef(false);
   const request=useRef<{key:string;id:string}>();
@@ -81,7 +83,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   }
   useEffect(()=>{
     const c=new AbortController();ctrl.current=c;request.current=undefined;saving.current=false;
-    setVisits(undefined);setTeam([]);setError('');setMessage('');setWorking(false);setUnverifiedArrival(undefined);
+    setVisits(undefined);setTeam([]);setError('');setMessage('');setWorking(false);setUnverifiedArrival(undefined);setUnverifiedAcceptance(undefined);
     async function get<T>(path:string){
       if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the warranty claim.');
       const response=await fetch(path,{signal:c.signal,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId}});
@@ -116,6 +118,20 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
     if(!signal.aborted)setError('Could not verify this exact arrival. No second submission was sent.');
   }
+  async function checkAcceptance(original:Visit,attempt:ServiceUpdate,signal:AbortSignal){
+    const data=await api<{visits:Visit[]}>(base,{signal});
+    if(signal.aborted||!confirmsWarrantyAcceptance(data?.visits,original,attempt,projectId,claimId))return false;
+    setVisits(data.visits);setUnverifiedAcceptance(undefined);
+    setMessage('Verified your original independent service acceptance was saved. No second submission was sent.');
+    return true;
+  }
+  async function recheckAcceptance(){
+    if(!unverifiedAcceptance||saving.current||!ctrl.current)return;
+    const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');
+    try{if(await checkAcceptance(unverifiedAcceptance.visit,unverifiedAcceptance.attempt,signal))return;}catch{/* Never resubmit ambiguous acceptance. */}
+    finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
+    if(!signal.aborted)setError('Could not verify your exact acceptance. No second submission was sent. Reopen this claim to review its current history.');
+  }
   async function save(path:string,method:'POST'|'PATCH',body:()=>ServiceUpdate,success:string,
     target?:HTMLFormElement,onSaved?:()=>void,recoverableVisit?:Visit){
     if(saving.current||!ctrl.current)return;
@@ -136,19 +152,20 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()};
         data={...data,requestId:request.current.id};
       }
-      if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'||data.action==='arrive'))recoverableAttempt=data;
+      if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'||data.action==='arrive'||data.action==='accept'))recoverableAttempt=data;
       const saved=await api<{visit?:Visit}>(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
       if(recoverableVisit&&recoverableAttempt){
         const rows=saved?.visit?[saved.visit]:[];
         const confirms=recoverableAttempt.action==='hand_back'?confirmsHandback:confirmsSubmittedProof;
         const exact=recoverableAttempt.action==='arrive'?confirmsArrival(rows,recoverableVisit,projectId,claimId):
+          recoverableAttempt.action==='accept'?confirmsWarrantyAcceptance(rows,recoverableVisit,recoverableAttempt,projectId,claimId):
           confirms(rows,recoverableVisit,recoverableAttempt,projectId,claimId);
         if(!exact){
           // A 2xx alone is not a receipt. Re-read the signed visit list without replaying.
           throw new Error('The service reply did not match this visit.');
         }
-        if(recoverableAttempt.action==='arrive'){
+        if(recoverableAttempt.action==='arrive'||recoverableAttempt.action==='accept'){
           const verified=rows[0];
           setVisits(current=>current?.map(row=>row.id===verified.id?verified:row));
           completed(success);
@@ -168,6 +185,12 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
           if(!signal.aborted){
             setVisits(undefined);setUnverifiedArrival(recoverableVisit);
             setError('Could not verify this exact arrival. Check the original arrival before recording repair proof.');
+          }
+        }else if(recoverableVisit&&recoverableAttempt?.action==='accept'&&mayHaveCommitted){
+          try{if(await checkAcceptance(recoverableVisit,recoverableAttempt,signal))return;}catch{/* Never resubmit unverified acceptance. */}
+          if(!signal.aborted){
+            setVisits(undefined);setUnverifiedAcceptance({visit:recoverableVisit,attempt:recoverableAttempt});
+            setError('Could not verify your exact acceptance. Check the original acceptance before resolving this callback.');
           }
         }else if(recoverableVisit&&recoverableAttempt&&mayHaveCommitted){
           const handback=recoverableAttempt.action==='hand_back';
@@ -249,7 +272,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
     void save('/'+visit.id,'PATCH',()=>({action:'accept',expectedVersion:visit.version,ackReference:text(f,'ack'),ackDate:text(f,'ackDate')}),
-      'Service acceptance recorded. No coverage decision was changed.',target);
+      'Service acceptance recorded. No coverage decision was changed.',target,undefined,visit);
   }
   return <section aria-label="Assigned warranty service" style={card}>
     <h4>Assigned warranty service</h4>
@@ -257,6 +280,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
      {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {unverifiedArrival&&<button type="button" style={buttonStyles.secondary} disabled={working}
       onClick={()=>void recheckArrival()}>Check original arrival</button>}
+    {unverifiedAcceptance&&<button type="button" style={buttonStyles.secondary} disabled={working}
+      onClick={()=>void recheckAcceptance()}>Check original acceptance</button>}
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}

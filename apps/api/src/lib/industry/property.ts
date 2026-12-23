@@ -76,3 +76,8 @@ export const propertyContract = {
     validateState:validateRequest,
   },
 };
+
+/** A staff completion submits evidence. Deciding or rewriting that review is a manager action. */
+export function propertyReviewRequiresManager(kind:string,currentStatus:string):boolean {
+  return kind==='maintenance'&&['awaiting_acceptance','accepted'].includes(currentStatus);
+}

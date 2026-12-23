@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
+import {practiceConsentKey} from './pet-homework-exact-consent';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -55,7 +56,7 @@ export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:str
   const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
   const exportRequest=useRef<AbortController|null>(null);
   useEffect(()=>{
-    setExporting(false);setExportError('');setSelectedReview(null);
+    setExporting(false);setExportError('');setSelectedReview(null);setCorrecting(null);
     return ()=>{exportRequest.current?.abort();exportRequest.current=null;};
   },[tenantId,user,store.canManage]);
   if(!store.canManage)return null;
@@ -118,7 +119,7 @@ export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:str
   }
   async function correct(event:FormEvent<HTMLFormElement>,review:Row,visit:Row,edition:Row){
     event.preventDefault();
-    if(!ready||store.refreshRequired||!canWrite||!new FormData(event.currentTarget).has('verified'))return;
+    if(!user||!store.canManage||!ready||store.refreshRequired||!canWrite||getActiveTenantId()!==tenantId||!new FormData(event.currentTarget).has('verified'))return;
     try{
       await store.create({kind:'homework_correction',title:'Practice correction addendum',status:'recorded',data:{visitId:visit.id,
         visitVersion:visit.version,handoffId:review.id,handoffVersion:review.version,editionId:edition.id,editionVersion:edition.version,
@@ -160,7 +161,7 @@ export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:str
       const original=editions.find(row=>row.id===review.data.homeworkEditionId);
       const proposed=original&&editions.filter(row=>row.data.topic===original.data.topic)
         .sort((a,b)=>Number(b.data.revision)-Number(a.data.revision))[0];
-      const canCorrect=canWrite&&!correction&&visit&&original&&proposed&&proposed.status==='approved'&&
+      const canCorrect=!!user&&canWrite&&!correction&&visit&&original&&proposed&&proposed.status==='approved'&&
         Number(proposed.data.revision)>Number(original.data.revision)&&['label','instructions','video'].some(field=>proposed.data[field]!==original.data[field])&&
         review.status==='withdrawn'&&review.data.withdrawalReason==='record_error'&&
         !reviews.some(row=>row.data.visitId===review.data.visitId&&Number(row.data.reviewRevision)>Number(review.data.reviewRevision));
@@ -183,12 +184,12 @@ export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:str
       {canCorrect&&<>
         <button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired} aria-expanded={correcting===review.id}
           onClick={()=>setCorrecting(correcting===review.id?null:review.id)}>Review practice correction</button>
-        {correcting===review.id&&<form aria-label="Correct completed practice handoff" style={css.fields}
+        {correcting===review.id&&<form key={practiceConsentKey(tenantId,user?.id??'',canReview,visit,review,proposed)} aria-label="Correct completed practice handoff" style={css.fields}
           onSubmit={event=>void correct(event,review,visit,proposed)}>
           <p>Corrected edition {proposed.data.revision} · {proposed.data.label}</p>
           <p style={css.wrap}>{proposed.data.instructions}</p>
           {proposed.data.video&&<p style={css.wrap}>{proposed.data.video}</p>}
-          <label><input type="checkbox" name="verified" required/> I verified these corrected instructions for this exact visit.</label>
+          <label><input type="checkbox" name="verified" required disabled={!canReview}/> I verified these corrected instructions for this exact visit.</label>
           <button type="submit" style={buttonStyles.primary} disabled={!ready||store.refreshRequired}>Record practice correction</button>
         </form>}
       </>}

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 168">
+<defs><linearGradient id="marshSky" x2="0" y2="1"><stop stop-color="#10142b"/><stop offset=".64" stop-color="#59456f"/><stop offset="1" stop-color="#ffb078"/></linearGradient><linearGradient id="marshWater" x2="0" y2="1"><stop stop-color="#302f57"/><stop offset="1" stop-color="#10142b"/></linearGradient></defs>
+<path fill="url(#marshSky)" d="M0 0H400V105H0Z"/>
+<circle cx="284" cy="49" r="37" fill="#fff5dd" opacity=".87"/>
+<path fill="#15162c" d="M0 94V35L19 17 35 31 57 25 76 51 62 55 49 45 46 99H70L78 74 95 69 106 80 119 73 125 84 109 87 104 102H315L324 66 311 59 333 38 350 50 366 34 392 41 400 31V105Z"/>
+<path fill="url(#marshWater)" d="M0 105H400V168H0Z"/>
+<g fill="none" stroke="#ffb078" stroke-linecap="round" opacity=".7"><ellipse cx="200" cy="131" rx="48" ry="11" stroke-width="2"/><ellipse cx="200" cy="131" rx="69" ry="17"/><path d="M18 118h48m252 1h60M30 153h71m205-1h78"/></g>
+<g transform="translate(134 -8) scale(.26)"><defs>
+<linearGradient id="silk" x2=".1" y2="1"><stop stop-color="#ff7742"/><stop offset="1" stop-color="#cd202f"/></linearGradient>
+<linearGradient id="bill" x2=".15" y2="1"><stop stop-color="#fff297"/><stop offset=".55" stop-color="#ffb343"/><stop offset="1" stop-color="#ed5b2d"/></linearGradient>
+</defs>
+<g stroke-linejoin="round" stroke="#0c112a" stroke-width="14">
+<path fill="url(#silk)" d="M125 262L8 173L41 261L19 293L114 313L31 386L163 347Z"/>
+<path fill="#124859" d="M93 285Q76 104 216 86L186 55L291 79L328 60L322 94Q427 127 420 285L363 378L255 444L133 363Z"/>
+<path fill="#0d172e" d="M90 207Q259 246 423 201L415 300L255 359L97 298Z"/>
+<path fill="url(#silk)" d="M87 164Q232 193 419 156L430 221L262 249L79 219Z"/>
+<path fill="url(#bill)" d="M144 334Q196 334 228 295Q254 271 286 296Q312 326 369 332L338 368L256 399L174 367Z"/>
+</g>
+<path fill="#6ce2d0" d="M113 157Q165 92 228 101L209 117L270 109Q184 122 149 157Z"/>
+<path fill="#fff3c7" d="M129 243L218 269Q152 306 129 243M387 241L297 270Q365 306 387 241M254 172L264 192L288 191L271 206L288 222L264 218L254 241L244 218L220 222L237 206L220 191L244 192Z"/>
+<path fill="#842837" d="M194 348L254 353L320 346L257 366Z"/>
+<circle cx="254" cy="206" r="7" fill="#111632"/></g>
+<g fill="#fff5dd"><circle cx="43" cy="10" r="1"/><circle cx="78" cy="25" r="1.2"/><circle cx="120" cy="8" r="1"/><circle cx="332" cy="16" r="1.3"/></g>
+</svg>

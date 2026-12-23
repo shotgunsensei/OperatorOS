@@ -50,27 +50,46 @@ test('Volunteer phone filters exact service dates and keeps retry tied to the or
   await page.getByRole('button',{name:'Load my assignments'}).click();
   const status=page.getByRole('combobox',{name:'Assignment status'});
   const location=page.getByRole('combobox',{name:'Assignment location'});
+  const dateFilter=page.getByRole('combobox',{name:'Service date'});
+  const cards=page.getByRole('article');
   await expect(page.getByText('Showing 3 of 3 assignments')).toBeVisible();
   await status.selectOption('assigned');
-  await expect(page.getByText('2027-12-12',{exact:false})).toHaveCount(0);
+  await expect(cards.getByText('2027-12-12',{exact:false})).toHaveCount(0);
   await location.selectOption('Sanctuary');
-  await expect(page.getByText('2027-12-05',{exact:false})).toBeVisible();
-  await expect(page.getByText('2027-12-19',{exact:false})).toHaveCount(0);
+  await expect(cards.getByText('2027-12-05',{exact:false})).toBeVisible();
+  await expect(cards.getByText('2027-12-19',{exact:false})).toHaveCount(0);
   await status.selectOption('confirmed');
   await expect(page.getByText('No assignments match these filters.')).toBeVisible();
   await page.getByRole('button',{name:'Clear assignment filters'}).click();
   await expect(page.getByText('Showing 3 of 3 assignments')).toBeVisible();
   expect(scheduleReads).toBe(1);
   expect(audits).toHaveLength(0);
+  await dateFilter.selectOption('2027-12-19');
+  await expect(cards).toHaveCount(1);
+  await expect(cards.getByText('2027-12-19 at 09:00 · Sanctuary Annex · Awaiting confirmation')).toBeVisible();
   await location.selectOption('Sanctuary');
+  await expect(page.getByText('No assignments match these filters.')).toBeVisible();
+  await dateFilter.selectOption('2027-12-05');
   await status.selectOption('assigned');
   await expect(page.getByRole('heading',{name:'Sunday: Sound'})).toBeVisible();
-  await page.getByRole('button',{name:'Review acceptance'}).click();
+  const acceptance=cards.getByRole('button',{name:'Review acceptance'});
+  await acceptance.click();
+  const review=cards.getByRole('region',{name:'Review assignment response'});
+  await expect(review).toBeFocused();
+  await expect(review).toContainText('Sunday: Sound');
+  await expect(review).toContainText('2027-12-05 at 09:00 · Sanctuary');
+  await expect(dateFilter).toBeDisabled();
+  await review.getByRole('button',{name:'Go back'}).click();
+  await expect(review).toHaveCount(0);
+  await expect(acceptance).toBeFocused();
+  expect(audits).toHaveLength(0);
+  await acceptance.click();
   await expect(status).toBeDisabled();
   await page.getByRole('button',{name:'Confirm acceptance'}).click();
   await expect(page.getByRole('alert')).toContainText('Retry this same response');
   await expect(page.getByRole('button',{name:'Load my assignments'})).toBeDisabled();
   await expect(location).toBeDisabled();
+  await expect(dateFilter).toBeDisabled();
   await page.getByRole('button',{name:'Retry same response'}).click();
   await expect(page.getByRole('status')).toContainText('Receipt: one-receipt');
   await expect(page.getByText('No assignments match these filters.')).toBeVisible();
@@ -85,4 +104,60 @@ test('Volunteer phone filters exact service dates and keeps retry tied to the or
   await expect(page.getByRole('alert')).toContainText('Organization changed');
   await page.getByRole('button',{name:'Load my assignments'}).click();
   await expect(page.getByText('Showing 3 of 3 assignments')).toBeVisible();
+  await expect(dateFilter).toHaveValue('');
+});
+
+test('Volunteer phone keeps confirmed response receipt when schedule refresh fails and recovers read-only',async({page})=>{
+  const origin='http://127.0.0.1:41893',tenant='church-response-refresh-fixture';
+  const path='/api/modules/church-ops/industry-operations/volunteer-self';
+  const commands:unknown[]=[];let scheduleReads=0;
+  const row={coverageId:'97e994c7-293e-40e9-b9d9-6d29c919a4fc',coverageVersion:2,serviceVersion:1,role:'Sound',
+    service:'Sunday',date:'2027-12-05',time:'09:00',location:'Sanctuary',status:'assigned'};
+  const other={...row,coverageId:'other',date:'2027-12-19',location:'Annex'};
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import ChurchVolunteerSelf from './src/components/industry/ChurchVolunteerSelf';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<ChurchVolunteerSelf/>);
+  `},bundle:true,write:false,outfile:'church-response-refresh.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    expect(route.request().headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===path){
+      if(++scheduleReads===2)return route.fulfill({status:503,json:{error:'Synthetic schedule unavailable'}});
+      return route.fulfill({json:{assignments:[commands.length?{...row,status:'confirmed',coverageVersion:3}:row,other]}});
+    }
+    if(url.pathname===path+'/respond'){
+      commands.push(route.request().postDataJSON());
+      return route.fulfill({json:{receiptId:'exact-saved-receipt',response:'accept'}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  const load=page.getByRole('button',{name:'Load my assignments'});
+  await load.click();
+  await page.getByRole('combobox',{name:'Assignment location'}).selectOption('Sanctuary');
+  await page.getByRole('combobox',{name:'Assignment status'}).selectOption('assigned');
+  await page.getByRole('button',{name:'Review acceptance'}).click();
+  await page.getByRole('button',{name:'Confirm acceptance'}).click();
+  await expect(page.getByRole('status')).toContainText('Receipt: exact-saved-receipt');
+  await expect(page.getByRole('alert')).toContainText('Your response was saved. The schedule could not be refreshed.');
+  await expect(page.getByRole('button',{name:'Retry same response'})).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Sunday: Sound'})).toHaveCount(0);
+  await expect(load).toBeEnabled();
+  await load.click();
+  await expect(page.getByRole('combobox',{name:'Assignment status'})).toHaveValue('assigned');
+  await expect(page.getByRole('combobox',{name:'Assignment location'})).toHaveValue('Sanctuary');
+  await page.getByRole('combobox',{name:'Assignment status'}).selectOption('confirmed');
+  await expect(page.getByText('2027-12-05 at 09:00 · Sanctuary · Confirmed')).toBeVisible();
+  await expect(page.getByRole('status')).toContainText('Receipt: exact-saved-receipt');
+  expect(commands).toHaveLength(1);
+  expect(scheduleReads).toBe(3);
 });

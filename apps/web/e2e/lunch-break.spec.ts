@@ -29,7 +29,7 @@ test.beforeEach(async ({ context }) => {
   await context.routeWebSocket('**/*', (socket) => socket.close());
 });
 
-test('public hub shows five observed game websites, free access and no auth requests', async ({
+test('public hub shows six games and verified external game websites, free access and no auth requests', async ({
   page,
 }) => {
   const apiRequests: string[] = [];
@@ -38,8 +38,8 @@ test('public hub shows five observed game websites, free access and no auth requ
   });
   await page.goto('/lunch-break');
   await expect(page.getByRole('heading', { name: 'Good work. Great break.' })).toBeVisible();
-  await expect(page.locator('article')).toHaveCount(5);
-  for (const id of ['scrapshift', 'roaming-garden', 'neon-racer', 'kage']) {
+  await expect(page.locator('article')).toHaveCount(6);
+  for (const id of ['scrapshift', 'roaming-garden', 'neon-racer', 'kage', 'shadow-ducks']) {
     const card = page.getByTestId(`game-${id}`);
     await expect(card.getByRole('link')).toHaveCount(1);
     await expect(card).toContainText('Game website');
@@ -48,6 +48,9 @@ test('public hub shows five observed game websites, free access and no auth requ
     'href',
     'https://operatorpoolhall.operatoros.net/',
   );
+  const shadow = page.getByTestId('game-shadow-ducks');
+  await expect(shadow.getByRole('link')).toHaveAttribute('href','https://shadowducks.operatoros.net/');
+  await expect(shadow.getByTestId('img-app-logo-shadow-ducks')).toHaveAttribute('data-app-brand','logo');
   const studio = page.getByRole('region', { name: 'Make some music.' }).getByRole('link', { name: /Open NinjaDAW/ });
   await expect(studio).toBeVisible();
   await expect(studio).toHaveAttribute('href', 'https://shotgunninjas.studio');
@@ -81,6 +84,8 @@ test('keyboard skip and jump navigation reach the selected game and launch link'
     .getByRole('link', { name: 'Kage', exact: true })
     .click();
   await expect(page.getByTestId('game-kage')).toBeFocused();
+  await page.getByRole('navigation',{name:'Jump to a game'}).getByRole('link',{name:'Shotgun Ninjas: Shadow Ducks',exact:true}).click();
+  await expect(page.getByTestId('game-shadow-ducks')).toBeFocused();
 });
 
 for (const width of [320, 390, 768, 1440]) {
@@ -91,7 +96,7 @@ for (const width of [320, 390, 768, 1440]) {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
-    for (const id of ['pool-hall', 'scrapshift', 'roaming-garden', 'neon-racer', 'kage']) {
+    for (const id of ['pool-hall', 'scrapshift', 'roaming-garden', 'neon-racer', 'kage', 'shadow-ducks']) {
       await expect(page.getByTestId(`game-${id}`)).toBeVisible();
     }
     if (width === 390 || width === 1440)
@@ -102,12 +107,12 @@ for (const width of [320, 390, 768, 1440]) {
   });
 }
 
-test('external launch opens a separate tab without credentials, referrer or opener', async ({
+for (const [name,host] of [['Pool Hall','operatorpoolhall.operatoros.net'],['Shadow Ducks','shadowducks.operatoros.net']] as const) test('external '+name+' launch opens a separate tab without credentials, referrer or opener', async ({
   context,
   page,
 }) => {
   let externalHeaders: Record<string, string> = {};
-  await context.route('https://operatorpoolhall.operatoros.net/**', async (route) => {
+  await context.route('https://'+host+'/**', async (route) => {
     externalHeaders = await route.request().allHeaders();
     await route.fulfill({
       contentType: 'text/html',
@@ -116,10 +121,10 @@ test('external launch opens a separate tab without credentials, referrer or open
   });
   await page.goto('/lunch-break?tenant=must-not-forward&code=must-not-forward');
   const popupPromise = page.waitForEvent('popup');
-  await page.getByRole('link', { name: /Open Pool Hall/ }).click();
+  await page.getByRole('link', { name: new RegExp('Open '+name) }).click();
   const popup = await popupPromise;
   await popup.waitForLoadState();
-  expect(popup.url()).toBe('https://operatorpoolhall.operatoros.net/');
+  expect(popup.url()).toBe('https://'+host+'/');
   expect(await popup.evaluate(() => window.opener === null)).toBe(true);
   expect(externalHeaders.referer).toBeUndefined();
   expect(externalHeaders.cookie).toBeUndefined();
@@ -148,6 +153,11 @@ test('built Next exact-host routing serves the hub and rejects private routes wi
     expect(await root.text()).toContain('Great break.');
     expect(root.headers()['set-cookie']).toBeUndefined();
     expect(root.headers()['referrer-policy']).toBe('no-referrer');
+    for(const path of ['/app-brand/shadow-ducks-hero.webp','/app-logos/shadow-ducks.png']){
+      const asset=await request.get(path,{headers:{host}});
+      expect(asset.status(),host+path).toBe(200);
+      expect(asset.headers()['content-type']).toMatch(/^image\//);
+    }
     for (const path of ['/api/auth/me', '/sso?code=opaque', '/app', '/logout', '/.env']) {
       const response = await request.get(path, {
         headers: { host, 'x-forwarded-host': 'app.operatoros.net' },
@@ -231,11 +241,13 @@ test('ordinary free-user UI exposes Lunch Break and preserves the independent Po
   await page.keyboard.press('Escape');
   await expect(navEntry).not.toBeVisible();
   await expect(page.getByTestId('lunch-break-entry')).toBeVisible();
+  const gameEntry=desktop.getByRole('region',{name:'Lunch Break'}).getByRole('link',{name:'Shotgun Ninjas: Shadow Ducks',exact:true});
+  await expect(gameEntry).toHaveAttribute('href','/lunch-break#shadow-ducks');
   await expect(
     desktop.getByRole('region', { name: 'Secondary modules' }).getByText('Operator Pool Hall', { exact: true }),
   ).toHaveCount(0);
   await page.getByTestId('lunch-break-entry').click();
   await expect(page).toHaveURL(/\/lunch-break$/);
-  await expect(page.locator('article')).toHaveCount(5);
+  await expect(page.locator('article')).toHaveCount(6);
   await expect(page.getByTestId('game-pool-hall').getByRole('link')).toBeVisible();
 });

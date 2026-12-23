@@ -45,6 +45,8 @@ function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistor
   const canReviewHold=row.status==='handed_back'&&s.manager&&row.data.assigneeId!==s.actorId;
   const held=holdReview?.action==='hold';
   return {id:row.id,title:row.title,status:row.status,version:row.version,data,
+    // The authenticated manager identity binds acceptance readback to the original reviewer.
+    reviewActorId:s.manager?s.actorId:null,
     canArrive:row.status==='assigned'&&row.data.assigneeId===s.actorId,
     canReportMissedWindow:row.data.assigneeId===s.actorId&&missedWindow(row.status,row.data,Date.now()),
     canHandBack:['assigned','arrived'].includes(row.status)&&row.data.assigneeId===s.actorId,

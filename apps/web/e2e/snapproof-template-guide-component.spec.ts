@@ -92,7 +92,7 @@ test.beforeAll(async () => {
             },
             applyTemplate:async (jobId,templateId,expectedVersion)=>{
               window.applications=(window.applications??0)+1;
-              if(jobId!=='boiler'||templateId!=='builtin-sp-warranty-1')throw Error('Wrong fixture selection');
+              if(jobId!=='boiler'||templateId!==(location.hash==='#delivery-guide'?'builtin-sp-delivery-condition-1':'builtin-sp-warranty-1'))throw Error('Wrong fixture selection');
               if(location.hash==='#replacement'&&expectedVersion!==7)throw Error('Wrong reviewed revision');
               window.guideSubmission={jobId,templateId,expectedVersion};
               const template=templates.find(item=>item.id===templateId);
@@ -296,3 +296,28 @@ for(const scenario of ['exact','wrong-job','wrong-report','docx','missing-checks
     expect(await page.evaluate(()=>Reflect.get(window,'exportRequests'))).toBeUndefined();
   });
 }
+
+test('phone guide search clears an excluded selection and attaches one exact delivery guide',async ({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'#delivery-guide');
+  const search=page.getByRole('textbox',{name:'Search capture guides'});
+  await page.getByRole('button',{name:/Warranty repair/}).click();
+  await page.getByLabel('Job to update').selectOption('boiler');
+  await search.fill('delivery packaging');
+  await expect(page.getByRole('status').filter({hasText:'1 of 8 capture guides'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Apply template'})).toHaveCount(0);
+  await search.fill('no matching synthetic result');
+  await expect(page.getByText('No capture guides match this search.')).toBeVisible();
+  await page.getByRole('button',{name:'Clear search'}).click();
+  await expect(page.getByRole('status').filter({hasText:'8 of 8 capture guides'})).toBeVisible();
+  await search.fill('delivery packaging');
+  await page.getByRole('button',{name:/Delivery condition/}).click();
+  await expect(page.getByRole('button',{name:'Apply template'})).toBeDisabled();
+  await page.getByLabel('Job to update').selectOption('boiler');
+  await page.getByRole('button',{name:'Apply template'}).click();
+  await expect(page.getByRole('status').filter({hasText:'Guide attached'})).toContainText('Delivery condition');
+  expect(await page.evaluate(()=> (window as any).applications)).toBe(1);
+  await page.getByRole('button',{name:/Open this job in Mobile Capture/}).click();
+  await page.getByText('What to capture for this job',{exact:true}).click();
+  await expect(page.getByTestId('snapproof-capture-guide')).toContainText('Packaging condition');
+});

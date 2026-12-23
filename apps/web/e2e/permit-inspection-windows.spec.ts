@@ -76,8 +76,16 @@ test('inspection manager compares two internal UTC alternatives and editing clea
  await expect(page.getByRole('button',{name:'Use January 6, 2027 in move draft'})).toHaveCount(0);
  const reason=page.getByLabel('Reason for moving the slot');
  const review=page.getByRole('checkbox',{name:/reviewed the existing date/});
+ await page.getByRole('button',{name:'Next weekday',exact:true}).click();
+ await expect(page.getByLabel('New internal inspection date')).toHaveValue('2027-01-06');
+ await page.getByRole('button',{name:'One week later',exact:true}).click();
+ await expect(page.getByLabel('New internal inspection date')).toHaveValue('2027-01-12');
+ await page.getByRole('button',{name:'Crew availability',exact:true}).click();
+ await expect(reason).toHaveValue('Crew availability');
  await reason.fill('Keep this reason in my draft.');
  await review.check();
+ await page.getByRole('button',{name:'Scheduling conflict',exact:true}).click();
+ await expect(reason).toHaveValue('Keep this reason in my draft.');
  await handoff.click();
  await expect(page.getByLabel('New internal inspection date')).toHaveValue('2027-01-07');
  await expect(reason).toHaveValue('Keep this reason in my draft.');
@@ -91,7 +99,7 @@ test('inspection manager compares two internal UTC alternatives and editing clea
  expect(moves).toBe(0);
 });
 
-test('390px manager rejects another inspection receipt and retries the same internal move',async({page})=>{
+for(const rejected of [false,true])test(`390px manager rejects another inspection receipt and ${rejected?'rechecks history after conflict':'retries the same internal move'}`,async({page})=>{
  const origin='http://127.0.0.1:42018';
  const path='/api/modules/permit-warranty/projects/project-a/inspections/inspection-a/schedule-moves';
  const date='2027-01-05',newDate='2027-01-07',reason='Move internal work to the next crew day.';
@@ -113,9 +121,10 @@ test('390px manager rejects another inspection receipt and retries the same inte
   expect(req.headers()['x-tenant-id']).toBe('lab-org');
   if(url.pathname.endsWith('/team'))return route.fulfill({json:{team:[]}});
   if(url.pathname!==path)return route.abort();
-  if(req.method()==='GET')return route.fulfill({json:{current:++reads===1?{...current,id:'inspection-b'}:current,history:[]}});
+  if(req.method()==='GET')return route.fulfill({json:{current:++reads===1?{...current,id:'inspection-b'}:reads>=3&&rejected?{...current,version:5,date:newDate}:current,history:reads>=3&&rejected?[exact]:[]}});
   expect(req.method()).toBe('POST');
   posts.push(req.postDataJSON());
+  if(rejected&&posts.length===2)return route.fulfill({status:409,json:{error:'Inspection changed'}});
   return route.fulfill({json:{move:posts.length===1?{...exact,inspectionId:'inspection-b'}:posts.length===2?{...exact,authorityBookingRecorded:true}:exact}});
  });
  await page.setViewportSize({width:390,height:844});
@@ -127,16 +136,38 @@ test('390px manager rejects another inspection receipt and retries the same inte
  await page.getByRole('button',{name:'Reload inspection schedule'}).click();
  await page.getByLabel('New internal inspection date').fill(newDate);
  await page.getByLabel('Reason for moving the slot').fill(reason);
- await page.getByRole('checkbox',{name:/reviewed the existing date/}).check();
- for(let attempt=0;attempt<2;attempt++){
-  await move.click();
+ const review=page.getByRole('checkbox',{name:/reviewed the existing date/});
+ await review.check();
+ await page.getByLabel('Reason for moving the slot').fill('Temporary changed reason.');
+ await expect(review).not.toBeChecked();
+ await page.getByLabel('Reason for moving the slot').fill(reason);
+ await review.check();
+ const retry=page.getByRole('button',{name:'Retry same inspection move'});
+ for(let attempt=0;attempt<(rejected?1:2);attempt++){
+  await (attempt===0?move:retry).click();
   await expect(page.getByRole('alert').filter({hasText:'Could not verify the exact move receipt.'})).toBeVisible();
   await expect(page.getByText(/Internal slot moved/)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Next weekday',exact:true})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Weather or site conditions',exact:true})).toBeDisabled();
+  await expect(page.getByLabel('New internal inspection date')).toHaveAttribute('readonly','');
+  await expect(page.getByLabel('Reason for moving the slot')).toHaveAttribute('readonly','');
+  await expect(move).toBeDisabled();
+  await expect(page.getByRole('region',{name:'Compare internal inspection windows'})).toHaveCount(0);
  }
- await move.click();
+ await retry.click();
+ if(rejected){
+  await expect(page.getByText(/The request was rejected or the schedule changed/)).toBeVisible();
+  await expect(page.getByText('Current internal date: '+newDate)).toBeVisible();
+  await expect(page.getByText(reason,{exact:true})).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(page.getByLabel('New internal inspection date')).toHaveValue('');
+  expect(posts).toHaveLength(2);expect(posts[1]).toEqual(posts[0]);expect(reads).toBe(3);
+  return;
+ }
  await expect(page.getByText('Internal slot moved to '+newDate+'. No authority booking or notice was created.',{exact:true})).toBeVisible();
  expect(posts).toHaveLength(3);
  expect(posts[1]).toEqual(posts[0]);
  expect(posts[2]).toEqual(posts[0]);
  expect(reads).toBe(2);
+ await expect(move).toHaveCount(0);
 });

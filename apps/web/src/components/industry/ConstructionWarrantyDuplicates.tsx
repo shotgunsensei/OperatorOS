@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {callbackConsentKey,candidateConsentKey,confirmationFieldChanged} from './permit-duplicate-consent';
 type Evidence={id:string;sha256:string;reference:string;recordedAt:string};
 type Callback={id:string;title:string;version:number;status:string;reported:string;evidence:Evidence|null;previousEvidenceId:string|null};
 type Link={id:string;canonicalSha256:string;duplicateSha256:string;kind:'link'|'withdrawal';canonicalId:string;duplicateId:string;reference?:string;note:string;reported?:string;recordedAt:string;current:boolean;isLatest:boolean};
@@ -21,6 +22,12 @@ function exactReceipt(body:unknown,projectId:string,draft:Command){
 }
 const val=(f:FormData,k:string)=>String(f.get(k)??'').trim();
 const formStyle={display:'grid',gap:space.sm,maxWidth:'36rem'};
+function clearChangedConfirmation(event:FormEvent<HTMLFormElement>){
+  const field=event.target as HTMLInputElement;
+  if(!confirmationFieldChanged(field.name))return;
+  const checkbox=event.currentTarget.elements.namedItem('confirmed') as HTMLInputElement|null;
+  if(checkbox)checkbox.checked=false;
+}
 type Props={tenantId:string;projectId:string;canWrite:boolean;sourceRevision:string};
 export function ConstructionWarrantyDuplicates(props:Props){
   return <Desk key={JSON.stringify([props.tenantId,props.projectId])} {...props}/>;
@@ -75,6 +82,7 @@ function Desk({tenantId,projectId,canWrite,sourceRevision}:Props){
   function keep(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(!chosen)return;
     const f=new FormData(e.currentTarget);
+    if(!f.has('confirmed'))return;
     const reference=val(f,'reference');
     save({path:'/evidence',input:{callbackId:chosen.id,expectedVersion:chosen.version,reference,
       previousEvidenceId:chosen.previousEvidenceId,confirmed:f.has('confirmed')},receipt:'evidence',
@@ -85,6 +93,7 @@ function Desk({tenantId,projectId,canWrite,sourceRevision}:Props){
     e.preventDefault();
     const f=new FormData(e.currentTarget),primary=candidate.callbacks.find(r=>r.id===val(f,'canonical')),
       duplicate=candidate.callbacks.find(r=>r.id===val(f,'duplicate'));
+    if(!f.has('confirmed'))return;
     if(!primary?.evidence||!duplicate?.evidence||primary.id===duplicate.id){setError('Choose two distinct callbacks in this exact candidate group.');return;}
     const prior=report?.links.find(l=>l.duplicateId===duplicate.id&&l.isLatest);
     const matched={canonicalId:primary.id,duplicateId:duplicate.id,canonicalSha256:primary.evidence.sha256,duplicateSha256:duplicate.evidence.sha256,
@@ -103,15 +112,15 @@ function Desk({tenantId,projectId,canWrite,sourceRevision}:Props){
     {message&&<p role="status">{message}</p>}
     {opened&&!report&&!error&&<p>Checking callback references…</p>}
     {report&&<>
-      {canWrite&&!!report.callbacks.length&&<form style={formStyle} onSubmit={keep}>
-        <label>Exact callback <select value={callbackId} onChange={e=>setCallbackId(e.target.value)} required>
+      {canWrite&&!!report.callbacks.length&&<form style={formStyle} onSubmit={keep} onChange={clearChangedConfirmation}>
+        <label>Exact callback <select disabled={locked} value={callbackId} onChange={e=>setCallbackId(e.target.value)} required>
           <option value="">Select a callback</option>
           {report.callbacks.map(c=><option key={c.id} value={c.id}>{c.title} · {c.reported} · v{c.version}</option>)}
         </select></label>
-        {chosen&&<div key={chosen.id+':'+(chosen.evidence?.id??'none')} style={formStyle}>
-          <label>Recorded intake reference <input name="reference" required minLength={3} maxLength={96}
+        {chosen&&<div key={callbackConsentKey(chosen)} style={formStyle}>
+          <label>Recorded intake reference <input name="reference" disabled={locked} required minLength={3} maxLength={96}
             placeholder="Case or intake record ID" defaultValue={chosen.evidence?.reference}/></label>
-          <label><input type="checkbox" name="confirmed" required/> I checked this reference against the actual intake record for this callback.</label>
+          <label><input type="checkbox" name="confirmed" disabled={locked} required/> I checked this reference against the actual intake record for this callback.</label>
           <button style={buttonStyles.primary} disabled={locked}>Record exact callback reference</button>
         </div>}
       </form>}
@@ -119,13 +128,13 @@ function Desk({tenantId,projectId,canWrite,sourceRevision}:Props){
       {report.candidates.map(group=><article key={group.id}>
         <h4>{group.reference} · {group.reported} · {group.callbacks.length} possible duplicates</h4>
         <ul>{group.callbacks.map(c=><li key={c.id}>{c.title} · v{c.version} · {c.status}</li>)}</ul>
-        {canWrite&&<form style={formStyle} onSubmit={e=>link(e,group)}>
-          <label>Original callback <select name="canonical" required defaultValue=""><option value="">Select original</option>
+        {canWrite&&<form key={candidateConsentKey(group)} style={formStyle} onSubmit={e=>link(e,group)} onChange={clearChangedConfirmation}>
+          <label>Original callback <select name="canonical" disabled={locked} required defaultValue=""><option value="">Select original</option>
             {group.callbacks.map(c=><option key={c.id} value={c.id}>{c.title} · v{c.version}</option>)}</select></label>
-          <label>Duplicate callback <select name="duplicate" required defaultValue=""><option value="">Select duplicate</option>
+          <label>Duplicate callback <select name="duplicate" disabled={locked} required defaultValue=""><option value="">Select duplicate</option>
             {group.callbacks.map(c=><option key={c.id} value={c.id}>{c.title} · v{c.version}</option>)}</select></label>
-          <label>Link reason <textarea name="reason" required minLength={6} maxLength={750}/></label>
-          <label><input name="confirmed" type="checkbox" required/> Both records refer to the same actual callback. Keep both originals.</label>
+          <label>Link reason <textarea name="reason" disabled={locked} required minLength={6} maxLength={750}/></label>
+          <label><input name="confirmed" type="checkbox" disabled={locked} required/> Both records refer to the same actual callback. Keep both originals.</label>
           <button style={buttonStyles.primary} disabled={locked}>Link reviewed duplicate</button>
         </form>}
       </article>)}
@@ -141,7 +150,7 @@ function Desk({tenantId,projectId,canWrite,sourceRevision}:Props){
             save({path:'/links/'+encodeURIComponent(entry.id)+'/withdraw',input:{note},receipt:'link',
               expected:{kind:'withdrawal',canonicalId:entry.canonicalId,duplicateId:entry.duplicateId,canonicalSha256:entry.canonicalSha256,
                 duplicateSha256:entry.duplicateSha256,previousLinkId:entry.id,note},success:'Link withdrawn. The originals and link history are preserved.'});
-          }}><label>Withdrawal reason <textarea name="note" required minLength={6} maxLength={750}/></label>
+          }}><label>Withdrawal reason <textarea name="note" disabled={locked} required minLength={6} maxLength={750}/></label>
             <button style={buttonStyles.primary} disabled={locked}>Record withdrawal</button></form>}
         </li>)}</ol>
       </details>}

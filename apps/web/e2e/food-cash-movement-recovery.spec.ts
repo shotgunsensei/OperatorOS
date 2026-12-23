@@ -2,12 +2,12 @@ import {expect,test} from '@playwright/test';
 import {build} from 'esbuild';
 import {resolve} from 'node:path';
 
-for(const close of [false,true])test(close?'390px a wrong drawer close can be recovered by reading the original count':'390px a lost safe-drop response survives reload and records exactly once',async({page})=>{
+for(const close of [false,true,'rotated'] as const)test(close==='rotated'?'390px an unconfirmed closing count survives reload and drawer rotation':close?'390px a wrong drawer close can be recovered by reading the original count':'390px a lost safe-drop response survives reload and records exactly once',async({page})=>{
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41996';
   const tenant='synthetic-close-recheck',station='station',drawer='drawer';
   const prefix='/api/modules/food-truck-ops/register/';
   const writes:{path:string;body:unknown}[]=[];
-  let closeReads=0;
+  let closeReads=0,rotated=false;
   const closeProof={drawerId:drawer,closedAt:'2026-12-14T00:00:00Z',openingFloatCents:1000,appliedCashCents:300,
     movementNetCents:-20,refundedCashCents:30,expectedCents:1250,countedCents:1200,varianceCents:-50};
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -27,7 +27,7 @@ for(const close of [false,true])test(close?'390px a wrong drawer close can be re
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     if(method!=='GET')writes.push({path,body:req.postDataJSON()});
     if(path==='stations'&&method==='GET')return route.fulfill({json:{stations:[
-      {id:station,label:'Test truck',assignedToYou:true,activeDrawer:{id:drawer,floatCents:1000}}],nextCursor:null}});
+      {id:station,label:'Test truck',assignedToYou:true,activeDrawer:rotated?{id:'new-drawer',floatCents:500}:{id:drawer,floatCents:1000}}],nextCursor:null}});
     if(path==='stations/'+station+'/menus/active'&&method==='GET')return route.fulfill({json:{
       id:'menu',availability:[],definition:{label:'Test menu',items:[],favoriteItemIds:[]}}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
@@ -62,6 +62,27 @@ for(const close of [false,true])test(close?'390px a wrong drawer close can be re
     await check.click();
     await expect(page.getByRole('alert')).toContainText('Could not verify this exact drawer close');
     expect(closeReads).toBe(1);
+    if(close==='rotated'){
+      await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+      await expect(blind.getByLabel('Counted cash')).toHaveValue('12.00');
+      await expect(blind.getByLabel('Counted cash')).toHaveAttribute('readonly','');
+      await expect(page.getByRole('button',{name:'Open offline test drawer'})).toHaveCount(0);
+      rotated=true;
+      await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+      const recovery=page.getByRole('region',{name:'Original drawer closing count recovery'});
+      await expect(recovery).toContainText('Closing count $12.00 remains unconfirmed');
+      await expect(page.getByRole('button',{name:'Open drawer'})).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Open offline test drawer'})).toHaveCount(0);
+      await expect(page.getByRole('region',{name:'Drawer reconciliation'})).toHaveCount(0);
+      await recovery.getByRole('button',{name:'Check saved drawer close'}).click();
+      const proof=page.getByRole('region',{name:'Drawer reconciliation'});
+      await expect(proof).toContainText('Short $0.50');
+      await expect(proof).toContainText('Expected $12.50');
+      await expect(proof.getByRole('button',{name:'Reload station'})).toBeVisible();
+      expect(closeReads).toBe(2);
+      expect(writes).toEqual([{path:'drawers/'+drawer+'/close',body:{countedCents:1200}}]);
+      return;
+    }
     await check.click();
     const saved=page.getByRole('region',{name:'Drawer reconciliation'});
     await expect(saved.getByText('Short $0.50',{exact:true})).toBeVisible();

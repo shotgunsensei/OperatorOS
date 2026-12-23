@@ -42,7 +42,7 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       await db.insert(tenantUserModuleAccess).values({
         tenantId:staff.currentTenantId,userId:viewer.id,moduleId:module.id,accessLevel:'viewer',
       });
-      if(slug==='consignment')await db.insert(tenantUserModuleAccess).values({
+      await db.insert(tenantUserModuleAccess).values({
         tenantId:staff.currentTenantId,userId:coworker.id,moduleId:module.id,accessLevel:'user',
       });
       if(slug==='consignment')await db.insert(tenantUserModuleAccess).values({
@@ -1575,6 +1575,17 @@ test('consignment and property workflows persist, reject tenant crossover and pr
 
     assert.equal((await call('POST',inventory,payout.worksheetBody,coworker,staff.currentTenantId)).statusCode,403);
     assert.equal((await call('POST',inventory,payout.worksheetBody,outsider)).statusCode,404);
+    // A corrupt duplicate closed archive must not be selected arbitrarily.
+    const [duplicateArchive]=await db.insert(moduleWorkflowItems).values({...baseSource,
+      itemType:'industry_v1:period_statement',status:'closed',title:'Disposable duplicate payout archive',
+      data:payout.close.data as Record<string,string|number|boolean|null>,
+    }).returning({id:moduleWorkflowItems.id});
+    for(const id of [payout.close.id,duplicateArchive.id]){
+      const refused=await call('POST',inventory,{...payout.worksheetBody,data:{...payout.worksheetBody.data,statementId:id}});
+      assert.equal(refused.statusCode,409,refused.body);
+      assert.match(refused.body,/ambiguous/i);
+    }
+    await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,duplicateArchive.id));
     const worksheetRace=await Promise.all([call('POST',inventory,payout.worksheetBody),call('POST',inventory,payout.worksheetBody)]);
     assert.deepEqual(worksheetRace.map(r=>r.statusCode).sort(),[200,201],worksheetRace.map(r=>r.body).join(' '));
     const sheet=worksheetRace[0].json();
@@ -1588,6 +1599,18 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       worksheetId:sheet.id,externalPayoutRef:'SYNTH-EXTERNAL-CHECK-87',externalPaidOn:today,recordedPayoutCents:1808,externalMethod:'external_check',
     }};
     assert.equal((await call('POST',inventory,{...batch,data:{...batch.data,recordedPayoutCents:1807}})).statusCode,409);
+    const [racingArchive]=await db.insert(moduleWorkflowItems).values({...baseSource,
+      itemType:'industry_v1:period_statement',status:'closed',title:'Disposable competing payout archive',
+      data:payout.close.data as Record<string,string|number|boolean|null>,
+    }).returning({id:moduleWorkflowItems.id});
+    const refusedPayout=await call('POST',inventory,batch);
+    assert.equal(refusedPayout.statusCode,409,refusedPayout.body);
+    assert.match(refusedPayout.body,/ambiguous/i);
+    const ambiguousPayoutReadback=await checked('GET',inventory);
+    for(const original of [payout.p1,payout.p2])
+      assert.deepEqual(ambiguousPayoutReadback.records.find((r:IndustryRow)=>r.id===original.id),original);
+    assert(!ambiguousPayoutReadback.records.some((r:IndustryRow)=>r.data.externalPayoutRef===batch.data.externalPayoutRef));
+    await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,racingArchive.id));
     const batchRace=await Promise.all([call('POST',inventory,batch),call('POST',inventory,batch)]);
     assert.deepEqual(batchRace.map(r=>r.statusCode).sort(),[200,201],batchRace.map(r=>r.body).join(' '));
     const posted=batchRace[0].json();
@@ -1830,10 +1853,20 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert(!viewerDecisions.json().records.some((r:IndustryRow)=>r.id===decision.id));
     const assigned=await stage(property,reported,'assigned',{assignee:'Holt Plumbing'});
     const scheduled=await stage(property,assigned,'scheduled',{scheduledDate:'2026-12-05'});
-    const reviewed=await stage(property,scheduled,'awaiting_acceptance',{resolution:'Valve fitted.'});
+    const submittedByStaff=await call('PATCH',property+'/'+scheduled.id,{expectedVersion:scheduled.version,status:'awaiting_acceptance',data:{resolution:'Valve fitted.'}},coworker,staff.currentTenantId);
+    assert.equal(submittedByStaff.statusCode,200,submittedByStaff.body);
+    const reviewed:IndustryRow=submittedByStaff.json();
+    for(const attempt of [{status:'accepted',data:{reviewNote:'Not manager'}},{status:'scheduled',data:{resolution:null,reviewNote:'Not manager'}},
+      {status:'awaiting_acceptance',data:{resolution:'Rewrite during review'}}]){
+      const denied=await call('PATCH',property+'/'+reviewed.id,{expectedVersion:reviewed.version,...attempt},coworker,staff.currentTenantId);
+      assert.equal(denied.statusCode,403,denied.body);
+    }
+    assert.deepEqual((await checked('GET',property)).records.find((record:IndustryRow)=>record.id===reviewed.id),reviewed);
     const rework=await stage(property,reviewed,'scheduled',{resolution:null,reviewNote:'Add pressure test.'});
     const secondReview=await stage(property,rework,'awaiting_acceptance',{resolution:'Valve fitted and pressure checked.'});
     const accepted=await stage(property,secondReview,'accepted',{reviewNote:'No leak after pressure check.'});
+    const rewriteAccepted=await call('PATCH',property+'/'+accepted.id,{expectedVersion:accepted.version,title:'Rewrite accepted'});
+    assert.equal(rewriteAccepted.statusCode,409,rewriteAccepted.body);
     const history=await checked('GET',property);
     assert.deepEqual(history.records.find((record:IndustryRow)=>record.id===accepted.id),accepted);
     const stale=await call('PATCH',property+'/'+accepted.id,{expectedVersion:secondReview.version,status:'accepted',data:{reviewNote:'stale'}});

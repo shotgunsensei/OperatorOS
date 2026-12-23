@@ -5,6 +5,7 @@ import { foodRegisterApi as api,type FoodRegisterItem,type FoodRegisterMenuDefin
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 import {registerMenuDefinition} from '@operatoros/sdk/food-register-pricing';
 import {foodQuickPickIcons} from './FoodTruckQuickPick';
+import {copyFoodMenuItem} from './food-menu-copy';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
 const input={width:'100%',minHeight:44,boxSizing:'border-box',padding:8,color:semantic.text,
@@ -73,6 +74,13 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
   const [pending,setPending]=useState<DraftCommand|null>(null);
   const [inspected,setInspected]=useState<DraftCommand|null>(null);
   const locked=useRef(false);
+  const focusCopy=useRef<string|null>(null);
+  const itemNodes=useRef(new Map<string,HTMLDetailsElement>());
+  useEffect(()=>{
+    if(!focusCopy.current)return;
+    const node=itemNodes.current.get(focusCopy.current);
+    if(node){node.open=true;node.querySelector<HTMLInputElement>('input')?.focus();focusCopy.current=null;}
+  },[items]);
   const removeMarkersRequired=!quickPickWrites&&items.some(item=>item.badge);
   useEffect(()=>{
     if(!shown)return;
@@ -91,6 +99,14 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
   },[shown,tenant,station,nonce]);
   const change=(itemId:string,fn:(value:Item)=>Item)=>setItems(values=>values.map(x=>x.id===itemId?fn(x):x));
 
+  function copyItem(item:Item){
+    if(locked.current||loading||busy||pending||inspected||items.length>=60)return;
+    const copy=copyFoodMenuItem(item,id);
+    focusCopy.current=copy.id;
+    setItems(values=>values.length<60?[...values,copy]:values);
+    setStatus('Item copied to an independent draft. Review its name and prices; choose a new quick-pick marker and stock or recipe associations separately.');
+    setError('');
+  }
   function prepare():FoodRegisterMenuDefinition {
     const taxBasisPoints=asCents(rate);
     if(!name.trim()||!Number.isFinite(taxBasisPoints)||taxBasisPoints>10000||!items.length)
@@ -185,7 +201,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
           <button type="button" style={btn} disabled={i===0} onClick={()=>setFavorites(v=>reorder(v,favorite,-1))} aria-label={'Move '+label+' earlier'}>Earlier</button>
           <button type="button" style={btn} disabled={i===favorites.length-1} onClick={()=>setFavorites(v=>reorder(v,favorite,1))} aria-label={'Move '+label+' later'}>Later</button>
         </div>;})}
-      {items.map((item,i)=><details key={item.id} open={items.length===1||undefined} style={panel}>
+      {items.map((item,i)=><details key={item.id} ref={node=>{if(node)itemNodes.current.set(item.id,node);else itemNodes.current.delete(item.id);}} open={items.length===1||undefined} style={panel}>
         <summary>{item.name||'Item '+(i+1)}</summary>
         <label>Item name<input style={input} maxLength={100} value={item.name} onChange={e=>change(item.id,v=>({...v,name:e.target.value}))}/></label>
         {quickPickWrites&&<QuickPickEditor item={item} all={items} change={badge=>change(item.id,value=>({...value,badge}))}/>}
@@ -217,6 +233,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
           remove={()=>change(item.id,x=>({...x,groups:x.groups.filter(y=>y.id!==g.id)}))}/>)}
         <div style={actions}><button type="button" style={btn} disabled={item.groups.length>=8}
           onClick={()=>change(item.id,x=>({...x,groups:[...x.groups,newGroup()]}))}>Add modifier group</button>
+          <button type="button" style={btn} disabled={items.length>=60} onClick={()=>copyItem(item)}>Copy item</button>
           {items.length>1&&<button type="button" style={btn} onClick={()=>{
             setItems(list=>list.filter(x=>x.id!==item.id));setFavorites(list=>list.filter(x=>x!==item.id));
           }}>Remove item</button>}

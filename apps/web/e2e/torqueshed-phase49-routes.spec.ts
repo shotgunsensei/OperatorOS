@@ -258,3 +258,65 @@ test.describe('Phase 49 TorqueShed route application', () => {
     expect(consoleErrors.filter(error => !/favicon|Download the React DevTools/iu.test(error))).toEqual([]);
   });
 });
+
+test('exact credit checkout intent survives a lost reply and reload, then permits a fresh settled purchase',async ({page})=>{
+  test.setTimeout(120_000);
+  await establishExactHostSession(page);
+  await page.setViewportSize({width:390,height:844});
+  const vehicle=await sameOriginApi<{id:string}>(page,'/modules/torqueshed/vehicles','POST',{nickname:'Synthetic checkout garage',year:2019,make:'Ford',model:'Mustang',visibility:'private'});
+  const first=await sameOriginApi<{id:string}>(page,'/modules/torqueshed/diagnostics','POST',{vehicleId:vehicle.id,title:'Synthetic diagnostic first',customerConcern:'Test fixture only',visibility:'private'});
+  const second=await sameOriginApi<{id:string}>(page,'/modules/torqueshed/diagnostics','POST',{vehicleId:vehicle.id,title:'Synthetic diagnostic second',customerConcern:'Test fixture only',visibility:'private'});
+  const ready=await sameOriginApi<{purchaseReadiness:{providerMode:string;ready:boolean;catalogVersion:string};packages:Array<{key:string;name:string;units:number;amountMinor:number;currency:string}>}>(page,'/modules/torqueshed/torque-assist/status');
+  expect(ready.purchaseReadiness).toMatchObject({ready:true,providerMode:'test'});
+  const quote=ready.packages.find(item=>item.name==='Roadside')!;
+  expect(quote).toBeDefined();
+  const ids=['b0000000-0000-4000-8000-000000000001','b0000000-0000-4000-8000-000000000002'];
+  let credited=false;
+  const requests:Array<{key:string;body:{diagnosticSessionId:string;packageKey:string}}>=[];
+  // Every checkout POST and status lookup is intercepted. No payment provider action occurs.
+  await page.route('**/api/modules/torqueshed/token-purchases/checkout',async route=>{
+    expect(route.request().method()).toBe('POST');
+    const body=route.request().postDataJSON();
+    const key=route.request().headers()['idempotency-key'];
+    requests.push({key,body});
+    if(requests.length===1){await route.abort('connectionreset');return;}
+    const id=requests.length===2?ids[0]:ids[1];
+    await route.fulfill({json:{purchase:{id,diagnosticSessionId:body.diagnosticSessionId,packageKey:body.packageKey,units:String(quote.units),
+      amountMinor:String(quote.amountMinor),currency:quote.currency,providerMode:'test',catalogVersion:ready.purchaseReadiness.catalogVersion,status:'checkout_open',providerCheckoutUrl:null},
+      replayed:requests.length===2}});
+  });
+  await page.route('**/api/modules/torqueshed/token-purchases/*/status',async route=>{
+    const id=new URL(route.request().url()).pathname.split('/').at(-2)!;
+    expect(ids).toContain(id);
+    const settled=credited&&id===ids[0];
+    await route.fulfill({json:{purchaseId:id,diagnosticSessionId:id===ids[0]?first.id:second.id,packageKey:quote.key,
+      units:quote.units,amountMinor:quote.amountMinor,currency:quote.currency,providerMode:'test',catalogVersion:ready.purchaseReadiness.catalogVersion,
+      state:settled?'credited':'checkout_open',terminal:settled,credited:settled,balance:quote.units,
+      authority:'operatoros_ledger',settlementPolicy:{state:'none',units:0},failureCode:null,paymentIntentId:null,checkoutCreatedAt:null,creditedAt:null,updatedAt:new Date().toISOString()}});
+  });
+  await page.goto(`${WEB}/billing/credits?diagnostic=${first.id}`);
+  const roadside=page.getByRole('button',{name:/Roadside 25,000 credits/iu});
+  const picker=page.getByRole('combobox',{name:'Diagnostic session for credit purchase'});
+  await expect(roadside).toBeEnabled();
+  await roadside.click();
+  await expect(page.getByText('One checkout is unresolved')).toBeVisible();
+  await expect(roadside).toBeDisabled();
+  await page.reload();
+  await expect(page.getByText('One checkout is unresolved')).toBeVisible();
+  await expect(picker).toBeDisabled();
+  await expect(picker).toHaveValue(first.id);
+  await page.getByRole('button',{name:'Retry exact checkout'}).click();
+  await expect(page.getByTestId('torque-purchase-status')).toContainText('Verifying payment');
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual(requests[0]);
+  credited=true;
+  await page.getByRole('button',{name:'Check exact purchase status'}).click();
+  await expect(page.getByTestId('torque-purchase-status')).toContainText('Credits added');
+  await expect(picker).toBeEnabled();
+  await picker.selectOption(second.id);
+  await expect(roadside).toBeEnabled();
+  await roadside.click();
+  await expect.poll(()=>requests.length).toBe(3);
+  expect(requests[2].body.diagnosticSessionId).toBe(second.id);
+  expect(requests[2].key).not.toBe(requests[0].key);
+});

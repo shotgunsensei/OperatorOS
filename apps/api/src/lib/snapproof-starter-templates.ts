@@ -38,6 +38,26 @@ export const snapProofStarterTemplates = [
     ['service', 'Work performed', 'Record serviced points, consumables, and any checks you could not complete.'],
     ['follow-up', 'Final readings and follow-up', 'Record operating results and flag unresolved issues and recommended follow-up.'],
   ]),
+  makeStarter('builtin-sp-final-inspection-1', 'Final inspection and punch list', 'Capture a clear handoff with open items and acceptance evidence.', 'clipboard', 'final_inspection', [
+    ['overview', 'Completed scope', 'Capture wide views and note which areas were inspected and any areas not inspected.'],
+    ['punch', 'Open punch items', 'Record each defect with its location, clear photo, responsible role and requested follow-up.'],
+    ['closeout', 'Closeout evidence', 'Retake relevant views, record verification outcomes and identify any remaining exceptions.'],
+  ]),
+  makeStarter('builtin-sp-damage-assessment-1', 'Damage assessment', 'Document observable condition before cleanup or repair.', 'camera', 'damage_assessment', [
+    ['context', 'Scene and context', 'Capture safe, wide views and record the location, time and observable condition.'],
+    ['details', 'Damage details', 'Photograph affected areas with a reference for scale and describe visible damage without guessing its cause.'],
+    ['next', 'Mitigation and next steps', 'Record work already performed and unresolved concerns; avoid sensitive personal material.'],
+  ]),
+  makeStarter('builtin-sp-delivery-condition-1', 'Delivery condition', 'Record packaging, delivered items and any exceptions before handoff.', 'camera', 'delivery_condition', [
+    ['arrival', 'Packaging condition', 'Capture the packaging and visible seal condition on arrival; note any damaged packaging.'],
+    ['items', 'Delivered items', 'Record the item condition, count and relevant identifiers without capturing private address labels unnecessarily.'],
+    ['exceptions', 'Delivery exceptions', 'Note missing or damaged items, actions taken and acceptance status; retain original condition evidence.'],
+  ]),
+  makeStarter('builtin-sp-service-diagnostics-1', 'Service diagnostics', 'Connect the reported symptom, observations and final retest.', 'wrench', 'service_diagnostics', [
+    ['symptom', 'Reported symptom', 'Record the reported issue and conditions, including any safety restrictions.'],
+    ['checks', 'Diagnostic checks', 'Record observations, readings and checks actually completed without exposing passwords or personal data.'],
+    ['result', 'Retest and handoff', 'Document the result, remaining issues and any follow-up needed.'],
+  ]),
 ];
 
 export function findSnapProofStarterTemplate(id: string) {

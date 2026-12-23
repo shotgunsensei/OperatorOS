@@ -4,12 +4,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertTriangle, CalendarClock, CheckCircle2, Clock3, Download, Loader2, PhoneCall, Plus, ShieldCheck, Trash2 } from 'lucide-react';
-import { moduleShellApi } from '@/lib/auth';
+import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import type { OutCallRouteArea } from './OutCallRoute.contract';
 import styles from './OutCallWorkspace.module.css';
 import { OutCallRehearsal } from './VoiceRehearsal';
 import { OutCallBusinessReminderPreview } from './OutCallBusinessReminderPreview';
+import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendingOutCall,samePendingOutCall,type PendingOutCall} from './outcall-pending-session';
+import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt} from './outcall-exact-setup';
 
 type Row = Record<string, any>;
 type Workspace = {
@@ -35,6 +37,10 @@ const button: React.CSSProperties = {
 };
 const outCallLink = '#c4b5fd';
 
+function outCallTabStorage():Storage|null {
+  try{return window.sessionStorage;}catch{return null;}
+}
+
 function errorMessage(error: unknown) {
   return (error as any)?.error || (error as any)?.message || 'OutCall request failed';
 }
@@ -47,15 +53,21 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [notice, setNotice] = useState('');
   const [phone, setPhone] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
-  const [verificationStarted, setVerificationStarted] = useState(false);
+  const [verificationPhone,setVerificationPhone]=useState<string|null>(null);
+  const canonicalPhone=normalizeOutCallPhone(phone);
   const [profile, setProfile] = useState({ name: '', message: '' });
   const [editingProfileId, setEditingProfileId] = useState('');
   const [trigger, setTrigger] = useState({ profileId: '', phrase: '', neutralReply: 'Request received.', delaySeconds: 0 });
   const [editingTriggerId, setEditingTriggerId] = useState('');
   const [runAt, setRunAt] = useState('');
+  const [scheduleProfile,setScheduleProfile]=useState('');
+  const initializedScheduleProfile=useRef(false);
+  const latestSettings=useRef<Row|null>(null);
   const [privacyPassword, setPrivacyPassword] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
-  const pendingSchedule = useRef<{ profileId: string; idempotencyKey: string; runAt?: string } | null>(null);
+  const pendingSchedule = useRef<PendingOutCall|null>(null);
+  const pendingOwnerKey=useRef<string|null>(null);
+  const [scheduleStorageBlocked,setScheduleStorageBlocked]=useState(false);
   const [scheduleUnresolved, setScheduleUnresolved] = useState(false);
   const [olderCalls, setOlderCalls] = useState<Row[]>([]);
   const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
@@ -65,10 +77,34 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
 
   const load = useCallback(async () => {
     try {
+      const requestedTenant=getActiveTenantId();
       const next = await moduleShellApi.outcall.workspace() as Workspace;
+      if(!requestedTenant||getActiveTenantId()!==requestedTenant||(next.settings&&next.settings.tenantId!==requestedTenant))
+        throw new Error('Organization changed. Reopen OutCall in the correct workspace.');
       if (recordId && !next.calls.some(call => call.id === recordId)) {
         const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
         setOlderCalls([record.call]);
+      }
+      latestSettings.current=next.settings;
+      const ownerKey=pendingOutCallOwnerKey(next.settings,requestedTenant);
+      if(ownerKey!==pendingOwnerKey.current){
+        pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;
+        setScheduleUnresolved(false);setScheduleStorageBlocked(false);
+        initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');
+      }
+      if(ownerKey){
+        const saved=readPendingOutCall(outCallTabStorage(),ownerKey);
+        if(saved.kind==='pending'){
+          if(!pendingSchedule.current){
+            pendingSchedule.current=saved.intent;setScheduleProfile(saved.intent.request.profileId);
+            initializedScheduleProfile.current=true;setScheduleUnresolved(true);
+          }
+          setScheduleStorageBlocked(!samePendingOutCall(pendingSchedule.current,saved.intent));
+        }else{
+          // Do not discard an in-memory uncertain request because storage
+          // disappeared or was changed while the request was in flight.
+          setScheduleStorageBlocked(saved.kind==='blocked'||pendingSchedule.current!==null);
+        }
       }
       setWorkspace({ ...next, calls: next.calls.map(call => call.status === 'scheduled' && confirmedCancellations.current.has(call.id) ? { ...call, status: 'canceled' } : call) });
       setError('');
@@ -84,6 +120,12 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [load]);
+
+  useEffect(()=>{
+    if(!workspace||initializedScheduleProfile.current)return;
+    initializedScheduleProfile.current=true;
+    setScheduleProfile(initialCallbackProfile(workspace.profiles));
+  },[workspace]);
 
   async function run(name: string, action: () => Promise<unknown>, success: string) {
     if (!canWrite || busy) return;
@@ -111,6 +153,15 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const verified = !!workspace.settings?.phoneVerifiedAt;
   const providerReady = workspace.provider.ready;
   const hasProfile = workspace.profiles.length > 0;
+  const scheduleProfileValid=validCallbackProfile(workspace.profiles,scheduleProfile);
+  const callbackScope=outCallScheduleScope(workspace.settings,getActiveTenantId());
+  const originalScopeValid=!!pendingSchedule.current&&outCallScheduleScopeMatches(pendingSchedule.current.basis,workspace.settings,getActiveTenantId());
+  const originalOwnerValid=!!pendingSchedule.current&&outCallScheduleOwnerMatches(pendingSchedule.current.basis,workspace.settings,getActiveTenantId());
+  const canVerify=canWrite&&accepted&&providerReady&&!busy&&!!canonicalPhone;
+  function resetVerification(){
+    if(busy)return;
+    setVerificationPhone(null);setVerificationCode('');setError('');setNotice('');
+  }
   const completedChecks = [accepted, verified, hasProfile, providerReady].filter(Boolean).length;
   const prepareProfile = { href: hrefFor('/contacts'), label: 'Prepare a private profile' };
   const nextAction = !accepted ? { href: '#outcall-readiness', label: 'Review safety acknowledgement' }
@@ -241,28 +292,37 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
           <h2 style={{ marginTop: 0, fontSize: 18 }}>Verified mobile</h2>
           {verified ? <p><CheckCircle2 size={16} /> {workspace.settings?.phoneMasked}</p> : (
             <>
-              <label>Mobile number, including country code<input type="tel" inputMode="tel" autoComplete="tel" data-testid="input-outcall-phone" style={input} value={phone} onChange={e => setPhone(e.target.value)} placeholder="+1 555 123 4567" disabled={!canWrite} /></label>
+              <label>Mobile number, including country code<input type="tel" inputMode="tel" autoComplete="tel" data-testid="input-outcall-phone" style={input} value={phone} onChange={e => {setPhone(e.target.value);setVerificationCode('');setNotice('');setError('');}} placeholder="+1 555 123 4567" disabled={!canWrite||!!busy||!!verificationPhone} /></label>
               <p style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>We send a one-time code to confirm this is your number. It is the only destination OutCall can call.</p>
               {workspace.provider.name === 'test' ? (
-                <button data-testid="button-outcall-verify-phone" style={button} disabled={!canWrite || !accepted || !!busy || !providerReady || !phone}
-                  onClick={() => run('phone', () => moduleShellApi.outcall.verifyPhone(phone, '000000'), 'Phone ownership verified.')}>
+                <button data-testid="button-outcall-verify-phone" style={button} disabled={!canVerify}
+                  onClick={() => {if(!canonicalPhone)return;void run('phone',async()=>{
+                    const result=await moduleShellApi.outcall.verifyPhone(canonicalPhone,'000000');
+                    if(!exactVerificationReceipt(canonicalPhone,result,'verified'))throw new Error('Phone ownership verification could not be confirmed.');
+                  },'Phone ownership verified.');}}>
                   Verify phone
                 </button>
-              ) : !verificationStarted ? (
-                <button data-testid="button-outcall-start-verification" style={button} disabled={!canWrite || !accepted || !!busy || !providerReady || !phone}
-                  onClick={() => run('phone-start', async () => {
-                    await moduleShellApi.outcall.startPhoneVerification(phone);
-                    setVerificationStarted(true);
-                  }, 'Verification code sent.')}>
+              ) : !verificationPhone ? (
+                <button data-testid="button-outcall-start-verification" style={button} disabled={!canVerify}
+                  onClick={() => {if(!canonicalPhone)return;void run('phone-start',async()=>{
+                    const result=await moduleShellApi.outcall.startPhoneVerification(canonicalPhone);
+                    if(!exactVerificationReceipt(canonicalPhone,result,'started'))throw new Error('The verification request could not be confirmed. No delivery is confirmed.');
+                    setVerificationPhone(canonicalPhone);setVerificationCode('');
+                  },'Verification requested. SMS delivery is not confirmed.');}}>
                   Send verification code
                 </button>
               ) : (
-                <div style={{ display: 'flex', gap: 10, marginTop: 10, alignItems: 'end' }}>
-                  <label style={{ flex: 1 }}>Verification code<input data-testid="input-outcall-verification-code" inputMode="numeric" autoComplete="one-time-code" style={input} value={verificationCode} onChange={e => setVerificationCode(e.target.value)} disabled={!canWrite} /></label>
-                  <button data-testid="button-outcall-confirm-verification" style={button} disabled={!canWrite || !!busy || !verificationCode}
-                    onClick={() => run('phone-confirm', () => moduleShellApi.outcall.confirmPhoneVerification(phone, verificationCode), 'Phone ownership verified.')}>
-                    Confirm
-                  </button>
+                <div style={{display:'grid',gap:10,marginTop:10}}>
+                  <p>Verification requested for {maskedOutCallPhone(verificationPhone)}. Enter the code you receive.</p>
+                  <label>Verification code<input data-testid="input-outcall-verification-code" inputMode="numeric" autoComplete="one-time-code" style={input} value={verificationCode} onChange={e=>setVerificationCode(e.target.value)} disabled={!canWrite||!!busy} maxLength={10}/></label>
+                  <button data-testid="button-outcall-confirm-verification" style={button}
+                    disabled={!canVerify||workspace.provider.name!=='twilio'||canonicalPhone!==verificationPhone||!/^\d{4,10}$/.test(verificationCode)}
+                    onClick={()=>{if(!verificationPhone||canonicalPhone!==verificationPhone)return;void run('phone-confirm',async()=>{
+                      const result=await moduleShellApi.outcall.confirmPhoneVerification(verificationPhone,verificationCode);
+                      if(!exactVerificationReceipt(verificationPhone,result,'verified'))throw new Error('Phone ownership verification could not be confirmed.');
+                      setVerificationCode('');setVerificationPhone(null);
+                    },'Phone ownership verified.');}}>Confirm</button>
+                  <button type="button" style={button} disabled={!canWrite||!!busy} onClick={resetVerification}>Change number or request again</button>
                 </div>
               )}
             </>
@@ -323,32 +383,82 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
         {['schedules', 'calls', 'reminders', 'history'].includes(view) && <section id="outcall-schedule" tabIndex={-1} style={cardStyle}>
           <h2 style={{ marginTop: 0, fontSize: 18 }}>{view === 'history' ? 'Call delivery history' : view === 'calls' ? 'Call requests' : view === 'reminders' ? 'Exit-call reminders' : 'Schedule an exit call'}</h2>
           <p style={{ color: semantic.textMuted }}>Calls can only go to your verified number.</p>
-          {['schedules', 'reminders'].includes(view) && <><label>When to call (optional)<input type="datetime-local" style={{ ...input, marginBottom: 10 }} value={runAt} onChange={event => setRunAt(event.target.value)} disabled={!canWrite || scheduleUnresolved} /></label>
+          {['schedules', 'reminders'].includes(view) && <>
+          {scheduleStorageBlocked&&<p role="status">Callback recovery storage is unavailable or inconsistent. No new callback will be requested until this is resolved.</p>}
+          {scheduleUnresolved&&pendingSchedule.current&&<p role="status">Original request: {pendingSchedule.current.basis.phoneMasked} · {pendingSchedule.current.request.runAt?new Date(pendingSchedule.current.request.runAt).toLocaleString():'as soon as accepted'}. Check its record before changing the request.</p>}
+          {verified&&<p>Verified callback destination: {workspace.settings?.phoneMasked||'Number verified (masked receipt unavailable)'}</p>}
+          <label>Rescue profile for callback<select aria-label="Rescue profile for callback" style={{...input,marginBottom:10}} value={scheduleProfile}
+            disabled={!canWrite||!!busy||scheduleUnresolved} onChange={event=>setScheduleProfile(event.target.value)}>
+            <option value="">Choose a rescue profile</option>
+            {scheduleProfile&&!scheduleProfileValid&&<option value={scheduleProfile} disabled>Previously selected profile unavailable</option>}
+            {workspace.profiles.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+          </select></label>
+          {scheduleUnresolved&&<button data-testid="button-outcall-check-original" style={{...button,marginBottom:10,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}}
+            disabled={!originalOwnerValid||!!busy} onClick={async()=>{
+              const original=pendingSchedule.current;
+              if(!original||busy||!outCallScheduleOwnerMatches(original.basis,latestSettings.current,getActiveTenantId()))return;
+              setBusy('check-original');setError('');setNotice('');
+              try {
+                const receipt=await moduleShellApi.outcall.requestStatus(original.request.idempotencyKey);
+                if(pendingSchedule.current!==original||!outCallScheduleOwnerMatches(original.basis,latestSettings.current,getActiveTenantId())||
+                   !exactOutCallScheduleReceipt(original.basis,original.request,receipt))
+                  throw new Error('The original callback record could not be confirmed. No new request was sent.');
+                const key=pendingOutCallOwnerKey(original.basis,original.basis.tenantId);
+                if(!key||!clearPendingOutCall(outCallTabStorage(),key,original)){
+                  setScheduleStorageBlocked(true);
+                  throw new Error('Original callback exists, but the local recovery marker could not be cleared. No additional call was requested.');
+                }
+                pendingSchedule.current=null;setScheduleUnresolved(false);setScheduleStorageBlocked(false);
+                setNotice('Original callback request confirmed. No additional call was requested; check delivery history for its current status.');
+                await load();
+              }catch(failure){
+                setError((failure as {status?:number}).status===404?'Original request not found yet. Keep the same request key; no new call was requested.':errorMessage(failure));
+              }finally{setBusy('');}
+            }}><Clock3 size={16}/>Check original callback</button>}
+          {scheduleUnresolved&&!originalScopeValid&&<p role="status">The original verified account or mobile changed. Do not make a replacement callback request until the original is checked.</p>}
+          {scheduleProfile&&!scheduleProfileValid&&<p role="status">The selected profile is no longer available. {scheduleUnresolved?'Only the same uncertain request may be retried.':'Choose another profile before requesting a call.'}</p>}
+          <label>When to call (optional)<input type="datetime-local" style={{ ...input, marginBottom: 10 }} value={runAt} onChange={event => setRunAt(event.target.value)} disabled={!canWrite || scheduleUnresolved} /></label>
           <button data-testid="button-outcall-schedule" style={button}
-            disabled={!canWrite || !verified || !providerReady || workspace.profiles.length === 0 || !!busy || uncheckedCancellation !== null}
+            disabled={!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
             onClick={() => run('call', async () => {
               const retry = pendingSchedule.current !== null;
-              pendingSchedule.current ??= {
-                profileId: workspace.profiles[0].id,
+              if(!retry&&(!scheduleProfileValid||!callbackScope))throw new Error('Choose the exact rescue profile and verified mobile before requesting a call.');
+              const original=pendingSchedule.current??{basis:callbackScope!,request:{
+                profileId: scheduleProfile,
                 idempotencyKey: crypto.randomUUID(),
                 ...(runAt ? { runAt: new Date(runAt).toISOString() } : {}),
-              };
-              setScheduleUnresolved(true);
+              }};
+              if(!outCallScheduleScopeMatches(original.basis,latestSettings.current,getActiveTenantId()))
+                throw new Error('The original verified account or mobile changed. Check the original request before proceeding.');
+              const key=pendingOutCallOwnerKey(original.basis,original.basis.tenantId);
+              if(!key||!savePendingOutCall(outCallTabStorage(),key,original)){
+                setScheduleStorageBlocked(true);
+                throw new Error('Could not preserve the exact callback request in this tab. No new call was requested.');
+              }
+              pendingSchedule.current=original;setScheduleUnresolved(true);setScheduleStorageBlocked(false);
               try {
-                await moduleShellApi.outcall.schedule(pendingSchedule.current);
+                const receipt=await moduleShellApi.outcall.schedule({...original.request,expectedPhoneMasked:original.basis.phoneMasked,
+                  expectedPhoneVerifiedAt:new Date(original.basis.phoneVerifiedAt).toISOString()});
+                if(pendingSchedule.current!==original||!outCallScheduleScopeMatches(original.basis,latestSettings.current,getActiveTenantId())||
+                  !exactOutCallScheduleReceipt(original.basis,original.request,receipt))
+                  throw new Error('The exact callback receipt could not be confirmed. Retry the same call request; do not create another.');
               } catch (failure) {
                 const status = (failure as { status?: number }).status;
                 // An initial, definitive rejection permits correcting the
                 // form. Once an earlier response was lost, retain that key
                 // even if a later retry is denied after access changes.
                 if (!retry && (status != null && [400, 401, 403, 404, 422, 429].includes(status))) {
-                  pendingSchedule.current = null;
-                  setScheduleUnresolved(false);
+                  if(pendingSchedule.current===original&&clearPendingOutCall(outCallTabStorage(),key,original)){
+                    pendingSchedule.current=null;setScheduleUnresolved(false);setScheduleStorageBlocked(false);
+                  }else{setScheduleStorageBlocked(true);}
                 }
                 throw failure;
               }
-              pendingSchedule.current = null;
-              setScheduleUnresolved(false);
+              if(!clearPendingOutCall(outCallTabStorage(),key,original)){
+                setScheduleStorageBlocked(true);
+                throw new Error('The original callback was accepted, but the recovery marker could not be cleared. Check the original record before requesting another.');
+              }
+              pendingSchedule.current=null;setScheduleUnresolved(false);setScheduleStorageBlocked(false);
             }, 'Durable call request scheduled.')}>
             {runAt ? <CalendarClock size={16} /> : <PhoneCall size={16} />} {scheduleUnresolved ? 'Retry same call request' : runAt ? 'Schedule call' : 'Call me now'}
           </button></>}

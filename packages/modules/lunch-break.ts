@@ -5,6 +5,9 @@ export {
   lunchBreakHostPathAllowed,
 } from './lunch-break-host.mjs';
 
+export const SHADOW_DUCKS_ID = 'shadow-ducks';
+export const SHADOW_DUCKS_URL = 'https://shadowducks.operatoros.net/';
+
 export interface LunchBreakGame {
   id: string;
   name: string;
@@ -46,7 +49,7 @@ export function lunchBreakGames(
 ): LunchBreakGame[] {
   const configured = (key: string, fallback: string) =>
     safeGameUrl(env[key] === undefined ? fallback : env[key]);
-  // These exact default sites were observed on 2026-10-21. A replacement
+  // Exact default sites were observed; Shadow Ducks verified 2026-12-23. A replacement
   // destination needs explicit readiness; false/empty flags remove the link.
   const ready = (prefix: string) =>
     env[`${prefix}_READY`] === 'true' ||
@@ -108,6 +111,18 @@ export function lunchBreakGames(
       action: 'Open Kage',
       note: ready('LUNCH_BREAK_KAGE')
         ? 'Opens the Kage-9 Rising campaign website. Check the field manual before starting.'
+        : 'Destination is not connected. Check back for a verified game link.',
+    },
+    {
+      id: SHADOW_DUCKS_ID,
+      name: 'Shotgun Ninjas: Shadow Ducks',
+      genre: 'Arcade reflex game',
+      description: 'Guard five lanterns in a moonlit marsh. Follow the reflections and use Mirror Shot to catch the clockwork ducks.',
+      url: configured('LUNCH_BREAK_SHADOW_DUCKS_URL', SHADOW_DUCKS_URL),
+      status: ready('LUNCH_BREAK_SHADOW_DUCKS') ? 'site' : 'planned',
+      action: 'Open Shadow Ducks',
+      note: ready('LUNCH_BREAK_SHADOW_DUCKS')
+        ? 'Play a hunt or the daily challenge. Browser mouse and touch controls.'
         : 'Destination is not connected. Check back for a verified game link.',
     },
   ];

@@ -259,13 +259,27 @@ test('OutCall persists encrypted onboarding, profile and private trigger without
 
 test('OutCall schedules only the server-verified destination and records exactly-once test usage', async () => {
   const idempotencyKey = `outcall-${crypto.randomUUID()}`;
-  const payload = { profileId, idempotencyKey };
+  const workspace=await app.inject({method:'GET',url:'/v1/modules/outcall/workspace',headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(workspace.statusCode,200,workspace.body);
+  const settings=workspace.json().settings;
+  assert.equal(settings.tenantId,ownerA.currentTenantId);assert.equal(settings.userId,ownerA.id);
+  assert.doesNotMatch(JSON.stringify(settings),/ciphertext|fingerprint/i);
+  const payload = { profileId, idempotencyKey,expectedPhoneMasked:settings.phoneMasked,expectedPhoneVerifiedAt:settings.phoneVerifiedAt };
+  const stale=await app.inject({method:'POST',url:'/v1/modules/outcall/calls',headers:headers(ownerA,ownerA.currentTenantId),
+    payload:{...payload,expectedPhoneVerifiedAt:new Date(Date.parse(settings.phoneVerifiedAt)-1000).toISOString()}});
+  assert.equal(stale.statusCode,409,stale.body);assert.equal(stale.json().code,'OUTCALL_PHONE_REVIEW_CHANGED');
+  const noRequest=await db.execute(sql`SELECT COUNT(*)::int AS count FROM outcall_call_requests WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id} AND idempotency_key=${idempotencyKey}`);
+  assert.equal(Number(noRequest.rows[0].count),0);
   const first = await app.inject({
     method: 'POST', url: '/v1/modules/outcall/calls',
     headers: headers(ownerA, ownerA.currentTenantId), payload,
   });
   assert.equal(first.statusCode, 201, first.body);
   callId = first.json().call.id;
+  assert.equal(first.json().call.tenantId,ownerA.currentTenantId);
+  assert.equal(first.json().call.userId,ownerA.id);
+  assert.equal(first.json().call.idempotencyKey,idempotencyKey);
+  assert.doesNotMatch(JSON.stringify(first.json().call),/ciphertext|fingerprint|phraseDigest/i);
 
   const replay = await app.inject({
     method: 'POST', url: '/v1/modules/outcall/calls',
@@ -274,6 +288,9 @@ test('OutCall schedules only the server-verified destination and records exactly
   assert.equal(replay.statusCode, 200, replay.body);
   assert.equal(replay.json().replayed, true);
   assert.equal(replay.json().call.id, callId);
+  const wrongMask=await app.inject({method:'POST',url:'/v1/modules/outcall/calls',headers:headers(ownerA,ownerA.currentTenantId),
+    payload:{...payload,expectedPhoneMasked:'+12••••9999'}});
+  assert.equal(wrongMask.statusCode,409,wrongMask.body);assert.equal(wrongMask.json().code,'OUTCALL_IDEMPOTENCY_CONFLICT');
   const conflict = await app.inject({ method: 'POST', url: '/v1/modules/outcall/calls', headers: headers(ownerA, ownerA.currentTenantId), payload: { ...payload, profileId: crypto.randomUUID() } });
   assert.equal(conflict.statusCode, 409, conflict.body);
   assert.equal(conflict.json().code, 'OUTCALL_IDEMPOTENCY_CONFLICT');
@@ -423,6 +440,34 @@ test('OutCall resolves a lost-response retry after its scheduled time and withou
   assert.equal(replay.json().replayed, true);
   const after = await db.execute(sql`SELECT COALESCE(SUM(request_count),0)::int AS count FROM outcall_rate_limits WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}`);
   assert.deepEqual(after.rows[0], before.rows[0]);
+});
+
+test('OutCall checks original request read-only with exact owner and no new call or rate effects',async()=>{
+  const stored=await db.execute(sql`SELECT idempotency_key FROM outcall_call_requests WHERE id=${callId}`);
+  const key=String(stored.rows[0].idempotency_key);
+  const url='/v1/modules/outcall/calls/by-request-key?key='+encodeURIComponent(key);
+  const effects=async()=> (await db.execute(sql`
+    SELECT
+      (SELECT COUNT(*) FROM outcall_call_requests WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id})::int calls,
+      (SELECT COUNT(*) FROM shared_jobs WHERE tenant_id=${ownerA.currentTenantId} AND module_id=${moduleRow.id})::int jobs,
+      (SELECT COALESCE(SUM(request_count),0) FROM outcall_rate_limits WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id})::int rate
+  `)).rows[0];
+  const before=await effects();
+  const found=await app.inject({method:'GET',url,headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(found.statusCode,200,found.body);assert.equal(found.headers['cache-control'],'no-store');
+  assert.equal(found.json().replayed,true);assert.equal(found.json().call.id,callId);
+  assert.equal(found.json().call.tenantId,ownerA.currentTenantId);assert.equal(found.json().call.userId,ownerA.id);
+  assert.equal(found.json().call.idempotencyKey,key);
+  assert.doesNotMatch(JSON.stringify(found.json().call),/ciphertext|fingerprint|phraseDigest/i);
+  for(const auth of [headers(viewer,ownerA.currentTenantId),headers(ownerB,ownerB.currentTenantId)]){
+    const denied=await app.inject({method:'GET',url,headers:auth});
+    assert.equal(denied.statusCode,404,denied.body);assert.doesNotMatch(denied.body,new RegExp(callId));
+  }
+  const missing=await app.inject({method:'GET',url:'/v1/modules/outcall/calls/by-request-key?key=missing-exact-request',headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(missing.statusCode,404,missing.body);
+  const invalid=await app.inject({method:'GET',url:'/v1/modules/outcall/calls/by-request-key?key=',headers:headers(ownerA,ownerA.currentTenantId)});
+  assert.equal(invalid.statusCode,400,invalid.body);
+  assert.deepEqual(await effects(),before);
 });
 
 test('OutCall terminal callbacks survive late, conflicting and unknown statuses', async () => {

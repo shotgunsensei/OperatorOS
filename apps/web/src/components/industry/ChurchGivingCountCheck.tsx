@@ -80,16 +80,15 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
   }
   const funds=fundLines.length?churchGivingFundComparison(designated,fundLines):null;
   if(funds?.status==='invalid'){
-   setError('Enter both amounts for each fund, using 0 when needed.');return;
-  }
-  if(funds?.status==='allocation-mismatch'){
-   setError('Both fund lists must add up to the designated giving total. Check the allocations before comparing.');return;
+   setError('Enter both amounts for each fund, using 0 when needed. Each fund list must total no more than $9,999,999.99.');return;
   }
   setProof({allocated,counted:checkedTotal,...(parts?{parts}:{}),...(tender?{tender}:{}),...(funds?{funds}:{})});
  }
  const variance=proof?proof.counted-proof.allocated:0;
  const describeVariance=(difference:number)=>difference===0?'matches source':
    money.format(Math.abs(difference)/100)+(difference<0?' below source':' above source');
+ const describeFundTotal=(amount:number,designated:number)=>money.format(amount/100)+' ('+(amount===designated?'matches designated total':
+   money.format(Math.abs(amount-designated)/100)+(amount<designated?' below designated total':' above designated total'))+')';
  return <section aria-labelledby={sectionTitle}
     style={{...cardStyle,padding:space.md,display:'grid',gap:space.md,minWidth:0,overflowWrap:'anywhere'}}>
   <div>
@@ -178,15 +177,20 @@ export default function ChurchGivingCountCheck({tenantId}:{tenantId:string}){
    </div>
   </form>
   {proof&&<div role="status" style={{display:'grid',gap:space.xs}}>
-   <strong>{variance===0?(proof.funds?.status==='different'?'Combined total matches, but fund allocations do not.':
+   <strong>{variance===0?(proof.funds&&proof.funds.status!=='matched'?'Combined total matches, but fund allocations do not.':
     proof.tender?.status==='different'?'Combined total matches, but cash and checks do not.':'Totals match: '+money.format(proof.allocated/100)):
     'Count is '+money.format(Math.abs(variance)/100)+(variance<0?' below':' above')+' the giving total.'}</strong>
    <span>Giving total {money.format(proof.allocated/100)} · Counted {money.format(proof.counted/100)}</span>
    {proof.parts&&<span>Cash {money.format(proof.parts.cash/100)} · Checks {money.format(proof.parts.checks/100)}</span>}
    {proof.tender&&<span>Cash: {describeVariance(proof.tender.cashVariance)} · Checks: {describeVariance(proof.tender.checkVariance)}</span>}
+   {proof.funds?.status==='allocation-mismatch'&&<div style={{display:'grid',gap:space.xs}}>
+    <strong>Both fund lists must add up to the designated giving total of {money.format(proof.funds.designated/100)}.</strong>
+    <span>Source fund subtotal: {describeFundTotal(proof.funds.sourceTotal,proof.funds.designated)}</span>
+    <span>Independently reviewed fund subtotal: {describeFundTotal(proof.funds.reviewedTotal,proof.funds.designated)}</span>
+   </div>}
    {proof.funds&&<span>{proof.funds.status==='matched'?'Reviewed fund amounts match the source.':
     proof.funds.variance.map((difference,i)=>'Fund '+(i+1)+': '+describeVariance(difference)).join(' · ')}</span>}
-   <span>{variance===0&&proof.tender?.status!=='different'&&proof.funds?.status!=='different'?'This compares the amounts you entered, not bank or ledger records.':
+   <span>{variance===0&&proof.tender?.status!=='different'&&(!proof.funds||proof.funds.status==='matched')?'This compares the amounts you entered, not bank or ledger records.':
     'Recheck the count and allocations before handing over the deposit.'}</span>
   </div>}
   {proof&&<button type="button" style={{...buttonStyles.secondary,minHeight:44,width:'fit-content'}}

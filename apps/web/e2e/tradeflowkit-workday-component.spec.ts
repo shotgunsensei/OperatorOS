@@ -26,8 +26,16 @@ test.beforeAll(async () => {
         if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function UnusedOutcome(){return null}' };
         return { contents: `
           let revenueReads = location.hash === '#empty-workspace' ? 1 : 0;
+          let editableJob = {id:'late-site',customerId:'customer-1',number:14,title:'Unit 4 inspection',description:'Inspection',status:'done',priority:'normal',version:4,scheduledStart:'2026-12-06T12:00:35.000Z',scheduledEnd:'2026-12-06T13:00:45.000Z'};
           let editableTask = {id:'task-calendar',jobId:'late-site',title:'Confirm site access',description:null,status:'todo',priority:'normal',dueAt:'2026-12-06T00:00:00.000Z',version:4};
           export const moduleShellApi={tradeflowkit:{
+            updateJob: async (id,input) => {
+              const requests = window.fixtureJobWrites ??= [];
+              requests.push(JSON.parse(JSON.stringify({id,input})));
+              if(requests.length===1) return {...editableJob,...input,id:'different-job',version:5};
+              editableJob={...editableJob,...input,version:editableJob.version+1};
+              return editableJob;
+            },
             updateTask: async (id, input) => {
               const requests = window.fixtureTaskRequests ??= [];
               requests.push(JSON.parse(JSON.stringify({id,input})));
@@ -42,7 +50,7 @@ test.beforeAll(async () => {
               }
               return location.hash === '#empty-workspace' || (location.hash === '#jobs-filter' && (filters.search || filters.status)) ? ({ jobs:[], tasks:[], payments:[], settings:null, metrics:{leads:0,jobs:0,tasks:0,completed_tasks:0,invoiced_cents:'0',collected_cents:'0',outstanding_cents:'0'}, pagination:{limit:50,offset:0,returned:0} }) : ({
               jobs:[
-                {id:'late-site',title:'Unit 4 inspection',status:'scheduled',scheduledStart:'2026-12-06T12:00:00.000Z'},
+                location.hash === '#jobs-appointment' ? editableJob : {id:'late-site',title:'Unit 4 inspection',status:'scheduled',scheduledStart:'2026-12-06T12:00:00.000Z'},
                 {id:'next-site',title:'Unit 7 installation',status:'scheduled',scheduledStart:'2026-12-06T17:00:00.000Z'},
                 {id:'canceled-site',title:'Canceled site visit',status:'canceled',scheduledStart:'2026-12-06T16:00:00.000Z'},
                 {id:'tomorrow-site',title:'Next-day visit',status:'scheduled',scheduledStart:'2026-12-07T17:00:00.000Z'}
@@ -337,4 +345,36 @@ test('phone job search distinguishes no matches from a failed load and clears fi
   });
   expect(result).toEqual({lastRead:{},writes:[]});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('job appointment keeps invalid or unrelated replies in the exact draft and clears both dates', async ({page})=>{
+  await mountJobs(page,'#jobs-appointment');
+  const job=page.getByTestId('tradeflowkit-job-late-site');
+  await expect(job).toContainText('Appointment:');
+  await job.getByRole('button',{name:'Edit'}).click();
+  const editor=page.getByTestId('tradeflowkit-job-editor-late-site');
+  const start=editor.getByLabel('Appointment start'),end=editor.getByLabel('Appointment end');
+  await expect(start).toHaveValue('2026-12-06T07:00');
+  await start.fill('2026-12-06T10:00');
+  await editor.getByRole('button',{name:'Save job'}).click();
+  await expect(editor.getByRole('alert')).toContainText('end must follow');
+  expect(await page.evaluate(()=> (window as any).fixtureJobWrites?.length??0)).toBe(0);
+  await end.fill('2026-12-06T11:00');
+  await editor.getByRole('button',{name:'Save job'}).click();
+  await expect(page.getByText('The job update could not be confirmed. Your edits are still here.')).toBeVisible();
+  await expect(start).toHaveValue('2026-12-06T10:00');
+  await editor.getByRole('button',{name:'Save job'}).click();
+  await expect(job).toContainText('Appointment:');
+  let writes=await page.evaluate(()=> (window as any).fixtureJobWrites);
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual(writes[1]);
+  expect(writes[0].input).toMatchObject({expectedVersion:4,scheduledStart:'2026-12-06T15:00:00.000Z',scheduledEnd:'2026-12-06T16:00:00.000Z'});
+  expect(writes[0].input.status).toBeUndefined();
+  await job.getByRole('button',{name:'Edit'}).click();
+  await expect(start).toHaveValue('2026-12-06T10:00');
+  await editor.getByRole('button',{name:'Clear appointment'}).click();
+  await editor.getByRole('button',{name:'Save job'}).click();
+  await expect(job).toContainText('No appointment scheduled');
+  writes=await page.evaluate(()=> (window as any).fixtureJobWrites);
+  expect(writes[2].input).toMatchObject({expectedVersion:5,scheduledStart:null,scheduledEnd:null});
 });

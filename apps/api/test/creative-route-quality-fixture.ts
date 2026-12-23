@@ -24,7 +24,7 @@ export function matchingRows(query: ReturnType<typeof queryOf>, records: Row[]) 
   }));
 }
 
-const allowedPure = new Set(['lib/ninja-launch-kit-phase34.ts','generated/ninja-launch-kit-source-catalog.ts','lib/snapproofos.ts','lib/snapproofos-media.ts','lib/snapproof-starter-templates.ts','lib/ninjamation.ts','lib/ninjamation-phase36.ts','lib/shared-service-safety.ts']);
+const allowedPure = new Set(['lib/ninja-launch-kit-phase34.ts','generated/ninja-launch-kit-source-catalog.ts','lib/snapproofos.ts','lib/snapproofos-media.ts','lib/snapproof-starter-templates.ts','lib/ninjamation.ts','lib/ninjamation-phase36.ts','lib/ninjamation-reviewed-download.ts','lib/shared-service-safety.ts']);
 export function loadSource(relative: string, dependencies: Record<string, unknown> = {}, expose: string[] = []) {
   const path = new URL(`../src/${relative}`, import.meta.url);
   const source = readFileSync(path, 'utf8');

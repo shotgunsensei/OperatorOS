@@ -274,11 +274,30 @@ test('managed-number search, provisioning, replay, tenant isolation, reconciliat
   const searchPath = '/v1/modules/callcommand-ai/product/commercial/numbers/search';
   const query = { country: 'US', numberType: 'local', areaCode: '910', limit: 20 };
   const unlinked = await app.inject({ method: 'POST', url: searchPath, headers: authHeaders(ownerB), payload: query });
-  assert.equal(unlinked.statusCode, 409, unlinked.body);
-  assert.equal(unlinked.json().code, 'CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED');
-  assert.equal(unlinked.json().providerActionConfirmed, false);
+  assert.equal(unlinked.statusCode, 200, unlinked.body);
+  assert.equal(unlinked.json().inventorySource, 'platform_public_catalog');
+  assert.equal(unlinked.json().availabilityNotReserved, true);
+  assert.deepEqual(unlinked.json().numbers.map((number: Row) => number.phoneE164), ['+19105550123', '+19105550124']);
   const nothingCreated = await db.execute(sql`SELECT id FROM callcommand_telephony_accounts WHERE tenant_id=${ownerB.currentTenantId}`);
   assert.equal(nothingCreated.rows.length, 0);
+  const noOrders = await db.execute(sql`SELECT id FROM callcommand_number_orders WHERE tenant_id=${ownerB.currentTenantId}`);
+  assert.equal(noOrders.rows.length, 0);
+  const [prior] = (await db.execute(sql`
+    INSERT INTO callcommand_telephony_accounts (tenant_id,created_by_user_id,provider,status)
+    VALUES (${ownerB.currentTenantId},${ownerB.id},'twilio','disabled') RETURNING id
+  `)).rows;
+  try {
+    for (const state of ['disabled','revoked','archived','incomplete'] as const) {
+      await db.execute(sql`UPDATE callcommand_telephony_accounts SET status=${state === 'archived' || state === 'incomplete' ? 'active' : state},
+        archived_at=CASE WHEN ${state === 'archived'} THEN NOW() ELSE NULL END WHERE id=${String(prior.id)} AND tenant_id=${ownerB.currentTenantId}`);
+      const denied = await app.inject({ method:'POST', url:searchPath, headers:authHeaders(ownerB), payload:query });
+      assert.equal(denied.statusCode,409,denied.body);
+      assert.equal(denied.json().providerActionConfirmed,false);
+      assert.equal(denied.json().numbers,undefined);
+    }
+  } finally {
+    await db.execute(sql`DELETE FROM callcommand_telephony_accounts WHERE id=${String(prior.id)} AND tenant_id=${ownerB.currentTenantId}`);
+  }
 
   const { storeEncryptedSecretReference } = await import('../src/lib/shared-secret-vault.js');
   const providerAccountSid = `AC${randomBytes(16).toString('hex')}`;
@@ -303,6 +322,8 @@ test('managed-number search, provisioning, replay, tenant isolation, reconciliat
     payload: { country: 'US', numberType: 'local', areaCode: '910', limit: 20 },
   });
   assert.equal(search.statusCode, 200, search.body);
+  assert.equal(search.json().inventorySource, 'tenant_account');
+  assert.equal(search.json().availabilityNotReserved, true);
   assert.deepEqual(search.json().numbers.map((number: Row) => number.phoneE164), ['+19105550123', '+19105550124']);
   assert.ok(search.json().numbers.every((number: Row) => number.capabilities.voice === true));
 

@@ -6,7 +6,7 @@ const {build}=req('esbuild') as typeof import('esbuild');
 for(const manager of [true,false]){
   test('390px punch handoff '+(manager?'uses only the exact active assignment and keeps history':'is not an option for an assigned worker'),async({page})=>{
     const origin='http://127.0.0.1:42619',tenant='synthetic-punch',base='/api/modules/permit-warranty/projects/job-a';
-    const current={id:'punch-a',title:'Seal the north frame',version:6,status:'rework',data:{location:'North',trade:'Trim',
+    const current={id:'punch-a',title:'Seal the north frame',version:6,status:'rework',data:{projectId:'job-a',location:'North',trade:'Trim',
       instructions:'Use recessed fitting.',beforeReference:'BEFORE-1',beforeObserved:'2026-12-11',reviewNote:'Correct the edge.',
       assigneeId:'current-worker',beforeEvidenceId:'evidence-a'},canSubmit:!manager,canAccept:false,canReassign:manager,reviewHistory:[]};
     const locked={...current,id:'punch-ready',title:'Review already submitted item',status:'ready',canReassign:false,canSubmit:false};
@@ -33,13 +33,14 @@ for(const manager of [true,false]){
       }
       if(url.pathname===base+'/punch-list'&&request.method()==='GET'){
         listReads++;
-        const item=assigned?{...current,version:7,data:{...current.data,assigneeId:'next-worker'},
+        if(assigned&&listReads===2)return route.fulfill({status:503,json:{error:'Temporary read failure'}});
+        const item=assigned?{...current,version:7,data:{...current.data,assigneeId:'next-worker',lastHandoffId:'known-history'},
           handoffs:[{id:'known-history',recordedAt:'2026-12-12T18:01:00Z',oldAssigneeId:'current-worker',newAssigneeId:'next-worker',reason:'Crew changed this morning'}]}:current;
         return route.fulfill({json:{records:[item,locked]}});
       }
       if(url.pathname===base+'/punch-list/punch-a'&&request.method()==='PATCH'&&manager){
         writes.push(request.postDataJSON());await assignmentResponse;assigned=true;
-        return route.fulfill({json:{id:current.id,version:7}});
+        return route.abort('connectionreset');
       }
       throw new Error('Unexpected action '+request.method()+' '+url.pathname);
     });
@@ -95,6 +96,10 @@ for(const manager of [true,false]){
     await desk.getByRole('button',{name:'Confirm exact new assignment'}).click();
     await expect(search).toBeDisabled();
     respondToAssignment();
+    await expect(desk.getByRole('alert')).toContainText('update is unconfirmed');
+    await expect(desk.getByRole('status')).toHaveCount(0);
+    await expect(search).toBeDisabled();
+    await desk.getByRole('button',{name:'Reload current punch list to confirm'}).click();
     await expect(search).toBeEnabled();
     await expect(desk.getByRole('status')).toHaveText('Punch work reassigned. The new worker must record fresh after-work proof.');
     await expect(desk.getByText(/Assigned to Replacement worker/)).toBeVisible();

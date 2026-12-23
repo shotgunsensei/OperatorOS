@@ -490,10 +490,10 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     }
     if(d.kind==='payout_worksheet'){
       expect(d.data.statementId).toBe('payout-close');
-      const worksheet=row('reviewed-payout-sheet',d.kind,d.title,d.status,{...d.data,totalCents:1808,month:'2020-01',
+      const worksheet=row('reviewed-payout-sheet',d.kind,d.title,d.status,{...d.data,totalCents:1808,month:'2020-01',periodThrough:'2020-01-31',itemCount:2,
         consignorTitle:'Snapshot party',consignorReference:'REF-SNAPSHOT',worksheetLines:JSON.stringify([
-          {id:'payout-a',sku:'A-01',title:'Lamp',consignorCents:603},
-          {id:'payout-b',sku:'B-01',title:'Table',consignorCents:1205},
+          {id:'payout-a',sku:'A-01',title:'Lamp',version:1,consignorCents:603},
+          {id:'payout-b',sku:'B-01',title:'Table',version:1,consignorCents:1205},
         ])});
       rows.push(worksheet);
       return r.fulfill({status:201,json:worksheet});
@@ -502,9 +502,11 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       expect(d.data.worksheetId).toBe('reviewed-payout-sheet');
       expect(d.data.recordedPayoutCents).toBe(1808);
       expect(d.data.externalPayoutRef).toBe('SYNTH-CHECK-004');
-      const record=row('recorded-outside-payout',d.kind,d.title,d.status,{...d.data,consignorId:'payout-party'});
+      const sheet=rows.find(r=>r.id===d.data.worksheetId)!;
+      const record=row('recorded-outside-payout',d.kind,d.title,d.status,{...d.data,consignorId:'payout-party',statementId:sheet.data.statementId,
+        itemCount:sheet.data.itemCount,worksheetLines:sheet.data.worksheetLines});
       rows.push(record);
-      return r.fulfill({status:201,json:record});
+      return r.fulfill({status:201,json:path==='payout-wrong-readback'?{...record,data:{...record.data,externalPayoutRef:'MISMATCHED-REF'}}:record});
     }
     const closed=d.kind==='period_statement';
     const data=closed?{...d.data,consignorTitle:'Pinned shop owner',consignorReference:'PIN-007',
@@ -553,9 +555,10 @@ test('manager traces a settled line to its original worksheet and separates manu
  const rows=[row(party,'consignor','Witness consignor','active',{reference:'SYNTH-PARTY'}),
   row(archive,'period_statement','Closed native archive','closed',{month:'2026-11',periodThrough:'2026-11-30',sourceDigest:'a'.repeat(64),consignorId:party,consignorTitle:'Witness consignor',closingCents:603}),
   row(worksheet,'payout_worksheet','Original worksheet','draft',{consignorId:party,consignorTitle:'Witness consignor',
-    month:'2026-11',statementId:archive,totalCents:603,worksheetLines:JSON.stringify([{id:'reported-1',sku:'LAMP-1',title:'Original lamp',consignorCents:603}])}),
-  row('witness-receipt','recorded_batch_payout','Recorded outside payout','recorded',{consignorId:party,worksheetId:worksheet,
-    externalPayoutRef:'SYNTH-BATCH-REF',externalPaidOn:'2026-12-02'})];
+    month:'2026-11',statementId:archive,periodThrough:'2026-11-30',totalCents:603,itemCount:1,worksheetLines:JSON.stringify([{id:'reported-1',sku:'LAMP-1',title:'Original lamp',version:1,consignorCents:603}])}),
+  row('witness-receipt','recorded_batch_payout','Recorded outside payout','recorded',{consignorId:party,worksheetId:worksheet,statementId:archive,itemCount:1,
+    worksheetLines:JSON.stringify([{id:'reported-1',sku:'LAMP-1',title:'Original lamp',version:1,consignorCents:603}]),
+    externalPayoutRef:'SYNTH-BATCH-REF',externalPaidOn:'2026-12-02',recordedPayoutCents:603,externalMethod:'external_check'})];
  await start(page,'witness-review-phone',rows);
  await page.getByRole('button',{name:'Payable proof',exact:true}).click();
  await page.getByText('Trace settlement witnesses by item',{exact:true}).click();
@@ -1160,21 +1163,40 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await expect(form.getByText('Current written split: 60.25% · Frozen on receipt.',{exact:true})).toBeVisible();
  await form.getByLabel('Intake receipt reference').fill('BATCH-PHONE-007');
  await form.getByRole('button',{name:'Add another intake item'}).click();
+ await expect(form.getByRole('group',{name:'Intake item 2'}).getByLabel('Exact item SKU')).toBeFocused();
  async function fill(index:number,title:string,sku:string,price:string){
   const group=form.getByRole('group',{name:'Intake item '+index});
+  const scan=group.getByLabel('Exact item SKU');
+  await scan.fill(sku);await scan.press('Enter');
+  if(index===1)await expect(group.getByLabel('Item title')).toBeFocused();
   await group.getByLabel('Item title').fill(title);
-  await group.getByLabel('Exact item SKU').fill(sku);
   await group.getByLabel('Asking price (USD)').fill(price);
   await group.getByLabel('Condition').selectOption('excellent');
   await group.getByLabel('Category').fill('Home');
  }
  await fill(1,'Intake lamp','batch-phone-a','20.01');
+ await form.getByRole('group',{name:'Intake item 2'}).getByRole('button',{name:'Remove item 2'}).click();
+ await form.getByRole('button',{name:'Add similar item (category and condition only)'}).click();
+ const similar=form.getByRole('group',{name:'Intake item 2'});
+ await expect(similar.getByLabel('Category')).toHaveValue('Home');
+ await expect(similar.getByLabel('Condition')).toHaveValue('excellent');
+ await expect(similar.getByLabel('Exact item SKU')).toHaveValue('');
+ await expect(similar.getByLabel('Item title')).toHaveValue('');
+ await expect(similar.getByLabel('Asking price (USD)')).toHaveValue('');
  await fill(2,'Intake table','BATCH-PHONE-A','45.00');
+ await expect(form.getByRole('region',{name:'Batch asking-price estimate'})).toContainText('total asking price $65.01');
+ await expect(form.getByRole('region',{name:'Batch asking-price estimate'})).toContainText('Estimated consignor share $39.17 · estimated store share $25.84');
+ await expect(form.getByText('Duplicate staged tag. Each item needs its own SKU.')).toHaveCount(2);
  await form.getByRole('checkbox',{name:/reviewed the physical items/}).check();
  await form.getByRole('button',{name:'Seal reviewed batch intake'}).click();
  await expect(desk.getByRole('alert')).toHaveText('Every item in this batch needs a distinct SKU.');
  expect(rows.filter(item=>item.kind==='stock_item')).toHaveLength(0);
- await form.getByRole('group',{name:'Intake item 2'}).getByLabel('Exact item SKU').fill('BATCH-PHONE-B');
+ const nextScan=form.getByRole('group',{name:'Intake item 2'}).getByLabel('Exact item SKU');
+ await nextScan.fill('BATCH-PHONE-B');await nextScan.press('Enter');
+ await expect(form.getByRole('checkbox',{name:/reviewed the physical items/})).not.toBeChecked();
+ await form.getByRole('checkbox',{name:/reviewed the physical items/}).check();
+ await expect(form.getByRole('group',{name:'Intake item 2'}).getByLabel('Item title')).toBeFocused();
+ expect(rows.filter(item=>item.kind==='stock_item')).toHaveLength(0);
  await form.getByRole('button',{name:'Seal reviewed batch intake'}).click();
  await expect(desk.getByText('All batch items received. One intake receipt was sealed; no sales or balances changed.',{exact:true})).toBeVisible();
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
@@ -1781,27 +1803,37 @@ test('manager seals a phone spot count with exact scan and a missing-item correc
  expect(rows.filter(record=>record.kind==='stock_item')).toEqual(expected);
 });
 
-test('manager reviews a closed payout worksheet and records exact existing external evidence',async({page})=>{
+for(const wrongReadback of [false,true])test(wrongReadback?'manager reopens exact external payout after wrong receipt response without a duplicate':'manager reviews a closed payout worksheet and records exact existing external evidence',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows=[
   row('payout-party','consignor','Worksheet party','active',{reference:'P-1'}),
   row('payout-close','period_statement','Archived balance','closed',{consignorId:'payout-party',month:'2020-01',
     periodStart:'2020-01-01',periodThrough:'2020-01-31',openingCents:0,salePayableCents:1808,recordedPaidCents:0,recordedReturnCents:0,closingCents:1808}),
  ];
- await start(page,'pos',rows);
+ await start(page,wrongReadback?'payout-wrong-readback':'pos',rows);
  await page.getByRole('button',{name:'Settlements',exact:true}).click();
  await page.getByRole('combobox',{name:'Show settlements for'}).selectOption('payout-party');
  const panel=page.getByRole('region',{name:'External payout worksheets'});
  await panel.getByRole('button',{name:'Prepare exact payout worksheet'}).click();
- await panel.getByText('Draft · no payout recorded · 2020-01 · $18.08',{exact:true}).click();
+ await expect(panel.getByText('Draft · no payout recorded · 2020-01 · $18.08',{exact:true})).toBeVisible();
  await expect(panel.getByText('A-01 · Lamp · $6.03',{exact:true})).toBeVisible();
  await expect(panel.getByText('B-01 · Table · $12.05',{exact:true})).toBeVisible();
  await panel.getByLabel('Actual external payout date (UTC)').fill('2020-02-05');
  await panel.getByRole('combobox',{name:'External payout method'}).selectOption('external_check');
  await panel.getByRole('textbox',{name:'Unique external payout evidence reference'}).fill('SYNTH-CHECK-004');
- await panel.getByRole('textbox',{name:'External amount already paid (USD)'}).fill('18.08');
+ await panel.getByRole('textbox',{name:'External amount already paid (USD)'}).fill('18.07');
  await panel.getByRole('checkbox',{name:/reviewed the exact item amounts/}).check();
  await panel.getByRole('button',{name:'Record completed payout'}).click();
+ await expect(page.getByRole('alert').filter({hasText:'It must match this exact worksheet'})).toBeVisible();
+ expect(rows.filter(record=>record.kind==='recorded_batch_payout')).toHaveLength(0);
+ await panel.getByRole('textbox',{name:'External amount already paid (USD)'}).fill('18.08');
+ await panel.getByRole('button',{name:'Record completed payout'}).click();
+ if(wrongReadback){
+   await expect(page.getByRole('alert').filter({hasText:'exact saved record could not be verified'}).first()).toBeVisible();
+   await expect(panel.getByText(/external reference MISMATCHED-REF/)).toHaveCount(0);
+   expect(rows.filter(record=>record.kind==='recorded_batch_payout')).toHaveLength(1);
+   await page.getByRole('button',{name:'Refresh records',exact:true}).first().click();
+ }
  const recorded=panel.getByText('External payout recorded · 2020-01 · $18.08',{exact:true});
  await expect(recorded).toBeVisible();
  const details=panel.locator('details').filter({hasText:'External payout recorded · 2020-01 · $18.08'});
@@ -1992,14 +2024,14 @@ test('cashier opens counted float, explicitly links cash, then blind seals and r
  expect(reads).toBe(2);expect(writes).toBe(0);expect(withheldDownloads).toBe(0);
 });
 
-async function exerciseStockCheckout(page:Page,mode:'direct'|'lost'|'wrong-basket'){
+async function exerciseStockCheckout(page:Page,mode:'direct'|'lost'|'wrong-basket'|'reload'){
  const checkRequired=mode!=='direct';
  await page.setViewportSize({width:390,height:844});
  const rows=[
   row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
   row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
  ];
- await start(page,mode==='lost'?'checkout-recovery-phone':mode==='wrong-basket'?'checkout-wrong-basket-receipt':'pos',rows);
+ await start(page,(mode==='lost'||mode==='reload')?'checkout-recovery-phone':mode==='wrong-basket'?'checkout-wrong-basket-receipt':'pos',rows);
  let checks=0,originalPosts=0;
  if(checkRequired){
   page.on('request',request=>{if(request.method()==='POST'&&request.url().endsWith('/industry-operations'))originalPosts++;});
@@ -2023,11 +2055,58 @@ async function exerciseStockCheckout(page:Page,mode:'direct'|'lost'|'wrong-baske
  await page.getByRole('button',{name:'Checkout',exact:true}).click();
  const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
  await expect(checkout.getByText('Listed item proceeds:',{exact:false})).toContainText('$31.01');
+ if(mode==='direct'){
+  await expect.poll(()=>page.evaluate(()=>Object.keys(sessionStorage).some(key=>key.includes('unpaid-basket:v1')))).toBe(true);
+  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  const restore=checkout.getByRole('region',{name:'Restore unpaid basket'});
+  await expect(restore.getByText('Original unpaid basket · 2 held item(s)')).toBeVisible();
+  await expect(restore.getByText('Dish · DISH-1 · $11.00')).toBeVisible();
+  await expect(restore.getByText('Vase · VASE-2 · $20.01')).toBeVisible();
+  await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
+  await restore.getByRole('button',{name:'Restore exact held basket'}).click();
+  await expect(restore).toHaveCount(0);
+  await expect(checkout.getByText('Listed item proceeds:',{exact:false})).toContainText('$31.01');
+  await expect(checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'})).toHaveValue('');
+  await expect(checkout.getByRole('checkbox',{name:/verified every held item/})).not.toBeChecked();
+  expect(rows.filter(row=>row.kind==='recorded_cart')).toHaveLength(0);
+ }
  await checkout.getByRole('combobox',{name:'Already accepted tender'}).selectOption('cash');
  await checkout.getByRole('textbox',{name:'External receipt or unique cash drawer reference'}).fill('OUTSIDE-070');
  await checkout.getByRole('textbox',{name:'Tax charged externally (USD)'}).fill('1.25');
- await checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'}).fill('32.26');
- await checkout.getByRole('checkbox',{name:/verified every held item/}).check();
+ const amount=checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'});
+ const attestation=checkout.getByRole('checkbox',{name:/verified every held item/});
+ const copyTotal=checkout.getByRole('button',{name:'Use reviewed total'});
+ if(mode==='direct'){
+  await expect(checkout.getByText('Reviewed sale total: $32.26',{exact:true})).toBeVisible();
+  await copyTotal.click();
+  await expect(amount).toHaveValue('32.26');
+  await expect(attestation).not.toBeChecked();
+  expect(rows.filter(row=>row.kind==='recorded_cart')).toHaveLength(0);
+  await attestation.check();
+  await checkout.getByLabel('Tax charged externally (USD)').fill('1.26');
+  await expect(amount).toHaveValue('');
+  await expect(attestation).not.toBeChecked();
+  await checkout.getByLabel('Already accepted tender').selectOption('external_card');
+  await expect(checkout.getByRole('region',{name:'Cash change estimate'})).toHaveCount(0);
+  await copyTotal.click();
+  await expect(amount).toHaveValue('32.27');
+  await attestation.check();
+  await checkout.getByLabel('Already accepted tender').selectOption('cash');
+  await expect(amount).toHaveValue('');
+  await expect(attestation).not.toBeChecked();
+  await checkout.getByLabel('Tax charged externally (USD)').fill('1.25');
+  await copyTotal.click();
+  await attestation.check();
+  await amount.fill('32.25');
+  await expect(attestation).not.toBeChecked();
+  await attestation.check();
+  await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
+  await expect(page.getByText('Recorded tender must equal the exact held-item total plus external tax.',{exact:false})).toBeVisible();
+  expect(rows.filter(row=>row.kind==='recorded_cart')).toHaveLength(0);
+  await copyTotal.click();
+  await expect(attestation).not.toBeChecked();
+ }else await amount.fill('32.26');
+ await attestation.check();
  await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
  const receipts=page.getByRole('region',{name:'Recorded checkout receipts'});
  if(checkRequired){
@@ -2037,6 +2116,22 @@ async function exerciseStockCheckout(page:Page,mode:'direct'|'lost'|'wrong-baske
   await expect(checkout.getByRole('button',{name:'Remove Vase from basket'})).toBeDisabled();
   await expect(receipts.getByText(/OUTSIDE-070/)).toHaveCount(0);
   await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
+  if(mode==='reload'){
+   expect(await page.evaluate(()=>Object.values(sessionStorage).join(' '))).not.toContain('OUTSIDE-070');
+   await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+   await expect(recovery).toBeVisible();
+   await expect(checkout.getByRole('region',{name:'Checkout tag scanner'})).toHaveCount(0);
+   await expect(checkout.getByRole('region',{name:'Restore unpaid basket'})).toHaveCount(0);
+   await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
+   const reference=recovery.getByRole('textbox',{name:'Original external receipt reference'});
+   await expect(reference).toHaveValue('');
+   await reference.fill('WRONG-070');
+   await recovery.getByRole('button',{name:'Check original recorded checkout'}).click();
+   await expect(recovery.getByRole('alert')).toContainText('Nothing was sent.');
+   expect(checks).toBe(0);
+   expect(originalPosts).toBe(1);
+   await reference.fill('OUTSIDE-070');
+  }
   await recovery.getByRole('button',{name:'Check original recorded checkout'}).click();
   await expect(recovery.getByRole('alert')).toContainText('Do not take another tender.');
   await expect(recovery).toBeVisible();
@@ -2063,6 +2158,9 @@ test('cashier confirms the original checkout after a saved response is lost with
 });
 test('Consignment phone keeps the basket after a successful response for the wrong checkout lines',async({page})=>{
  await exerciseStockCheckout(page,'wrong-basket');
+});
+test('Consignment reload recovers only the original accepted checkout before another tender',async({page})=>{
+ await exerciseStockCheckout(page,'reload');
 });
 
 test('manager records signed correction without changing its original closed statement',async({page})=>{
@@ -2160,7 +2258,8 @@ test('cashier holds an item, sees it is unpaid, releases it, and returns to avai
 
 test('manager records a dated agreement and receiving form uses its frozen split',async({page})=>{
  await page.setViewportSize({width:390,height:844});
- const rows=[row('consignor-test','consignor','Rowan Home','active',{reference:'RW-101'})];
+ const rows=[row('consignor-test','consignor','Rowan Home','active',{reference:'RW-101'}),
+   row('existing-receipt-tag','stock_item','Existing chair','received',{sku:'EXISTING-01',consignorId:'consignor-test',askingPriceCents:2500,consignorShareBps:6250})];
  await start(page,'pos',rows);
  await page.getByRole('button',{name:'Consignors',exact:true}).click();
  await page.getByRole('combobox',{name:'Agreement consignor',exact:true}).selectOption('consignor-test');
@@ -2176,14 +2275,50 @@ test('manager records a dated agreement and receiving form uses its frozen split
  await expect(share).toHaveValue('62.50');
  await expect(share).toHaveAttribute('readonly','');
  await page.getByLabel('Item name').fill('Reading chair');
- await page.getByLabel('SKU or tag number').fill('CHAIR-01');
- await page.getByLabel('Asking price (USD)',{exact:true}).fill('127.50');
+ const sku=page.getByLabel('SKU or tag number'),price=page.getByLabel('Asking price (USD)',{exact:true});
+ const quick=page.getByRole('group',{name:'Quick asking price'});
+ await quick.getByRole('button',{name:'$25.00',exact:true}).click();
+ await expect(price).toHaveValue('25.00');
+ await expect(page.getByRole('group',{name:'Quick manual consignor share'})).toHaveCount(0);
+ await sku.fill('existing-01');
+ await expect(page.getByRole('button',{name:'Receive stock'})).toBeDisabled();
+ await expect(page.getByText('This exact tag is already recorded. Use a different tag.')).toBeVisible();
+ await sku.fill('CHAIR-01');await sku.press('Enter');
+ await expect(price).toBeFocused();
+ expect(rows.filter(r=>r.kind==='stock_item')).toHaveLength(1);
+ await price.fill('127.50');
+ await expect(page.getByRole('region',{name:'At asking price estimate'})).toContainText('Consignor $79.69 · Shop $47.81');
  await page.getByRole('button',{name:'Receive stock'}).click();
  await expect(page.getByText('Reading chair',{exact:true})).toBeVisible();
- expect(rows[2].data.consignorShareBps).toBe(6250);
- expect(rows[2].data.agreementId).toBeUndefined();
+ const received=rows.find(r=>r.kind==='stock_item'&&r.title==='Reading chair')!;
+ expect(received.data.consignorShareBps).toBe(6250);
+ expect(received.data.agreementId).toBeUndefined();
 });
 
+
+test('phone manual receiving keeps exact cash-free preview and clears split for a different consignor',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('manual-one','consignor','One Owner','active',{reference:'ONE'}),row('manual-two','consignor','Two Owner','active',{reference:'TWO'})];
+ await start(page,'manual-quick-intake',rows);
+ const consignor=page.getByRole('combobox',{name:'Consignor',exact:true});
+ await consignor.selectOption('manual-one');
+ await page.getByLabel('Item name',{exact:true}).fill('Desk lamp');
+ await page.getByLabel('SKU or tag number').fill('MANUAL-NEW-1');
+ await page.getByRole('group',{name:'Quick asking price'}).getByRole('button',{name:'$15.00',exact:true}).click();
+ const split=page.getByRole('group',{name:'Quick manual consignor share'}),preview=page.getByRole('region',{name:'At asking price estimate'});
+ await split.getByRole('button',{name:'60%',exact:true}).click();
+ await expect(preview).toContainText('Consignor $9.00 · Shop $6.00');
+ await consignor.selectOption('manual-two');
+ await expect(page.getByLabel('Consignor share (%)',{exact:true})).toHaveValue('');
+ await expect(preview).toHaveCount(0);
+ await split.getByRole('button',{name:'50%',exact:true}).click();
+ await expect(preview).toContainText('Consignor $7.50 · Shop $7.50');
+ expect(rows.filter(r=>r.kind==='stock_item')).toHaveLength(0);
+ await page.getByRole('button',{name:'Receive stock'}).click();
+ await expect(page.getByText('Desk lamp',{exact:true})).toBeVisible();
+ const received=rows.find(r=>r.kind==='stock_item')!;
+ expect(received.data).toMatchObject({sku:'MANUAL-NEW-1',consignorId:'manual-two',askingPriceCents:1500,consignorShareBps:5000,saleCents:null});
+});
 test('manager scans two current floor tags and downloads one 4×2 batch on a phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows=[row('print-lamp','stock_item','First <Lamp>','on_floor',{sku:'LAMP-01',askingPriceCents:1903}),
@@ -2595,6 +2730,8 @@ test('manager verifies the exact saved batch after a mismatched receipt without 
  await expect(desk.getByRole('alert')).toHaveText('Every item in this batch needs a distinct SKU.');
  expect(rows.filter(item=>item.kind==='stock_item')).toHaveLength(0);
  await form.getByRole('group',{name:'Intake item 2'}).getByLabel('Exact item SKU').fill('BATCH-PHONE-B');
+ await expect(form.getByRole('checkbox',{name:/reviewed the physical items/})).not.toBeChecked();
+ await form.getByRole('checkbox',{name:/reviewed the physical items/}).check();
  await form.getByRole('button',{name:'Seal reviewed batch intake'}).click();
  await expect(desk.getByRole('button',{name:'Check original batch receipt'})).toBeVisible();
  await expect(form.getByRole('button',{name:'Seal reviewed batch intake'})).toBeDisabled();

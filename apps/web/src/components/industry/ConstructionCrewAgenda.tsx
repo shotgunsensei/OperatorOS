@@ -4,6 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
 import {clipCrewAppointment,crewHandoffTiming} from './permit-crew-window';
+import {crewAssigneeKey,crewAssigneeMatches,crewAssigneeOptions} from './permit-crew-assignee-filter';
 
 const status={scheduled:'Scheduled',acknowledged:'Acknowledged',field_blocked:'Field blocked'} as const;
 type Row={project:string;milestone:string;worker:string|null;status:keyof typeof status;startsAt:string;endsAt:string};
@@ -57,6 +58,7 @@ function CrewAgenda({tenantId}:{tenantId:string}){
   const [working,setWorking]=useState(false),[error,setError]=useState('');
   const [reviewOnly,setReviewOnly]=useState(false);
   const [query,setQuery]=useState('');
+  const [assignee,setAssignee]=useState('all');
   const searchInput=useRef<HTMLInputElement>(null);
   const [shiftStart,setShiftStart]=useState(''),[shiftEnd,setShiftEnd]=useState('');
   const [throughMidnight,setThroughMidnight]=useState(false);
@@ -69,8 +71,10 @@ function CrewAgenda({tenantId}:{tenantId:string}){
     shiftTo<=shiftFrom?'Shift end must be after shift start on this UTC date.':'';
 
   const appointments=agenda?.appointments??[];
+  const assigneeOptions=crewAssigneeOptions(appointments.map(row=>row.worker));
+  const assigneeActive=assignee!=='all';
   // An unverified assignee is a review signal, not proof that a job has no crew.
-  const needsReview=appointments.filter(row=>row.status==='field_blocked'||row.worker===null);
+  const needsReview=appointments.filter(row=>row.status==='field_blocked'||crewAssigneeKey(row.worker)==='unverified');
   const reviewed=reviewOnly?needsReview:appointments;
   const terms=searchText(query).split(/\s+/).filter(Boolean);
   const dayStart=Date.parse(date+'T00:00:00.000Z'),dayEnd=dayStart+86_400_000;
@@ -78,7 +82,7 @@ function CrewAgenda({tenantId}:{tenantId:string}){
   const tick=(value:number)=>value===dayEnd?'24:00':new Date(value).toISOString().slice(11,16);
   const plotted=shiftError?[]:reviewed.flatMap(row=>{
     const names=searchText(row.project+' '+row.milestone);
-    if(!terms.every(term=>names.includes(term)))return [];
+    if(!terms.every(term=>names.includes(term))||!crewAssigneeMatches(row.worker,assignee))return [];
     const slice=clipCrewAppointment(row.startsAt,row.endsAt,windowStart,windowEnd);
     return slice?[{row,slice}]:[];
   });
@@ -87,7 +91,7 @@ function CrewAgenda({tenantId}:{tenantId:string}){
   const [exporting,setExporting]=useState(false);
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
   function selectDate(next:string){
-    setDate(next);setAgenda(undefined);setError('');setReviewOnly(false);setQuery('');clearShift();
+    setDate(next);setAgenda(undefined);setError('');setReviewOnly(false);setQuery('');setAssignee('all');clearShift();
   }
   async function load(next:string){
     if(active.current||!validDate(next))return;
@@ -109,11 +113,11 @@ function CrewAgenda({tenantId}:{tenantId:string}){
       if(controller.signal.aborted)return;
       if(fingerprint(fresh)!==fingerprint(agenda))throw new Error('Crew agenda changed. Load the date again before downloading.');
       const window=shiftActive?stamp(new Date(shiftFrom).toISOString())+' to '+stamp(new Date(shiftTo).toISOString())+' UTC':'Entire UTC day';
-      const lines=['Internal crew handoff · '+date+' UTC','Window: '+window,'Review only: '+(reviewOnly?'yes':'no'),
+      const lines=['Internal crew handoff · '+date+' UTC','Window: '+window,'Review only: '+(reviewOnly?'yes':'no'),'Recorded assignee filter applied: '+(assigneeActive?'yes':'no'),
         'Listed verified appointments: '+visible.length,'Unverified on the whole day: '+fresh.unverified,
         'Staff names omitted. Not a confirmation of availability.','',
         ...plotted.flatMap(({row,slice})=>[line(row.project)+' · '+line(row.milestone),status[row.status]+
-          ' · '+(row.worker===null?'Assignee not verified':'Assignee verified'),
+          ' · '+(crewAssigneeKey(row.worker)==='unverified'?'Assignee not verified':'Assignee verified'),
           ...crewHandoffTiming(row.startsAt,row.endsAt,slice),''])];
       const url=URL.createObjectURL(new Blob([lines.join('\n')+'\n'],{type:'text/plain;charset=utf-8'}));
       try{
@@ -142,7 +146,15 @@ function CrewAgenda({tenantId}:{tenantId:string}){
     {agenda&&<div aria-live="polite">
       <h4>{agenda.date} UTC</h4>
       {agenda.unverified>0&&<p>{agenda.unverified} saved {agenda.unverified===1?'appointment':'appointments'} could not be verified.</p>}
-      {appointments.length>0&&<div style={{display:'grid',gap:space.xs,minWidth:0,marginBlockEnd:space.sm}}>
+      {(appointments.length>0||assigneeActive)&&<div style={{display:'grid',gap:space.xs,minWidth:0,marginBlockEnd:space.sm}}>
+        <label style={{display:'grid',gap:space.xs}}>Recorded assignee label
+          <select value={assignee} disabled={exporting} style={{minHeight:44,minWidth:0,maxWidth:'100%'}} onChange={event=>setAssignee(event.currentTarget.value)}>
+            <option value="all">All recorded assignees</option><option value="unverified">Assignee not verified</option>
+            {assigneeActive&&assignee!=='unverified'&&!assigneeOptions.some(option=>option.key===assignee)&&<option value={assignee} disabled>Previously selected label not on this day</option>}
+            {assigneeOptions.map(option=><option key={option.key} value={option.key}>{option.label}</option>)}
+          </select>
+        </label>
+        <small>Matches the saved label, not an account identity or staffing availability. Similar names may represent different people.</small>
         <label style={{display:'grid',gap:space.xs}}>Find a project or milestone
           <input type="search" ref={searchInput} value={query} maxLength={120} autoComplete="off" spellCheck={false}
             style={{minHeight:44,minWidth:0,boxSizing:'border-box'}} disabled={exporting} onChange={e=>setQuery(e.currentTarget.value)}/>
@@ -167,19 +179,19 @@ function CrewAgenda({tenantId}:{tenantId:string}){
         <button type="button" style={buttonStyles.secondary} disabled={!shiftActive} onClick={clearShift}>Clear shift times</button>
         {shiftError&&<p>{shiftError}</p>}
       </fieldset>}
-      {!shiftError&&(shiftActive||terms.length>0)&&<p>{visible.length} of {appointments.length} verified appointments match these filters.</p>}
+      {!shiftError&&(shiftActive||terms.length>0||assigneeActive)&&<p>{visible.length} of {appointments.length} verified appointments match these filters.</p>}
       {visible.length>0&&<div style={{display:'grid',gap:space.xs,justifyItems:'start'}}>
         <button type="button" style={buttonStyles.secondary} disabled={exporting} onClick={()=>void downloadHandoff()}>
           {exporting?'Rechecking crew handoff…':'Download verified crew handoff'}</button>
         <small>Internal use only. Includes this filtered view and omits staff names.</small>
       </div>}
       {appointments.length===0?<p>No verified crew appointments overlap this day.</p>:shiftError?null:visible.length===0?
-        <p>{shiftActive||terms.length>0?'No verified appointments match these filters.':'No verified appointments match this review filter.'}</p>:<>
+        <p>{shiftActive||terms.length>0||assigneeActive?'No verified appointments match these filters.':'No verified appointments match this review filter.'}</p>:<>
       <p style={{color:semantic.textMuted}}>Timeline window: {tick(windowStart)}–{tick(windowEnd)} UTC. Bars show recorded appointment time only, not staffing coverage or availability.</p>
       <ul style={{paddingInlineStart:space.lg}}>
         {plotted.map(({row,slice},i)=><li key={i} style={{marginBlockEnd:space.md}}>
           <strong>{row.project} · {row.milestone}</strong><br/>
-          {status[row.status]} · {row.worker??'Assignee no longer verified'}<br/>
+          {status[row.status]} · {crewAssigneeKey(row.worker)==='unverified'?'Assignee no longer verified':row.worker}<br/>
           {stamp(row.startsAt)} to {stamp(row.endsAt)} UTC
           <div aria-hidden="true" style={{height:12,borderRadius:6,position:'relative',overflow:'hidden',marginBlock:4,
             border:'1px solid '+semantic.border,background:semantic.bgHover}}>

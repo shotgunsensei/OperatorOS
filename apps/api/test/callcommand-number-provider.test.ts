@@ -513,3 +513,28 @@ test('an existing tenant can search voice inventory with no routing or mutation 
   assert.throws(() => new TwilioCallCommandNumberProvider({ allowedWebhookOrigins: [], apiFactory: () => api }),
     (error: unknown) => error instanceof CallCommandNumberProviderError && error.code === 'INVALID_INPUT');
 });
+
+test('inventory failures distinguish provider authorization, throttling, and rejected search filters without exposing provider text', async () => {
+  for (const [status,code,retryable] of [
+    [401,'PROVIDER_SEARCH_AUTH_REQUIRED',false],
+    [403,'PROVIDER_SEARCH_AUTH_REQUIRED',false],
+    [429,'PROVIDER_SEARCH_RATE_LIMITED',true],
+    [400,'PROVIDER_SEARCH_FILTER_REJECTED',false],
+    [503,'PROVIDER_SEARCH_FAILED',true],
+  ] as const) {
+    const api = new FakeTwilioApi();
+    api.searchLocalNumbers = async () => { throw Object.assign(new Error('provider leaked '+AUTH_TOKEN),{status}); };
+    const inventory=createTwilioCallCommandNumberInventory(()=>api);
+    await assert.rejects(()=>inventory.searchVoiceNumbers({
+      credentials:{accountSid:PARENT_SID,authToken:AUTH_TOKEN},providerAccountId:PARENT_SID,country:'US',
+    }),error=>{
+      assert.ok(error instanceof CallCommandNumberProviderError);
+      assert.equal(error.code,code);
+      assert.equal(error.retryable,retryable);
+      assert.doesNotMatch(JSON.stringify(error),new RegExp(AUTH_TOKEN));
+      return true;
+    });
+    assert.deepEqual(api.createCalls,[]);
+    assert.deepEqual(api.provisionCalls,[]);
+  }
+});
