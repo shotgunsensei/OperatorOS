@@ -12,9 +12,9 @@ test('390px recurring defect reopens the exact accepted punch item and retains b
   `},bundle:true,write:false,outfile:'permit-punch-reopen.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
-  const accepted={id:'acceptance-a',attempt:2,status:'accepted',reviewNote:'An earlier repair was reviewed.',afterReference:'OLD-AFTER'};
+  const accepted={id:'acceptance-a',attempt:2,status:'accepted',reviewNote:'An earlier repair was reviewed.',afterReference:'OLD-AFTER',afterEvidenceId:'after-id',assigneeId:'worker',reviewedBy:'reviewer',reviewedVersion:5};
   const old={id:'punch-a',title:'Recurring trim defect',status:'accepted',version:6,reopenAcceptanceId:accepted.id,
-    data:{location:'North frame',trade:'Trim',beforeReference:'ORIGINAL',afterReference:'OLD-AFTER',acceptance:accepted.reviewNote},reviewHistory:[accepted]};
+    data:{projectId:'job-a',location:'North frame',trade:'Trim',assigneeId:'worker',instructions:'Repair trim',beforeEvidenceId:'before-id',beforeObserved:'2027-01-01',beforeReference:'ORIGINAL',afterEvidenceId:'after-id',afterObserved:'2027-01-02',afterReference:'OLD-AFTER',submittedBy:'worker',submittedAt:'2027-01-02T12:00:00Z',acceptance:accepted.reviewNote},reviewHistory:[accepted]};
   let reopened=false,writes=0;
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -23,7 +23,7 @@ test('390px recurring defect reopens the exact accepted punch item and retains b
     expect(req.headers()['x-tenant-id']).toBe('synthetic-punch');
     if(url.pathname===base+'/inspection-corrections/team')return route.fulfill({json:{team:[]}});
     const active={...old,status:'rework',version:7,reopenAcceptanceId:null,data:{...old.data,reviewNote:'The north edge split again.',
-      afterReference:null,acceptance:null},reviewHistory:[accepted,{...accepted,id:'reopened-a',status:'reopened',reviewNote:'The north edge split again.'}]};
+      afterEvidenceId:null,afterReference:null,afterObserved:null,submittedBy:null,submittedAt:null,acceptance:null,lastReturnedEvidenceId:'after-id',lastReopenId:'reopened-a'},reviewHistory:[accepted,{...accepted,id:'reopened-a',reviewedVersion:6,acceptanceId:accepted.id,status:'reopened',reviewNote:'The north edge split again.'}]};
     if(url.pathname===base+'/punch-list')return route.fulfill({json:{records:[reopened?active:old]}});
     if(url.pathname===base+'/punch-list/punch-a'&&req.method()==='PATCH'){
       expect(req.postDataJSON()).toEqual({action:'reopen',expectedVersion:6,expectedAcceptanceId:'acceptance-a',reason:'The north edge split again.'});

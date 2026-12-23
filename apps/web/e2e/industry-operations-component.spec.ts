@@ -277,6 +277,8 @@ test('property visit agenda separates scheduled work from deadlines and review',
   });
   let visit=order('today','Valve visit','scheduled','2026-12-06','2026-12-08');
   const received:unknown[]=[];
+  let review=order('review','Pump repair','awaiting_acceptance','2026-12-05','2026-12-08');
+  let reviewWrites=0;
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.hostname!=='industry.invalid')return route.abort();
@@ -289,12 +291,19 @@ test('property visit agenda separates scheduled work from deadlines and review',
       visit={...visit,version:2,data:{...visit.data,...body.data}};
       return route.fulfill({json:visit});
     }
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations/review'&&route.request().method()==='PATCH'){
+      const body=route.request().postDataJSON();
+      expect(body).toEqual({expectedVersion:1,status:'accepted',data:{reviewNote:'Pressure checked'}});
+      reviewWrites++;
+      review={...review,version:2,status:'accepted',data:{...review.data,...body.data}};
+      return route.fulfill({json:{...review,data:{...review.data,reviewNote:'Wrong receipt'}}});
+    }
     if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records:[
       {...base,id:'unit',title:'Fictional property',kind:'unit',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}},
       order('past','Earlier visit','scheduled','2026-12-05','2026-12-10'),
       visit,
       order('next','Upcoming inspection','scheduled','2026-12-07','2026-12-05'),
-      order('review','Pump repair','awaiting_acceptance','2026-12-05','2026-12-08'),
+      review,
       order('not-ready','Awaiting a schedule','assigned',null,'2026-12-04'),
       order('closed','Closed repair','accepted','2026-12-05','2026-12-06'),
     ]}});
@@ -329,6 +338,19 @@ test('property visit agenda separates scheduled work from deadlines and review',
   const upcoming=agenda.getByRole('region',{name:'Upcoming visits'});
   await expect(upcoming.getByText('Scheduled: 2026-12-09 · Due: 2026-12-08')).toBeVisible();
   await expect(agenda.getByRole('region',{name:'Scheduled today'})).not.toContainText('Valve visit');
+  await agenda.getByRole('button',{name:'Review work: Pump repair'}).click();
+  await details.getByLabel('Review outcome or rework needed').fill('Pressure checked');
+  await details.getByRole('button',{name:'Accept completed work'}).click();
+  await expect(page.getByRole('alert').filter({hasText:'The exact saved record could not be verified'})).toBeVisible();
+  await expect(details.getByLabel('Review outcome or rework needed')).toHaveValue('Pressure checked');
+  await expect(details.getByRole('button',{name:'Accept completed work'})).toBeDisabled();
+  expect(reviewWrites).toBe(1);
+  await page.getByRole('button',{name:'Refresh records',exact:true}).click();
+  await page.getByRole('button',{name:'Accepted history',exact:true}).click();
+  const history=page.getByRole('region',{name:'Accepted maintenance history'});
+  await expect(history.getByText('Acceptance note: Pressure checked',{exact:true})).toBeVisible();
+  await expect(history.getByText('Acceptance note: Wrong receipt',{exact:true})).toHaveCount(0);
+  expect(reviewWrites).toBe(1);
 });
 test('390px Permit desk finds an exact project by site without changing the current job',async({page})=>{
   const slug='permit-warranty',tenantId='fictional-industry-tenant';
@@ -380,7 +402,8 @@ test('390px Church coordinator filters same-name services by their saved locatio
   const records=[
     service('north','North Hall','North crew opens the north entrance.'),
     service('south','South Hall','South crew opens the south entrance.'),
-    {...base,id:'south-role',title:'South greeter',kind:'coverage',status:'confirmed',data:{serviceId:'south',assignment:'Fictional role',handoff:''}},
+    {...base,id:'south-volunteer',title:'South volunteer',kind:'volunteer',status:'active',data:{team:'Fictional role'}},
+    {...base,id:'south-role',title:'South greeter',kind:'coverage',status:'confirmed',data:{serviceId:'south',volunteerId:'south-volunteer',assignment:'Fictional role',handoff:''}},
   ];
   await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
   await page.setViewportSize({width:390,height:844});
@@ -542,4 +565,58 @@ test('390px Property manager downloads only an exact redacted visit handoff and 
   await expect(handoff.getByRole('alert')).toContainText('changed or is no longer available');
   expect(writes).toEqual([]);
   expect(downloads).toEqual(['maintenance-handoff-'+date+'.txt']);
+});
+
+test('390px HOA issue quick picks preserve custom input, exclude inactive units and reopen urgent work',async({page})=>{
+  const tenantId='fictional-industry-tenant',slug='hoa-property-management';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const unit={...base,id:'unit',kind:'unit',title:'Example Court',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}};
+  const retired={...unit,id:'retired',status:'retired',data:{...unit.data,unitCode:'Retired B'}};
+  const ordinary={...base,id:'ordinary',kind:'maintenance',title:'Routine grass cut',status:'reported',data:{unitId:unit.id,category:'grounds',priority:'standard',description:'Routine',dueDate:'2026-12-06'}};
+  const records:unknown[]=[unit,retired,ordinary];
+  let writes=0;
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    if(url.pathname==='/api/modules/'+slug+'/private-cases/access')return route.fulfill({json:{portalOnly:false,canReview:true,canRoute:true,followups:true}});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations'){
+      expect(req.headers()['x-tenant-id']).toBe(tenantId);
+      if(req.method()==='GET')return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records}});
+      expect(req.method()).toBe('POST');writes++;
+      const sent=req.postDataJSON();
+      expect(sent).toMatchObject({kind:'maintenance',title:'Check pump leak',status:'reported',data:{unitId:'unit',category:'plumbing',priority:'urgent',description:'Water below valve',dueDate:'2026-12-07',assignee:null,scheduledDate:null}});
+      const saved={...base,id:'new-order',...sent};
+      records.push(saved);return route.fulfill({status:201,json:saved});
+    }
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  const form=page.getByRole('form',{name:'Report an issue'});
+  await expect(form.getByLabel('Linked unit').locator('option[value="retired"]')).toHaveCount(0);
+  await form.getByLabel('Linked unit').selectOption('unit');
+  await form.getByRole('button',{name:'Water leak',exact:true}).click();
+  await expect(form.getByLabel('Issue title')).toHaveValue('Water leak');
+  await expect(form.getByLabel('Category')).toHaveValue('plumbing');
+  await form.getByLabel('Issue title').fill('Check pump leak');
+  await form.getByLabel('What needs attention?').fill('Water below valve');
+  await form.getByRole('button',{name:'Power or lighting'}).click();
+  await expect(form.getByLabel('Issue title')).toHaveValue('Check pump leak');
+  await expect(form.getByLabel('Category')).toHaveValue('plumbing');
+  await expect(form.getByLabel('What needs attention?')).toHaveValue('Water below valve');
+  await form.getByRole('group',{name:'Quick priority'}).getByRole('button',{name:'Urgent',exact:true}).click();
+  await form.getByRole('group',{name:'Quick deadline'}).getByRole('button',{name:'Tomorrow',exact:true}).click();
+  await expect(form.getByLabel('Due date')).toHaveValue('2026-12-07');
+  await form.getByRole('button',{name:'Add to due queue'}).click();
+  const queue=page.getByRole('region',{name:'Maintenance due queue'});
+  await expect(queue).toContainText('Check pump leak');
+  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await queue.getByLabel('Queue view').selectOption('urgent');
+  await expect(queue).toContainText('Check pump leak');
+  await expect(queue).not.toContainText('Routine grass cut');
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(writes).toBe(1);
 });

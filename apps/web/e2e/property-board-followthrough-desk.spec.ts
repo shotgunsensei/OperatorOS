@@ -417,3 +417,137 @@ test('390px board action lookup separates duplicate topics and retains an unsent
   await expect(north).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('390px responsible officer filter preserves draft and uses exact current assignment',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const one={id:randomUUID(),name:'Same Officer'},two={id:randomUUID(),name:'Same Officer'};
+  const removed=randomUUID();
+  const source=(topic:string,owner:string,timing:string='due')=>({meetingId:randomUUID(),meetingTitle:'Synthetic board',
+    revision:1,itemId:randomUUID(),topic,decision:'recorded',sourceOwnerId:owner,sourceDueOn:'2026-12-10',
+    sourceAction:'Review synthetic work.',signedAt:'2026-12-01T00:00:00Z',sourceDigest:'a'.repeat(64),
+    canAcknowledge:false,timing,dueTiming:timing});
+  const current=(officerId:string)=>({id:randomUUID(),officerId,dueOn:'2026-12-12',directive:'Synthetic tracking.',
+    acknowledgment:null,acknowledgedAt:null});
+  const records=[
+    {...source('Draft assignment',one.id),followthrough:null},
+    {...source('Reassigned exact action',one.id),followthrough:current(two.id)},
+    {...source('Unavailable current officer',one.id),followthrough:current(removed)},
+    {...source('Upcoming exact action',two.id,'upcoming'),followthrough:null},
+  ];
+  let writes=0;
+  await installBundle(context,({path,method,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path===''&&method==='GET')return {status:200,body:{officers:[one,two],current:records,superseded:[]}};
+    if(method!=='GET')writes++;
+    return {status:404};
+  });
+  await openFixture(page);
+  const card=page.getByRole('article',{name:'Draft assignment',exact:true});
+  await card.getByLabel('Next step').fill('Unsaved synthetic draft');
+  const officer=page.getByRole('combobox',{name:'Responsible officer',exact:true});
+  const timing=page.getByRole('combobox',{name:'Action timing',exact:true});
+  const stage=page.getByRole('combobox',{name:'Follow-through stage',exact:true});
+  const reassigned=page.getByRole('article',{name:'Reassigned exact action',exact:true});
+  const unavailable=page.getByRole('article',{name:'Unavailable current officer',exact:true});
+  await expect(officer).toHaveAccessibleName('Responsible officer');
+  await expect(officer).toHaveAccessibleDescription('Uses the assigned follow-through officer when present, otherwise the original signed owner.');
+  await expect(officer.locator('option[value="officer:'+one.id+'"]')).toHaveText('Same Officer · '+one.id.slice(-6));
+  await expect(officer.locator('option[value="officer:'+two.id+'"]')).toHaveText('Same Officer · '+two.id.slice(-6));
+  await officer.selectOption('officer:'+one.id);
+  await expect(card).toBeVisible();
+  await expect(reassigned).toBeHidden();
+  await expect(unavailable).toBeHidden();
+  await officer.selectOption('officer:'+two.id);
+  await timing.selectOption('due');
+  await expect(reassigned).toBeVisible();
+  await expect(card).toBeHidden();
+  await expect(stage.locator('option[value="unacknowledged"]')).toHaveText('Acknowledgment pending (1)');
+  await stage.selectOption('unacknowledged');
+  await expect(reassigned).toBeVisible();
+  await officer.selectOption('unverified');
+  await expect(unavailable).toBeVisible();
+  await expect(reassigned).toBeHidden();
+  await page.getByRole('button',{name:'Reset action filters'}).click();
+  await expect(card).toBeVisible();
+  await expect(card.getByLabel('Next step')).toHaveValue('Unsaved synthetic draft');
+  await expect(officer).toHaveValue('all');
+  expect(writes).toBe(0);
+});
+
+test('390px board checklist refreshes the exact open worklist before downloading and never writes',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic officer'};
+  const action={meetingId:randomUUID(),meetingTitle:'Synthetic meeting',revision:1,itemId:randomUUID(),topic:'Gate follow-up',
+    decision:'recorded',sourceOwnerId:officer.id,sourceDueOn:'2027-01-10',sourceAction:'PRIVATE source wording',
+    sourceDigest:'a'.repeat(64),signedAt:'2027-01-01T00:00:00Z',followthrough:null,canAcknowledge:false,timing:'overdue',dueTiming:'overdue'};
+  let reads=0,writes=0,changed=false,downloads=0;
+  await installBundle(context,({path,method,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path!==''||method!=='GET'){writes++;return {status:403};}
+    reads++;
+    return {status:200,body:{officers:[officer],superseded:[],current:[changed?{...action,sourceDueOn:'2027-01-11',revision:2,sourceDigest:'b'.repeat(64)}:action]}};
+  });
+  page.on('download',()=>{downloads++;});
+  await openFixture(page);
+  const button=page.getByRole('button',{name:'Download open action checklist (1)',exact:true});
+  await expect(button).toBeEnabled();
+  changed=true;
+  await button.click();
+  await expect(page.getByRole('alert')).toContainText('Current open board actions changed');
+  expect(downloads).toBe(0);
+  expect(writes).toBe(0);
+  await page.getByRole('button',{name:'Reload current signed actions',exact:true}).click();
+  await expect(button).toBeEnabled();
+  const received=page.waitForEvent('download');
+  await button.click();
+  const download=await received;
+  expect(download.suggestedFilename()).toBe('open-board-action-checklist.html');
+  const stream=await download.createReadStream();
+  const chunks:Buffer[]=[];
+  for await(const chunk of stream)chunks.push(Buffer.from(chunk));
+  const html=Buffer.concat(chunks).toString('utf8');
+  expect(html).toContain('Due 2027-01-11');
+  expect(html).not.toContain('PRIVATE source wording');
+  expect(html).not.toContain('Due 2027-01-10');
+  expect(reads).toBe(4);
+  expect(writes).toBe(0);
+});
+
+test('390px board assignment fills signed details by exact officer identity and preserves manager edits',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officers=[{id:randomUUID(),name:'Alex Officer'},{id:randomUUID(),name:'Alex Officer'}];
+  const source={meetingId:randomUUID(),meetingTitle:'Synthetic board session',revision:1,itemId:randomUUID(),topic:'Gate inspection',
+    decision:'recorded',sourceOwnerId:officers[1].id,sourceDueOn:'2026-12-31',sourceAction:'Arrange the shared gate inspection.',
+    signedAt:'2026-12-22T00:00:00.000Z',sourceDigest:'a'.repeat(64),canAcknowledge:false,timing:'upcoming',dueTiming:'upcoming'};
+  const unavailable={...source,itemId:randomUUID(),topic:'Unverified owner',sourceOwnerId:randomUUID(),sourceDueOn:'2026-02-30',sourceAction:'x'.repeat(601),sourceDigest:'b'.repeat(64)};
+  let tracking:any=null,writes=0;
+  await installBundle(context,({method,path,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(method==='GET'&&path==='')return {status:200,body:{officers,superseded:[],current:[{...source,followthrough:tracking},{...unavailable,followthrough:null}]}};
+    if(method==='PUT'){
+      writes++;
+      expect(body).toEqual({meetingId:source.meetingId,revision:source.revision,itemId:source.itemId,sourceDigest:source.sourceDigest,
+        officerId:officers[1].id,dueOn:'2027-01-05',directive:'Use manager-approved inspection instructions.'});
+      tracking={...(body as object),id:path.slice(1),acknowledgment:null,acknowledgedAt:null};
+      return {status:201,body:tracking};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  const item=page.getByRole('article',{name:'Gate inspection'});
+  const officer=item.getByRole('combobox',{name:'Follow-through officer'});
+  await expect(officer.getByRole('option',{name:'Alex Officer · '+officers[1].id.slice(-6)})).toHaveCount(1);
+  await item.getByLabel('Next due date').fill('2027-01-05');
+  await item.getByLabel('Next step').fill('Use manager-approved inspection instructions.');
+  await item.getByRole('button',{name:'Use signed details'}).click();
+  await expect(officer).toHaveValue(officers[1].id);
+  await expect(item.getByLabel('Next due date')).toHaveValue('2027-01-05');
+  await expect(item.getByLabel('Next step')).toHaveValue('Use manager-approved inspection instructions.');
+  expect(writes).toBe(0);
+  const other=page.getByRole('article',{name:'Unverified owner'});
+  await expect(other.getByRole('button',{name:'Use signed details'})).toBeDisabled();
+  await expect(other.getByRole('button',{name:'Assign follow-through'})).toBeDisabled();
+  await item.getByRole('button',{name:'Assign follow-through'}).click();
+  await expect(item.getByRole('region',{name:'Assigned follow-through'})).toContainText('Use manager-approved inspection instructions.');
+  expect(writes).toBe(1);
+});

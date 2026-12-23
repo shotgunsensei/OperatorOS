@@ -16,7 +16,9 @@ concurrency:
 jobs:
   verify-release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Full first-pass browser evidence now includes more role workflows; keep a
+    # bounded margin for CI runner variance without changing required checks.
+    timeout-minutes: 75
     env:
       CI: "true"
       PARITY_DATABASE_IS_DISPOSABLE: "1"

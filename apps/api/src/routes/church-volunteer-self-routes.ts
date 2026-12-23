@@ -67,6 +67,24 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   };
   const home={onRequest:noCache,preHandler:[requireTenantMember,sameModule],bodyLimit:4096};
   const manager={...home,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
+  app.get(base+'/link',manager,async(request,reply)=>{
+    try {
+      if(!hasManagerAccess(request))throw new Refusal(403,'Only a Church Ops manager can review a roster account.');
+      const input=z.object({userId:uuid,volunteerId:uuid}).strict().parse(request.query),actor=authority(request);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const active=await tx.select({data:items.data}).from(items).where(and(...scope(actor.tenantId,'volunteer_identity_link'),
+          eq(items.status,'active'),or(eq(json('userId'),input.userId),eq(json('volunteerId'),input.volunteerId)))).limit(2);
+        if(active.length===1&&active[0].data.userId===input.userId&&active[0].data.volunteerId===input.volunteerId)
+          return {...input,state:'linked'};
+        const [memberRow]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(
+          eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,input.userId))).limit(1);
+        const [roster]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer'),
+          eq(items.id,input.volunteerId),eq(items.status,'active'))).limit(1);
+        return {...input,state:!memberRow||!roster?'unavailable':active.length?'conflict':'available'};
+      });
+    }catch(error){return failure(reply,error);}
+  });
   app.post(base+'/link',manager,async(request,reply)=>{
     try {
       if(!hasManagerAccess(request))throw new Refusal(403,'Only a Church Ops manager can link a roster account.');

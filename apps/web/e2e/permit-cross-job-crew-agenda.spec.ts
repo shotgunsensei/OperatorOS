@@ -72,6 +72,20 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await triage.uncheck();
   await expect(agenda).toContainText('Warehouse');
 
+  const assignee=agenda.getByRole('combobox',{name:'Recorded assignee label'});
+  await assignee.selectOption('label:Crew B');
+  await expect(agenda).toContainText('1 of 3 verified appointments match these filters.');
+  await expect(agenda).toContainText('Clinic · Air handler');
+  await expect(agenda).not.toContainText('Warehouse');
+  await expect(agenda).not.toContainText('Library');
+  await expect(agenda).toContainText('1 saved appointment could not be verified');
+  await assignee.selectOption('unverified');
+  await expect(agenda).toContainText('Library · Inspect landing');
+  await expect(agenda).not.toContainText('Clinic');
+  await assignee.selectOption('all');
+  await expect(agenda).toContainText('Warehouse');
+  expect(reads).toEqual(['2027-04-03']);
+
   const quickFind=agenda.getByRole('searchbox',{name:'Find a project or milestone'});
   await quickFind.fill('  cLiNiC   air ');
   await expect(agenda).toContainText('1 of 3 verified appointments match these filters.');
@@ -122,6 +136,10 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await expect(agenda).toContainText('Library');
   expect(reads).toEqual(['2027-04-03']);
   await quickFind.fill('clinic air');
+  await assignee.selectOption('label:Crew A');
+  await expect(agenda).toContainText('No verified appointments match these filters.');
+  await assignee.selectOption('label:Crew B');
+  await expect(agenda).toContainText('Clinic · Air handler');
   await expect(agenda).not.toContainText('Library');
   await shiftStart.fill('09:00');
   await shiftEnd.fill('11:00');
@@ -133,6 +151,7 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   expect(file.suggestedFilename()).toBe('crew-handoff-2027-04-03-utc.txt');
   const contents=await readFile((await file.path())!,'utf8');
   expect(contents).toContain('Review only: yes');
+  expect(contents).toContain('Recorded assignee filter applied: yes');
   expect(contents).toContain('Clinic · Air handler');
   expect(contents).toContain('Window: 2027-04-03 09:00 to 2027-04-03 11:00 UTC');
   expect(contents).toContain('Recorded appointment: 2027-04-03 10:00 to 2027-04-03 12:00 UTC');
@@ -159,6 +178,7 @@ test('phone manager sees crew appointments across jobs for one exact UTC day',as
   await expect(day).toHaveValue('2027-04-03');
   await expect(agenda).toContainText('Warehouse');
   await expect(agenda.getByRole('checkbox',{name:'Show only appointments needing review'})).not.toBeChecked();
+  await expect(assignee).toHaveValue('all');
   expect(reads.at(-1)).toBe('2027-04-03');
   canManage=false;
   await page.reload();await mount();

@@ -2,7 +2,7 @@
 
 import CoreSuiteSection from './CoreSuiteSection';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
@@ -33,7 +33,8 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import { moduleShellApi } from '@/lib/auth';
+import { getActiveTenantId,moduleShellApi } from '@/lib/auth';
+import {reviewedScriptIdentity,verifyReviewedScriptBlob} from '@/lib/scriptops-reviewed-download';
 import { useModuleDeepLinkTarget } from '@/app/apps/[slug]/ModuleDeepLinkTarget';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ExperiencePrimitives';
 import { ShellWorkspaceBadge } from './ShellChrome';
@@ -214,6 +215,9 @@ export default function NinjamationShell({
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [library, setLibrary] = useState<Library | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const librarySequence=useRef(0),detailSequence=useRef(0);
+  const [libraryLoading,setLibraryLoading]=useState(false);
+  const [libraryFailed,setLibraryFailed]=useState(false);
   const [account, setAccount] = useState<Row | null>(null);
   const [admin, setAdmin] = useState<Row | null>(null);
   const [loading, setLoading] = useState(true);
@@ -226,11 +230,13 @@ export default function NinjamationShell({
     format: '',
     category: '',
     source: '',
+    status: '',
     sort: 'name',
     favoritesOnly: false,
     ownedOnly: false,
     includeDeprecated: false,
   });
+  const lastLibraryRequest=useRef({page:1,filters:{...query}});
   const [generation, setGeneration] = useState({
     prompt: '',
     name: '',
@@ -276,12 +282,26 @@ export default function NinjamationShell({
     return value;
   }, []);
   const loadLibrary = useCallback(async (page = 1, filters = query) => {
-    const value = (await moduleShellApi.ninjamation.productScripts({ ...filters, page })) as Library;
-    setLibrary(value);
-    return value;
+    const sequence=++librarySequence.current,tenant=getActiveTenantId();
+    setLibrary(null);setLibraryLoading(true);setLibraryFailed(false);
+    lastLibraryRequest.current={page,filters:{...filters}};
+    try {
+      const value = (await moduleShellApi.ninjamation.productScripts({ ...filters, page })) as Library;
+      if(sequence===librarySequence.current&&tenant===getActiveTenantId())setLibrary(value);
+      return value;
+    } catch(caught){
+      if(sequence===librarySequence.current&&tenant===getActiveTenantId())setLibraryFailed(true);
+      throw caught;
+    } finally {
+      if(sequence===librarySequence.current)setLibraryLoading(false);
+    }
   }, [query]);
   const loadDetail = useCallback(async (id: string) => {
+    const sequence=++detailSequence.current,tenant=getActiveTenantId();
+    setDetail(null);
     const value = (await moduleShellApi.ninjamation.productDetail(id)) as Detail;
+    if(sequence!==detailSequence.current||tenant!==getActiveTenantId())return value;
+    if(value?.script?.id!==id)throw new Error('The requested script could not be verified.');
     setDetail(value);
     setActive('library');
     return value;
@@ -302,6 +322,7 @@ export default function NinjamationShell({
 
   useEffect(() => {
     void refresh();
+    return ()=>{librarySequence.current++;detailSequence.current++;};
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setActive(view ? sectionFromView(view) : sectionFromTarget(deepLink.sectionId));
@@ -321,7 +342,8 @@ export default function NinjamationShell({
 
   async function browseLibrary(page: number, filters = query) {
     setBusy('search');
-    setError(null);
+    setError(null);setNotice(null);
+    detailSequence.current++;setDetail(null);
     try {
       await loadLibrary(page, filters);
     } catch (caught) {
@@ -340,6 +362,11 @@ export default function NinjamationShell({
     const filters = { ...query, source };
     setQuery(filters);
     void browseLibrary(1, filters);
+  }
+
+  function chooseReadyLibrary(){
+    const filters={...query,status:query.status==='approved'?'':'approved',includeDeprecated:false};
+    setQuery(filters);void browseLibrary(1,filters);
   }
 
   async function toggleFavorite() {
@@ -368,10 +395,14 @@ export default function NinjamationShell({
   }
   async function downloadSource() {
     if (!detail || busy) return;
+    const reviewed=reviewedScriptIdentity(detail.script),tenant=getActiveTenantId(),selection=detailSequence.current;
+    if(!reviewed||!tenant){setError('Reopen the active approved version before downloading.');return;}
     setBusy('download');
     setError(null);
     try {
-      const blob = await moduleShellApi.ninjamation.productDownload(detail.script.id);
+      const blob=await moduleShellApi.ninjamation.productDownload(reviewed.id,{expectedVersion:reviewed.expectedVersion,expectedSha256:reviewed.expectedSha256});
+      if(!await verifyReviewedScriptBlob(blob,reviewed.expectedSha256))throw new Error('The received file does not match the reviewed SHA-256. No file was saved.');
+      if(tenant!==getActiveTenantId()||selection!==detailSequence.current)throw new Error('The selected script or organization changed. No file was saved.');
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -385,7 +416,7 @@ export default function NinjamationShell({
         link.remove();
       }, 1_000);
       setNotice(
-        `Downloaded approved version ${detail.script.currentVersionNumber}. The approved file check remains available in Script Ops.`,
+        `Downloaded approved version ${reviewed.expectedVersion}. Received bytes matched the reviewed SHA-256.`,
       );
       await Promise.all([loadDetail(detail.script.id), loadWorkspace()]);
     } catch (caught) {
@@ -649,7 +680,7 @@ export default function NinjamationShell({
               title="Script Ops request failed"
               description={error}
               action={
-                <button style={secondary} onClick={() => void refresh()}>
+                <button style={secondary} onClick={() => {if(libraryFailed){setQuery(lastLibraryRequest.current.filters);void browseLibrary(lastLibraryRequest.current.page,lastLibraryRequest.current.filters);}else void refresh();}}>
                   Try again
                 </button>
               }
@@ -827,6 +858,9 @@ export default function NinjamationShell({
                         {label}
                       </button>
                     ))}
+                    <button type="button" aria-pressed={query.status==='approved'} disabled={busy==='search'} style={query.status==='approved'?button:secondary} onClick={chooseReadyLibrary}>
+                      <ShieldCheck size={15}/>Ready to download only
+                    </button>
                   </div>
                 </section>
                 <form
@@ -937,6 +971,7 @@ export default function NinjamationShell({
                         <input
                           type="checkbox"
                           checked={(query as any)[key]}
+                          disabled={key==='includeDeprecated'&&query.status==='approved'}
                           onChange={(e) => setQuery({ ...query, [key]: e.target.checked })}
                         />
                         {label}
@@ -957,7 +992,7 @@ export default function NinjamationShell({
                       <h2 style={{ marginTop: 0 }}>{query.source ? 'AutomationPacks' : 'Script library'}</h2>
                       <span style={{ color: colors.muted }}>{library?.total ?? 0}</span>
                     </div>
-                    {(library?.scripts.length ?? 0) === 0 ? (
+                    {libraryLoading?<LoadingState label="Loading scripts"/>:libraryFailed?<p role="status">Library results unavailable. Retry the exact search.</p>:(library?.scripts.length ?? 0) === 0 ? (
                       <EmptyState
                         title="No matching scripts"
                         description="Change the filters or have an organization administrator synchronize the allowlisted catalog."
@@ -974,7 +1009,7 @@ export default function NinjamationShell({
                             onClick={() =>
                               embedded
                                 ? router.push(routeHref(`/scripts/${script.id}`))
-                                : void loadDetail(script.id)
+                                : void loadDetail(script.id).catch(caught=>setError(errorMessage(caught,'Could not open the script')))
                             }
                             style={{
                               textAlign: 'left',
@@ -1078,7 +1113,7 @@ export default function NinjamationShell({
                           {[
                             ['Status', detail.script.status],
                             ['Revision', detail.script.currentVersionNumber],
-                            ['File check', 'Passed'],
+                            ['File check', 'Checked on download'],
                             ['Safety', detail.script.safetyStatus],
                             ['Downloads', detail.script.downloadCount],
                             ['Library', libraryName(detail.script.source)],
@@ -1178,7 +1213,7 @@ export default function NinjamationShell({
                               </button>
                             </>
                           )}
-                          {detail.script.status === 'approved' && (
+                          {reviewedScriptIdentity(detail.script) && (
                             <button
                               data-testid="button-ninjamation-download"
                               style={{
@@ -1204,7 +1239,7 @@ export default function NinjamationShell({
                             </button>
                           )}
                         </div>
-                        {detail.script.status === 'approved' && (
+                        {reviewedScriptIdentity(detail.script) && (
                           <div style={{ marginTop: 16 }}>
                             <OutcomeWorkflowAction
                               workflowKey="ninjamation.script_to_techdeck"

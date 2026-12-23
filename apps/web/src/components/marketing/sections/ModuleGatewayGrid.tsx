@@ -4,6 +4,7 @@ import React from 'react';
 import Link from '@/components/marketing/MarketingLink';
 import { ArrowUpRight, Boxes, LockKeyhole, ShieldCheck, Sparkles } from 'lucide-react';
 import { brand } from '@/lib/brand';
+import ShadowDucksDiscovery from '@/components/ShadowDucksDiscovery';
 import {
   MARKETING_MODULES,
   PACKAGE_DESCRIPTIONS,
@@ -264,6 +265,10 @@ export default function ModuleGatewayGrid({
           );
         })}
       </div>
+      <section aria-label="Free Lunch Break games" style={{marginTop:30}}>
+        <h3 style={{color:brand.textPrimary,fontFamily:brand.fontDisplay,marginBottom:12}}>Take a quick break.</h3>
+        <ShadowDucksDiscovery surface="public-modules"/>
+      </section>
     </section>
   );
 }

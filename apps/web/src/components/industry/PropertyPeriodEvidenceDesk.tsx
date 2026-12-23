@@ -2,12 +2,13 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {checkSplitJournalDraft,formatPropertyJournalHandoff,MAX_JOURNAL_LINES,suggestJournalMissingAmount} from './property-journal-draft';
 import {getActiveTenantId} from '@/lib/auth';
+import {classifyExactPropertyPeriodReview} from './property-period-review-exact';
 type Source={date:string;cents:number;receipt:string};
 type Vendor=Source&{id:string};
 type QueueState='source-changed'|'reviewed'|'independent-manager-needed'|'ready-for-review';
 type Choice={id:string;reviewedAt:string|null;vendorDate:string;vendorCents:number;reviewState:QueueState};
 type Choices={coverage:'ready-to-record'|'already-in-packets'|'no-current-verified-vendor';assessment:Source;sources:Vendor[];packets:Choice[]};
-type Packet={id:string;evidence:{assessment:Source;vendor:Source};proposalHash:string;reviewHash:string|null;sourceCurrent:boolean;canReview:boolean;vendorSourceId:string|null};
+type Packet={id:string;evidence:{assessment:Source;vendor:Source};proposalHash:string;reviewHash:string|null;sourceCurrent:boolean;canReview:boolean;reviewedByCurrentActor:boolean;vendorSourceId:string|null};
 type Original={id:string;reviewId:string;verificationHash:string;verifiedAt:string;occurredOn:string;amountCents:number};
 const queueLabel:Record<QueueState,string>={'source-changed':'Historical only: exact evidence changed','reviewed':'Independently reviewed',
  'independent-manager-needed':'Your draft: another manager must review','ready-for-review':'Ready for your independent review'};
@@ -101,6 +102,7 @@ export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,eff
  const [choices,setChoices]=useState<Choices|null>(null);
  const [selected,setSelected]=useState('');
  const [packet,setPacket]=useState<Packet|null>(null);
+ const [reviewAttempt,setReviewAttempt]=useState<Packet|null>(null);
  const [original,setOriginal]=useState<Original|null>(null);
  const [error,setError]=useState(''),[result,setResult]=useState(''),[busy,setBusy]=useState(false);
  const ref=useRef<AbortController|null>(null),pending=useRef<{id:string;key:string}|null>(null);
@@ -121,7 +123,7 @@ export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,eff
  }
  function failed(e:unknown,signal:AbortSignal){
   if(signal.aborted)return;
-  if(e===401||e===403||e===404){setChoices(null);setPacket(null);setSelected('');pending.current=null;}
+  if(e===401||e===403||e===404){setChoices(null);setPacket(null);setSelected('');pending.current=null;setReviewAttempt(null);}
   setError(e===409?'The period or source changed, or the write conflicted. Reload sources or retry the exact proposal.':
    'Could not confirm this exact evidence packet.');
  }
@@ -130,7 +132,7 @@ export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,eff
   if(!signal.aborted)setChoices(data);
  }
  async function load(event:FormEvent<HTMLFormElement>){
-  event.preventDefault();setChoices(null);setPacket(null);setSelected('');
+  event.preventDefault();if(reviewAttempt)return;setChoices(null);setPacket(null);setSelected('');setReviewAttempt(null);
   const c=begin();
   try{await available(c.signal);}catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
  }
@@ -138,12 +140,13 @@ export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,eff
   const saved=await request<Packet>(signal,path(id));if(!signal.aborted)setPacket(saved);
  }
  async function choose(id:string){
+  if(reviewAttempt)return;
   setPacket(null);
   if(!id)return;
   const c=begin();try{await open(id,c.signal);}catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
  }
  async function propose(event:FormEvent<HTMLFormElement>){
-  event.preventDefault();
+  event.preventDefault();if(reviewAttempt)return;
   const fields=new FormData(event.currentTarget),vendor=choices?.sources.find(row=>row.id===selected);
   if(!vendor||!choices||fields.get('scope')!=='on')return;
   const body={month,assessmentId:reviewId,vendorEvidenceId:vendor.id,assessmentSeal:choices.assessment.receipt,
@@ -180,45 +183,79 @@ export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,eff
    setOriginal(entry);
   }catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
  }
+ async function verifyReview(original:Packet,c:AbortController){
+  try{
+   const latest=await request<Packet>(c.signal,path(original.id));
+   if(c.signal.aborted)return;
+   const outcome=classifyExactPropertyPeriodReview(original,latest);
+   if(outcome==='unconfirmed')throw new Error('Exact review could not be confirmed.');
+   setPacket(latest);setReviewAttempt(null);
+   if(outcome==='reviewed-by-you')setResult('Independent evidence review recorded. No period was closed.');
+   else if(outcome==='reviewed-by-other')setResult('Another manager recorded the independent review. No period was closed.');
+   else setError('No independent review was recorded for this exact packet. Review it again only if appropriate.');
+   // Choices are a secondary read. Failure must not re-open a proven review or obscure its exact receipt.
+   try{await available(c.signal);}catch(e){if(!c.signal.aborted)setChoices(null);if(e===401||e===403||e===404)failed(e,c.signal);}
+  }catch(e){
+   if(c.signal.aborted)return;
+   setPacket(null);
+   if(e===401||e===403||e===404){failed(e,c.signal);return;}
+   setError('Could not confirm the exact independent review. Check the original review without repeating the write.');
+  }
+ }
  async function review(event:FormEvent<HTMLFormElement>){
   event.preventDefault();
   const fields=new FormData(event.currentTarget),selectedPacket=packet;
-  if(!selectedPacket?.canReview||fields.get('scope')!=='on')return;
-  const c=begin();
+  if(reviewAttempt||busy||!selectedPacket?.canReview||selectedPacket.reviewedByCurrentActor!==false||fields.get('scope')!=='on')return;
+  const c=begin();setReviewAttempt(selectedPacket);setPacket(null);
   try{
-   await request(c.signal,path(selectedPacket.id)+'/review',{proposalHash:selectedPacket.proposalHash,independentScopeConfirmed:true});
-   await open(selectedPacket.id,c.signal);await available(c.signal);
-   if(!c.signal.aborted)setResult('Independent evidence review recorded. No period was closed.');
-  }catch(e){failed(e,c.signal);}finally{if(!c.signal.aborted)setBusy(false);}
+   // A response may be lost after the server commits. Never replay a mutation from this path.
+   try{await request(c.signal,path(selectedPacket.id)+'/review',{proposalHash:selectedPacket.proposalHash,independentScopeConfirmed:true});}
+   catch(e){if(c.signal.aborted)return;if(e===401||e===403){failed(e,c.signal);return;}}
+   if(!c.signal.aborted)await verifyReview(selectedPacket,c);
+  }finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ function leaveReviewRecovery(){
+  if(busy)return;
+  clear();setReviewAttempt(null);setChoices(null);setPacket(null);setSelected('');pending.current=null;
+ }
+ async function checkOriginalReview(){
+  if(!reviewAttempt||busy)return;
+  const c=begin();
+  try{await verifyReview(reviewAttempt,c);}finally{if(!c.signal.aborted)setBusy(false);}
  }
  if(!isCurrent())return null;
  return <section aria-label="Selected unit period evidence" style={{display:'grid',gap:9,minWidth:0,overflowWrap:'anywhere'}}>
   <h2>Selected unit period evidence</h2>
   <p>One assessment reference and one vendor reference. Not a balance, month close, or payment verification.</p>
   <form onSubmit={event=>void load(event)}>
-   <label>Completed month (UTC)<input type="month" required value={month} disabled={busy}
+   <label>Completed month (UTC)<input type="month" required value={month} disabled={busy||!!reviewAttempt}
      onChange={event=>{clear();setMonth(event.target.value);setChoices(null);setSelected('');setPacket(null);pending.current=null;}}
      style={{display:'block',maxWidth:'100%'}}/></label>
-   <div><button type="submit" disabled={busy}>Find verified sources for this unit</button></div>
+   <div><button type="submit" disabled={busy||!!reviewAttempt}>Find verified sources for this unit</button></div>
   </form>
   {error&&<p role="alert">{error}</p>}{result&&<p role="status">{result}</p>}
   {choices&&<p>Selected assessment evidence: {choices.assessment.date}; {choices.assessment.cents} cents.</p>}
   {choices?.sources.length?<form onSubmit={event=>void propose(event)} style={{display:'grid',gap:8}}>
-   <label>Verified same-unit vendor reference<select required value={selected} disabled={busy}
+   <label>Verified same-unit vendor reference<select required value={selected} disabled={busy||!!reviewAttempt}
      onChange={event=>{clear();setSelected(event.target.value);setPacket(null);pending.current=null;}} style={{display:'block',width:'100%'}}>
     <option value="">Select one exact reference</option>
     {choices.sources.map(row=><option key={row.id} value={row.id}>{row.date} · {row.cents} cents · {row.id.slice(-6)}</option>)}
    </select></label>
    <label><input type="checkbox" name="scope" required/> Freeze these two references only. This is not a financial posting.</label>
-   <div><button type="submit" disabled={busy||!selected}>Record limited evidence packet</button></div>
+   <div><button type="submit" disabled={busy||!!reviewAttempt||!selected}>Record limited evidence packet</button></div>
   </form>:choices&&<p>{choices.coverage==='already-in-packets'?
     'All currently verified vendor references for this selection already have a packet. Open an existing packet below.':
     'No current verified same-unit vendor reference for this completed month. No packet can be recorded.'}</p>}
-  {!!choices?.packets.length&&<label>Open existing packet<select value={packet?.id??''} disabled={busy}
+  {!!choices?.packets.length&&<label>Open existing packet<select value={packet?.id??reviewAttempt?.id??''} disabled={busy||!!reviewAttempt}
      onChange={event=>void choose(event.target.value)} style={{display:'block',width:'100%'}}>
    <option value="">Select a recorded packet</option>
    {choices.packets.map(row=><option key={row.id} value={row.id}>{row.vendorDate} · {row.vendorCents} cents · {queueLabel[row.reviewState]??(row.reviewedAt?'Independently reviewed':'Awaiting independent review')} · {row.id.slice(-6)}</option>)}
   </select></label>}
+  {reviewAttempt&&<section aria-label="Original independent review recovery">
+   <p>The original independent review is awaiting an exact read. No review write will be repeated here.</p>
+   <button type="button" disabled={busy} onClick={()=>void checkOriginalReview()}>Check original independent review</button>{' '}
+   <button type="button" disabled={busy} onClick={leaveReviewRecovery}>Return to fresh source selection</button>
+  </section>}
   {packet&&<>
    <p>{packet.reviewHash?'Independently reviewed evidence packet.':'Evidence packet awaiting independent review.'}</p>
    <p>Assessment {packet.evidence.assessment.cents} cents; vendor reference {packet.evidence.vendor.cents} cents. These are separate evidence amounts.</p>

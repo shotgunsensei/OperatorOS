@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { COMPANION_MODULE_PRICE_CENTS } from '@operatoros/sdk';
 import { db } from '../db.js';
+import {reviewedDownloadCheck} from '../lib/ninjamation-reviewed-download.js';
 import {
   requireTenantAdmin,
   requireTenantModuleAccess,
@@ -286,6 +287,9 @@ export async function registerNinjamationPhase36Routes(app: FastifyInstance) {
       if (!selected || selected.status !== 'approved' || selected.sync_state !== 'active') {
         return reply.code(409).send({ error: 'Only the current active approved version can be downloaded', code: 'NINJAMATION_DOWNLOAD_NOT_APPROVED' });
       }
+      const reviewed=reviewedDownloadCheck(body(request),Number(selected.current_version_number),String(selected.content_sha256));
+      if(reviewed==='invalid')return reply.code(400).send({error:'Supply both the reviewed version number and SHA-256.',code:'NINJAMATION_DOWNLOAD_REVIEW_INVALID'});
+      if(reviewed==='stale')return reply.code(409).send({error:'The approved version changed. Reopen the script and review the current version before downloading.',code:'NINJAMATION_DOWNLOAD_REVIEW_CHANGED'});
       const content = String(selected.content);
       if (sha256(content) !== String(selected.content_sha256)) {
         return reply.code(409).send({ error: 'Stored script integrity check failed', code: 'NINJAMATION_DOWNLOAD_INTEGRITY_FAILED' });

@@ -26,14 +26,14 @@ test.beforeAll(async () => {
       plugin.onLoad({ filter: /.*/, namespace: 'synthetic' }, args => ({ contents: args.path === 'next/navigation'
         ? 'export const useRouter=()=>({push:path=>window.navigation.push(path)});'
         : args.path === 'next/link' ? 'import React from "react"; export default function Link(props){return React.createElement("a",props);}'
-          : 'export const moduleShellApi={outcall:window.outcallApi};', loader: 'js' }));
+          : 'export const moduleShellApi={outcall:window.outcallApi}; export const getActiveTenantId=()=>window.fixtureTenant;', loader: 'js' }));
     } }],
   });
   bundle = result.outputFiles.find(file => file.path.endsWith('.js'))!.text;
   stylesheet = result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
 });
 
-async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean } = {}) {
+async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean; multipleProfiles?:boolean } = {}) {
   // Loopback is a secure context for the real Web Crypto request identity.
   // Fulfill locally so no server, external hostname or account is contacted.
   await page.unroute('http://localhost:55499/**');
@@ -41,18 +41,31 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
   await page.goto('http://localhost:55499/');
   await page.evaluate(({ view, configured, ready, initialFailure, overrides }) => {
     const fixture = window as any;
-    fixture.fixtureView = view; fixture.navigation = []; fixture.scheduleKeys = []; fixture.reads = 0;
-    fixture.failSchedule = false; fixture.failLoad = initialFailure;
+    fixture.fixtureView = view; fixture.fixtureTenant='fixture-outcall-tenant'; fixture.navigation = []; fixture.scheduleKeys = []; fixture.reads = 0;fixture.statusReads=[];fixture.originalReceipt=null;fixture.statusMissing=false;
+    fixture.failSchedule = false; fixture.failLoad = initialFailure; fixture.scheduleProfiles=[];fixture.scheduleReviews=[];fixture.verificationRequests=[];fixture.badReceipt=false; fixture.badScheduleReceipt=false;
     fixture.cancelWrites = []; fixture.callReads = []; fixture.cancelResponseLost = false; fixture.recordMismatch = false;
     fixture.workspace = {
-      settings: { disclaimerAcceptedAt: overrides.accepted === false ? null : new Date().toISOString(), phoneVerifiedAt: (overrides.verified ?? view !== 'verification') ? new Date().toISOString() : null, phoneMasked: '+1••••4321' },
-      profiles: overrides.profile === false ? [] : [{ id: 'profile-1', name: 'Neutral callback', language: 'en-US' }], triggers: [], usage: [],
+      settings: { tenantId:'fixture-outcall-tenant',userId:'fixture-outcall-user',disclaimerAcceptedAt: overrides.accepted === false ? null : new Date().toISOString(), phoneVerifiedAt: (overrides.verified ?? view !== 'verification') ? new Date().toISOString() : null, phoneMasked: '+1••••4321' },
+      profiles: overrides.profile === false ? [] : [{ id: 'profile-1', name: 'Neutral callback', language: 'en-US' },...(overrides.multipleProfiles?[{id:'profile-2',name:'Second callback',language:'en-US'}]:[])], triggers: [], usage: [],
       calls: Array.from({ length: 6 }, (_, i) => ({ id: `call-${i}`, destinationMasked: '+1••••4321', status: 'scheduled', scheduledAt: new Date().toISOString() })),
       callsHasMore: true, provider: { name: configured ? 'twilio' : 'disabled', configured, ready, reason: null }, safety: {},
     };
     fixture.outcallApi = {
       workspace: async () => { fixture.reads++; if (fixture.failLoad) throw new Error('Temporary workspace failure'); return structuredClone(fixture.workspace); },
-      schedule: async (payload: any) => { fixture.scheduleKeys.push(payload.idempotencyKey); if (fixture.failSchedule && fixture.scheduleKeys.length === 1) throw fixture.failSchedule === 'validation' ? { status: 400, error: 'Choose a future time' } : new Error('Response lost'); return { call: { id: 'scheduled-once' }, replayed: fixture.scheduleKeys.length > 1 }; },
+      schedule: async (payload: any) => { fixture.scheduleKeys.push(payload.idempotencyKey);fixture.scheduleProfiles.push(payload.profileId);fixture.scheduleReviews.push({masked:payload.expectedPhoneMasked,verifiedAt:payload.expectedPhoneVerifiedAt}); if(fixture.failSchedule!=='validation')fixture.originalReceipt={call:{id:'scheduled-once',tenantId:fixture.workspace.settings.tenantId,userId:fixture.workspace.settings.userId,profileId:payload.profileId,idempotencyKey:payload.idempotencyKey,source:'web',destinationMasked:payload.expectedPhoneMasked,scheduledAt:payload.runAt??new Date().toISOString(),status:'scheduled'},replayed:true}; if (fixture.failSchedule && fixture.scheduleKeys.length === 1) throw fixture.failSchedule === 'validation' ? { status: 400, error: 'Choose a future time' } : new Error('Response lost'); return {call:{id:'scheduled-once',tenantId:fixture.workspace.settings.tenantId,userId:fixture.workspace.settings.userId,
+        profileId:payload.profileId,idempotencyKey:fixture.badScheduleReceipt?'wrong-key':payload.idempotencyKey,source:'web',
+        destinationMasked:fixture.workspace.settings.phoneMasked,scheduledAt:payload.runAt??new Date().toISOString(),status:'scheduled'},
+        replayed:fixture.scheduleKeys.length>1}; },
+      requestStatus:async(key:string)=>{fixture.statusReads.push(key);if(fixture.statusMissing||fixture.originalReceipt?.call.idempotencyKey!==key)throw {status:404,error:'Not found'};return structuredClone(fixture.originalReceipt);},
+      startPhoneVerification: async(phone:string)=>{
+        fixture.verificationRequests.push({phone,stage:'start'});
+        return {started:true,phoneMasked:fixture.badReceipt?'+15••••9999':phone.slice(0,3)+'••••'+phone.slice(-4)};
+      },
+      confirmPhoneVerification: async(phone:string,code:string)=>{
+        fixture.verificationRequests.push({phone,code,stage:'confirm'});
+        if(!fixture.badReceipt){fixture.workspace.settings.phoneVerifiedAt=new Date().toISOString();fixture.workspace.settings.phoneMasked=phone.slice(0,3)+'••••'+phone.slice(-4);}
+        return {verified:!fixture.badReceipt,phoneMasked:phone.slice(0,3)+'••••'+phone.slice(-4)};
+      },
       cancel: async (id: string) => {
         fixture.canceled = id; fixture.cancelWrites.push(id);
         if (fixture.cancelConflict) throw { status: 409, error: 'Only a pending call can be canceled' };
@@ -231,4 +244,112 @@ test('390px business reminder sample revokes stale wording without a send or sch
   expect(await page.evaluate(()=>({scheduled:(window as any).scheduleKeys,canceled:(window as any).cancelWrites}))).toEqual({scheduled:[],canceled:[]});
   expect(network).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px callback choice is explicit and a lost reply cannot switch profile',async({page})=>{
+  await page.setViewportSize({width:390,height:844});await page.clock.install();
+  await mount(page,'schedules',true,true,false,{multipleProfiles:true});
+  const select=page.getByLabel('Rescue profile for callback');
+  const submit=page.getByTestId('button-outcall-schedule');
+  await expect(submit).toBeDisabled();
+  await select.selectOption('profile-2');
+  await page.evaluate(()=>{(window as any).failSchedule=true;});
+  await submit.click();
+  await expect(submit).toContainText('Retry same call request');
+  await expect(select).toBeDisabled();
+  await page.evaluate(()=>{(window as any).workspace.profiles=[{id:'profile-1',name:'Neutral callback'}];});
+  await page.clock.runFor(16000);
+  await expect(select).toHaveValue('profile-2');
+  await submit.click();
+  await expect(page.getByText('Durable call request scheduled.')).toBeVisible();
+  const trace=await page.evaluate(()=>({ids:(window as any).scheduleProfiles,keys:(window as any).scheduleKeys}));
+  expect(trace.ids).toEqual(['profile-2','profile-2']);expect(trace.keys[0]).toBe(trace.keys[1]);
+  await expect(submit).toBeDisabled();
+});
+test('390px verification binds to the normalized requested mobile and exact receipt',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'verification');
+  const phone=page.getByTestId('input-outcall-phone'),start=page.getByTestId('button-outcall-start-verification');
+  await phone.fill('1234');await expect(start).toBeDisabled();
+  await phone.fill('+1 (555) 123-4567');
+  await page.evaluate(()=>{(window as any).badReceipt=true;});
+  await start.click();await expect(page.getByText('The verification request could not be confirmed. No delivery is confirmed.')).toBeVisible();
+  await page.evaluate(()=>{(window as any).badReceipt=false;});
+  await start.click();await expect(phone).toBeDisabled();
+  const confirm=page.getByTestId('button-outcall-confirm-verification'),code=page.getByTestId('input-outcall-verification-code');
+  await code.fill('x');await expect(confirm).toBeDisabled();
+  await code.fill('123456');await page.evaluate(()=>{(window as any).badReceipt=true;});
+  await confirm.click();await expect(page.getByText('Phone ownership verification could not be confirmed.')).toBeVisible();
+  await page.getByRole('button',{name:'Change number or request again'}).click();
+  await expect(phone).toBeEnabled();await phone.fill('+1 (555) 123-9876');
+  await page.evaluate(()=>{(window as any).badReceipt=false;});
+  await start.click();await code.fill('654321');await confirm.click();
+  await expect(page.getByText('Phone ownership verified.')).toBeVisible();
+  const trace=await page.evaluate(()=>(window as any).verificationRequests);
+  expect(trace.at(-1)).toEqual({phone:'+15551239876',code:'654321',stage:'confirm'});
+});
+
+test('390px OutCall rejects a wrong schedule receipt and retains one exact retry key',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await mount(page,'schedules');
+ const submit=page.getByTestId('button-outcall-schedule');
+ await page.evaluate(()=>{(window as any).badScheduleReceipt=true;});
+ await submit.click();
+ await expect(page.getByRole('alert')).toContainText('The exact callback receipt could not be confirmed.');
+ await expect(submit).toContainText('Retry same call request');
+ await expect(page.getByLabel('Rescue profile for callback')).toBeDisabled();
+ expect(await page.evaluate(()=>(window as any).scheduleKeys.length)).toBe(1);
+ await page.evaluate(()=>{(window as any).badScheduleReceipt=false;});
+ await submit.click();
+ await expect(page.getByText('Durable call request scheduled.')).toBeVisible();
+ const trace=await page.evaluate(()=>({keys:(window as any).scheduleKeys,reviews:(window as any).scheduleReviews,settings:(window as any).workspace.settings}));
+ expect(trace.keys).toHaveLength(2);expect(trace.keys[0]).toBe(trace.keys[1]);
+ expect(trace.reviews).toEqual(Array(2).fill({masked:trace.settings.phoneMasked,verifiedAt:trace.settings.phoneVerifiedAt}));
+});
+
+test('390px checks the original callback read-only after response loss and provider/phone change',async({page})=>{
+ await page.clock.install();await page.setViewportSize({width:390,height:844});await mount(page,'schedules');
+ await page.evaluate(()=>{(window as any).failSchedule='transport';});
+ await page.getByTestId('button-outcall-schedule').click();
+ await expect(page.getByRole('alert')).toContainText('Response lost');
+ await page.evaluate(()=>{const f=window as any;f.workspace.provider.ready=false;f.workspace.settings.phoneVerifiedAt=new Date(Date.now()+1000).toISOString();f.workspace.settings.phoneMasked='+12••••9999';f.statusMissing=true;});
+ await page.clock.runFor(16_000);
+ await expect(page.getByText('The original verified account or mobile changed.',{exact:false})).toBeVisible();
+ await expect(page.getByTestId('button-outcall-schedule')).toBeDisabled();
+ await page.getByTestId('button-outcall-check-original').click();
+ await expect(page.getByRole('alert')).toContainText('Original request not found yet');
+ await expect(page.getByTestId('button-outcall-check-original')).toBeVisible();
+ await page.evaluate(()=>{(window as any).statusMissing=false;});
+ await page.getByTestId('button-outcall-check-original').click();
+ await expect(page.getByText('Original callback request confirmed.',{exact:false})).toBeVisible();
+ const observed=await page.evaluate(()=>{const f=window as any;return {writes:f.scheduleKeys,reads:f.statusReads};});
+ expect(observed.writes).toHaveLength(1);expect(observed.reads).toEqual([observed.writes[0],observed.writes[0]]);
+});
+
+test('390px original callback survives navigation and is checked without another POST',async({page})=>{
+ await page.setViewportSize({width:390,height:844}); await mount(page,'schedules');
+ await page.evaluate(()=>{(window as any).failSchedule='transport';});
+ await page.getByTestId('button-outcall-schedule').click();
+ await expect(page.getByRole('alert')).toContainText('Response lost');
+ const original=await page.evaluate(()=>{const f=window as any;return {receipt:f.originalReceipt,key:f.scheduleKeys[0],settings:f.workspace.settings};});
+ await expect(page.getByTestId('button-outcall-check-original')).toBeVisible();
+ // Same-origin full navigation rebuilds the actual component and resets the
+ // synthetic API; only sessionStorage retains the pending intent.
+ await mount(page,'schedules');
+ await page.evaluate(original=>{const f=window as any;f.originalReceipt=original.receipt;f.workspace.settings=original.settings;},original);
+ await expect(page.getByTestId('button-outcall-check-original')).toBeVisible();
+ await expect(page.getByLabel('Rescue profile for callback')).toBeDisabled();
+ await page.getByTestId('button-outcall-check-original').click();
+ await expect(page.getByText('Original callback request confirmed.',{exact:false})).toBeVisible();
+ const trace=await page.evaluate(()=>{const f=window as any;return {writes:f.scheduleKeys,reads:f.statusReads,markers:Object.keys(sessionStorage).filter(k=>k.startsWith('operatoros:outcall:uncertain:v1:'))};});
+ expect(trace.writes).toHaveLength(0);expect(trace.reads).toEqual([original.key]);expect(trace.markers).toHaveLength(0);
+});
+
+test('390px blocked session storage stops callback before creating a provider request',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'schedules');
+ await page.evaluate(()=>{Storage.prototype.setItem=function(){throw new Error('Storage blocked');};});
+ await page.getByTestId('button-outcall-schedule').click();
+ await expect(page.getByRole('alert')).toContainText('No new call was requested.');
+ await expect(page.getByTestId('button-outcall-schedule')).toBeDisabled();
+ expect(await page.evaluate(()=>(window as any).scheduleKeys)).toHaveLength(0);
 });

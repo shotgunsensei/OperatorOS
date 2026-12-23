@@ -43,6 +43,7 @@ import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-token
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import TorqueShedNativeAuthorizePanel from './TorqueShedNativeAuthorizePanel';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
+import { newPurchaseIntent, readPurchaseIntent, matchesPurchaseQuote, exactCheckoutPurchase, exactPurchaseStatus, type TorquePurchaseIntent } from './torqueshed-exact-purchase';
 import {
   TORQUESHED_NAVIGATION,
   TORQUESHED_THEME,
@@ -487,7 +488,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       {route.area === 'live' && <TorqueShedLiveBayPanel vehicles={vehicles} builds={builds} diagnostics={diagnostics} initialBayId={route.recordId} canWrite={canWriteModule} />}
       {route.kind === 'profile' && <TorqueProfilePanel email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
       {route.area === 'tools' && route.kind !== 'profile' && <TorqueShedUtilityPanel diagnostics={diagnostics} routeKind={route.kind as 'activity' | 'search' | 'exports' | 'settings'} canWrite={canWriteModule} />}
-      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} />}
+      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} />}
 
       {route.area === 'dashboard' && (
         <section data-testid="torqueshed-dashboard" style={{ display: 'grid', gap: space.lg }}>
@@ -1364,20 +1365,27 @@ function TorqueCreditBalanceChip({ href }: { href: string }) {
   );
 }
 
-function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean }) {
+function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean; creditScope:string }) {
   const searchParams = useSearchParams();
   const requestedDiagnostic = searchParams.get('diagnostic') ?? '';
+  const requestedPurchase = searchParams.get('purchase') ?? '';
   // Null means the ordinary first choice; an explicit empty choice must stay empty.
   const [diagnosticChoice, setSelectedDiagnosticId] = useState<string | null>(requestedDiagnostic || null);
-  const selectedDiagnosticId = diagnosticChoice ?? diagnostics[0]?.id ?? '';
+  const [intent, setIntent] = useState<TorquePurchaseIntent|null>(null);
+  const intentRef=useRef<TorquePurchaseIntent|null>(null);
+  const storageKey=`torqueshed:checkout-intent:${creditScope}`;
+  const [storageReady,setStorageReady]=useState(false);
+  const [storageError,setStorageError]=useState('');
+  const selectedDiagnosticId = intent?.diagnosticSessionId ?? diagnosticChoice ?? diagnostics[0]?.id ?? '';
   const [status, setStatus] = useState<TorqueAssistStatus | null>(null);
   const [ledger, setLedger] = useState<TorqueCreditLedger | null>(null);
   const [creditLoadFinished, setCreditLoadFinished] = useState(false);
   const creditRead = useRef(0);
   const mounted = useRef(false);
   const [purchaseStatus, setPurchaseStatus] = useState<TorqueTokenPurchaseStatus | null>(null);
-  const [purchaseReference, setPurchaseReference] = useState(searchParams.get('purchase') ?? '');
-  const [purchaseKeys, setPurchaseKeys] = useState<Record<string, string>>({});
+  const [purchaseReference, setPurchaseReference] = useState(requestedPurchase);
+  const statusRead=useRef(0);
+  const purchaseInFlight=useRef(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState<TorqueErrorPresentation | null>(null);
   const [notice, setNotice] = useState('');
@@ -1403,25 +1411,83 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
     void load();
     return () => { mounted.current = false; creditRead.current++; };
   }, [load]);
+  const rememberIntent = useCallback((next:TorquePurchaseIntent|null):boolean => {
+    try {
+      if(next)window.sessionStorage.setItem(storageKey,JSON.stringify(next));
+      else window.sessionStorage.removeItem(storageKey);
+      intentRef.current=next;
+      setIntent(next);
+      setStorageError('');
+      return true;
+    } catch {
+      setStorageError('The checkout reference could not be saved in this browser. Check the existing purchase before starting another.');
+      return false;
+    }
+  },[storageKey]);
+
+  useEffect(()=>{
+    try {
+      const existing=readPurchaseIntent(window.sessionStorage.getItem(storageKey));
+      intentRef.current=existing;
+      setIntent(existing);
+      if(existing?.purchaseId)setPurchaseReference(existing.purchaseId);
+      else {
+        // The canonical module rewrite can hydrate the router query after the
+        // initial render. Resolve the actual browser return reference before
+        // enabling checkout or starting exact status verification.
+        const browserPurchase=new URLSearchParams(window.location.search).get('purchase') ?? '';
+        if(browserPurchase || requestedPurchase)setPurchaseReference(browserPurchase || requestedPurchase);
+      }
+      // Preserve the exact return ID for a saved but not yet bound checkout.
+      // The scoped server receipt must match the original request key before binding.
+      setStorageReady(true);
+    } catch {
+      setStorageError('The saved checkout reference could not be read. Check purchase history or contact support before starting another checkout.');
+    }
+  },[storageKey,requestedPurchase]);
+
   const refreshPurchaseStatus = useCallback(async (purchaseId = purchaseReference) => {
-    if (!purchaseId) return null;
+    if (!purchaseId || !mounted.current) return null;
+    const active=intentRef.current;
+    if(active?.purchaseId && active.purchaseId!==purchaseId)return null;
+    const read=++statusRead.current;
     try {
       const next = await moduleShellApi.torqueshed.getTorqueTokenPurchaseStatus(purchaseId);
+      if(!mounted.current||read!==statusRead.current)return null;
+      const current=intentRef.current;
+      if(!exactPurchaseStatus(purchaseId,next,current)) {
+        setNotice('The exact checkout status could not be verified. No credit or payment outcome is confirmed.');
+        return null;
+      }
+      if(current && !current.purchaseId && !next.terminal){
+        const bound={...current,purchaseId};
+        if(!rememberIntent(bound)){
+          // The persisted unbound request remains valid for exact read-only
+          // recovery. In-memory identity blocks another purchase meanwhile.
+          intentRef.current=bound;
+          setIntent(bound);
+        }
+      }
       setPurchaseStatus(next);
       setPurchaseReference(purchaseId);
-      if (next.state === 'credited' && next.credited) {
-        setNotice(`Credits added. Your available balance is ${next.balance.toLocaleString()} units.`);
-        await load();
+      if(next.terminal && current){
+        if(!rememberIntent(null))return null;
+        setSelectedDiagnosticId(current.diagnosticSessionId);
       }
+      if (next.state === 'credited' && next.credited) {
+        setNotice('Credits added. Refreshing the authoritative available balance.');
+        await load();
+      } else setNotice(['creating_checkout','checkout_open','payment_pending'].includes(next.state)
+        ? 'Verifying payment. Returning from checkout does not add credits by itself.' : purchaseMessage(next));
       return next;
     } catch (next) {
-      setError(translateTorqueShedError(next));
+      if(mounted.current&&read===statusRead.current)setError(translateTorqueShedError(next));
       return null;
     }
-  }, [load, purchaseReference]);
+  }, [load, purchaseReference, rememberIntent]);
 
   useEffect(() => {
-    if (!/^[0-9a-f-]{36}$/iu.test(purchaseReference)) return;
+    if(!storageReady || !/^[0-9a-f-]{36}$/iu.test(purchaseReference))return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
@@ -1437,41 +1503,68 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
       stopped = true;
       if (timer) clearTimeout(timer);
     };
-  }, [purchaseReference, refreshPurchaseStatus]);
+  }, [purchaseReference, refreshPurchaseStatus, storageReady]);
+
+  const returnLocked=Boolean(purchaseReference && (!purchaseStatus || purchaseStatus.purchaseId!==purchaseReference || !purchaseStatus.terminal));
+  const activeQuote=intent&&status?.packages.find(item=>item.key===intent.packageKey);
+  const canResume=Boolean(intent&&activeQuote&&status?.purchaseReadiness.ready&&matchesPurchaseQuote(intent,intent.diagnosticSessionId,activeQuote,status.purchaseReadiness));
 
   async function purchase(packageKey: string) {
-    if (!canWrite || busy || !creditLoadFinished || !ledger || !status?.purchaseReadiness.ready || !diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId)) return;
-    const purchaseKey = purchaseKeys[packageKey] || key(`token-purchase:${packageKey}`);
-    setPurchaseKeys((current) => ({ ...current, [packageKey]: purchaseKey }));
+    if (!canWrite || purchaseInFlight.current || busy || !storageReady || storageError || !creditLoadFinished || !ledger ||
+      !status?.purchaseReadiness.ready || !diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId)) return;
+    const quote=status.packages.find(item=>item.key===packageKey);
+    if(!quote)return;
+    const current=intentRef.current;
+    if(current?!matchesPurchaseQuote(current,selectedDiagnosticId,quote,status.purchaseReadiness):returnLocked)return;
+    const nextIntent=current??newPurchaseIntent(selectedDiagnosticId,quote,status.purchaseReadiness,key(`token-purchase:${packageKey}`));
+    if(!nextIntent||!rememberIntent(nextIntent)){
+      setNotice('The exact checkout quote could not be saved. No new checkout was requested.');
+      return;
+    }
+    purchaseInFlight.current=true;
     setBusy(packageKey);
     setError(null);
     setNotice('');
+    if(!current){statusRead.current++;setPurchaseStatus(null);setPurchaseReference('');}
     try {
       const next = await moduleShellApi.torqueshed.purchaseTorqueTokens(
-        { diagnosticSessionId: selectedDiagnosticId, packageKey },
-        purchaseKey,
+        { diagnosticSessionId: nextIntent.diagnosticSessionId, packageKey:nextIntent.packageKey },
+        nextIntent.key,
       );
+      if(!mounted.current || intentRef.current?.key!==nextIntent.key)return;
+      if(!exactCheckoutPurchase(nextIntent,next.purchase)){
+        setNotice('The exact checkout response could not be verified. Retry only this original request.');
+        return;
+      }
+      const purchaseId=String(next.purchase.id);
+      const boundIntent={...nextIntent,purchaseId};
+      if(!rememberIntent(boundIntent)){
+        // Preserve the exact receipt in memory for read-only status even when
+        // the storage write failed; the earlier persisted retry key is intact.
+        intentRef.current=boundIntent;
+        setIntent(boundIntent);
+        setPurchaseReference(purchaseId);
+        return;
+      }
+      setPurchaseReference(purchaseId);
       const checkoutUrl = next.purchase.providerCheckoutUrl;
-      if (typeof checkoutUrl === 'string' && checkoutUrl.startsWith('https://')) {
+      if (['checkout_open','checkout_created','creating_checkout'].includes(String(next.purchase.status)) &&
+        typeof checkoutUrl === 'string' && checkoutUrl.startsWith('https://')) {
         window.location.assign(checkoutUrl);
         return;
       }
-      const purchaseId = String(next.purchase.id ?? '');
-      if (purchaseId) {
-        setPurchaseReference(purchaseId);
-        await refreshPurchaseStatus(purchaseId);
-      }
-      setNotice('Checkout was created. Credits appear only after the payment service confirms payment.');
-      await load();
+      setNotice('Checkout reference recovered. Credits appear only after verified settlement.');
+      if(purchaseReference===purchaseId)await refreshPurchaseStatus(purchaseId);
     } catch (next) {
-      setError(translateTorqueShedError(next));
+      if(mounted.current)setError(translateTorqueShedError(next));
     } finally {
-      setBusy('');
+      purchaseInFlight.current=false;
+      if(mounted.current)setBusy('');
     }
   }
 
   const selectedDiagnosticExists = diagnostics.some((diagnostic) => diagnostic.id === selectedDiagnosticId);
-  const paymentsDisabled = !canWrite || Boolean(busy) || !creditLoadFinished || !ledger || !status?.purchaseReadiness.ready || !selectedDiagnosticExists;
+  const paymentsDisabled = !canWrite || Boolean(busy) || !storageReady || Boolean(storageError) || !creditLoadFinished || !ledger || !status?.purchaseReadiness.ready || !selectedDiagnosticExists || Boolean(intent) || returnLocked;
   const creditsLabel = (balance?: number) => balance?.toLocaleString() ?? (creditLoadFinished ? 'Unavailable' : 'Loading…');
   return (
     <section data-testid="torqueshed-credits-route" style={{ display: 'grid', gap: space.lg }}>
@@ -1487,6 +1580,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
         </div>
       </div>
 
+      {storageError && <p role="alert">{storageError}</p>}
       {error && (
         <div role="alert" data-error-code={error.code} style={{ ...cardStyle, borderColor: semantic.accentDanger, color: semantic.accentDanger }}>
           <strong>{error.message}</strong>
@@ -1504,6 +1598,16 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
 
       <article style={cardStyle}>
         <h2 style={{ marginTop: 0 }}>Buy diagnostic credits</h2>
+        {intent && <div role="status" style={{ ...cardStyle, marginBottom:12 }}>
+          <strong>One checkout is unresolved</strong>
+          <p>{intent.packageKey} · {intent.units.toLocaleString()} credits · {new Intl.NumberFormat(undefined,{style:'currency',currency:intent.currency.toUpperCase()}).format(intent.amountMinor/100)}. The original diagnostic, quote and request key are retained in this browser.</p>
+          <button type="button" style={button} disabled={!canWrite||Boolean(busy)||!canResume||!selectedDiagnosticExists||!ledger||!creditLoadFinished||Boolean(storageError)}
+            onClick={()=>void purchase(intent.packageKey)}>{intent.purchaseId?'Resume exact checkout':'Retry exact checkout'}</button>
+          {(intent.purchaseId || purchaseReference) && <button type="button" style={button} disabled={Boolean(busy)} onClick={()=>void refreshPurchaseStatus(intent.purchaseId ?? purchaseReference)}>Check exact purchase status</button>}
+          {!canResume && <p>Current pricing or payment mode could not be matched. Check the original status before retrying.</p>}
+        </div>}
+        {!intent && returnLocked && <div role="status"><p>Verify the returned purchase before opening another checkout.</p><button type="button" style={button} onClick={()=>void refreshPurchaseStatus()}>Check purchase status</button></div>}
+
         {status?.purchaseReadiness.ready && status.purchaseReadiness.providerMode === 'test' && (
           <p data-testid="torque-credit-test-mode" style={{ color: semantic.accentWarning }}>
             Test-mode credit packs. No real money will be charged.
@@ -1517,7 +1621,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
         )}
         <label style={label}>
           Diagnostic session
-          <select aria-label="Diagnostic session for credit purchase" aria-describedby={selectedDiagnosticId && !selectedDiagnosticExists && diagnostics.length > 0 ? 'torque-credit-diagnostic-unavailable' : undefined} value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => setSelectedDiagnosticId(event.target.value)} style={input}>
+          <select aria-label="Diagnostic session for credit purchase" disabled={Boolean(busy)||Boolean(intent)||returnLocked} aria-describedby={selectedDiagnosticId && !selectedDiagnosticExists && diagnostics.length > 0 ? 'torque-credit-diagnostic-unavailable' : undefined} value={selectedDiagnosticExists ? selectedDiagnosticId : ''} onChange={(event) => setSelectedDiagnosticId(event.target.value)} style={input}>
             <option value="">Select a diagnostic</option>
             {diagnostics.map((diagnostic) => <option key={diagnostic.id} value={diagnostic.id}>{diagnostic.title}</option>)}
           </select>
@@ -1546,7 +1650,7 @@ function TorqueCreditsPanel({ diagnostics, canWrite }: { diagnostics: TorqueShed
         <article style={cardStyle}>
           <h2 style={{ marginTop: 0 }}>Recent purchases</h2>
           {ledger?.purchases.slice(0, 10).map((item) => (
-            <div key={item.id} className="ts28-row"><div><strong>{status?.packages.find((tokenPackage) => tokenPackage.key === item.packageKey)?.name ?? 'Diagnostic credit package'}</strong><small>{new Date(String(item.createdAt)).toLocaleString()}</small><details><summary>Technical details</summary><code>{String(item.packageKey)}</code></details></div><button type="button" style={{ ...button, minHeight: 34, padding: '6px 9px' }} onClick={() => void refreshPurchaseStatus(String(item.id))}>{String(item.status).replaceAll('_', ' ')}</button></div>
+            <div key={item.id} className="ts28-row"><div><strong>{status?.packages.find((tokenPackage) => tokenPackage.key === item.packageKey)?.name ?? 'Diagnostic credit package'}</strong><small>{new Date(String(item.createdAt)).toLocaleString()}</small><details><summary>Technical details</summary><code>{String(item.packageKey)}</code></details></div><button type="button" style={{ ...button, minHeight: 34, padding: '6px 9px' }} disabled={Boolean(intent)||Boolean(busy)||returnLocked} onClick={() => void refreshPurchaseStatus(String(item.id))}>{String(item.status).replaceAll('_', ' ')}</button></div>
           ))}
           {!ledger && <p role="status" style={{ color: semantic.textMuted }}>{creditLoadFinished ? 'Purchase history is unavailable.' : 'Loading purchase history…'}</p>}
           {ledger && !ledger.purchases.length && <p style={{ color: semantic.textMuted }}>No credit purchases yet.</p>}

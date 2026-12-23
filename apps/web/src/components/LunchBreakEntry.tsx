@@ -1,10 +1,12 @@
 import { ArrowUpRight } from 'lucide-react';
 import AppLogo from './AppLogo';
+import ShadowDucksDiscovery from './ShadowDucksDiscovery';
 import { LUNCH_BREAK_PATH } from '../../../../packages/modules/lunch-break.js';
 
 /** Public navigation entry, deliberately outside billing/tenant module records. */
 export default function LunchBreakEntry() {
   return (
+    <section aria-label="Lunch Break discovery" style={{display:'grid',gap:10,marginBottom:24}}>
     <a
       href={LUNCH_BREAK_PATH}
       data-testid="lunch-break-entry"
@@ -14,7 +16,7 @@ export default function LunchBreakEntry() {
         flexWrap: 'wrap',
         gap: 12,
         padding: '18px 20px',
-        margin: '0 0 24px',
+        margin: 0,
         border: '1px solid #384a30',
         borderRadius: 12,
         background: '#182219',
@@ -33,5 +35,7 @@ export default function LunchBreakEntry() {
       <span style={{ fontSize: 12, color: '#d5f984' }}>Free hub</span>
       <ArrowUpRight size={19} aria-hidden="true" />
     </a>
+    <ShadowDucksDiscovery/>
+    </section>
   );
 }

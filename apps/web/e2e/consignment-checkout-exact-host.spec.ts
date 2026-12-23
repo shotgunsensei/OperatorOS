@@ -189,7 +189,7 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
       await expect(checkoutTag).toBeFocused();
     }
     await expect(checkout.getByText('Listed item proceeds:', { exact: false })).toContainText('$31.01');
-    // Reopen the desk before tender. Re-adding exact existing holds must not renew them.
+    // Reopen the desk before tender. Restoring the exact saved unpaid basket must not renew holds or restore tender.
     const beforeHolds = JSON.parse((await api('GET', operationsPath)).body).records as Array<InventoryRecord & {data:{holdUntil:string}}>;
     const snapshot = beforeHolds.filter(row=>[dishId,vaseId].includes(row.id)).map(row=>[row.id,row.version,row.data.holdUntil]).sort();
     expect(snapshot).toHaveLength(2);
@@ -200,24 +200,40 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     page.on('request',countRecoveryWrites);
     await page.reload();
     await page.getByRole('button',{name:'Checkout',exact:true}).click();
-    await scanner.getByText('My active holds (2)',{exact:true}).click();
-    const myHolds=scanner.getByRole('region',{name:'My active checkout holds'});
+    const restore=checkout.getByRole('region',{name:'Restore unpaid basket'});
+    await expect(restore.getByText('Original unpaid basket · 2 held item(s)')).toBeVisible();
+    await expect(restore.getByText(/No tender or payment approval will be restored/)).toBeVisible();
+    await expect(scanner).toHaveCount(0);
+    await expect(restore.getByRole('listitem').filter({hasText:'Dish'})).toContainText(skuA);
+    await expect(restore.getByRole('listitem').filter({hasText:'Vase'})).toContainText(skuB);
+    await restore.getByRole('button',{name:'Restore exact held basket'}).click();
+    await expect(restore).toHaveCount(0);
+    await expect(scanner).toBeVisible();
     for(const title of ['Dish','Vase']){
-      await myHolds.getByRole('button',{name:new RegExp('^Review held '+title)}).click();
-      await scanner.getByRole('button',{name:'Add held scanned item',exact:true}).click();
       await expect(checkout.getByRole('button',{name:'Remove '+title+' from basket'})).toBeVisible();
     }
+    await expect(checkout.getByRole('combobox',{name:'Already accepted tender'})).toHaveValue('');
+    await expect(checkout.getByRole('textbox',{name:'External receipt or unique cash drawer reference'})).toHaveValue('');
+    await expect(checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'})).toHaveValue('');
+    await expect(checkout.getByRole('checkbox',{name:/verified every held item/})).not.toBeChecked();
     await expect(checkout.getByText('Listed item proceeds:',{exact:false})).toContainText('$31.01');
     const afterHolds = JSON.parse((await api('GET', operationsPath)).body).records as typeof beforeHolds;
     expect(afterHolds.filter(row=>[dishId,vaseId].includes(row.id)).map(row=>[row.id,row.version,row.data.holdUntil]).sort()).toEqual(snapshot);
     page.off('request',countRecoveryWrites);
     expect(recoveryWrites).toBe(0);
-    // Returning to Checkout remounts the drawer. Wait for the restored shift ID
-    // before editing its quote-bound form so attestation does not target the loading form.
+    // Returning to Checkout remounts the drawer. Open its read-only details
+    // and verify the exact existing float before editing the quote-bound form.
+    // No tender is restored, so the cash-specific link is not rendered until
+    // the cashier explicitly selects Cash.
+    const restoredDrawer=checkout.getByRole('form',{name:'Blind close cash shift'});
+    if(!(await restoredDrawer.isVisible()))await checkout.getByText('My cash drawer shift',{exact:true}).click();
+    await expect(restoredDrawer.getByText(/Opening float \$10\.00/)).toBeVisible();
     const linkToDrawer=checkout.getByRole('checkbox',{name:/Link this already accepted cash/});
-    await expect(linkToDrawer).toBeVisible();
+    await expect(linkToDrawer).toHaveCount(0);
     const tenderMethod=checkout.getByRole('combobox', { name: 'Already accepted tender' });
     await tenderMethod.selectOption('cash');
+    await expect(linkToDrawer).toBeVisible();
+    await expect(linkToDrawer).not.toBeChecked();
     await checkout.getByRole('textbox', { name: 'External receipt or unique cash drawer reference' }).fill(reference);
     await checkout.getByRole('textbox', { name: 'Tax charged externally (USD)' }).fill('1.25');
     await checkout.getByRole('textbox', { name: 'Full tender already accepted (USD)' }).fill('32.26');
@@ -226,6 +242,7 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await expect(tenderMethod).toHaveValue('cash');
     let savedReceipt: InventoryRecord | undefined;
     let checkoutWrites=0;
+    let browserResponseLost=false;
     const exactCheckout=appOrigin+operationsPath;
     const recoveryPath=exactCheckout+'/checkout-recovery';
     await page.route(exactCheckout,async route=>{
@@ -240,13 +257,17 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
       expect(posted.status(),await posted.text()).toBe(201);
       savedReceipt=await posted.json() as InventoryRecord;
       await route.abort('failed');
+      browserResponseLost=true;
     });
     await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
     const recovery=checkout.getByRole('region',{name:'Recover unconfirmed checkout'});
     await expect(recovery.getByText(/Do not take another tender/)).toBeVisible();
     await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
     await expect(scanner).toHaveCount(0);
-    expect(savedReceipt?.id).toBeTruthy();
+    // The recovery screen is visible immediately after the durable marker is
+    // saved, before the deliberately withheld network response necessarily ends.
+    await expect.poll(()=>browserResponseLost && !!savedReceipt?.id,{timeout:30_000}).toBe(true);
+    expect(checkoutWrites).toBe(1);
     const created=savedReceipt!;
     const [checked]=await Promise.all([
       page.waitForResponse(res=>res.url()===recoveryPath&&res.request().method()==='POST'),

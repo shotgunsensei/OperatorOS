@@ -19,6 +19,8 @@ import {
   protect,
   unprotect,
 } from '../lib/outcall.js';
+import {outCallOwnedIdentity,outCallOwnedReceipt,outCallRequestLookupKey} from '../lib/outcall-owned-receipt.js';
+import {parseOutCallReviewedPhone,outCallReviewedPhoneMatches} from '../lib/outcall-reviewed-phone.js';
 import {
   OutCallProviderError,
   confirmOutCallPhoneVerification,
@@ -558,7 +560,9 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     const moduleId = await outcallModuleId();
     const [settings, profiles, triggers, calls, usage] = await Promise.all([
       db.execute(sql`
-        SELECT tenant_id,user_id,phone_masked,phone_verified_at,timezone,privacy_mode,
+        SELECT tenant_id,user_id,phone_masked,
+          to_char((phone_verified_at AT TIME ZONE current_setting('TimeZone')) AT TIME ZONE 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS phone_verified_at,timezone,privacy_mode,
           disclaimer_accepted_at,onboarding_step,created_at,updated_at
         FROM outcall_settings WHERE tenant_id=${tenantId} AND user_id=${userId} LIMIT 1
       `),
@@ -584,7 +588,8 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     ]);
     const provider = await outCallReadyState();
     return {
-      settings: settings.rows[0] ? camel(settings.rows[0] as Row) : null,
+      settings: settings.rows[0] && outCallOwnedIdentity(settings.rows[0] as Row,{tenantId,userId})
+        ? {...camel(settings.rows[0] as Row),...outCallOwnedIdentity(settings.rows[0] as Row,{tenantId,userId})} : null,
       profiles: profiles.rows.map(row => camel(row as Row)),
       triggers: triggers.rows.map(row => camel(row as Row)),
       calls: calls.rows.slice(0, 100).map(row => camel(row as Row)),
@@ -623,6 +628,24 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       ORDER BY created_at DESC,id DESC LIMIT 101
     `);
     return { calls: rows.rows.slice(0, 100).map(row => camel(row as Row)), hasMore: rows.rows.length > 100 };
+  });
+
+  // A read-only lookup recovers an already accepted web request even when
+  // the verified phone or provider readiness changed after the request.
+  app.get('/v1/modules/outcall/calls/by-request-key', { preHandler: readGuards }, async (request, reply) => {
+    const {tenantId,userId}=context(request);
+    const key=outCallRequestLookupKey((request.query as {key?:unknown}).key);
+    reply.header('Cache-Control','no-store');
+    if(!key)return reply.code(400).send({error:'A valid original request key is required',code:'OUTCALL_REQUEST_KEY_INVALID'});
+    const result=await db.execute(sql`
+      SELECT id,tenant_id,user_id,profile_id,destination_masked,source,status,provider,idempotency_key,
+        scheduled_at,started_at,completed_at,canceled_at,failure_code,created_at,updated_at
+      FROM outcall_call_requests
+      WHERE tenant_id=${tenantId} AND user_id=${userId} AND idempotency_key=${key} AND source='web' LIMIT 1
+    `);
+    const call=result.rows[0]?outCallOwnedReceipt(result.rows[0] as Row,{tenantId,userId}):null;
+    if(!call)return reply.code(404).send({error:'Original callback not found',code:'OUTCALL_CALL_NOT_FOUND'});
+    return {call,replayed:true};
   });
 
   app.get('/v1/modules/outcall/calls/:id', { preHandler: readGuards }, async (request, reply) => {
@@ -778,6 +801,8 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
   app.post('/v1/modules/outcall/calls', { preHandler: writeGuards }, async (request, reply) => {
     try {
       const identity = parseScheduleIdentity(request.body);
+      const reviewedPhone=parseOutCallReviewedPhone(request.body);
+      if(reviewedPhone.kind==='invalid')return reply.code(400).send({error:'Review the verified mobile again before requesting a callback.',code:'OUTCALL_PHONE_REVIEW_INVALID'});
       const { tenantId, userId } = context(request);
       const existing = await db.execute(sql`
         SELECT * FROM outcall_call_requests
@@ -786,11 +811,14 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       if (existing.rows[0]) {
         const prior = existing.rows[0] as Row;
         const runAt = (request.body as { runAt?: unknown }).runAt;
-        if (String(prior.profile_id) !== identity.profileId
+        if (prior.source!=='web'||String(prior.profile_id) !== identity.profileId
+          || (reviewedPhone.kind==='reviewed'&&String(prior.destination_masked)!==reviewedPhone.phoneMasked)
           || (runAt != null && new Date(String(runAt)).getTime() !== new Date(prior.scheduled_at).getTime())) {
           return reply.code(409).send({ error: 'This request key belongs to a different call', code: 'OUTCALL_IDEMPOTENCY_CONFLICT' });
         }
-        return { call: camel(prior), replayed: true };
+        const call=outCallOwnedReceipt(prior,{tenantId,userId});
+        if(!call)throw new Error('OutCall persisted request identity mismatch');
+        return { call, replayed: true };
       }
       const input = parseSchedule(request.body);
       const provider = await outCallReadyState();
@@ -803,12 +831,16 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       const moduleId = await outcallModuleId();
       const result = await db.transaction(async (tx) => {
         const settings = await tx.execute(sql`
-          SELECT phone_ciphertext,phone_fingerprint,phone_masked,phone_verified_at,disclaimer_accepted_at
+          SELECT phone_ciphertext,phone_fingerprint,phone_masked,
+            to_char((phone_verified_at AT TIME ZONE current_setting('TimeZone')) AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS phone_verified_at,disclaimer_accepted_at
           FROM outcall_settings WHERE tenant_id=${tenantId} AND user_id=${userId} FOR UPDATE
         `);
         const current = settings.rows[0] as Row | undefined;
         if (!current?.disclaimer_accepted_at) return { state: 'disclaimer' as const };
         if (!current?.phone_verified_at) return { state: 'phone' as const };
+        if(!outCallReviewedPhoneMatches(reviewedPhone,current.phone_masked,current.phone_verified_at))
+          return {state:'phone-changed' as const};
         const profile = await tx.execute(sql`
           SELECT id FROM outcall_profiles
           WHERE tenant_id=${tenantId} AND user_id=${userId} AND id=${input.profileId}
@@ -837,7 +869,8 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
           `);
           row = existing.rows[0] as Row;
         }
-        if (duplicate && (String(row.profile_id) !== input.profileId
+        if (duplicate && (row.source!=='web'||String(row.profile_id) !== input.profileId
+          || (reviewedPhone.kind==='reviewed'&&(String(row.destination_masked)!==reviewedPhone.phoneMasked||String(row.destination_fingerprint)!==String(current.phone_fingerprint)))
           || ((request.body as { runAt?: unknown }).runAt != null && new Date(row.scheduled_at).getTime() !== input.runAt.getTime()))) {
           return { state: 'conflict' as const };
         }
@@ -857,10 +890,13 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       });
       if (result.state === 'disclaimer') return reply.code(409).send({ error: 'Accept the safety disclaimer first', code: 'OUTCALL_DISCLAIMER_REQUIRED' });
       if (result.state === 'phone') return reply.code(409).send({ error: 'Verify your own mobile number first', code: 'OUTCALL_PHONE_REQUIRED' });
+      if(result.state==='phone-changed')return reply.code(409).send({error:'The verified mobile changed. Review the original callback request before scheduling again.',code:'OUTCALL_PHONE_REVIEW_CHANGED'});
       if (result.state === 'profile') return reply.code(404).send({ error: 'Rescue profile not found', code: 'OUTCALL_PROFILE_NOT_FOUND' });
       if (result.state === 'conflict') return reply.code(409).send({ error: 'This request key belongs to a different call', code: 'OUTCALL_IDEMPOTENCY_CONFLICT' });
       await activity(request, 'outcall_call', String(result.row.id), 'call.scheduled', 'Verified-self OutCall request scheduled.');
-      return reply.code(result.duplicate ? 200 : 201).send({ call: camel(result.row), replayed: result.duplicate });
+      const call=outCallOwnedReceipt(result.row,{tenantId,userId});
+      if(!call)throw new Error('OutCall persisted request identity mismatch');
+      return reply.code(result.duplicate ? 200 : 201).send({ call, replayed: result.duplicate });
     } catch (error) {
       if (validation(reply, error) || providerFailure(reply,error)) return;
       throw error;

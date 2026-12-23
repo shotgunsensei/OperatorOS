@@ -88,7 +88,7 @@ import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
 import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
-import { propertyContract } from '../lib/industry/property.js';
+import { propertyContract,propertyReviewRequiresManager } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
 import {enforcePetRoomCapacity} from '../lib/industry/pet-room-capacity.js';
 import {enforcePetVisitSchedule} from '../lib/industry/pet-visit-schedule.js';
@@ -784,6 +784,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }
           const conflict = () => new IndustryError(409, 'INDUSTRY_VERSION_CONFLICT', 'Someone changed this record. Reload before retrying.');
           if (current.version !== input.expectedVersion) throw conflict();
+          if(slug==='hoa-property-management'&&propertyReviewRequiresManager(kind,current.status)&&!hasManagerAccess(request))
+            throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can decide or revise maintenance acceptance.');
+          if(slug==='hoa-property-management'&&kind==='maintenance'&&current.status==='accepted'&&input.title!==undefined&&input.title!==current.title)
+            throw badState('Accepted work details cannot be altered.');
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');

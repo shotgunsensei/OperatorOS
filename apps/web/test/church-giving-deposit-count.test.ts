@@ -33,7 +33,7 @@ test('numbered funds compare exact rows and catch offsetting differences without
  const first=[{source:'0.09',reviewed:'0.10'},{source:'0.11',reviewed:'0.10'}];
  assert.deepEqual(churchGivingFundComparison(20,first),{status:'different',variance:[1,-1]});
  assert.deepEqual(churchGivingFundComparison(20,[{source:'0.20',reviewed:'0.20'}]),{status:'matched',variance:[0]});
- assert.deepEqual(churchGivingFundComparison(19,first),{status:'allocation-mismatch'});
+ assert.deepEqual(churchGivingFundComparison(19,first),{status:'allocation-mismatch',variance:[1,-1],designated:19,sourceTotal:20,reviewedTotal:20});
  assert.deepEqual(churchGivingFundComparison(20,[{source:'0.20',reviewed:''}]),{status:'invalid'});
  assert.deepEqual(churchGivingFundComparison(0,Array(7).fill({source:'0',reviewed:'0'})),{status:'invalid'});
 });
@@ -51,4 +51,18 @@ test('unofficial giving handoff distinguishes missing review and preserves offse
  assert.match(result,/Cash comparison: \$0\.01 above source/);
  assert.match(result,/Fund 1: \$0\.02 below source/);
  assert.match(result,/Open discrepancy/);
+});
+
+test('valid but independently short fund allocations report exact row and subtotal discrepancies',()=>{
+ const funds=churchGivingFundComparison(20,[{source:'0.09',reviewed:'0.10'},{source:'0.11',reviewed:'0.09'}]);
+ assert.deepEqual(funds,{status:'allocation-mismatch',variance:[1,-2],designated:20,sourceTotal:20,reviewedTotal:19});
+ if(funds.status!=='allocation-mismatch')throw new Error('expected present discrepancy');
+ const handoff=churchGivingHandoff({allocated:30,counted:30,funds});
+ assert.match(handoff,/Source fund subtotal: \$0\.20 \(matches designated total\)/);
+ assert.match(handoff,/Independently reviewed fund subtotal: \$0\.19 \(\$0\.01 below designated total\)/);
+ assert.match(handoff,/Fund 2: \$0\.02 below source/);
+ assert.match(handoff,/Open discrepancy/);
+ const sameWrong=churchGivingFundComparison(20,[{source:'0.19',reviewed:'0.19'}]);
+ assert.deepEqual(sameWrong,{status:'allocation-mismatch',variance:[0],designated:20,sourceTotal:19,reviewedTotal:19});
+ assert.equal(churchGivingFundComparison(0,Array(2).fill({source:'9999999.99',reviewed:'9999999.99'})).status,'invalid');
 });

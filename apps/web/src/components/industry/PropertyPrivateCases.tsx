@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
+import {exactPrivateReport,exactPrivateFollowup,exactPrivateReview} from './property-private-exact-receipts';
 import PropertyOperations from './PropertyOperations';
 import PropertyVendorWork from './PropertyVendorWork';
 import PropertyVendorOffersEntry from './PropertyVendorOffersEntry';
@@ -71,7 +72,9 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,method=
     };
     throw new CaseError(res.status,messages[res.status]??fallback);
   }
-  return await res.json() as T;
+  const payload=await res.json() as T;
+  if(getActiveTenantId()!==tenantId)throw new CaseError(403,'Organization changed. Open the correct workspace.');
+  return payload;
 }
 
 /** Mount only on scoped HOA surfaces; no role authority is derived in the browser. */
@@ -155,6 +158,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       try {
         const saved=await request<Receipt>(tenantId,reference(draft.id),signal,'PUT',{unitId:draft.unitId,description:draft.description});
         if(signal.aborted)return;
+        if(!exactPrivateReport(saved,draft.id))throw new Error('The exact private report receipt could not be verified.');
         unresolved.current=null;setRetryReady(false);residentForm.current?.reset();
         setOverview(current=>({...current,reports:[saved,...(current?.reports??[]).filter(row=>row.id!==saved.id)].slice(0,100)}));
         setReceiptStatus('all');
@@ -263,6 +267,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       try{
         const saved=await request<Followup>(tenantId,threadPath(caseId)+reference(draft.id),signal,'PUT',{note:draft.note});
         if(signal.aborted)return;
+        if(!exactPrivateFollowup(saved,draft.id,draft.note))throw new Error('The exact follow-up receipt could not be verified.');
         pendingFollowup.current=null;setRetryFollowup(false);followupForm.current?.reset();
         setThread(current=>current?.caseId===caseId?{caseId,notes:[...current.notes.filter(row=>row.id!==saved.id),saved]}:current);
         setAnnouncement('Follow-up received.');
@@ -284,6 +289,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     setSelected(null);setThread(null);setReviewStatus('under_review');setThreadConfirmed(false);setReturnConfirmed(false);
     void run(async signal=>{
       const detail=await request<Review>(tenantId,reference(id)+'/review',signal);
+      if(signal.aborted)return;
+      if(!exactPrivateReview(detail,id))throw new CaseError(409,'The returned private report did not match the selected review. Reopen the assigned report.');
       if(followups)await readThread(id,signal,detail.status!=='closed');
       if(!signal.aborted)setSelected(detail);
     });

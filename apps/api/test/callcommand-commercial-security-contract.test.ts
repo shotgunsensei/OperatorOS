@@ -66,11 +66,11 @@ test('transfer verification code is ephemeral and only an approved provider resu
   assert.match(check, /const approved = provider\.status === 'approved' && provider\.ok/);
   assert.match(
     check,
-    /if \(approved\) \{[\s\S]*?UPDATE callcommand_transfer_targets SET verified_at=NOW\(\),updated_at=NOW\(\)[\s\S]*?WHERE tenant_id=\$\{tenant\(request\)\} AND id=\$\{targetId\} AND status='active'/,
+    /if \(approved\) \{[\s\S]*?UPDATE callcommand_transfer_targets SET verified_at=clock_timestamp\(\),updated_at=NOW\(\)[\s\S]*?WHERE tenant_id=\$\{tenant\(request\)\} AND id=\$\{targetId\} AND status='active'/,
   );
   assert.match(
     check,
-    /\{ verificationId: String\(target\.verification_id\), approved, terminalFailure, attemptCount: attempts \}/,
+    /\{ verificationId: verificationId, approved, terminalFailure, attemptCount: attempts \}/,
   );
   assert.doesNotMatch(check, /\{[^{}]*verificationId:[^{}]*code[,}]/);
   assert.match(check, /providerActionConfirmed: true/);
@@ -87,7 +87,11 @@ test('forward overflow accepts only a verified active external target in the cur
   assert.match(runtime, /WHERE tenant_id=\$\{tenant\(request\)\} AND id=\$\{forwardTargetId\} AND kind='external'/);
   assert.match(runtime, /AND status='active' AND verified_at IS NOT NULL AND deleted_at IS NULL LIMIT 1/);
   assert.match(runtime, /CALLCOMMAND_OVERFLOW_TARGET_UNAVAILABLE/);
-  assert.match(runtime, /overflow_forward_target_id=EXCLUDED\.overflow_forward_target_id/);
+  // A normal settings update uses the validated target; guided activation
+  // must preserve the stored overflow policy and cannot supply a replacement.
+  assert.match(runtime, /activationOnly && [\s\S]*?Object\.hasOwn\(value,key\)[\s\S]*?CALLCOMMAND_ACTIVATION_ONLY_INVALID/);
+  assert.match(runtime, /overflow_forward_target_id=CASE WHEN \$\{activationOnly\} THEN callcommand_tenant_runtime_settings\.overflow_forward_target_id ELSE EXCLUDED\.overflow_forward_target_id END/);
+  assert.ok(runtime.indexOf('CALLCOMMAND_OVERFLOW_TARGET_UNAVAILABLE') < runtime.indexOf('const saved = await db.transaction'));
   assert.match(runtime, /activationChannelId/);
   assert.match(runtime, /c\.id=\$\{activationChannelId\}/);
   assert.match(runtime, /p\.product_mode='general'/);
@@ -315,7 +319,15 @@ test('provisioning prevents paid provider mutation before billing and recovers a
   assert.match(provision, /licensed_billable_local_quantity/);
   assert.match(provision, /licensed_billable_toll_free_quantity/);
   assert.match(provision, /numberProvider\(\)\.listNumbers/);
-  assert.match(provision, /inventory\.find\(number => number\.phoneNumber === phone\)/);
+  // The same exact account+phone+provider identity guard applies to the
+  // initial receipt and ambiguous inventory recovery; a miss stays uncertain.
+  assert.match(provision, /exactManagedInventoryNumber\(\[provisioned\],\s*String\(account\.provider_account_sid\),\s*phone\)/);
+  assert.match(provision, /provisioned = exactManagedInventoryNumber\(inventory,\s*String\(account\.provider_account_sid\),\s*phone\)/);
+  assert.doesNotMatch(provision, /inventory\.find\(number => number\.phoneNumber === phone\)/);
+  const ambiguous = between(provision, 'const definitiveRejection', 'const failureCode =');
+  assert.match(ambiguous, /if \(!definitiveRejection\)[\s\S]*?numberProvider\(\)\.listNumbers/);
+  assert.match(ambiguous, /if\(!provisioned\)[\s\S]*?provisioning_state='RECONCILIATION_REQUIRED'/);
+  assert.match(ambiguous, /statusCode:202,body:\{providerActionConfirmed:false[\s\S]*?receipt:receiptFor\(orderId,null,'pending'\)/);
   assert.match(provision, /provider_operation_reference='recovered_by_inventory'/);
   assert.match(provision, /CALLCOMMAND_NUMBER_INVENTORY_CHANGED/);
   assert.match(provision, /NUMBER_PERSISTENCE_RECONCILIATION_REQUIRED/);
@@ -392,16 +404,21 @@ test('managed commercial inbound routing enforces lifecycle and number billing a
   assert.match(incoming, /c\.billing_status='grace_period' AND c\.billing_grace_expires_at>NOW\(\)/);
 });
 
-test('number inventory checks tenant linkage without creating a carrier account or requiring routing', () => {
+test('number inventory uses exact linked account or bounded new-tenant public catalog without provisioning', () => {
   const search = between(commercialRoutes,
     'app.post(`${base}/commercial/numbers/search`',
     'app.post(`${base}/commercial/numbers/billing`');
   assert.match(search, /preHandler: admins/);
   assert.match(search, /createCallCommandCommercialNumberInventory\(\)/);
-  assert.match(search, /activeTelephonyAccount\(tenant\(request\)\)/);
+  assert.match(search, /activeTelephonyAccount\(tenantId\)/);
   assert.match(search, /CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED/);
   assert.match(search, /storedAccountCredentials\(account\)/);
-  assert.doesNotMatch(search, /ensureTelephonyAccount|webhookConfiguration|provisionNumber|parentTwilioCredentials/);
+  assert.match(search, /SELECT 1 FROM callcommand_telephony_accounts[\s\S]*?WHERE tenant_id=\$\{tenantId\} AND provider='twilio'/);
+  assert.match(search, /if \(prior.rows.length\)/);
+  assert.match(search, /if \(country !== 'US'\)/);
+  assert.match(search, /parentTwilioCredentials\(\)/);
+  assert.match(search, /inventorySource, availabilityNotReserved: true/);
+  assert.doesNotMatch(search, /ensureTelephonyAccount|webhookConfiguration|provisionNumber|requestCallCommandNumberBilling|value\.providerAccountId|value\.credentials/);
   const purchaseProvider = between(commercialRoutes,
     'export function createCallCommandCommercialNumberProvider(',
     'function assertCommercialTelephonyEnabled(');

@@ -170,9 +170,9 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const template=rows.find(item=>item.id===body.data.templateId)!;
        const known=rows.filter(item=>item.kind==='reminder_preference'&&item.data.householdId===pet.data.householdId&&
          item.data.channel===template.data.channel).at(-1);
-       const decision=known?.data.preference==='allowed'?'reviewed_no_send':known?.data.preference==='declined'?'excluded_opt_out':'excluded_no_preference';
+       const decision=visit.status!=='booked'?'excluded_not_booked':known?.data.preference==='allowed'?'reviewed_no_send':known?.data.preference==='declined'?'excluded_opt_out':'excluded_no_preference';
        Object.assign(saved.data,{channel:template.data.channel,templateRevision:template.data.revision,visitVersion:visit.version,
-         visitDate:visit.data.date,visitTime:visit.data.startTime,decision,preview:decision==='reviewed_no_send'?
+         visitDate:visit.data.date,visitTime:visit.data.startTime,preferenceId:known?.id??null,decision,preview:decision==='reviewed_no_send'?
            String(template.data.body).replace('{{pet}}',pet.title).replace('{{date}}',String(visit.data.date)).replace('{{time}}',String(visit.data.startTime)):''});
      }
      if(body.kind==='reminder_review'&&session?.reminderReviewWrongVersion)
@@ -365,7 +365,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
 }
 test('pet issuer and booking desk reflect one credit across reservation, completed attendance and reload',async({page},info)=>{
  await page.setViewportSize({width:1024,height:768});
- await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Use a quiet entrance.'}),row('goal','training_goal','Staff tracking goal','working',{petId:'pet',goalLabel:'Staff tracking goal',targetPercent:80,minimumTrials:5})]);
+ await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Use a quiet entrance.'}),row('goal','training_goal','Staff tracking goal','working',{petId:'pet',goalLabel:'Staff tracking goal',targetPercent:80,minimumTrials:5})],{userId:'synthetic-manager',manager:true});
  await page.getByRole('button',{name:'Issue visit package'}).click();await page.getByLabel('Package name').fill('Studio pass');
  await page.getByLabel('Number of visits').fill('2');await page.getByLabel('If the pet does not show').selectOption('release');
  await page.getByRole('button',{name:'Issue credits to Moss'}).click();await expect(page.getByRole('region',{name:'Pet visit packages'}).getByRole('article').getByText('Studio pass',{exact:true})).toBeVisible();
@@ -761,7 +761,7 @@ test('pet progress can go on an owner report only after an explicit share choice
     row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling note'}),
     row('visit','service_booking','Private practice','arrived',{petId:'pet',date:'2027-11-02',startTime:'10:00',
       duration:45,staff:'Morgan',location:'North studio',instruction:'Internal instructions',followUp:''})];
-  await openFixture(page,'pet',records);
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   const goals=page.getByText('Training goals & progress',{exact:true});
   await goals.click();
   await page.getByRole('button',{name:'Add training goal'}).click();
@@ -1073,7 +1073,7 @@ test('pet owner report downloads pinned approved practice without staff notes',a
     row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling detail'}),
     row('visit','service_booking','Practice visit','arrived',{petId:'pet',date:'2027-12-01',startTime:'10:00',
       duration:45,staff:'Morgan',location:'North studio',instruction:'Private staff instruction',followUp:''})];
-  await openFixture(page,'pet',records);
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   const library=page.getByLabel('Approved practice library');
   await library.getByText('Approved practice library',{exact:true}).click();
   await library.getByLabel('New topic key').fill('quiet-door');
@@ -1418,7 +1418,7 @@ test('pet assigned care checklist is timestamped and only explicitly shared obse
       date:'2027-06-08',startTime:'09:00',duration:45,staff:'Morgan',location:'North studio',instruction:'',followUp:'Private prior notes',
       careOutcome:'as_planned',ownerSummary:'Prior owner summary.',careWater:'not_needed',careActivity:'completed',careCondition:'settled',
       careRecordedAt:'2027-06-08T13:45:00.000Z',careRecordedBy:'not-for-owner-export',shareCareChecklist:false})];
-  await openFixture(page,'pet',records);
+  await openFixture(page,'pet',records,{userId:'not-for-owner-export',manager:false});
   await page.getByLabel('Agenda date').fill('2027-06-09');
   await page.getByRole('button',{name:'Record completion'}).click();
   const form=page.getByRole('form',{name:'Complete visit'});
@@ -1568,6 +1568,50 @@ test('pet no-send reminder withholds a mismatched review receipt and preserves t
   await expect(form.getByLabel('Approved wording')).toHaveValue('wording');
   await expect(form.getByRole('button',{name:'Record no-send review'})).toBeDisabled();
   expect(records.filter(item=>item.kind==='reminder_review')).toHaveLength(1);
+});
+
+test('pet reminder review worklist selects exact unreviewed bookings and never queues a send',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('first','service_booking','Training first','booked',{petId:'pet',date:'2027-06-09',startTime:'09:00',duration:45}),
+    row('second','service_booking','Training second','booked',{petId:'pet',date:'2027-06-10',startTime:'10:00',duration:45}),
+    row('cancelled','service_booking','Cancelled training','cancelled',{petId:'pet',date:'2027-06-10',startTime:'08:00',duration:45}),
+    row('wording','reminder_template','Reminder wording','approved',{channel:'email',revision:1,body:'Reminder for {{pet}}.'}),
+    row('allowed','reminder_preference','Contact preference','recorded',{householdId:'house',channel:'email',preference:'allowed',source:'written_record',preferenceRevision:1})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Private reminder review');
+  await desk.getByText('Private reminder review',{exact:true}).click();
+  const form=desk.getByRole('form',{name:'Review an appointment reminder'});
+  await form.getByLabel('Approved wording').selectOption('wording');
+  await form.getByLabel('Review visit date').selectOption('2027-06-10');
+  const next=form.getByRole('button',{name:'Select next unreviewed booked visit'});
+  const visit=form.getByLabel('Reminder visit');
+  await next.click();
+  await expect(visit).toHaveValue('second');
+  expect(records.filter(item=>item.kind==='reminder_review')).toHaveLength(0);
+  await form.getByRole('button',{name:'Record no-send review'}).click();
+  await expect(desk.getByText('Current exact review',{exact:true})).toBeVisible();
+  await expect(next).toBeDisabled();
+  await visit.selectOption('second');
+  await expect(form.getByText('This exact visit, wording and preference were already reviewed.')).toBeVisible();
+  await expect(form.getByRole('button',{name:'Record no-send review'})).toBeDisabled();
+  await desk.getByText('Record household preference',{exact:true}).click();
+  const prefs=desk.getByRole('form',{name:'Record contact preference'});
+  await prefs.getByLabel('Preference household').selectOption('house');
+  await prefs.getByLabel('Recorded preference').selectOption('declined');
+  await prefs.getByLabel('Preference source').selectOption('written_record');
+  await prefs.getByRole('button',{name:'Record preference'}).click();
+  await expect(desk.getByText(/Historical review —/)).toBeVisible();
+  await next.click();
+  await expect(visit).toHaveValue('second');
+  await form.getByRole('button',{name:'Record no-send review'}).click();
+  await expect(desk.getByText('Excluded · household declined this channel')).toBeVisible();
+  const reviews=records.filter(item=>item.kind==='reminder_review');
+  expect(reviews).toHaveLength(2);
+  expect(reviews.map(item=>item.data.visitId)).toEqual(['second','second']);
+  expect(reviews[0].data.preferenceId).toBe('allowed');
+  expect(reviews[1].data.preferenceId).not.toBe('allowed');
 });
 
 test('pet interrupted care choices stay only in tab and require explicit live recovery',async({page})=>{
@@ -2221,7 +2265,7 @@ test('pet manager retains an exact practice acknowledgement without claiming own
 });
 
 
-test('Pet manager downloads a separate owner-safe practice correction on a phone',async({page})=>{
+for(const changed of [false,true]) test('Pet manager downloads a separate owner-safe practice correction on a phone '+(changed?'after changed edition':'without changed edition'),async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-12-01';
   const records=[
@@ -2248,16 +2292,27 @@ test('Pet manager downloads a separate owner-safe practice correction on a phone
   await form.getByRole('button',{name:'Record practice correction'}).click();
   expect(writes).toHaveLength(0);
   await form.getByRole('checkbox').check();
+  if(changed){
+    records.push(row('corrected-new','homework_edition','Practice','approved',{topic:'practice',label:'Practice',revision:3,instructions:'Start with two slow steps.',video:''}));
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
+    // A current refresh may close the review. Reopen it if necessary, but never inherit consent.
+    if(!await form.isVisible())await handoff.getByRole('button',{name:'Review practice correction'}).click();
+    await expect(form).toContainText('Start with two slow steps.');
+    await expect(form.getByRole('checkbox')).not.toBeChecked();
+    await form.getByRole('button',{name:'Record practice correction'}).click();
+    expect(writes).toHaveLength(0);
+    await form.getByRole('checkbox').check();
+  }
   await form.getByRole('button',{name:'Record practice correction'}).click();
   await expect(handoff.getByRole('status')).toContainText('The original remains historical and nothing was sent.');
   expect(writes).toEqual([{kind:'homework_correction',title:'Practice correction addendum',status:'recorded',data:{visitId:'visit',
-    visitVersion:1,handoffId:'handoff',handoffVersion:1,editionId:'corrected',editionVersion:1,reason:'incorrect_practice',managerVerified:true}}]);
+    visitVersion:1,handoffId:'handoff',handoffVersion:1,editionId:changed?'corrected-new':'corrected',editionVersion:1,reason:'incorrect_practice',managerVerified:true}}]);
   const download=page.waitForEvent('download');
   await handoff.getByRole('button',{name:'Download practice correction addendum'}).click();
   const file=await download;
   const body=await readFile((await file.path())!,'utf-8');
-  expect(body).toContain('Start with one slow step.');
-  expect(body).toContain('Original edition: 1 · corrected edition: 2');
+  expect(body).toContain(changed?'Start with two slow steps.':'Start with one slow step.');
+  expect(body).toContain('Original edition: 1 · corrected edition: '+(changed?3:2));
   expect(body).not.toMatch(/PRIVATE|Original historical instructions/);
   expect(records.find(row=>row.id==='visit')).toMatchObject({version:1,status:'completed',data:{homeworkEditionId:'original'}});
   expect(await handoff.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
@@ -4075,4 +4130,40 @@ test('Pet phone withholds a time-off draft returned for a different worker',asyn
  await expect(desk.getByRole('button',{name:'Activate time off'})).toHaveCount(0);
  expect(writes).toEqual(['POST']);
  expect(records.filter(item=>item.kind==='worker_time_off').map(item=>[item.status,item.data.workerId])).toEqual([['draft','account']]);
+});
+
+test('Pet signed worker cannot download cached owner report or handout after exact visit access or revision changes',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const visit=row('completed','service_booking','Completed care','completed',{petId:'pet',date:'2027-06-09',
+    startTime:'09:00',duration:45,staff:'Morgan',location:'North studio',workerQualificationId:'worker',
+    instruction:'Private instruction',followUp:'Private care detail',ownerHomework:'Practice a calm sit.',
+    careOutcome:'adapted',ownerSummary:'We practiced a shorter care plan.'});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling detail'}),
+    row('worker','worker_qualification','Morgan','qualified',{workerId:'synthetic-worker',effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}),visit];
+  const writes:string[]=[];
+  page.on('request',req=>{if(req.url().includes('/industry-operations')&&req.method()!=='GET')writes.push(req.method());});
+  await openFixture(page,'pet',records,{userId:'synthetic-worker',manager:false});
+  await page.getByText('Owner visit reports',{exact:true}).click();
+  await page.getByText('At-home practice handouts',{exact:true}).click();
+  const report=page.getByRole('button',{name:'Download owner report'});
+  const practice=page.getByRole('button',{name:'Download practice note'});
+  await expect(report).toBeEnabled();
+  const downloads:string[]=[];page.on('download',file=>downloads.push(file.suggestedFilename()));
+  records[3]={...visit,version:2,data:{...visit.data,ownerSummary:'Unreviewed replacement'}};
+  await report.click();
+  const denied=page.getByText('Could not verify this exact completed visit and current access. No file was downloaded. Refresh and review the visit before retrying.',{exact:true});
+  await expect(denied).toBeVisible();
+  expect(downloads).toEqual([]);
+  // Fresh authorized list no longer returns the previously assigned visit.
+  records.pop();
+  await practice.click();
+  await expect(denied).toBeVisible();
+  expect(downloads).toEqual([]);
+  records.push(visit);
+  const [file]=await Promise.all([page.waitForEvent('download'),report.click()]);
+  const pieces:Buffer[]=[];
+  for await(const part of await file.createReadStream())pieces.push(Buffer.from(part));
+  expect(Buffer.concat(pieces).toString('utf8')).toBe('Visit report for Moss\nVisit date: 2027-06-09\nOutcome: Completed with adjustments\n\nWe practiced a shorter care plan.\n');
+  expect(writes).toEqual([]);
 });

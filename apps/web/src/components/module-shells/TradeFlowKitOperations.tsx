@@ -15,6 +15,7 @@ import { buildTradeFlowKitWorkday } from '@/lib/core-suite-workday';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CoreSuiteSection from './CoreSuiteSection';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
+import { jobAppointmentLocal, jobAppointmentUpdate, exactJobAppointmentReceipt } from './tradeflow-job-appointment';
 
 const empty: TradeFlowKitOperationsResponse = {
   jobs: [], tasks: [], payments: [], settings: null,
@@ -599,40 +600,66 @@ function JobButton({ job, active, onClick, settings }: { job: TradeFlowKitJob; a
 
 function JobEditor({ job, settings, pending, canWrite, activeTaskCount, run, routePrefix }: {
   job: TradeFlowKitJob; settings: TradeFlowKitSettings | null; pending: boolean; canWrite: boolean;
-  activeTaskCount: number; run: (operation: () => Promise<unknown>) => Promise<void>; routePrefix: string;
+  activeTaskCount: number; run: (operation: () => Promise<unknown>, onSuccess?: () => void) => Promise<void>; routePrefix: string;
 }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(job.title);
   const [description, setDescription] = useState(job.description ?? '');
   const [status, setStatus] = useState(job.status);
   const [priority, setPriority] = useState(job.priority);
+  const [appointmentStart, setAppointmentStart] = useState(jobAppointmentLocal(job.scheduledStart));
+  const [appointmentEnd, setAppointmentEnd] = useState(jobAppointmentLocal(job.scheduledEnd));
+  const [appointmentError, setAppointmentError] = useState('');
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   useEffect(() => {
     setTitle(job.title);
     setDescription(job.description ?? '');
     setStatus(job.status);
     setPriority(job.priority);
+    setAppointmentStart(jobAppointmentLocal(job.scheduledStart));
+    setAppointmentEnd(jobAppointmentLocal(job.scheduledEnd));
+    setAppointmentError('');
   }, [job]);
 
-  if (editing) {
+  if (editing && canWrite) {
     return <form className="tfk-record-editor" data-testid={`tradeflowkit-job-editor-${job.id}`} onSubmit={event => {
       event.preventDefault();
+      if (pending || !canWrite) return;
+      let appointment;
+      try { appointment = jobAppointmentUpdate(job, appointmentStart, appointmentEnd); }
+      catch (cause) { setAppointmentError(message(cause)); return; }
+      setAppointmentError('');
       void run(async () => {
-        await moduleShellApi.tradeflowkit.updateJob(job.id, { expectedVersion: job.version, title, description, status, priority });
-        setEditing(false);
-      });
+        const updated = await moduleShellApi.tradeflowkit.updateJob(job.id, { expectedVersion: job.version, title, description, priority,
+          ...(status !== job.status ? {status} : {}),
+          ...(appointment.changed ? {scheduledStart:appointment.scheduledStart, scheduledEnd:appointment.scheduledEnd} : {}),
+        });
+        if (!exactJobAppointmentReceipt(job, appointment, updated) || updated.title !== title.trim() || updated.status !== status ||
+          updated.priority !== priority || (updated.description ?? '') !== description.trim()) {
+          throw new Error('The job update could not be confirmed. Your edits are still here.');
+        }
+      }, () => setEditing(false));
     }}>
       <div className="tfk-editor-grid">
-        <label>Job title<input required minLength={2} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} /></label>
-        <label>Status<select value={status} onChange={event => setStatus(event.target.value)}><option value="lead">Lead</option><option value="quoted">Quoted</option><option value="scheduled">Scheduled</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="invoiced">Invoiced</option><option value="paid">Paid</option><option value="canceled">Canceled</option></select></label>
-        <label>Priority<select value={priority} onChange={event => setPriority(event.target.value)}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label>
+        <label>Job title<input required minLength={2} maxLength={200} value={title} disabled={pending} onChange={event => setTitle(event.target.value)} /></label>
+        <label>Status<select value={status} disabled={pending} onChange={event => setStatus(event.target.value)}><option value="lead">Lead</option><option value="quoted">Quoted</option><option value="scheduled">Scheduled</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="invoiced">Invoiced</option><option value="paid">Paid</option><option value="canceled">Canceled</option></select></label>
+        <label>Priority<select value={priority} disabled={pending} onChange={event => setPriority(event.target.value)}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></label>
       </div>
-      <label>Description<textarea maxLength={4000} rows={3} value={description} onChange={event => setDescription(event.target.value)} /></label>
+      <label>Description<textarea maxLength={4000} rows={3} value={description} disabled={pending} onChange={event => setDescription(event.target.value)} /></label>
+      <fieldset disabled={pending} style={{minWidth:0, border:'1px solid #ccd8d1', borderRadius:8, padding:10, display:'grid', gap:8}}>
+        <legend>Appointment ({zone})</legend>
+        <label>Appointment start<input type="datetime-local" value={appointmentStart} onChange={event=>{setAppointmentStart(event.target.value);setAppointmentError('');}} /></label>
+        <label>Appointment end<input type="datetime-local" value={appointmentEnd} onChange={event=>{setAppointmentEnd(event.target.value);setAppointmentError('');}} /></label>
+        <button type="button" className="secondary" onClick={()=>{setAppointmentStart('');setAppointmentEnd('');setAppointmentError('');}}>Clear appointment</button>
+        <small>Appointment edits do not send customer notifications.</small>
+        {appointmentError && <p role="alert">{appointmentError}</p>}
+      </fieldset>
       <div className="tfk-record-actions"><button type="button" className="secondary" disabled={pending} onClick={() => setEditing(false)}><X size={14} /> Cancel</button><button disabled={pending || title.trim().length < 2}><Save size={14} /> Save job</button></div>
     </form>;
   }
 
-  return <div className="tfk-task-title" data-testid={`tradeflowkit-job-${job.id}`}><div><span>{formatJobNumber(job, settings)}</span><h3>{job.title}</h3><p>{job.status.replaceAll('_', ' ')} · {job.priority} priority</p>{job.description && <p className="tfk-record-description">{job.description}</p>}</div><div className="tfk-record-actions"><a href={`${routePrefix}/jobs/${job.id}`}>Open job</a>{canWrite && <button type="button" className="edit" disabled={pending} onClick={() => setEditing(true)}><Pencil size={14} /> Edit</button>}{canWrite && <button type="button" className="danger" disabled={pending} onClick={() => {
+  return <div className="tfk-task-title" data-testid={`tradeflowkit-job-${job.id}`}><div><span>{formatJobNumber(job, settings)}</span><h3>{job.title}</h3><p>{job.status.replaceAll('_', ' ')} · {job.priority} priority</p><p>{job.scheduledStart ? `Appointment: ${new Date(job.scheduledStart).toLocaleString()} (${zone})${job.scheduledEnd ? ` – ${new Date(job.scheduledEnd).toLocaleString()}` : ''}` : 'No appointment scheduled'}</p>{job.description && <p className="tfk-record-description">{job.description}</p>}</div><div className="tfk-record-actions"><a href={`${routePrefix}/jobs/${job.id}`}>Open job</a>{canWrite && <button type="button" className="edit" disabled={pending} onClick={() => setEditing(true)}><Pencil size={14} /> Edit</button>}{canWrite && <button type="button" className="danger" disabled={pending} onClick={() => {
     if (window.confirm(`Archive this job? ${activeTaskCount ? 'Archive its active tasks first.' : 'It will leave the active workspace.'}`)) void run(() => moduleShellApi.tradeflowkit.archiveJob(job.id, job.version));
   }}><Archive size={14} /> Archive</button>}</div></div>;
 }

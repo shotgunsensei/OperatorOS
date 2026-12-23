@@ -3,13 +3,13 @@
 import { useCallback,useEffect,useRef,useState,type FormEvent } from 'react';
 import { foodRegisterApi as api } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
+import {pickupCode,pickupCodePattern as codePattern,confirmsPickupDisposition} from './food-pickup-handoff';
 
 type Terminal='collected'|'dismissed';
 type Saved={code:string;command:{action:Terminal;commandId:string}};
 const field={boxSizing:'border-box',width:'100%',minHeight:44,border:'1px solid '+semantic.border,
   borderRadius:6,background:semantic.bg,color:semantic.text,padding:8} as const;
 const button={...buttonStyles.secondary,minHeight:46} as const;
-const codePattern=/^[2-9A-HJKMNP-Z]{6}$/;
 const message=(error:unknown)=>typeof error==='object'&&error!==null&&'error' in error&&typeof error.error==='string'
   ?error.error:'Could not confirm the order. Please retry.';
 const statusCode=(error:unknown)=>typeof error==='object'&&error!==null&&'code' in error?String(error.code):'';
@@ -129,12 +129,13 @@ const statusText={
 } as const;
 const staleAfterMs=12_000;
 
-/** Point-in-time read only. The disposition form never consumes its result. */
-function PickupStatusLookup({tenant,station}:{tenant:string;station:string}) {
+/** Read only, with an explicit staff shortcut to copy a checked code, never a write or authorization. */
+function PickupStatusLookup({tenant,station,onUseReadyCode,canUseReadyCode}:{tenant:string;station:string;onUseReadyCode:(code:string)=>void;canUseReadyCode:boolean}) {
   const [code,setCode]=useState('');
   const [offline,setOffline]=useState(false);
   const [busy,setBusy]=useState(false);
   const [status,setStatus]=useState('');
+  const [readyCode,setReadyCode]=useState<string|null>(null);
   const [problem,setProblem]=useState('');
   const active=useRef<AbortController|null>(null);
   const expiry=useRef<ReturnType<typeof setTimeout>|null>(null);
@@ -146,7 +147,7 @@ function PickupStatusLookup({tenant,station}:{tenant:string;station:string}) {
   },[]);
   useEffect(()=>{
     function reset(disconnected:boolean){
-      cancel();setBusy(false);setStatus('');setProblem('');setOffline(disconnected);
+      cancel();setBusy(false);setStatus('');setReadyCode(null);setProblem('');setOffline(disconnected);
     }
     const lost=()=>reset(true);
     const restored=()=>reset(false);
@@ -163,19 +164,20 @@ function PickupStatusLookup({tenant,station}:{tenant:string;station:string}) {
 
   async function check(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    const exact=code.trim().toUpperCase();
-    if(!codePattern.test(exact)||offline||!navigator.onLine||active.current)return;
-    cancel();setStatus('');setProblem('');setBusy(true);
+    const exact=pickupCode(code);
+    if(!exact||offline||!navigator.onLine||active.current)return;
+    cancel();setStatus('');setReadyCode(null);setProblem('');setBusy(true);
     const controller=new AbortController();
     active.current=controller;
     expiry.current=setTimeout(()=>{
-      cancel();setBusy(false);setStatus('Status expired. Check again.');
+      cancel();setBusy(false);setReadyCode(null);setStatus('Status expired. Check again.');
     },staleAfterMs);
     try{
       const result=await api.pickupStatus(tenant,station,exact,controller.signal);
       if(controller.signal.aborted)return;
       if(!Object.hasOwn(statusText,result.state))throw new Error('Unexpected pickup status');
       setStatus(statusText[result.state]);
+      if(result.state==='ready')setReadyCode(exact);
     }catch(error){
       if(controller.signal.aborted)return;
       cancel();
@@ -190,25 +192,42 @@ function PickupStatusLookup({tenant,station}:{tenant:string;station:string}) {
   return <form aria-label="Check one pickup" onSubmit={check} style={{display:'grid',gap:6,color:semantic.text}}>
     <label>Code to check<input style={field} value={code} required minLength={6} maxLength={6} autoComplete="off"
       autoCapitalize="characters" spellCheck={false} onChange={event=>{
-        cancel();setCode(event.target.value.toUpperCase());setBusy(false);setStatus('');setProblem('');
+        cancel();setCode(event.target.value.toUpperCase());setBusy(false);setStatus('');setReadyCode(null);setProblem('');
       }}/></label>
     <button type="submit" style={button} disabled={busy||offline||!codePattern.test(code)}>{busy?'Checking…':'Check status'}</button>
     {(offline||status)&&<p role="status">{offline?'Offline. Pickup status is not verified.':status}</p>}
+    {readyCode&&canUseReadyCode&&!offline&&<button type="button" style={button} onClick={()=>{
+      if(navigator.onLine&&readyCode===pickupCode(code))onUseReadyCode(readyCode);
+    }}>Use checked code for handoff</button>}
     {problem&&<p role="alert">{problem}</p>}
   </form>;
 }
 
 /** Register renders these controls only for a server-enabled pickup pilot station. */
-export default function FoodTruckPickupDisplayPilot({tenant,station}:{tenant:string;station:string}) {
+export default function FoodTruckPickupDisplayPilot(scope:{tenant:string;station:string}) {
+  return <PickupDisplay key={JSON.stringify([scope.tenant,scope.station])} {...scope}/>;
+}
+function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const [problem,setProblem]=useState('');
   const [pending,setPending]=useState<Saved|null>(null);
+  const [handoffCode,setHandoffCode]=useState('');
+  const [disposition,setDisposition]=useState<Terminal>('collected');
+  const [offline,setOffline]=useState(false);
+  const handoffField=useRef<HTMLInputElement>(null);
   const [displayOpen,setDisplayOpen]=useState(false);
   const [displayError,setDisplayError]=useState('');
   const lock=useRef(false);
   const active=useRef<{window:Window;controller:AbortController;timer?:ReturnType<typeof setTimeout>}|null>(null);
 
+  useEffect(()=>{
+    const lost=()=>{setOffline(true);setNotice('');setHandoffCode('');};
+    const restored=()=>setOffline(false);
+    if(!navigator.onLine)lost();
+    window.addEventListener('offline',lost);window.addEventListener('online',restored);
+    return()=>{window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
+  },[]);
   useEffect(()=>()=> {
     const session=active.current;
     if(session){
@@ -256,7 +275,7 @@ export default function FoodTruckPickupDisplayPilot({tenant,station}:{tenant:str
   }
 
   async function record(work:()=>Promise<void>){
-    if(lock.current)return;
+    if(lock.current||offline||!navigator.onLine)return;
     lock.current=true;setBusy(true);setProblem('');setNotice('');
     try{await work();}
     catch(error){setProblem(message(error));}
@@ -268,19 +287,21 @@ export default function FoodTruckPickupDisplayPilot({tenant,station}:{tenant:str
     if(pending)return;
     void record(async()=>{
       const result=await api.admitPickup(tenant,station,receipt);
+      if(!result||typeof result.code!=='string'||!codePattern.test(result.code))throw new Error('Unexpected pickup code');
       setNotice('Give the customer this pickup code: '+result.code+'. It appears only when every prep lane is ready.');
     });
   }
   function end(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    const form=new FormData(event.currentTarget), code=String(form.get('code')??'').trim().toUpperCase();
-    const action=form.get('action')==='dismissed'?'dismissed':'collected';
+    const code=pickupCode(handoffCode);
+    if(!pending&&!code)return;
     void record(async()=>{
-      const saved=pending??{code,command:{action,commandId:crypto.randomUUID()}};
+      const saved=pending??{code:code!,command:{action:disposition,commandId:crypto.randomUUID()}};
       setPending(saved);
       try{
         const result=await api.endPickup(tenant,station,saved.code,saved.command);
-        setPending(null);setNotice('Pickup '+result.code+' '+result.action+'.');
+        if(!confirmsPickupDisposition(result,{code:saved.code,action:saved.command.action}))throw new Error('Mismatched pickup receipt');
+        setPending(null);setHandoffCode('');setDisposition('collected');setNotice('Pickup '+saved.code+' '+saved.command.action+'.');
       }catch(error){if(refused.has(statusCode(error)))setPending(null);throw error;}
     });
   }
@@ -294,18 +315,20 @@ export default function FoodTruckPickupDisplayPilot({tenant,station}:{tenant:str
     {notice&&<p role="status">{notice}</p>}{problem&&<p role="alert">{problem}</p>}
     <form aria-label="Admit paid pickup" onSubmit={admit} style={{display:'grid',gap:6}}>
       <label>Original paid receipt ID<input style={field} name="receipt" required minLength={36} maxLength={36}
-        disabled={busy||!!pending} autoComplete="off"/></label>
-      <button style={button} disabled={busy||!!pending}>Add paid pickup</button>
+        disabled={busy||!!pending||offline} autoComplete="off"/></label>
+      <button style={button} disabled={busy||!!pending||offline}>Add paid pickup</button>
     </form>
-    <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station}/>
+    <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline}
+      onUseReadyCode={code=>{if(lock.current||pending||!navigator.onLine)return;setHandoffCode(code);setDisposition('collected');handoffField.current?.focus();}}/>
     <form aria-label="Remove pickup code" onSubmit={end} style={{display:'grid',gap:6}}>
       {pending?<p>Saved action: {pending.code} · {pending.command.action}. Retry it to avoid duplicate handoff records.</p>:<>
-        <label>Pickup code<input style={field} name="code" required minLength={6} maxLength={6} disabled={busy}/></label>
-        <label>Disposition<select style={field} name="action" disabled={busy}>
+        <label>Pickup code<input style={field} name="code" required minLength={6} maxLength={6} disabled={busy||offline} ref={handoffField}
+          value={handoffCode} onChange={event=>setHandoffCode(event.target.value.toUpperCase())} autoComplete="off"/></label>
+        <label>Disposition<select style={field} name="action" disabled={busy||offline} value={disposition} onChange={event=>setDisposition(event.target.value==='dismissed'?'dismissed':'collected')}>
           <option value="collected">Collected by customer</option><option value="dismissed">Remove without handoff</option>
         </select></label>
       </>}
-      <button style={button} disabled={busy}>{pending?'Retry saved pickup action':'Record disposition'}</button>
+      <button style={button} disabled={busy||offline||(!pending&&!pickupCode(handoffCode))}>{pending?'Retry saved pickup action':'Record disposition'}</button>
     </form>
   </section>;
 }

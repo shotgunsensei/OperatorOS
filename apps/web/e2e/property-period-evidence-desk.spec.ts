@@ -50,7 +50,7 @@ test('390px two distinct manager views record and review a same-unit period pack
  await page.setViewportSize({width:390,height:844});
  const vendor={id:randomUUID(),date:'2025-08-03',cents:10789,receipt:'b'.repeat(64)};
  const assessment={date:'2025-08-02',cents:4267,receipt:'a'.repeat(64)};
- let packetId:string|null=null,reviewer=false,reviewed=false,stale=false,writes=0;
+ let packetId:string|null=null,reviewer=false,reviewed=false,stale=false,writes=0,lostReviewResponse=false,failReviewRead=false;
  const nativeCloseoutId=randomUUID();
  await installBundle(context,({path,method,body})=>{
   if(path==='/source-choices/'+planId+'/'+reviewId+'?month=2025-08'&&method==='GET')return {status:200,body:{
@@ -67,11 +67,15 @@ test('390px two distinct manager views record and review a same-unit period pack
      assessmentSeal:assessment.receipt,vendorSeal:vendor.receipt,limitedEvidenceConfirmed:true});
    packetId=path.split('/').at(-1)!;return {status:201,body:{id:packetId}};
   }
-  if(method==='GET'&&path==='/'+planId+'/'+packetId)return {status:200,body:{id:packetId,evidence:{assessment,vendor},
-    proposalHash:'c'.repeat(64),reviewHash:reviewed?'d'.repeat(64):null,sourceCurrent:!stale,vendorSourceId:stale?null:vendor.id,canReview:!stale&&reviewer&&!reviewed}};
+  if(method==='GET'&&path==='/'+planId+'/'+packetId){
+   if(failReviewRead){failReviewRead=false;return {status:503};}
+   return {status:200,body:{id:packetId,evidence:{assessment,vendor},
+    proposalHash:'c'.repeat(64),reviewHash:reviewed?'d'.repeat(64):null,sourceCurrent:!stale,vendorSourceId:stale?null:vendor.id,canReview:!stale&&reviewer&&!reviewed,reviewedByCurrentActor:reviewed&&reviewer}};}
   if(method==='PUT'&&path==='/'+planId+'/'+packetId+'/review'){
     expect(reviewer).toBe(true);expect(body).toEqual({proposalHash:'c'.repeat(64),independentScopeConfirmed:true});
-    reviewed=true;return {status:200,body:{id:packetId,reviewHash:'d'.repeat(64)}};
+    reviewed=true;
+    if(lostReviewResponse){failReviewRead=true;return {status:200,abort:true};}
+    return {status:200,body:{id:packetId,reviewHash:'d'.repeat(64)}};
   }
   return {status:404};
  });
@@ -94,8 +98,15 @@ test('390px two distinct manager views record and review a same-unit period pack
  await expect(original).toContainText(nativeCloseoutId);
  await expect(original).not.toContainText('Redacted fixture field');
  await page.getByRole('checkbox',{name:/I verified both frozen references/}).check();
+ lostReviewResponse=true;
  await page.getByRole('button',{name:'Review exact evidence packet'}).click();
+ await expect(page.getByRole('alert')).toContainText('Could not confirm the exact independent review');
+ await expect(page.getByRole('button',{name:'Review exact evidence packet'})).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'Local journal draft worksheet'})).toHaveCount(0);
+ expect(writes).toBe(2);
+ await page.getByRole('button',{name:'Check original independent review'}).click();
  await expect(page.getByRole('status')).toHaveText('Independent evidence review recorded. No period was closed.');
+ expect(writes).toBe(2);
  await expect(queue).toContainText('Independently reviewed');
  const journal=page.getByRole('region',{name:'Local journal draft worksheet'});
  await expect(journal).toBeVisible();

@@ -1,0 +1,31 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as helper from '../src/components/industry/consignment-unpaid-basket.ts';
+const now=Date.parse('2026-12-23T01:00:00Z');
+const row=(id:string,version=2)=>({id,tenantId:'shop-a',kind:'stock_item',status:'held',version,title:id,data:{askingPriceCents:1200,heldByMe:true,holdUntil:'2026-12-23T01:10:00Z'}});
+test('reload restores only exact current original holds, never unrelated items or an accepted tender',()=>{
+ const make=(helper as any).makeUnpaidBasket;
+ const match=(helper as any).matchUnpaidBasket;
+ assert.equal(typeof make,'function');
+ const marker=make('shop-a',[row('second'),row('first')],now);
+ assert.ok(marker);
+ assert.deepEqual(match(marker,'shop-a',[row('first'),row('unrelated'),row('second')],false,now),['second','first']);
+ assert.equal(match(marker,'shop-a',[row('first'),row('second',3)],false,now),null);
+ assert.equal(match(marker,'shop-a',[row('first'),{...row('second'),data:{...row('second').data,heldByMe:false}}],false,now),null);
+ assert.equal(match(marker,'shop-a',[row('first'),row('second')],true,now),null);
+ assert.equal(match(marker,'shop-b',[row('first'),row('second')],false,now),null);
+ assert.equal(match(marker,'shop-a',[row('first'),row('second')],false,now+600000),null);
+});
+test('unpaid basket marker validates the exact shape and rejects malformed or duplicate records',()=>{
+ const make=(helper as any).makeUnpaidBasket;
+ const read=(helper as any).readUnpaidBasket;
+ assert.equal(typeof make,'function');
+ const marker=make('shop-a',[row('first')],now);
+ assert.deepEqual(read(JSON.stringify(marker),'shop-a'),marker);
+ assert.equal(make('shop-a',[row('first'),row('first')],now),null);
+ assert.equal(make('shop-a',[{...row('first'),tenantId:'shop-b'}],now),null);
+ assert.equal(read(JSON.stringify({...marker,tenantId:'shop-b'}),'shop-a'),null);
+ assert.equal(read(JSON.stringify({...marker,items:[{...marker.items[0],askingCents:'1200'}]}),'shop-a'),null);
+ assert.equal(read(JSON.stringify({...marker,items:[marker.items[0],marker.items[0]]}),'shop-a'),null);
+ assert.equal(read('not json','shop-a'),null);
+});

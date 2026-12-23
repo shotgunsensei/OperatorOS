@@ -22,10 +22,10 @@ test('every canonical app has distinct offline spot art that is not its launcher
   assert.equal(getAppIdentity('pool-hall')?.artwork, getAppIdentity('ninja-pool-hall')?.artwork);
 });
 
-test('33 app identities have distinct local heroes, thumbnails, and a usable mark', () => {
+test('34 app identities have distinct local heroes, thumbnails, and a usable mark', () => {
   const hashes = new Set<string>();
   const apps = Object.entries(APP_IDENTITIES);
-  assert.equal(apps.length, 33);
+  assert.equal(apps.length, 34);
   for (const [slug, app] of apps) {
     for (const [kind, asset, budget] of [
       ['hero', app.hero, 180 * 1024], ['thumbnail', app.thumbnail, 44 * 1024],

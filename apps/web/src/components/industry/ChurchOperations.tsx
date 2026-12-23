@@ -4,11 +4,12 @@ import ChurchGivingCountCheck from './ChurchGivingCountCheck';
 import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
-import { useEffect,useState, type FormEvent } from 'react';
+import { useEffect,useMemo,useState, type FormEvent } from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
+import {currentChurchCue,confirmsChurchCue,confirmsNewChurchCue} from './church-cue-exact';
 import { churchTemplateDates } from './church-template-dates';
 import ChurchCampusSchedule from './ChurchCampusSchedule';
 import ChurchRosterImport from './ChurchRosterImport';
@@ -31,6 +32,7 @@ import { ChurchFreeEventCoordinator,type ChurchCapacityReceipt } from './ChurchF
 import { ChurchSmallGroupCoordinator } from './ChurchSmallGroups';
 import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
+import {rosterReview,qualificationReview,coverageWorklistMatches,type CoverageWorklist} from './church-coverage-readiness';
 import bench from './service-field-workspaces.module.css';
 
 const pane = { ...cardStyle, padding: space.lg };
@@ -51,11 +53,13 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceLocation,setServiceLocation]=useState('');
   const [serviceId, setServiceId] = useState('');
+  const [roleWorklist,setRoleWorklist]=useState<{tenantId:string;serviceId:string;mode:CoverageWorklist}>({tenantId:'',serviceId:'',mode:'all'});
   const [blockerJump,setBlockerJump]=useState<ChurchBlockerTarget|null>(null);
   const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true}|null>(null);
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState('');
+  const [cueNotice,setCueNotice]=useState<{tenantId:string;serviceId:string;text:string}|null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [editingService, setEditingService] = useState('');
   const [templateId,setTemplateId] = useState('');
@@ -68,15 +72,44 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const services = records.filter(r => r.kind === 'service').sort((a, b) => [a.data.date, a.data.time].join(' ').localeCompare([b.data.date, b.data.time].join(' ')));
   const now = new Date();
   const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
-  const coverage = new Map<string, { total: number; pending: number }>();
-  for (const slot of records) {
-    if (slot.kind !== 'coverage' || typeof slot.data.serviceId !== 'string') continue;
-    const count = coverage.get(slot.data.serviceId) ?? { total: 0, pending: 0 };
-    count.total++;
-    if (slot.status !== 'confirmed') count.pending++;
-    coverage.set(slot.data.serviceId, count);
-  }
-  const needsCoverage = (id: string) => !coverage.get(id)?.total || !!coverage.get(id)?.pending;
+  // One assessment feeds both the schedule worklist and the selected service.
+  // A previously recorded confirmation is not proof that today's availability
+  // or required qualification still covers the service window.
+  const assessments=useMemo(()=>{
+    const scoped=records.filter(row=>row.tenantId===tenantId);
+    const byService=new Map<string,IndustryRecord[]>();
+    for(const slot of scoped){
+      if(slot.kind!=='coverage'||typeof slot.data.serviceId!=='string')continue;
+      const rows=byService.get(slot.data.serviceId)??[];rows.push(slot);byService.set(slot.data.serviceId,rows);
+    }
+    const result=new Map<string,{slots:IndustryRecord[];total:number;pending:number;review:IndustryRecord[];
+      conflicts:Map<string,ChurchScheduleConflict>;needsProof:(id:string,code:unknown)=>boolean;reasons:Map<string,string[]>}>();
+    for(const service of scoped){
+      if(service.kind!=='service')continue;
+      const slots=byService.get(service.id)??[];
+      const conflicts=churchScheduleConflicts(service,scoped);
+      const campusZone=service.data.recurringCampusId?scoped.find(row=>row.kind==='church_campus'&&row.id===service.data.recurringCampusId)?.data.timeZone:undefined;
+      const window=(!service.data.recurringCampusId||typeof campusZone==='string')?churchVolunteerWindow(service.data,typeof campusZone==='string'?campusZone:undefined):null;
+      const needsProof=(id:string,code:unknown)=>canManage&&!!qualificationReview(id,code,scoped,tenantId,window,canManage);
+      const reasons=new Map<string,string[]>();
+      if(service.status==='planned')for(const slot of slots){
+        if(slot.status==='open')continue;
+        const volunteerId=String(slot.data.volunteerId??'');
+        const conflict=conflicts.get(volunteerId);
+        const issues=[rosterReview(slot,scoped,tenantId),conflict?conflictLabel[conflict]:null,
+          service.data.recurringCampusId&&!window?.knownZone?'The campus staffing clock could not be verified.':null,
+          qualificationReview(volunteerId,slot.data.qualificationCode,scoped,tenantId,window,canManage)].filter((issue):issue is string=>!!issue);
+        if(issues.length)reasons.set(slot.id,issues);
+      }
+      const review=slots.filter(slot=>reasons.has(slot.id));
+      result.set(service.id,{slots,total:slots.length,pending:slots.filter(slot=>slot.status!=='confirmed').length,review,conflicts,needsProof,reasons});
+    }
+    return result;
+  },[records,tenantId,canManage]);
+  const needsCoverage = (id: string) => {
+    const state=assessments.get(id);
+    return !state?.total||!!state.pending||!!state.review.length;
+  };
   const savedLocation=(record:IndustryRecord)=>typeof record.data.location==='string'?record.data.location.trim():'';
   const serviceLocations=[...new Set(services.map(savedLocation).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
   const visibleServices = services.filter(r => (!serviceLocation||savedLocation(r)===serviceLocation)&&
@@ -118,15 +151,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     return window?.knownZone&&window.duration&&window.instant>Date.now()?(openDeclined.get(service.id)??[]):[];
   }
   const selectedDeclines=selected?reopenedRoles(selected):[];
-  const slots = records.filter(r => r.kind === 'coverage' && r.data.serviceId === selected?.id);
+  const assessment=selected?assessments.get(selected.id):undefined;
+  const slots=assessment?.slots??[];
   const blackouts=records.filter(row=>row.kind==='volunteer_blackout'&&row.status==='blocked');
-  const scheduleConflicts=selected ? churchScheduleConflicts(selected,records) : new Map<string,ChurchScheduleConflict>();
-  const conflictFor=(id:unknown)=>typeof id==='string'?scheduleConflicts.get(id):undefined;
-  const campusZone=selected?.data.recurringCampusId?records.find(row=>row.kind==='church_campus'&&row.id===selected.data.recurringCampusId)?.data.timeZone:undefined;
-  const staffWindow=selected&&(!selected.data.recurringCampusId||typeof campusZone==='string')?churchVolunteerWindow(selected.data,typeof campusZone==='string'?campusZone:undefined):null;
-  const needsProof=(id:string,code:unknown)=>canManage&&typeof code==='string'&&!!code&&!!staffWindow&&!records.some(row=>
-    row.kind==='volunteer_qualification'&&row.status==='verified'&&row.data.volunteerId===id&&row.data.code===code&&
-    String(row.data.from)<=staffWindow.from&&String(row.data.through)>=staffWindow.through);
+  const conflictFor=(id:unknown)=>typeof id==='string'?assessment?.conflicts.get(id):undefined;
+  const needsProof=(id:string,code:unknown)=>assessment?.needsProof(id,code)??false;
   const chosenVolunteer=(id:string,code:unknown)=>activeVolunteers.find(person=>person.id===id&&!conflictFor(id)&&!needsProof(id,code));
   const renderVolunteer=(person:IndustryRecord,code:unknown)=>{
     const conflict=conflictFor(person.id),unqualified=needsProof(person.id,code);
@@ -134,7 +163,9 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       {person.title} · {String(person.data.team)}{conflict?' · '+conflictLabel[conflict]:''}{unqualified?' · Missing verified role qualification':''}
     </option>;
   };
-  const conflictedSlots=slots.filter(slot=>slot.status!=='open'&&(conflictFor(slot.data.volunteerId)||needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)));
+  const conflictedSlots=assessment?.review??[];
+  const roleMode=roleWorklist.tenantId===tenantId&&roleWorklist.serviceId===selected?.id?roleWorklist.mode:'all';
+  const roleAttention=slots.filter(slot=>coverageWorklistMatches(slot.status,!!assessment?.reasons.has(slot.id),'attention')).length;
   const activeRun = selected ? getChurchRunOfShow(selected, records) : undefined;
   const cues = activeRun?.cues ?? [];
   const currentCue = activeRun?.current;
@@ -145,12 +176,42 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const disabled = working || loading || refreshRequired;
   const givingAllowed=canWrite&&canManage&&!disabled&&!error&&getActiveTenantId()===tenantId;
   const activeView=view==='giving'&&!givingAllowed?'services':view;
-  const ready = slots.length > 0 && open === 0 && assigned === 0 && conflictedSlots.length===0;
+  const ready = slots.length > 0 && confirmed === slots.length && conflictedSlots.length===0 && !disabled && !error;
 
   async function handle(action: () => Promise<unknown>, success?: () => void) {
     setLocalError('');
     try { await action(); success?.(); }
     catch (err) { setLocalError(err instanceof Error ? err.message : 'The change was not saved.'); }
+  }
+
+  function cueServiceCurrent(service:IndustryRecord){
+    return canWrite&&!disabled&&!error&&getActiveTenantId()===tenantId&&service.tenantId===tenantId&&
+      service.status==='planned'&&records.some(row=>row.id===service.id&&row.kind==='service'&&row.tenantId===tenantId&&
+        row.version===service.version&&row.status==='planned');
+  }
+  function changeCue(service:IndustryRecord,cue:IndustryRecord,status:'waiting'|'done'){
+    const current=records.find(row=>row.id===cue.id);
+    if(!cueServiceCurrent(service)||!current||!currentChurchCue(service,cue,current,tenantId)||cue.status===status)return;
+    setCueNotice(null);
+    void handle(()=>update(current,{status},saved=>confirmsChurchCue(service,current,status,saved)),()=>{
+      if(getActiveTenantId()===tenantId)setCueNotice({tenantId,serviceId:service.id,text:status==='done'?
+        'Completed: '+cue.title+'. Progress follows the exact saved run sheet.':'Reopened: '+cue.title+'. Review the next waiting cue.'});
+    });
+  }
+  function createCue(event:FormEvent<HTMLFormElement>,service:IndustryRecord){
+    event.preventDefault();
+    if(!cueServiceCurrent(service))return;
+    const target=event.currentTarget,fields=new FormData(target);
+    const title=String(fields.get('title')??'').trim();
+    const data={serviceId:service.id,time:String(fields.get('time')??''),owner:String(fields.get('owner')??'').trim(),
+      instruction:String(fields.get('instruction')??'').trim()};
+    const existing=records.map(row=>row.id);
+    setCueNotice(null);
+    void handle(()=>create({kind:'service_cue',title,status:'waiting',data},saved=>confirmsNewChurchCue(service,title,data,existing,saved)),()=>{
+      if(getActiveTenantId()!==tenantId)return;
+      target.reset();setCueNotice({tenantId,serviceId:service.id,text:'Added to run sheet: '+title+'.'});
+      const input=target.elements.namedItem('title');if(input instanceof HTMLInputElement)input.focus();
+    });
   }
 
   function openSavedTemplate(entry: IndustryRecord, date='') {
@@ -184,7 +245,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           onClick={()=>{setView('resources');setShowCreate(false);}}>Rooms and equipment</button>
         {givingAllowed&&<button type="button" aria-pressed={activeView==='giving'} style={activeView==='giving'?buttonStyles.primary:buttonStyles.secondary}
           onClick={()=>{setView('giving');setShowCreate(false);}}>Check a giving deposit</button>}
-        <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
+        <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError('');setCueNotice(null); void reload(); }}>Refresh</button>
       </nav>
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
@@ -360,7 +421,14 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 setServiceId(entry.id);
                 setReplacementJump({tenantId,roleId:role.id,roleVersion:role.version,serviceVersion:entry.version,requestId:crypto.randomUUID()});
               }}>Find replacement for {role.title}</button>)}
-            {entry.status === 'planned' && <p style={muted}>{!coverage.get(entry.id)?.total ? 'No roles added yet' : coverage.get(entry.id)?.pending ? coverage.get(entry.id)?.pending + ' roles need confirmation' : 'All roles confirmed'}</p>}
+            {entry.status==='planned'&&<p style={muted}>{disabled||error?'Coverage needs a current refresh':(()=>{
+              const state=assessments.get(entry.id);
+              if(!state?.total)return 'No roles added yet';
+              const tasks=[];
+              if(state.pending)tasks.push(state.pending+(state.pending===1?' role needs confirmation':' roles need confirmation'));
+              if(state.review.length)tasks.push(state.review.length+(state.review.length===1?' assignment needs review':' assignments need review'));
+              return tasks.join(' · ')||'All roles confirmed in loaded records';
+            })()}</p>}
           </article>)}
         </section>
         {selected && <section style={pane} aria-label="Coverage and handoff" key={selected.id}>
@@ -368,7 +436,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             <time dateTime={String(selected.data.date)}>{String(selected.data.date)} · {String(selected.data.time)} local · {String(selected.data.location)}</time>
             <p>{selected.data.durationMinutes?String(selected.data.durationMinutes)+' minute staffing window':'Start only; no duration recorded'}</p>
             <div className={bench.meter} aria-hidden="true"><span style={{ width: (slots.length ? 100 * confirmed / slots.length : 0) + '%' }}/></div>
-            <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('service-handoff', selected.id, churchReadiness(selected, records, new Date().toISOString()))}>Download dated readiness summary</button>
+            <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('service-handoff', selected.id, churchReadiness(selected, records, new Date().toISOString(),assessment?.reasons))}>Download dated readiness summary</button>
           </div>
           <p><strong>{selected.status === 'cancelled' ? 'Service cancelled' : selected.status === 'completed' ? 'Service held' : ready ? 'Coverage confirmed' : 'Coverage still needed'}</strong> · {open} open · {assigned} awaiting confirmation · {confirmed} confirmed</p>
           {canWrite && selected.status!=='cancelled' && <button type="button" style={buttonStyles.secondary} onClick={()=>{
@@ -412,6 +480,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           </>}
           {activeRun && <section aria-label="Day-of run of show" style={{ ...pane, marginBlock: space.md, overflowWrap: 'anywhere' }}>
             <h4>Day-of run of show</h4>
+            {cueNotice?.tenantId===tenantId&&cueNotice.serviceId===selected.id&&!refreshRequired&&!error&&<p role="status">{cueNotice.text}</p>}
             <p style={muted}>Cue times are planned local times. Recording completion advances this view.</p>
             <div role="status" aria-live="polite" style={line}>
               {refreshRequired || error ? <p>Refresh the service plan before acting on these cues.</p> : currentCue ? <div>
@@ -422,21 +491,21 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             </div>
             {!refreshRequired && !error && nextCue && <p><strong>Up next:</strong> {String(nextCue.data.time)} · {nextCue.title} · Lead: {String(nextCue.data.owner)}</p>}
             {canWrite && currentCue && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error}
-              onClick={() => void handle(() => update(currentCue, { status: 'done' }))}>Complete current cue</button>}
+              onClick={()=>changeCue(selected,currentCue,'done')}>Complete current cue</button>}
           </section>}
           <details className={bench.history}>
             <summary>Service-day cue sheet ({activeRun?.completed ?? 0}/{cues.length} done)</summary>
             <p>Run the service in order. Assign each cue a lead and write what needs to happen.</p>
             {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : 'Waiting'}
               <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
-              {canWrite && selected.status === 'planned' && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(c,{status:c.status === 'done' ? 'waiting' : 'done'}))}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
+              {canWrite && selected.status === 'planned' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
             </li>)}</ol> : <p>No cues scheduled.</p>}
-            {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e => submit(e,'service_cue','waiting',f => ({serviceId:selected.id,time:String(f.get('time')),owner:String(f.get('owner')),instruction:String(f.get('instruction'))}))}>
+            {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e=>createCue(e,selected)}>
               <label>Cue <input name="title" required minLength={2} maxLength={160} placeholder="Welcome team opens west doors" /></label>
               <label>Local time <input name="time" type="time" required /></label>
               <label>Responsible lead <input name="owner" required maxLength={120} /></label>
               <label>Instructions <textarea name="instruction" required maxLength={450} /></label>
-              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add cue to run sheet</button>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled||!!error}>Add cue to run sheet</button>
             </form>}
           </details>
           {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
@@ -449,11 +518,19 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               }}/>}
           {slots.length === 0 && <p>Add the roles this service needs to start tracking coverage.</p>}
           {selected.status==='planned' && slots.length>0 && <p style={muted}>Availability checks use recorded date blocks and staffing windows. Known campuses use their time zones; services without a campus clock use recorded local times. An unset duration covers only the start.</p>}
-          {conflictedSlots.length>0 && <p role="status">{conflictedSlots.length} existing {conflictedSlots.length===1?'assignment needs':'assignments need'} availability review.</p>}
+          {conflictedSlots.length>0 && <p role="status">{conflictedSlots.length} existing {conflictedSlots.length===1?'assignment needs':'assignments need'} roster, availability or qualification review.</p>}
+          {slots.length>0&&<div role="group" aria-label="Coverage role worklist" style={line}>
+            {([['all','All roles ('+slots.length+')'],['attention','Needs attention ('+roleAttention+')'],['confirmed','Recorded confirmations ('+confirmed+')']] as const).map(([mode,label])=>
+              <button key={mode} type="button" aria-pressed={roleMode===mode} style={{...buttonStyles.secondary,minHeight:44}}
+                disabled={disabled||!!error} onClick={()=>setRoleWorklist({tenantId,serviceId:selected.id,mode})}>{label}</button>)}
+          </div>}
+          {roleMode==='attention'&&!roleAttention&&<p>No loaded roles need attention in this view.</p>}
           {slots.map(slot => {
             const conflict=conflictFor(slot.data.volunteerId);
+            const roleReasons=assessment?.reasons.get(slot.id)??[];
+            const showRole=replacementJump?.roleId===slot.id||coverageWorklistMatches(slot.status,roleReasons.length>0,roleMode);
             const requests=records.filter(row=>row.kind==='coverage_substitution'&&row.data.coverageId===slot.id);
-            return <article key={slot.id} style={{ borderTop: '1px solid currentColor', paddingBlock: space.sm }}>
+            return <article key={slot.id} hidden={!showRole} style={{ borderTop: '1px solid currentColor', paddingBlock: space.sm,...(!showRole?{display:'none'}:{}) }}>
             <h4>{slot.title}</h4>
             <p>{slot.status === 'confirmed' ? 'Confirmed' : slot.status === 'assigned' ? 'Awaiting confirmation' : 'Unfilled'}{slot.data.assignment ? ' · ' + String(slot.data.assignment) : ''}</p>
             {slot.data.qualificationCode&&<p>Requires {String(slot.data.qualificationCode)} through the entire service window.</p>}
@@ -467,8 +544,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 <button type="submit" style={buttonStyles.secondary} disabled={disabled||!!error}>Save open role requirement</button>
               </form>
             </details>}
-            {selected.status==='planned'&&slot.data.volunteerId&&needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)&&
-              <p role="status">This existing assignment needs qualification review. Prior receipts are unchanged.</p>}
+            {roleReasons.filter(reason=>reason!== (conflict?conflictLabel[conflict]:null)).map(reason=><p key={reason} role="status">{reason} Prior receipts are unchanged.</p>)}
             {canWrite&&canManage&&selected.status==='planned'&&slot.status==='confirmed'&&
               <ChurchRoleBrief key={slot.id+':'+slot.version+':'+selected.version} service={selected} slot={slot} tenantId={tenantId} disabled={disabled||!!error}/>}
             {canWrite&&canManage&&selected.status==='planned'&&slot.status==='open'&&typeof selected.data.recurringCampusId==='string'&&
@@ -499,7 +575,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                   if (person) void handle(() => update(slot, { status: 'assigned', data: { ...slot.data, assignment: person.title, volunteerId: person.id } }), reload);
                 }}>Assign role</button>
               </> : <>
-                {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error || !!conflict || needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
+                {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error || !!conflict || !!rosterReview(slot,records,tenantId) || needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
                 <form style={form} onSubmit={e => {
                   e.preventDefault();
                   const id = String(new FormData(e.currentTarget).get('replacement') || '');

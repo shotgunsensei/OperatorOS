@@ -118,5 +118,7 @@ test('Phase 32 web surface is mobile capture, reconnect, branded report, and sou
   assert.match(queue, /clientMutationId/);
   assert.match(publicReport, /snapproofos-public-report/);
   assert.match(publicReport, /Download PDF/);
-  assert.doesNotMatch(`${field}\n${publicReport}`, /placeholder|fake report|Math\.random/iu);
+  // The capture-guide search has real input help, not a fabricated report.
+  const fieldWithoutGuideHint = field.replace('placeholder="Search by job type or capture step"', '');
+  assert.doesNotMatch(`${fieldWithoutGuideHint}\n${publicReport}`, /placeholder|fake report|Math\.random/iu);
 });

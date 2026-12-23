@@ -77,6 +77,7 @@ async function mount(page:Page) {
   const admissions:string[]=[];
   const denied:string[]=[];
   let committed:Disposition|null=null;
+  let mismatchedDisposition=false;
   await page.context().route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin){denied.push(request.url());return route.abort('blockedbyclient');}
@@ -112,13 +113,14 @@ async function mount(page:Page) {
       }
       if(command.action!==committed.action||command.commandId!==committed.commandId)
         return route.fulfill({status:409,json:{code:'REGISTER_PICKUP_CONFLICT',error:'Different reference'}});
+      if(mismatchedDisposition){mismatchedDisposition=false;return route.fulfill({status:200,json:{code:'JX6G9S',action:committed.action}});}
       return route.fulfill({status:200,json:{code,action:committed.action}});
     }
     denied.push(request.url());return route.abort('blockedbyclient');
   });
   await page.goto(origin);
   await page.addScriptTag({content:bundle});
-  return {setMode:(next:typeof mode)=>{mode=next;},setLookupState:(next:string)=>{lookupState=next;},lookups,dispositions,admissions,denied};
+  return {wrongNextDisposition:()=>{mismatchedDisposition=true;},setMode:(next:typeof mode)=>{mode=next;},setLookupState:(next:string)=>{lookupState=next;},lookups,dispositions,admissions,denied};
 }
 
 test('390px staff popup exposes anonymous ready codes only and clears malformed and failed polls',async({page})=>{
@@ -302,4 +304,37 @@ test('390px paid pickup clears a disconnected code and never carries it to the n
  await add.click();
  await expect(desk.getByRole('status')).toContainText('GK7H82');
  expect(requests).toEqual([receipt,receipt,'next-receipt']);
+});
+
+test('390px checked pickup code transfers only on staff selection and wrong receipt keeps the exact retry',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const boundary=await mount(page);
+  const lookup=page.getByRole('form',{name:'Check one pickup'});
+  const handoff=page.getByRole('form',{name:'Remove pickup code'});
+  await lookup.getByLabel('Code to check').fill(code);
+  boundary.setLookupState('ready');
+  await lookup.getByRole('button',{name:'Check status'}).click();
+  const use=lookup.getByRole('button',{name:'Use checked code for handoff'});
+  await expect(use).toBeVisible();
+  await expect(handoff.getByLabel('Pickup code')).toHaveValue('');
+  await use.click();
+  await expect(handoff.getByLabel('Pickup code')).toHaveValue(code);
+  await expect(handoff.getByLabel('Disposition')).toHaveValue('collected');
+  expect(boundary.dispositions).toEqual([]);
+  await handoff.getByRole('button',{name:'Record disposition'}).click();
+  const retry=handoff.getByRole('button',{name:'Retry saved pickup action'});
+  await expect(retry).toBeVisible();
+  boundary.wrongNextDisposition();
+  await retry.click();
+  await expect(page.getByRole('alert')).toHaveText('Could not confirm the order. Please retry.');
+  await expect(retry).toBeVisible();
+  await expect(page.getByText('Pickup JX6G9S collected.')).toHaveCount(0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
+  await expect(retry).toBeDisabled();
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await retry.click();
+  await expect(page.getByRole('status')).toHaveText('Pickup '+code+' collected.');
+  expect(boundary.dispositions).toHaveLength(3);
+  expect(boundary.dispositions.every(value=>JSON.stringify(value)===JSON.stringify(boundary.dispositions[0]))).toBe(true);
+  expect(boundary.denied).toEqual([]);
 });

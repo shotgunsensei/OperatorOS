@@ -121,7 +121,7 @@ export async function getTorqueTokenPurchaseStatus(input: {
   purchaseId: string;
 }) {
   const purchase = first(await db.execute(sql`
-    SELECT id,module_id,diagnostic_session_id,package_key,units,amount_minor,currency,
+    SELECT id,module_id,diagnostic_session_id,package_key,units,amount_minor,currency,idempotency_key,
       catalog_version,provider_mode,status,failure_code,checkout_created_at,
       settlement_policy_state,settlement_policy_units,payment_intent_id,
       created_at,updated_at,credited_at,refunded_at
@@ -152,6 +152,8 @@ export async function getTorqueTokenPurchaseStatus(input: {
   const terminal = ['credited', 'cancelled', 'expired', 'failed', 'refunded', 'disputed'].includes(state);
   return {
     purchaseId: String(purchase.id), state, packageKey: String(purchase.package_key),
+    // This exact request key is scoped by the authenticated tenant and user above.
+    idempotencyKey: String(purchase.idempotency_key),
     diagnosticSessionId: purchase.diagnostic_session_id ? String(purchase.diagnostic_session_id) : null,
     units: Number(purchase.units), amountMinor: Number(purchase.amount_minor),
     currency: String(purchase.currency), failureCode: purchase.failure_code ?? null,

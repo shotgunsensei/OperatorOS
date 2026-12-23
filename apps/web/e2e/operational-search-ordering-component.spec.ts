@@ -86,7 +86,15 @@ async function mount(page: Page, view: 'search' | 'garage' | 'credits', query = 
         },
         getTorqueTokenPurchaseStatus: async (id: string) => {
           fixture.checkedPurchase = id;
-          return { id, state: 'payment_pending', terminal: true, credited: false, packageKey: 'roadside', units: 25000, amountMinor: 500 };
+          return new Promise(resolve => {
+            fixture.resolvePurchaseStatus = () => resolve({
+              purchaseId: id, state: 'payment_pending', terminal: false, credited: false,
+              packageKey: 'roadside', units: 25000, amountMinor: 500, currency: 'USD',
+              diagnosticSessionId: 'a0000000-0000-4000-8000-000000000001',
+              authority: 'operatoros_ledger', settlementPolicy: { state: 'none', units: 0 },
+              providerMode: 'test', catalogVersion: 'fixture-v1', balance: 0,
+            });
+          });
         },
         purchaseTorqueTokens: async () => { fixture.purchaseWrites++; throw new Error('Purchasing is not part of this test'); },
       },
@@ -197,6 +205,9 @@ test('exact payment return remains verifiable alongside other status announcemen
   await expect(credits.getByRole('status').filter({
     hasText: /^Verifying payment\. Returning from checkout does not add credits by itself\.$/u,
   })).toBeVisible();
+  await page.waitForFunction(() => typeof (window as any).resolvePurchaseStatus === 'function');
+  await page.evaluate(() => (window as any).resolvePurchaseStatus());
   await expect(credits.getByTestId('torque-purchase-status')).toContainText('Verifying payment');
+  await expect(credits.getByTestId('torque-purchase-status')).not.toContainText('Credits added');
   expect(await page.evaluate(() => [(window as any).checkedPurchase, (window as any).purchaseWrites])).toEqual([purchase, 0]);
 });

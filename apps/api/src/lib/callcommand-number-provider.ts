@@ -175,6 +175,9 @@ export type CallCommandNumberProviderErrorCode =
   | 'UNSAFE_WEBHOOK_URL'
   | 'PROVIDER_ACCOUNT_FAILED'
   | 'PROVIDER_SEARCH_FAILED'
+  | 'PROVIDER_SEARCH_AUTH_REQUIRED'
+  | 'PROVIDER_SEARCH_RATE_LIMITED'
+  | 'PROVIDER_SEARCH_FILTER_REJECTED'
   | 'PROVIDER_PROVISION_FAILED'
   | 'PROVIDER_NUMBER_UNAVAILABLE'
   | 'PROVIDER_COMPLIANCE_REQUIRED'
@@ -523,6 +526,19 @@ async function providerOperation<T>(
     if (error instanceof CallCommandNumberProviderError) throw error;
     const providerCode = Number((error as { code?: unknown })?.code);
     const httpStatus = Number((error as { status?: unknown })?.status);
+    // Classify read-only inventory errors without exposing provider responses,
+    // account identifiers, credentials, or raw vendor messages.
+    if (code === 'PROVIDER_SEARCH_FAILED') {
+      if (httpStatus === 401 || httpStatus === 403) {
+        throw new CallCommandNumberProviderError('PROVIDER_SEARCH_AUTH_REQUIRED', 'The configured number inventory connection needs review');
+      }
+      if (httpStatus === 429) {
+        throw new CallCommandNumberProviderError('PROVIDER_SEARCH_RATE_LIMITED', 'Number inventory is temporarily rate limited', true);
+      }
+      if (httpStatus === 400) {
+        throw new CallCommandNumberProviderError('PROVIDER_SEARCH_FILTER_REJECTED', 'Number inventory did not accept the search filters');
+      }
+    }
     if (code === 'PROVIDER_PROVISION_FAILED' && providerCode === 21422) {
       throw new CallCommandNumberProviderError('PROVIDER_NUMBER_UNAVAILABLE', 'The selected phone number is no longer available');
     }

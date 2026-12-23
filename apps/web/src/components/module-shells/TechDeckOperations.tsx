@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import TechDeckDocumentEditor from './TechDeckDocumentEditor';
+import {exactOpenedDocument,replaceRequestedDocument,readClientDirectory} from './techdeck-exact-document';
 import TechDeckScriptOpsGuide, { isScriptOpsRunbookDetail } from './TechDeckScriptOpsGuide';
 import { AlertTriangle, BarChart3, CheckCircle2, Clock3, Download, FileCheck2, GitBranch, Network, Plus, RefreshCw, ServerCog, ShieldCheck } from 'lucide-react';
 import {
@@ -95,6 +96,8 @@ function saveBlob(blob: Blob, filename: string) {
 export default function TechDeckOperations({ tenantKey, canWrite, canApprove, area, recordId, resolutionHrefFor }: Props) {
   const [data, setData] = useState<TechDeckWorkspaceResponse | null>(null);
   const [organizations, setOrganizations] = useState<DirectoryOrganization[]>([]);
+  const [directoryReady,setDirectoryReady]=useState(false);
+  const loadSequence=useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -109,7 +112,9 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    const sequence=++loadSequence.current;
     setLoading(true); setError(null); setExactRunbookDetail(null);
+    setData(null);setOrganizations([]);setDirectoryReady(false);
     const requested = requestedRecordFor(area, recordId);
     setRequestedRecord(requested);
     if (requested?.kind === 'report') setSelectedReportId(requested.id);
@@ -117,36 +122,39 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
       const [workspace, directory, exact] = await Promise.all([
         moduleShellApi.techdeck.getWorkspace(),
         ['inventory', 'documentation', 'runbooks'].includes(area)
-          ? directoryApi.organizations.list('techdeck')
-          : Promise.resolve({ organizations: [] }),
+          ? readClientDirectory(()=>directoryApi.organizations.list('techdeck'))
+          : Promise.resolve({ organizations: [],ready:true }),
         requested
           ? getRequestedRecord(requested)
             .then((value) => ({ value, unavailable: false }))
             .catch(() => ({ value: null, unavailable: true }))
           : Promise.resolve({ value: null, unavailable: false }),
       ]);
+      if(sequence!==loadSequence.current)return;
       const merged = { ...workspace };
+      let unavailable=exact.unavailable;
       if (exact.value && requested?.kind === 'configuration') {
         merged.configurationItems = prependUnique(workspace.configurationItems, exact.value as TechDeckAsset);
-      } else if (exact.value && requested?.kind === 'document') {
-        // The detail carries source references and revisions absent from workspace rows.
-        const exactDocument = exact.value as TechDeckDocument;
+      } else if (requested?.kind === 'document') {
+        // A workspace summary is not proof of access to the requested exact document.
+        const exactDocument=exactOpenedDocument(area,requested.id,exact.value)?exact.value:null;
+        unavailable=!exactDocument;
         if (isScriptOpsRunbookDetail(area, recordId, exactDocument)) setExactRunbookDetail(exactDocument);
-        merged.documents = [exactDocument, ...workspace.documents.filter(row => row.id !== requested.id)];
+        merged.documents=replaceRequestedDocument(workspace.documents,requested.id,exactDocument);
       } else if (exact.value && requested?.kind === 'evidence') {
         merged.evidence = prependUnique(workspace.evidence, exact.value as TechDeckEvidence);
       } else if (exact.value && requested?.kind === 'report') {
         merged.reports = prependUnique(workspace.reports, exact.value as TechDeckReport);
       }
-      setData(merged); setOrganizations(directory.organizations);
-      if (exact.unavailable) {
+      setData(merged); setOrganizations(directory.organizations);setDirectoryReady(directory.ready);
+      if (unavailable) {
         setError('The requested TechDeck record is not available in this organization. It may have been removed, or your role may not allow access.');
       }
-    } catch (err) { setError(message(err)); }
-    finally { setLoading(false); }
-  }, [area, recordId]);
+    } catch (err) { if(sequence===loadSequence.current)setError(message(err)); }
+    finally { if(sequence===loadSequence.current)setLoading(false); }
+  }, [area, recordId,tenantKey]);
 
-  useEffect(() => { void load(); }, [load, tenantKey]);
+  useEffect(() => { void load(); return ()=>{loadSequence.current++;}; }, [load]);
 
   const networkItems = useMemo(() => data?.configurationItems.filter(row => ['network', 'network_device', 'firewall', 'switch', 'access_point', 'vlan', 'subnet', 'ip_address', 'public_ip', 'dns_record', 'dhcp_scope'].includes(row.type)) ?? [], [data]);
   const runbooks = useMemo(() => data?.documents.filter(row => row.pageType === 'runbook') ?? [], [data]);
@@ -184,6 +192,7 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
 
   function createItem(event: React.FormEvent) {
     event.preventDefault();
+    if(!directoryReady||loading)return;
     void action('item-create', () => moduleShellApi.techdeck.createConfigurationItem({
       name: item.name, type: item.type, hostname: item.hostname || undefined, ipAddress: item.ipAddress || undefined,
       cidr: item.cidr || undefined, vlanNumber: item.vlanNumber ? Number(item.vlanNumber) : undefined,
@@ -198,6 +207,7 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
 
   function createDocument(event: React.FormEvent) {
     event.preventDefault();
+    if(!directoryReady||loading)return;
     void action('document-create', () => moduleShellApi.techdeck.createDocument({ ...document, directoryOrganizationId: document.directoryOrganizationId || undefined }), () => setDocument({ ...blankDocument }));
   }
 
@@ -259,6 +269,7 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
           : <><AlertTriangle size={16} /><span>The requested {requestedRecordState.kind} is not available in this organization.</span></>}
       </div>}
       {error && <div className="td-error" role="alert"><AlertTriangle size={16} />{error}</div>}
+      {data&&!directoryReady&&['inventory','documentation','runbooks'].includes(area)&&<p role="status">Client directory is unavailable. Existing records can still be reviewed; refresh before creating a new asset or document.</p>}
       {recordId && requestedRecordState?.found && requestedRecordState.kind === 'configuration' && resolutionHrefFor && <p><a href={resolutionHrefFor(`/resolution-intelligence?assetId=${encodeURIComponent(recordId)}`)}>View this device’s resolution history</a></p>}
 
       {['inventory', 'network', 'lifecycle'].includes(area) && <div className="td-summary">
@@ -272,12 +283,12 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
         {canWrite && <form className="td-form td-item-form" onSubmit={createItem} data-testid="techdeck-configuration-create-form">
           <input required aria-label="Asset name" placeholder="Asset name" value={item.name} onChange={event => setItem({ ...item, name: event.target.value })} />
           <select aria-label="Asset type" value={item.type} onChange={event => setItem({ ...item, type: event.target.value as TechDeckAssetType })}>{assetTypes.map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select>
-          <select aria-label="Asset client" value={item.directoryOrganizationId} onChange={event => setItem({ ...item, directoryOrganizationId: event.target.value })}><option value="">Unassigned client</option>{organizations.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
+          <select aria-label="Asset client" disabled={!directoryReady||loading} value={item.directoryOrganizationId} onChange={event => setItem({ ...item, directoryOrganizationId: event.target.value })}><option value="">Unassigned client</option>{organizations.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
           <input aria-label="Asset hostname" placeholder="Hostname" value={item.hostname} onChange={event => setItem({ ...item, hostname: event.target.value })} />
           <input aria-label="Asset IP address" placeholder="IP address" value={item.ipAddress} onChange={event => setItem({ ...item, ipAddress: event.target.value })} />
           <input aria-label="Asset network range" placeholder="Network range (10.0.0.0/24)" value={item.cidr} onChange={event => setItem({ ...item, cidr: event.target.value })} />
           <input aria-label="Asset VLAN" inputMode="numeric" placeholder="VLAN" value={item.vlanNumber} onChange={event => setItem({ ...item, vlanNumber: event.target.value })} />
-          <button className="td-button" disabled={busy === 'item-create'}><Plus size={14} />Add item</button>
+          <button className="td-button" disabled={busy === 'item-create'||!directoryReady||loading}><Plus size={14} />Add item</button>
         </form>}
         <div className="td-list">
           {data?.configurationItems.map(row => <article className="td-row" key={row.id} data-record-id={row.id} data-active={requestedRecord?.kind === 'configuration' && requestedRecord.id === row.id}>
@@ -309,10 +320,10 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
         {canWrite && <form className="td-form td-doc-form" onSubmit={createDocument} data-testid="techdeck-document-create-form">
           <input required aria-label="Document title" placeholder="Document title" value={document.title} onChange={event => setDocument({ ...document, title: event.target.value })} />
           <select aria-label="Document type" value={document.pageType} onChange={event => setDocument({ ...document, pageType: event.target.value })}>{['documentation', 'runbook', 'knowledge_base', 'procedure', 'network_diagram', 'configuration_standard'].map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select>
-          <select aria-label="Document client" value={document.directoryOrganizationId} onChange={event => setDocument({ ...document, directoryOrganizationId: event.target.value })}><option value="">All clients</option>{organizations.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
+          <select aria-label="Document client" disabled={!directoryReady||loading} value={document.directoryOrganizationId} onChange={event => setDocument({ ...document, directoryOrganizationId: event.target.value })}><option value="">All clients</option>{organizations.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
           <input aria-label="Document summary" placeholder="Summary" value={document.summary} onChange={event => setDocument({ ...document, summary: event.target.value })} />
           <textarea required aria-label="Document procedure content" placeholder="Markdown or plain-text procedure. This content is never executed." value={document.content} onChange={event => setDocument({ ...document, content: event.target.value })} />
-          <button className="td-button" disabled={busy === 'document-create'}><Plus size={14} />Save draft</button>
+          <button className="td-button" disabled={busy === 'document-create'||!directoryReady||loading}><Plus size={14} />Save draft</button>
         </form>}
         <div className="td-doc-columns">
           {area === 'documentation' && <DocumentList title="Documentation" rows={docs} requestedDocumentId={requestedRecord?.kind === 'document' ? requestedRecord.id : null} canWrite={canWrite} canApprove={canApprove} busy={busy} onTransition={transitionDocument} />}

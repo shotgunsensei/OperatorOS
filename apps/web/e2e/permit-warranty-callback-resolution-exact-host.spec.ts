@@ -218,8 +218,39 @@ for(const handback of [false,true])test(handback?'signed Permit technician recov
     await managerService.getByText('Record service acceptance',{exact:true}).click();
     await managerService.getByLabel('External acknowledgment reference').fill('SYN-ACKNOWLEDGMENT');
     await managerService.getByLabel('Acknowledgment date').fill(String(proof.data.proofSubmittedAt).slice(0,10));
-    const accepted=await savedVisit(page,path,'PATCH',200,()=>managerService.getByRole('button',{name:'Save independent service acceptance'}).click());
-    expect(accepted.status).toBe('accepted');
+    // A manager's acceptance must be verifiable even when the phone loses
+    // the response and its automatic readback also fails. One signed write only.
+    let acceptanceWrites=0,acceptanceResponseLost=false;
+    await page.route(app+path,async intercepted=>{
+      const request=intercepted.request();
+      if(request.method()!=='PATCH')return intercepted.fallback();
+      acceptanceWrites++;
+      const committed=await intercepted.fetch({url:webUrl+path,maxRedirects:0,headers:{
+        ...await request.allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+      }});
+      expect(committed.status()).toBe(200);
+      expect(await committed.json()).toMatchObject({visit:{id:proof.id,status:'accepted',version:proof.version+1,
+        reviewActorId:manager.id,data:{acceptedBy:manager.id,ackReference:'SYN-ACKNOWLEDGMENT'}}});
+      acceptanceResponseLost=true;
+      await intercepted.abort('connectionreset');
+    });
+    await page.route(app+route,async intercepted=>{
+      if(intercepted.request().method()==='GET'&&acceptanceResponseLost)return intercepted.abort('connectionreset');
+      return intercepted.fallback();
+    });
+    try{
+      await managerService.getByRole('button',{name:'Save independent service acceptance'}).click();
+      await expect(managerService.getByRole('button',{name:'Check original acceptance'})).toBeVisible();
+      await expect(managerService.getByText('Resolve callback from accepted repair',{exact:true})).toHaveCount(0);
+      await expect(managerService.getByRole('button',{name:'Save independent service acceptance'})).toHaveCount(0);
+      await page.unroute(app+route);
+      await managerService.getByRole('button',{name:'Check original acceptance'}).click();
+      await expect(managerService.getByRole('status')).toHaveText('Verified your original independent service acceptance was saved. No second submission was sent.');
+      expect(acceptanceWrites).toBe(1);
+    }finally{await page.unroute(app+route);await page.unroute(app+path);}
+    const accepted=(await send<{visits:Native[]}>(page,tenant,route,'GET',200)).visits[0];
+    expect(accepted).toMatchObject({id:proof.id,status:'accepted',version:proof.version+1,
+      reviewActorId:manager.id,data:{acceptedBy:manager.id,ackReference:'SYN-ACKNOWLEDGMENT'}});
     const resolvePath=path+'/resolve-callback';
     const command={requestId:randomUUID(),expectedClaimVersion:callback.version,expectedVisitVersion:accepted.version};
     await send(technicianPage,tenant,resolvePath,'POST',403,command);
