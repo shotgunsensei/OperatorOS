@@ -86,6 +86,7 @@ export const APP_IDENTITIES: Readonly<Record<string, AppIdentity>> = Object.free
   "roaming-garden": identity('#a8eb9d', '#263925', '/app-logos/roaming-garden.svg', 'roaming-garden', '#f0d397', 'editorial', 'contour'),
   "neon-racer": identity('#f689ed', '#2c2251', '/app-logos/neon-racer.svg', 'neon-racer', '#80ddf3', 'compressed', 'pulse'),
   "ninja-daw": identity('#a3bfff', '#222238', '/app-brand/ninja-daw-mark.svg', 'ninja-daw', '#eeb6e3', 'technical', 'pulse'),
+  "shadow-ducks": identity('#ffb078', '#10142b', '/app-logos/shadow-ducks.png', 'shadow-ducks', '#6ce2d0', 'compressed', 'signal'),
   "kage": identity('#ffa6a0', '#471e32', '/app-logos/kage.svg', 'kage', '#d6b8da', 'compressed', 'signal'),
 });
 

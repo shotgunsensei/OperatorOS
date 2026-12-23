@@ -17,17 +17,17 @@ const webRequire = createRequire(new URL('../../web/package.json', import.meta.u
 const { NextRequest } = webRequire('next/server') as { NextRequest: new (...args: any[]) => any };
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 
-test('five-game hub preserves Pool Hall and exposes only the observed default websites', () => {
+test('six-game hub preserves Pool Hall and exposes only the observed default websites', () => {
   const games = lunchBreakGames();
   assert.deepEqual(
     games.map((g) => g.name),
-    ['Pool Hall', 'Scrapshift', 'Roaming Garden', 'Neon Racer', 'Kage'],
+    ['Pool Hall', 'Scrapshift', 'Roaming Garden', 'Neon Racer', 'Kage', 'Shotgun Ninjas: Shadow Ducks'],
   );
   assert.equal(games[0].url, getModuleById('ninja-pool-hall')!.productionBaseUrl + '/');
   assert.equal(games[0].status, 'module');
   assert.deepEqual(
     games.slice(1).map((g) => g.status),
-    ['site', 'site', 'site', 'site'],
+    ['site', 'site', 'site', 'site', 'site'],
   );
   assert.deepEqual(
     games.slice(1).map((g) => new URL(g.url!).hostname),
@@ -36,6 +36,7 @@ test('five-game hub preserves Pool Hall and exposes only the observed default we
       'roaminggarden.operatoros.net',
       'neonracer.operatoros.net',
       'kage.operatoros.net',
+      'shadowducks.operatoros.net',
     ],
   );
   assert.equal(
@@ -43,6 +44,7 @@ test('five-game hub preserves Pool Hall and exposes only the observed default we
     undefined,
     'public hub must not gain an SSO registration',
   );
+  assert.equal(getModuleByHost('shadowducks.operatoros.net'),undefined,'external game must not be a tenant/SSO module');
 });
 
 test('readiness can remove any launch and replacement destinations require explicit verification', () => {
@@ -59,6 +61,8 @@ test('readiness can remove any launch and replacement destinations require expli
   assert.equal(games[4].status, 'site');
   assert.equal(lunchBreakGames({ LUNCH_BREAK_KAGE_URL: '' })[4].url, null);
   assert.equal(lunchBreakGames({ LUNCH_BREAK_KAGE_READY: 'false' })[4].status, 'planned');
+  assert.equal(lunchBreakGames({ LUNCH_BREAK_SHADOW_DUCKS_READY: 'false' })[5].status, 'planned');
+  assert.equal(lunchBreakGames({ LUNCH_BREAK_SHADOW_DUCKS_URL: 'https://example.com/' })[5].status, 'planned');
   assert.equal(
     lunchBreakGames({ LUNCH_BREAK_NEON_RACER_URL: 'https://neonracer.net/' })[3].status,
     'planned',
@@ -111,6 +115,8 @@ test('public hub host permits only read-only hub pages and its bundled assets', 
     '/lunch-break/scrapshift.jpg',
     '/lunch-break/roaming-garden.jpg',
     '/lunch-break/neon-racer.jpg',
+    '/app-brand/shadow-ducks-hero.webp',
+    '/app-logos/shadow-ducks.png',
   ])
     assert.equal(lunchBreakHostPathAllowed('GET', path), true);
   for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS'])
@@ -126,6 +132,8 @@ test('public hub host permits only read-only hub pages and its bundled assets', 
     '/_next/image',
     '/.env',
     '/lunch-break/secret.txt',
+    '/app-logos/unrelated.png',
+    '/app-brand/shadow-ducks-other.webp',
     '/lunch-break/../../api/auth/me',
   ])
     assert.equal(lunchBreakHostPathAllowed('GET', path), false);
