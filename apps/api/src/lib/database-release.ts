@@ -1,4 +1,6 @@
 import { sql } from 'drizzle-orm';
+import { ensureChurchPrivateCareTables, verifyChurchPrivateCareTables } from './industry/church-private-care-db-init.js';
+import { ensureChurchGivingLedgerSchema, verifyChurchGivingLedgerSchema } from './industry/church-giving-ledger-schema.js';
 import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
 import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
@@ -274,6 +276,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_preventive_work_order_receipts: () => applyPropertyPreventiveWorkOrderSchema(databasePool),
   hoa_private_operations_blockers: () => applyPropertyOperationsBlockerSchema(databasePool),
   hoa_private_vendor_visit_acknowledgments: () => applyPropertyVisitAcknowledgmentSchema(databasePool),
+  church_private_care_pilot: ensureChurchPrivateCareTables,
+  church_giving_aggregate_ledger_pilot: () => ensureChurchGivingLedgerSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -922,6 +926,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyPreventiveWorkOrderSchema(databasePool);
   await verifyPropertyOperationsBlockerSchema(databasePool);
   await verifyPropertyVisitAcknowledgmentSchema(databasePool);
+  await verifyChurchPrivateCareTables();
+  await verifyChurchGivingLedgerSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {
