@@ -50,7 +50,6 @@ jobs:
     env:
       CI: 'true'
       PARITY_DATABASE_IS_DISPOSABLE: '1'
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-industry-pilot-browsers
     steps:
       - name: Check out the exact revision
         uses: actions/checkout@v4
@@ -74,9 +73,13 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-industry-pilot-browsers
         run: pnpm --dir apps/web exec playwright install --with-deps chromium
 
       - name: Run only new pilot fixture outcomes
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-industry-pilot-browsers
         run: bash scripts/ci/industry-pilot-qualification.sh
 
       - name: Preserve focused proof
