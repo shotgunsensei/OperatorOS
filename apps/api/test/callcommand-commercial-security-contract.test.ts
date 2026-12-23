@@ -66,11 +66,11 @@ test('transfer verification code is ephemeral and only an approved provider resu
   assert.match(check, /const approved = provider\.status === 'approved' && provider\.ok/);
   assert.match(
     check,
-    /if \(approved\) \{[\s\S]*?UPDATE callcommand_transfer_targets SET verified_at=NOW\(\),updated_at=NOW\(\)[\s\S]*?WHERE tenant_id=\$\{tenant\(request\)\} AND id=\$\{targetId\} AND status='active'/,
+    /if \(approved\) \{[\s\S]*?UPDATE callcommand_transfer_targets SET verified_at=clock_timestamp\(\),updated_at=NOW\(\)[\s\S]*?WHERE tenant_id=\$\{tenant\(request\)\} AND id=\$\{targetId\} AND status='active'/,
   );
   assert.match(
     check,
-    /\{ verificationId: String\(target\.verification_id\), approved, terminalFailure, attemptCount: attempts \}/,
+    /\{ verificationId: verificationId, approved, terminalFailure, attemptCount: attempts \}/,
   );
   assert.doesNotMatch(check, /\{[^{}]*verificationId:[^{}]*code[,}]/);
   assert.match(check, /providerActionConfirmed: true/);

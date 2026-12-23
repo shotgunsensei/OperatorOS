@@ -9,6 +9,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
+import {currentChurchCue,confirmsChurchCue,confirmsNewChurchCue} from './church-cue-exact';
 import { churchTemplateDates } from './church-template-dates';
 import ChurchCampusSchedule from './ChurchCampusSchedule';
 import ChurchRosterImport from './ChurchRosterImport';
@@ -58,6 +59,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState('');
+  const [cueNotice,setCueNotice]=useState<{tenantId:string;serviceId:string;text:string}|null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [editingService, setEditingService] = useState('');
   const [templateId,setTemplateId] = useState('');
@@ -182,6 +184,36 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     catch (err) { setLocalError(err instanceof Error ? err.message : 'The change was not saved.'); }
   }
 
+  function cueServiceCurrent(service:IndustryRecord){
+    return canWrite&&!disabled&&!error&&getActiveTenantId()===tenantId&&service.tenantId===tenantId&&
+      service.status==='planned'&&records.some(row=>row.id===service.id&&row.kind==='service'&&row.tenantId===tenantId&&
+        row.version===service.version&&row.status==='planned');
+  }
+  function changeCue(service:IndustryRecord,cue:IndustryRecord,status:'waiting'|'done'){
+    const current=records.find(row=>row.id===cue.id);
+    if(!cueServiceCurrent(service)||!current||!currentChurchCue(service,cue,current,tenantId)||cue.status===status)return;
+    setCueNotice(null);
+    void handle(()=>update(current,{status},saved=>confirmsChurchCue(service,current,status,saved)),()=>{
+      if(getActiveTenantId()===tenantId)setCueNotice({tenantId,serviceId:service.id,text:status==='done'?
+        'Completed: '+cue.title+'. Progress follows the exact saved run sheet.':'Reopened: '+cue.title+'. Review the next waiting cue.'});
+    });
+  }
+  function createCue(event:FormEvent<HTMLFormElement>,service:IndustryRecord){
+    event.preventDefault();
+    if(!cueServiceCurrent(service))return;
+    const target=event.currentTarget,fields=new FormData(target);
+    const title=String(fields.get('title')??'').trim();
+    const data={serviceId:service.id,time:String(fields.get('time')??''),owner:String(fields.get('owner')??'').trim(),
+      instruction:String(fields.get('instruction')??'').trim()};
+    const existing=records.map(row=>row.id);
+    setCueNotice(null);
+    void handle(()=>create({kind:'service_cue',title,status:'waiting',data},saved=>confirmsNewChurchCue(service,title,data,existing,saved)),()=>{
+      if(getActiveTenantId()!==tenantId)return;
+      target.reset();setCueNotice({tenantId,serviceId:service.id,text:'Added to run sheet: '+title+'.'});
+      const input=target.elements.namedItem('title');if(input instanceof HTMLInputElement)input.focus();
+    });
+  }
+
   function openSavedTemplate(entry: IndustryRecord, date='') {
     setTemplateId('');
     setSavedDefaults({id:entry.id,name:String(entry.data.serviceName),time:String(entry.data.time),
@@ -213,7 +245,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           onClick={()=>{setView('resources');setShowCreate(false);}}>Rooms and equipment</button>
         {givingAllowed&&<button type="button" aria-pressed={activeView==='giving'} style={activeView==='giving'?buttonStyles.primary:buttonStyles.secondary}
           onClick={()=>{setView('giving');setShowCreate(false);}}>Check a giving deposit</button>}
-        <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
+        <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError('');setCueNotice(null); void reload(); }}>Refresh</button>
       </nav>
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
@@ -448,6 +480,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           </>}
           {activeRun && <section aria-label="Day-of run of show" style={{ ...pane, marginBlock: space.md, overflowWrap: 'anywhere' }}>
             <h4>Day-of run of show</h4>
+            {cueNotice?.tenantId===tenantId&&cueNotice.serviceId===selected.id&&!refreshRequired&&!error&&<p role="status">{cueNotice.text}</p>}
             <p style={muted}>Cue times are planned local times. Recording completion advances this view.</p>
             <div role="status" aria-live="polite" style={line}>
               {refreshRequired || error ? <p>Refresh the service plan before acting on these cues.</p> : currentCue ? <div>
@@ -458,21 +491,21 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             </div>
             {!refreshRequired && !error && nextCue && <p><strong>Up next:</strong> {String(nextCue.data.time)} · {nextCue.title} · Lead: {String(nextCue.data.owner)}</p>}
             {canWrite && currentCue && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error}
-              onClick={() => void handle(() => update(currentCue, { status: 'done' }))}>Complete current cue</button>}
+              onClick={()=>changeCue(selected,currentCue,'done')}>Complete current cue</button>}
           </section>}
           <details className={bench.history}>
             <summary>Service-day cue sheet ({activeRun?.completed ?? 0}/{cues.length} done)</summary>
             <p>Run the service in order. Assign each cue a lead and write what needs to happen.</p>
             {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : 'Waiting'}
               <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
-              {canWrite && selected.status === 'planned' && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(c,{status:c.status === 'done' ? 'waiting' : 'done'}))}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
+              {canWrite && selected.status === 'planned' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
             </li>)}</ol> : <p>No cues scheduled.</p>}
-            {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e => submit(e,'service_cue','waiting',f => ({serviceId:selected.id,time:String(f.get('time')),owner:String(f.get('owner')),instruction:String(f.get('instruction'))}))}>
+            {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e=>createCue(e,selected)}>
               <label>Cue <input name="title" required minLength={2} maxLength={160} placeholder="Welcome team opens west doors" /></label>
               <label>Local time <input name="time" type="time" required /></label>
               <label>Responsible lead <input name="owner" required maxLength={120} /></label>
               <label>Instructions <textarea name="instruction" required maxLength={450} /></label>
-              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add cue to run sheet</button>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled||!!error}>Add cue to run sheet</button>
             </form>}
           </details>
           {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&

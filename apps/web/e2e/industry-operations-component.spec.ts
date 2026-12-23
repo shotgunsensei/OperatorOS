@@ -277,6 +277,8 @@ test('property visit agenda separates scheduled work from deadlines and review',
   });
   let visit=order('today','Valve visit','scheduled','2026-12-06','2026-12-08');
   const received:unknown[]=[];
+  let review=order('review','Pump repair','awaiting_acceptance','2026-12-05','2026-12-08');
+  let reviewWrites=0;
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.hostname!=='industry.invalid')return route.abort();
@@ -289,12 +291,19 @@ test('property visit agenda separates scheduled work from deadlines and review',
       visit={...visit,version:2,data:{...visit.data,...body.data}};
       return route.fulfill({json:visit});
     }
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations/review'&&route.request().method()==='PATCH'){
+      const body=route.request().postDataJSON();
+      expect(body).toEqual({expectedVersion:1,status:'accepted',data:{reviewNote:'Pressure checked'}});
+      reviewWrites++;
+      review={...review,version:2,status:'accepted',data:{...review.data,...body.data}};
+      return route.fulfill({json:{...review,data:{...review.data,reviewNote:'Wrong receipt'}}});
+    }
     if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records:[
       {...base,id:'unit',title:'Fictional property',kind:'unit',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}},
       order('past','Earlier visit','scheduled','2026-12-05','2026-12-10'),
       visit,
       order('next','Upcoming inspection','scheduled','2026-12-07','2026-12-05'),
-      order('review','Pump repair','awaiting_acceptance','2026-12-05','2026-12-08'),
+      review,
       order('not-ready','Awaiting a schedule','assigned',null,'2026-12-04'),
       order('closed','Closed repair','accepted','2026-12-05','2026-12-06'),
     ]}});
@@ -329,6 +338,19 @@ test('property visit agenda separates scheduled work from deadlines and review',
   const upcoming=agenda.getByRole('region',{name:'Upcoming visits'});
   await expect(upcoming.getByText('Scheduled: 2026-12-09 · Due: 2026-12-08')).toBeVisible();
   await expect(agenda.getByRole('region',{name:'Scheduled today'})).not.toContainText('Valve visit');
+  await agenda.getByRole('button',{name:'Review work: Pump repair'}).click();
+  await details.getByLabel('Review outcome or rework needed').fill('Pressure checked');
+  await details.getByRole('button',{name:'Accept completed work'}).click();
+  await expect(page.getByRole('alert').filter({hasText:'The exact saved record could not be verified'})).toBeVisible();
+  await expect(details.getByLabel('Review outcome or rework needed')).toHaveValue('Pressure checked');
+  await expect(details.getByRole('button',{name:'Accept completed work'})).toBeDisabled();
+  expect(reviewWrites).toBe(1);
+  await page.getByRole('button',{name:'Refresh records',exact:true}).click();
+  await page.getByRole('button',{name:'Accepted history',exact:true}).click();
+  const history=page.getByRole('region',{name:'Accepted maintenance history'});
+  await expect(history.getByText('Acceptance note: Pressure checked',{exact:true})).toBeVisible();
+  await expect(history.getByText('Acceptance note: Wrong receipt',{exact:true})).toHaveCount(0);
+  expect(reviewWrites).toBe(1);
 });
 test('390px Permit desk finds an exact project by site without changing the current job',async({page})=>{
   const slug='permit-warranty',tenantId='fictional-industry-tenant';

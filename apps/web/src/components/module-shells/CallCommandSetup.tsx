@@ -5,7 +5,7 @@ import { CheckCircle2, Circle, Loader2, PhoneCall, Sparkles } from 'lucide-react
 import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import styles from './CallCommandSetup.module.css';
 import { CallCommandRehearsal } from './VoiceRehearsal';
-import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,voiceReadiness,numberSearchMessage,type SetupSelection} from './callcommand-exact-setup';
+import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,type SetupSelection} from './callcommand-exact-setup';
 
 type Row = Record<string, any>;
 const api = moduleShellApi.callcommand;
@@ -32,11 +32,19 @@ function exactNumberInventory(value: unknown, search: NumberSearch): AvailableNu
 }
 
 
-export default function CallCommandSetup({ product, commercial, canAdmin, refresh, hrefFor }: {
-  product: Row; commercial: Row | null; canAdmin: boolean; refresh: () => Promise<void>; hrefFor: (path: string) => string;
+export default function CallCommandSetup({ product, commercial, canAdmin, refresh, hrefFor, actorId }: {
+  product: Row; commercial: Row | null; canAdmin: boolean; actorId?: string; refresh: () => Promise<void>; hrefFor: (path: string) => string;
 }) {
   const initialTenant=useRef(getActiveTenantId());
-  const tenantForSetup=useCallback(()=>{const tenant=getActiveTenantId();if(!tenant||tenant!==initialTenant.current)throw new Error('Organization changed. Reopen CallCommand setup.');return tenant;},[]);
+  const initialActor=useRef(actorId);
+  const mounted=useRef(false);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  const actorCurrent=()=>mounted.current&&!!actorId&&actorId===initialActor.current;
+  const selectionStorageKey=useCallback((tenant:string)=>{
+    if(!actorId||actorId!==initialActor.current)throw new Error('Sign in again before connecting a number.');
+    return setupSelectionStorageKey(actorId,tenant);
+  },[actorId]);
+  const tenantForSetup=useCallback(()=>{const tenant=getActiveTenantId();if(!mounted.current||!tenant||tenant!==initialTenant.current||actorId!==initialActor.current)throw new Error('Organization changed. Reopen CallCommand setup.');return tenant;},[actorId]);
   const profiles = (product.profiles as Row[]).filter(p => p.productMode === 'general' && p.status === 'active');
   const flows = (product.flows as Row[]).filter(f => f.productMode === 'general' && f.status === 'active');
   const [profileId, setProfileId] = useState(profiles.length === 1 ? String(profiles[0].id) : '');
@@ -57,6 +65,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [checkoutUrl, setCheckoutUrl] = useState('');
+  const [ownershipReview,setOwnershipReview]=useState<{id:string;message:string;numberOrderId:string;ownership:'confirmed'|'unconfirmed'|'unavailable'}|null>(null);
   const [search, setSearch] = useState<NumberSearch>({ areaCode: '', numberType: 'local' });
   const [numbers, setNumbers] = useState<AvailableNumber[]>([]);
   const [selected, setSelected] = useState<AvailableNumber | null>(null);
@@ -65,6 +74,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const [approvedQuote, setApprovedQuote] = useState<string | null>(null);
   const selectionKey = useRef('');
   const [pendingSelection,setPendingSelection]=useState<SetupSelection|null>(null);
+  const [readOnlyRecovered,setReadOnlyRecovered]=useState(true);
   const [pollCount, setPollCount] = useState(0);
   const prices = commercial?.pricing?.managedNumbers;
   const existingLocal = Array.isArray(commercial?.numbers)
@@ -90,16 +100,27 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     &&call.realtimeStatus==='completed'&&call.status==='completed');
 
   const acceptOrder=useCallback((next:Row|null)=>{
-    setOrder(next);
+    setOrder(next);setOwnershipReview(null);
     if(next){setProfileId(next.profileId);setFlowId(next.flowId);setStep(3);}
     setLoaded(true);
   },[]);
   const loadOrder=useCallback(async (expected?:Row)=>{
     const tenant=tenantForSetup();
+    // A recovered browser marker is a read-only hold, not authorization to continue.
+    // The general latest order is not evidence for a dispatched request; lookup by its key.
+    if(!expected&&canAdmin&&actorId){
+      const marker=readSetupSelectionMarker(window.sessionStorage.getItem(selectionStorageKey(tenant)),actorId,tenant);
+      if(marker){
+        setPendingSelection(marker);setProfileId(marker.profileId);setFlowId(marker.flowId);
+        setOrder(null);setStep(2);setLoaded(true);setReadOnlyRecovered(true);
+        setNotice('Review the original number selection. No purchase or payment was requested by reopening this page.');
+        return;
+      }
+    }
     const result=await api.setupStatus(tenant) as Row;
-    if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reopen setup.');
+    if(tenantForSetup()!==tenant)throw new Error('Organization changed. Reopen setup.');
     acceptOrder(readSavedSetup(result,tenant,expected));
-  },[acceptOrder,tenantForSetup]);
+  },[acceptOrder,actorId,canAdmin,selectionStorageKey,tenantForSetup]);
   const retryLoad=useCallback(async()=>{
     if(readLock.current)return;
     readLock.current=true;setLoadingOrder(true);setError('');
@@ -126,15 +147,15 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     const tenant=tenantForSetup();
     if(!exactSetupOrder(basis,tenant))throw new Error('Review the exact saved setup before continuing.');
     const result=await api.setupContinue(basis.id,tenant) as Row;
-    if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reopen setup.');
+    if(tenantForSetup()!==tenant)throw new Error('Organization changed. Reopen setup.');
     const next=(await api.setupStatus(tenant) as Row)?.order;
-    if(getActiveTenantId()!==tenant||!exactContinuedOrder(basis,result,next,tenant))
+    if(tenantForSetup()!==tenant||!exactContinuedOrder(basis,result,next,tenant))
       throw new Error('The exact setup progress could not be verified. Check progress for the original number before continuing.');
     acceptOrder(next);
     setCheckoutUrl(result.checkoutUrl||'');
     await refresh();
-    if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reopen setup.');
-    setNotice(result.state==='awaiting_payment'?'Waiting for payment confirmation. Your number selection is saved.'
+    if(tenantForSetup()!==tenant)throw new Error('Organization changed. Reopen setup.');
+    setNotice(setupNeedsProviderReview(next)?'The provider did not confirm ownership. Your exact number is saved for review; do not purchase another number.':result.state==='awaiting_payment'?'Waiting for payment confirmation. Your number selection is saved.'
       :result.state==='provisioning'?'Connecting your number. You can return to this page without starting again.'
       :result.state==='attention'?'Your number is saved. Its phone connection needs attention before activation.'
       :'Number selection confirmed. Review the connection and answering readiness below.');
@@ -142,14 +163,14 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   },[acceptOrder,refresh,tenantForSetup]);
 
   useEffect(() => {
-    if (!canAdmin || !loaded || !order || !['selected','awaiting_payment','provisioning'].includes(order.status) || error || pollCount >= 30) return;
+    if (!canAdmin || !loaded || !order || readOnlyRecovered || !['selected','awaiting_payment','provisioning'].includes(order.status) || setupNeedsProviderReview(order) || error || pollCount >= 30) return;
     const timer = setTimeout(() => {
       if (lock.current) return;
       lock.current = true;
       void continueOrder(order).catch(e => setError(message(e))).finally(() => { lock.current = false; setPollCount(n => n + 1); });
     }, 4000);
     return () => clearTimeout(timer);
-  }, [canAdmin, loaded, order, error, pollCount, continueOrder]);
+  }, [canAdmin, loaded, order, error, pollCount, continueOrder, readOnlyRecovered]);
 
   async function saveReceptionist() {
     const tenant=tenantForSetup();
@@ -199,33 +220,59 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   }
   async function buyNumber() {
     const tenant=tenantForSetup();
-    if(!voiceReady)return;
+    if(!voiceReady||!actorCurrent())return;
+    const storageKey=selectionStorageKey(tenant);
     let choice=pendingSelection;
     if(!choice){
       if(!selected||amount===null||!accepted||inventoryTenant.current!==tenant||!selectionKey.current||
         !numbers.some(number=>number.phoneE164===selected.phoneE164)||!profileId||!flowId)return;
       choice={tenant,phone:selected.phoneE164,profileId,flowId,monthlyAmountCents:amount,idempotencyKey:selectionKey.current};
+      // Save the exact reviewed request before calling any purchase endpoint.
+      // The marker carries no credentials and is scoped to this signed actor and tenant.
+      const existing=readSetupSelectionMarker(window.sessionStorage.getItem(storageKey),actorId!,tenant);
+      if(existing)throw new Error('An original selection is still saved. Reopen setup and check the saved choice first.');
+      window.sessionStorage.setItem(storageKey,JSON.stringify({...choice,actor:actorId}));
       setPendingSelection(choice);
     }
     if(choice.tenant!==tenant)throw new Error('Organization changed. Reopen the original setup.');
+    const stored=readSetupSelectionMarker(window.sessionStorage.getItem(storageKey),actorId!,tenant);
+    if(!stored||JSON.stringify(stored)!==JSON.stringify(choice))throw new Error('The saved selection could not be verified. Reopen setup before retrying.');
     const {tenant:_,...input}=choice;
     try{
       const result=await api.setupSelectNumber({...input,confirmMonthlyCharge:true},tenant) as Row;
-      if(typeof result?.orderId!=='string'||getActiveTenantId()!==tenant)
+      if(typeof result?.orderId!=='string'||tenantForSetup()!==tenant)
         throw new Error('The original selected number could not be verified. Retry the exact selection.');
       const next=(await api.setupStatus(tenant) as Row)?.order;
-      if(getActiveTenantId()!==tenant||!exactSetupOrder(next,tenant,result.orderId,choice))
+      if(tenantForSetup()!==tenant||!exactSetupOrder(next,tenant,result.orderId,choice))
         throw new Error('The returned setup did not match your exact number, receptionist, workflow or price. Retry the exact selection.');
+      window.sessionStorage.removeItem(storageKey);
       acceptOrder(next);
-      setPendingSelection(null);
+      setPendingSelection(null);setReadOnlyRecovered(false);
       const progress=await continueOrder(next);
       if(progress.checkoutUrl&&getActiveTenantId()===tenant)window.location.assign(progress.checkoutUrl);
     }catch(error){
-      if((error as Row)?.code==='CALLCOMMAND_SETUP_PRICE_CHANGED'){
-        setPendingSelection(null);clearInventory();
+      if(mounted.current&&getActiveTenantId()===tenant&&(error as Row)?.code==='CALLCOMMAND_SETUP_PRICE_CHANGED'){
+        window.sessionStorage.removeItem(storageKey);setPendingSelection(null);clearInventory();
       }
       throw error;
     }
+  }
+  async function checkOriginalSelection(){
+    const tenant=tenantForSetup(),choice=pendingSelection;
+    if(!choice||choice.tenant!==tenant||!actorCurrent())return;
+    const result=await api.setupLookup(choice.idempotencyKey,tenant) as Row;
+    if(tenantForSetup()!==tenant)throw new Error('Organization changed. Reopen the original setup.');
+    const original=readOriginalSetupSelection(result,choice,tenant);
+    if(!original){
+      setNotice('The original selection is not visible yet. Keep the same reviewed choice; no new selection, purchase or payment was requested.');
+      return;
+    }
+    // Reading an accepted selection is not an authorization to issue another
+    // provider or billing operation. Only an explicit continuation resumes it.
+    window.sessionStorage.removeItem(selectionStorageKey(tenant));
+    setReadOnlyRecovered(true);acceptOrder(original);setPendingSelection(null);
+    setNotice('Original selection confirmed. No new purchase or payment was requested by this check. Review its status and continue only when ready.');
+    await refresh();
   }
   async function refreshReadiness(){
     setApprovedQuote(null);
@@ -234,8 +281,8 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   }
   async function activate() {
     const tenant=tenantForSetup();
-    if(!channel||!canActivate||!exactSetupOrder(order,tenant))return;
-    const saved=await api.commercialUpdateRuntime({...runtime,realtimeEnabled:true,activationChannelId:channel.id},tenant);
+    if(!order||!channel||!canActivate||!exactSetupOrder(order,tenant))return;
+    const saved=await api.commercialUpdateRuntime({realtimeEnabled:true,activationChannelId:channel.id,activationOnly:true,activationSetupOrderId:order.id},tenant);
     if(getActiveTenantId()!==tenant||!exactActivationReceipt(saved as Row,channel.id))
       throw new Error('Answering activation was not confirmed for this number. Check progress before retrying.');
     await refresh();
@@ -279,10 +326,12 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
           onClick={() => { stepHeading.current?.focus(); void submitNumberSearch({ numberType: 'local', areaCode: '' }); }}>Search all US local numbers</button></div>
       )}
       <ul className={styles.numbers}>{numbers.map(n => <li key={n.phoneE164} className={`${styles.number} ${selected?.phoneE164 === n.phoneE164 ? styles.selected : ''}`}><div><strong>{n.phoneE164}</strong><span className={styles.muted}>{[n.locality,n.region].filter(Boolean).join(', ') || 'US business number'}</span></div><button className={styles.secondary} disabled={!!busy || !!pendingSelection} aria-pressed={selected?.phoneE164 === n.phoneE164} onClick={() => { setSelected(n); setApprovedQuote(null); selectionKey.current = `setup:${crypto.randomUUID()}`; }}>{selected?.phoneE164 === n.phoneE164 ? 'Selected' : 'Choose this number'}</button></li>)}</ul>
-      {pendingSelection&&<div className={styles.notice}><p>The original selection of {pendingSelection.phone} is unconfirmed. Retry only that exact reviewed choice; do not choose another number yet.</p>
-        <button type="button" className={styles.secondary} disabled={!canAdmin||!!busy||!voiceReady} onClick={()=>void run('Checking original selection',buyNumber)}>Retry exact selection</button></div>}
+      {pendingSelection&&<div className={styles.notice}><p>The original selection of {pendingSelection.phone} ({pendingSelection.monthlyAmountCents===0?'included number':money(pendingSelection.monthlyAmountCents)+' / month'}) is unconfirmed. Check the saved selection without purchasing anything, or retry only that exact reviewed choice.</p>
+        <div className={styles.actions}><button type="button" className={styles.secondary} disabled={!canAdmin||!!busy} onClick={()=>void run('Reading original selection',checkOriginalSelection)}>Check original selection</button>
+        <button type="button" className={styles.secondary} disabled={!canAdmin||!!busy||!voiceReady||!actorCurrent()} onClick={()=>void run('Retrying original selection',buyNumber)}>Retry exact selection</button></div></div>}
+      {selected && !actorCurrent() && <p role="alert">Sign in again before connecting this number. Nothing was purchased.</p>}
       {selected && amount === null && <p className={styles.notice}>Current number pricing is unavailable. Refresh the setup before approving a number. Nothing was purchased.</p>}
-      {selected && amount !== null && <><label className={styles.check}><input type="checkbox" checked={accepted} disabled={!canAdmin || !!busy || !!pendingSelection || !voiceReady || quote === null} onChange={e => setApprovedQuote(e.target.checked ? quote : null)}/><span>I approve {amount === 0 ? 'the included number' : `${money(amount)} per month for this number`} through OperatorOS billing. Any existing CallCommand subscription and call-usage charges remain separate. Availability is confirmed when the number is connected.</span></label><div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !!pendingSelection || !voiceReady || !accepted} onClick={() => void run('Connecting your number', buyNumber)}>{busy || (amount === 0 ? 'Connect my included number' : 'Continue to secure billing')}</button></div></>}
+      {selected && amount !== null && <><label className={styles.check}><input type="checkbox" checked={accepted} disabled={!canAdmin || !!busy || !!pendingSelection || !voiceReady || quote === null} onChange={e => setApprovedQuote(e.target.checked ? quote : null)}/><span>I approve {amount === 0 ? 'the included number' : `${money(amount)} per month for this number`} through OperatorOS billing. Any existing CallCommand subscription and call-usage charges remain separate. Availability is confirmed when the number is connected.</span></label><div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !!pendingSelection || !voiceReady || !accepted || !actorCurrent()} onClick={() => void run('Connecting your number', buyNumber)}>{busy || (amount === 0 ? 'Connect my included number' : 'Continue to secure billing')}</button></div></>}
       <div className={styles.actions}><button className={styles.secondary} onClick={() => { clearInventory(); setStep(1); }} disabled={!!busy || !!pendingSelection}>Back to your business</button></div>
     </section> : <section className={styles.panel}>
       <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>3. {live ? 'Your receptionist is answering' : 'Start answering calls'}</h3>
@@ -292,15 +341,34 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
         [facts.exactChannel, 'Matching phone number'], [facts.providerReady, 'Provider verification'], [facts.routingReady, 'Number routing and health'],
         [!!billingReady, 'Number subscription confirmed'], [live, 'AI answering enabled'], [callVerified, 'Prior completed AI call'],
       ].map(([done,label]) => <li key={String(label)}>{done ? <CheckCircle2 size={19}/> : <Circle size={19}/>}<span>{label} — {done?'Verified':'Not verified'}</span></li>)}</ul>
+      {setupNeedsProviderReview(order)&&<div role="status" className={styles.notice}><strong>Number ownership needs review</strong><p>Your exact selection is saved. Do not purchase another number or cancel this order until OperatorOS confirms its provider status. Check progress refreshes the saved order without submitting another purchase.</p><button className={styles.secondary} disabled={!canAdmin||!!busy} onClick={()=>void run('Checking provider ownership',async()=>{
+        const tenant=tenantForSetup();if(!exactSetupOrder(order,tenant)||!setupNeedsProviderReview(order)||!order)return;
+        setOwnershipReview(null);
+        const result=await api.setupProviderReview(order.id,tenant) as Row;
+        if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reopen setup.');
+        const state=exactSetupOwnershipReview(result,order,tenant);
+        if(state==='unverified')throw new Error('The exact provider review could not be verified. No purchase was submitted.');
+        setOwnershipReview({id:order.id,numberOrderId:result.numberOrderId,ownership:state,message:state==='confirmed'?'The provider lists this exact number on your account. Local setup still needs reconciliation; do not purchase again.':state==='unconfirmed'?'The provider did not list this number in the current inventory. That does not establish that it is unowned; support review is still required.':'The provider inventory could not be checked. Your original order remains saved.'});
+      })}>Check provider ownership</button>{ownershipReview&&ownershipReview.id===order?.id&&<><p aria-live="polite">{ownershipReview.message}</p>{ownershipReview.ownership==='confirmed'&&<button className={styles.button} disabled={!canAdmin||!!busy} onClick={()=>void run('Recovering the existing number',async()=>{
+        const tenant=tenantForSetup();if(!order||!exactSetupOrder(order,tenant)||!setupNeedsProviderReview(order)||ownershipReview.id!==order.id)return;
+        const result=await api.setupRecoverExisting(order.id,{numberOrderId:ownershipReview.numberOrderId,phone:order.phone,confirmExistingOwnership:true},tenant) as Row;
+        const next=(await api.setupStatus(tenant) as Row)?.order;
+        if(getActiveTenantId()!==tenant||!exactRecoveredSetup(order,result,next,tenant,ownershipReview.numberOrderId))throw new Error('The exact recovered line could not be verified. Check progress for the original selection before retrying.');
+        acceptOrder(next);await refresh();setNotice('The existing phone number was recovered without another purchase. Check and repair its connection before activating.');
+      })}>Recover existing number (no new purchase)</button>}</>}<a className={styles.secondary} href={hrefFor('/health')}>Review connection issues</a></div>}
       {!commercial?.readiness?.realtimeConfigured && <p className={styles.notice}>The OperatorOS voice service needs support attention. Your business settings are saved. Contact OperatorOS support to finish the connection.</p>}
       <div className={styles.actions}>
         {checkoutUrl && !billingReady && <a className={styles.button} href={checkoutUrl}>Complete secure payment</a>}
         {canActivate && !live && <button className={styles.button} disabled={!canAdmin || !!busy} onClick={() => void run('Turning on your receptionist', activate)}><Sparkles size={18}/>{busy || 'Turn on my receptionist'}</button>}
-        {facts.canRepair && !canActivate && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Checking the phone connection', async () => { const tenant=tenantForSetup();if(!channel||!exactSetupOrder(order,tenant)||!facts.canRepair)return;await api.commercialRepairNumber(channel.id,tenant);if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reopen setup.');await refresh(); })}>Check and repair connection</button>}
+        {facts.canRepair && !canActivate && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Checking the phone connection', async () => { const tenant=tenantForSetup();if(!channel||!exactSetupOrder(order,tenant)||!facts.canRepair)return;const result=await api.commercialRepairNumber(channel.id,tenant) as Row;const next=(await api.setupStatus(tenant) as Row)?.order;if(getActiveTenantId()!==tenant||!order||!exactRepairedSetup(order,result,next,tenant))throw new Error('The exact repaired connection could not be verified. Check progress before retrying.');acceptOrder(next);await refresh();setNotice(result.readyForActivation===true?'Phone routing is verified. Turn on your receptionist when you are ready.':'The phone connection still needs attention. Your saved number remains here.'); })}>Check and repair connection</button>}
         {live && channel?.dialNumber && <a className={styles.button} href={`tel:${channel.dialNumber}`}><PhoneCall size={18}/>Call your receptionist</a>}
-        <button className={styles.secondary} disabled={!!busy || !canAdmin} onClick={() => void run('Checking setup', async () => { setPollCount(0); if(order&&!order.channelId)await continueOrder(order);else {if(order)await loadOrder(order);await refresh();} })}>{busy ? <Loader2 size={18}/> : null}Check progress</button>
+        {order&&!order.channelId&&!setupNeedsProviderReview(order)&&['selected','awaiting_payment','provisioning'].includes(order.status)&&
+          <button className={styles.button} disabled={!canAdmin||!!busy||!voiceReady} onClick={()=>void run('Continuing saved setup',async()=>{
+            setReadOnlyRecovered(false);setPollCount(0);await continueOrder(order);
+          })}>Continue saved setup</button>}
+        <button className={styles.secondary} disabled={!!busy || !canAdmin} onClick={() => void run('Checking setup', async () => { if(order)await loadOrder(order);await refresh(); })}>{busy ? <Loader2 size={18}/> : null}Check progress</button>
         <a className={styles.secondary} href={hrefFor('/calls')}>View calls and follow-ups</a>
-        {order && !order.channelId && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Changing selection', async () => { const tenant=tenantForSetup();if(!exactSetupOrder(order,tenant)||order.channelId)return;const result=await api.setupCancel(order.id,tenant) as Row;if(result?.canceled!==true||getActiveTenantId()!==tenant)throw new Error('The exact number cancellation could not be confirmed. Check setup before trying again.');setOrder(null); setCheckoutUrl(''); setSelected(null); setNumbers([]); setApprovedQuote(null); setNotice('Choose another number. Existing paid number capacity stays on your account.'); setStep(2); })}>Choose another number</button>}
+        {order && !order.channelId && !setupNeedsProviderReview(order) && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Changing selection', async () => { const tenant=tenantForSetup();if(!exactSetupOrder(order,tenant)||order.channelId)return;const result=await api.setupCancel(order.id,tenant) as Row;if(result?.canceled!==true||getActiveTenantId()!==tenant)throw new Error('The exact number cancellation could not be confirmed. Check setup before trying again.');setOrder(null); setCheckoutUrl(''); setSelected(null); setNumbers([]); setApprovedQuote(null); setNotice('Choose another number. Existing paid number capacity stays on your account.'); setStep(2); })}>Choose another number</button>}
         {live && <button className={styles.secondary} onClick={() => { setOrder(null); setSelected(null); setApprovedQuote(null); setNumbers([]); setStep(2); }}>Add another number</button>}
       </div>
       {live && <p className={styles.muted}>Make a short test call, leave a request, then check progress. A prior completed call does not prove the current connection works.</p>}

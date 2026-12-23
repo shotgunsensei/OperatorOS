@@ -5,6 +5,21 @@ const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const text=(v:unknown):v is string=>typeof v==='string'&&!!v.trim();
 const cents=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:typeof v==='string'&&/^\d+$/.test(v)&&Number.isSafeInteger(Number(v))?Number(v):null;
 const stamp=(v:unknown)=>typeof v==='string'&&Number.isFinite(Date.parse(v));
+export function setupSelectionStorageKey(actor:string,tenant:string):string{
+ if(!text(actor)||!text(tenant))throw new Error('Signed setup identity is unavailable.');
+ return 'callcommand:setup-selection:'+JSON.stringify([actor,tenant]);
+}
+export function readSetupSelectionMarker(value:string|null,actor:string,tenant:string):SetupSelection|null{
+ setupSelectionStorageKey(actor,tenant);
+ if(value===null)return null;
+ const marker:unknown=JSON.parse(value);
+ if(!marker||typeof marker!=='object'||Array.isArray(marker))throw new Error('Saved selection could not be verified.');
+ const row=marker as Row;
+ if(row.actor!==actor||row.tenant!==tenant||!text(row.phone)||!/^\+1[2-9]\d{9}$/.test(row.phone)||!text(row.profileId)||!text(row.flowId)||
+  typeof row.monthlyAmountCents!=='number'||cents(row.monthlyAmountCents)===null||!text(row.idempotencyKey)||!/^setup:[A-Za-z0-9._-]{8,180}$/.test(row.idempotencyKey))
+   throw new Error('Saved selection could not be verified.');
+ return {tenant,phone:row.phone,profileId:row.profileId,flowId:row.flowId,monthlyAmountCents:row.monthlyAmountCents,idempotencyKey:row.idempotencyKey};
+}
 export function exactSetupOrder(order:Row|null|undefined,tenant:string,id?:string,selection?:SetupSelection):boolean{
  if(!order||order.tenantId!==tenant||!text(order.id)||!uuid.test(order.id)||(id!==undefined&&order.id!==id)||
    !text(order.phone)||!/^\+1[2-9]\d{9}$/.test(order.phone)||!text(order.profileId)||!text(order.flowId)||
@@ -44,6 +59,12 @@ export function readSavedSetup(result:Row|null|undefined,tenant:string,expected?
    tenant,phone:expected.phone,profileId:expected.profileId,flowId:expected.flowId,monthlyAmountCents:Number(expected.monthlyAmountCents),idempotencyKey:expected.idempotencyKey,
   }))throw new Error('The exact saved setup could not be verified.');
  }else if(result.order!==null&&!exactSetupOrder(result.order,tenant))throw new Error('Saved setup could not be verified.');
+ return result.order;
+}
+export function readOriginalSetupSelection(result:Row|null|undefined,selection:SetupSelection,tenant:string):Row|null{
+ if(selection.tenant!==tenant||!result||!Object.hasOwn(result,'order'))throw new Error('The original setup selection could not be verified.');
+ if(result.order===null)return null;
+ if(!exactSetupOrder(result.order,tenant,undefined,selection))throw new Error('The original setup selection did not match your reviewed number, receptionist, workflow or price.');
  return result.order;
 }
 export function voiceReadiness(commercial:Row|null|undefined):'ready'|'unconfigured'|'unverified'{
@@ -94,4 +115,39 @@ export function numberSearchMessage(error:unknown):string{
  if(detail?.status===503)return 'Number search is temporarily unavailable. Try again later. No number was purchased.';
  return error instanceof Error&&(error.message.startsWith('CallCommand could not verify')||error.message.startsWith('The organization changed'))?error.message
   :'Number search could not be completed. Try again. If it keeps failing, contact OperatorOS support. No number was purchased.';
+}
+
+export function commercialProvisionState(result:Row|null|undefined,expected:{tenant:string;phone:string;idempotencyKey:string}):'pending'|'acquired'|'unverified'{
+ const receipt=result?.receipt;
+ if(!receipt||receipt.tenantId!==expected.tenant||receipt.phone!==expected.phone||receipt.idempotencyKey!==expected.idempotencyKey||!text(receipt.orderId))return 'unverified';
+ if(receipt.state==='pending'&&receipt.channelId===null&&result?.providerActionConfirmed===false)return 'pending';
+ if(receipt.state==='acquired'&&text(receipt.channelId)&&result?.channel?.id===receipt.channelId&&
+   result.providerActionConfirmed===true&&result.readyForLiveCalls===false&&text(result.lifecycleState))return 'acquired';
+ return 'unverified';
+}
+
+/** A lost provider response is a review state, not permission to buy again. */
+export function setupNeedsProviderReview(order:Row|null|undefined):boolean{
+ return !!order&&!order.channelId&&['CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED','CALLCOMMAND_NUMBER_ORDER_PENDING_REVIEW'].includes(order.lastErrorCode);
+}
+
+export function exactSetupOwnershipReview(result:Row|null|undefined,order:Row|null|undefined,tenant:string):'confirmed'|'unconfirmed'|'unavailable'|'unverified'{
+ if(!order||order.tenantId!==tenant||result?.tenantId!==tenant||result.setupOrderId!==order.id||result.phone!==order.phone||
+   !text(result.numberOrderId)||result.changed!==false||result.readyForLiveCalls!==false)return 'unverified';
+ return ['confirmed','unconfirmed','unavailable'].includes(result.ownership)?result.ownership:'unverified';
+}
+
+export function exactRecoveredSetup(before:Row,result:Row|null|undefined,after:Row|null|undefined,tenant:string,numberOrderId:string):boolean{
+ return setupNeedsProviderReview(before)&&!!result&&result.tenantId===tenant&&result.setupOrderId===before.id
+   &&result.numberOrderId===numberOrderId&&result.phone===before.phone&&result.readyForLiveCalls===false
+   &&typeof result.duplicate==='boolean'&&result.state==='attention'&&text(result.channelId)
+   &&exactContinuedOrder(before,result,after,tenant)&&after?.lastErrorCode==='NUMBER_RECOVERED_REPAIR_REQUIRED';
+}
+
+export function exactRepairedSetup(before:Row,result:Row|null|undefined,after:Row|null|undefined,tenant:string):boolean{
+ if(!result||result.tenantId!==tenant||result.channelId!==before.channelId||result.phone!==before.phone||
+    result.repaired!==true||result.readyForLiveCalls!==false||typeof result.readyForActivation!=='boolean'||!after)return false;
+ const state=result.readyForActivation?'ready':'attention';
+ if(result.readyForActivation?result.lifecycleState!=='ACTIVE':!['ACTION_REQUIRED','SUSPENDED'].includes(result.lifecycleState))return false;
+ return exactContinuedOrder(before,{state,channelId:result.channelId},after,tenant);
 }

@@ -1,4 +1,5 @@
-import {setupOrderView} from '../lib/callcommand-setup-order-view.js';
+import {exactManagedInventoryNumber} from '../lib/callcommand-managed-reconciliation.js';
+import {setupOrderView,setupLookupKey} from '../lib/callcommand-setup-order-view.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { BillingWebhookBindingError } from '../lib/billing-webhook-binding.js';
@@ -17,6 +18,7 @@ import {
   type CallCommandNumberProvider,
   type TwilioCreatedSubaccountCredential,
   type TwilioProviderCredentials,
+  CallCommandNumberProviderError,
   TwilioCallCommandNumberProvider,
   createTwilioCallCommandNumberInventory,
 } from '../lib/callcommand-number-provider.js';
@@ -497,6 +499,7 @@ async function resolveProvisioningAgentAndFlow(request: FastifyRequest, value: R
 async function provisionManagedNumber(request: FastifyRequest, value: Row): Promise<{ statusCode: number; body: Row }> {
     let orderId: string | null = null;
     let providerNumberId: string | null = null;
+    let providerRequestStarted = false;
     try {
       if (value.confirmRecurringProviderCharge !== true) {
         throw new CallCommandCommercialError(
@@ -527,6 +530,12 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
           422,
         );
       }
+
+      // These are the exact administrator-requested values, not account or
+      // provider secrets. General workspace responses continue to mask phones.
+      const receiptFor=(id:string,channelId:string|null,state:'pending'|'acquired')=>({
+        tenantId:tenant(request),phone,idempotencyKey,orderId:id,channelId,state,
+      });
 
       // Resolve a replay before projecting billing or touching the provider.
       // Otherwise a successful first-local request becomes an apparent second
@@ -560,12 +569,16 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
             SELECT id,name,phone_e164,status,profile_id,active_flow_id,provider_number_status,
               provisioning_status,health_status,provider_verified_at,lifecycle_state,billing_status
             FROM callcommand_channels
-            WHERE tenant_id=${tenant(request)} AND id=${String(previousOrder.channel_id)} LIMIT 1
+            WHERE tenant_id=${tenant(request)} AND id=${String(previousOrder.channel_id)}
+              AND phone_e164=${phone} AND product_mode='general' AND deleted_at IS NULL LIMIT 1
           `);
           const saved = channel.rows[0] as Row | undefined;
+          if(!saved)return {statusCode:202,body:{duplicate:true,providerActionConfirmed:false,
+            receipt:receiptFor(String(previousOrder.id),null,'pending'),order:camel(previousOrder)}};
           return { statusCode: 200, body: {
             duplicate: true,
             providerActionConfirmed: true,
+            receipt:receiptFor(String(previousOrder.id),String(saved.id),'acquired'),
             readyForLiveCalls: false,
             readyForActivation: saved?.lifecycle_state === 'ACTIVE',
             lifecycleState: saved?.lifecycle_state ?? previousOrder.provisioning_state,
@@ -575,7 +588,7 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
         }
         if (['pending', 'searching', 'purchasing', 'configuring'].includes(String(previousOrder.status))
           || ['REQUESTED','PROVISIONING','PROVIDER_PROVISIONED','CONFIGURING_ROUTING','CONFIGURING_BILLING','TESTING','RECONCILIATION_REQUIRED'].includes(String(previousOrder.provisioning_state))) {
-          return { statusCode: 202, body: { duplicate: true, providerActionConfirmed: false, order: camel(previousOrder) } };
+          return { statusCode: 202, body: { duplicate: true, providerActionConfirmed: false, code:previousOrder.provisioning_state==='RECONCILIATION_REQUIRED'?'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED':null, receipt:receiptFor(String(previousOrder.id),null,'pending'),order: camel(previousOrder) } };
         }
         throw new CallCommandCommercialError(
           'This provisioning key already ended without a confirmed number; retry with a new idempotency key',
@@ -583,6 +596,27 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
           409,
         );
       }
+
+      // The tenant purchase lock is held across this check and the provider operation.
+      // A fresh UI search or key cannot erase a prior in-flight/unknown charge.
+      const conflictingOrder = await db.execute(sql`
+        SELECT o.id FROM callcommand_number_orders o
+        LEFT JOIN callcommand_channels c ON c.tenant_id=o.tenant_id AND c.id=o.channel_id
+        WHERE o.tenant_id=${tenant(request)} AND o.acquisition_mode='platform_provisioned'
+          AND o.operation_type='provision' AND (o.requested_phone_e164=${phone} OR o.phone_e164=${phone})
+          AND NOT COALESCE(c.lifecycle_state='RELEASED' AND c.provider_number_status='released',false)
+          AND (o.status IN ('pending','searching','purchasing','configuring')
+            OR o.provisioning_state IN ('REQUESTED','PROVISIONING','PROVIDER_PROVISIONED',
+              'CONFIGURING_ROUTING','CONFIGURING_BILLING','TESTING','RECONCILIATION_REQUIRED','ROUTING_FAILED')
+            OR o.provider_number_sid IS NOT NULL
+            OR (c.id IS NOT NULL AND c.lifecycle_state<>'RELEASED'))
+        LIMIT 1
+      `);
+      if(conflictingOrder.rows[0])return {statusCode:409,body:{
+        error:'This number has an existing order or phone line. Check the saved order before requesting another purchase.',
+        code:'CALLCOMMAND_NUMBER_ORDER_PENDING_REVIEW',providerActionConfirmed:false,
+        orderId:String((conflictingOrder.rows[0] as Row).id),
+      }};
 
       const inventoryCounts = await db.execute(sql`
         SELECT
@@ -670,20 +704,27 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
         if (row.status === 'completed' && row.channel_id) {
           const channel = await db.execute(sql`
             SELECT id,name,phone_e164,status,profile_id,active_flow_id,provider_number_status,
-              provisioning_status,health_status,provider_verified_at
-            FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND id=${String(row.channel_id)} LIMIT 1
+              provisioning_status,health_status,provider_verified_at,lifecycle_state,billing_status
+            FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND id=${String(row.channel_id)}
+              AND phone_e164=${phone} AND product_mode='general' AND deleted_at IS NULL LIMIT 1
           `);
           const saved = channel.rows[0] as Row | undefined;
+          if(!saved)return {statusCode:202,body:{duplicate:true,providerActionConfirmed:false,
+            receipt:receiptFor(String(row.id),null,'pending'),order:camel(row)}};
           return { statusCode: 200, body: {
             duplicate: true,
             providerActionConfirmed: true,
+            readyForLiveCalls:false,
+            readyForActivation:saved.lifecycle_state==='ACTIVE',
+            lifecycleState:saved.lifecycle_state??row.provisioning_state,
+            receipt:receiptFor(String(row.id),String(saved.id),'acquired'),
             channel: saved ? { ...camel(saved), phoneMasked: maskPhone(String(saved.phone_e164)) } : null,
             order: camel(row),
           } };
         }
         if (['pending', 'searching', 'purchasing', 'configuring'].includes(String(row.status))
           || ['REQUESTED','PROVISIONING','PROVIDER_PROVISIONED','CONFIGURING_ROUTING','CONFIGURING_BILLING','TESTING','RECONCILIATION_REQUIRED'].includes(String(row.provisioning_state))) {
-          return { statusCode: 202, body: { duplicate: true, providerActionConfirmed: false, order: camel(row) } };
+          return { statusCode: 202, body: { duplicate: true, providerActionConfirmed: false, code:row.provisioning_state==='RECONCILIATION_REQUIRED'?'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED':null, receipt:receiptFor(String(row.id),null,'pending'),order: camel(row) } };
         }
         throw new CallCommandCommercialError(
           'This provisioning key already ended without a confirmed number; retry with a new idempotency key',
@@ -699,26 +740,46 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
       `);
 
       const webhook = webhookConfiguration();
+      const friendlyName = cleanText(value.friendlyName ?? value.name ?? 'CallCommand business line', 'friendlyName', 64)!;
       let provisioned;
       try {
+        providerRequestStarted = true;
         provisioned = await numberProvider().provisionNumber({
           credentials,
           providerAccountId: String(account.provider_account_sid),
           selectedPhoneNumber: phone,
-          friendlyName: cleanText(value.friendlyName ?? value.name ?? 'CallCommand business line', 'friendlyName', 64)!,
+          friendlyName,
           routing: { voiceUrl: webhook.voiceUrl, statusCallbackUrl: webhook.statusCallbackUrl },
         });
+        if(!exactManagedInventoryNumber([provisioned],String(account.provider_account_sid),phone)){
+          provisioned=undefined;
+          throw new Error('Provider returned an unconfirmed exact-number receipt');
+        }
       } catch (error) {
-        // A timeout after Twilio accepted the purchase is ambiguous.  Inspect
-        // the exact tenant subaccount before retrying so a lost response never
-        // creates a second billable number.
-        if ((error as any)?.retryable === true) {
+        // An accepted purchase can lose its response, and a bounded inventory
+        // read can miss a newly acquired number. Only a known rejection or
+        // positive exact account/phone ownership evidence resolves the outcome.
+        const definitiveRejection = error instanceof CallCommandNumberProviderError
+          && !error.retryable
+          && ['PROVIDER_NUMBER_UNAVAILABLE','PROVIDER_COMPLIANCE_REQUIRED','PROVIDER_PROVISION_FAILED'].includes(error.code);
+        if (!definitiveRejection) {
           const inventory = await numberProvider().listNumbers({
             credentials,
             providerAccountId: String(account.provider_account_sid),
             limit: 1_000,
           }).catch(() => []);
-          provisioned = inventory.find(number => number.phoneNumber === phone);
+          provisioned = exactManagedInventoryNumber(inventory,String(account.provider_account_sid),phone);
+          if(!provisioned){
+            await db.execute(sql`
+              UPDATE callcommand_number_orders SET status='failed',provisioning_state='RECONCILIATION_REQUIRED',
+                reconciliation_status='manual_review',error_code='NUMBER_ACQUISITION_UNCONFIRMED',
+                error_message_safe='Provider acquisition is unconfirmed. Review the saved number order before any new purchase.',
+                retry_count=retry_count+1,failed_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
+              WHERE tenant_id=${tenant(request)} AND id=${orderId}
+            `);
+            return {statusCode:202,body:{providerActionConfirmed:false,duplicate:false,
+              code:'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED',receipt:receiptFor(orderId,null,'pending'),orderId}};
+          }
         }
         if (!provisioned) {
           const failureCode = safeFailureCode(error, 'CALLCOMMAND_NUMBER_PROVISION_FAILED');
@@ -873,6 +934,7 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
           providerActionConfirmed: true,
           readyForLiveCalls: false,
           lifecycleState: 'RECONCILIATION_REQUIRED',
+          receipt:receiptFor(orderId,String(channel.id),'acquired'),
           channel: { ...camel(channel), lifecycleState: 'RECONCILIATION_REQUIRED', phoneMasked: maskPhone(String(channel.phone_e164)) },
           orderId,
           code: 'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED',
@@ -884,11 +946,11 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
       const finalReason = activated ? null : health.healthReasons[0] ?? 'PROVIDER_HEALTH_DEGRADED';
       await db.transaction(async tx => {
         await tx.execute(sql`
-          UPDATE callcommand_channels SET status=${activated ? 'active' : 'paused'},
+          UPDATE callcommand_channels SET status='paused',
             lifecycle_state=${finalState},health_status=${activated ? 'healthy' : 'degraded'},
             health_reason_code=${finalReason},health_checked_at=NOW(),
             provider_number_status=${activated ? 'active' : 'failed'},
-            activated_at=${activated ? new Date() : null},last_reconciled_at=NOW(),updated_at=NOW()
+            last_reconciled_at=NOW(),updated_at=NOW()
           WHERE tenant_id=${tenant(request)} AND id=${String(channel.id)}
         `);
         await tx.execute(sql`
@@ -932,7 +994,7 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
         SELECT * FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND id=${String(channel.id)} LIMIT 1
       `);
       channel = finalChannel.rows[0] as Row;
-      await activity(request, activated ? 'callcommand.number.activated' : 'callcommand.number.routing_failed', 'channel', String(channel.id), activated
+      await activity(request, activated ? 'callcommand.number.routing_ready' : 'callcommand.number.routing_failed', 'channel', String(channel.id), activated
         ? 'Provisioned, routed, billed, and health-validated a tenant-isolated business number'
         : 'Provider acquired the number but routing health requires repair', {
         provider: 'twilio', acquisitionMode: 'platform_provisioned', providerNumberId,
@@ -944,6 +1006,7 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
         readyForLiveCalls: false,
         readyForActivation: activated,
         lifecycleState: finalState,
+        receipt:receiptFor(orderId,String(channel.id),'acquired'),
         channel: { ...camel(channel), phoneMasked: maskPhone(String(channel.phone_e164)) },
         orderId,
         onboarding: {
@@ -955,7 +1018,7 @@ async function provisionManagedNumber(request: FastifyRequest, value: Row): Prom
         provider: { status: provisioned.status, routing: provisioned.routing, capabilities: provisioned.capabilities, cost: provisioned.cost },
       } };
     } catch (error) {
-      if (orderId && providerNumberId === null && !(error instanceof CallCommandCommercialError && error.code === 'CALLCOMMAND_NUMBER_ORDER_TERMINAL')) {
+      if (orderId && providerNumberId === null && !providerRequestStarted && !(error instanceof CallCommandCommercialError && error.code === 'CALLCOMMAND_NUMBER_ORDER_TERMINAL')) {
         await db.execute(sql`
           UPDATE callcommand_number_orders SET status='failed',provisioning_state='PROVISION_FAILED',
             error_code=${safeFailureCode(error, 'CALLCOMMAND_NUMBER_PROVISION_FAILED')},
@@ -1000,12 +1063,43 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
   app.get(`${base}/commercial/setup`, { preHandler: reads }, async (request,reply) => {
     reply.header('Cache-Control','private, no-store');
     const orders = await db.execute(sql`
-      SELECT id,tenant_id,phone_e164,number_type,profile_id,flow_id,channel_id,status,monthly_amount_cents,idempotency_key,last_error_code,expires_at
-      FROM callcommand_setup_orders WHERE tenant_id=${tenant(request)} AND status<>'canceled'
-      ORDER BY created_at DESC,id DESC LIMIT 1
+      SELECT s.id,s.tenant_id,s.phone_e164,s.number_type,s.profile_id,s.flow_id,s.channel_id,s.status,
+        s.monthly_amount_cents,s.idempotency_key,s.expires_at,
+        CASE WHEN s.channel_id IS NULL AND o.provisioning_state='RECONCILIATION_REQUIRED'
+          THEN 'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED' ELSE s.last_error_code END AS last_error_code
+      FROM callcommand_setup_orders s
+      LEFT JOIN callcommand_number_orders o ON o.tenant_id=s.tenant_id
+        AND o.idempotency_key='setup:' || s.id::text AND o.phone_e164=s.phone_e164
+        AND o.operation_type='provision' AND o.acquisition_mode='platform_provisioned'
+      WHERE s.tenant_id=${tenant(request)} AND s.status<>'canceled'
+      ORDER BY s.created_at DESC,s.id DESC LIMIT 1
     `);
     const order = orders.rows[0] as Row | undefined;
     return { order: setupOrderView(order,tenant(request)) };
+  });
+
+  // Exact read-only recovery of the original reviewed selection. A missing
+  // result does not establish that an in-flight selection failed.
+  app.get(`${base}/commercial/setup/orders/by-key`, { preHandler: admins }, async (request,reply) => {
+    reply.header('Cache-Control','private, no-store');
+    try {
+      const key=setupLookupKey((request.query as {key?:unknown}).key);
+      if(!key)throw new CallCommandCommercialError('The setup request key is invalid.','CALLCOMMAND_SETUP_KEY_INVALID',422);
+      const rows=await db.execute(sql`
+        SELECT s.id,s.tenant_id,s.phone_e164,s.number_type,s.profile_id,s.flow_id,s.channel_id,s.status,
+          s.monthly_amount_cents,s.idempotency_key,s.expires_at,
+          CASE WHEN s.channel_id IS NULL AND o.provisioning_state='RECONCILIATION_REQUIRED'
+            THEN 'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED' ELSE s.last_error_code END AS last_error_code
+        FROM callcommand_setup_orders s
+        LEFT JOIN callcommand_number_orders o ON o.tenant_id=s.tenant_id
+          AND o.idempotency_key='setup:' || s.id::text AND o.phone_e164=s.phone_e164
+          AND o.operation_type='provision' AND o.acquisition_mode='platform_provisioned'
+        WHERE s.tenant_id=${tenant(request)} AND s.idempotency_key=${key} AND s.status<>'canceled'
+        LIMIT 1
+      `);
+      const order=rows.rows[0] as Row|undefined;
+      return {order:setupOrderView(order,tenant(request))};
+    }catch(error){return fail(reply,error);}
   });
 
   app.post(`${base}/commercial/setup/orders`, { preHandler: admins }, async (request, reply) => {
@@ -1090,12 +1184,214 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
     }
   });
 
+  // Explicit administrator review of the original provider order. A bounded
+  // inventory miss is not proof of nonownership, and this endpoint cannot
+  // create, release, reroute, activate, or bill a phone number.
+  app.get(`${base}/commercial/setup/orders/:id/provider-review`, { preHandler: admins }, async (request, reply) => {
+    reply.header('Cache-Control','private, no-store');
+    try {
+      return await serializeNumberPurchase(request,async()=>{
+        const setupId=id(request);
+        const loaded=await db.execute(sql`
+          SELECT s.id AS setup_id,s.phone_e164,o.id AS number_order_id,o.updated_at::text AS order_updated_at,o.provider_number_sid AS saved_provider_number_sid,
+            a.id,a.tenant_id,a.provider_account_sid,a.secret_reference_id,a.version
+          FROM callcommand_setup_orders s
+          JOIN callcommand_number_orders o ON o.tenant_id=s.tenant_id
+            AND o.idempotency_key='setup:' || s.id::text AND o.requested_phone_e164=s.phone_e164
+          JOIN callcommand_telephony_accounts a ON a.tenant_id=o.tenant_id AND a.id=o.telephony_account_id
+          WHERE s.tenant_id=${tenant(request)} AND s.id=${setupId} AND s.channel_id IS NULL AND s.status<>'canceled'
+            AND o.operation_type='provision' AND o.acquisition_mode='platform_provisioned'
+            AND o.provisioning_state='RECONCILIATION_REQUIRED' AND o.channel_id IS NULL
+            AND a.provider='twilio' AND a.archived_at IS NULL AND a.status NOT IN ('disabled','revoked')
+          LIMIT 1
+        `);
+        const saved=loaded.rows[0] as Row|undefined;
+        if(!saved)throw new CallCommandCommercialError('The exact unresolved provider order was not found. Refresh setup before checking again.','CALLCOMMAND_SETUP_PROVIDER_REVIEW_NOT_FOUND',409);
+        let ownership:'confirmed'|'unconfirmed'|'unavailable'='unavailable';
+        try{
+          const credentials=await storedAccountCredentials(saved);
+          const numbers=await numberProvider().listNumbers({credentials,providerAccountId:String(saved.provider_account_sid),limit:1000});
+          const exact=exactManagedInventoryNumber(numbers,String(saved.provider_account_sid),String(saved.phone_e164));
+          ownership=exact&&(!saved.saved_provider_number_sid||exact.providerNumberId===saved.saved_provider_number_sid)?'confirmed':'unconfirmed';
+        }catch{/* No provider error or credential material is exposed. */}
+        // A provider/credential/order revision changed during the read: no receipt.
+        const current=await db.execute(sql`
+          SELECT o.id FROM callcommand_number_orders o
+          JOIN callcommand_setup_orders s ON s.tenant_id=o.tenant_id AND s.id=${setupId}
+            AND o.idempotency_key='setup:' || s.id::text
+          JOIN callcommand_telephony_accounts a ON a.tenant_id=o.tenant_id AND a.id=o.telephony_account_id
+          WHERE s.tenant_id=${tenant(request)} AND o.id=${saved.number_order_id}
+            AND s.phone_e164=${saved.phone_e164} AND s.channel_id IS NULL AND s.status<>'canceled'
+            AND o.requested_phone_e164=s.phone_e164 AND o.channel_id IS NULL
+            AND o.provisioning_state='RECONCILIATION_REQUIRED' AND o.updated_at::text=${saved.order_updated_at}
+            AND o.provider_number_sid IS NOT DISTINCT FROM ${saved.saved_provider_number_sid}
+            AND a.archived_at IS NULL AND a.status NOT IN ('disabled','revoked') AND a.id=${saved.id}
+            AND a.provider_account_sid=${saved.provider_account_sid} AND a.secret_reference_id IS NOT DISTINCT FROM ${saved.secret_reference_id}
+            AND a.version=${saved.version} LIMIT 1
+        `);
+        if(!current.rows.length)throw new CallCommandCommercialError('The saved order changed during this check. Refresh setup.','CALLCOMMAND_SETUP_PROVIDER_REVIEW_STALE',409);
+        return {tenantId:tenant(request),setupOrderId:setupId,phone:String(saved.phone_e164),
+          numberOrderId:String(saved.number_order_id),ownership,changed:false,readyForLiveCalls:false};
+      });
+    } catch(error) { return fail(reply,error); }
+  });
+
+  // Attach a phone number already positively verified in the exact original
+  // tenant account. This is local reconciliation only: no provider purchase,
+  // routing update, billing checkout, call, or live activation.
+  app.post(`${base}/commercial/setup/orders/:id/recover-existing`, { preHandler: admins }, async(request,reply)=>{
+    try {
+      const value=body(request);
+      const expectedNumberOrderId=String(value.numberOrderId??'');
+      const phone=normalizeE164(value.phone,'phone');
+      if(value.confirmExistingOwnership !== true||!UUID.test(expectedNumberOrderId))
+        throw new CallCommandCommercialError('Confirm the exact existing provider order before recovering it.','CALLCOMMAND_SETUP_RECOVERY_CONFIRMATION_REQUIRED',409);
+      return await serializeNumberPurchase(request,async()=>{
+        const setupId=id(request);
+        const loaded=await db.execute(sql`
+          SELECT s.id AS setup_id,s.phone_e164,s.profile_id,s.flow_id,s.number_type,s.status AS setup_status,
+            s.channel_id AS setup_channel_id,s.updated_at::text AS setup_revision,
+            o.id AS number_order_id,o.channel_id AS number_channel_id,o.provider_number_sid AS saved_provider_number_sid,
+            o.provisioning_state,o.updated_at::text AS order_revision,
+            a.id,a.tenant_id,a.provider_account_sid,a.secret_reference_id,a.version
+          FROM callcommand_setup_orders s
+          JOIN callcommand_number_orders o ON o.tenant_id=s.tenant_id AND o.idempotency_key='setup:' || s.id::text
+            AND o.requested_phone_e164=s.phone_e164 AND o.requested_profile_id=s.profile_id AND o.requested_flow_id=s.flow_id
+          JOIN callcommand_telephony_accounts a ON a.tenant_id=o.tenant_id AND a.id=o.telephony_account_id
+          WHERE s.tenant_id=${tenant(request)} AND s.id=${setupId} AND s.phone_e164=${phone} AND s.status<>'canceled'
+            AND o.id=${expectedNumberOrderId} AND o.operation_type='provision' AND o.acquisition_mode='platform_provisioned'
+            AND a.provider='twilio' AND a.archived_at IS NULL AND a.status NOT IN ('disabled','revoked')
+          LIMIT 1
+        `);
+        const saved=loaded.rows[0] as Row|undefined;
+        const conflict=()=>new CallCommandCommercialError('The original number order or connection changed. Refresh setup before recovering.','CALLCOMMAND_SETUP_RECOVERY_STALE',409);
+        if(!saved||saved.phone_e164!==phone||!['local','toll_free'].includes(saved.number_type))throw conflict();
+        const receipt=(channelId:string,duplicate:boolean)=>({tenantId:tenant(request),setupOrderId:setupId,
+          numberOrderId:expectedNumberOrderId,phone,channelId,state:'attention',duplicate,readyForLiveCalls:false});
+        if(saved.setup_channel_id||saved.number_channel_id){
+          // A lost successful response must return the same paused recovery, not
+          // insert another line. If subsequently repaired, refresh setup instead.
+          if(!saved.setup_channel_id||saved.setup_channel_id!==saved.number_channel_id||saved.setup_status!=='attention')throw conflict();
+          const channel=(await db.execute(sql`
+            SELECT id FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND id=${saved.setup_channel_id}
+              AND phone_e164=${phone} AND profile_id=${saved.profile_id} AND active_flow_id=${saved.flow_id}
+              AND telephony_account_id=${saved.id} AND provider_number_sid=${saved.saved_provider_number_sid}
+              AND product_mode='general' AND acquisition_mode='platform_provisioned' AND deleted_at IS NULL
+              AND status='paused' AND lifecycle_state='RECONCILIATION_REQUIRED' LIMIT 1
+          `)).rows[0] as Row|undefined;
+          if(!channel)throw conflict();
+          return receipt(String(channel.id),true);
+        }
+        if(saved.provisioning_state!=='RECONCILIATION_REQUIRED')throw conflict();
+        const credentials=await storedAccountCredentials(saved);
+        let numbers;
+        try{numbers=await numberProvider().listNumbers({credentials,providerAccountId:String(saved.provider_account_sid),limit:1000});}
+        catch(error){throw providerFailure(error,'CALLCOMMAND_SETUP_RECOVERY_INVENTORY_UNAVAILABLE');}
+        const exact=exactManagedInventoryNumber(numbers,String(saved.provider_account_sid),phone);
+        if(!exact||exact.capabilities.voice!==true||(saved.saved_provider_number_sid&&saved.saved_provider_number_sid!==exact.providerNumberId))
+          throw new CallCommandCommercialError('The provider did not confirm the exact saved voice number. No line was recovered.','CALLCOMMAND_SETUP_RECOVERY_OWNERSHIP_UNCONFIRMED',409);
+        const channelId=await db.transaction(async tx=>{
+          const current=await tx.execute(sql`
+            SELECT s.id FROM callcommand_setup_orders s
+            JOIN callcommand_number_orders o ON o.tenant_id=s.tenant_id AND o.idempotency_key='setup:' || s.id::text
+            JOIN callcommand_telephony_accounts a ON a.tenant_id=o.tenant_id AND a.id=o.telephony_account_id
+            WHERE s.tenant_id=${tenant(request)} AND s.id=${setupId} AND s.phone_e164=${phone}
+              AND s.profile_id=${saved.profile_id} AND s.flow_id=${saved.flow_id} AND s.number_type=${saved.number_type}
+              AND s.channel_id IS NULL AND s.status<>'canceled' AND s.updated_at::text=${saved.setup_revision}
+              AND o.id=${expectedNumberOrderId} AND o.channel_id IS NULL AND o.provisioning_state='RECONCILIATION_REQUIRED'
+              AND o.updated_at::text=${saved.order_revision} AND o.requested_phone_e164=s.phone_e164
+              AND o.requested_profile_id=s.profile_id AND o.requested_flow_id=s.flow_id
+              AND o.provider_number_sid IS NOT DISTINCT FROM ${saved.saved_provider_number_sid}
+              AND a.id=${saved.id} AND a.provider_account_sid=${saved.provider_account_sid} AND a.version=${saved.version}
+              AND a.secret_reference_id=${saved.secret_reference_id} AND a.archived_at IS NULL AND a.status NOT IN ('disabled','revoked')
+            FOR UPDATE OF s,o,a
+          `);
+          if(current.rows.length!==1)throw conflict();
+          const assignment=await tx.execute(sql`
+            SELECT p.id FROM callcommand_profiles p JOIN callcommand_flows f ON f.tenant_id=p.tenant_id
+            WHERE p.tenant_id=${tenant(request)} AND p.id=${saved.profile_id} AND f.id=${saved.flow_id}
+              AND p.product_mode='general' AND f.product_mode='general' AND p.status='active' AND f.status='active'
+              AND p.deleted_at IS NULL AND f.deleted_at IS NULL FOR UPDATE OF p,f
+          `);
+          if(assignment.rows.length!==1)throw conflict();
+          const occupied=await tx.execute(sql`
+            SELECT c.id FROM callcommand_channels c WHERE c.tenant_id=${tenant(request)}
+              AND (c.phone_e164=${phone} OR c.provider_number_sid=${exact.providerNumberId})
+              AND NOT (c.lifecycle_state='RELEASED' AND c.provider_number_status='released') LIMIT 1
+          `);
+          if(occupied.rows.length)throw conflict();
+          const counts=(await tx.execute(sql`
+            SELECT COUNT(*) FILTER (WHERE number_type='local')::int AS local,
+              COUNT(*) FILTER (WHERE number_type='toll_free')::int AS toll_free
+            FROM callcommand_channels WHERE tenant_id=${tenant(request)} AND acquisition_mode='platform_provisioned'
+              AND lifecycle_state<>'RELEASED' AND deleted_at IS NULL
+          `)).rows[0] as Row;
+          const projected=calculateManagedNumberBillingQuantities({local:Number(counts.local)+(saved.number_type==='local'?1:0),
+            tollFree:Number(counts.toll_free)+(saved.number_type==='toll_free'?1:0)});
+          const billing=(await tx.execute(sql`
+            SELECT * FROM callcommand_number_billing_entitlements WHERE tenant_id=${tenant(request)} FOR UPDATE
+          `)).rows[0] as Row|undefined;
+          const paid=projected.billableLocal>0||projected.billableTollFree>0;
+          if(paid&&(billing?.billing_status!=='active'||Number(billing.licensed_billable_local_quantity??0)<projected.billableLocal
+            ||Number(billing.licensed_billable_toll_free_quantity??0)<projected.billableTollFree))
+            throw new CallCommandCommercialError('The existing number is owned but current licensed capacity is not confirmed. Contact support before recovering.','CALLCOMMAND_SETUP_RECOVERY_BILLING_REQUIRED',409);
+          const inserted=await tx.execute(sql`
+            INSERT INTO callcommand_channels(tenant_id,created_by_user_id,name,phone_e164,timezone,consent_script,
+              recording_enabled,status,business_hours,live_behavior,after_hours_behavior,require_recording_consent,
+              provider_status,profile_id,product_mode,telephony_account_id,acquisition_mode,provider_number_sid,
+              provider_number_status,routing_mode,provisioning_status,health_status,health_reason_code,
+              provider_verified_at,provider_config_version,active_flow_id,number_type,country_code,provider_capabilities,
+              lifecycle_state,billing_status,provisioned_at)
+            VALUES(${tenant(request)},${actor(request)},'Recovered business line',${phone},'UTC',
+              'This call may be recorded and processed for service.',FALSE,'paused','{"always":true}'::jsonb,
+              'ai_receptionist','voicemail',TRUE,'active',${saved.profile_id},'general',${saved.id},'platform_provisioned',
+              ${exact.providerNumberId},'active','general','configured','unknown','NUMBER_RECOVERED_REPAIR_REQUIRED',
+              NOW(),1,${saved.flow_id},${saved.number_type},'US',${JSON.stringify(exact.capabilities)}::jsonb,
+              'RECONCILIATION_REQUIRED',${paid?'active':'included'},NOW()) RETURNING id
+          `);
+          const line=String((inserted.rows[0] as Row).id);
+          await tx.execute(sql`
+            UPDATE callcommand_number_orders SET channel_id=${line},phone_e164=${phone},phone_masked=${maskPhone(phone)},
+              provider_number_sid=${exact.providerNumberId},provider_operation_reference='recovered_by_inventory',
+              status='configuring',provisioning_state='RECONCILIATION_REQUIRED',reconciliation_status='pending',
+              error_code='NUMBER_RECOVERED_REPAIR_REQUIRED',error_message_safe='Existing provider number recovered; verify routing before activation.',
+              lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
+            WHERE tenant_id=${tenant(request)} AND id=${expectedNumberOrderId}
+          `);
+          await tx.execute(sql`
+            UPDATE callcommand_setup_orders SET channel_id=${line},status='attention',last_error_code='NUMBER_RECOVERED_REPAIR_REQUIRED',updated_at=NOW()
+            WHERE tenant_id=${tenant(request)} AND id=${setupId}
+          `);
+          await tx.execute(sql`
+            INSERT INTO callcommand_number_billing_entitlements(tenant_id,active_local_numbers,active_toll_free_numbers,billing_status)
+            VALUES(${tenant(request)},${projected.activeLocal},${projected.activeTollFree},${paid?'active':'included'})
+            ON CONFLICT(tenant_id) DO UPDATE SET active_local_numbers=EXCLUDED.active_local_numbers,
+              active_toll_free_numbers=EXCLUDED.active_toll_free_numbers,version=callcommand_number_billing_entitlements.version+1,updated_at=NOW()
+          `);
+          await tx.execute(sql`
+            INSERT INTO callcommand_number_reconciliation_issues(tenant_id,telephony_account_id,channel_id,order_id,issue_type,resource_key,
+              expected_json,actual_json,safe_auto_repair,status)
+            VALUES(${tenant(request)},${saved.id},${line},${expectedNumberOrderId},'provider_health_unconfirmed',${exact.providerNumberId},
+              '{"providerPresent":true,"routingHealthy":true}'::jsonb,'{"providerHealth":"unconfirmed"}'::jsonb,TRUE,'open')
+            ON CONFLICT(tenant_id,issue_type,resource_key) WHERE status IN ('open','repairing','manual_review','failed')
+            DO UPDATE SET channel_id=EXCLUDED.channel_id,order_id=EXCLUDED.order_id,status='open',updated_at=NOW()
+          `);
+          return line;
+        });
+        await activity(request,'callcommand.setup.existing_number_recovered','channel',channelId,'Recovered confirmed existing number locally; routing and activation remain separate');
+        return receipt(channelId,false);
+      });
+    }catch(error){return fail(reply,error);}
+  });
+
   app.post(`${base}/commercial/setup/orders/:id/cancel`, { preHandler: admins }, async (request, reply) => {
     try {
       await serializeNumberPurchase(request, async () => {
         const orderId = id(request);
         const acquired = await db.execute(sql`SELECT id FROM callcommand_number_orders WHERE tenant_id=${tenant(request)} AND idempotency_key=${`setup:${orderId}`}
-          AND (provider_number_sid IS NOT NULL OR status NOT IN ('failed','canceled')) LIMIT 1`);
+          AND (provider_number_sid IS NOT NULL OR status NOT IN ('failed','canceled')
+            OR provisioning_state IN ('REQUESTED','PROVISIONING','PROVIDER_PROVISIONED','CONFIGURING_ROUTING',
+              'CONFIGURING_BILLING','TESTING','RECONCILIATION_REQUIRED','ROUTING_FAILED')) LIMIT 1`);
         if (acquired.rows.length) throw new CallCommandCommercialError('This number has reached provisioning. Check its status before changing it.', 'CALLCOMMAND_SETUP_PROVIDER_REVIEW_REQUIRED', 409);
         const canceled = await db.execute(sql`UPDATE callcommand_setup_orders SET status='canceled',updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${orderId} AND channel_id IS NULL RETURNING id`);
         if (!canceled.rows.length) throw new CallCommandCommercialError('This setup cannot be canceled here.', 'CALLCOMMAND_SETUP_NOT_FOUND', 404);
@@ -1582,7 +1878,7 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
     try {
       const channelId = id(request);
       const loaded = await db.execute(sql`
-        SELECT c.*,a.provider_account_sid,a.secret_reference_id,a.status AS account_status
+        SELECT c.*,c.updated_at::text AS channel_revision,a.provider_account_sid,a.secret_reference_id,a.status AS account_status,a.version AS account_version
         FROM callcommand_channels c
         JOIN callcommand_telephony_accounts a
           ON a.tenant_id=c.tenant_id AND a.id=c.telephony_account_id AND a.archived_at IS NULL
@@ -1611,22 +1907,32 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
           providerNumberId: String(channel.provider_number_sid),
         });
       } catch (error) { throw providerFailure(error, 'CALLCOMMAND_NUMBER_REPAIR_FAILED'); }
+      if(!exactManagedInventoryNumber([updated],String(channel.provider_account_sid),String(channel.phone_e164))
+        ||!exactManagedInventoryNumber([health],String(channel.provider_account_sid),String(channel.phone_e164))
+        ||updated.providerNumberId!==channel.provider_number_sid||health.providerNumberId!==channel.provider_number_sid)
+        throw new CallCommandCommercialError('Provider did not confirm the exact requested line after routing repair.','CALLCOMMAND_NUMBER_REPAIR_UNVERIFIED',409);
       const billingAllowed = ['included','active'].includes(String(channel.billing_status))
         || (channel.billing_status === 'grace_period' && channel.billing_grace_expires_at
           && new Date(channel.billing_grace_expires_at).getTime() > Date.now());
-      const readiness = managedNumberReadiness({
-        providerAccountReady: channel.account_status === 'active',
+      const readiness = await db.transaction(async tx => {
+        const assignments=await tx.execute(sql`
+          SELECT p.id FROM callcommand_profiles p JOIN callcommand_flows f ON f.tenant_id=p.tenant_id
+          WHERE p.tenant_id=${tenant(request)} AND p.id=${channel.profile_id} AND f.id=${channel.active_flow_id}
+            AND p.product_mode='general' AND f.product_mode='general' AND p.status='active' AND f.status='active'
+            AND p.deleted_at IS NULL AND f.deleted_at IS NULL FOR UPDATE OF p,f
+        `);
+        const readiness = managedNumberReadiness({
+        providerAccountReady: health.accountStatus === 'active',
         providerNumberPresent: true,
         routingHealthy: health.health === 'healthy',
-        profileAssigned: Boolean(channel.profile_id),
-        workflowAssigned: Boolean(channel.active_flow_id),
+        profileAssigned: assignments.rows.length===1,
+        workflowAssigned: assignments.rows.length===1,
         billingStatus: billingAllowed ? String(channel.billing_status) : 'suspended',
         paymentGraceExpiresAt: channel.billing_grace_expires_at ? new Date(channel.billing_grace_expires_at) : null,
-      });
-      await db.transaction(async tx => {
-        await tx.execute(sql`
+        });
+        const repaired = await tx.execute(sql`
           UPDATE callcommand_channels SET
-            status=${readiness.ready ? 'active' : 'paused'},
+            status=${readiness.ready && channel.status==='active' ? 'active' : 'paused'},
             lifecycle_state=${readiness.ready ? 'ACTIVE' : readiness.state === 'suspended' ? 'SUSPENDED' : 'ACTION_REQUIRED'},
             provider_number_status=${health.health === 'healthy' ? 'active' : 'failed'},
             provisioning_status=${readiness.ready ? 'configured' : 'failed'},
@@ -1636,14 +1942,61 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
             provider_config_hash=${managedNumberRequestHash({ voiceUrl: webhook.voiceUrl, statusCallbackUrl: webhook.statusCallbackUrl, voiceMethod: 'POST', statusCallbackMethod: 'POST' })},
             provider_config_version=provider_config_version+1,last_reconciled_at=NOW(),updated_at=NOW()
           WHERE tenant_id=${tenant(request)} AND id=${channelId}
+            AND acquisition_mode='platform_provisioned' AND lifecycle_state NOT IN ('RELEASED','RELEASE_PENDING')
+            AND deleted_at IS NULL AND telephony_account_id=${channel.telephony_account_id}
+            AND provider_number_sid=${channel.provider_number_sid} AND provider_config_version=${channel.provider_config_version}
+            AND updated_at::text=${channel.channel_revision}
+          RETURNING id
         `);
+        if (!repaired.rows.length) throw new CallCommandCommercialError('The number changed while its connection was being checked. Refresh before trying again.', 'CALLCOMMAND_NUMBER_REPAIR_STALE', 409);
+        const account = await tx.execute(sql`
+          UPDATE callcommand_telephony_accounts SET
+            status=${health.accountStatus === 'active' ? 'active' : 'degraded'},
+            health_status=${health.accountStatus === 'active' ? 'healthy' : 'degraded'},
+            health_reason_code=${health.accountStatus === 'active' ? null : 'PROVIDER_ACCOUNT_NOT_ACTIVE'},
+            last_health_at=NOW(),verified_at=CASE WHEN ${health.accountStatus === 'active'} THEN NOW() ELSE verified_at END,
+            version=version+1,updated_at=NOW()
+          WHERE tenant_id=${tenant(request)} AND id=${channel.telephony_account_id}
+            AND archived_at IS NULL AND provider_account_sid=${channel.provider_account_sid}
+            AND secret_reference_id=${channel.secret_reference_id} AND version=${channel.account_version}
+          RETURNING id
+        `);
+        if (!account.rows.length) throw new CallCommandCommercialError('The provider connection changed. Refresh the current connection before retrying.', 'CALLCOMMAND_NUMBER_REPAIR_STALE', 409);
+        // A previously provisioned selection is complete only when the exact repaired
+        // number and both saved assignments match. This is not AI activation.
+        if (readiness.ready) {
+          await tx.execute(sql`
+            UPDATE callcommand_number_orders SET status='completed',provisioning_state='ACTIVE',reconciliation_status='reconciled',
+              error_code=NULL,error_message_safe=NULL,completed_at=COALESCE(completed_at,NOW()),
+              lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
+            WHERE tenant_id=${tenant(request)} AND channel_id=${channelId} AND operation_type='provision'
+              AND acquisition_mode='platform_provisioned' AND telephony_account_id=${channel.telephony_account_id}
+              AND provider_number_sid=${channel.provider_number_sid} AND requested_phone_e164=${channel.phone_e164}
+              AND requested_profile_id=${channel.profile_id} AND requested_flow_id=${channel.active_flow_id}
+              AND provisioning_state IN ('RECONCILIATION_REQUIRED','ROUTING_FAILED','TESTING','ACTION_REQUIRED','PROVIDER_PROVISIONED')
+          `);
+          await tx.execute(sql`
+            UPDATE callcommand_setup_orders SET status='ready',last_error_code=NULL,updated_at=NOW()
+            WHERE tenant_id=${tenant(request)} AND channel_id=${channelId}
+              AND phone_e164=${channel.phone_e164} AND profile_id=${channel.profile_id}
+              AND flow_id=${channel.active_flow_id} AND status='attention'
+          `);
+        } else {
+          await tx.execute(sql`
+            UPDATE callcommand_setup_orders SET status='attention',last_error_code='NUMBER_REPAIR_INCOMPLETE',updated_at=NOW()
+            WHERE tenant_id=${tenant(request)} AND channel_id=${channelId} AND phone_e164=${channel.phone_e164}
+              AND profile_id=${channel.profile_id} AND flow_id=${channel.active_flow_id} AND status IN ('ready','attention')
+          `);
+        }
         await tx.execute(sql`
           UPDATE callcommand_number_reconciliation_issues SET status=${readiness.ready ? 'resolved' : 'manual_review'},
             last_attempt_at=NOW(),resolved_at=${readiness.ready ? new Date() : null},
             last_error_code=${readiness.ready ? null : readiness.reasons[0] ?? 'NUMBER_REPAIR_INCOMPLETE'},updated_at=NOW()
           WHERE tenant_id=${tenant(request)} AND channel_id=${channelId}
-            AND status IN ('open','repairing','failed')
+            AND issue_type IN ('provider_health_unconfirmed','routing_drift') AND resource_key=${channel.provider_number_sid}
+            AND status IN ('open','repairing','failed','manual_review')
         `);
+        return readiness;
       });
       await activity(request, 'callcommand.number.repair.completed', 'channel', channelId, readiness.ready
         ? 'Repaired provider routing and restored managed-number readiness'
@@ -1654,7 +2007,9 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       return {
         repaired: true,
         providerActionConfirmed: true,
-        readyForLiveCalls: readiness.ready,
+        tenantId:tenant(request),channelId,phone:String(channel.phone_e164),
+        readyForActivation: readiness.ready,
+        readyForLiveCalls: false,
         lifecycleState: readiness.ready ? 'ACTIVE' : readiness.state === 'suspended' ? 'SUSPENDED' : 'ACTION_REQUIRED',
         reasons: readiness.reasons,
         provider: { routing: updated.routing, health: health.health, healthReasons: health.healthReasons },
@@ -2415,11 +2770,17 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
           WHERE tenant_id=${tenant(request)} AND transfer_target_id=${targetId}
             AND status='pending' AND expires_at<=NOW()
         `);
+        await tx.execute(sql`
+          UPDATE callcommand_transfer_verifications SET status='canceled',canceled_at=NOW(),updated_at=NOW()
+          WHERE tenant_id=${tenant(request)} AND transfer_target_id=${targetId} AND status='pending'
+            AND destination_fingerprint<>${phoneFingerprint(String(target.phone_e164))}
+        `);
         const pending = await tx.execute(sql`
           SELECT id,provider_reference,expires_at
           FROM callcommand_transfer_verifications
           WHERE tenant_id=${tenant(request)} AND transfer_target_id=${targetId}
             AND status='pending' AND expires_at>NOW()
+            AND destination_fingerprint=${phoneFingerprint(String(target.phone_e164))}
           LIMIT 1
         `);
         if (pending.rows[0]) {
@@ -2500,101 +2861,111 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
           'TWILIO_VERIFY_CODE_INVALID',
         );
       }
-      const loaded = await db.execute(sql`
-        SELECT t.id,t.phone_e164,t.verified_at,t.status,t.kind,
-          verification.id AS verification_id,verification.destination_fingerprint,
-          verification.attempt_count,verification.expires_at
-        FROM callcommand_transfer_targets t
-        LEFT JOIN LATERAL (
-          SELECT id,destination_fingerprint,attempt_count,expires_at
-          FROM callcommand_transfer_verifications
-          WHERE tenant_id=t.tenant_id AND transfer_target_id=t.id AND status='pending'
-          ORDER BY created_at DESC LIMIT 1
-        ) verification ON TRUE
-        WHERE t.tenant_id=${tenant(request)} AND t.id=${targetId} AND t.deleted_at IS NULL
-        LIMIT 1
-      `);
-      const target = loaded.rows[0] as Row | undefined;
-      if (!target) {
-        throw new CallCommandCommercialError('Transfer destination was not found', 'CALLCOMMAND_TRANSFER_TARGET_NOT_FOUND', 404);
-      }
-      if (target.verified_at) {
-        return { verification: { status: 'approved', alreadyVerified: true }, providerActionConfirmed: false };
-      }
-      if (target.kind !== 'external' || target.status !== 'active' || !target.phone_e164 || !target.verification_id) {
-        throw new CallCommandCommercialError(
-          'A pending external-destination verification was not found',
-          'CALLCOMMAND_TRANSFER_VERIFICATION_NOT_PENDING',
-          409,
-        );
-      }
-      if (new Date(target.expires_at).getTime() <= Date.now()) {
-        await db.execute(sql`
-          UPDATE callcommand_transfer_verifications SET status='expired',failed_at=NOW(),updated_at=NOW()
-          WHERE tenant_id=${tenant(request)} AND id=${String(target.verification_id)} AND status='pending'
+      const outcome = await db.transaction(async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-transfer-verification:${tenant(request)}:${targetId}`},0))`);
+        const loaded = await tx.execute(sql`
+          SELECT t.id,t.phone_e164,t.verified_at,t.status,t.kind,
+            verification.id AS verification_id,verification.destination_fingerprint,
+            verification.attempt_count,verification.expires_at
+          FROM callcommand_transfer_targets t
+          LEFT JOIN LATERAL (
+            SELECT id,destination_fingerprint,attempt_count,expires_at
+            FROM callcommand_transfer_verifications
+            WHERE tenant_id=t.tenant_id AND transfer_target_id=t.id AND status='pending'
+            ORDER BY created_at DESC LIMIT 1
+          ) verification ON TRUE
+          WHERE t.tenant_id=${tenant(request)} AND t.id=${targetId} AND t.deleted_at IS NULL
+          LIMIT 1 FOR UPDATE OF t
         `);
-        throw new CallCommandCommercialError(
-          'The verification challenge expired; send a new code',
-          'CALLCOMMAND_TRANSFER_VERIFICATION_EXPIRED',
-          409,
-        );
-      }
-      if (target.destination_fingerprint !== phoneFingerprint(String(target.phone_e164))) {
-        await db.execute(sql`
-          UPDATE callcommand_transfer_verifications SET status='canceled',canceled_at=NOW(),updated_at=NOW()
-          WHERE tenant_id=${tenant(request)} AND id=${String(target.verification_id)} AND status='pending'
-        `);
-        throw new CallCommandCommercialError(
-          'The destination changed; send a new verification code',
-          'CALLCOMMAND_TRANSFER_VERIFICATION_DESTINATION_CHANGED',
-          409,
-        );
-      }
+        const target = loaded.rows[0] as Row | undefined;
+        if (!target) {
+          throw new CallCommandCommercialError('Transfer destination was not found', 'CALLCOMMAND_TRANSFER_TARGET_NOT_FOUND', 404);
+        }
+        if (target.verified_at) {
+          return {kind:'already' as const};
+        }
+        if (target.kind !== 'external' || target.status !== 'active' || !target.phone_e164 || !target.verification_id) {
+          throw new CallCommandCommercialError(
+            'A pending external-destination verification was not found',
+            'CALLCOMMAND_TRANSFER_VERIFICATION_NOT_PENDING',
+            409,
+          );
+        }
+        if (new Date(target.expires_at).getTime() <= Date.now()) {
+          await tx.execute(sql`
+            UPDATE callcommand_transfer_verifications SET status='expired',failed_at=NOW(),updated_at=NOW()
+            WHERE tenant_id=${tenant(request)} AND id=${String(target.verification_id)} AND status='pending'
+          `);
+          return {kind:'expired' as const};
+        }
+        if (target.destination_fingerprint !== phoneFingerprint(String(target.phone_e164))) {
+          await tx.execute(sql`
+            UPDATE callcommand_transfer_verifications SET status='canceled',canceled_at=NOW(),updated_at=NOW()
+            WHERE tenant_id=${tenant(request)} AND id=${String(target.verification_id)} AND status='pending'
+          `);
+          return {kind:'changed' as const};
+        }
 
-      const provider = await checkTwilioVerification(String(target.phone_e164), code);
-      if (provider.status === 'provider_unavailable') {
-        return reply.code(503).send({
-          error: 'Transfer verification is not configured',
-          code: provider.reasonCode ?? 'TWILIO_VERIFY_NOT_CONFIGURED',
-          providerActionConfirmed: false,
-        });
-      }
-      const attempts = Number(target.attempt_count ?? 0) + 1;
-      const approved = provider.status === 'approved' && provider.ok;
-      const terminalFailure = !approved && attempts >= 5;
-      await db.transaction(async tx => {
-        await tx.execute(sql`
+        if(Number(target.attempt_count??0)>=5){
+          await tx.execute(sql`UPDATE callcommand_transfer_verifications SET status='failed',failed_at=NOW(),updated_at=NOW()
+            WHERE tenant_id=${tenant(request)} AND id=${String(target.verification_id)} AND status='pending'`);
+          return {kind:'attempts' as const};
+        }
+        const provider = await checkTwilioVerification(String(target.phone_e164), code);
+        if (provider.status === 'provider_unavailable') {
+          return {kind:'unavailable' as const,reasonCode:provider.reasonCode??'TWILIO_VERIFY_NOT_CONFIGURED'};
+        }
+        const attempts = Number(target.attempt_count ?? 0) + 1;
+        const approved = provider.status === 'approved' && provider.ok;
+        const terminalFailure = !approved && attempts >= 5;
+        const changed = await tx.execute(sql`
           UPDATE callcommand_transfer_verifications SET
             provider_reference=COALESCE(${provider.providerReference ?? null},provider_reference),
             attempt_count=${attempts},status=${approved ? 'approved' : terminalFailure ? 'failed' : 'pending'},
             approved_at=${approved ? new Date() : null},failed_at=${terminalFailure ? new Date() : null},updated_at=NOW()
           WHERE tenant_id=${tenant(request)} AND id=${String(target.verification_id)} AND status='pending'
+            AND attempt_count=${Number(target.attempt_count??0)} AND attempt_count<5 AND expires_at>clock_timestamp()
+            AND destination_fingerprint=${phoneFingerprint(String(target.phone_e164))}
+          RETURNING id
         `);
+        if(!changed.rows.length)throw new CallCommandCommercialError('The verification challenge changed or expired during the check. Request a current challenge.', 'CALLCOMMAND_TRANSFER_VERIFICATION_DESTINATION_CHANGED',409);
+        let verifiedAt:string|null=null;
         if (approved) {
-          await tx.execute(sql`
-            UPDATE callcommand_transfer_targets SET verified_at=NOW(),updated_at=NOW()
+          const verified=await tx.execute(sql`
+            UPDATE callcommand_transfer_targets SET verified_at=clock_timestamp(),updated_at=NOW()
             WHERE tenant_id=${tenant(request)} AND id=${targetId} AND status='active'
+              AND kind='external' AND deleted_at IS NULL AND phone_e164=${String(target.phone_e164)}
+            RETURNING verified_at
           `);
+          if(!verified.rows.length)throw new CallCommandCommercialError('The destination changed; send a new verification code','CALLCOMMAND_TRANSFER_VERIFICATION_DESTINATION_CHANGED',409);
+          verifiedAt=new Date((verified.rows[0] as Row).verified_at).toISOString();
         }
+        return {kind:'checked' as const,verificationId:String(target.verification_id),approved,terminalFailure,attempts,verifiedAt,reasonCode:provider.reasonCode};
       });
+      if(outcome.kind==='already')return {verification:{status:'approved',alreadyVerified:true},providerActionConfirmed:false};
+      if(outcome.kind==='expired')throw new CallCommandCommercialError('The verification challenge expired; send a new code','CALLCOMMAND_TRANSFER_VERIFICATION_EXPIRED',409);
+      if(outcome.kind==='changed')throw new CallCommandCommercialError('The destination changed; send a new verification code','CALLCOMMAND_TRANSFER_VERIFICATION_DESTINATION_CHANGED',409);
+      if(outcome.kind==='attempts')return reply.code(409).send({error:'Verification failed after the maximum attempts',code:'CALLCOMMAND_TRANSFER_VERIFICATION_LIMIT',verification:{status:'failed',attemptsRemaining:0},providerActionConfirmed:false});
+      if(outcome.kind==='unavailable')return reply.code(503).send({error:'Transfer verification is not configured',code:outcome.reasonCode,providerActionConfirmed:false});
+      const {approved,terminalFailure,attempts,verificationId,verifiedAt,reasonCode}=outcome;
       await activity(
         request,
         approved ? 'callcommand.transfer_verification.approved' : 'callcommand.transfer_verification.checked',
         'transfer_target',
         targetId,
         approved ? 'Provider confirmed transfer destination possession' : 'Provider did not approve the transfer destination challenge',
-        { verificationId: String(target.verification_id), approved, terminalFailure, attemptCount: attempts },
+        { verificationId: verificationId, approved, terminalFailure, attemptCount: attempts },
       );
       if (!approved) {
         return reply.code(409).send({
           error: terminalFailure ? 'Verification failed after the maximum attempts' : 'The verification code was not approved',
-          code: provider.reasonCode ?? 'TWILIO_VERIFY_CHALLENGE_FAILED',
+          code: reasonCode ?? 'TWILIO_VERIFY_CHALLENGE_FAILED',
           verification: { status: terminalFailure ? 'failed' : 'pending', attempts, attemptsRemaining: Math.max(0, 5 - attempts) },
           providerActionConfirmed: false,
         });
       }
       return {
-        verification: { status: 'approved', verificationId: String(target.verification_id), verifiedAt: new Date().toISOString() },
+        verification: { status: 'approved', verificationId: verificationId, verifiedAt },
         providerActionConfirmed: true,
       };
     } catch (error) { return fail(reply, error); }
@@ -2603,6 +2974,12 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
   app.patch(`${base}/commercial/runtime-settings`, { preHandler: admins }, async (request, reply) => {
     try {
       const value = body(request);
+      const activationOnly = value.activationOnly === true;
+      const activationSetupOrderId = activationOnly ? optionalId(value.activationSetupOrderId, 'activationSetupOrderId') : null;
+      if (activationOnly && (value.realtimeEnabled !== true || !activationSetupOrderId ||
+        ['overflowPolicy','overflowForwardTargetId','defaultLeaseSeconds','maximumLeaseSeconds'].some(key => Object.hasOwn(value,key)))) {
+        throw new CallCommandCommercialError('Guided activation must identify the exact saved number setup without changing the existing call policy.', 'CALLCOMMAND_ACTIVATION_ONLY_INVALID', 409);
+      }
       const overflowPolicy = String(value.overflowPolicy ?? 'refuse');
       if (!['refuse', 'voicemail', 'forward', 'queue'].includes(overflowPolicy)) {
         throw new CallCommandCommercialError('overflowPolicy is invalid', 'CALLCOMMAND_OVERFLOW_POLICY_INVALID');
@@ -2691,6 +3068,19 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
               409,
             );
           }
+          if (activationOnly) {
+            const setup = await tx.execute(sql`
+              SELECT o.id
+              FROM callcommand_setup_orders o JOIN callcommand_channels c
+                ON c.tenant_id=o.tenant_id AND c.id=${activationChannelId}
+              WHERE o.tenant_id=${tenant(request)} AND o.id=${activationSetupOrderId}
+                AND o.channel_id=c.id AND o.phone_e164=c.phone_e164
+                AND o.profile_id=c.profile_id AND o.flow_id=c.active_flow_id
+                AND o.status IN ('ready','attention')
+              FOR UPDATE OF o
+            `);
+            if (!setup.rows.length) throw new CallCommandCommercialError('The saved setup no longer matches the current number and answering workflow. Refresh before activating.', 'CALLCOMMAND_ACTIVATION_SETUP_CHANGED', 409);
+          }
         }
         const runtime = await tx.execute(sql`
           INSERT INTO callcommand_tenant_runtime_settings(
@@ -2701,10 +3091,10 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
             ${maximumLeaseSeconds},${realtimeEnabled}
           )
           ON CONFLICT (tenant_id) DO UPDATE SET
-            overflow_policy=EXCLUDED.overflow_policy,
-            overflow_forward_target_id=EXCLUDED.overflow_forward_target_id,
-            default_lease_seconds=EXCLUDED.default_lease_seconds,
-            maximum_lease_seconds=EXCLUDED.maximum_lease_seconds,
+            overflow_policy=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.overflow_policy ELSE EXCLUDED.overflow_policy END,
+            overflow_forward_target_id=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.overflow_forward_target_id ELSE EXCLUDED.overflow_forward_target_id END,
+            default_lease_seconds=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.default_lease_seconds ELSE EXCLUDED.default_lease_seconds END,
+            maximum_lease_seconds=CASE WHEN ${activationOnly} THEN callcommand_tenant_runtime_settings.maximum_lease_seconds ELSE EXCLUDED.maximum_lease_seconds END,
             realtime_enabled=EXCLUDED.realtime_enabled,
             version=callcommand_tenant_runtime_settings.version+1,
             updated_at=NOW()
@@ -2712,7 +3102,7 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
         `);
         if (realtimeEnabled && activationChannelId) {
           const activated = await tx.execute(sql`
-            UPDATE callcommand_channels SET status='active',version=version+1,updated_at=NOW()
+            UPDATE callcommand_channels SET status='active',activated_at=COALESCE(activated_at,NOW()),version=version+1,updated_at=NOW()
             WHERE tenant_id=${tenant(request)} AND id=${activationChannelId}
               AND product_mode='general' AND routing_mode<>'msp' AND deleted_at IS NULL
             RETURNING id
@@ -2721,14 +3111,15 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
             throw new CallCommandCommercialError('Phone number was not found', 'CALLCOMMAND_NUMBER_NOT_FOUND', 404);
           }
           await tx.execute(sql`UPDATE callcommand_setup_orders SET status='ready',last_error_code=NULL,updated_at=NOW()
-            WHERE tenant_id=${tenant(request)} AND channel_id=${activationChannelId} AND status<>'canceled'`);
+            WHERE tenant_id=${tenant(request)} AND channel_id=${activationChannelId} AND status<>'canceled'
+              AND (NOT ${activationOnly} OR id=${activationSetupOrderId})`);
         }
         return runtime.rows[0] as Row;
       });
       await activity(request, 'callcommand.runtime_settings.updated', 'tenant_runtime_settings', tenant(request), 'Updated tenant CallCommand overflow and lane policy', {
-        overflowPolicy,
-        defaultLeaseSeconds,
-        maximumLeaseSeconds,
+        overflowPolicy: saved.overflow_policy,
+        defaultLeaseSeconds: saved.default_lease_seconds,
+        maximumLeaseSeconds: saved.maximum_lease_seconds,
         realtimeEnabled,
         activationChannelId,
       });

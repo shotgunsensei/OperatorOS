@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {readFileSync} from 'node:fs';
+const source=readFileSync(new URL('../src/routes/callcommand-commercial-routes.ts',import.meta.url),'utf8');
+test('recovery reconnects the original confirmed ownership only; it cannot buy, reroute, activate or bill externally',()=>{
+ const start=source.indexOf('/commercial/setup/orders/:id/recover-existing');
+ const end=source.indexOf('/commercial/setup/orders/:id/cancel',start);
+ assert.ok(start>=0&&end>start);
+ const route=source.slice(start,end);
+ assert.match(route,/preHandler: admins/);
+ assert.match(route,/confirmExistingOwnership !== true/);
+ assert.match(route,/o\.tenant_id=s\.tenant_id AND o\.idempotency_key='setup:'\s*\|\|\s*s\.id::text/);
+ assert.match(route,/o\.id=\$\{expectedNumberOrderId\}/);
+ assert.match(route,/exactManagedInventoryNumber/);
+ assert.match(route,/FOR UPDATE OF s,o,a/);
+ assert.match(route,/o\.updated_at::text=\$\{saved\.order_revision\}/);
+ assert.match(route,/licensed_billable_local_quantity/);
+ assert.match(route,/c\.phone_e164=\$\{phone\} OR c\.provider_number_sid=\$\{exact\.providerNumberId\}/);
+ assert.match(route,/'paused'/);
+ assert.match(route,/status='attention'/);
+ assert.match(route,/readyForLiveCalls:false/);
+ assert.doesNotMatch(route,/\.provisionNumber\(|\.updateRouting\(|\.releaseNumber\(|requestCallCommandNumberBilling\(|ensureTelephonyAccount\(|realtime_enabled\s*=/);
+});

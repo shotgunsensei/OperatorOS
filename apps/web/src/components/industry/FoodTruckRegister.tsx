@@ -30,6 +30,7 @@ import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
 import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
 import { readWorkspaceOfflineSetup, stageWorkspaceOfflineSetup } from './food-offline-workspace';
+import {drawerOpeningMarkerKey,readDrawerOpeningMarker,exactDrawerOpeningReceipt,type DrawerOpeningMarker} from './food-exact-drawer-opening';
 import {drawerCloseMarkerKey,readDrawerCloseMarker,exactDrawerCloseReceipt,type DrawerCloseMarker} from './food-exact-drawer-close';
 
 const button = { ...buttonStyles.secondary, minHeight: 46, whiteSpace:'normal' } satisfies CSSProperties;
@@ -62,6 +63,12 @@ function loadCloseRecovery(tenant:string,station:string):CloseRecovery {
   catch{return {marker:null,unreadable:true};}
 }
 
+type OpeningRecovery={marker:DrawerOpeningMarker|null;unreadable:boolean};
+function loadOpeningRecovery(tenant:string):OpeningRecovery {
+ try{return {marker:readDrawerOpeningMarker(sessionStorage.getItem(drawerOpeningMarkerKey(tenant)),tenant),unreadable:false};}
+ catch{return {marker:null,unreadable:true};}
+}
+
 export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantId:string;canWrite:boolean;canManage:boolean}) {
   const [stations,setStations]=useState<FoodRegisterStation[]>([]);
   const [stationId,setStationId]=useState('');
@@ -71,6 +78,8 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
   const [loading,setLoading]=useState(true);
   const [,notifyCloseChange]=useState(0);
   const [sealedStation,setSealedStation]=useState('');
+  const [openingChecked,setOpeningChecked]=useState(false);
+  useEffect(()=>{setOpeningChecked(true);},[]);
   useEffect(()=>{
     const controller=new AbortController();
     async function load() {
@@ -90,18 +99,21 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
   },[tenantId,epoch]);
-  const station=stations.find(value=>value.id===stationId)??stations.find(value=>value.assignedToYou)??stations[0];
+  const openingRecovery=openingChecked?loadOpeningRecovery(tenantId):{marker:null,unreadable:false};
+  const station=openingRecovery.marker?stations.find(value=>value.id===openingRecovery.marker?.station):stations.find(value=>value.id===stationId)??stations.find(value=>value.assignedToYou)??stations[0];
   const closeRecovery=station?loadCloseRecovery(tenantId,station.id):{marker:null,unreadable:false};
   const sealedHere=!!station&&sealedStation===station.id;
   // A verified close seals the drawer until reload; it does not prevent the manager
-  // from reviewing independent inventory. Uncertain closes still block that review.
+  // from reviewing independent inventory. Uncertain opening or closing still blocks review.
   const closeUncertain=!!closeRecovery.marker||closeRecovery.unreadable;
   const closeBlocked=closeUncertain||sealedHere;
+  const openingBlocked=!!openingRecovery.marker||openingRecovery.unreadable;
+  const controlsBlocked=!openingChecked||closeBlocked||openingBlocked;
   const reload=()=>{setError('');setLoading(true);setSealedStation('');setEpoch(value=>value+1);};
   return <section style={section} aria-label="Mobile register">
     <h2 style={{margin:0}}>Register</h2>
     <p style={{margin:0}}>Cash only. An internet connection is required. Sales are tracked separately from the stop run sheet.</p>
-    {canWrite&&canManage&&!closeBlocked&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{
+    {canWrite&&canManage&&!controlsBlocked&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{
       // Leave the cashier's current shift mounted; refresh the station list without
       // resetting the selected drawer or the draft.
       if(station)setStationId(station.id);
@@ -109,23 +121,24 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
     }}/>}
     {loading&&<p role="status">Loading stations…</p>}
     {error&&<div><p role="alert">{error}</p><button style={button} onClick={reload}>Reload stations</button></div>}
-    {!loading&&!error&&(!station?<p>No register is assigned to you. Ask a manager to set one up.</p>:<>
-      <label>Register station<select style={input} disabled={closeBlocked} value={station.id} onChange={e=>setStationId(e.target.value)}>
+    {openingRecovery.unreadable&&<p role="alert">This tab cannot verify the opening cash record. Ask a manager to reconcile the register before opening a drawer.</p>}
+    {openingChecked&&!loading&&!error&&!openingRecovery.unreadable&&(openingRecovery.marker&&!station?<div role="alert">The original register station is unavailable. Check its saved opening before using a different station.<button style={button} type="button" onClick={reload}>Reload stations</button></div>:!station?<p>No register is assigned to you. Ask a manager to set one up.</p>:<>
+      <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>setStationId(e.target.value)}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
-      {canWrite&&canManage&&!closeBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
+      {canWrite&&canManage&&!controlsBlocked&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      {canWrite&&canManage&&!closeBlocked&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
+      {canWrite&&canManage&&!controlsBlocked&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      {canWrite&&canManage&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      {!closeBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
+      {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
+      {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
         <FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      {!closeBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>}
+      {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>}
       {station.assignedToYou&&canWrite
-        ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} sealedHere={sealedHere}
-          onCloseChange={()=>notifyCloseChange(n=>n+1)} onSeal={()=>setSealedStation(station.id)} reloadStation={reload}/>
+        ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} openingRecovery={openingRecovery} sealedHere={sealedHere}
+          onOpenChange={()=>{if(station)setStationId(station.id);notifyCloseChange(n=>n+1);}} onCloseChange={()=>notifyCloseChange(n=>n+1)} onSeal={()=>setSealedStation(station.id)} reloadStation={reload}/>
         :<>
-          {canManage&&canWrite&&!closeBlocked&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
+          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
             tenant={tenantId} drawer={station.activeDrawer.id}/>}
           <p role="status">Only the assigned cashier can take orders on this register.</p>
         </>}
@@ -337,9 +350,9 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
   </details>;
 }
 
-function Station({tenant,station,menuEpoch,canManage,closeRecovery,sealedHere,onCloseChange,onSeal,reloadStation}:{
-  tenant:string;station:FoodRegisterStation;menuEpoch:number;canManage:boolean;closeRecovery:CloseRecovery;sealedHere:boolean;
-  onCloseChange:()=>void;onSeal:()=>void;reloadStation:()=>void;
+function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecovery,sealedHere,onOpenChange,onCloseChange,onSeal,reloadStation}:{
+  tenant:string;station:FoodRegisterStation;menuEpoch:number;canManage:boolean;closeRecovery:CloseRecovery;openingRecovery:OpeningRecovery;sealedHere:boolean;
+  onOpenChange:()=>void;onCloseChange:()=>void;onSeal:()=>void;reloadStation:()=>void;
 }) {
   const [drawer,setDrawer]=useState(station.activeDrawer);
   const [verifiedOriginal,setVerifiedOriginal]=useState<FoodRegisterCloseReceipt|null>(null);
@@ -363,7 +376,8 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,sealedHere,on
   const [menuRevision,setMenuRevision]=useState(0);
   const [openError,setOpenError]=useState('');
   const [opening,setOpening]=useState(false);
-  const openingRef=useRef<{id:string;amount:number}|null>(null);
+  const openMarker=openingRecovery.marker;
+  const [openingCash,setOpeningCash]=useState(openMarker?(openMarker.floatCents/100).toFixed(2):'');
   const busy=useRef(false);
   useEffect(()=>{
     const controller=new AbortController();
@@ -384,20 +398,43 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,sealedHere,on
     void refresh();
     return()=>{controller.abort();clearTimeout(timer);};
   },[tenant,station.id,menuRevision,menuEpoch]);
+  function acceptExactOpening(saved:FoodRegisterDrawer,basis:DrawerOpeningMarker){
+    if(getActiveTenantId()!==tenant||!exactDrawerOpeningReceipt(saved,basis))throw Error('Could not verify the exact original opening. Do not move the cash again.');
+    const current=readDrawerOpeningMarker(sessionStorage.getItem(drawerOpeningMarkerKey(tenant)),tenant);
+    if(!current||current.drawerId!==basis.drawerId||current.station!==basis.station||current.cashier!==basis.cashier||current.floatCents!==basis.floatCents)throw Error('The original opening changed. Reload the station.');
+    sessionStorage.removeItem(drawerOpeningMarkerKey(tenant));
+    setDrawer(saved);onOpenChange();
+  }
   async function open(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(busy.current||marker||closeRecovery.unreadable||sealedHere)return;
+    if(busy.current||marker||closeRecovery.unreadable||sealedHere||openingRecovery.unreadable||getActiveTenantId()!==tenant)return;
     const amount=dollar(new FormData(e.currentTarget),'float');
     if(amount===null){setOpenError('Enter opening cash in dollars, with up to two decimal places.');return;}
-    const command=openingRef.current??{id:key(),amount};
-    if(command.amount!==amount){setOpenError('Retry with the original opening amount; a drawer may already be open.');return;}
-    openingRef.current=command;busy.current=true;setOpening(true);setOpenError('');
+    if(!station.assignedToYou||typeof station.cashierId!=='string'||!station.cashierId){setOpenError('The current cashier assignment could not be verified. Reload stations.');return;}
+    const command=openMarker??{tenant,station:station.id,cashier:station.cashierId,drawerId:key(),floatCents:amount};
+    if(command.floatCents!==amount||command.station!==station.id||command.cashier!==station.cashierId){setOpenError('Retry only the original opening amount and cashier.');return;}
+    if(drawer){setOpenError('A drawer is already active. Check the original saved opening before using it.');return;}
+    busy.current=true;setOpening(true);setOpenError('');
     try {
-      setDrawer(await api.open(tenant,station.id,command.id,command.amount));
-      openingRef.current=null;
+      sessionStorage.setItem(drawerOpeningMarkerKey(tenant),JSON.stringify(command));
+      const persisted=readDrawerOpeningMarker(sessionStorage.getItem(drawerOpeningMarkerKey(tenant)),tenant);
+      if(!persisted||persisted.drawerId!==command.drawerId||persisted.floatCents!==command.floatCents||persisted.station!==command.station||persisted.cashier!==command.cashier)
+        throw Error('The original opening could not be saved in this tab. No new drawer was requested.');
+      onOpenChange();
+      const saved=await api.open(tenant,station.id,command.drawerId,command.floatCents);
+      acceptExactOpening(saved,command);
     } catch(err) {setOpenError(message(err));}
     finally{busy.current=false;setOpening(false);}
   }
+  if(openingRecovery.unreadable)return <p role="alert">The original opening record cannot be verified. Ask a manager to reconcile it.</p>;
+  if(openMarker&&(marker||closeRecovery.unreadable))return <p role="alert">Opening and closing recovery records both need review. Ask a manager to reconcile the exact drawer.</p>;
+  if(openMarker&&drawer)return <section aria-label="Original drawer opening recovery" style={section}>
+    <p role="status">Opening cash {usd(openMarker.floatCents)} is still unconfirmed. Do not count or move cash a second time.</p>
+    {station.cashierId===openMarker.cashier&&exactDrawerOpeningReceipt(drawer,openMarker)?
+      <button type="button" style={primary} onClick={()=>{try{acceptExactOpening(drawer,openMarker);}catch(e){setOpenError(message(e));}}}>Resume verified opening</button>:
+      <p role="alert">The active drawer does not match the original opening. Ask a manager to review the register.</p>}
+    <button type="button" style={button} onClick={reloadStation}>Reload station</button>{openError&&<p role="alert">{openError}</p>}
+  </section>;
   if(closeRecovery.unreadable)return <p role="alert">This tab cannot verify its original closing count. Ask a manager to reconcile the drawer before opening or using another register.</p>;
   if(verifiedOriginal)return <section aria-label="Drawer reconciliation" style={section}>
     <h3>Original drawer closed</h3><p>Counted {usd(verifiedOriginal.countedCents)} · Expected {usd(verifiedOriginal.expectedCents)}</p>
@@ -414,8 +451,9 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,sealedHere,on
       setMenuState('Loading the current menu…');setMenuRevision(n=>n+1);
     }}>Refresh menu</button></div>}
     {!drawer&&!marker&&!sealedHere&&<form style={{display:'grid',gap:8}} onSubmit={e=>void open(e)}>
-      <label>Opening cash<input name="float" style={input} inputMode="decimal" required placeholder="0.00"/></label>
-      <div><button style={primary} disabled={opening}>Open drawer</button></div>
+      {openMarker&&<p role="status">Original opening {usd(openMarker.floatCents)} is still unconfirmed. Retry only this original request; do not move the cash again.</p>}
+      <label>Opening cash<input name="float" style={input} inputMode="decimal" required placeholder="0.00" value={openingCash} onChange={e=>setOpeningCash(e.target.value)} readOnly={!!openMarker}/></label>
+      <div><button style={primary} disabled={opening}>{openMarker?'Retry original opening':'Open drawer'}</button>{openMarker&&<button type="button" style={button} disabled={opening} onClick={reloadStation}>Check saved opening</button>}</div>
       {openError&&<p role="alert">{openError}</p>}
     </form>}
     {drawer&&<>

@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {intakeBatchPreview,similarBatchDraft} from './consignment-intake-price-preview';
 import ConsignmentIntakeReceiptDownload from './ConsignmentIntakeReceiptDownload';
 import ConsignmentIntakeIssueAgenda from './ConsignmentIntakeIssueAgenda';
 import ConsignmentIntakeReview from './ConsignmentIntakeReview';
@@ -41,6 +42,7 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   onOpenMatched?:(batch:IndustryRecord,review:IndustryRecord,exact:IndustryRecord)=>void;
 }){
   const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(''),[error,setError]=useState('');
+  const [reference,setReference]=useState(''),[manualShare,setManualShare]=useState(''),[reviewedBasis,setReviewedBasis]=useState('');
   const [uncertain,setUncertain]=useState<Intent|null>(null),[checking,setChecking]=useState(false);
   const skuInputs=useRef<Record<number,HTMLInputElement|null>>({}),titleInputs=useRef<Record<number,HTMLInputElement|null>>({});
   const focusNextSku=useRef<number|null>(null);
@@ -49,16 +51,28 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   useEffect(()=>{if(focusNextSku.current!==null){skuInputs.current[focusNextSku.current]?.focus();focusNextSku.current=null;}},[rows.length]);
   const formRef=useRef<HTMLFormElement>(null),locked=useRef(false),reader=useRef<AbortController|null>(null),mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;reader.current?.abort();};},[]);
-  const parties=ops.records.filter(item=>item.kind==='consignor');
+  const parties=ops.records.filter(item=>item.kind==='consignor'&&item.tenantId===tenantId&&item.status==='active');
+  const party=parties.find(row=>row.id===consignor);
   const today=new Date().toISOString().slice(0,10);
-  const active=ops.records.filter(item=>item.kind==='consignor_agreement'&&item.data.consignorId===consignor&&String(item.data.effectiveOn)<=today)
+  const active=ops.records.filter(item=>item.kind==='consignor_agreement'&&item.tenantId===tenantId&&item.data.consignorId===consignor&&String(item.data.effectiveOn)<=today)
     .sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn)))[0];
+  let split:unknown=active?.data.consignorShareBps;
+  if(!active){try{split=decimal(manualShare,10_000,0);}catch{split=null;}}
+  const estimate=party?intakeBatchPreview(rows.map(row=>row.price),split):null;
+  const basis=JSON.stringify([tenantId,party?.id,party?.version,reference,active?.id,active?.version,split,rows]);
+  const reviewed=Boolean(party&&estimate&&reviewedBasis===basis);
+  function addRow(similar:boolean){
+    if(!canEdit||uncertain||rows.length>=8)return;
+    setReviewedBasis('');focusNextSku.current=rows.length;
+    setRows(current=>[...current,similar?similarBatchDraft(current[current.length-1]):blank()]);
+  }
   const receipts=ops.records.filter(item=>item.kind==='batch_intake');
   function update(index:number,key:keyof Draft,value:string){
+    setReviewedBasis('');
     setRows(current=>current.map((row,i)=>i===index?{...row,[key]:value}:row));
   }
   function reset(){
-    formRef.current?.reset();setRows([blank()]);setConsignor('');setUncertain(null);
+    formRef.current?.reset();setRows([blank()]);setConsignor('');setReference('');setManualShare('');setReviewedBasis('');setUncertain(null);
   }
   async function checkReceipt(){
     if(!uncertain||locked.current||!ops.canManage||getActiveTenantId()!==tenantId)return;
@@ -85,7 +99,8 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
   }
   async function receive(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!canEdit||uncertain||locked.current||!ops.canManage||getActiveTenantId()!==tenantId)return;
+    if(!canEdit||uncertain||locked.current||!ops.canManage||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
+    if(!reviewed){setError('Review the current tags, prices, consignor and split before sealing this batch.');return;}
     onNotice('');setError('');
     const data=new FormData(event.currentTarget);
     let intent:Intent|undefined;
@@ -120,12 +135,12 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
       Check original batch receipt</button>}
     <form ref={formRef} aria-label="Receive a reviewed batch" onSubmit={receive}>
       <fieldset style={panel} aria-label="Reviewed intake fields" disabled={!canEdit||!!uncertain}>
-      <label>Batch consignor <select value={consignor} onChange={event=>setConsignor(event.target.value)} required>
-        <option value="">Choose consignor</option>{parties.map(party=><option key={party.id} value={party.id}>{party.title}</option>)}
+      <label>Batch consignor <select value={consignor} onChange={event=>{setConsignor(event.target.value);setManualShare('');setReviewedBasis('');}} required>
+        <option value="">Choose consignor</option>{parties.map(party=><option key={party.id} value={party.id}>{party.title}{parties.filter(other=>other.title===party.title).length>1?' · '+party.id:''}</option>)}
       </select></label>
-      <label>Intake receipt reference <input name="reference" required minLength={3} maxLength={80}/></label>
+      <label>Intake receipt reference <input name="reference" value={reference} onChange={e=>{setReference(e.target.value);setReviewedBasis('');}} required minLength={3} maxLength={80}/></label>
       {active?<p>Current written split: {(Number(active.data.consignorShareBps)/100).toFixed(2)}% · Frozen on receipt.</p>:
-        <label>Reviewed consignor share (%) <input name="share" inputMode="decimal" maxLength={6} required/></label>}
+        <label>Reviewed consignor share (%) <input name="share" value={manualShare} onChange={e=>{setManualShare(e.target.value);setReviewedBasis('');}} inputMode="decimal" maxLength={6} required/></label>}
       {rows.map((row,index)=><fieldset key={index} style={panel}>
         <legend>Intake item {index+1}</legend>
         <label>Exact item SKU <input ref={node=>{skuInputs.current[index]=node;}} value={row.sku} onChange={e=>update(index,'sku',e.target.value)}
@@ -138,10 +153,18 @@ export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNo
           {Object.entries(conditions).map(([key,label])=><option key={key} value={key}>{label}</option>)}
         </select></label>
         <label>Category <input value={row.category} onChange={e=>update(index,'category',e.target.value)} minLength={2} maxLength={32} required/></label>
-        {rows.length>1&&<button type="button" style={buttonStyles.secondary} onClick={()=>setRows(current=>current.filter((_,i)=>i!==index))}>Remove item {index+1}</button>}
+        {rows.length>1&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setReviewedBasis('');setRows(current=>current.filter((_,i)=>i!==index));}}>Remove item {index+1}</button>}
       </fieldset>)}
-      <button type="button" style={buttonStyles.secondary} disabled={rows.length>=8||!canEdit} onClick={()=>{focusNextSku.current=rows.length;setRows(current=>[...current,blank()]);}}>Add another intake item</button>
-      <label><input name="verified" type="checkbox" required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
+      <button type="button" style={buttonStyles.secondary} disabled={rows.length>=8||!canEdit} onClick={()=>addRow(false)}>Add another intake item</button>
+      <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={rows.length>=8||!canEdit||!rows.at(-1)?.category.trim()}
+        onClick={()=>addRow(true)}>Add similar item (category and condition only)</button>
+      {estimate&&<section aria-label="Batch asking-price estimate" style={panel}>
+        <strong>{rows.length} tags · total asking price {usd.format(estimate.askingCents/100)}</strong>
+        <span>Estimated consignor share {usd.format(estimate.sellerCents/100)} · estimated store share {usd.format(estimate.storeCents/100)}</span>
+        <small>Assumes each tag sells at its asking price, with per-item rounding. Not a sale or payable.</small>
+      </section>}
+      {party&&!estimate&&<small>Enter a valid asking price for every item and an exact split to see the batch estimate.</small>}
+      <label><input name="verified" type="checkbox" checked={reviewed} disabled={!party||!estimate} onChange={e=>setReviewedBasis(e.currentTarget.checked?basis:'')} required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
       <button style={buttonStyles.primary} disabled={!canEdit||!parties.length||!!uncertain}>Seal reviewed batch intake</button>
       </fieldset>
     </form>

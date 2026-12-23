@@ -143,3 +143,116 @@ test('390px recorded care flag worklist composes with exact pet and date filters
   await expect(agenda.getByRole('article',{name:'Next care flag',exact:true})).toHaveCount(0);
   expect(mutations).toBe(0);
 });
+
+test('390px Pet completion retains draft on unrelated receipt and reconciles the saved report without a duplicate completion',async({page})=>{
+  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import {createRoot} from 'react-dom/client';
+    import Pet from './src/components/industry/PetServiceOperations';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Pet tenantId={${JSON.stringify(tenant)}} canWrite/>);
+  `},bundle:true,write:false,outfile:'pet-completion-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  const base={tenantId:tenant,version:1,updatedAt:'2027-06-05T12:00:00Z',status:'active'};
+  const house={...base,id:'house',kind:'household',title:'Fixture House',data:{handoff:''}};
+  const pet={...base,id:'pet',kind:'pet_profile',title:'Sample pet',data:{householdId:'house',species:'Dog',handling:''}};
+  const visit={...base,id:'visit',kind:'service_booking',version:2,status:'arrived',title:'Fixture walk',data:{
+    petId:'pet',date:'2027-06-06',startTime:'10:00',duration:30,staff:'Fixture worker',location:'Fixture site',instruction:'',followUp:'',packageId:null}};
+  let stored:unknown=visit,writes=0;
+  await page.route('**/*',route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    if(url.pathname.endsWith('/industry-operations')&&request.method()==='GET'){
+      expect(request.headers()['x-tenant-id']).toBe(tenant);
+      return route.fulfill({json:{records:[house,pet,stored],capabilities:{manager:true},nextCursor:null}});
+    }
+    if(url.pathname.endsWith('/industry-operations/visit')&&request.method()==='PATCH'){
+      writes++;const sent=request.postDataJSON();
+      expect(sent).toMatchObject({expectedVersion:2,status:'completed',data:{petId:'pet',ownerSummary:'A calm walk',careOutcome:'as_planned',followUp:'None needed'}});
+      stored={...visit,version:3,status:'completed',data:sent.data};
+      return route.fulfill({json:{...visit,version:3,status:'completed',data:{...sent.data,ownerSummary:'Wrong owner summary'}}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:built.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  const agenda=page.getByRole('region',{name:'Visit agenda',exact:true});
+  await agenda.getByLabel('Agenda date').fill('2027-06-06');
+  await agenda.getByRole('button',{name:'Record completion',exact:true}).click();
+  const form=agenda.getByRole('form',{name:'Complete visit'});
+  await form.getByLabel('Follow-up for staff').fill('None needed');
+  await form.getByLabel('Add an owner-facing visit report').check();
+  await form.getByLabel('Visit outcome').selectOption('as_planned');
+  await form.getByLabel('Summary to share with owner').fill('A calm walk');
+  await form.getByRole('button',{name:'Complete visit'}).click();
+  await expect(agenda.getByRole('status')).toContainText('Refresh and check the agenda');
+  await expect(form.getByLabel('Summary to share with owner')).toHaveValue('A calm walk');
+  await expect(form.getByRole('button',{name:'Complete visit'})).toBeDisabled();
+  expect(writes).toBe(1);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  const profile=page.getByRole('region',{name:'Households and pets'});
+  await expect(profile.getByText('1 completed visits')).toBeVisible();
+  await expect(form).toHaveCount(0);
+  await profile.getByText('Owner visit reports',{exact:true}).click();
+  await expect(profile.getByText('A calm walk',{exact:true})).toBeVisible();
+  await expect(profile.getByText('Wrong owner summary',{exact:true})).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
+test('390px Pet reschedule checks the exact visit receipt and fresh agenda before retrying',async({page})=>{
+  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import {createRoot} from 'react-dom/client';
+    import Pet from './src/components/industry/PetServiceOperations';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Pet tenantId={${JSON.stringify(tenant)}} canWrite/>);
+  `},bundle:true,write:false,outfile:'pet-reschedule-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  const base={tenantId:tenant,version:1,updatedAt:'2027-06-05T12:00:00Z',status:'active'};
+  const house={...base,id:'house',kind:'household',title:'Fixture House',data:{handoff:''}};
+  const pet={...base,id:'pet',kind:'pet_profile',title:'Sample pet',data:{householdId:'house',species:'Dog',handling:''}};
+  const visit={...base,id:'visit',kind:'service_booking',version:2,status:'booked',title:'Fixture walk',data:{
+    petId:'pet',date:'2027-06-06',startTime:'10:00',duration:30,staff:'Fixture worker',location:'Fixture site',instruction:'',followUp:'',packageId:null}};
+  let stored=visit,writes=0;
+  await page.route('**/*',route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    if(url.pathname.endsWith('/industry-operations')&&request.method()==='GET'){
+      expect(request.headers()['x-tenant-id']).toBe(tenant);
+      return route.fulfill({json:{records:[house,pet,stored],capabilities:{manager:true},nextCursor:null}});
+    }
+    if(url.pathname.endsWith('/industry-operations/visit')&&request.method()==='PATCH'){
+      writes++;const sent=request.postDataJSON();
+      expect(sent).toMatchObject({expectedVersion:2,data:{petId:'pet',date:'2027-06-07',startTime:'11:00',duration:45}});
+      stored={...visit,version:3,data:sent.data};
+      return route.fulfill({json:{...stored,data:{...stored.data,startTime:'12:00'}}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:built.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  const agenda=page.getByRole('region',{name:'Visit agenda',exact:true});
+  await agenda.getByLabel('Agenda date').fill('2027-06-06');
+  await agenda.getByRole('button',{name:'Reschedule',exact:true}).click();
+  const form=agenda.getByRole('form',{name:'Reschedule visit'});
+  await form.getByLabel('New visit date').fill('2027-06-07');
+  await form.getByLabel('New local time').fill('11:00');
+  await form.getByLabel('Minutes').fill('45');
+  await form.getByRole('button',{name:'Save new time'}).click();
+  await expect(form.getByLabel('New local time')).toHaveValue('11:00');
+  await expect(form.getByRole('button',{name:'Save new time'})).toBeDisabled();
+  await expect(agenda.getByRole('button',{name:'Check in',exact:true})).toBeDisabled();
+  expect(writes).toBe(1);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(agenda.getByRole('article',{name:'Fixture walk'})).toHaveCount(0);
+  await agenda.getByLabel('Agenda date').fill('2027-06-07');
+  const saved=agenda.getByRole('article',{name:'Fixture walk'});
+  await expect(saved).toBeVisible();
+  await expect(saved.getByText(/11:00/)).toBeVisible();
+  await expect(saved.getByRole('button',{name:'Save new time'})).toBeDisabled();
+  await saved.getByRole('button',{name:'Cancel',exact:true}).click();
+  await expect(saved.getByRole('button',{name:'Check in',exact:true})).toBeEnabled();
+  expect(writes).toBe(1);
+});

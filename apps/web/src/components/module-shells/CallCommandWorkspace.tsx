@@ -69,12 +69,14 @@ function Pill({ children, tone = 'neutral' }: { children: React.ReactNode; tone?
 
 export default function CallCommandWorkspace({
   view,
+  actorId,
   recordId,
   hrefFor = path => path,
   canWriteModule,
   canManageModule,
 }: {
   view: CallCommandRouteArea;
+  actorId?: string;
   recordId?: string;
   hrefFor?: (path: string) => string;
   canWriteModule: boolean;
@@ -115,7 +117,7 @@ export default function CallCommandWorkspace({
   const telephonyReady = data?.providers.telephony?.configured === true;
 
   if (commercialViews.includes(view)) {
-    return <CallCommandCommercialWorkspace view={view} recordId={recordId} hrefFor={hrefFor} allowWrite={canWriteModule}/>;
+    return <CallCommandCommercialWorkspace actorId={actorId} view={view} recordId={recordId} hrefFor={hrefFor} allowWrite={canWriteModule}/>;
   }
 
   async function run(name: string, work: () => Promise<unknown>, success: string) {

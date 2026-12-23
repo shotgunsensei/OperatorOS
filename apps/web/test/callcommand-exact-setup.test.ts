@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exactSetupOrder, exactContinuedOrder, setupActivationFacts, exactActivationReceipt, readSavedSetup, voiceReadiness } from '../src/components/module-shells/callcommand-exact-setup.ts';
+import { exactSetupOrder, exactContinuedOrder, setupActivationFacts, exactActivationReceipt, readSavedSetup, readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness } from '../src/components/module-shells/callcommand-exact-setup.ts';
 const tenant='tenant-a',id='44444444-4444-4444-8444-444444444444',profileId='profile',flowId='flow',channelId='channel',phone='+19105550101';
 const choice={tenant,phone,profileId,flowId,monthlyAmountCents:500,idempotencyKey:'setup:exact-key'};
 const selected={id,tenantId:tenant,phone,profileId,flowId,monthlyAmountCents:'500',idempotencyKey:choice.idempotencyKey,status:'selected',channelId:null};
@@ -56,4 +56,26 @@ test('real commercial workspace uses dialNumber, not the masked-out phoneE164 co
  assert.equal(setupActivationFacts(order,{...actual,dialNumber:'+19105550102'},true).canActivate,false);
  assert.equal(setupActivationFacts(order,{...actual,phoneE164:'+19105550102'},true).canActivate,false);
  assert.equal(setupActivationFacts(order,{...actual,dialNumber:undefined},true).canActivate,false);
+});
+
+test('original selection lookup never accepts another order, tenant, choice or price',()=>{
+ assert.deepEqual(readOriginalSetupSelection({order:selected},choice,tenant),selected);
+ assert.equal(readOriginalSetupSelection({order:null},choice,tenant),null);
+ for(const mismatch of [{...selected,idempotencyKey:'other-key'},{...selected,tenantId:'other'},{...selected,phone:'+19105550102'},{...selected,flowId:'other'},{...selected,monthlyAmountCents:800}])
+  assert.throws(()=>readOriginalSetupSelection({order:mismatch},choice,tenant));
+ assert.throws(()=>readOriginalSetupSelection({},choice,tenant));
+ assert.throws(()=>readOriginalSetupSelection({order:selected},choice,'other'));
+});
+
+test('pending number marker survives reload only for the same signed actor and tenant',()=>{
+ const actor='actor-a', serialized=JSON.stringify({...choice,actor});
+ assert.notEqual(setupSelectionStorageKey(actor,tenant),setupSelectionStorageKey('actor-b',tenant));
+ assert.notEqual(setupSelectionStorageKey(actor,tenant),setupSelectionStorageKey(actor,'tenant-b'));
+ assert.deepEqual(readSetupSelectionMarker(serialized,actor,tenant),choice);
+ assert.equal(readSetupSelectionMarker(null,actor,tenant),null);
+ for(const value of [{...choice,actor:'actor-b'},{...choice,actor,tenant:'tenant-b'},{...choice,actor,phone:'123'},{...choice,actor,monthlyAmountCents:'500'},{...choice,actor,idempotencyKey:'new-choice'}]){
+  assert.throws(()=>readSetupSelectionMarker(JSON.stringify(value),actor,tenant));
+ }
+ assert.throws(()=>readSetupSelectionMarker(serialized,'',tenant));
+ assert.throws(()=>readSetupSelectionMarker('{',actor,tenant));
 });

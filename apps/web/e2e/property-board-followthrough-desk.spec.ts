@@ -512,3 +512,42 @@ test('390px board checklist refreshes the exact open worklist before downloading
   expect(reads).toBe(4);
   expect(writes).toBe(0);
 });
+
+test('390px board assignment fills signed details by exact officer identity and preserves manager edits',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officers=[{id:randomUUID(),name:'Alex Officer'},{id:randomUUID(),name:'Alex Officer'}];
+  const source={meetingId:randomUUID(),meetingTitle:'Synthetic board session',revision:1,itemId:randomUUID(),topic:'Gate inspection',
+    decision:'recorded',sourceOwnerId:officers[1].id,sourceDueOn:'2026-12-31',sourceAction:'Arrange the shared gate inspection.',
+    signedAt:'2026-12-22T00:00:00.000Z',sourceDigest:'a'.repeat(64),canAcknowledge:false,timing:'upcoming',dueTiming:'upcoming'};
+  const unavailable={...source,itemId:randomUUID(),topic:'Unverified owner',sourceOwnerId:randomUUID(),sourceDueOn:'2026-02-30',sourceAction:'x'.repeat(601),sourceDigest:'b'.repeat(64)};
+  let tracking:any=null,writes=0;
+  await installBundle(context,({method,path,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(method==='GET'&&path==='')return {status:200,body:{officers,superseded:[],current:[{...source,followthrough:tracking},{...unavailable,followthrough:null}]}};
+    if(method==='PUT'){
+      writes++;
+      expect(body).toEqual({meetingId:source.meetingId,revision:source.revision,itemId:source.itemId,sourceDigest:source.sourceDigest,
+        officerId:officers[1].id,dueOn:'2027-01-05',directive:'Use manager-approved inspection instructions.'});
+      tracking={...(body as object),id:path.slice(1),acknowledgment:null,acknowledgedAt:null};
+      return {status:201,body:tracking};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  const item=page.getByRole('article',{name:'Gate inspection'});
+  const officer=item.getByRole('combobox',{name:'Follow-through officer'});
+  await expect(officer.getByRole('option',{name:'Alex Officer · '+officers[1].id.slice(-6)})).toHaveCount(1);
+  await item.getByLabel('Next due date').fill('2027-01-05');
+  await item.getByLabel('Next step').fill('Use manager-approved inspection instructions.');
+  await item.getByRole('button',{name:'Use signed details'}).click();
+  await expect(officer).toHaveValue(officers[1].id);
+  await expect(item.getByLabel('Next due date')).toHaveValue('2027-01-05');
+  await expect(item.getByLabel('Next step')).toHaveValue('Use manager-approved inspection instructions.');
+  expect(writes).toBe(0);
+  const other=page.getByRole('article',{name:'Unverified owner'});
+  await expect(other.getByRole('button',{name:'Use signed details'})).toBeDisabled();
+  await expect(other.getByRole('button',{name:'Assign follow-through'})).toBeDisabled();
+  await item.getByRole('button',{name:'Assign follow-through'}).click();
+  await expect(item.getByRole('region',{name:'Assigned follow-through'})).toContainText('Use manager-approved inspection instructions.');
+  expect(writes).toBe(1);
+});

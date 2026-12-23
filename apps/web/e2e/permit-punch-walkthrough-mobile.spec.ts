@@ -16,7 +16,12 @@ test('Phone punch walkthrough reuses only room, trade and worker after exact ass
   `},bundle:true,write:false,outfile:'permit-walkthrough.js',format:'iife',platform:'browser',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
-  const writes:Array<Record<string,unknown>>=[];let records:unknown[]=[];
+  const existing=[
+    {id:'punch-lower',title:'Repair lower trim',version:1,status:'rework',data:{projectId:project,location:'kitchen',trade:'Trim',assigneeId:'worker-b',instructions:'Check the fit',beforeReference:'REPORT-102',beforeObserved:'2026-12-22'},canSubmit:false,canAccept:false},
+    {id:'punch-hall',title:'Hall inspection',version:2,status:'ready',data:{projectId:project,location:'Hall',trade:'Paint',assigneeId:'worker-b',instructions:'Confirm paint',beforeReference:'REPORT-102',beforeObserved:'2026-12-22'},canSubmit:false,canAccept:false},
+    {id:'punch-garage',title:'Garage accepted',version:3,status:'accepted',data:{projectId:project,location:'Garage',trade:'Electrical',assigneeId:'worker-b',instructions:'Confirm panel',beforeReference:'PHOTO-101',beforeObserved:'2026-12-22'},canSubmit:false,canAccept:false}
+  ];
+  const writes:Array<Record<string,unknown>>=[];let records:unknown[]=[...existing];
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
@@ -28,7 +33,7 @@ test('Phone punch walkthrough reuses only room, trade and worker after exact ass
       const data=request.postDataJSON();writes.push(data);
       const {title,requestId,...fields}=data;
       const original={id:'punch-a',version:1,status:'open',title,data:{...fields,projectId:project,beforeReference:'PHOTO-101',beforeObserved:'2026-12-22'},canSubmit:false,canAccept:false};
-      records=[original];
+      records=[...existing,original];
       if(writes.length===1)return route.abort('connectionreset');
       expect(writes[1]).toEqual(writes[0]);
       return route.fulfill({json:{record:original,replayed:true}});
@@ -66,6 +71,24 @@ test('Phone punch walkthrough reuses only room, trade and worker after exact ass
   await expect(proof).toHaveValue('');
   await expect(page.getByLabel('Work instructions')).toHaveValue('');
   await expect(search).toHaveValue('');
+  // Use a field location queue without conflating case-distinct recorded labels or sending writes.
+  await page.getByLabel('Filter loaded punch items').selectOption('active');
+  const location=page.getByLabel('Walkthrough location');
+  await page.getByRole('button',{name:'Next matching location',exact:true}).click();
+  await expect(location).toHaveValue('room:Kitchen');
+  await expect(page.getByRole('heading',{name:'Reset outlet cover · Assigned'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:/Repair lower trim/})).toBeHidden();
+  await expect(page.getByText('Kitchen: 1 assigned/rework, 0 awaiting independent review, 0 accepted.',{exact:false})).toBeVisible();
+  await page.getByRole('button',{name:'Next matching location',exact:true}).click();
+  await expect(location).toHaveValue('room:kitchen');
+  await expect(page.getByRole('heading',{name:/Repair lower trim/})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Reset outlet cover · Assigned'})).toBeHidden();
+  await expect(page.getByRole('button',{name:'Next matching location',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'All locations',exact:true}).click();
+  await page.getByLabel('Filter loaded punch items').selectOption('ready');
+  await page.getByRole('button',{name:'Next matching location',exact:true}).click();
+  await expect(location).toHaveValue('room:Hall');
+  await expect(page.getByRole('heading',{name:/Hall inspection/})).toBeVisible();
   expect(writes).toHaveLength(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

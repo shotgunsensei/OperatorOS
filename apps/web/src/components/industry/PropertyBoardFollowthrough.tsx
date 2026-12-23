@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {officerFilterOptions,officerFilterMatches} from './hoa-board-officer-filter';
+import {signedAssignmentDefaults,fillSignedAssignmentBlanks,eligibleAssignmentOfficers,type AssignmentFields} from './hoa-signed-assignment-defaults';
 import {boardOpenChecklist,sameBoardChecklist,printBoardChecklist} from './hoa-board-open-checklist';
 import {badgeStyles,buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/board-followthrough';
@@ -319,14 +320,7 @@ function Desk({tenantId}:{tenantId:string}){
         </form>}
         {action.completion&&<CompletionDesk key={action.completion.evidenceDigest??action.sourceDigest} action={action} completion={action.completion} locked={locked}
           onSave={draft=>{if(!pending.current)save(draft);}}/>}
-      </>:view==='actions'&&<form style={field} onSubmit={event=>assign(event,action)}>
-        <label style={field}>Follow-through officer<select name="officer" required defaultValue="" disabled={locked}>
-          <option value="">Select an eligible officer</option>{queue?.officers.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
-        </select></label>
-        <label style={field}>Next due date<input name="due" type="date" min="2000-01-01" max="2099-12-31" required disabled={locked}/></label>
-        <label style={field}>Next step<textarea name="directive" required minLength={5} maxLength={600} rows={3} disabled={locked}/></label>
-        <button style={buttonStyles.primary} disabled={locked}>Assign follow-through</button>
-      </form>}
+      </>:view==='actions'&&<AssignmentForm action={action} officers={queue?.officers??[]} locked={locked} onAssign={event=>assign(event,action)}/>}
     </article>)}
     {!!queue?.superseded.length&&<section aria-label="Superseded follow-through history" style={card}>
       <h3>Superseded follow-through</h3><p>History only. Review the newer signed minutes before acting.</p>
@@ -335,6 +329,31 @@ function Desk({tenantId}:{tenantId:string}){
         {old.completionStatus&&' · '+trackedCompletion[old.completionStatus]}</p>)}
     </section>}
   </section>;
+}
+
+function AssignmentForm({action,officers,locked,onAssign}:{action:Action;officers:Officer[];locked:boolean;onAssign:(event:FormEvent<HTMLFormElement>)=>void}){
+  const [draft,setDraft]=useState<AssignmentFields>({officer:'',due:'',directive:''});
+  const eligible=eligibleAssignmentOfficers(officers);
+  const defaults=signedAssignmentDefaults(action,officers);
+  const filled=fillSignedAssignmentBlanks(draft,defaults);
+  const canFill=filled.officer!==draft.officer||filled.due!==draft.due||filled.directive!==draft.directive;
+  const officerOptions=officerFilterOptions(eligible);
+  return <form style={field} onSubmit={onAssign}>
+    <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={locked||!canFill}
+      onClick={()=>setDraft(current=>fillSignedAssignmentBlanks(current,defaults))}>Use signed details</button>
+    <small>Fill empty fields from the signed action. Your edits stay unchanged; review and assign separately.</small>
+    {!defaults.officer&&<small>The original signed officer is not in the current eligible list. Choose an eligible follow-through officer.</small>}
+    <label style={field}>Follow-through officer<select name="officer" required value={draft.officer} disabled={locked}
+      onChange={event=>setDraft(current=>({...current,officer:event.target.value}))}>
+      <option value="">Select an eligible officer</option>
+      {officerOptions.map(option=><option key={option.key} value={option.key.slice('officer:'.length)}>{option.label}</option>)}
+    </select></label>
+    <label style={field}>Next due date<input name="due" type="date" min="2000-01-01" max="2099-12-31" required disabled={locked}
+      value={draft.due} onChange={event=>setDraft(current=>({...current,due:event.target.value}))}/></label>
+    <label style={field}>Next step<textarea name="directive" required minLength={5} maxLength={600} rows={3} disabled={locked}
+      value={draft.directive} onChange={event=>setDraft(current=>({...current,directive:event.target.value}))}/></label>
+    <button style={buttonStyles.primary} disabled={locked||!eligible.some(person=>person.id===draft.officer)}>Assign follow-through</button>
+  </form>;
 }
 
 function CompletionDesk({action,completion,locked,onSave}:{action:Action;completion:Completion;locked:boolean;onSave:(draft:Draft)=>void}){

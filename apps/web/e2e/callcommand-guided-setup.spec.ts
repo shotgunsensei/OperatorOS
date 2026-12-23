@@ -65,7 +65,11 @@ test('synthetic billing return restores the selected number, waits for settlemen
   await expect(wizard).toContainText('Waiting for payment confirmation');
   await expect(wizard.getByRole('heading',{name:'3. Start answering calls'})).toBeFocused();
   await page.reload();await expect(wizard).toContainText(number.phoneE164);
-  await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toHaveCount(0);paid=true;
+  await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toHaveCount(0);
+  const beforeRead=continueCount;paid=true;
+  await wizard.getByRole('button',{name:'Check progress'}).click();
+  expect(continueCount).toBe(beforeRead);
+  await wizard.getByRole('button',{name:'Continue saved setup'}).click();
   await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toBeVisible({timeout:20000});
   await wizard.getByRole('button',{name:'Turn on my receptionist'}).click();
   await expect(wizard.getByRole('alert')).toContainText('Answering activation was not confirmed for this number');

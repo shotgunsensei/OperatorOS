@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import {transferVerificationResult,transferVerificationError,validTransferCode} from './callcommand-transfer-verification';
-import {commercialNumberOffers,commercialOfferCurrent,numberSearchMessage} from './callcommand-exact-setup';
+import {commercialNumberOffers,commercialOfferCurrent,numberSearchMessage,commercialProvisionState} from './callcommand-exact-setup';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import type { CallCommandRouteArea } from './CallCommandRoute.contract';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
@@ -97,7 +97,7 @@ function Heading({ icon, title, subtitle, action }: { icon: React.ReactNode; tit
 
 function disabledStyle(enabled: boolean): React.CSSProperties { return enabled ? {} : { opacity: .5, cursor: 'not-allowed' }; }
 
-export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor, allowWrite }: { view: CallCommandRouteArea; recordId?: string; hrefFor: (path: string) => string; allowWrite: boolean }) {
+export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor, allowWrite, actorId }: { view: CallCommandRouteArea; actorId?: string; recordId?: string; hrefFor: (path: string) => string; allowWrite: boolean }) {
   const router = useRouter();
   const [product, setProduct] = useState<ProductWorkspace | null>(null);
   const [commercial, setCommercial] = useState<Row | null>(null);
@@ -142,8 +142,15 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     const [productResult, commercialResult] = await Promise.allSettled([
       moduleShellApi.callcommand.productWorkspace(), moduleShellApi.callcommand.commercialWorkspace(),
     ]);
-    if (productResult.status === 'rejected') throw productResult.reason;
-    const value = productResult.value as ProductWorkspace;
+    const value = productResult.status === 'fulfilled' ? productResult.value as ProductWorkspace : null;
+    const productCollections = ['channels','profiles','targets','flows','rules','calls','tickets','leads','tasks','sessions','actionRuns'] as const;
+    if (!value || !productCollections.every(key => Array.isArray(value[key])
+      && value[key].every(item => item !== null && typeof item === 'object' && !Array.isArray(item)))) {
+      // Rejected and malformed product reads invalidate commercial authority.
+      // Keep the last verified review data, not its former permissions.
+      setCommercial(null); setCommercialUnavailable(true);
+      throw new Error('CallCommand could not refresh its current workspace. Retry the workspace connection.');
+    }
     setProduct(value);
     const generalChannels = value.channels.filter(isGeneralProduct);
     const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
@@ -156,8 +163,12 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       const candidate = current || recordId || '';
       return generalCalls.some(item => String(item.id) === candidate) ? candidate : String(generalCalls[0]?.id ?? '');
     });
-    if (commercialResult.status === 'fulfilled') { setCommercial(commercialResult.value as Row); setCommercialUnavailable(false); }
-    else { setCommercial(null); setCommercialUnavailable(true); }
+    const fresh = commercialResult.status === 'fulfilled' ? commercialResult.value as Row : null;
+    if (!fresh || typeof fresh.capabilities?.canWrite !== 'boolean' || typeof fresh.capabilities?.canAdmin !== 'boolean') {
+      setCommercial(null); setCommercialUnavailable(true);
+      throw new Error('CallCommand could not refresh current access, pricing and phone readiness. Retry the workspace connection.');
+    }
+    setCommercial(fresh); setCommercialUnavailable(false);
   }, [recordId]);
 
   useEffect(() => { let active = true; setLoading(true); refresh().catch(caught => active && setError(errorMessage(caught, 'CallCommand could not be loaded.'))).finally(() => active && setLoading(false)); return () => { active = false; }; }, [refresh]);
@@ -239,9 +250,9 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const activeFlow = activeChannel ? generalFlows.find(item => item.id === activeChannel.activeFlowId && item.status === 'active') ?? null : null;
   const endpoints = rows(product?.providers?.webhookEndpoints);
   const telephonyProvider = product?.providers?.telephony as Row | undefined;
-  const telephonyReady = telephonyProvider?.configured === true
+  const telephonyReady = !commercialUnavailable && (telephonyProvider?.configured === true
     || telephonyProvider?.ready === true
-    || Boolean(telephonyProvider?.fromNumber);
+    || Boolean(telephonyProvider?.fromNumber));
   const callRows = generalCalls.filter(item => !callQuery || `${item.subjectName ?? ''} ${item.phoneMasked ?? ''} ${item.summary ?? ''} ${item.status ?? ''}`.toLowerCase().includes(callQuery.toLowerCase()));
   const commercialNumbers = rows(firstValue(commercial, ['numbers', 'phoneNumbers', 'telephony.numbers']));
   const displayedNumbers = commercialNumbers.length ? commercialNumbers : generalChannels;
@@ -374,10 +385,20 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       const result = await moduleShellApi.callcommand.commercialProvisionNumber(request, tenant) as Row;
       if (getActiveTenantId() !== tenant) { resetNumberOffers(); setError('The organization changed. Return to the original organization and check the number status before retrying.'); return; }
       setNumberChargeConfirmed(false);
+      const provisionState=commercialProvisionState(result,{tenant,phone,idempotencyKey:request.idempotencyKey});
+      if(provisionState!=='acquired'){
+        // Do not remove the original offer/key or claim a number is active.
+        // A refresh is read-only; staff can retry this exact selection.
+        setError(provisionState==='pending'
+          ?'This exact number order is still pending. Check your phone lines, then retry only the original selection if needed.'
+          :'The exact number acquisition could not be confirmed. Check your phone lines before retrying the original selection.');
+        try{await refresh();}catch{/* The original order remains unconfirmed. */}
+        return;
+      }
       setAvailableNumbers(current => current.filter(candidate => (candidate.phoneE164 ?? candidate.phone ?? candidate.number) !== phone));
-      setNotice(result.readyForLiveCalls
-        ? 'Number acquired, routing verified, billing authorized, and the receptionist workflow was assigned.'
-        : `Twilio acquired the number. Setup is in ${String(result.lifecycleState ?? 'reconciliation').replaceAll('_', ' ').toLowerCase()} and live calls remain locked.`);
+      setNotice(result.readyForActivation===true
+        ? 'Number acquired and routing verified. Complete the live activation check before taking calls.'
+        : `Twilio acquired the number. Setup is in ${String(result.lifecycleState).replaceAll('_', ' ').toLowerCase()} and live calls remain locked.`);
       await refresh();
     } catch (caught) {
       if (getActiveTenantId() !== tenant) { resetNumberOffers(); setError('The organization changed. Return to the original organization and check the number status before retrying.'); return; }
@@ -601,7 +622,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
   async function refreshVisibleWorkspace() {
     if (busy) return;
-    setBusy('refresh'); setError('');
+    setBusy('refresh'); setError(''); setNotice('');
     try { await refresh(); setNotice('CallCommand setup and health status were refreshed.'); }
     catch (caught) { setError(errorMessage(caught, 'CallCommand could not refresh its current setup and health status.')); }
     finally { setBusy(''); }
@@ -609,7 +630,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
   if (loading) return <section style={{ ...panel, minHeight: 180, display: 'grid', placeItems: 'center' }} role="status"><span><Loader2 size={18} style={{ verticalAlign: -4, marginRight: 8 }}/>Loading your CallCommand workspace…</span></section>;
 
-  const readOnlyNotice = !canWrite ? <div style={{ ...panel, borderColor: 'rgba(251,191,36,.4)', color: '#fde68a', marginBottom: space.md }}><ShieldCheck size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>You have read-only access. You can review configuration, calls, usage, and health, but only an authorized organization member can make changes.</div> : null;
+  const readOnlyNotice = !canWrite && !commercialUnavailable ? <div style={{ ...panel, borderColor: 'rgba(251,191,36,.4)', color: '#fde68a', marginBottom: space.md }}><ShieldCheck size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>You have read-only access. You can review configuration, calls, usage, and health, but only an authorized organization member can make changes.</div> : null;
 
   return <section data-testid={`callcommand-commercial-${view}`} style={{ minWidth: 0, color: semantic.text }}>
     {readOnlyNotice}
@@ -619,7 +640,10 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       <span style={{ color: telephonyReady ? '#34d399' : '#fbbf24' }}>{telephonyReady ? <CheckCircle2 size={19}/> : <AlertTriangle size={19}/>}</span>
       <div style={{ flex: 1 }}><strong>{telephonyReady ? 'Twilio voice connection available' : 'Twilio voice connection unavailable'}</strong><div style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>{telephonyReady ? "Twilio setup is available. Each organization's business number, incoming route, and receptionist workflow are checked separately below." : 'Configuration, workflows, simulations, and call review remain available. Live calls and transfers remain unavailable until an administrator configures Twilio.'}</div></div>
     </section>
-    {commercialUnavailable && <div style={{ ...panel, borderColor: 'rgba(251,191,36,.35)', color: '#fde68a', marginBottom: space.md }}><AlertTriangle size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>Commercial number, capacity, pricing, and health data are not available from this environment. Existing configuration and the no-cost simulator remain available; this screen does not mark Twilio ready without current health data.</div>}
+    {commercialUnavailable && <div role="status" style={{ ...panel, borderColor: 'rgba(251,191,36,.35)', color: '#fde68a', marginBottom: space.md }}>
+      <p><AlertTriangle size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>Current access, number pricing and readiness could not be verified. Setup changes and provider actions are paused until the workspace is refreshed. {product ? 'Your existing configuration is available to review.' : 'Your saved workspace has not loaded yet.'}</p>
+      <button type="button" style={quiet} disabled={!!busy} onClick={() => void refreshVisibleWorkspace()}><RefreshCw size={14}/>{busy === 'refresh' ? 'Retrying workspace connection…' : 'Retry workspace connection'}</button>
+    </div>}
 
     {view === 'overview' && <section style={{ ...panel, marginBottom: space.lg, padding: 0, overflow: 'hidden' }}>
       <div style={{ padding: '22px 24px', background: 'radial-gradient(circle at 88% 0,rgba(16,185,129,.22),transparent 38%),linear-gradient(135deg,rgba(6,78,59,.3),rgba(5,15,22,.2))' }}>
@@ -648,7 +672,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
       </section>
     </>}
 
-    {view === 'setup' && product && <CallCommandSetup product={product} commercial={commercial} canAdmin={canAdmin} refresh={refresh} hrefFor={hrefFor}/>}
+    {view === 'setup' && product && <CallCommandSetup actorId={actorId} product={product} commercial={commercial} canAdmin={canAdmin} refresh={refresh} hrefFor={hrefFor}/>}
     {view === 'setup' && <details style={{ marginTop: 24 }}><summary style={{ cursor: 'pointer', padding: 14 }}>Advanced setup, existing numbers, and custom routing</summary><div style={{ display: 'grid', gap: space.lg }}>
       <section style={panel}><Heading icon={<PhoneCall/>} title="1. Choose your business number" subtitle="Get a new number, forward an existing line, or connect an existing provider account. Twilio purchases remain blocked until phone-number billing is active."/>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(230px,1fr))', gap: 10, marginBottom: 14 }}>{[

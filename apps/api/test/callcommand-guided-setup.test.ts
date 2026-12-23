@@ -23,7 +23,7 @@ import { modules, planModules, tenantModules, tenantUsers } from '../src/schema.
 import { signToken } from '../src/lib/auth.js';
 import { __setStripeTestOverrides, classifyWebhookEvent } from '../src/lib/billing-service.js';
 import { processCallCommandNumberWebhookEvent, requestCallCommandNumberBilling } from '../src/lib/callcommand-number-billing.js';
-import { MockCallCommandNumberProvider } from '../src/lib/callcommand-number-provider.js';
+import { CallCommandNumberProviderError, MockCallCommandNumberProvider } from '../src/lib/callcommand-number-provider.js';
 import { __setCallCommandNumberProviderForTests, registerCallCommandCommercialRoutes } from '../src/routes/callcommand-commercial-routes.js';
 import { cleanupModule, cleanupUser, createTestUser, createTestModule, ensureSchemaReady } from './_setup.js';
 
@@ -37,6 +37,7 @@ let firstOrder = '';
 let secondOrder = '';
 let firstChannel = '';
 let checkoutCount = 0;
+let mockProvider: MockCallCommandNumberProvider;
 const stripeUpdates: Row[] = [];
 let paidQuantity = 1;
 let priceMismatch = false;
@@ -65,10 +66,11 @@ before(async () => {
   if (!existing) createdModuleId = module.id;
   for (const user of [owner,other]) await db.insert(tenantModules).values({tenantId:user.currentTenantId,moduleId:module.id,status:'enabled',source:'admin',allowAllMembers:true});
   __setStripeTestOverrides({enabled:true,client:stripe});
-  __setCallCommandNumberProviderForTests(new MockCallCommandNumberProvider(['+19105550601','+19105550602','+19105550603'].map(phoneNumber => ({
+  mockProvider = new MockCallCommandNumberProvider(['+19105550601','+19105550602','+19105550603','+19105550604'].map(phoneNumber => ({
     provider:'twilio',phoneNumber,friendlyName:phoneNumber,isoCountry:'US',locality:'Fayetteville',region:'NC',postalCode:'28301',numberType:'local',addressRequirement:'none',
     capabilities:{voice:true,sms:false,mms:false,fax:false},cost:{pricingModel:'provider_usage_based',currency:null,monthlyAmount:null,usageAmount:null,quoteRequired:true},
-  }))));
+  })));
+  __setCallCommandNumberProviderForTests(mockProvider);
   app = Fastify(); await app.register(cookie); await registerCallCommandCommercialRoutes(app); await app.ready();
 });
 after(async () => {
@@ -122,6 +124,8 @@ test('included number acquires once and separates phone readiness from AI activa
   assert.equal((await post(`/setup/orders/${firstOrder}/continue`)).json().channelId,firstChannel); assert.equal(checkoutCount,0);
   const runtime=(await db.execute(sql`SELECT realtime_enabled FROM callcommand_tenant_runtime_settings WHERE tenant_id=${owner.currentTenantId}`)).rows[0] as Row|undefined;
   assert.notEqual(runtime?.realtime_enabled,true);
+  const channel=(await db.execute(sql`SELECT status,activated_at FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND id=${firstChannel}`)).rows[0] as Row;
+  assert.equal(channel.status,'paused');assert.equal(channel.activated_at,null);
 });
 test('exact line activation succeeds and released or unpaid lines cannot be activated', async () => {
   const activate=() => app.inject({method:'PATCH',url:`${base}/runtime-settings`,headers:headers(),payload:{realtimeEnabled:true,activationChannelId:firstChannel}});
@@ -184,4 +188,200 @@ test('a failed pending upgrade leaves already-paid numbers active', async () => 
 test('an unrelated subscription cannot suspend this tenant number subscription', async () => {
   const result=await processCallCommandNumberWebhookEvent({id:'evt_cc_wrong_subscription',created:301,type:'customer.subscription.deleted',data:{object:{id:'sub_unrelated_test',customer:'cus_cc_setup_test',metadata:metadata()}}});
   assert.equal(result.rowsAffected,0);
+});
+
+
+test('an uncertain provider acquisition is durable and a new key cannot attempt another purchase', async () => {
+  // Only the isolated test tenant and in-memory mock provider are modified.
+  await db.execute(sql`UPDATE callcommand_number_billing_entitlements SET licensed_billable_local_quantity=2,billing_status='active' WHERE tenant_id=${owner.currentTenantId}`);
+  const purchase = mockProvider.provisionNumber.bind(mockProvider);
+  const inventory = mockProvider.listNumbers.bind(mockProvider);
+  let calls = 0;
+  mockProvider.provisionNumber = async input => {
+    calls++;
+    await purchase(input);
+    throw new CallCommandNumberProviderError('PROVIDER_PROVISION_FAILED','Synthetic response lost',true);
+  };
+  mockProvider.listNumbers = async () => { throw new CallCommandNumberProviderError('PROVIDER_INSPECT_FAILED','Synthetic inventory unavailable',true); };
+  try {
+    const phone='+19105550603';
+    const key='commercial-ambiguous-receipt-test';
+    const payload={phone,numberType:'local',profileId:assignment.profileId,flowId:assignment.flowId,idempotencyKey:key,confirmRecurringProviderCharge:true};
+    const lost=await post('/numbers/provision',payload);
+    assert.equal(lost.statusCode,202,lost.body);
+    const receipt=lost.json().receipt;
+    assert.deepEqual(receipt,{tenantId:owner.currentTenantId,phone,idempotencyKey:key,orderId:receipt.orderId,channelId:null,state:'pending'});
+    assert.equal(lost.json().providerActionConfirmed,false);
+    const saved=(await db.execute(sql`SELECT id,provisioning_state,reconciliation_status FROM callcommand_number_orders WHERE tenant_id=${owner.currentTenantId} AND idempotency_key=${key}`)).rows[0] as Row;
+    assert.equal(saved.id,receipt.orderId);
+    assert.equal(saved.provisioning_state,'RECONCILIATION_REQUIRED');
+    assert.equal(saved.reconciliation_status,'manual_review');
+    const retry=await post('/numbers/provision',payload);
+    assert.equal(retry.statusCode,202,retry.body);
+    assert.deepEqual(retry.json().receipt,receipt);
+    const fresh=await post('/numbers/provision',{...payload,idempotencyKey:'commercial-ambiguous-new-key'});
+    assert.equal(fresh.statusCode,409,fresh.body);
+    assert.equal(fresh.json().code,'CALLCOMMAND_NUMBER_ORDER_PENDING_REVIEW');
+    assert.equal(fresh.json().orderId,receipt.orderId);
+    assert.equal(calls,1);
+    const channels=(await db.execute(sql`SELECT id FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND phone_e164=${phone}`)).rows;
+    assert.equal(channels.length,0);
+    const orders=(await db.execute(sql`SELECT id FROM callcommand_number_orders WHERE tenant_id=${owner.currentTenantId} AND requested_phone_e164=${phone}`)).rows;
+    assert.equal(orders.length,1);
+  } finally {
+    mockProvider.provisionNumber=purchase;
+    mockProvider.listNumbers=inventory;
+  }
+});
+
+test('a confirmed historical release is not an unresolved acquisition', async () => {
+  // Reproduce the persisted terminal state of a released number, without a real provider operation.
+  const phone='+19105550601';
+  await db.execute(sql`UPDATE callcommand_channels SET lifecycle_state='RELEASED',provider_number_status='released',provisioning_status='released',status='archived',billing_status='released',released_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND id=${firstChannel}`);
+  const purchase=mockProvider.provisionNumber.bind(mockProvider);
+  let calls=0;
+  mockProvider.provisionNumber=async input=>{calls++;return purchase(input);};
+  try{
+    const payload={phone,numberType:'local',profileId:assignment.profileId,flowId:assignment.flowId,idempotencyKey:'commercial-released-number-test',confirmRecurringProviderCharge:true};
+    const rejected=await post('/numbers/provision',payload);
+    // The mock no longer offers this exact number; a genuine inventory rejection
+    // must reach the provider rather than a stale historical-order conflict.
+    assert.equal(rejected.statusCode,409,rejected.body);
+    assert.equal(rejected.json().code,'CALLCOMMAND_NUMBER_INVENTORY_CHANGED');
+    assert.equal(calls,1);
+  }finally{mockProvider.provisionNumber=purchase;}
+});
+
+
+test('exact guided selection lookup is read-only and can recover an older original choice',async()=>{
+  const lookup=(key:string,user=owner)=>app.inject({method:'GET',url:`${base}/setup/orders/by-key?key=${encodeURIComponent(key)}`,headers:headers(user)});
+  const effects=async()=> (await db.execute(sql`
+    SELECT
+      (SELECT COUNT(*) FROM callcommand_setup_orders WHERE tenant_id=${owner.currentTenantId})::int setup,
+      (SELECT COUNT(*) FROM callcommand_number_orders WHERE tenant_id=${owner.currentTenantId})::int orders,
+      (SELECT COUNT(*) FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId})::int channels,
+      (SELECT COUNT(*) FROM shared_activity_events WHERE tenant_id=${owner.currentTenantId})::int activity
+  `)).rows[0];
+  const before=await effects(),checkouts=checkoutCount,updates=stripeUpdates.length;
+  const first=await lookup('setup-first-test');
+  assert.equal(first.statusCode,200,first.body);assert.equal(first.headers['cache-control'],'private, no-store');
+  assert.equal(first.json().order.id,firstOrder);assert.equal(first.json().order.phone,'+19105550601');
+  assert.equal(first.json().order.tenantId,owner.currentTenantId);assert.equal(first.json().order.idempotencyKey,'setup-first-test');
+  assert.doesNotMatch(first.body,/billingResponse|credential|authToken|providerAccountSid/);
+  const second=await lookup('setup-second-test');assert.equal(second.json().order.id,secondOrder);
+  assert.equal((await lookup('missing-exact-key')).json().order,null);
+  assert.equal((await lookup('bad')).statusCode,422);
+  assert.equal((await lookup('setup-first-test',other)).statusCode,403);
+  await db.update(tenantUsers).set({role:'owner'}).where(eq(tenantUsers.userId,other.id));
+  try{const foreign=await lookup('setup-first-test',other);assert.equal(foreign.statusCode,200,foreign.body);assert.equal(foreign.json().order,null);}
+  finally{await db.update(tenantUsers).set({role:'member'}).where(eq(tenantUsers.userId,other.id));}
+  assert.deepEqual(await effects(),before);assert.equal(checkoutCount,checkouts);assert.equal(stripeUpdates.length,updates);
+});
+
+test('guided setup exposes durable provider review after interruption and cannot cancel an uncertain purchase', async () => {
+  const phone='+19105550604';
+  const chosen=await post('/setup/orders',selection(phone,500,'setup-ambiguous-provider-review'));
+  assert.equal(chosen.statusCode,201,chosen.body);
+  const orderId=chosen.json().orderId;
+  const purchase=mockProvider.provisionNumber.bind(mockProvider);
+  const inventory=mockProvider.listNumbers.bind(mockProvider);
+  let calls=0;
+  mockProvider.provisionNumber=async input=>{
+    calls++;await purchase(input);
+    throw new CallCommandNumberProviderError('PROVIDER_PROVISION_FAILED','Synthetic response lost',true);
+  };
+  mockProvider.listNumbers=async()=>{throw new CallCommandNumberProviderError('PROVIDER_INSPECT_FAILED','Synthetic inventory unavailable',true);};
+  try {
+    const continued=await post(`/setup/orders/${orderId}/continue`);
+    assert.equal(continued.statusCode,200,continued.body);
+    assert.equal(continued.json().state,'provisioning');
+    assert.equal(continued.json().code,'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED');
+    // Simulate the durable provider row surviving while the guided progress response did not.
+    await db.execute(sql`UPDATE callcommand_setup_orders SET status='selected',last_error_code=NULL WHERE tenant_id=${owner.currentTenantId} AND id=${orderId}`);
+    const saved=await getOrder();
+    assert.equal(saved.id,orderId);
+    assert.equal(saved.phone,phone);
+    assert.equal(saved.lastErrorCode,'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED');
+    const cancel=await post(`/setup/orders/${orderId}/cancel`);
+    assert.equal(cancel.statusCode,409,cancel.body);
+    assert.equal(cancel.json().code,'CALLCOMMAND_SETUP_PROVIDER_REVIEW_REQUIRED');
+    const replay=await post(`/setup/orders/${orderId}/continue`);
+    assert.equal(replay.statusCode,200,replay.body);
+    assert.equal(replay.json().code,'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED');
+    const review=()=>app.inject({method:'GET',url:`${base}/setup/orders/${orderId}/provider-review`,headers:headers()});
+    let checked=await review();assert.equal(checked.statusCode,200,checked.body);
+    assert.equal(checked.json().ownership,'unavailable');
+    mockProvider.listNumbers=inventory;
+    checked=await review();assert.equal(checked.statusCode,200,checked.body);
+    assert.equal(checked.json().ownership,'confirmed');
+    assert.equal(checked.json().phone,phone);
+    assert.equal(checked.json().setupOrderId,orderId);
+    assert.equal(checked.json().tenantId,owner.currentTenantId);
+    assert.equal(checked.json().changed,false);
+    assert.equal(checked.json().readyForLiveCalls,false);
+    const denied=await app.inject({method:'GET',url:`${base}/setup/orders/${orderId}/provider-review`,headers:headers(other)});
+    assert.equal(denied.statusCode,403);
+    mockProvider.listNumbers=async()=>[];
+    checked=await review();assert.equal(checked.statusCode,200,checked.body);
+    assert.equal(checked.json().ownership,'unconfirmed');
+    assert.equal(calls,1);
+    const stillPending=await getOrder();
+    assert.equal(stillPending.channelId,null);
+    assert.equal(stillPending.lastErrorCode,'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED');
+    const numberOrderId=checked.json().numberOrderId;
+    const recoveryPayload={numberOrderId,phone,confirmExistingOwnership:true};
+    const recover=(payload=recoveryPayload)=>post(`/setup/orders/${orderId}/recover-existing`,payload);
+    assert.equal((await recover({...recoveryPayload,confirmExistingOwnership:false})).statusCode,409);
+    assert.equal((await recover()).statusCode,409); // empty inventory is never positive ownership
+    mockProvider.listNumbers=inventory;
+    const recovered=await recover();
+    assert.equal(recovered.statusCode,200,recovered.body);
+    const receipt=recovered.json();
+    assert.equal(receipt.state,'attention');
+    assert.equal(receipt.readyForLiveCalls,false);
+    assert.equal(receipt.duplicate,false);
+    assert.equal(receipt.setupOrderId,orderId);
+    assert.equal(receipt.numberOrderId,numberOrderId);
+    assert.equal(receipt.phone,phone);
+    const reopened=await getOrder();
+    assert.equal(reopened.channelId,receipt.channelId);
+    assert.equal(reopened.status,'attention');
+    const local=(await db.execute(sql`SELECT status,lifecycle_state,health_status FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND id=${receipt.channelId}`)).rows[0] as Row;
+    assert.equal(local.status,'paused');
+    assert.equal(local.lifecycle_state,'RECONCILIATION_REQUIRED');
+    assert.equal(local.health_status,'unknown');
+    const exactRetry=await recover();
+    assert.equal(exactRetry.statusCode,200,exactRetry.body);
+    assert.deepEqual(exactRetry.json(),{...receipt,duplicate:true});
+    assert.equal(calls,1);
+    const localCount=(await db.execute(sql`SELECT id FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND phone_e164=${phone}`)).rows;
+    assert.equal(localCount.length,1);
+    const blocked=await app.inject({method:'PATCH',url:`${base}/runtime-settings`,headers:headers(),payload:{realtimeEnabled:true,activationChannelId:receipt.channelId}});
+    assert.equal(blocked.statusCode,409);
+    // The tenant already enabled Realtime on a different line. Repair must not
+    // silently start answering on this recovered, intentionally paused line.
+    const repaired=await post(`/numbers/${receipt.channelId}/repair`);
+    assert.equal(repaired.statusCode,200,repaired.body);
+    assert.equal(repaired.json().readyForActivation,true);
+    assert.equal(repaired.json().readyForLiveCalls,false);
+    assert.equal(repaired.json().channelId,receipt.channelId);
+    const readySetup=await getOrder();
+    assert.equal(readySetup.status,'ready');
+    assert.equal(readySetup.channelId,receipt.channelId);
+    const repairedLine=(await db.execute(sql`SELECT status,lifecycle_state,health_status,activated_at FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND id=${receipt.channelId}`)).rows[0] as Row;
+    assert.equal(repairedLine.status,'paused');
+    assert.equal(repairedLine.lifecycle_state,'ACTIVE');
+    assert.equal(repairedLine.health_status,'healthy');
+    assert.equal(repairedLine.activated_at,null);
+    const finalOrder=(await db.execute(sql`SELECT status,provisioning_state,reconciliation_status FROM callcommand_number_orders WHERE tenant_id=${owner.currentTenantId} AND id=${numberOrderId}`)).rows[0] as Row;
+    assert.equal(finalOrder.status,'completed');
+    assert.equal(finalOrder.provisioning_state,'ACTIVE');
+    assert.equal(finalOrder.reconciliation_status,'reconciled');
+    const activate=await app.inject({method:'PATCH',url:`${base}/runtime-settings`,headers:headers(),payload:{realtimeEnabled:true,activationChannelId:receipt.channelId,activationOnly:true,activationSetupOrderId:orderId}});
+    assert.equal(activate.statusCode,200,activate.body);
+    const enabled=(await db.execute(sql`SELECT status,activated_at FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND id=${receipt.channelId}`)).rows[0] as Row;
+    assert.equal(enabled.status,'active');
+    assert.ok(enabled.activated_at);
+    assert.equal(calls,1);
+  }finally{mockProvider.provisionNumber=purchase;mockProvider.listNumbers=inventory;}
 });

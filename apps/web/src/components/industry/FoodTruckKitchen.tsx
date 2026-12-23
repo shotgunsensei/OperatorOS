@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 
 import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type FoodKitchenCursor, type FoodKitchenAssignment, type FoodKitchenState, type FoodKitchenCommand, type FoodKitchenTicket } from '@/lib/auth';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
 import {buildFoodPrepTally,prepTallyTicketKey} from './food-kitchen-prep-tally';
+import {prepWaitMinutes,prepWaitMatches,prepWaitSummary,type PrepWaitBand} from './food-kitchen-wait';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:12,padding:'clamp(12px, 3vw, 20px)'} satisfies CSSProperties;
@@ -66,6 +67,7 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
 function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:FoodKitchenLane;canManage:boolean;onPendingChange:(locked:boolean)=>void}) {
   const [state,setState]=useState<FoodKitchenState>('active');
   const [allergyOnly,setAllergyOnly]=useState(false);
+  const [waitBand,setWaitBand]=useState<PrepWaitBand>(0),[queueClock,setQueueClock]=useState<number|null>(null);
   const [ticketQuery,setTicketQuery]=useState('');
   const [itemQuery,setItemQuery]=useState('');
   const itemFilter=useRef<HTMLInputElement>(null);
@@ -92,37 +94,41 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
   const showingAllergyNotes=state==='active'&&allergyOnly;
   const pageTickets=view?.tickets??[];
   const allergyPage=showingAllergyNotes?pageTickets.filter(hasAllergyNote):pageTickets;
+  const waitSummary=state==='active'&&currentView&&queueClock!==null?prepWaitSummary(pageTickets,queueClock):null;
+  const ageMatches=(ticket:FoodKitchenTicket)=>!waitBand||(queueClock!==null&&prepWaitMatches(ticket.queuedAt,queueClock,waitBand));
+  const agePage=waitBand&&state==='active'?(currentView?allergyPage.filter(ageMatches):[]):allergyPage;
   const search=ticketQuery.trim().toUpperCase();
   const validSearch=/^[0-9A-F]{6}$/.test(search);
   const matches=search&&validSearch&&currentView?pageTickets.filter(ticket=>ticketNumber(ticket)===search):[];
   const match=matches.length===1?matches[0]:null;
   const excludedByAllergy=!!match&&showingAllergyNotes&&!hasAllergyNote(match);
+  const excludedByWait=!!match&&state==='active'&&!ageMatches(match);
   const itemSearch=state==='active'?prepItemText(itemQuery):'';
   const itemTerms=itemSearch.split(' ').filter(Boolean);
   // Match displayed item and variant labels only. Keep the complete ticket and
   // leave quantities, queue order and allergy instructions untouched.
-  const visibleTickets=search?(match&&!excludedByAllergy?[match]:[]):
-    itemSearch?(currentView?allergyPage.filter(ticket=>ticket.lines.some(line=>matchesPrepLine(line,itemTerms))):[]):allergyPage;
+  const visibleTickets=search?(match&&!excludedByAllergy&&!excludedByWait?[match]:[]):
+    itemSearch?(currentView?agePage.filter(ticket=>ticket.lines.some(line=>matchesPrepLine(line,itemTerms))):[]):agePage;
   const searchMessage=!validSearch?'Enter all six characters of the prep ticket number.':
     matches.length>1?'More than one ticket has this number on this page. Clear the search and review each ticket.':
     !match?'No exact ticket number on this page.':
-    excludedByAllergy?'The matching ticket is hidden by the allergy-note filter.':'One exact ticket on this page.';
-  const tally=state==='active'&&currentView&&view&&!pending&&!busy&&!showingAllergyNotes&&!search&&!itemSearch?buildFoodPrepTally(pageTickets):null;
+    excludedByAllergy?'The matching ticket is hidden by the allergy-note filter.':excludedByWait?'The matching ticket is hidden by the waiting-time filter.':'One exact ticket on this page.';
+  const tally=state==='active'&&currentView&&view&&!pending&&!busy&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand?buildFoodPrepTally(pageTickets):null;
   const first=visibleTickets?.[0];
   const firstKey=first?exactIdentity(first):null;
   useEffect(()=>{
     if(focusTarget===null)return;
     // An automatic advance must not take focus back from a control the worker chose.
     const mayFocus=!automaticFocus.current||document.activeElement===document.body;
-    if(mayFocus&&focusTarget===firstKey&&state==='active'&&!after&&!showingAllergyNotes&&!search&&!itemSearch)firstHeading.current?.focus();
+    if(mayFocus&&focusTarget===firstKey&&state==='active'&&!after&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand)firstHeading.current?.focus();
     setFocusTarget(null);
-  },[focusTarget,firstKey,state,after,showingAllergyNotes,search,itemSearch]);
+  },[focusTarget,firstKey,state,after,showingAllergyNotes,search,itemSearch,waitBand]);
   useEffect(()=>{
     const requireFresh=(disconnected:boolean)=>{
       fresh.current=false;
       const next=++generation.current;
       focusRequest.current=null;automaticFocus.current=false;setFocusTarget(null);setView(null);setViewGeneration(null);
-      setError('');setAfter(null);setTicketQuery('');setItemQuery('');setOffline(disconnected);setRefresh(next);
+      setError('');setAfter(null);setTicketQuery('');setItemQuery('');setWaitBand(0);setQueueClock(null);setOffline(disconnected);setRefresh(next);
     };
     const lost=()=>requireFresh(true),restored=()=>requireFresh(false);
     window.addEventListener('offline',lost);window.addEventListener('online',restored);
@@ -137,7 +143,7 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
       try {
         const response=await api.kitchenQueue(tenant,active.stationId,active.lane,state,after,controller.signal);
         if(!controller.signal.aborted&&generation.current===refresh){
-          fresh.current=true;setViewGeneration(refresh);setView(response);setError('');
+          fresh.current=true;setViewGeneration(refresh);setView(response);setQueueClock(Date.now());setError('');
           if(focusRequest.current===refresh){
             focusRequest.current=null;
             const next=response.tickets[0];
@@ -162,10 +168,10 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
     focusRequest.current=focusNext?next:null;automaticFocus.current=autoFocus;
     setFocusTarget(null);if(!keepVisible)setView(null);setError('');setAfter(cursor);setRefresh(next);
   };
-  const pick=(next:FoodKitchenState)=>{if(next!==state){setTicketQuery('');setItemQuery('');setState(next);go(null);}};
+  const pick=(next:FoodKitchenState)=>{if(next!==state){setTicketQuery('');setItemQuery('');setWaitBand(0);setState(next);go(null);}};
   async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action'],trigger?:HTMLButtonElement){
-    if(writing.current||!fresh.current||!navigator.onLine)return;
-    if(ticket&&pending)return;
+    if(writing.current||!fresh.current||!navigator.onLine||getActiveTenantId()!==tenant)return;
+    if(ticket&&(pending||!view?.tickets.some(row=>exactIdentity(row)===exactIdentity(ticket))))return;
     const request=pending??(ticket?{ticket:{drawerId:ticket.drawerId,orderId:ticket.orderId},
       command:{action:action??(ticket.readyAt?'recall':'ready'),revision:ticket.revision,commandId:crypto.randomUUID()}}:null);
     if(!request)return;
@@ -174,6 +180,7 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
     writing.current=true;onPendingChange(true);setBusy(true);setPending(request);setActionError('');setStatus('');
     try{
       const receipt=await api.actOnKitchenTicket(tenant,active.stationId,active.lane,request.ticket,request.command);
+      if(getActiveTenantId()!==tenant)return;
       const {ticket:{drawerId,orderId},command:{action,commandId,revision}}=request;
       const matchingReadyTime=action==='ready'
         ? typeof receipt?.readyAt==='string'&&Number.isFinite(Date.parse(receipt.readyAt))
@@ -191,10 +198,11 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
         'send-offline-to-prep':'Offline ticket sent to active prep.',
         'mark-offline-fulfilled':'Recorded as already fulfilled. Not sent to prep.',
       }[request.command.action]);
-      const advance=request.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&generation.current===actionGeneration&&
+      const advance=request.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand&&generation.current===actionGeneration&&
         canAdvance&&(document.activeElement===trigger||document.activeElement===document.body);
       go(null,advance,false,advance);
     }catch(e){
+      if(getActiveTenantId()!==tenant)return;
       const known=['KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT','KITCHEN_LANE_NOT_FOUND',
         'TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_MODULE_ACCESS_REQUIRED','TENANT_WRITE_ACCESS_REQUIRED'].includes(String(errorCode(e)));
       setActionError(known?responseText(e,'This action is no longer available.'):'Could not confirm the ticket change. Retry the original action.');
@@ -218,6 +226,18 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
         <p>Only recorded ticket notes are shown. A blank note does not mean an order is allergen-free.</p>
       </>}
     </div>}
+    {waitSummary&&(pageTickets.length>0||waitBand>0)&&<section aria-label="Prep waiting time" style={{...panel,padding:12}}>
+      <strong>Oldest loaded ticket: {waitSummary.oldest===null?'age unavailable':waitSummary.oldest+' min waiting'}</strong>
+      <div role="group" aria-label="Filter by waiting time" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        <button type="button" style={waitBand===0?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={waitBand===0} disabled={busy||!!pending}
+          onClick={()=>setWaitBand(0)}>All waits ({pageTickets.length})</button>
+        {([5,10,15] as const).map(band=><button key={band} type="button"
+          style={waitBand===band?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={waitBand===band}
+          disabled={busy||!!pending} onClick={()=>setWaitBand(band)}>{band}+ min ({waitSummary.counts[band]})</button>)}
+      </div>
+      <small>Approximate ages use this device’s clock and the recorded queue time. Counts cover this loaded page only, without changing priority.{waitSummary.unknown?' '+waitSummary.unknown+' ticket age(s) unavailable; shown under All waits.':''}</small>
+      {waitBand>0&&<p role="status">{visibleTickets.length} of {pageTickets.length} tickets match the current filters.{' '}<button type="button" style={button} disabled={busy||!!pending} onClick={()=>setWaitBand(0)}>Clear waiting-time filter</button></p>}
+    </section>}
     {currentView&&view&&<section aria-label="Find prep ticket" style={{display:'grid',gap:8,minWidth:0}}>
       <label style={{display:'grid',gap:4}}>Find ticket on this page
         <input value={ticketQuery} onChange={event=>{setTicketQuery(event.target.value);setItemQuery('');}}
@@ -257,7 +277,7 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
         })}
       </section>}
     </details>}
-    {state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&<button type="button" style={button} disabled={!!pending||busy||offline}
+    {state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand&&<button type="button" style={button} disabled={!!pending||busy||offline}
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
@@ -266,7 +286,7 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
     {offline?<p role="status">Prep queue paused offline. It will recheck this lane before showing ticket actions.</p>:
       !view&&!error&&<p role="status">Loading paid tickets…</p>}
     {state==='offline-review'&&<p>These orders were paid offline. Check with this prep lane before sending anything to cook. Your choice applies only to this lane and does not change cash or receipts.</p>}
-    {!search&&!itemSearch&&showingAllergyNotes&&currentView&&visibleTickets.length===0&&<p>No tickets with allergy notes on this page.</p>}
+    {!search&&!itemSearch&&!waitBand&&showingAllergyNotes&&currentView&&visibleTickets.length===0&&<p>No tickets with allergy notes on this page.</p>}
     {!search&&!itemSearch&&!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
     {visibleTickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
@@ -276,6 +296,7 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
         if(node)ticketHeadings.current.set(exact,node);else ticketHeadings.current.delete(exact);
       }} style={{margin:0}}>Ticket {ticketNumber(ticket)}</h4>
       {ticket.expedited&&<p><strong>Manager-approved priority</strong></p>}
+      {state==='active'&&currentView&&queueClock!==null&&<small>{prepWaitMinutes(ticket.queuedAt,queueClock)===null?'Waiting time unavailable':prepWaitMinutes(ticket.queuedAt,queueClock)+' min waiting'}</small>}
       <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
       {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}
       <ul style={{margin:0,paddingInlineStart:20}}>{ticket.lines.map((line,index)=><li key={index} style={{overflowWrap:'anywhere',marginBlockEnd:8}}>

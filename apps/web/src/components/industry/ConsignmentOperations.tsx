@@ -27,6 +27,7 @@ import ConsignmentStoreCredit from './ConsignmentStoreCredit';
 import ConsignmentDrawerReview from './ConsignmentDrawerReview';
 import { useIndustryRecords,type IndustryRecord } from './useIndustryRecords';
 import {intakePricePreview} from './consignment-intake-price-preview';
+import {latestPayoutStatement,exactPayoutWorksheet,exactPayoutReceipt} from './consignment-payout-exact-receipt';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
@@ -93,16 +94,6 @@ function matchesCheckoutReceipt(saved:IndustryRecord,attempt:CheckoutRecoveryAtt
   }catch{return false;}
 }
 
-function worksheetLines(value:unknown):Array<{id:string;title:string;sku:string;consignorCents:number}>{
-  if(typeof value!=='string'||value.length>8000)return [];
-  try{
-    const rows=JSON.parse(value);
-    if(!Array.isArray(rows)||!rows.length||rows.length>24||
-      rows.some(row=>!row||typeof row.id!=='string'||typeof row.title!=='string'||typeof row.sku!=='string'||
-        !Number.isSafeInteger(row.consignorCents)||row.consignorCents<=0))return [];
-    return rows;
-  }catch{return [];}
-}
 export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
   const ops=useIndustryRecords('consignment',tenantId,canWrite);
   const [tab,setTab]=useState<Tab>('Inventory');
@@ -216,7 +207,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const adjustments=ops.records.filter(r=>r.kind==='period_adjustment'&&r.data.consignorId===settlementConsignor)
     .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
   const worksheets=ops.records.filter(r=>r.kind==='payout_worksheet'&&r.data.consignorId===settlementConsignor);
-  const payoutReceipts=ops.records.filter(r=>r.kind==='recorded_batch_payout'&&r.data.consignorId===settlementConsignor);
+  const payoutReceipts=ops.records.filter(r=>r.kind==='recorded_batch_payout');
+  const payoutSource=latestPayoutStatement(closedPeriods,tenantId,settlementConsignor);
   const sourceStatement=closedPeriods.find(r=>r.id===correctionStatement);
   const eligibleCorrections=sourceStatement?stock.filter(r=>
     ['sold','settled','sale_returned'].includes(r.status)&&r.data.consignorId===statementOwner?.id&&
@@ -853,28 +845,42 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {closedPeriods.length>0&&<section style={panel} aria-label="External payout worksheets">
           <h3 style={{margin:0}}>External payout worksheets</h3>
           <p>These are review records, not payment instructions. Use only the most recent closed statement, when every unpaid item still matches. This does not send funds or change a closed statement.</p>
-          {canWrite&&Number(closedPeriods[0].data.closingCents)>0&&<form onSubmit={e=>void run(e,()=>ops.create({
-            kind:'payout_worksheet',status:'draft',title:'Draft payout worksheet',
-            data:{consignorId:statementOwner.id,statementId:closedPeriods[0].id},
-          }))}>
+          {!payoutSource&&<p role="alert">The most recent closed statement is ambiguous or incomplete. Refresh and review the archive before preparing or recording a payout.</p>}
+          {canWrite&&payoutSource&&Number(payoutSource.data.closingCents)>0&&<form onSubmit={e=>void run(e,async()=>{
+            const saved=await ops.create({
+              kind:'payout_worksheet',status:'draft',title:'Draft payout worksheet',
+              data:{consignorId:statementOwner.id,statementId:payoutSource.id},
+            },record=>!!exactPayoutWorksheet(record,payoutSource,tenantId));
+            setFocusedWorksheet(saved.id);
+          })}>
             <button type="submit" style={buttonStyles.secondary} disabled={!canEdit}>Prepare exact payout worksheet</button>
           </form>}
           {!worksheets.length&&<p>No worksheets saved for this consignor.</p>}
           {worksheets.map(draft=>{
-            const recorded=payoutReceipts.find(r=>r.data.worksheetId===draft.id);
-            const lines=worksheetLines(draft.data.worksheetLines);
-            return <details key={draft.id} id={'consignment-worksheet-'+draft.id}><summary>{recorded?'External payout recorded':'Draft · no payout recorded'} · {String(draft.data.month)} · {money(Number(draft.data.totalCents))}</summary>
+            const source=closedPeriods.find(r=>r.id===draft.data.statementId);
+            const lines=exactPayoutWorksheet(draft,source,tenantId);
+            const matching=payoutReceipts.filter(r=>r.data.worksheetId===draft.id);
+            const recorded=matching.length===1&&exactPayoutReceipt(matching[0],draft,source,tenantId)?matching[0]:undefined;
+            const invalid=(!lines||matching.length>0&&!recorded);
+            const current=payoutSource?.id===source?.id&&!!payoutSource;
+            return <details key={draft.id} id={'consignment-worksheet-'+draft.id}><summary>{invalid?'Worksheet evidence needs review':(recorded?'External payout recorded':'Draft · no payout recorded')+' · '+String(draft.data.month)+' · '+money(Number(draft.data.totalCents))}</summary>
               <div style={panel}>
+                {invalid?<p role="alert">The saved worksheet or payout receipt could not be matched to its original statement and exact item amounts. Refresh and review with finance; do not pay or record again.</p>:<>
                 <p>{String(draft.data.consignorTitle)} · {String(draft.data.consignorReference)} · Statement {String(draft.data.statementId)}</p>
-                <ul>{lines.map(line=><li key={line.id}>{line.sku} · {line.title} · {money(line.consignorCents)}</li>)}</ul>
-                {recorded ? <p>Receipt {recorded.id}: external reference {String(recorded.data.externalPayoutRef)} dated {String(recorded.data.externalPaidOn)}. No funds moved through OperatorOS.</p> :
-                  canWrite&&lines.length>0&&<form style={field} onSubmit={e=>void run(e,async form=>{
-                    await ops.create({kind:'recorded_batch_payout',status:'recorded',title:'External payout recorded',data:{
+                <ul>{lines?.map(line=><li key={line.id}>{line.sku} · {line.title} · {money(line.consignorCents)}</li>)}</ul>
+                {recorded ? <p>Receipt {recorded.id}: external reference {String(recorded.data.externalPayoutRef)} dated {String(recorded.data.externalPaidOn)}. No funds moved through OperatorOS.</p> : !current?
+                  <p>Historical worksheet only. Review the most recent closed statement before recording an external payout.</p>:
+                  canWrite&&lines&&<form style={field} onSubmit={e=>void run(e,async form=>{
+                    const input={
                       worksheetId:draft.id,externalPayoutRef:text(form,'paidRef'),externalPaidOn:text(form,'paidOn'),externalMethod:text(form,'method'),
                       recordedPayoutCents:checkoutMoney(text(form,'paidAmount'),2_399_999_976,1),
-                    }});
+                    };
+                    if(input.recordedPayoutCents!==draft.data.totalCents)throw new Error('Enter the actual outside amount. It must match this exact worksheet; do not pay again.');
+                    await ops.create({kind:'recorded_batch_payout',status:'recorded',title:'External payout recorded',data:input},
+                      saved=>exactPayoutReceipt(saved,draft,source,tenantId,input));
                     ops.reload();
                   })}>
+                    <p>Expected external evidence amount: <strong>{money(Number(draft.data.totalCents))}</strong>. Enter what was actually paid; do not use the worksheet to send money.</p>
                     <label style={field}>Actual external payout date (UTC)<input name="paidOn" type="date" max={shopDate} required/></label>
                     <label style={field}>External payout method<select name="method" required><option value="">Select outside method</option>
                       <option value="external_check">Check paid externally</option><option value="external_transfer">Transfer paid externally</option><option value="external_cash">Cash paid externally</option>
@@ -885,7 +891,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
                     <label><input type="checkbox" required/> I reviewed the exact item amounts and confirmed this full payout already occurred outside OperatorOS.</label>
                     <button disabled={!canEdit} style={buttonStyles.primary}>Record completed payout</button>
                     <small>If the result is uncertain, refresh and look for the saved reference. Never pay again to resolve an uncertain record.</small>
-                  </form>}
+                  </form>}</>}
               </div>
             </details>;
           })}

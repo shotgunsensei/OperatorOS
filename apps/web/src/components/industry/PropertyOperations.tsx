@@ -10,6 +10,7 @@ import {PropertyScheduledHandoff} from './PropertyScheduledHandoff';
 import {getActiveTenantId} from '@/lib/auth';
 import { useIndustryRecords } from './useIndustryRecords';
 import {activeIssueUnit,issueStarter,issueDueDay,matchesWorkQueue} from './hoa-issue-quick-picks';
+import {currentMaintenanceOrder,confirmsMaintenanceChange,confirmsNewMaintenanceOrder} from './property-maintenance-exact';
 
 const panel:CSSProperties = {...cardStyle,padding:space.md,display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
 const split:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,19rem),1fr))'};
@@ -135,7 +136,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   }
   async function submit(event:FormEvent<HTMLFormElement>, action:(data:FormData)=>Promise<unknown>,reset=true) {
     event.preventDefault();
-    if(!canEdit)return;
+    if(!canEdit||getActiveTenantId()!==tenantId)return;
     const form=event.currentTarget;
     setFormError('');
     try{await action(new FormData(form));if(reset)form.reset()}
@@ -145,8 +146,14 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     (r.title==='Preventive inspection work order'||preventiveOrder?.workOrderId===r.id)&&
     <PropertyPreventiveWorkOrigin key={tenantId+':'+r.id+':'+r.version} tenantId={tenantId} workOrderId={r.id}
       unitId={r.data.unitId} version={r.version} state={r.status}/>;
-  const patch=(item:typeof requests[number], status:string, data:typeof item.data)=>
-    ops.update(item,{status,data});
+  const patch=(item:typeof requests[number], status:string, data:typeof item.data)=>{
+    const current=ops.records.find(row=>row.id===item.id);
+    if(!canEdit||getActiveTenantId()!==tenantId||!current||!currentMaintenanceOrder(item,current,tenantId)||
+      !activeUnits.some(unit=>unit.id===current.data.unitId)||
+      (item.status==='awaiting_acceptance'&&!ops.canManage))
+      throw new Error('Reload the exact work order and check review permissions before saving.');
+    return ops.update(current,{status,data},saved=>confirmsMaintenanceChange(current,status,data,saved));
+  };
   return <section aria-labelledby="property-operations" style={{display:'grid',gap:space.md}}>
     <header style={{...panel,borderLeft:'4px solid #0f766e'}}><small>PROPERTY DESK / MAINTENANCE</small>
       <h1 id="property-operations" style={{margin:0}}>Property work orders</h1>
@@ -224,14 +231,15 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
             <label style={field}>Work completed and items to verify<textarea name="resolution" required maxLength={2000} rows={3}/></label>
             <button style={buttonStyles.primary} disabled={!canEdit}>Submit for acceptance</button>
           </form>}
-          {canWrite&&record.status==='awaiting_acceptance'&&<form style={field} key={record.id+'-acceptance'} onSubmit={e=>{
+          {canWrite&&record.status==='awaiting_acceptance'&&!ops.canManage&&<p>A manager must review the submitted work. You can view the pending resolution.</p>}
+          {canWrite&&ops.canManage&&record.status==='awaiting_acceptance'&&<form style={field} key={record.id+'-acceptance'} onSubmit={e=>{
             const action=(e.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
             void submit(e,async form=>{
               const note=value(form,'note');
               if(!note)throw new Error('Enter a review note.');
               if(action==='return') return patch(record,'scheduled',{reviewNote:note,resolution:null});
               await patch(record,'accepted',{reviewNote:note});
-              setSelected('');setMode('Accepted history');
+              setSelected('');setAcceptedFocus(record.id);setMode('Accepted history');
             });
           }}>
             <label style={field}>Review outcome or rework needed<textarea name="note" required maxLength={1000} rows={3}/></label>
@@ -246,10 +254,11 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
           if(category instanceof HTMLSelectElement)delete category.dataset.chosen;
         }} onSubmit={e=>void submit(e,async form=>{
           if(getActiveTenantId()!==tenantId||!activeUnits.some(unit=>unit.id===value(form,'unit')))throw new Error('Select an active unit in this workspace.');
-          await ops.create({kind:'maintenance',status:'reported',title:value(form,'title'),data:{
+          const title=value(form,'title'),data={
             unitId:value(form,'unit'),category:value(form,'category'),priority:value(form,'priority'),
             description:value(form,'summary'),dueDate:value(form,'due'),assignee:null,scheduledDate:null,resolution:null,reviewNote:null,
-          }});
+          };
+          await ops.create({kind:'maintenance',status:'reported',title,data},saved=>confirmsNewMaintenanceOrder(tenantId,title,data,ops.records.map(row=>row.id),saved));
         })}>
           <h2 style={{margin:0}}>Report an issue</h2>
           <div role="group" aria-label="Common issue starters" style={cluster}>

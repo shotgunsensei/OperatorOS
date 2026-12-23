@@ -36,9 +36,11 @@ export function churchGivingTenderComparison(allocated:number,sourceCash:string,
 }
 
 export const churchGivingMaxFundLines=6;
-export type ChurchGivingFundComparison={status:'matched'|'different';variance:number[]};
+export type ChurchGivingFundComparison={status:'matched'|'different';variance:number[]}|{
+ status:'allocation-mismatch';variance:number[];designated:number;sourceTotal:number;reviewedTotal:number;
+};
 export function churchGivingFundComparison(designated:number,lines:readonly {source:string;reviewed:string}[]):
- {status:'invalid'}|{status:'allocation-mismatch'}|ChurchGivingFundComparison{
+ {status:'invalid'}|ChurchGivingFundComparison{
  if(!Number.isSafeInteger(designated)||designated<0||designated>maxCents||
    lines.length<1||lines.length>churchGivingMaxFundLines)return {status:'invalid'};
  const parsed=lines.map(line=>({source:churchGivingCents(line.source),reviewed:churchGivingCents(line.reviewed)}));
@@ -46,8 +48,12 @@ export function churchGivingFundComparison(designated:number,lines:readonly {sou
  const amounts=parsed as {source:number;reviewed:number}[];
  const sourceTotal=amounts.reduce((sum,line)=>sum+line.source,0);
  const reviewedTotal=amounts.reduce((sum,line)=>sum+line.reviewed,0);
- if(sourceTotal!==designated||reviewedTotal!==designated)return {status:'allocation-mismatch'};
+ if(sourceTotal>maxCents||reviewedTotal>maxCents)return {status:'invalid'};
  const variance=amounts.map(({source,reviewed})=>reviewed-source);
+ // Preserve valid discrepancies for the manager to resolve, never treat an
+ // incomplete list as a reconciled allocation even if every line matches.
+ if(sourceTotal!==designated||reviewedTotal!==designated)
+  return {status:'allocation-mismatch',variance,designated,sourceTotal,reviewedTotal};
  return {status:variance.some(value=>value!==0)?'different':'matched',variance};
 }
 
@@ -63,7 +69,9 @@ export function churchGivingHandoff(result:ChurchGivingWorksheetResult):string{
  const variance=(cents:number)=>cents===0?'matches source':
   dollars(Math.abs(cents))+(cents<0?' below source':' above source');
  const {allocated,counted,parts,tender,funds}=result;
- const discrepancy=counted!==allocated||tender?.status==='different'||funds?.status==='different';
+ const discrepancy=counted!==allocated||tender?.status==='different'||(funds!==undefined&&funds.status!=='matched');
+ const designatedVariance=(amount:number,designated:number)=>amount===designated?'matches designated total':
+  dollars(Math.abs(amount-designated))+(amount<designated?' below designated total':' above designated total');
  return [
   'Giving count worksheet — unofficial handoff',
   'Amounts entered in this worksheet only. Not a ledger entry, bank reconciliation, approval, or proof of independent review.',
@@ -74,6 +82,11 @@ export function churchGivingHandoff(result:ChurchGivingWorksheetResult):string{
   ...(parts?['Counted cash: '+dollars(parts.cash),'Counted checks: '+dollars(parts.checks)]:[]),
   ...(tender?['Cash comparison: '+variance(tender.cashVariance),'Checks comparison: '+variance(tender.checkVariance)]:
     ['Cash/check comparison: not performed.']),
+  ...(funds?.status==='allocation-mismatch'?[
+   'Designated giving total: '+dollars(funds.designated),
+   'Source fund subtotal: '+dollars(funds.sourceTotal)+' ('+designatedVariance(funds.sourceTotal,funds.designated)+')',
+   'Independently reviewed fund subtotal: '+dollars(funds.reviewedTotal)+' ('+designatedVariance(funds.reviewedTotal,funds.designated)+')',
+  ]:[]),
   ...(funds?funds.variance.map((cents,i)=>'Fund '+(i+1)+': '+variance(cents)):
     ['Numbered fund comparison: not performed.']),
   '',

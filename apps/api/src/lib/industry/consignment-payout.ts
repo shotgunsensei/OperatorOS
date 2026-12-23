@@ -17,13 +17,23 @@ const matchingRef=(ref:Data[string])=>sql`lower(${items.data} ->> 'externalPayou
 
 async function latestWorksheetStatement(tx:Transaction,tenantId:string,consignorId:Data[string],statementId:Data[string],
   badState:Failure,notFound:()=>Error) {
-  if(!validId(statementId))throw notFound();
-  const lane=scope(tenantId);
+  if(!validId(statementId)||!validId(consignorId))throw notFound();
+  const statementLane=[...scope(tenantId),eq(items.itemType,statementType),eq(items.status,'closed')];
   const who=sql`${items.data} ->> 'consignorId' = ${consignorId}`;
-  const [selected]=await tx.select().from(items).where(and(...lane,eq(items.itemType,statementType),who,eq(items.id,String(statementId)))).limit(1);
+  const [selected]=await tx.select().from(items).where(and(...statementLane,who,eq(items.id,String(statementId)))).limit(1);
   if(!selected)throw notFound();
-  const [latest]=await tx.select({id:items.id}).from(items).where(and(...lane,eq(items.itemType,statementType),who))
-    .orderBy(desc(sql`${items.data} ->> 'periodThrough'`)).limit(1);
+  const {periodThrough,closingCents,sourceDigest}=selected.data;
+  const day=typeof periodThrough==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(periodThrough)?new Date(periodThrough+'T00:00:00Z'):null;
+  if(typeof periodThrough!=='string'||!Number.isSafeInteger(selected.version)||selected.version<1||!day||!Number.isFinite(+day)||
+    day.toISOString().slice(0,10)!==periodThrough||periodThrough>=new Date().toISOString().slice(0,10)||
+    typeof closingCents!=='number'||!Number.isSafeInteger(closingCents)||
+    typeof sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(sourceDigest))
+    throw badState('This exact closed statement cannot be verified. Review the archive before preparing or recording a payout.');
+  const [latest,next]=await tx.select({id:items.id,through:sql<string>`${items.data} ->> 'periodThrough'`})
+    .from(items).where(and(...statementLane,who))
+    .orderBy(desc(sql`${items.data} ->> 'periodThrough'`)).limit(2);
+  if(latest&&next&&latest.through===next.through)
+    throw badState('The latest closed statement is ambiguous. Review the archive before preparing or recording a payout.');
   if(latest?.id!==selected.id)throw badState('Use the most recent closed statement; do not reuse an older payable balance.');
   return selected;
 }

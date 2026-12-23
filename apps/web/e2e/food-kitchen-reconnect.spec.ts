@@ -187,6 +187,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41996',tenant='synthetic-prep-notes';
   const stations='/api/modules/food-truck-ops/register/stations/',lanePath=stations+'station/kitchen/hot';
   const writes:string[]=[];
+  await page.clock.setFixedTime(new Date('2027-06-10T12:20:00Z'));
   const ticket=(id:string,name:string,note:string)=>({drawerId:'drawer',orderId:id,queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:1,
     lines:[{name,variantName:'Regular',quantity:1,allergyNotes:note,modifiers:[]}]});
   const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -208,12 +209,12 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
     if(url.searchParams.get('state')==='ready')return route.fulfill({json:{tickets:[],next:null}});
     if(url.searchParams.has('orderId'))return route.fulfill({json:{tickets:[ticket('later-444444','Later bowl','')],next:null}});
     return route.fulfill({json:{tickets:[
-      ticket('normal-111111','Regular bowl',''),
+      {...ticket('normal-111111','Regular bowl',''),queuedAt:'2027-06-10T12:17:00Z'},
       {...ticket('note-222222','Módified taco','Sesame note. Check the ticket.'),lines:[
         {name:'Módified taco',variantName:'Regular',quantity:1,allergyNotes:'Sesame note. Check the ticket.',modifiers:['No onions']},
         {name:'Side rice',variantName:'Crispy',quantity:2,allergyNotes:'',modifiers:[]},
       ]},
-      ticket('note-333333','Modified wrap','Dairy note. Check the ticket.'),
+      {...ticket('note-333333','Modified wrap','Dairy note. Check the ticket.'),queuedAt:'2027-06-10T12:11:00Z'},
     ],next:{drawerId:'drawer',orderId:'note-333333'}}});
   });
   await page.setViewportSize({width:390,height:844});
@@ -221,6 +222,18 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   await page.getByLabel('Prep lane').selectOption('station:hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
   const filter=queue.getByRole('button',{name:'Show tickets with allergy notes',exact:true});
+  await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 111111','Ticket 222222','Ticket 333333']);
+  const waits=queue.getByRole('region',{name:'Prep waiting time'});
+  await expect(waits.getByText('Oldest loaded ticket: 20 min waiting')).toBeVisible();
+  await waits.getByRole('button',{name:'15+ min (1)',exact:true}).click();
+  await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222']);
+  await expect(queue.getByText(/Sesame note/)).toBeVisible();
+  await expect(queue.getByText('2 × Side rice',{exact:true})).toBeVisible();
+  await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
+  await queue.getByLabel('Find ticket on this page').fill('333333');
+  await expect(queue.getByText('The matching ticket is hidden by the waiting-time filter.')).toBeVisible();
+  await queue.getByRole('button',{name:'Clear ticket search'}).click();
+  await waits.getByRole('button',{name:'Clear waiting-time filter'}).click();
   await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 111111','Ticket 222222','Ticket 333333']);
   await queue.getByText('Filter by prep item',{exact:true}).click();
   const item=queue.getByRole('textbox',{name:'Prep item or variant',exact:true});
@@ -263,6 +276,7 @@ test('390px prep staff can isolate allergy-note tickets without changing queue o
   await context.setOffline(true);
   await expect(queue.getByText(/Prep queue paused offline/)).toBeVisible();
   await expect(filter).toHaveCount(0);
+  await expect(waits).toHaveCount(0);
   await expect(queue.getByText(/Sesame note/)).toHaveCount(0);
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

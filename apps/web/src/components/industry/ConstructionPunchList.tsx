@@ -4,6 +4,7 @@ import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {exactPunchChange} from './permit-punch-mutation-receipt';
+import {punchRoomOptions,punchRoomMatches,nextPunchRoom} from './permit-punch-room-worklist';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Evidence={id:string;title:string;data:Fields};
@@ -26,6 +27,8 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
 }){
   const [records,setRecords]=useState<Punch[]>();
   const [filter,setFilter]=useState<PunchFilter>('all');
+  const [roomFilter,setRoomFilter]=useState('all');
+  const roomInput=useRef<HTMLSelectElement>(null);
   const [search,setSearch]=useState('');
   const searchInput=useRef<HTMLInputElement>(null);
   const searchScopeId=useId();
@@ -47,13 +50,14 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
   const sources=evidence.filter(e=>typeof e.data.reference==='string'&&!!e.data.reference.trim()&&
     ['photo_reference','report_reference','correction'].includes(String(e.data.category)));
 
+  const workerLabel=(m:Team)=>team.filter(person=>person.name===m.name).length>1?m.name+' · '+m.id:m.name;
   const normalizedEvidenceQuery=beforeSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const beforeSources=sources.filter(src=>src.id===beforeId||normalizedEvidenceQuery.every(term=>
     [src.title,src.data.reference,src.data.observed,src.data.category].join(' ').toLowerCase().includes(term)));
 
   useEffect(()=>{
     const ctrl=new AbortController();request.current=ctrl;inFlight.current=false;intake.current=undefined;setIntakePending(false);pendingChange.current=undefined;setChangePending(false);setBeforeSearch('');setBeforeId('');
-    setRecords(undefined);setFilter('all');setSearch('');setTeam([]);setError('');setMessage('');setWorking(false);
+    setRecords(undefined);setFilter('all');setRoomFilter('all');setSearch('');setTeam([]);setError('');setMessage('');setWorking(false);
     async function initial(){
       try{
         const get=async(path:string)=>{
@@ -186,14 +190,18 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
   }
   if(!canManage&&records?.length===0&&!error)return null;
   const terms=search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matchIds=new Set(records?.filter(row=>{
-    if(!matches(row,filter))return false;
+  const searched=(records??[]).filter(row=>{
+    if(row.data.projectId!==projectId)return false;
     if(!terms.length)return true;
     const assignee=team.find(person=>person.id===row.data.assigneeId);
     const visibleFields=[row.title,row.data.location,row.data.trade,assignee?.name]
       .filter(value=>typeof value==='string').join(' ').toLowerCase();
     return terms.every(term=>visibleFields.includes(term));
-  }).map(row=>row.id));
+  });
+  const rooms=punchRoomOptions(searched,projectId);
+  const selectedRoom=rooms.find(room=>room.key===roomFilter);
+  const nextRoom=nextPunchRoom(rooms,roomFilter,filter);
+  const matchIds=new Set(searched.filter(row=>matches(row,filter)&&punchRoomMatches(row.data.location,roomFilter)).map(row=>row.id));
   const pinned=records?.some(row=>row.id===focusId&&!matchIds.has(row.id))??false;
   return <section aria-label="Field punch list" style={desk}>
     <h3>Field punch list</h3>
@@ -203,12 +211,27 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
     {records?.length===0&&<p>No punch items yet.</p>}
     {!!records?.length&&<div style={form}>
       <label>Filter loaded punch items <select value={filter} onChange={e=>setFilter(e.target.value as PunchFilter)}
-        disabled={working||changePending} style={{minHeight:44,maxWidth:'100%'}}>
+        disabled={working||intakePending||changePending} style={{minHeight:44,maxWidth:'100%'}}>
         <option value="all">All loaded items</option>
         <option value="active">Assigned or returned for rework</option>
         <option value="ready">Ready for acceptance</option>
         <option value="accepted">Accepted</option>
       </select></label>
+      <label>Walkthrough location
+        <select ref={roomInput} value={roomFilter} disabled={working||intakePending||changePending}
+          onChange={e=>setRoomFilter(e.currentTarget.value)} style={{display:'block',width:'100%',minHeight:44}}>
+          <option value="all">All recorded locations</option>
+          {roomFilter!=='all'&&!selectedRoom&&<option value={roomFilter}>Previously selected location (no search matches)</option>}
+          {rooms.map(room=><option key={room.key} value={room.key}>{room.name} · {room.active} assigned/rework · {room.ready} awaiting review · {room.accepted} accepted</option>)}
+        </select>
+      </label>
+      <div style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+        <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!nextRoom||working||intakePending||changePending}
+          onClick={()=>{if(nextRoom){setRoomFilter(nextRoom);roomInput.current?.focus();}}}>Next matching location</button>
+        {roomFilter!=='all'&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||intakePending||changePending}
+          onClick={()=>{setRoomFilter('all');roomInput.current?.focus();}}>All locations</button>}
+      </div>
+      {selectedRoom&&<small aria-live="polite">{selectedRoom.name}: {selectedRoom.active} assigned/rework, {selectedRoom.ready} awaiting independent review, {selectedRoom.accepted} accepted. Counts reflect loaded search results.</small>}
       <label>Find loaded punch items
         <input ref={searchInput} type="search" value={search} maxLength={120}
           aria-describedby={searchScopeId} placeholder="Issue, room, or trade"
@@ -233,7 +256,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
               onClick={()=>{if(tradeInput.current){tradeInput.current.value=trade;tradeInput.current.focus();}}}>{trade}</button>)}
           </div>
           <label>Named worker <select name="assignee" disabled={working||changePending} required defaultValue=""><option value="" disabled>Select a worker</option>
-            {team.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+            {team.map(m=><option key={m.id} value={m.id}>{workerLabel(m)}</option>)}</select></label>
           <label>Find before-work reference <input type="search" value={beforeSearch} maxLength={120} placeholder="Photo, report, date or reference"
             onChange={e=>setBeforeSearch(e.target.value)} style={{minHeight:44,width:'100%',boxSizing:'border-box'}}/></label>
           <label>Before-work reference <select aria-label="Before-work reference" name="before" required value={beforeId} onChange={e=>setBeforeId(e.target.value)} style={{maxWidth:'100%'}}>
@@ -254,7 +277,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
       const visible=row.id===focusId||matchIds.has(row.id);
       return <article key={row.id} hidden={!visible} style={{...form,display:visible?'grid':'none',paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
         <h4 id={'construction-record-'+row.id} tabIndex={-1}>{row.title} · {stages[row.status]}</h4>
-        <p>{String(row.data.location)} · {String(row.data.trade)}{m?' · Assigned to '+m.name:''}</p>
+        <p>{String(row.data.location)} · {String(row.data.trade)}{m?' · Assigned to '+workerLabel(m):''}</p>
         <p>{String(row.data.instructions)}</p>
         <small>Before-work reference: {String(row.data.beforeReference)} · {String(row.data.beforeObserved)}</small>
         {row.data.afterReference&&<small>After-work reference: {String(row.data.afterReference)} · {String(row.data.afterObserved)}</small>}
@@ -275,10 +298,10 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
           <form key={row.version} style={form} onSubmit={e=>void save(e,row,f=>({action:'reassign',expectedVersion:row.version,
             expectedAssigneeId:String(row.data.assigneeId),assigneeId:val(f,'assignee'),reason:val(f,'reason')}),
             'Punch work reassigned. The new worker must record fresh after-work proof.')}>
-            <label>Replacement worker <select name="assignee" disabled={working||changePending} required defaultValue=""><option value="" disabled>Select a different worker</option>
-              {team.filter(person=>person.id!==row.data.assigneeId).map(person=><option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
-            <label>Why this assignment is changing <textarea name="reason" minLength={4} maxLength={750} disabled={working||changePending} required/></label>
-            <button style={buttonStyles.secondary} disabled={working||changePending} type="submit">Confirm exact new assignment</button>
+            <label>Replacement worker <select name="assignee" disabled={working||intakePending||changePending} required defaultValue=""><option value="" disabled>Select a different worker</option>
+              {team.filter(person=>person.id!==row.data.assigneeId).map(person=><option key={person.id} value={person.id}>{workerLabel(person)}</option>)}</select></label>
+            <label>Why this assignment is changing <textarea name="reason" minLength={4} maxLength={750} disabled={working||intakePending||changePending} required/></label>
+            <button style={buttonStyles.secondary} disabled={working||intakePending||changePending} type="submit">Confirm exact new assignment</button>
           </form>
         </details>}
         {row.status==='accepted'&&<p>Accepted notes: {String(row.data.acceptance)}</p>}
@@ -287,28 +310,28 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
             expectedAcceptanceId:String(row.reopenAcceptanceId),reason:val(f,'recurrence')}),
             'Recurring defect reopened. Prior acceptance remains in history. Fresh after-work proof is required.')}>
             <p>Keep the original location, trade and owner. This returns the work to rework and blocks a new closeout until independently accepted again.</p>
-            <label>What recurred <textarea name="recurrence" minLength={4} maxLength={750} disabled={working||changePending} required/></label>
-            <button type="submit" style={buttonStyles.secondary} disabled={working||changePending}>Reopen exact accepted punch item</button>
+            <label>What recurred <textarea name="recurrence" minLength={4} maxLength={750} disabled={working||intakePending||changePending} required/></label>
+            <button type="submit" style={buttonStyles.secondary} disabled={working||intakePending||changePending}>Reopen exact accepted punch item</button>
           </form>
         </details>}
         {canWrite&&row.canSubmit&&row.data.lastReopenId&&<p>Record new after-work evidence after this defect was reopened.</p>}
         {row.canSubmit&&row.needsFreshProof&&<small>For this handoff, record your own new after-work reference before submitting.</small>}
         {canWrite&&row.canSubmit&&(after.length?<form style={form}
           onSubmit={e=>void save(e,row,f=>({action:'submit',expectedVersion:row.version,afterEvidenceId:val(f,'after')}),'After-work proof recorded.')}>
-          <label>Your after-work reference <select name="after" disabled={working||changePending} required defaultValue=""><option value="" disabled>Select your recorded proof</option>
+          <label>Your after-work reference <select name="after" disabled={working||intakePending||changePending} required defaultValue=""><option value="" disabled>Select your recorded proof</option>
             {after.map(src=><option key={src.id} value={src.id}>{src.title} · {String(src.data.reference)}</option>)}</select></label>
-          <button style={buttonStyles.secondary} disabled={working||changePending} type="submit">Submit punch work</button>
+          <button style={buttonStyles.secondary} disabled={working||intakePending||changePending} type="submit">Submit punch work</button>
         </form>:<p>Record your own after-work photo, report, or correction reference in the inspection register first.</p>)}
         {canWrite&&row.canAccept&&<form style={form}
           onSubmit={e=>void save(e,row,f=>({action:'accept',expectedVersion:row.version,acceptance:val(f,'acceptance')}),'Punch work accepted.')}>
-          <label>Independent acceptance notes <textarea name="acceptance" disabled={working||changePending} required maxLength={750}/></label>
-          <button style={buttonStyles.secondary} disabled={working||changePending} type="submit">Accept punch work</button>
+          <label>Independent acceptance notes <textarea name="acceptance" disabled={working||intakePending||changePending} required maxLength={750}/></label>
+          <button style={buttonStyles.secondary} disabled={working||intakePending||changePending} type="submit">Accept punch work</button>
         </form>}
         {canWrite&&row.canAccept&&<details><summary>Return for rework</summary>
           <form style={form}
             onSubmit={e=>void save(e,row,f=>({action:'return',expectedVersion:row.version,reason:val(f,'reason')}),'Punch work returned. Prior proof and review were kept.')}>
-            <label>What needs to change <textarea name="reason" disabled={working||changePending} required maxLength={750}/></label>
-            <button style={buttonStyles.secondary} disabled={working||changePending} type="submit">Return punch work to the worker</button>
+            <label>What needs to change <textarea name="reason" disabled={working||intakePending||changePending} required maxLength={750}/></label>
+            <button style={buttonStyles.secondary} disabled={working||intakePending||changePending} type="submit">Return punch work to the worker</button>
           </form>
         </details>}
         {row.status==='ready'&&canManage&&!row.canAccept&&<p>A different manager must review this work.</p>}

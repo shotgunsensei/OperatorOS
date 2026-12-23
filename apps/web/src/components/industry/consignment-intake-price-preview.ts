@@ -8,3 +8,20 @@ export function intakePricePreview(price:string,shareBps:unknown){
   const sellerCents=Math.floor((askingCents*shareBps+5000)/10_000);
   return {askingCents,sellerCents,storeCents:askingCents-sellerCents};
 }
+
+/** Sum the independently rounded estimate for each tag, not one rounded batch payable. */
+export function intakeBatchPreview(prices:string[],shareBps:unknown){
+  if(!prices.length||prices.length>8)return null;
+  const total={askingCents:0,sellerCents:0,storeCents:0};
+  for(const price of prices){
+    const item=intakePricePreview(price,shareBps);
+    if(!item)return null;
+    total.askingCents+=item.askingCents;total.sellerCents+=item.sellerCents;total.storeCents+=item.storeCents;
+  }
+  return total;
+}
+/** A similar physical item still needs a newly scanned tag, title and price. */
+export function similarBatchDraft(previous:{category:string;condition:string}){
+  return {title:'',sku:'',price:'',category:previous.category.length<=32?previous.category:'',
+    condition:['new','excellent','good','fair','needs_review'].includes(previous.condition)?previous.condition:'good'};
+}

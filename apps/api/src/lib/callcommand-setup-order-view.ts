@@ -15,3 +15,7 @@ export function setupOrderView(row:Row|undefined,tenantId:string){
    channelId:row.channel_id??null,status:row.status,monthlyAmountCents:amount,idempotencyKey:row.idempotency_key,
    lastErrorCode:row.last_error_code??null,expiresAt:row.expires_at??null};
 }
+
+export function setupLookupKey(value:unknown):string|null{
+ return typeof value==='string'&&/^[A-Za-z0-9._:+-]{8,160}$/.test(value)?value:null;
+}
