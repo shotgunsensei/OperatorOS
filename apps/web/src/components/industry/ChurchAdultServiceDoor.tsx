@@ -1,6 +1,7 @@
 'use client';
-import { useRef,useState,type FormEvent } from 'react';
+import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import {findDoorArrival,reviewDoorArrival} from './church-adult-door-lookup';
 
 const base='/api/modules/church-ops/industry-operations/adult-service-door';
 type Desk={id:string;version:number;capacity:number;status:'open'|'closed';capturedServiceVersion:number};
@@ -19,6 +20,7 @@ async function api<T>(tenantId:string,serviceId:string,action?:Action):Promise<T
     headers:{'X-Tenant-Id':tenantId,...(action?{'Content-Type':'application/json'}:{})},...(action?{body:JSON.stringify(action)}:{})});
   if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Reload before continuing.');
   const result=await response.json();
+  if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Reload before continuing.');
   if(!response.ok)throw new Failure(response.status,typeof result.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
@@ -31,7 +33,9 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
   const [pending,setPending]=useState<{body:Action;label:string;departureRosterId?:string}|null>(null),[adult,setAdult]=useState(false);
   const [departureSearch,setDepartureSearch]=useState('');
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
-  const busy=useRef(false),arrivalInput=useRef<HTMLInputElement>(null);
+  const busy=useRef(false),arrivalInput=useRef<HTMLInputElement>(null),arrivalSelect=useRef<HTMLSelectElement>(null);
+  const focusNext=useRef(false);
+  useEffect(()=>{if(focusNext.current&&view&&!working&&arrivalInput.current){arrivalInput.current.focus();focusNext.current=false;}},[view,working]);
   async function run(action:()=>Promise<void>){
     if(disabled||busy.current)return;
     busy.current=true;setWorking(true);setError('');
@@ -47,12 +51,28 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
   }
   const desk=view?.desk?.status==='open'?view.desk:null;
   const arrivalWords=searchKey(query).trim().split(/\s+/).filter(Boolean);
-  const visibleLinked=view?.linked.filter(row=>arrivalWords.every(word=>searchKey(row.name).includes(word)))??[];
+  const visibleLinked=view?findDoorArrival(view.linked,query):[];
   const match=visibleLinked.find(row=>row.rosterId===candidate&&!view?.inside.some(inside=>inside.rosterId===candidate));
   const stale=!!(desk&&view&&(desk.capturedServiceVersion!==view.service.version||view.service.status!=='planned'));
   const cutoff=desk?{deskId:desk.id,deskVersion:desk.version}:null;
   const terms=departureSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visibleInside=view?.inside.filter(person=>terms.every(term=>person.title.toLowerCase().includes(term)))??[];
+  function reviewArrival(row:Linked){
+    if(disabled||working||pending||!view||!desk||!cutoff||stale||
+      view.inside.length>=desk.capacity||view.inside.some(inside=>inside.rosterId===row.rosterId))return;
+    setCandidate(row.rosterId);setAdult(false);
+    setPending({label:'Check in '+row.name+' for this exact scheduled service.',body:{...cutoff,action:'admit',
+      rosterId:row.rosterId,accountId:row.accountId,adultPresentVerified:true,requestId:crypto.randomUUID()}});
+  }
+  function fastReview(){
+    if(disabled||working||pending||!view||!desk||stale)return;
+    const review=reviewDoorArrival(view.linked,view.inside.map(row=>row.rosterId),query,view.inside.length>=desk.capacity);
+    if(review.state==='review'&&review.row){setError('');reviewArrival(review.row);return;}
+    setError(review.state==='full'?'The operational adult headcount cap has been reached.':
+      review.state==='inside'?'This exact adult is already recorded inside.':
+      review.state==='ambiguous'?'More than one adult matches. Choose the exact linked roster entry.':'Choose an exact roster entry or enter the full name or displayed roster ID.');
+    if(review.state==='ambiguous'||review.state==='choose')arrivalSelect.current?.focus();
+  }
   function begin(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!view||disabled)return;
     const fields=new FormData(event.currentTarget),capacity=Number(fields.get('capacity'));
@@ -72,7 +92,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
           receipt.presenceId===null&&receipt.rosterId===null);
       if(!matches)throw new Error('The exact door receipt could not be verified. Retry this same action before relying on the headcount.');
       setNotice(names[sent.action]+' saved. Receipt '+receipt.id+'.');
-      setPending(null);setCandidate('');setAdult(false);if(sent.action==='depart'||sent.action==='close')setDepartureSearch('');await load();
+      setPending(null);setCandidate('');setAdult(false);if(sent.action==='admit'){setQuery('');focusNext.current=true;}if(sent.action==='depart'||sent.action==='close')setDepartureSearch('');await load();
     }catch(e) {
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setView(null);}
       throw e;
@@ -95,23 +115,20 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
         {!stale&&<>
           <label style={{display:'grid',gap:4}}>Find linked adult <input ref={arrivalInput} type="search" value={query}
             maxLength={120} disabled={disabled||working||!!pending} style={{width:'100%',minHeight:44}}
-            onChange={event=>{setQuery(event.target.value);setCandidate('');}}/></label>
+            onChange={event=>{setQuery(event.target.value);setCandidate('');setError('');}} onKeyDown={event=>{if(event.key==='Enter'&&!event.nativeEvent.isComposing){event.preventDefault();fastReview();}}}/></label>
+          <small>Enter a full name or displayed roster ID, then press Enter to review. Staff must still verify the adult in person.</small>
           {query&&<button type="button" disabled={disabled||working||!!pending} onClick={()=>{
             setQuery('');setCandidate('');arrivalInput.current?.focus();
           }}>Clear linked adult search</button>}
           {arrivalWords.length>0&&!visibleLinked.length&&<p role="status">No linked adult matches this search.</p>}
-          <label>Exact linked roster entry <select value={candidate} disabled={disabled||working||!!pending}
+          <label>Exact linked roster entry <select ref={arrivalSelect} value={candidate} disabled={disabled||working||!!pending}
             onChange={event=>setCandidate(event.target.value)}>
             <option value="">Choose an exact entry</option>{visibleLinked.map(row=><option key={row.rosterId} value={row.rosterId}
                 disabled={view.inside.some(inside=>inside.rosterId===row.rosterId)}>
                 {row.name} · {row.rosterId.slice(0,8)}
               </option>)}
           </select></label>
-          <button type="button" disabled={disabled||working||!!pending||!match||view.inside.length>=desk.capacity} onClick={()=>{
-            if(!match)return;
-            setAdult(false);setPending({label:'Check in '+match.name+' for this exact scheduled service.',body:{...cutoff,action:'admit',
-              rosterId:match.rosterId,accountId:match.accountId,adultPresentVerified:true,requestId:crypto.randomUUID()}});
-          }}>Review adult arrival</button>
+          <button type="button" disabled={disabled||working||!!pending||!match||view.inside.length>=desk.capacity} onClick={()=>{if(match)reviewArrival(match);}}>Review adult arrival</button>
         </>}
         {view.inside.length>0&&<>
           <label style={{display:'grid',gap:4}}>Find an adult inside for departure

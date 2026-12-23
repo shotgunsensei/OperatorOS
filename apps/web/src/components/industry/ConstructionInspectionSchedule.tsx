@@ -3,6 +3,8 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {inspectionDateShortcuts,inspectionReasonShortcut} from './permit-inspection-quick-picks';
+import {makePendingInspectionMove,exactInspectionMoveResult,inspectionMoveScopeMatches,type PendingInspectionMove} from './permit-exact-inspection-move';
 type Authority={id:string;version:number;date:string;reference:string;outcome:string};
 type State={id:string;version:number;permitVersion:number;date:string;status:string;authorityRecord:Authority|null;canMove:boolean};
 type Move={id:string;sha256:string;projectId:string;inspectionId:string;permitVersion:number;originalDate:string;newDate:string;reason:string;inspectionVersionBefore:number;inspectionVersionAfter:number;
@@ -44,8 +46,6 @@ function verifiedTeam(value:unknown):Worker[]{
 }
 const validAuthority=(row:Authority|null)=>row===null||Boolean(row&&hasText(row.id)&&validVersion(row.version)&&
   validDay(row.date)&&hasText(row.reference)&&hasText(row.outcome));
-const sameAuthority=(a:Authority|null,b:Authority|null)=>a===null?b===null:
-  b!==null&&a.id===b.id&&a.version===b.version&&a.date===b.date&&a.reference===b.reference&&a.outcome===b.outcome;
 function scopedMove(move:Move|undefined,projectId:string,inspectionId:string):move is Move{
   return Boolean(move&&move.projectId===projectId&&move.inspectionId===inspectionId&&hasText(move.id)&&
     typeof move.sha256==='string'&&/^[a-f0-9]{64}$/.test(move.sha256)&&validVersion(move.permitVersion)&&
@@ -62,18 +62,24 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(restoreNotice??'');
   const [team,setTeam]=useState<Worker[]>([]),[capacity,setCapacity]=useState<Capacity>(),[capacityError,setCapacityError]=useState(''),[checking,setChecking]=useState(false);
   const compareRequest=useRef<AbortController>();
-  const moveDate=useRef<HTMLInputElement>(null), moveReview=useRef<HTMLInputElement>(null);
+  const moveDate=useRef<HTMLInputElement>(null), moveReview=useRef<HTMLInputElement>(null), moveReason=useRef<HTMLTextAreaElement>(null);
+  const [unconfirmed,setUnconfirmed]=useState(false);
   function clearComparison(){
     compareRequest.current?.abort();compareRequest.current=undefined;setCapacity(undefined);setCapacityError('');setChecking(false);
   }
-  const busy=useRef(false),pending=useRef<{id:string;key:string}>();
+  const busy=useRef(false),pending=useRef<PendingInspectionMove>();
+  const activeScope=useRef({tenantId,projectId,inspectionId});activeScope.current={tenantId,projectId,inspectionId};
+  useEffect(()=>{if(pending.current&&!inspectionMoveScopeMatches(pending.current,{tenantId,projectId,inspectionId})){
+    pending.current=undefined;setUnconfirmed(false);setReport(undefined);setNotice('');
+  }},[tenantId,projectId,inspectionId]);
   const path='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspections/'+encodeURIComponent(inspectionId)+'/schedule-moves';
+  class MoveRequestError extends Error{constructor(readonly status:number,message:string){super(message);}}
   async function api<T>(ops:RequestInit={},target=path):Promise<T>{
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this inspection.');
     const r=await fetch(target,{...ops,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
     const body=await r.json();
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this inspection.');
-    if(!r.ok)throw new Error(typeof body.error==='string'?body.error:'The inspection move could not be confirmed.');
+    if(!r.ok)throw new MoveRequestError(r.status,typeof body?.error==='string'?body.error:'The inspection move could not be confirmed.');
     return body as T;
   }
   useEffect(()=>{
@@ -101,7 +107,7 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[path,tenantId,sourceRevision,opened,rev,canWrite]);
   function setWindowDuration(form:HTMLFormElement|null,index:1|2,minutes:30|60){
-    if(!form||!canWrite||!report?.current.canMove||working||checking)return;
+    if(!form||!canWrite||!report?.current.canMove||working||checking||unconfirmed)return;
     clearComparison();
     const start=form.elements.namedItem('start'+index),end=form.elements.namedItem('end'+index);
     if(!(start instanceof HTMLInputElement)||!(end instanceof HTMLInputElement))return;
@@ -120,7 +126,7 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
   }
   async function compare(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!canWrite||!report?.current.canMove||working)return;
+    if(!canWrite||!report?.current.canMove||working||unconfirmed)return;
     clearComparison();
     const ctrl=new AbortController();compareRequest.current=ctrl;setChecking(true);
     const f=new FormData(e.currentTarget),state=report.current;
@@ -159,26 +165,36 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     }catch(e){if(!ctrl.signal.aborted)setCapacityError(e instanceof Error?e.message:'Comparison unavailable.');}
     finally{if(!ctrl.signal.aborted)setChecking(false);}
   }
-  async function save(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();
-    if(!canWrite||!report?.current.canMove||busy.current)return;
-    const form=e.currentTarget,f=new FormData(form),state=report.current;
-    const input={expectedVersion:state.version,expectedPermitVersion:state.permitVersion,expectedDate:state.date,
-      expectedAuthorityAttemptId:state.authorityRecord?.id??null,newDate:String(f.get('next')??''),reason:String(f.get('reason')??'').trim()};
-    const key=JSON.stringify(input);if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
-    clearComparison();busy.current=true;setWorking(true);setError('');setNotice('');
+  async function submitPending(command:PendingInspectionMove){
+    if(!canWrite||busy.current||pending.current!==command||getActiveTenantId()!==tenantId||
+      !inspectionMoveScopeMatches(command,{tenantId,projectId,inspectionId}))return;
+    clearComparison();busy.current=true;setWorking(true);setUnconfirmed(true);setError('');setNotice('');
     try{
-      const saved=await api<{move:Move}>({method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
+      const saved=await api<{move:Move}>({method:'POST',body:JSON.stringify(command.input)});
+      if(!inspectionMoveScopeMatches(command,activeScope.current)||getActiveTenantId()!==tenantId)return;
       const move=saved?.move;
-      if(!scopedMove(move,projectId,inspectionId)||move.permitVersion!==input.expectedPermitVersion||
-        move.inspectionVersionBefore!==input.expectedVersion||move.originalDate!==input.expectedDate||
-        move.newDate!==input.newDate||move.reason!==input.reason||!sameAuthority(move.authorityRecord,state.authorityRecord))
+      if(!scopedMove(move,projectId,inspectionId)||!exactInspectionMoveResult(move,command))
         throw Error('Could not verify the exact move receipt. Retry the same move or reload the inspection.');
       const confirmedNotice='Internal slot moved to '+move.newDate+'. No authority booking or notice was created.';
-      pending.current=undefined;form.reset();setNotice(confirmedNotice);
+      pending.current=undefined;setUnconfirmed(false);setReport(undefined);setNotice(confirmedNotice);
       onSaved({version:move.inspectionVersionAfter,notice:confirmedNotice});
-    }catch(e){setError(e instanceof Error?e.message:'Reload or retry the exact same move.');}
-    finally{setWorking(false);busy.current=false;}
+    }catch(e){
+      if(!inspectionMoveScopeMatches(command,activeScope.current)||getActiveTenantId()!==tenantId)return;
+      if(e instanceof MoveRequestError&&[400,409].includes(e.status)){
+        pending.current=undefined;setUnconfirmed(false);setReport(undefined);
+        setNotice('The request was rejected or the schedule changed. Rechecking the current schedule and move history before another draft. This does not establish whether an earlier move was recorded.');
+        setRev(n=>n+1);
+      }else setError(e instanceof Error?e.message:'Reload or retry the exact same move.');
+    }finally{setWorking(false);busy.current=false;}
+  }
+  async function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(!canWrite||!report?.current.canMove||busy.current||unconfirmed||pending.current||!moveReview.current?.checked)return;
+    const f=new FormData(e.currentTarget);
+    const command=makePendingInspectionMove({tenantId,projectId,inspectionId},report.current,String(f.get('next')??''),String(f.get('reason')??''),crypto.randomUUID());
+    if(!command){setError('Choose a different valid internal date and enter the reason before recording.');return;}
+    pending.current=command;
+    await submitPending(command);
   }
   const canCarryDate=canWrite&&report?.current.canMove&&capacity?.scope.inspectionVersion===report.current.version
     &&capacity.scope.permitVersion===report.current.permitVersion&&capacity.currentDate===report.current.date;
@@ -189,18 +205,29 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     if(moveReview.current)moveReview.current.checked=false;
   }
   function carryDate(day:string){
-    if(working||checking||getActiveTenantId()!==tenantId||!carryDates.includes(day)||!moveDate.current)return;
+    if(working||checking||unconfirmed||getActiveTenantId()!==tenantId||!carryDates.includes(day)||!moveDate.current)return;
     moveDate.current.value=day;
     clearMoveReview();
     moveDate.current.focus();
   }
+  const quickDates=report?inspectionDateShortcuts(report.current.date):null;
+  function chooseDate(day:string){
+    if(working||checking||unconfirmed||getActiveTenantId()!==tenantId||!moveDate.current)return;
+    moveDate.current.value=day;clearMoveReview();moveDate.current.focus();
+  }
+  function chooseReason(reason:string){
+    if(working||unconfirmed||getActiveTenantId()!==tenantId||!moveReason.current)return;
+    const next=inspectionReasonShortcut(moveReason.current.value,reason);
+    if(next!==moveReason.current.value){moveReason.current.value=next;clearMoveReview();}
+    moveReason.current.focus();
+  }
   return <details open={opened} style={{...cardStyle,padding:space.sm,overflowWrap:'anywhere'}} onToggle={e=>{
-    const next=e.currentTarget.open;setOpened(next);
+    const next=e.currentTarget.open;if(!next&&(working||unconfirmed)){e.currentTarget.open=true;setOpened(true);return;}setOpened(next);
     if(!next){setNotice('');onClose();}
   }}>
     <summary>Internal inspection schedule and move history</summary>
     <p>Move the job’s internal planning date. This does not book, cancel, or confirm an authority visit.</p>
-    <button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>setRev(n=>n+1)}>Reload inspection schedule</button>
+    <button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>{pending.current=undefined;setUnconfirmed(false);setReport(undefined);setNotice('');setRev(n=>n+1);}}>Reload inspection schedule</button>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {opened&&!error&&!report&&<p>Checking the exact current date and prior authority record…</p>}
     {report&&<>
@@ -209,12 +236,28 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
         {' '}{report.current.authorityRecord.date} · {report.current.authorityRecord.reference} · {report.current.authorityRecord.outcome.replaceAll('_',' ')}.</p>
         :<p>No authority attempt reference is recorded on this inspection.</p>}
       {canWrite&&report.current.canMove&&<form key={report.current.version} style={{display:'grid',gap:space.sm,maxWidth:'34rem'}} onSubmit={e=>void save(e)}>
-        <label>New internal inspection date <input ref={moveDate} name="next" type="date" required onChange={clearMoveReview}/></label>
-        <label>Reason for moving the slot <textarea name="reason" required minLength={6} maxLength={750}/></label>
-        <label><input ref={moveReview} type="checkbox" required/> I reviewed the existing date and authority reference. The new date is internal only.</label>
-        <button style={buttonStyles.primary} disabled={working}>Move internal inspection slot</button>
+        <label>New internal inspection date <input ref={moveDate} name="next" type="date" required readOnly={working||unconfirmed} onChange={clearMoveReview}/></label>
+        {quickDates&&<div role="group" aria-label="Internal inspection date shortcuts" style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||checking||unconfirmed} onClick={()=>chooseDate(quickDates.nextWeekday)}>Next weekday</button>
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working||checking||unconfirmed} onClick={()=>chooseDate(quickDates.oneWeek)}>One week later</button>
+          <small>Based on the recorded internal date; holidays and actual availability still need checking.</small>
+        </div>}
+        <label>Reason for moving the slot <textarea ref={moveReason} name="reason" required minLength={6} maxLength={750} readOnly={working||unconfirmed} onChange={clearMoveReview}/></label>
+        <div role="group" aria-label="Optional move reason shortcuts" style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+          {['Crew availability','Site readiness','Weather or site conditions','Scheduling conflict'].map(reason=><button key={reason} type="button" style={{...buttonStyles.secondary,minHeight:44}}
+            disabled={working||unconfirmed} onClick={()=>chooseReason(reason)}>{reason}</button>)}
+          <small>Only fills an empty reason; your own notes stay intact.</small>
+        </div>
+        <label><input ref={moveReview} type="checkbox" required disabled={working||unconfirmed}/> I reviewed the existing date and authority reference. The new date is internal only.</label>
+        <button style={buttonStyles.primary} disabled={working||unconfirmed}>Move internal inspection slot</button>
       </form>}
-      {canWrite&&report.current.canMove&&<section aria-label="Compare internal inspection windows">
+      {unconfirmed&&pending.current&&inspectionMoveScopeMatches(pending.current,{tenantId,projectId,inspectionId})&&<section aria-label="Recover unconfirmed inspection move" style={{...cardStyle,padding:space.sm}}>
+        <p role="status">The original move is unconfirmed. Retry the same reviewed move or reload the schedule before changing it.</p>
+        <p>{pending.current.input.expectedDate} → {pending.current.input.newDate} · {pending.current.input.reason}</p>
+        <button type="button" style={{...buttonStyles.primary,minHeight:44}} disabled={working||!canWrite}
+          onClick={()=>{if(pending.current)void submitPending(pending.current);}}>Retry same inspection move</button>
+      </section>}
+      {canWrite&&report.current.canMove&&!unconfirmed&&<section aria-label="Compare internal inspection windows">
         <h4>Compare internal inspection windows</h4>
         <p>Check one or two alternatives against a named worker’s recorded crew and warranty work. Times are UTC. Nothing is held or booked, and authority availability is not checked.</p>
         {capacityError&&<p role="alert">{capacityError}</p>}
@@ -225,17 +268,17 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
           <label>First window end (UTC) <input name="end1" type="datetime-local" required/></label>
           <div role="group" aria-label="First window duration" style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
             {([30,60] as const).map(minutes=><button key={minutes} type="button" style={{...buttonStyles.secondary,minHeight:44}}
-              aria-label={'Set first window to '+minutes+' minutes'} disabled={working||checking}
+              aria-label={'Set first window to '+minutes+' minutes'} disabled={working||checking||unconfirmed}
               onClick={event=>setWindowDuration(event.currentTarget.form,1,minutes)}>{minutes} min</button>)}
           </div>
           <label>Second window start (UTC, optional) <input name="start2" type="datetime-local"/></label>
           <label>Second window end (UTC, optional) <input name="end2" type="datetime-local"/></label>
           <div role="group" aria-label="Second window duration" style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
             {([30,60] as const).map(minutes=><button key={minutes} type="button" style={{...buttonStyles.secondary,minHeight:44}}
-              aria-label={'Set second window to '+minutes+' minutes'} disabled={working||checking}
+              aria-label={'Set second window to '+minutes+' minutes'} disabled={working||checking||unconfirmed}
               onClick={event=>setWindowDuration(event.currentTarget.form,2,minutes)}>{minutes} min</button>)}
           </div>
-          <button style={buttonStyles.secondary} disabled={checking||working}>{checking?'Checking recorded work…':'Compare windows'}</button>
+          <button style={buttonStyles.secondary} disabled={checking||working||unconfirmed}>{checking?'Checking recorded work…':'Compare windows'}</button>
         </form>}
         {capacity&&<div role="status"><p>Checked at {capacity.checkedAt}. No hold or authority booking. Compare again before using any result.</p>
           <ol>{capacity.windows.map(w=><li key={w.startsAt+':'+w.endsAt}>{w.startsAt} to {w.endsAt} · {w.status==='overlap'?
@@ -243,7 +286,7 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
             {w.status==='overlap'&&w.unknown?' (some other assignment times could not be verified)':''}</li>)}</ol></div>}
         {!!carryDates.length&&<div style={{display:'grid',gap:space.sm}}>
           <small>Copy only a checked date into the internal move draft. This does not assign the worker, reserve the window, or move the slot.</small>
-          {carryDates.map(day=><button key={day} type="button" style={buttonStyles.secondary} disabled={working||checking} onClick={()=>carryDate(day)}>
+          {carryDates.map(day=><button key={day} type="button" style={buttonStyles.secondary} disabled={working||checking||unconfirmed} onClick={()=>carryDate(day)}>
             Use {dateLabel.format(new Date(day+'T00:00:00Z'))} in move draft
           </button>)}
         </div>}

@@ -137,7 +137,19 @@ test('Phase 36 library, favorites, provenance, tenant isolation, approval, and e
   assert.equal(submitted.statusCode, 200, submitted.body);
   const approved = await app.inject({ method: 'POST', url: `/v1/modules/ninjamation/scripts/${catalogScriptId}/approve`, headers: headers(ownerA), payload: { expectedVersion: submitted.json().script.version, note: 'Fixture reviewed' } });
   assert.equal(approved.statusCode, 200, approved.body);
-  const download = await app.inject({ method: 'POST', url: `/v1/modules/ninjamation/product/scripts/${catalogScriptId}/download`, headers: headers(ownerA), payload: {} });
+  const hashReviewed=detail.json().script.contentSha256;
+  const receipts=async()=>Number((await db.execute(sql`SELECT count(*)::int AS n FROM ninjamation_downloads WHERE tenant_id=${ownerA.currentTenantId} AND script_id=${catalogScriptId}`)).rows[0].n);
+  const before=await receipts();
+  for(const payload of [{expectedVersion:1,expectedSha256:hashReviewed},{expectedVersion:2,expectedSha256:'0'.repeat(64)}]){
+    const stale=await app.inject({method:'POST',url:`/v1/modules/ninjamation/product/scripts/${catalogScriptId}/download`,headers:headers(ownerA),payload});
+    assert.equal(stale.statusCode,409,stale.body);
+    assert.equal(stale.headers['x-ninjamation-content-sha256'],undefined);
+  }
+  const malformed=await app.inject({method:'POST',url:`/v1/modules/ninjamation/product/scripts/${catalogScriptId}/download`,headers:headers(ownerA),payload:{expectedVersion:2}});
+  assert.equal(malformed.statusCode,400,malformed.body);
+  assert.equal(await receipts(),before);
+  const download = await app.inject({ method: 'POST', url: `/v1/modules/ninjamation/product/scripts/${catalogScriptId}/download`, headers: headers(ownerA), payload: {expectedVersion:2,expectedSha256:hashReviewed} });
+  assert.equal(await receipts(),before+1);
   assert.equal(download.statusCode, 200, download.body);
   const hash = createHash('sha256').update(download.rawPayload).digest('hex');
   assert.equal(hash, download.headers['x-ninjamation-content-sha256']);

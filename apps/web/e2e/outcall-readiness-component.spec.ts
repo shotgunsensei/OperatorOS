@@ -33,7 +33,7 @@ test.beforeAll(async () => {
   stylesheet = result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
 });
 
-async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean } = {}) {
+async function mount(page: Page, view: string, configured = true, ready = true, initialFailure = false, overrides: { accepted?: boolean; verified?: boolean; profile?: boolean; multipleProfiles?:boolean } = {}) {
   // Loopback is a secure context for the real Web Crypto request identity.
   // Fulfill locally so no server, external hostname or account is contacted.
   await page.unroute('http://localhost:55499/**');
@@ -42,17 +42,26 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
   await page.evaluate(({ view, configured, ready, initialFailure, overrides }) => {
     const fixture = window as any;
     fixture.fixtureView = view; fixture.navigation = []; fixture.scheduleKeys = []; fixture.reads = 0;
-    fixture.failSchedule = false; fixture.failLoad = initialFailure;
+    fixture.failSchedule = false; fixture.failLoad = initialFailure; fixture.scheduleProfiles=[];fixture.verificationRequests=[];fixture.badReceipt=false;
     fixture.cancelWrites = []; fixture.callReads = []; fixture.cancelResponseLost = false; fixture.recordMismatch = false;
     fixture.workspace = {
       settings: { disclaimerAcceptedAt: overrides.accepted === false ? null : new Date().toISOString(), phoneVerifiedAt: (overrides.verified ?? view !== 'verification') ? new Date().toISOString() : null, phoneMasked: '+1••••4321' },
-      profiles: overrides.profile === false ? [] : [{ id: 'profile-1', name: 'Neutral callback', language: 'en-US' }], triggers: [], usage: [],
+      profiles: overrides.profile === false ? [] : [{ id: 'profile-1', name: 'Neutral callback', language: 'en-US' },...(overrides.multipleProfiles?[{id:'profile-2',name:'Second callback',language:'en-US'}]:[])], triggers: [], usage: [],
       calls: Array.from({ length: 6 }, (_, i) => ({ id: `call-${i}`, destinationMasked: '+1••••4321', status: 'scheduled', scheduledAt: new Date().toISOString() })),
       callsHasMore: true, provider: { name: configured ? 'twilio' : 'disabled', configured, ready, reason: null }, safety: {},
     };
     fixture.outcallApi = {
       workspace: async () => { fixture.reads++; if (fixture.failLoad) throw new Error('Temporary workspace failure'); return structuredClone(fixture.workspace); },
-      schedule: async (payload: any) => { fixture.scheduleKeys.push(payload.idempotencyKey); if (fixture.failSchedule && fixture.scheduleKeys.length === 1) throw fixture.failSchedule === 'validation' ? { status: 400, error: 'Choose a future time' } : new Error('Response lost'); return { call: { id: 'scheduled-once' }, replayed: fixture.scheduleKeys.length > 1 }; },
+      schedule: async (payload: any) => { fixture.scheduleKeys.push(payload.idempotencyKey);fixture.scheduleProfiles.push(payload.profileId); if (fixture.failSchedule && fixture.scheduleKeys.length === 1) throw fixture.failSchedule === 'validation' ? { status: 400, error: 'Choose a future time' } : new Error('Response lost'); return { call: { id: 'scheduled-once' }, replayed: fixture.scheduleKeys.length > 1 }; },
+      startPhoneVerification: async(phone:string)=>{
+        fixture.verificationRequests.push({phone,stage:'start'});
+        return {started:true,phoneMasked:fixture.badReceipt?'+15••••9999':phone.slice(0,3)+'••••'+phone.slice(-4)};
+      },
+      confirmPhoneVerification: async(phone:string,code:string)=>{
+        fixture.verificationRequests.push({phone,code,stage:'confirm'});
+        if(!fixture.badReceipt){fixture.workspace.settings.phoneVerifiedAt=new Date().toISOString();fixture.workspace.settings.phoneMasked=phone.slice(0,3)+'••••'+phone.slice(-4);}
+        return {verified:!fixture.badReceipt,phoneMasked:phone.slice(0,3)+'••••'+phone.slice(-4)};
+      },
       cancel: async (id: string) => {
         fixture.canceled = id; fixture.cancelWrites.push(id);
         if (fixture.cancelConflict) throw { status: 409, error: 'Only a pending call can be canceled' };
@@ -231,4 +240,47 @@ test('390px business reminder sample revokes stale wording without a send or sch
   expect(await page.evaluate(()=>({scheduled:(window as any).scheduleKeys,canceled:(window as any).cancelWrites}))).toEqual({scheduled:[],canceled:[]});
   expect(network).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px callback choice is explicit and a lost reply cannot switch profile',async({page})=>{
+  await page.setViewportSize({width:390,height:844});await page.clock.install();
+  await mount(page,'schedules',true,true,false,{multipleProfiles:true});
+  const select=page.getByLabel('Rescue profile for callback');
+  const submit=page.getByTestId('button-outcall-schedule');
+  await expect(submit).toBeDisabled();
+  await select.selectOption('profile-2');
+  await page.evaluate(()=>{(window as any).failSchedule=true;});
+  await submit.click();
+  await expect(submit).toContainText('Retry same call request');
+  await expect(select).toBeDisabled();
+  await page.evaluate(()=>{(window as any).workspace.profiles=[{id:'profile-1',name:'Neutral callback'}];});
+  await page.clock.runFor(16000);
+  await expect(select).toHaveValue('profile-2');
+  await submit.click();
+  await expect(page.getByText('Durable call request scheduled.')).toBeVisible();
+  const trace=await page.evaluate(()=>({ids:(window as any).scheduleProfiles,keys:(window as any).scheduleKeys}));
+  expect(trace.ids).toEqual(['profile-2','profile-2']);expect(trace.keys[0]).toBe(trace.keys[1]);
+  await expect(submit).toBeDisabled();
+});
+test('390px verification binds to the normalized requested mobile and exact receipt',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'verification');
+  const phone=page.getByTestId('input-outcall-phone'),start=page.getByTestId('button-outcall-start-verification');
+  await phone.fill('1234');await expect(start).toBeDisabled();
+  await phone.fill('+1 (555) 123-4567');
+  await page.evaluate(()=>{(window as any).badReceipt=true;});
+  await start.click();await expect(page.getByText('The verification request could not be confirmed. No delivery is confirmed.')).toBeVisible();
+  await page.evaluate(()=>{(window as any).badReceipt=false;});
+  await start.click();await expect(phone).toBeDisabled();
+  const confirm=page.getByTestId('button-outcall-confirm-verification'),code=page.getByTestId('input-outcall-verification-code');
+  await code.fill('x');await expect(confirm).toBeDisabled();
+  await code.fill('123456');await page.evaluate(()=>{(window as any).badReceipt=true;});
+  await confirm.click();await expect(page.getByText('Phone ownership verification could not be confirmed.')).toBeVisible();
+  await page.getByRole('button',{name:'Change number or request again'}).click();
+  await expect(phone).toBeEnabled();await phone.fill('+1 (555) 123-9876');
+  await page.evaluate(()=>{(window as any).badReceipt=false;});
+  await start.click();await code.fill('654321');await confirm.click();
+  await expect(page.getByText('Phone ownership verified.')).toBeVisible();
+  const trace=await page.evaluate(()=>(window as any).verificationRequests);
+  expect(trace.at(-1)).toEqual({phone:'+15551239876',code:'654321',stage:'confirm'});
 });

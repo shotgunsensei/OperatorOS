@@ -44,7 +44,8 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await page.addScriptTag({content:code.outputFiles[0].text});
   await page.getByLabel('Prep lane').selectOption(station+':hot');
   const queue=page.getByRole('region',{name:'Hot prep queue'});
-  await expect(queue.getByText(/Old bowl/)).toBeVisible();
+  const oldTicket=queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 123456',exact:true})});
+  await expect(oldTicket.getByText(/Old bowl/)).toBeVisible();
   await context.setOffline(true);
   await expect(queue.getByText(/Prep queue paused offline/)).toBeVisible();
   await expect(queue.getByText(/Old bowl/)).toHaveCount(0);
@@ -56,7 +57,8 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
     await expect(queue.getByRole('button',{name:'Mark ready'})).toHaveCount(0);
     expect(writes).toEqual([]);
   }finally{unlock();}
-  await expect(queue.getByText(/Fresh bowl/)).toBeVisible();
+  const freshTicket=queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 654321',exact:true})});
+  await expect(freshTicket.getByText(/Fresh bowl/)).toBeVisible();
   await queue.getByRole('button',{name:'Mark ready'}).click();
   await expect(queue.getByRole('alert')).toContainText('Retry the original action');
   await expect(queue.getByText('Ticket marked ready.')).toHaveCount(0);
@@ -412,4 +414,55 @@ for(const scenario of ['lost','conflicting','unchanged','find'])test('390px prep
    await expect(form.getByLabel('Assigned prep staff')).toHaveValue('worker-abc123');
  }
  expect(commands).toHaveLength(scenario==='unchanged'?2:1);expect(reads).toBe(scenario==='find'?1:2);
+});
+
+test('390px prep tally groups only plain lines and focuses the exact special ticket',async({page,context})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41998',tenant='synthetic-prep-tally';
+  const stations='/api/modules/food-truck-ops/register/stations/',lanePath=stations+'station/kitchen/hot';
+  const writes:string[]=[];
+  const ticket=(drawerId:string,orderId:string,lines:unknown[])=>({drawerId,orderId,queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:1,lines});
+  const line=(name:string,variantName:string,quantity:number,allergyNotes='',modifiers:string[]=[])=>({name,variantName,quantity,allergyNotes,modifiers});
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import {createRoot} from 'react-dom/client';
+    import Kitchen from './src/components/industry/FoodTruckKitchen';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Kitchen tenant={${JSON.stringify(tenant)}} canManage={false}/>);
+  `},bundle:true,write:false,outfile:'food-kitchen-tally.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  await page.route('**/*',async route=>{
+    const r=route.request(),url=new URL(r.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(r.headers()['x-tenant-id']).toBe(tenant);
+    if(r.method()!=='GET'){writes.push(r.method());return route.abort();}
+    if(url.pathname===stations+'kitchen')return route.fulfill({json:{lanes:[{stationId:'station',label:'Downtown truck',lane:'hot'}],nextCursor:null}});
+    if(url.pathname!==lanePath)return route.abort();
+    return route.fulfill({json:{tickets:[
+      ticket('drawer-a','order-111111',[line('Bowl','Regular',2),line('Bowl','Large',1),line('Bowl','Regular',1,'Sesame note')]),
+      ticket('drawer-b','other-111111',[line('Bowl','Regular',3),line('Bowl','Regular',2,'',['No onions'])]),
+    ],next:{drawerId:'drawer-b',orderId:'other-111111'}}});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
+  await page.getByLabel('Prep lane').selectOption('station:hot');
+  const queue=page.getByRole('region',{name:'Hot prep queue'});
+  await queue.getByText('Prep tally for this page',{exact:true}).click();
+  const tally=queue.getByRole('region',{name:'Plain prep quantities'});
+  await expect(tally).toContainText('5 × Bowl · Regular');
+  await expect(tally).toContainText('1 × Bowl · Large');
+  await expect(tally).not.toContainText('No onions');
+  await expect(queue.getByText('More tickets exist.',{exact:false})).toBeVisible();
+  const headings=queue.getByRole('heading',{name:'Ticket 111111'});
+  await expect(headings).toHaveCount(2);
+  await queue.getByRole('button',{name:/Ticket 111111 · position 2/}).click();
+  await expect(headings.nth(1)).toBeFocused();
+  await expect(queue.getByText('Sesame note',{exact:false})).toBeVisible();
+  await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
+  await expect(queue.getByText('Prep tally for this page')).toHaveCount(0);
+  await queue.getByRole('button',{name:'Show tickets with allergy notes'}).click();
+  await expect(queue.getByText('Prep tally for this page')).toBeVisible();
+  await context.setOffline(true);
+  await expect(queue.getByText('Prep tally for this page')).toHaveCount(0);
+  expect(writes).toEqual([]);
 });

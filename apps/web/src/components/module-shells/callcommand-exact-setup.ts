@@ -1,0 +1,97 @@
+type Row=Record<string,any>;
+export type SetupSelection={tenant:string;phone:string;profileId:string;flowId:string;monthlyAmountCents:number;idempotencyKey:string};
+const states=new Set(['selected','awaiting_payment','provisioning','attention','ready']);
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const text=(v:unknown):v is string=>typeof v==='string'&&!!v.trim();
+const cents=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:typeof v==='string'&&/^\d+$/.test(v)&&Number.isSafeInteger(Number(v))?Number(v):null;
+const stamp=(v:unknown)=>typeof v==='string'&&Number.isFinite(Date.parse(v));
+export function exactSetupOrder(order:Row|null|undefined,tenant:string,id?:string,selection?:SetupSelection):boolean{
+ if(!order||order.tenantId!==tenant||!text(order.id)||!uuid.test(order.id)||(id!==undefined&&order.id!==id)||
+   !text(order.phone)||!/^\+1[2-9]\d{9}$/.test(order.phone)||!text(order.profileId)||!text(order.flowId)||
+   !text(order.idempotencyKey)||cents(order.monthlyAmountCents)===null||!states.has(order.status)||
+   ((order.status==='ready'||order.status==='attention')&&!text(order.channelId)))return false;
+ return !selection||(selection.tenant===tenant&&selection.phone===order.phone&&selection.profileId===order.profileId&&selection.flowId===order.flowId&&
+   selection.monthlyAmountCents===cents(order.monthlyAmountCents)&&selection.idempotencyKey===order.idempotencyKey);
+}
+export function exactContinuedOrder(before:Row,result:Row,after:Row|null|undefined,tenant:string):boolean{
+ if(!exactSetupOrder(before,tenant)||!exactSetupOrder(after,tenant,before.id,{
+  tenant,phone:before.phone,profileId:before.profileId,flowId:before.flowId,monthlyAmountCents:cents(before.monthlyAmountCents)!,idempotencyKey:before.idempotencyKey,
+ })||!after||!result||!states.has(result.state)||result.state==='selected'||after.status!==result.state||
+   (before.channelId&&after.channelId!==before.channelId)||(result.channelId??null)!==(after.channelId??null))return false;
+ return result.checkoutUrl==null||result.checkoutUrl===''||(result.state==='awaiting_payment'&&typeof result.checkoutUrl==='string'&&result.checkoutUrl.startsWith('https://'));
+}
+export function setupActivationFacts(order:Row|null|undefined,channel:Row|null|undefined,realtimeConfigured:boolean,now=Date.now()){
+ const exactChannel=!!order&&!!channel&&text(order.channelId)&&channel.id===order.channelId&&channel.dialNumber===order.phone&&(channel.phoneE164===undefined||channel.phoneE164===order.phone);
+ const assignmentMatches=exactChannel&&channel?.profileId===order?.profileId&&channel?.activeFlowId===order?.flowId;
+ const profileReady=assignmentMatches&&channel?.profileReady===true;
+ const workflowReady=assignmentMatches&&channel?.workflowReady===true;
+ const providerReady=exactChannel&&channel?.providerReady===true&&channel?.providerNumberStatus==='active'&&stamp(channel?.providerVerifiedAt);
+ const routingReady=exactChannel&&text(channel?.routingMode)&&channel?.routingMode!=='msp'&&channel?.healthStatus==='healthy'&&stamp(channel?.healthCheckedAt)&&
+   channel?.lifecycleState==='ACTIVE'&&channel?.status!=='archived';
+ const billingReady=exactChannel&&(['included','active'].includes(channel?.billingStatus)||
+   (channel?.billingStatus==='grace_period'&&stamp(channel?.billingGraceExpiresAt)&&Date.parse(channel?.billingGraceExpiresAt)>now));
+ const canRepair=assignmentMatches&&text(channel?.routingMode)&&channel?.routingMode!=='msp'&&channel?.status!=='archived'&&channel?.lifecycleState!=='RELEASED';
+ return {exactChannel,assignmentMatches,profileReady,workflowReady,providerReady,routingReady,billingReady,canRepair,
+   canActivate:exactChannel&&profileReady&&workflowReady&&providerReady&&routingReady&&billingReady&&realtimeConfigured};
+}
+export function exactActivationReceipt(result:Row|null|undefined,channelId:string):boolean{
+ return !!result&&result.activationChannelId===channelId&&result.runtime?.realtimeEnabled===true;
+}
+export function readSavedSetup(result:Row|null|undefined,tenant:string,expected?:Row):Row|null{
+ if(!tenant||!result||!Object.hasOwn(result,'order'))throw new Error('Saved setup could not be verified.');
+ if(expected){
+  if(!exactSetupOrder(result.order,tenant,expected.id,{
+   tenant,phone:expected.phone,profileId:expected.profileId,flowId:expected.flowId,monthlyAmountCents:Number(expected.monthlyAmountCents),idempotencyKey:expected.idempotencyKey,
+  }))throw new Error('The exact saved setup could not be verified.');
+ }else if(result.order!==null&&!exactSetupOrder(result.order,tenant))throw new Error('Saved setup could not be verified.');
+ return result.order;
+}
+export function voiceReadiness(commercial:Row|null|undefined):'ready'|'unconfigured'|'unverified'{
+ const state=commercial?.readiness?.realtimeConfigured;
+ return state===true?'ready':state===false?'unconfigured':'unverified';
+}
+
+type CommercialNumberSearch={country:string;numberType:string;areaCode?:string;locality?:string;region?:string;postalCode?:string;contains?:string};
+function commercialSearchScope(search:CommercialNumberSearch,tenant:string|null){
+ if(!tenant||search.country!=='US'||!['local','toll_free'].includes(search.numberType))return null;
+ return JSON.stringify([tenant,search.country,search.numberType,search.areaCode??'',search.locality??'',search.region??'',search.postalCode??'',search.contains??'']);
+}
+function validCommercialNumber(item:Row,search:CommercialNumberSearch){
+ const phone=item?.phoneE164;
+ return typeof phone==='string'&&/^\+1[2-9]\d{9}$/.test(phone)&&
+   item.isoCountry==='US'&&item.numberType===search.numberType&&item.capabilities?.voice===true&&
+   (item.phone===undefined||item.phone===phone)&&(item.number===undefined||item.number===phone)&&
+   (search.numberType!=='local'||!search.areaCode||phone.slice(2,5)===search.areaCode);
+}
+export function commercialNumberOffers(result:Row,search:CommercialNumberSearch,tenant:string|null,requestKey:string):Row[]{
+ const scope=commercialSearchScope(search,tenant);
+ const invalid=()=>new Error('CallCommand could not verify the numbers for this organization and search. Search again. No number was purchased.');
+ if(!scope||!requestKey||!Array.isArray(result?.numbers)||result.numbers.length>50)throw invalid();
+ const seen=new Set<string>();
+ return result.numbers.map((item:Row)=>{
+  if(!validCommercialNumber(item,search)||seen.has(item.phoneE164))throw invalid();
+  seen.add(item.phoneE164);
+  return {...item,offerScope:scope,offerPhone:item.phoneE164,uiIdempotencyKey:'commercial-number:'+requestKey+':'+item.phoneE164};
+ });
+}
+export function commercialOfferCurrent(item:Row,search:CommercialNumberSearch,tenant:string|null):boolean{
+ const scope=commercialSearchScope(search,tenant);
+ return !!scope&&item?.offerScope===scope&&item.offerPhone===item.phoneE164&&validCommercialNumber(item,search)&&
+   typeof item.uiIdempotencyKey==='string'&&item.uiIdempotencyKey.endsWith(':'+item.phoneE164);
+}
+
+
+export function numberSearchMessage(error:unknown):string{
+ const detail=error as Row|undefined;
+ if(['CALLCOMMAND_TENANT_TELEPHONY_CONNECTION_REQUIRED','CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE',
+     'CALLCOMMAND_TENANT_TELEPHONY_CREDENTIAL_MISSING','CALLCOMMAND_TENANT_TELEPHONY_CREDENTIAL_INVALID',
+     'PROVIDER_SEARCH_AUTH_REQUIRED'].includes(detail?.code)){
+  return 'OperatorOS support needs to check the Twilio connection before you can search for numbers. Your receptionist settings are saved.';
+ }
+ if(detail?.code==='PROVIDER_SEARCH_RATE_LIMITED'||detail?.status===429)return 'Number search has too many requests right now. Wait a moment, then search again. No number was purchased.';
+ if(detail?.code==='PROVIDER_SEARCH_FILTER_REJECTED'||detail?.code==='INVALID_INPUT')return 'The number inventory did not accept this search. Try fewer filters, or search all US numbers. If it keeps failing, contact OperatorOS support. No number was purchased.';
+ if(detail?.status===401||detail?.status===403)return 'Sign in again with an organization administrator account to search for numbers.';
+ if(detail?.status===503)return 'Number search is temporarily unavailable. Try again later. No number was purchased.';
+ return error instanceof Error&&(error.message.startsWith('CallCommand could not verify')||error.message.startsWith('The organization changed'))?error.message
+  :'Number search could not be completed. Try again. If it keeps failing, contact OperatorOS support. No number was purchased.';
+}

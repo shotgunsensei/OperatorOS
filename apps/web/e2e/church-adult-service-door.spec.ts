@@ -14,7 +14,8 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   const service={id:'service',version:1,date:'2027-12-05',time:'09:00',status:'planned'};
   const desk={id:'door',version:1,capacity:1,status:'open',capturedServiceVersion:1};
   const linked=[{rosterId:'roster',accountId:'account',name:'Synthetic verified adult'},
-    {rosterId:'second',accountId:'second-account',name:'Second linked adult'}];
+    {rosterId:'second',accountId:'second-account',name:'Second linked adult'},
+    {rosterId:'duplicate',accountId:'duplicate-account',name:'Synthetic verified adult'}];
   const inside:Array<{id:string;version:number;rosterId:string;title:string}>=[];
   const receipts:Array<{id:string;action:string;resultVersion:number;rosterId:string|null;presenceId:string|null;at:string}>=[];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -76,8 +77,11 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await page.getByRole('button',{name:'Clear linked adult search',exact:true}).click();
   await expect(findArrival).toBeFocused();
   expect(commands).toHaveLength(0);
-  await roster.selectOption('roster');
-  await page.getByRole('button',{name:'Review adult arrival',exact:true}).click();
+  await findArrival.fill('Synthetic verified adult');await findArrival.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('More than one adult matches');
+  await expect(roster).toBeFocused();expect(commands).toHaveLength(0);
+  await findArrival.fill('roster');await findArrival.press('Enter');
+  expect(commands).toHaveLength(0);
   const arrival=page.getByRole('button',{name:'Record adult arrival',exact:true});
   await expect(arrival).toBeDisabled();
   await page.getByRole('checkbox',{name:'I verified this exact roster member is an adult and physically present for this service.',exact:true}).check();
@@ -87,6 +91,9 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await expect(page.getByText('0 of 1 adults inside',{exact:true})).toBeVisible();
   await arrival.click();
   await expect(page.getByText('1 of 1 adults inside',{exact:true})).toBeVisible();
+  await expect(findArrival).toHaveValue('');await expect(findArrival).toBeFocused();
+  await findArrival.fill('second');await findArrival.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('headcount cap');expect(commands).toHaveLength(2);
   await roster.selectOption('second');
   await expect(page.getByRole('button',{name:'Review adult arrival',exact:true})).toBeDisabled();
   const findDeparture=page.getByRole('searchbox',{name:'Find an adult inside for departure'});

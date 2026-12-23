@@ -76,7 +76,7 @@ test('workspace admission fails closed rather than rendering operational or lega
   expect(paths).toEqual(['/access']);
 });
 
-test('a lost submit response retries the same resident report reference and recovers one receipt',async({page,context})=>{
+for(const mismatch of ['lost response','wrong receipt'])test('a '+mismatch+' retries the same resident report reference and recovers one receipt',async({page,context})=>{
   let first:{path:string;body:unknown}|null=null;
   let captured=0;
   await installBundle(context,({path,method,body,headers})=>{
@@ -84,7 +84,7 @@ test('a lost submit response retries the same resident report reference and reco
     if(path==='/access')return {status:200,body:{portalOnly:true,canReview:false}};
     if(path==='/mine')return {status:200,body:{units:[unit],reports:[]}};
     if(method!=='PUT')return {status:404};
-    if(!first){first={path,body};captured++;return {status:200,abort:true};}
+    if(!first){first={path,body};captured++;return mismatch==='lost response'?{status:200,abort:true}:{status:200,body:{id:randomUUID(),status:'received',version:1,update:'Unrelated private update'}};}
     expect({path,body}).toEqual(first);
     return {status:200,body:{id:path.slice(1),status:'received',version:1,update:null}};
   },'entry');
@@ -95,6 +95,8 @@ test('a lost submit response retries the same resident report reference and reco
   await page.getByRole('button',{name:'Send private report'}).click();
   await expect(page.getByRole('button',{name:'Retry the same report'})).toBeVisible();
   await expect(page.getByLabel('Concern',{exact:true})).toBeDisabled();
+  await expect(page.getByLabel('Concern',{exact:true})).toHaveValue(description);
+  await expect(page.getByText('Unrelated private update')).toHaveCount(0);
   await page.getByRole('button',{name:'Retry the same report'}).click();
   await expect(page.getByText(/Private report received/)).toBeVisible();
   await expect(page.getByRole('region',{name:'Your report receipts'}).locator('li')).toHaveCount(1);
@@ -189,7 +191,7 @@ test('reviewer portal clears board-only evidence after the server revokes the de
   await expect(page.getByText(description)).toHaveCount(0);
 });
 
-test('resident retries a lost follow-up with its original key and sees just one note',async({page,context})=>{
+for(const mismatch of ['lost response','wrong receipt'])test('resident retries a '+mismatch+' follow-up with its original key and sees just one note',async({page,context})=>{
   const id=randomUUID(), note='Synthetic follow-up: still leaking after the rain.';
   const thread='/'+id+'/follow-ups';
   let first:{path:string;body:unknown}|null=null;
@@ -200,7 +202,7 @@ test('resident retries a lost follow-up with its original key and sees just one 
     if(path===thread&&method==='GET')return {status:200,body:{followups:[]}};
     if(path.startsWith(thread+'/')&&method==='PUT'){
       calls++;
-      if(!first){first={path,body};return {status:200,abort:true};}
+      if(!first){first={path,body};return mismatch==='lost response'?{status:200,abort:true}:{status:200,body:{id:randomUUID(),note:'Unrelated private note',receivedAt:'2026-12-13T00:00:00Z'}};}
       expect({path,body}).toEqual(first);
       return {status:200,body:{id:path.split('/').at(-1),note,receivedAt:'2026-12-13T00:00:00Z'}};
     }
@@ -211,6 +213,8 @@ test('resident retries a lost follow-up with its original key and sees just one 
   await page.getByLabel('Follow-up note').fill(note);
   await page.getByRole('button',{name:'Send follow-up'}).click();
   await expect(page.getByLabel('Follow-up note')).toBeDisabled();
+  await expect(page.getByText('Unrelated private note',{exact:true})).toHaveCount(0);
+  await expect(page.getByLabel('Follow-up note')).toHaveValue(note);
   const filter=page.getByLabel('Receipt status');
   await expect(filter).toBeDisabled();
   await page.getByRole('button',{name:'Retry the same follow-up'}).click();
@@ -437,4 +441,23 @@ test('390px resident filters receipt status without losing an open follow-up or 
   await expect(receipts.getByText(receivedId,{exact:false})).toBeVisible();
   await expect(draft).toHaveValue('Written but not submitted');
   expect(requests).toEqual(['GET /access','GET /mine','GET /'+openId+'/follow-ups']);
+});
+
+test('390px mismatched assigned review never renders unrelated evidence or requests its thread',async({page,context})=>{
+  const id=randomUUID(),wrongId=randomUUID();let threadReads=0;
+  await installBundle(context,({path})=>{
+    if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true,followups:true}};
+    if(path==='/mine')return {status:200,body:{units:[],reports:[]}};
+    if(path==='/assigned')return {status:200,body:{assigned:[{id,status:'under_review',version:2,update:'Open'}]}};
+    if(path==='/'+id+'/review')return {status:200,body:{id:wrongId,status:'under_review',version:2,update:'Unrelated update',description:'Unrelated report',internalNote:'Unrelated board note'}};
+    if(path.includes('/follow-ups'))threadReads++;
+    return {status:404};
+  });
+  await page.setViewportSize({width:390,height:844});await openFixture(page);
+  await page.getByRole('button',{name:'Assigned reviews'}).click();
+  await page.getByRole('button',{name:new RegExp(id)}).click();
+  await expect(page.getByRole('alert')).toContainText('did not match the selected review');
+  await expect(page.getByText('Unrelated report',{exact:true})).toHaveCount(0);
+  await expect(page.getByLabel('Board-only note')).toHaveCount(0);
+  expect(threadReads).toBe(0);
 });

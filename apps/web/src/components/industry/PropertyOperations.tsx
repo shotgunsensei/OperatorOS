@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
@@ -9,6 +9,7 @@ import PropertyHandoff from './PropertyHandoff';
 import {PropertyScheduledHandoff} from './PropertyScheduledHandoff';
 import {getActiveTenantId} from '@/lib/auth';
 import { useIndustryRecords } from './useIndustryRecords';
+import {activeIssueUnit,issueStarter,issueDueDay,matchesWorkQueue} from './hoa-issue-quick-picks';
 
 const panel:CSSProperties = {...cardStyle,padding:space.md,display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
 const split:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,19rem),1fr))'};
@@ -16,6 +17,7 @@ const cluster:CSSProperties = {display:'flex',gap:space.sm,alignItems:'center',f
 const field:CSSProperties={display:'grid',gap:4};
 const priorities={urgent:'Urgent',standard:'Standard',planned:'Planned'} as const;
 const categories={plumbing:'Plumbing',electrical:'Electrical',exterior:'Exterior',grounds:'Grounds',common_area:'Common area',other:'Other'} as const;
+const issueStarters=[['Water leak','plumbing'],['Power or lighting','electrical'],['Exterior damage','exterior'],['Grounds or landscaping','grounds'],['Common area repair','common_area'],['Other issue','other']] as const;
 const phases:Record<string,string>={reported:'Needs assignment',assigned:'Needs scheduling',scheduled:'Scheduled',awaiting_acceptance:'Ready for review',accepted:'Accepted'};
 const modes=['Work orders','Visit agenda','Units','Accepted history','Successor handoff'] as const;
 type Mode=typeof modes[number];
@@ -78,6 +80,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     if(acceptedFocus&&mode==='Accepted history')document.getElementById('property-accepted-work-'+acceptedFocus)?.focus();
   },[acceptedFocus,mode]);
   const units=ops.records.filter(r=>r.kind==='unit');
+  const activeUnits=units.filter(r=>activeIssueUnit(r,tenantId));
   const requests=ops.records.filter(r=>r.kind==='maintenance');
   const today=localDay(new Date());
   const unitLabel=(id:unknown)=>{
@@ -88,9 +91,10 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   const history=requests.filter(r=>r.status==='accepted');
   const isDue=(r:typeof requests[number])=>typeof r.data.dueDate==='string'&&r.data.dueDate<=today;
   const dueCount=open.filter(isDue).length;
+  const urgentCount=open.filter(r=>r.data.priority==='urgent').length;
   const searchTerms=workSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const filtered=open.filter(r=>(unitFilter==='all'||r.data.unitId===unitFilter)
-    && (filter==='all'||(filter==='due'?isDue(r):r.status===filter))
+    && matchesWorkQueue(filter,r.status,r.data.priority,isDue(r))
     && searchTerms.every(term=>[r.title,unitLabel(r.data.unitId),r.data.assignee,
       priorities[String(r.data.priority) as keyof typeof priorities],
       categories[String(r.data.category) as keyof typeof categories]].some(field=>String(field??'').toLocaleLowerCase().includes(term))))
@@ -114,6 +118,21 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   }
   const record=open.find(r=>r.id===selected);
   const canEdit=canWrite&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired;
+  function quickIssue(event:MouseEvent<HTMLButtonElement>,title:string,category:string){
+    if(!canEdit||getActiveTenantId()!==tenantId)return;
+    const form=event.currentTarget.form;
+    const titleField=form?.elements.namedItem('title');
+    const categoryField=form?.elements.namedItem('category');
+    if(!(titleField instanceof HTMLInputElement)||!(categoryField instanceof HTMLSelectElement))return;
+    const next=issueStarter(titleField.value,categoryField.value,categoryField.dataset.chosen==='yes',title,category);
+    titleField.value=next.title;categoryField.value=next.category;
+    categoryField.dataset.chosen='yes';
+  }
+  function quickIssueField(event:MouseEvent<HTMLButtonElement>,name:string,next:string){
+    if(!canEdit||getActiveTenantId()!==tenantId)return;
+    const field=event.currentTarget.form?.elements.namedItem(name);
+    if(field instanceof HTMLInputElement||field instanceof HTMLSelectElement)field.value=next;
+  }
   async function submit(event:FormEvent<HTMLFormElement>, action:(data:FormData)=>Promise<unknown>,reset=true) {
     event.preventDefault();
     if(!canEdit)return;
@@ -132,7 +151,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     <header style={{...panel,borderLeft:'4px solid #0f766e'}}><small>PROPERTY DESK / MAINTENANCE</small>
       <h1 id="property-operations" style={{margin:0}}>Property work orders</h1>
       <p style={{margin:0,color:semantic.textMuted}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
-      {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong></div>}
+      {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong><span>·</span><strong>{urgentCount} urgent</strong></div>}
       {!ops.loading&&!ops.error&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}}
         disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} onClick={()=>{
           if(getActiveTenantId()!==tenantId||ops.working||dueTarget||reviewTarget)return;
@@ -150,7 +169,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
       <section style={panel} id={dueQueueId} tabIndex={-1} aria-label="Maintenance due queue">
         <h2 style={{margin:0}}>Maintenance due queue</h2>
         <div style={cluster}>
-          <label style={field}>Queue view<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All open</option><option value="due">Due or overdue</option>{Object.entries(phases).filter(([k])=>k!=='accepted').map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+          <label style={field}>Queue view<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All open</option><option value="due">Due or overdue</option><option value="urgent">Urgent only</option>{Object.entries(phases).filter(([k])=>k!=='accepted').map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
           <label style={field}>Filter by unit<select value={unitFilter} onChange={e=>setUnitFilter(e.target.value)}><option value="all">All units</option>{units.map(u=><option key={u.id} value={u.id}>{unitLabel(u.id)}</option>)}</select></label>
         </div>
         {(open.length>0||workSearch)&&<div style={cluster}>
@@ -222,19 +241,40 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
             key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} unitId={record.data.unitId} workId={record.id}/>}
           <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected('')}>Close work order</button>
         </section>}
-        {canWrite&&<form style={panel} onSubmit={e=>void submit(e,form=>ops.create({kind:'maintenance',status:'reported',title:value(form,'title'),data:{
-          unitId:value(form,'unit'),category:value(form,'category'),priority:value(form,'priority'),
-          description:value(form,'summary'),dueDate:value(form,'due'),assignee:null,scheduledDate:null,resolution:null,reviewNote:null,
-        }}))}>
+        {canWrite&&<form style={panel} aria-label="Report an issue" onReset={event=>{
+          const category=event.currentTarget.elements.namedItem('category');
+          if(category instanceof HTMLSelectElement)delete category.dataset.chosen;
+        }} onSubmit={e=>void submit(e,async form=>{
+          if(getActiveTenantId()!==tenantId||!activeUnits.some(unit=>unit.id===value(form,'unit')))throw new Error('Select an active unit in this workspace.');
+          await ops.create({kind:'maintenance',status:'reported',title:value(form,'title'),data:{
+            unitId:value(form,'unit'),category:value(form,'category'),priority:value(form,'priority'),
+            description:value(form,'summary'),dueDate:value(form,'due'),assignee:null,scheduledDate:null,resolution:null,reviewNote:null,
+          }});
+        })}>
           <h2 style={{margin:0}}>Report an issue</h2>
-          <label style={field}>Linked unit<select name="unit" required defaultValue=""><option value="">Select a unit</option>{units.map(u=><option key={u.id} value={u.id}>{unitLabel(u.id)}</option>)}</select></label>
-          {!units.length&&<button type="button" onClick={()=>setMode('Units')} style={buttonStyles.secondary}>Add your first unit</button>}
+          <div role="group" aria-label="Common issue starters" style={cluster}>
+            {issueStarters.map(([title,category])=><button type="button" key={category} style={{...buttonStyles.secondary,minHeight:44}}
+              disabled={!canEdit} onClick={event=>quickIssue(event,title,category)}>{title}</button>)}
+          </div>
+          <label style={field}>Linked unit<select name="unit" required defaultValue=""><option value="">Select a unit</option>{activeUnits.map(u=><option key={u.id} value={u.id}>{unitLabel(u.id)}</option>)}</select></label>
+          {!activeUnits.length&&<button type="button" onClick={()=>setMode('Units')} style={buttonStyles.secondary}>Add your first unit</button>}
           <label style={field}>Issue title<input name="title" required minLength={2} maxLength={160}/></label>
-          <label style={field}>Category<select name="category" defaultValue="other">{Object.entries(categories).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+          <label style={field}>Category<select name="category" defaultValue="other" onChange={event=>{event.currentTarget.dataset.chosen='yes';}}>{Object.entries(categories).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
           <label style={field}>Priority<select name="priority" defaultValue="standard">{Object.entries(priorities).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+          <div role="group" aria-label="Quick priority" style={cluster}>
+            {Object.entries(priorities).map(([key,label])=><button type="button" key={key} style={{...buttonStyles.secondary,minHeight:44}}
+              disabled={!canEdit} onClick={event=>quickIssueField(event,'priority',key)}>{label}</button>)}
+          </div>
           <label style={field}>Due date<input name="due" type="date" required/></label>
+          <div role="group" aria-label="Quick deadline" style={cluster}>
+            {[[0,'Today'],[1,'Tomorrow'],[7,'In one week']].map(([offset,label])=>{
+              const date=issueDueDay(today,Number(offset));
+              return <button type="button" key={offset} style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit||!date}
+                onClick={event=>{if(date)quickIssueField(event,'due',date);}}>{label}</button>;
+            })}
+          </div>
           <label style={field}>What needs attention?<textarea name="summary" rows={3} required maxLength={2000}/></label>
-          <button disabled={!canEdit||!units.length} style={buttonStyles.primary}>Add to due queue</button>
+          <button disabled={!canEdit||!activeUnits.length} style={buttonStyles.primary}>Add to due queue</button>
         </form>}
       </div>
     </div>}

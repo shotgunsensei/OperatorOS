@@ -5,6 +5,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { ArrowRight, Check, LockKeyhole, Users, Layers3 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
+import ShadowDucksDiscovery from '@/components/ShadowDucksDiscovery';
 import { AUDIENCE_LANES, lanePath } from '@/lib/audience-lanes';
 import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import styles from './AudiencePages.module.css';
@@ -73,6 +74,9 @@ export default function AudienceHome() {
       </section>
       <section className={`${styles.container} ${styles.foundation}`} aria-label="The OperatorOS foundation">
         {[{ Icon: LockKeyhole, title: 'One sign-in', copy: 'Your own account across the apps you can use.' }, { Icon: Users, title: 'Your team, your access', copy: 'Keep each business and its permissions separate.' }, { Icon: Layers3, title: 'Start focused. Add as needed.', copy: 'Review your plan and useful add-ons in one place.' }].map(({ Icon, title, copy }) => <div key={title}><Icon size={21} aria-hidden="true" /><h3>{title}</h3><p>{copy}</p></div>)}
+      </section>
+      <section className={styles.container} aria-label="Featured Lunch Break game">
+        <ShadowDucksDiscovery surface="public-home"/>
       </section>
       <section className={`${styles.container} ${styles.homeClose}`}>
         <h2>A clearer day starts with the right tools.</h2>

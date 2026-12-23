@@ -263,7 +263,10 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(page.getByRole('button',{name:'Retry holding ticket'})).toBeVisible();
   await expect(tip).toBeDisabled();
   await page.getByRole('button',{name:'Retry holding ticket'}).click();
-  await expect(page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea.*3.66/})).toBeVisible();
+  await expect(page.getByRole('alert').filter({hasText:'Could not verify this exact held ticket.'})).toBeVisible();
+  await expect(page.getByLabel('Cash received')).toHaveCount(0);
+  await page.getByRole('button',{name:'Check original hold'}).click();
+  await expect(page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea.*2.66/})).toBeVisible();
   expect(tippedHolds).toHaveLength(2);
   expect(tippedHolds[1]).toEqual(tippedHolds[0]);
   expect(tippedHolds[0].body).toMatchObject({tipCents:50});
@@ -283,7 +286,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   expect(wire.quote).toMatchObject({taxCents:16,tipCents:50,totalCents:266});
   expect(wire.id).toBe(new URL(reopened.url()).pathname.split('/').at(-1));
   await expect(page.getByLabel('Cash received')).toBeVisible();
-  await expect(page.getByText('This ticket changed. Check the current balance before taking cash.')).toBeVisible();
+  await expect(page.getByText('This ticket changed. Check the current balance before taking cash.')).toHaveCount(0);
   await expect(page.getByText('Balance due $2.66')).toBeVisible();
   await expect(page.getByText('Original cash tip $0.50 · Original tax $0.16')).toBeVisible();
   expect(cashAttempts).toBe(priorCashAttempts);

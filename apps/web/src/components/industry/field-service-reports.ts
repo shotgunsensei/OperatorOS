@@ -25,7 +25,7 @@ export function termIncludes(term: Row, reported: string) {
   return reported >= val(term,'starts') && reported <= val(term,'expires');
 }
 
-export function churchReadiness(service: Row, records: Row[], instant: string): string {
+export function churchReadiness(service: Row, records: Row[], instant: string, reviewIssues?:ReadonlyMap<string,readonly string[]>): string {
   const scoped = records.filter(r => r.tenantId === service.tenantId);
   const slots = scoped.filter(r => r.kind === 'coverage' && r.data.serviceId === service.id).sort(order);
   const confirmed = slots.filter(r => r.status === 'confirmed').length;
@@ -33,7 +33,8 @@ export function churchReadiness(service: Row, records: Row[], instant: string): 
     'SERVICE HANDOFF | ' + service.title,
     field(service,'date') + ' at ' + field(service,'time') + ' (service local time) | ' + field(service,'location'),
     'Prepared: ' + instant + ' | Plan: ' + service.status,
-    'Role readiness: ' + (slots.length ? confirmed + '/' + slots.length + ' confirmed' : 'No roles entered; coverage unknown'),
+    'Recorded role confirmations: ' + (slots.length ? confirmed + '/' + slots.length + ' confirmed' : 'No roles entered; coverage unknown'),
+    'Current review: ' + (!reviewIssues||service.status!=='planned'?'Not evaluated in this copy':reviewIssues.size?reviewIssues.size+' assignment(s) need roster, availability or qualification review':'No issues identified in loaded records; not clearance'),
     'Service handoff: ' + field(service,'handoff'), '',
     ...slots.flatMap(slot => {
       const history = scoped.filter(r => r.kind === 'coverage_receipt' && r.data.serviceId === service.id && r.data.coverageId === slot.id)
@@ -41,6 +42,7 @@ export function churchReadiness(service: Row, records: Row[], instant: string): 
       return [
         slot.title + ' | ' + stage(slot.status) + ' | ' + (val(slot,'assignment') || 'No assignee'),
         '  Handoff: ' + field(slot,'handoff'),
+        ...(reviewIssues?.get(slot.id)??[]).map(reason=>'  Review required: '+reason),
         ...history.map(r => '  v' + r.data.version + ' | ' + r.updatedAt + ' | ' + r.data.fromStatus + ' (' + receiptPerson(r,'previous') + ') -> ' + r.data.toStatus + ' (' + receiptPerson(r,'replacement') + ')'), '',
       ];
     }),

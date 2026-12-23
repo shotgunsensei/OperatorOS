@@ -16,6 +16,14 @@ test('Phone Church coverage disables genuinely overlapping campus volunteers but
     {...base,id:'service',kind:'service',status:'planned',title:'East morning',data:{date:'2027-01-17',time:'10:00',location:'East',handoff:'',durationMinutes:'60',recurringCampusId:'east'}},
     {...base,id:'other-service',kind:'service',status:'planned',title:'Central overlapping',data:{date:'2027-01-17',time:'09:30',location:'Central',handoff:'',durationMinutes:'30',recurringCampusId:'central'}},
     {...base,id:'adjacent-service',kind:'service',status:'planned',title:'Central adjacent',data:{date:'2027-01-17',time:'10:00',location:'Central',handoff:'',durationMinutes:'30',recurringCampusId:'central'}},
+    {...base,id:'conflicted-service',kind:'service',status:'planned',title:'East confirmed overlap',data:{date:'2027-01-17',time:'10:15',location:'East',handoff:'',durationMinutes:'30',recurringCampusId:'east'}},
+    {...base,id:'qualified-service',kind:'service',status:'planned',title:'East qualification review',data:{date:'2027-01-18',time:'10:00',location:'East',handoff:'',durationMinutes:'60',recurringCampusId:'east'}},
+    {...base,id:'conflicted-confirmed',kind:'coverage',status:'confirmed',title:'East team',data:{serviceId:'conflicted-service',assignment:'Taylor Example',volunteerId:'one',handoff:''}},
+    {...base,id:'expired-confirmed',kind:'coverage',status:'confirmed',title:'Audio desk',data:{serviceId:'qualified-service',assignment:'Riley Example',volunteerId:'two',handoff:'',qualificationCode:'AUDIO-DESK'}},
+    {...base,id:'missing-service',kind:'service',status:'planned',title:'East inactive roster',data:{date:'2027-01-19',time:'10:00',location:'East',handoff:'',durationMinutes:'60',recurringCampusId:'east'}},
+    {...base,id:'inactive-slot',kind:'coverage',status:'confirmed',title:'Door team',data:{serviceId:'missing-service',assignment:'Former volunteer',volunteerId:'inactive',handoff:''}},
+    {...base,id:'inactive',kind:'volunteer',status:'inactive',title:'Former volunteer',data:{team:'Hospitality',roleNotes:''}},
+    {...base,id:'expired-proof',kind:'volunteer_qualification',status:'verified',title:'Prior qualification',data:{volunteerId:'two',code:'AUDIO-DESK',from:'2027-01-01',through:'2027-01-17'}},
     {...base,id:'one',kind:'volunteer',status:'active',title:'Taylor Example',data:{team:'Hospitality',roleNotes:''}},
     {...base,id:'two',kind:'volunteer',status:'active',title:'Riley Example',data:{team:'Hospitality',roleNotes:''}},
     {...base,id:'slot',kind:'coverage',status:'open',title:'Greeter',data:{serviceId:'service',assignment:'',volunteerId:'',handoff:''}},
@@ -56,6 +64,23 @@ test('Phone Church coverage disables genuinely overlapping campus volunteers but
   const js=result.outputFiles.find(file=>file.path.endsWith('.js'));
   if(!js)throw new Error('Missing Church fixture script');
   await page.addScriptTag({content:js.text});
+  const schedule=page.getByRole('region',{name:'Service schedule'});
+  await page.getByLabel('Show services').selectOption('attention');
+  await expect(schedule.getByRole('button',{name:/East confirmed overlap/})).toBeVisible({timeout:2000});
+  await expect(schedule.getByRole('button',{name:/East qualification review/})).toBeVisible();
+  await expect(schedule.getByRole('button',{name:/Central adjacent/})).toHaveCount(0);
+  await expect(schedule.locator('article').filter({hasText:'East confirmed overlap'})).toContainText('1 assignment needs review');
+  await expect(schedule.locator('article').filter({hasText:'East qualification review'})).toContainText('1 assignment needs review');
+  await page.getByRole('button',{name:/East qualification review/}).click();
+  await expect(page.getByRole('region',{name:'Coverage and handoff'})).toContainText('Coverage still needed');
+  await expect(page.getByText('This existing assignment needs qualification review.',{exact:false})).toBeVisible();
+  await expect(schedule.getByRole('button',{name:/East inactive roster/})).toBeVisible();
+  await page.getByRole('button',{name:/East inactive roster/}).click();
+  await expect(page.getByText('Current active roster assignment could not be verified.',{exact:false})).toBeVisible();
+  const roleList=page.getByRole('group',{name:'Coverage role worklist'});
+  await roleList.getByRole('button',{name:'Needs attention (1)',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Door team',exact:true})).toBeVisible();
+  expect(commands).toEqual([]);
   await page.getByRole('button',{name:/10:00.*East morning/}).click();
   const choose=page.getByLabel('Assign Greeter');
   await expect(choose.locator('option[value="one"]')).toHaveJSProperty('disabled',true);

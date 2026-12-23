@@ -2660,33 +2660,33 @@ export const moduleShellApi = {
     workspace: () => apiFetch('/modules/callcommand-ai/workspace'),
     productWorkspace: () => apiFetch('/modules/callcommand-ai/product/workspace'),
     commercialWorkspace: () => apiFetch('/modules/callcommand-ai/product/commercial/workspace'),
-    setupStatus: () => apiFetch('/modules/callcommand-ai/product/commercial/setup'),
-    setupReceptionist: (input: Record<string, unknown>) => apiFetch('/modules/callcommand-ai/product/commercial/setup/receptionist', { method: 'POST', body: JSON.stringify(input) }),
-    setupSelectNumber: (input: Record<string, unknown>) => apiFetch('/modules/callcommand-ai/product/commercial/setup/orders', { method: 'POST', body: JSON.stringify(input) }),
-    setupContinue: (id: string) => apiFetch(`/modules/callcommand-ai/product/commercial/setup/orders/${encodeURIComponent(id)}/continue`, { method: 'POST', body: '{}' }),
-    setupCancel: (id: string) => apiFetch(`/modules/callcommand-ai/product/commercial/setup/orders/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }),
-    commercialSearchNumbers: (input: Record<string, unknown>) =>
-      apiFetch('/modules/callcommand-ai/product/commercial/numbers/search', { method: 'POST', body: JSON.stringify(input) }),
-    commercialProvisionNumber: (input: Record<string, unknown>) =>
-      apiFetch('/modules/callcommand-ai/product/commercial/numbers/provision', { method: 'POST', body: JSON.stringify(input) }),
+    setupStatus: (tenantId?: string) => apiFetch('/modules/callcommand-ai/product/commercial/setup', {cache:'no-store', ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
+    setupReceptionist: (input: Record<string, unknown>, tenantId?: string) => apiFetch('/modules/callcommand-ai/product/commercial/setup/receptionist', { method: 'POST', body: JSON.stringify(input), ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
+    setupSelectNumber: (input: Record<string, unknown>, tenantId?: string) => apiFetch('/modules/callcommand-ai/product/commercial/setup/orders', { method: 'POST', body: JSON.stringify(input), ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
+    setupContinue: (id: string, tenantId?: string) => apiFetch(`/modules/callcommand-ai/product/commercial/setup/orders/${encodeURIComponent(id)}/continue`, { method: 'POST', body: '{}', ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
+    setupCancel: (id: string, tenantId?: string) => apiFetch(`/modules/callcommand-ai/product/commercial/setup/orders/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}', ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
+    commercialSearchNumbers: (input: Record<string, unknown>, tenantId?: string) =>
+      apiFetch('/modules/callcommand-ai/product/commercial/numbers/search', { method: 'POST', body: JSON.stringify(input), ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
+    commercialProvisionNumber: (input: Record<string, unknown>, tenantId?: string) =>
+      apiFetch('/modules/callcommand-ai/product/commercial/numbers/provision', { method: 'POST', body: JSON.stringify(input), ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
     commercialConnectNumber: (input: Record<string, unknown>) =>
       apiFetch('/modules/callcommand-ai/product/commercial/numbers/connect', { method: 'POST', body: JSON.stringify(input) }),
     commercialNumberHealth: (id: string) =>
       apiFetch(`/modules/callcommand-ai/product/commercial/numbers/${encodeURIComponent(id)}/health`, { method: 'POST', body: JSON.stringify({}) }),
-    commercialRepairNumber: (id: string) =>
-      apiFetch(`/modules/callcommand-ai/product/commercial/numbers/${encodeURIComponent(id)}/repair`, { method: 'POST', body: JSON.stringify({}) }),
+    commercialRepairNumber: (id: string, tenantId?: string) =>
+      apiFetch(`/modules/callcommand-ai/product/commercial/numbers/${encodeURIComponent(id)}/repair`, { method: 'POST', body: JSON.stringify({}), ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
     commercialReconcileNumbers: (input: Record<string, unknown> = {}) =>
       apiFetch('/modules/callcommand-ai/product/commercial/numbers/reconcile', { method: 'POST', body: JSON.stringify(input) }),
-    commercialNumberBilling: (input: Record<string, unknown>) =>
-      apiFetch('/modules/callcommand-ai/product/commercial/numbers/billing', { method: 'POST', body: JSON.stringify(input) }),
+    commercialNumberBilling: (input: Record<string, unknown>, tenantId?: string) =>
+      apiFetch('/modules/callcommand-ai/product/commercial/numbers/billing', { method: 'POST', body: JSON.stringify(input), ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
     commercialReleaseNumber: (id: string, input: Record<string, unknown>) =>
       apiFetch(`/modules/callcommand-ai/product/commercial/numbers/${encodeURIComponent(id)}/release`, { method: 'POST', body: JSON.stringify(input) }),
     commercialCancelNumberRelease: (id: string) =>
       apiFetch(`/modules/callcommand-ai/product/commercial/numbers/${encodeURIComponent(id)}/release/cancel`, { method: 'POST', body: JSON.stringify({ confirmCancel: true }) }),
     commercialExecuteNumberRelease: (id: string) =>
       apiFetch(`/modules/callcommand-ai/product/commercial/numbers/${encodeURIComponent(id)}/release/execute`, { method: 'POST', body: JSON.stringify({ confirmExecute: true }) }),
-    commercialUpdateRuntime: (input: Record<string, unknown>) =>
-      apiFetch('/modules/callcommand-ai/product/commercial/runtime-settings', { method: 'PATCH', body: JSON.stringify(input) }),
+    commercialUpdateRuntime: (input: Record<string, unknown>, tenantId?: string) =>
+      apiFetch('/modules/callcommand-ai/product/commercial/runtime-settings', { method: 'PATCH', body: JSON.stringify(input), ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
     commercialUpsertAlertRule: (channelId: string, input: Record<string, unknown>) =>
       apiFetch(`/modules/callcommand-ai/product/commercial/channels/${encodeURIComponent(channelId)}/alert-rule`, { method: 'PUT', body: JSON.stringify(input) }),
     commercialLaneCheckout: (input: Record<string, unknown>) =>
@@ -2976,7 +2976,9 @@ export const moduleShellApi = {
     productDetail: (id: string) => apiFetch(`/modules/ninjamation/product/scripts/${encodeURIComponent(id)}`),
     favorite: (id: string) => apiFetch(`/modules/ninjamation/product/scripts/${encodeURIComponent(id)}/favorite`, { method: 'POST', body: '{}' }),
     unfavorite: (id: string) => apiFetch(`/modules/ninjamation/product/scripts/${encodeURIComponent(id)}/favorite`, { method: 'DELETE' }),
-    productDownload: (id: string) => apiDownload(`/modules/ninjamation/product/scripts/${encodeURIComponent(id)}/download`, { method: 'POST' }),
+    productDownload: (id: string, reviewed?: {expectedVersion:number;expectedSha256:string}) => apiDownload(`/modules/ninjamation/product/scripts/${encodeURIComponent(id)}/download`, {
+      method:'POST',...(reviewed?{headers:{'Content-Type':'application/json'},body:JSON.stringify(reviewed)}:{})
+    }),
     productGenerate: (input: {
       idempotencyKey: string;
       prompt: string;

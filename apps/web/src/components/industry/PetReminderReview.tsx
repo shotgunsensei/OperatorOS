@@ -3,6 +3,7 @@
 import {useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryData,useIndustryRecords} from './useIndustryRecords';
+import {reminderBasis,exactReminderReview} from './pet-reminder-worklist';
 
 type Store=ReturnType<typeof useIndustryRecords>;
 type Row=Store['records'][number];
@@ -22,6 +23,7 @@ const choices:Record<string,string>={allowed:'Allowed (recorded separately)',dec
 export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [templateChannel,setTemplateChannel]=useState('email');
   const [preference,setPreference]=useState('');
+  const [reviewDate,setReviewDate]=useState(''),[visitId,setVisitId]=useState(''),[wordingId,setWordingId]=useState('');
   if(!store.canManage)return null;
   const writeReady=canWrite&&ready&&!store.refreshRequired&&!store.error;
   const templates=store.records.filter(row=>row.kind==='reminder_template').sort((a,b)=>Number(b.data.revision)-Number(a.data.revision));
@@ -31,6 +33,20 @@ export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:b
   const prefs=store.records.filter(row=>row.kind==='reminder_preference').sort((a,b)=>Number(b.data.preferenceRevision)-Number(a.data.preferenceRevision));
   const visits=store.records.filter(row=>row.kind==='service_booking');
   const reviews=store.records.filter(row=>row.kind==='reminder_review');
+  const dates=[...new Set(visits.map(visit=>String(visit.data.date??'')).filter(date=>/^\d{4}-\d{2}-\d{2}$/.test(date)))].sort();
+  const visibleVisits=visits.filter(visit=>!reviewDate||visit.data.date===reviewDate).sort((a,b)=>
+    (String(a.data.date)+String(a.data.startTime)).localeCompare(String(b.data.date)+String(b.data.startTime))||a.id.localeCompare(b.id));
+  const selectedVisit=visibleVisits.find(visit=>visit.id===visitId);
+  const wording=current.find(item=>item.id===wordingId);
+  const selectedBasis=selectedVisit&&wording?reminderBasis(selectedVisit,wording,store.records):null;
+  const alreadyReviewed=!!selectedBasis&&reviews.some(item=>exactReminderReview(item,selectedBasis));
+  const bookedBases=wording?visibleVisits.filter(visit=>visit.status==='booked').map(visit=>({visit,basis:reminderBasis(visit,wording,store.records)})):[];
+  const nextUnreviewed=bookedBases.filter(item=>item.basis&&!reviews.some(review=>exactReminderReview(review,item.basis!)));
+  function currentReview(item:Row){
+    const visit=visits.find(row=>row.id===item.data.visitId),template=current.find(row=>row.id===item.data.templateId);
+    const basis=visit&&template?reminderBasis(visit,template,store.records):null;
+    return !!basis&&exactReminderReview(item,basis);
+  }
   async function submit(event:FormEvent<HTMLFormElement>,kind:'reminder_template'|'reminder_preference'|'reminder_review'){
     event.preventDefault();
     if(!writeReady||store.working)return;
@@ -42,17 +58,9 @@ export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:b
     try{
       const input={kind,title:kind==='reminder_template'?'Reminder wording':kind==='reminder_preference'?'Contact preference':'No-send reminder review',data};
       if(kind==='reminder_review'){
-        const visit=visits.find(row=>row.id===data.visitId);
-        const wording=current.find(row=>row.id===data.templateId);
-        if(!visit||!wording||visit.tenantId!==wording.tenantId)return;
-        await store.create(input,saved=>{
-          const result=saved.data,decision=String(result.decision),channel=wording.data.channel;
-          return saved.kind==='reminder_review'&&saved.status==='recorded'&&saved.tenantId===visit.tenantId&&
-            result.visitId===visit.id&&result.visitVersion===visit.version&&result.visitDate===visit.data.date&&result.visitTime===visit.data.startTime&&
-            result.templateId===wording.id&&result.templateRevision===wording.data.revision&&(channel==='email'||channel==='sms')&&result.channel===channel&&
-            Object.hasOwn(labels,decision)&&(visit.status==='booked'?decision!=='excluded_not_booked':decision==='excluded_not_booked')&&
-            typeof result.preview==='string'&&(decision==='reviewed_no_send'?result.preview.trim().length>0&&result.preview.length<=(channel==='sms'?320:1500):result.preview==='');
-        });
+        if(!selectedBasis||alreadyReviewed||data.visitId!==selectedBasis.visitId||data.templateId!==selectedBasis.templateId)return;
+        await store.create(input,saved=>exactReminderReview(saved,selectedBasis));
+        setVisitId('');
       }else if(kind==='reminder_preference'){
         const house=households.find(row=>row.id===data.householdId);
         if(!house||!Object.hasOwn(choices,preference)||!Object.hasOwn(channels,String(data.channel)))return;
@@ -62,7 +70,7 @@ export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:b
           Number.isSafeInteger(saved.data.preferenceRevision)&&saved.data.preferenceRevision>0);
         setPreference('');
       }else await store.create(input);
-      node.reset();
+      if(kind!=='reminder_review')node.reset();
     }catch{}
   }
   return <details aria-label="Private reminder review" style={style.desk}>
@@ -96,18 +104,36 @@ export function PetReminderReview({store,canWrite,ready}:{store:Store;canWrite:b
         {households.find(row=>row.id===item.data.householdId)?.title??'Household'} · {channels[String(item.data.channel)]} · {choices[String(item.data.preference)]} · version {item.data.preferenceRevision}</li>)}</ul></details>}
     </details>}
     {canWrite&&current.length>0&&visits.length>0&&<form aria-label="Review an appointment reminder" style={style.grid} onSubmit={event=>void submit(event,'reminder_review')}>
-      <label style={style.label}>Reminder visit<select name="visit" style={style.input} required defaultValue="">
-        <option value="">Choose a visit</option>{visits.map(visit=><option key={visit.id} value={visit.id}>
+      <label style={style.label}>Review visit date<select style={style.input} value={reviewDate} disabled={store.working}
+        onChange={event=>{setReviewDate(event.target.value);setVisitId('');}}>
+        <option value="">All loaded dates</option>
+        {reviewDate&&!dates.includes(reviewDate)&&<option value={reviewDate} disabled>Previously selected date</option>}
+        {dates.map(date=><option key={date} value={date}>{date}</option>)}
+      </select></label>
+      <label style={style.label}>Reminder visit<select name="visit" style={style.input} required value={visitId} disabled={store.working}
+        onChange={event=>setVisitId(event.target.value)}>
+        <option value="">Choose a visit</option>
+        {visitId&&!selectedVisit&&<option value={visitId} disabled>Previously selected visit unavailable</option>}
+        {visibleVisits.map(visit=><option key={visit.id} value={visit.id}>
           {visit.data.date} · {visit.data.startTime} · {visit.title} ({visit.status.replaceAll('_',' ')})</option>)}
       </select></label>
-      <label style={style.label}>Approved wording<select name="template" style={style.input} required defaultValue="">
-        <option value="">Choose a wording edition</option>{current.map(item=><option key={item.id} value={item.id}>
+      <label style={style.label}>Approved wording<select name="template" style={style.input} required value={wordingId} disabled={store.working}
+        onChange={event=>setWordingId(event.target.value)}>
+        <option value="">Choose a wording edition</option>
+        {wordingId&&!wording&&<option value={wordingId} disabled>Previously selected wording no longer current</option>}
+        {current.map(item=><option key={item.id} value={item.id}>
           {channels[String(item.data.channel)]} · edition {item.data.revision}</option>)}
       </select></label>
-      <button style={buttonStyles.primary} disabled={!writeReady}>Record no-send review</button>
+      {wording&&<p>{nextUnreviewed.length} loaded booked visits still need this exact review · {bookedBases.filter(item=>!item.basis).length} have an unverified review basis.</p>}
+      <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!writeReady||!nextUnreviewed.length}
+        onClick={()=>setVisitId(nextUnreviewed[0].visit.id)}>Select next unreviewed booked visit</button>
+      {alreadyReviewed&&<p role="status">This exact visit, wording and preference were already reviewed.</p>}
+      {selectedVisit&&wording&&!selectedBasis&&<p role="status">Could not verify the current review basis from loaded records. Refresh before recording.</p>}
+      <button style={buttonStyles.primary} disabled={!writeReady||!selectedBasis||alreadyReviewed}>Record no-send review</button>
     </form>}
     {reviews.map(item=><article key={item.id} aria-label={'Reminder '+item.data.visitDate+' '+item.data.visitTime} style={style.desk}>
       <strong>{labels[String(item.data.decision)]}</strong>
+      <small>{currentReview(item)?'Current exact review':'Historical review — current visit, wording or preference differs or is not verified.'}</small>
       <p>{item.data.visitDate} at {item.data.visitTime} · {channels[String(item.data.channel)]} · wording edition {item.data.templateRevision} · appointment version {item.data.visitVersion}</p>
       {item.data.preview&&<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.data.preview}</p>}
     </article>)}
