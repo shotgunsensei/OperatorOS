@@ -32,6 +32,11 @@ const artwork: Record<string, { src: string; caption: string; requirement: strin
     caption: 'In-game preview',
     requirement: 'Keyboard controls',
   },
+  'shadow-ducks': {
+    src: '/app-brand/shadow-ducks-hero.webp',
+    caption: 'Original game key art',
+    requirement: 'Browser · mouse or touch',
+  },
   kage: {
     src: '/lunch-break/kage.webp',
     caption: 'Character illustration',
@@ -106,7 +111,7 @@ export default function LunchBreakHub({ games }: { games: LunchBreakGame[] }) {
               <span className={styles.eyebrow}>YOUR NEXT CHANGE OF SCENERY</span>
               <h2 id="games-title">Pick your kind of break.</h2>
             </div>
-            <p>Five games. One place to find them.</p>
+            <p>{games.length} games. One place to find them.</p>
           </div>
           <nav className={styles.gameNav} aria-label="Jump to a game">
             {games.map((game) => (
