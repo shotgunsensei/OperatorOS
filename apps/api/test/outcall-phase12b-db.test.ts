@@ -263,8 +263,21 @@ test('OutCall schedules only the server-verified destination and records exactly
   assert.equal(workspace.statusCode,200,workspace.body);
   const settings=workspace.json().settings;
   assert.equal(settings.tenantId,ownerA.currentTenantId);assert.equal(settings.userId,ownerA.id);
+  // Drizzle raw PostgreSQL TIMESTAMP values are text without an ISO UTC designator.
+  // The signed workspace must expose the canonical instant used by the locked
+  // schedule read instead of relying on the browser or API process timezone.
+  assert.match(settings.phoneVerifiedAt,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.equal(new Date(settings.phoneVerifiedAt).toISOString(),settings.phoneVerifiedAt);
+  const persistedReview=await db.execute(sql`
+    SELECT floor(extract(epoch FROM (phone_verified_at AT TIME ZONE current_setting('TimeZone')))*1000)::bigint AS verified_ms
+    FROM outcall_settings WHERE tenant_id=${ownerA.currentTenantId} AND user_id=${ownerA.id}
+  `);
+  assert.equal(Date.parse(settings.phoneVerifiedAt),Number(persistedReview.rows[0].verified_ms));
   assert.doesNotMatch(JSON.stringify(settings),/ciphertext|fingerprint/i);
   const payload = { profileId, idempotencyKey,expectedPhoneMasked:settings.phoneMasked,expectedPhoneVerifiedAt:settings.phoneVerifiedAt };
+  const malformed=await app.inject({method:'POST',url:'/v1/modules/outcall/calls',headers:headers(ownerA,ownerA.currentTenantId),
+    payload:{...payload,expectedPhoneVerifiedAt:settings.phoneVerifiedAt.replace('T',' ').replace('Z','')}});
+  assert.equal(malformed.statusCode,400,malformed.body);assert.equal(malformed.json().code,'OUTCALL_PHONE_REVIEW_INVALID');
   const stale=await app.inject({method:'POST',url:'/v1/modules/outcall/calls',headers:headers(ownerA,ownerA.currentTenantId),
     payload:{...payload,expectedPhoneVerifiedAt:new Date(Date.parse(settings.phoneVerifiedAt)-1000).toISOString()}});
   assert.equal(stale.statusCode,409,stale.body);assert.equal(stale.json().code,'OUTCALL_PHONE_REVIEW_CHANGED');

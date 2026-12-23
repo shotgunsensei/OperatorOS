@@ -6,7 +6,9 @@ import {PetCareCorrection} from './PetCareCorrection';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
-import {getActiveTenantId} from '@/lib/auth';
+import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
+import {useAuth} from '@/components/AuthProvider';
+import {verifiesPetOwnerReport} from './pet-owner-report-proof';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buildPetAgendaStaff } from './pet-agenda-staff';
@@ -246,6 +248,9 @@ function PetRoomSetup({ store, ready, canWrite }: {
 
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
+  const {user,captureIdentity}=useAuth();
+  const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
+  const exportRequest=useRef<AbortController|null>(null);
   const careDraft=usePetCareDraft(tenantId,canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
   const [bookingTenant,setBookingTenant]=useState('');
@@ -294,6 +299,30 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const household = households.find(row => row.id === householdId) ?? households[0];
   const householdPets = profiles.filter(row => row.data.householdId === household?.id);
   const pet = householdPets.find(row => row.id === petId) ?? householdPets[0];
+  const exportReady=Boolean(user&&ready&&!store.refreshRequired&&!store.error);
+  const exportContext=JSON.stringify([tenantId,household?.id,household?.version,pet?.id,pet?.version,store.canManage,exportReady]);
+  const latestExportContext=useRef(exportContext);latestExportContext.current=exportContext;
+  useEffect(()=>{
+    setExporting(false);setExportError('');
+    return ()=>{exportRequest.current?.abort();exportRequest.current=null;};
+  },[exportContext,user]);
+  async function verifyOwnerExport(row:Row,download:()=>void){
+    if(!user||!exportReady||!household||!pet||getActiveTenantId()!==tenantId||exportRequest.current)return;
+    const controller=new AbortController();
+    exportRequest.current=controller;setExporting(true);setExportError('');
+    const identity=captureIdentity(user);
+    const current=()=>!controller.signal.aborted&&identity()&&getActiveTenantId()===tenantId&&latestExportContext.current===exportContext;
+    try{
+      const verified=await verifiesPetOwnerReport({visit:row,pet,household,manager:store.canManage,tenantId},
+        after=>industryOperationsApi.list(slug,tenantId,after,controller.signal),current);
+      if(!current())return;
+      if(!verified)throw new Error('Unverified export');
+      download();
+    }catch{
+      if(current())setExportError('Could not verify this exact completed visit and current access. No file was downloaded. Refresh and review the visit before retrying.');
+    }finally{if(exportRequest.current===controller){exportRequest.current=null;setExporting(false);}}
+  }
+
   const roomChoices=store.records.filter(row=>row.kind==='pet_room'&&row.status==='available');
   const selectedRoom=roomChoices.find(row=>row.id===bookingRoom);
   const workerChoices=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
@@ -830,13 +859,15 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
             <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
             <PetPackageWallet key={pet.id} tenantId={tenantId} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
+            {exporting&&<p role="status">Checking current access and the exact completed visit before downloading…</p>}
+            {exportError&&<p role="alert">{exportError}</p>}
             {petHistory.some(row => row.status === 'completed' && row.data.ownerHomework) && <details>
               <summary>At-home practice handouts</summary>
               <p style={css.quiet}>Review a saved note before downloading it to share. Staff follow-up is not included.</p>
               {petHistory.filter(row => row.status === 'completed' && row.data.ownerHomework).map(row => <article key={row.id} style={css.day} aria-label={'Practice note from ' + s(row, 'date')}>
                 <strong>{s(row, 'date')} · {row.title}</strong>
                 <p style={{ ...css.quiet, whiteSpace: 'pre-wrap' }}>{s(row, 'ownerHomework')}</p>
-                <div><button type="button" style={buttonStyles.secondary} onClick={() => downloadHomework(pet.title, s(row, 'date'), s(row, 'ownerHomework'))}>Download practice note</button></div>
+                <div><button type="button" style={buttonStyles.secondary} disabled={!exportReady||exporting} onClick={() => void verifyOwnerExport(row,()=>downloadHomework(pet.title, s(row, 'date'), s(row, 'ownerHomework')))}>Download practice note</button></div>
               </article>)}
             </details>}
             {petHistory.some(row => row.status === 'completed' && row.data.ownerSummary && outcomeLabel(s(row, 'careOutcome'))) && <details>
@@ -861,8 +892,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                   {measurement&&<p style={css.quiet}>{measurement}</p>}
                   {care&&<p style={{...css.quiet,whiteSpace:'pre-wrap'}}>{care}</p>}
                   {practice&&<p style={{...css.quiet,whiteSpace:'pre-wrap'}}>{practice}</p>}
-                  <div><button type="button" style={buttonStyles.secondary} onClick={() => downloadText('pet-visit-' + visitDate + '.txt',
-                    ['Visit report for ', pet.title, '\nVisit date: ', visitDate, '\nOutcome: ', outcome, '\n\n', summary, '\n', measurement?'\n'+measurement+'\n':'',practice?'\n'+practice+'\n':'',care?'\n'+care+'\n':''].join(''))}>Download owner report</button></div>
+                  <div><button type="button" style={buttonStyles.secondary} disabled={!exportReady||exporting} onClick={() => void verifyOwnerExport(row,()=>downloadText('pet-visit-' + visitDate + '.txt',
+                    ['Visit report for ', pet.title, '\nVisit date: ', visitDate, '\nOutcome: ', outcome, '\n\n', summary, '\n', measurement?'\n'+measurement+'\n':'',practice?'\n'+practice+'\n':'',care?'\n'+care+'\n':''].join('')))}>Download owner report</button></div>
                 </article>;
               })}
             </details>}

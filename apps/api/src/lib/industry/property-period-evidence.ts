@@ -191,6 +191,7 @@ export function propertyPeriodEvidenceService(pool:Pick<Pool,'connect'>){
       current=JSON.stringify(evidenceKey(pinned))===JSON.stringify(evidenceKey(row.sources));
     }catch(error){if(!(error instanceof PropertyCaseError)||error.code==='HOA_MANAGER_REQUIRED')throw error;}
     return {...view(row),sourceCurrent:current,vendorSourceId:current?row.vendor_id:null,
+      reviewedByCurrentActor:row.reviewed_by===actor.userId,
       canReview:current&&!row.review_hash&&row.authored_by!==actor.userId};
    });
   },

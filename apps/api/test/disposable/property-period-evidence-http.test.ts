@@ -208,6 +208,13 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     const verified=await make('PUT',packetPath+'/review',reviewer,approval);
     assert.equal(verified.statusCode,200,verified.body);
     assert.match(verified.json().reviewHash,/^[a-f0-9]{64}$/);
+    const ownReview=await make('GET',packetPath,reviewer);
+    const otherReview=await make('GET',packetPath,manager);
+    assert.equal(ownReview.json().reviewedByCurrentActor,true);
+    assert.equal(otherReview.json().reviewedByCurrentActor,false);
+    assert.equal(ownReview.json().reviewHash,verified.json().reviewHash);
+    assert.equal(otherReview.json().reviewHash,verified.json().reviewHash);
+    assert.ok(!('reviewedBy' in ownReview.json())&&!('reviewed_by' in ownReview.json()));
     assert.deepEqual((await make('PUT',packetPath+'/review',reviewer,approval)).json(),verified.json());
     const ready=await make('GET',packetPath,manager);
     assert.equal(ready.json().sourceCurrent,true);

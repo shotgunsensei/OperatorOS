@@ -87,7 +87,11 @@ test('forward overflow accepts only a verified active external target in the cur
   assert.match(runtime, /WHERE tenant_id=\$\{tenant\(request\)\} AND id=\$\{forwardTargetId\} AND kind='external'/);
   assert.match(runtime, /AND status='active' AND verified_at IS NOT NULL AND deleted_at IS NULL LIMIT 1/);
   assert.match(runtime, /CALLCOMMAND_OVERFLOW_TARGET_UNAVAILABLE/);
-  assert.match(runtime, /overflow_forward_target_id=EXCLUDED\.overflow_forward_target_id/);
+  // A normal settings update uses the validated target; guided activation
+  // must preserve the stored overflow policy and cannot supply a replacement.
+  assert.match(runtime, /activationOnly && [\s\S]*?Object\.hasOwn\(value,key\)[\s\S]*?CALLCOMMAND_ACTIVATION_ONLY_INVALID/);
+  assert.match(runtime, /overflow_forward_target_id=CASE WHEN \$\{activationOnly\} THEN callcommand_tenant_runtime_settings\.overflow_forward_target_id ELSE EXCLUDED\.overflow_forward_target_id END/);
+  assert.ok(runtime.indexOf('CALLCOMMAND_OVERFLOW_TARGET_UNAVAILABLE') < runtime.indexOf('const saved = await db.transaction'));
   assert.match(runtime, /activationChannelId/);
   assert.match(runtime, /c\.id=\$\{activationChannelId\}/);
   assert.match(runtime, /p\.product_mode='general'/);
@@ -315,7 +319,15 @@ test('provisioning prevents paid provider mutation before billing and recovers a
   assert.match(provision, /licensed_billable_local_quantity/);
   assert.match(provision, /licensed_billable_toll_free_quantity/);
   assert.match(provision, /numberProvider\(\)\.listNumbers/);
-  assert.match(provision, /inventory\.find\(number => number\.phoneNumber === phone\)/);
+  // The same exact account+phone+provider identity guard applies to the
+  // initial receipt and ambiguous inventory recovery; a miss stays uncertain.
+  assert.match(provision, /exactManagedInventoryNumber\(\[provisioned\],\s*String\(account\.provider_account_sid\),\s*phone\)/);
+  assert.match(provision, /provisioned = exactManagedInventoryNumber\(inventory,\s*String\(account\.provider_account_sid\),\s*phone\)/);
+  assert.doesNotMatch(provision, /inventory\.find\(number => number\.phoneNumber === phone\)/);
+  const ambiguous = between(provision, 'const definitiveRejection', 'const failureCode =');
+  assert.match(ambiguous, /if \(!definitiveRejection\)[\s\S]*?numberProvider\(\)\.listNumbers/);
+  assert.match(ambiguous, /if\(!provisioned\)[\s\S]*?provisioning_state='RECONCILIATION_REQUIRED'/);
+  assert.match(ambiguous, /statusCode:202,body:\{providerActionConfirmed:false[\s\S]*?receipt:receiptFor\(orderId,null,'pending'\)/);
   assert.match(provision, /provider_operation_reference='recovered_by_inventory'/);
   assert.match(provision, /CALLCOMMAND_NUMBER_INVENTORY_CHANGED/);
   assert.match(provision, /NUMBER_PERSISTENCE_RECONCILIATION_REQUIRED/);

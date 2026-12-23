@@ -32,6 +32,7 @@ import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruc
 import { readWorkspaceOfflineSetup, stageWorkspaceOfflineSetup } from './food-offline-workspace';
 import {drawerOpeningMarkerKey,readDrawerOpeningMarker,exactDrawerOpeningReceipt,type DrawerOpeningMarker} from './food-exact-drawer-opening';
 import {drawerCloseMarkerKey,readDrawerCloseMarker,exactDrawerCloseReceipt,type DrawerCloseMarker} from './food-exact-drawer-close';
+import {foodVoidMarkerKey,readFoodVoidMarker,exactFoodVoidReceipt,currentFoodVoidOutcome,type FoodVoidBasis} from './food-exact-ticket-void';
 
 const button = { ...buttonStyles.secondary, minHeight: 46, whiteSpace:'normal' } satisfies CSSProperties;
 const primary = { ...buttonStyles.primary, minHeight:46, whiteSpace:'normal' } satisfies CSSProperties;
@@ -63,6 +64,11 @@ function loadCloseRecovery(tenant:string,station:string):CloseRecovery {
   catch{return {marker:null,unreadable:true};}
 }
 
+type VoidRecovery={marker:FoodVoidBasis|null;unreadable:boolean};
+function loadVoidRecovery(tenant:string,station:string,drawer:string):VoidRecovery {
+ try{return {marker:readFoodVoidMarker(sessionStorage.getItem(foodVoidMarkerKey(tenant,station,drawer)),tenant,station,drawer),unreadable:false};}
+ catch{return {marker:null,unreadable:true};}
+}
 type OpeningRecovery={marker:DrawerOpeningMarker|null;unreadable:boolean};
 function loadOpeningRecovery(tenant:string):OpeningRecovery {
  try{return {marker:readDrawerOpeningMarker(sessionStorage.getItem(drawerOpeningMarkerKey(tenant)),tenant),unreadable:false};}
@@ -457,7 +463,7 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
       {openError&&<p role="alert">{openError}</p>}
     </form>}
     {drawer&&<>
-      {!marker&&!sealedHere&&<OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />}
+      {!marker&&!sealedHere&&(()=>{const v=loadVoidRecovery(tenant,station.id,drawer.id);return !v.marker&&!v.unreadable;})()&&<OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />}
       <Shift key={drawer.id} tenant={tenant} stationId={station.id} drawer={drawer} menu={menu} canManage={canManage}
         pickupDisplayAvailable={station.pickupDisplayAvailable===true&&!sealedHere} refreshMenu={()=>setMenuRevision(value=>value+1)}
         recoveredClose={marker} onCloseChange={onCloseChange} onSeal={onSeal}/>
@@ -605,6 +611,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [cashTip,setCashTip]=useState('');
   const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(null);
   const [recovery,setRecovery]=useState<Recovery>(()=>loadCash(tenant,drawer.id));
+  const [voidRecovery,setVoidRecovery]=useState<VoidRecovery>(()=>loadVoidRecovery(tenant,stationId,drawer.id));
+  const voidBlocked=!!voidRecovery.marker||voidRecovery.unreadable;
   const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
   const [receipts,setReceipts]=useState<FoodRegisterReceiptSummary[]>([]);
   const [cashValue,setCashValue]=useState('');
@@ -713,7 +721,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   function checkOriginalHold() {
     const attempt=saveAttempt;
-    if(!attempt||operation.current||recovery.command||recovery.unreadable||closing||closePending!==null)return;
+    if(!attempt||operation.current||recovery.command||recovery.unreadable||voidBlocked||closing||closePending!==null)return;
     setNotice('');
     void run(async()=>{
       let recorded:Awaited<ReturnType<typeof api.order>>;
@@ -735,7 +743,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     });
   }
   async function hold() {
-    if(!menu||!cart.length||choice||recovery.command||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
+    if(!menu||!cart.length||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
     let attempt=saveAttempt;
@@ -771,7 +779,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     setCashValue('');
   }
   function resumeHeldOrder(selection:FoodRegisterOrder,trigger:HTMLButtonElement){
-    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable)return;
+    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidBlocked)return;
     setTicket(null);setCashValue('');setChange(null);setReceipt(null);setNotice('');
     const controller=new AbortController();
     resumeRequest.current?.abort();
@@ -857,7 +865,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   async function record(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(!ticket||recovery.command||recovery.unreadable||closing||closePending!==null)return;
+    if(!ticket||recovery.command||recovery.unreadable||voidBlocked||closing||closePending!==null)return;
     const amount=cents(cashValue);
     if(!amount){setFault('Enter the cash received, greater than zero.');return;}
     if((ticket.quote.discountCents??0)>0&&amount<ticket.remainingCents){
@@ -875,7 +883,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   async function move(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(closing||recovery.command||recovery.unreadable||closePending!==null||movement.unreadable)return;
+    if(closing||recovery.command||recovery.unreadable||voidBlocked||closePending!==null||movement.unreadable)return;
     const form=e.currentTarget, values=new FormData(form);
     const amount=movementPending?.amountCents??dollar(values,'movementAmount'), reason=text(values,'movementReason').trim(),
       kind=movementPending?.kind??text(values,'kind');
@@ -926,7 +934,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   async function close(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(closing||recovery.command||recovery.unreadable||movementBlocked||saveAttempt||
+    if(closing||recovery.command||recovery.unreadable||voidBlocked||movementBlocked||saveAttempt||
       (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0)))return;
     const trigger=document.activeElement,heldBasis=heldRequest.current;
     const amount=dollar(new FormData(e.currentTarget),'count');
@@ -956,15 +964,57 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       }
     });
   }
+  async function finishVoidRead(basis:FoodVoidBasis,expected?:{voidedAt:string}){
+    const unknown='Could not verify the original void. Check its saved status before taking cash or closing.';
+    if(getActiveTenantId()!==tenant)throw Error(unknown);
+    const current=await api.order(tenant,drawer.id,basis.orderId);
+    if(getActiveTenantId()!==tenant)throw Error(unknown);
+    const outcome=currentFoodVoidOutcome(current,basis);
+    if(outcome==='unknown'||(expected&&(outcome!=='voided'||current.version!==basis.version+1||current.voidedAt!==expected.voidedAt)))throw Error(unknown);
+    if(outcome==='unchanged')throw Error('The original ticket still appears unpaid. Retry only the original void with its original reason.');
+    const stored=loadVoidRecovery(tenant,stationId,drawer.id);
+    if(stored.unreadable||JSON.stringify(stored.marker)!==JSON.stringify(basis))throw Error(unknown);
+    sessionStorage.removeItem(foodVoidMarkerKey(tenant,stationId,drawer.id));
+    setVoidRecovery({marker:null,unreadable:false});onCloseChange();
+    setTicket(null);setCashValue('');setChange(null);
+    // An authoritative current ticket is no longer payable or its version changed.
+    // Never automatically replay a write or open payment against a stale version.
+    await reloadHeldOrders();
+    setNotice(outcome==='voided'?(expected?'Unpaid ticket voided.':'Original ticket confirmed voided. No cash was recorded by this check.'):
+      'The original ticket changed. Review the refreshed held tickets or original receipts before taking cash.');
+  }
+  async function checkSavedVoid(){
+    if(!voidRecovery.marker||operation.current)return;
+    const basis=voidRecovery.marker;setNotice('');
+    await run(async()=>{await finishVoidRead(basis);});
+  }
   async function voidTicket(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(!ticket||closing||recovery.command||recovery.unreadable)return;
+    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidRecovery.unreadable||getActiveTenantId()!==tenant)return;
     const reason=text(new FormData(e.currentTarget),'voidReason').trim();
-    if(!reason){setFault('Enter why this ticket should be voided.');return;}
-    const {id,version}=ticket;
+    if(!reason||reason.length>240){setFault('Enter why this ticket should be voided.');return;}
+    const pending=voidRecovery.marker;
+    if(!pending&&(!ticket||ticket.remainingCents!==ticket.quote.totalCents||ticket.remainingCents<=0))return;
+    const id=pending?.orderId??ticket!.id,version=pending?.version??ticket!.version;
     await run(async()=>{
-      await api.void(tenant,drawer.id,id,version,reason);
-      setTicket(null);setOrders(items=>items.filter(item=>item.id!==id));setNotice('Unpaid ticket voided.');
+      setNotice('');
+      const reasonDigest=await movementReasonDigest(id,reason);
+      if(pending&&reasonDigest!==pending.reasonDigest)throw Error('Enter the original void reason. The ticket may already be voided.');
+      if(getActiveTenantId()!==tenant)throw Error('The active register changed.');
+      const basis:FoodVoidBasis=pending??{tenant,station:stationId,drawer:drawer.id,orderId:id,version,reasonDigest};
+      const storage=foodVoidMarkerKey(tenant,stationId,drawer.id);
+      // Save only scoped identity, version and reason digest before any write.
+      const raw=JSON.stringify(basis);
+      // Validate before persistence as well as after; invalid data never creates a pending write.
+      readFoodVoidMarker(raw,tenant,stationId,drawer.id);
+      sessionStorage.setItem(storage,raw);
+      const verified=readFoodVoidMarker(sessionStorage.getItem(storage),tenant,stationId,drawer.id);
+      if(JSON.stringify(verified)!==JSON.stringify(basis))throw Error('Could not preserve the original void command; no void was sent.');
+      setVoidRecovery({marker:basis,unreadable:false});onCloseChange();
+      const result=await api.void(tenant,drawer.id,id,version,reason);
+      const receipt=exactFoodVoidReceipt(result,basis,reason);
+      if(!receipt||getActiveTenantId()!==tenant)throw Error('Could not verify the original void. Check its saved status before retrying.');
+      await finishVoidRead(basis,receipt);
     });
   }
 
@@ -978,7 +1028,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     matchesMenuSearch(item,item.quickPickBadge?{kind:item.quickPickBadge.kind,label:quickPickName(item.quickPickBadge)}:undefined))??[];
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
-  const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
+  const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked;
   const lastDraftLine=cart.at(-1);
   const draftUnits=cart.reduce((sum,{line})=>sum+line.quantity,0);
   function removeLastDraftLine(){
@@ -1018,7 +1068,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   return <div style={{display:'grid',gap:12,minWidth:0}}>
     <p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p>
-    {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&
+    {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&
       <FoodTruckDiscountDesk tenant={tenant} drawer={drawer.id} onApplied={discountApplied}/>}
     {notice&&<p role="status">{notice}</p>}
     {fault&&<p role="alert">{fault}</p>}
@@ -1027,10 +1077,22 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <p role="status">Cash result unconfirmed. Do not take the cash again.</p>
       <button style={primary} disabled={busy} onClick={()=>void run(()=>recover(recovery.command!))}>Recover cash result</button>
     </div>}
+    {voidRecovery.unreadable&&<p role="alert">This tab cannot verify its original void command. Ask a manager to review this drawer before taking cash or closing.</p>}
+    {voidRecovery.marker&&<section aria-label="Original unpaid void recovery" style={section}>
+      <h3 style={{margin:0}}>Original unpaid void unconfirmed</h3>
+      <p role="status">Ticket {voidRecovery.marker.orderId} may already be voided. Check its saved status before taking cash or closing this drawer.</p>
+      <button type="button" style={primary} disabled={busy} onClick={()=>void checkSavedVoid()}>Check saved void status</button>
+      {!recovery.command&&!recovery.unreadable&&!closing&&closePending===null&&<details><summary>Retry original void</summary>
+        <form onSubmit={e=>void voidTicket(e)} style={{display:'grid',gap:8}}>
+          <label>Original void reason<input name="voidReason" style={input} required maxLength={240} autoComplete="off" disabled={busy}/></label>
+          <button style={button} disabled={busy}>Retry original void command</button>
+        </form>
+      </details>}
+    </section>}
     {receipt&&<article aria-label="Receipt" style={section}>
       <h3 style={{margin:0}}>Original receipt</h3>
       <p style={{overflowWrap:'anywhere'}}>Receipt {receipt.id}</p>
-      {pickupDisplayAvailable&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&
+      {pickupDisplayAvailable&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&
         receipt.channel==='pickup'&&receipt.stationId===stationId&&receipt.drawerId===drawer.id&&
         <FoodTruckPaidPickupHandoff key={'paid-pickup:'+receipt.id} tenant={tenant} station={stationId} receiptId={receipt.id}/>}
       {receipt.quote.lines.map((line,i)=><div key={i}>
@@ -1042,10 +1104,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
       <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button>
       <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
-      <FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>
+      {!voidBlocked&&<FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>}
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
-    {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&<section style={section} aria-label="Open ticket">
+    {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<section style={section} aria-label="Open ticket">
       <h3 ref={paymentHeading} tabIndex={-1} style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
       {ticket.quote.tipCents>0&&<p>Original cash tip {usd(ticket.quote.tipCents)} · Original tax {usd(ticket.quote.taxCents)}</p>}
       {(ticket.quote.discountCents??0)>0&&<p>{ticket.quote.compLineIndex===undefined?'Manager discount':'Manager item comp'} {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
@@ -1222,14 +1284,14 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {pendingLoaded&&heldLookup.matches.map(order=>{
         const short=heldTicketCode(order.id);
         const reference=short&&(shortCodeCounts.get(short)??0)>1?order.id:short;
-        return <button key={order.id} style={{...button,overflowWrap:'anywhere'}} disabled={busy||!!recovery.command||recovery.unreadable}
+        return <button key={order.id} style={{...button,overflowWrap:'anywhere'}} disabled={busy||!!recovery.command||recovery.unreadable||voidBlocked}
           onClick={event=>resumeHeldOrder(order,event.currentTarget)}>
           Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}{reference?' · #'+reference:''}
         </button>;
       })}
     </section>}
     {movement.unreadable&&<p role="alert">This tab cannot verify the last cash movement. Ask a manager to reconcile the drawer before closing.</p>}
-    {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!movement.unreadable&&
+    {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!movement.unreadable&&!voidBlocked&&
       <details open={movementPending?true:undefined}><summary>Cash movements</summary>
       {movementPending&&<p role="status">Last cash movement unconfirmed. Do not move the cash again.</p>}
       <form onSubmit={e=>void move(e)} style={{display:'grid',gap:8}}>
@@ -1244,11 +1306,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     </details>}
     {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
       {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id}
-        disabled={busy||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt} maximumCents={999_999_999} onUse={setCountedCash}/>}
+        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt} maximumCents={999_999_999} onUse={setCountedCash}/>}
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
-        value={countedCash} readOnly={closePending!==null} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
+        value={countedCash} readOnly={closePending!==null||voidBlocked} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
       {closePending!==null&&<p role="status">Closing count unconfirmed. Check the saved close before taking more orders.</p>}
-      <div style={row}><button style={button} disabled={busy||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt))}>
+      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt))}>
         {closePending===null?'Close drawer':'Recover closing count'}
       </button>
       {closePending!==null&&<button type="button" style={button} disabled={busy} onClick={()=>void checkSavedClose()}>Check saved drawer close</button>}

@@ -560,7 +560,9 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
     const moduleId = await outcallModuleId();
     const [settings, profiles, triggers, calls, usage] = await Promise.all([
       db.execute(sql`
-        SELECT tenant_id,user_id,phone_masked,phone_verified_at,timezone,privacy_mode,
+        SELECT tenant_id,user_id,phone_masked,
+          to_char((phone_verified_at AT TIME ZONE current_setting('TimeZone')) AT TIME ZONE 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS phone_verified_at,timezone,privacy_mode,
           disclaimer_accepted_at,onboarding_step,created_at,updated_at
         FROM outcall_settings WHERE tenant_id=${tenantId} AND user_id=${userId} LIMIT 1
       `),
@@ -829,7 +831,9 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       const moduleId = await outcallModuleId();
       const result = await db.transaction(async (tx) => {
         const settings = await tx.execute(sql`
-          SELECT phone_ciphertext,phone_fingerprint,phone_masked,phone_verified_at,disclaimer_accepted_at
+          SELECT phone_ciphertext,phone_fingerprint,phone_masked,
+            to_char((phone_verified_at AT TIME ZONE current_setting('TimeZone')) AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS phone_verified_at,disclaimer_accepted_at
           FROM outcall_settings WHERE tenant_id=${tenantId} AND user_id=${userId} FOR UPDATE
         `);
         const current = settings.rows[0] as Row | undefined;
