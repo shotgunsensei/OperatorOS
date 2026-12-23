@@ -24,6 +24,7 @@
  */
 
 import { deleteFoodRegisterTenantData } from '../lib/industry/food-register-lifecycle.js';
+import { deleteChurchPrivateCareTenantData, deleteChurchPrivateCareUserData } from '../lib/industry/church-private-care-lifecycle.js';
 import type { FastifyInstance } from 'fastify';
 import { billingWebhookBindingStatus } from '../lib/billing-webhook-binding.js';
 import { and, desc, eq, gte, lte, ilike, isNull, isNotNull, inArray, ne, or, sql } from 'drizzle-orm';
@@ -139,6 +140,7 @@ async function existingOutCallTables(executor: SqlExecutor): Promise<Set<string>
 async function deleteTenantOwnedData(executor: any, tenantId: string): Promise<void> {
   await executor.execute(sql`SET LOCAL operatoros.tenant_hard_delete = 'on'`);
   await deleteFoodRegisterTenantData(executor, tenantId);
+  await deleteChurchPrivateCareTenantData(executor, tenantId);
   await executor.execute(sql`DELETE FROM snapproof_exports WHERE tenant_id = ${tenantId}`);
   await executor.execute(sql`DELETE FROM snapproof_custody_events WHERE tenant_id = ${tenantId}`);
   await executor.execute(sql`DELETE FROM snapproof_comments WHERE tenant_id = ${tenantId}`);
@@ -2256,6 +2258,7 @@ export async function registerPlatformRoutes(app: FastifyInstance) {
             });
             await deleteTenantOwnedData(tx, personalTenant.id);
           }
+          await deleteChurchPrivateCareUserData(tx,id);
           await tx.delete(moduleCallLogs).where(eq(moduleCallLogs.userId, id));
           await tx.delete(moduleStudySessions).where(eq(moduleStudySessions.userId, id));
           await tx.delete(moduleAutomations).where(eq(moduleAutomations.userId, id));

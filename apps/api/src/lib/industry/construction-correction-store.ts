@@ -3,13 +3,17 @@ import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
+import { createAttachmentWithOutcome,detectAttachmentMimeType,postgresAttachmentStorage } from '../shared-attachments.js';
+import { permitWarrantyPrivateProofObjectType,readPrivateProofAttachment } from '../private-proof-attachment.js';
+import { canStagePrivateCorrectionFile,parsePrivateCorrectionFile,PrivateCorrectionFileInputError,readPrivateCorrectionPin,reviewAbandonedPrivateCorrectionFile,type PrivateCorrectionSelection } from './construction-private-correction-file.js';
+import { validPrivateProofRetention } from './construction-private-proof-policy.js';
 import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
 
 const slug='permit-warranty';
 const type='construction_inspection_correction_v1'; // Deliberately not exposed by the generic API.
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
-type Command={action:'reassign';requestId:string;expectedVersion:number;expectedAssigneeId:string;assigneeId:string;reason:string}|{action:'return';requestId:string;expectedVersion:number;expectedEvidenceId:string;expectedEvidenceVersion:number;reason:string}|{action:'assign';failureId:string;assigneeId:string;instructions:string}|{action:'submit';expectedVersion:number;evidenceId:string}|{action:'verify';expectedVersion:number;reinspectionId:string};
+type Command={action:'reassign';requestId:string;expectedVersion:number;expectedAssigneeId:string;assigneeId:string;reason:string}|{action:'return';requestId:string;expectedVersion:number;expectedEvidenceId:string;expectedEvidenceVersion:number;reason:string}|{action:'assign';failureId:string;assigneeId:string;instructions:string}|{action:'submit';expectedVersion:number;evidenceId:string;privateFile?:PrivateCorrectionSelection}|{action:'verify';expectedVersion:number;reinspectionId:string};
 type Row=typeof items.$inferSelect;
 type Source=CorrectionEvidence & { createdAt:number;version:number };
 const scoped=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
@@ -67,15 +71,173 @@ export async function listCorrectionTeam(s:Scope) {
   });
 }
 
+const lockCorrectionTenant=(tx:Tx,s:Scope)=>
+  tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+const proofUnavailable=()=>new CorrectionError(404,'Current private proof file not available.');
+const privateProofType=permitWarrantyPrivateProofObjectType;
+const privateFilePrefix=(id:string)=>`correction:${id}:`;
+const privateFileObject=(r:Row,revision=r.version)=>`${privateFilePrefix(r.id)}${revision}:${String(r.data.assigneeId)}`;
+ type StagedFile={id:string;created_by_user_id:string;sha256:string;detected_mime_type:string;scan_status:string;version:number;retained:boolean;size_bytes:string};
+const fileReceipt=(row:StagedFile,revision:number)=>({
+  id:row.id,correctionVersion:revision,attachmentVersion:row.version,sha256:row.sha256,
+  mimeType:row.detected_mime_type,scanStatus:row.scan_status,sizeBytes:Number(row.size_bytes),
+});
+async function privateFileContext(tx:Tx,s:Scope,id:string,revision:number) {
+  await lockCorrectionTenant(tx,s);
+  const [r]=await tx.select().from(items).where(and(correctionScope(s),eq(items.id,id))).limit(1);
+  if(!r||(!s.manager&&r.data.assigneeId!==s.actorId))throw proofUnavailable();
+  await ensureProject(tx,s);
+  const failed=await source(tx,s,String(r.data.failureId));
+  if(failed.kind!=='inspection_attempt'||failed.data.outcome!=='corrections_required'||r.version!==revision)
+    throw proofUnavailable();
+  return {r,failed,moduleId:await privateFileModule(tx),objectId:privateFileObject(r)};
+}
+async function privateFileModule(tx:Tx){
+  const {rows}=await tx.execute<{id:string}>(sql`SELECT id FROM modules WHERE slug=${slug} LIMIT 1`);
+  if(!rows[0])throw proofUnavailable();
+  return rows[0].id;
+}
+async function exactPrivateFile(tx:Tx,s:Scope,r:Row,moduleId:string,objectId:string,id:string,sha256:string,version?:number){
+  const {rows}=await tx.execute<StagedFile>(sql`SELECT id,created_by_user_id,sha256,detected_mime_type,scan_status,version,size_bytes
+    FROM shared_attachments WHERE tenant_id=${s.tenantId} AND module_id=${moduleId}
+    AND object_type=${privateProofType} AND object_id=${objectId} AND id=${id} AND sha256=${sha256}
+    AND deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until>statement_timestamp()
+    AND (${version??null}::int IS NULL OR version=${version??null}) LIMIT 1 FOR SHARE`);
+  const row=rows[0];
+  return row&&row.created_by_user_id===r.data.assigneeId?row:null;
+}
+const readCleanPrivateFile=(tx:Tx,s:Scope,moduleId:string,objectId:string,row:StagedFile)=>
+  readPrivateProofAttachment(tx,{tenantId:s.tenantId,moduleId,objectType:privateProofType,objectId,
+    attachmentId:row.id,version:row.version,sha256:row.sha256});
+async function assertPinnedPrivateFile(tx:Tx,s:Scope,r:Row,p:PrivateCorrectionSelection,originRevision:number){
+  const moduleId=await privateFileModule(tx),objectId=privateFileObject(r,originRevision);
+  const row=await exactPrivateFile(tx,s,r,moduleId,objectId,p.id,p.sha256,p.attachmentVersion);
+  if(!row||!await readCleanPrivateFile(tx,s,moduleId,objectId,row))
+    throw blocked('The selected private proof was not found as the exact current scanned file. Reload before continuing.');
+}
+
+/**
+ * Read-only operator tooling seam for ONE explicitly named file. No route,
+ * scheduler, or mutation uses this result. It never reads file bytes.
+ */
+export async function reviewConstructionDraftRetention(s:Scope,id:string,revision:number,fileId:string){
+  if(!s.manager)return 'preserve' as const;
+  return db.transaction(async tx=>{
+    try {
+      const {r,moduleId,objectId}=await privateFileContext(tx,s,id,revision);
+      const {rows}=await tx.execute<{object_id:string;created_by_user_id:string;expired:boolean}>(sql`
+        SELECT object_id,created_by_user_id,retention_until<=statement_timestamp() AS expired
+        FROM shared_attachments WHERE tenant_id=${s.tenantId} AND module_id=${moduleId}
+          AND object_type=${privateProofType} AND object_id=${objectId} AND id=${fileId}
+          AND deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until IS NOT NULL
+        LIMIT 1`);
+      const row=rows[0];
+      if(!row)return 'preserve' as const;
+      return reviewAbandonedPrivateCorrectionFile({correctionId:r.id,currentVersion:r.version,status:r.status,
+        assigneeId:String(r.data.assigneeId),hasSubmittedPin:Object.hasOwn(r.data,'privateFile'),
+        objectId:row.object_id,createdBy:row.created_by_user_id,expired:row.expired===true});
+    }catch(error){if(error instanceof CorrectionError)return 'preserve' as const;throw error;}
+  });
+}
+
+// This is staged custody only, not proof submission or manager sign-off.
+export async function stageConstructionCorrectionFile(s:Scope,id:string,input:ReturnType<typeof parsePrivateCorrectionFile>,retentionDays:number){
+  if(!validPrivateProofRetention(retentionDays))throw proofUnavailable();
+  return db.transaction(async tx=>{
+    const {r,moduleId,objectId}=await privateFileContext(tx,s,id,input.expectedVersion);
+    if(!canStagePrivateCorrectionFile({currentAssigneeId:String(r.data.assigneeId),currentStatus:r.status,
+      currentVersion:r.version,actorId:s.actorId,expectedVersion:input.expectedVersion}))throw proofUnavailable();
+    try {
+      if(detectAttachmentMimeType(input.content,input.declaredMimeType)!==input.declaredMimeType)throw new Error('MIME mismatch');
+    } catch { throw new PrivateCorrectionFileInputError(); }
+    const where=sql`tenant_id=${s.tenantId} AND module_id=${moduleId} AND object_type=${privateProofType}`;
+    const existing=await tx.execute<StagedFile>(sql`SELECT id,created_by_user_id,sha256,detected_mime_type,scan_status,version,size_bytes,
+      (deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until>statement_timestamp()) AS retained
+      FROM shared_attachments WHERE ${where} AND object_id=${objectId} AND client_mutation_id=${input.requestId}
+      LIMIT 1 FOR UPDATE`);
+    const prior=existing.rows[0];
+    if(prior){
+      if(!prior.retained||prior.created_by_user_id!==s.actorId||prior.sha256!==input.confirmedSha256||
+        prior.detected_mime_type!==input.declaredMimeType)throw blocked('The private file receipt no longer matches this request.');
+      const stored=await postgresAttachmentStorage.get({tenantId:s.tenantId,attachmentId:prior.id},tx);
+      if(!stored?.equals(input.content))throw blocked('The saved file cannot be confirmed. Nothing was restored.');
+      return {file:fileReceipt(prior,r.version),duplicate:true};
+    }
+    // A different request key must not stage the same retained file again.
+    // The worker can explicitly reopen the existing receipt; do not invent
+    // an idempotency mapping or read/revive expired or purged bytes.
+    const duplicate=await tx.execute<{id:string}>(sql`SELECT id FROM shared_attachments WHERE ${where}
+      AND object_id=${objectId} AND created_by_user_id=${s.actorId} AND sha256=${input.confirmedSha256}
+      AND detected_mime_type=${input.declaredMimeType} AND size_bytes=${input.content.length}
+      AND deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until>statement_timestamp()
+      LIMIT 1 FOR SHARE`);
+    if(duplicate.rows.length)throw blocked('That exact file is already staged. Find your saved private files and select it without uploading another copy.');
+    const count=await tx.execute<{revisionCount:number;correctionCount:number}>(sql`
+      SELECT count(*) FILTER (WHERE object_id=${objectId})::int AS "revisionCount",
+        count(*)::int AS "correctionCount"
+      FROM shared_attachments WHERE ${where} AND object_id LIKE ${privateFilePrefix(id)+'%'}`);
+    if(!count.rows[0]||count.rows[0].revisionCount>=4||count.rows[0].correctionCount>=32)
+      throw blocked('This correction reached its private file limit.');
+    const {attachment}=await createAttachmentWithOutcome({tenantId:s.tenantId,moduleId,objectId,objectType:privateProofType,
+      originalName:input.originalName,declaredMimeType:input.declaredMimeType,content:input.content,
+      createdByUserId:s.actorId,idempotencyKey:input.requestId,
+      retentionUntil:new Date(Date.now()+retentionDays*86_400_000)},tx);
+    return {file:fileReceipt(attachment as unknown as StagedFile,r.version),duplicate:false};
+  });
+}
+
+// Resume only the current assigned worker's staged metadata after reload.
+ // No file bytes, original filename, previous revision, or manager browse.
+export async function listConstructionStagedCorrectionFiles(s:Scope,id:string,revision:number){
+  return db.transaction(async tx=>{
+    const {r,moduleId,objectId}=await privateFileContext(tx,s,id,revision);
+    if(!canStagePrivateCorrectionFile({currentAssigneeId:String(r.data.assigneeId),currentStatus:r.status,currentVersion:r.version,
+      actorId:s.actorId,expectedVersion:revision}))throw proofUnavailable();
+    const {rows}=await tx.execute<StagedFile>(sql`SELECT id,created_by_user_id,sha256,detected_mime_type,scan_status,version,size_bytes
+      FROM shared_attachments WHERE tenant_id=${s.tenantId} AND module_id=${moduleId}
+        AND object_type=${privateProofType} AND object_id=${objectId} AND created_by_user_id=${s.actorId}
+        AND deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until>statement_timestamp()
+      ORDER BY created_at DESC,id DESC LIMIT 5 FOR SHARE`);
+    if(rows.length>4)throw proofUnavailable();
+    return rows.map(row=>fileReceipt(row,revision));
+  });
+}
+
+export async function getConstructionCorrectionFile(s:Scope,id:string,revision:number,fileId:string,sha256:string,metadataOnly:boolean){
+  return db.transaction(async tx=>{
+    const {r,failed,moduleId}=await privateFileContext(tx,s,id,revision);
+    const pin=readPrivateCorrectionPin(r.data.privateFile,r.version);
+    const isStaged=r.status==='assigned';
+    // A selected upload is a worker draft. Reviewers get bytes only after an
+    // explicit exact submission; the worker's staged status never serves bytes.
+    if(isStaged?(!metadataOnly||r.data.assigneeId!==s.actorId):(!s.manager||
+      !['submitted','verified'].includes(r.status)||!pin||pin.id!==fileId||pin.sha256!==sha256||
+      r.data.submittedBy!==r.data.assigneeId||typeof r.data.evidenceId!=='string'))throw proofUnavailable();
+    if(!isStaged){
+      const evidence=await source(tx,s,String(r.data.evidenceId));
+      if(evidence.version!==r.data.privateEvidenceVersion)throw proofUnavailable();
+      try{assertWorkerProof(failed,evidence,String(r.data.assigneeId));}catch{throw proofUnavailable();}
+    }
+    const objectId=privateFileObject(r,isStaged?r.version:pin!.stagedRevision);
+    const row=await exactPrivateFile(tx,s,r,moduleId,objectId,fileId,sha256,isStaged?undefined:pin!.attachmentVersion);
+    if(!row)throw proofUnavailable();
+    const file=fileReceipt(row,revision);
+    if(metadataOnly)return {file,content:null};
+    const saved=await readCleanPrivateFile(tx,s,moduleId,objectId,row);
+    if(!saved)throw proofUnavailable();
+    return {file,content:saved.content};
+  });
+}
+
 /** Shares the permit tenant lock with source recording and closeout attestation. */
-export async function commandConstructionCorrection(s:Scope,id:string|undefined,c:Command) {
+export async function commandConstructionCorrection(s:Scope,id:string|undefined,c:Command,options:{privateFilesAvailable?:boolean}={}) {
   if(c.action!=='submit'&&!s.manager)throw new CorrectionError(403,'A manager must perform this correction action.');
   const recipientAccess=(c.action==='assign'||c.action==='reassign')?
     await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug):null;
   const recipientCanWrite=!!recipientAccess?.hasAccess&&['user','manager'].includes(recipientAccess.accessLevel);
   if(c.action==='assign'&&!recipientCanWrite)throw blocked('Choose a tenant team member with write access.');
   return db.transaction(async tx=>{
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+    await lockCorrectionTenant(tx,s);
     if(c.action==='assign'){
       await ensureProject(tx,s);
       const f=await source(tx,s,c.failureId);
@@ -156,7 +318,7 @@ export async function commandConstructionCorrection(s:Scope,id:string|undefined,
         title:'Internal inspection proof returned',status:'recorded',createdByUserId:s.actorId,
         data:{projectId:s.projectId,correctionId:r.id,workerId:r.data.assigneeId,requestId:c.requestId,inputSha256:inputHash,payload,sha256:hash(payload)}}).returning();
       const next:Row['data']={...r.data,lastReturnId:returned.id,returnedAt,returnedEvidenceId:e.id,proofBoundary:'return'};
-      delete next.evidenceId;delete next.submittedBy;delete next.submittedAt;
+      delete next.evidenceId;delete next.submittedBy;delete next.submittedAt;delete next.privateFile;delete next.privateEvidenceVersion;
       const [updated]=await tx.update(items).set({status:'assigned',data:next,version:r.version+1,updatedAt:at})
         .where(and(correctionScope(s),eq(items.id,id),eq(items.version,r.version))).returning();
       if(!updated)throw blocked('The exact correction changed.');
@@ -191,12 +353,24 @@ export async function commandConstructionCorrection(s:Scope,id:string|undefined,
           throw blocked('Record a new dated proof reference after the manager returned the prior evidence.');
       }
       if(e.createdAt<=f.createdAt)throw blocked('Record repair proof after the failed inspection was recorded.');
+      if(c.privateFile){
+        if(!options.privateFilesAvailable)throw proofUnavailable();
+        await assertPinnedPrivateFile(tx,s,r,c.privateFile,r.version);
+        data.privateFile=JSON.stringify({...c.privateFile,stagedRevision:r.version});
+        data.privateEvidenceVersion=e.version;
+      }else{delete data.privateFile;delete data.privateEvidenceVersion;}
       Object.assign(data,{evidenceId:e.id,submittedBy:s.actorId,submittedAt:new Date().toISOString()});
     }else{
       if(r.status!=='submitted')throw blocked('The assigned worker must submit proof before manager verification.');
       const e=await source(tx,s,String(data.evidenceId)),p=await source(tx,s,c.reinspectionId);
       try{assertReinspection(f,e,p,worker,s.actorId);}catch(err){throw blocked((err as Error).message);}
       if(p.createdAt<=e.createdAt)throw blocked('The recorded reinspection predates the repair evidence.');
+      if(data.privateFile!=null){
+        const pin=readPrivateCorrectionPin(data.privateFile,r.version);
+        if(!options.privateFilesAvailable||!pin||data.submittedBy!==worker||data.privateEvidenceVersion!==e.version)
+          throw blocked('The exact private proof submission could not be verified.');
+        await assertPinnedPrivateFile(tx,s,r,pin,pin.stagedRevision);
+      }
       Object.assign(data,{reinspectionId:p.id,verifiedBy:s.actorId,verifiedAt:new Date().toISOString()});
     }
     const status=c.action==='submit'?'submitted':'verified';

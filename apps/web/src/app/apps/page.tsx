@@ -7,6 +7,8 @@ import MarketingLayout from '@/components/marketing/MarketingLayout';
 import FinalCta from '@/components/marketing/sections/FinalCta';
 import { OperatorLogo } from '@/components/brand';
 import AppLogo from '@/components/AppLogo';
+import CatalogAppArtwork from '@/components/CatalogAppArtwork';
+import ShadowDucksDiscovery from '@/components/ShadowDucksDiscovery';
 import { brand } from '@/lib/brand';
 import { useAuth } from '@/components/AuthProvider';
 import { useEntitlements } from '@/lib/use-entitlements';
@@ -42,6 +44,9 @@ export default function AppsPage() {
     <MarketingLayout testId="page-apps">
       <AppsHero />
       <AppsCatalog />
+      <section aria-label="Free Lunch Break game" style={{ maxWidth: brand.contentMaxWidth, margin: '0 auto', padding: '0 24px 32px', boxSizing: 'border-box', width: '100%' }}>
+        <ShadowDucksDiscovery surface="public-apps" />
+      </section>
       <FinalCta />
     </MarketingLayout>
   );
@@ -56,6 +61,7 @@ function AppsHero() {
         maxWidth: brand.contentMaxWidth,
         margin: '0 auto',
         width: '100%',
+        boxSizing: 'border-box',
         textAlign: 'center',
         backgroundImage: brand.heroRadial,
       }}
@@ -124,6 +130,7 @@ function AppsCatalog() {
         maxWidth: brand.contentMaxWidth,
         margin: '0 auto',
         width: '100%',
+        boxSizing: 'border-box',
       }}
     >
       <div style={{ marginBottom: 28 }}>
@@ -163,7 +170,7 @@ function AppsCatalog() {
         style={{
           display: 'grid',
           gap: 16,
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))',
         }}
       >
         {modules.map((m) => (
@@ -255,7 +262,9 @@ const cardStyle: React.CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: 12,
-  padding: 22,
+  padding: 'clamp(14px, 3vw, 22px)',
+  minWidth: 0,
+  boxSizing: 'border-box',
   borderRadius: 14,
   background: brand.bgElevated,
   border: `1px solid ${brand.borderSoft}`,
@@ -279,15 +288,17 @@ function AppCard({
 
   const inner = (
     <>
+      <CatalogAppArtwork slug={m.slug} />
       <div
         style={{
           display: 'flex',
           alignItems: 'flex-start',
           justifyContent: 'space-between',
           gap: 12,
+          flexWrap: 'wrap',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: '1 1 150px' }}>
           <AppLogo name={m.name} slug={m.slug} iconKey={m.iconKey} size={44} />
           <h3
             data-testid={`text-app-name-${m.slug}`}
@@ -297,9 +308,8 @@ function AppCard({
               fontWeight: 600,
               color: brand.textPrimary,
               margin: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
+              minWidth: 0,
+              overflowWrap: 'anywhere',
             }}
           >
             {m.name}
@@ -375,8 +385,8 @@ function AppCard({
           border: `1px solid ${target.pending ? brand.borderSoft : brand.borderStrong}`,
         }}
       >
-        <span>{target.label}</span>
-        {target.locked ? <Lock size={14} /> : <ArrowRight size={14} />}
+        <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{target.label}</span>
+        {target.locked ? <Lock size={14} aria-hidden="true" style={{ flexShrink: 0 }} /> : <ArrowRight size={14} aria-hidden="true" style={{ flexShrink: 0 }} />}
       </span>
     </>
   );

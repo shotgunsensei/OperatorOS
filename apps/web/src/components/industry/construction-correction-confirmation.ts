@@ -1,8 +1,10 @@
+import {readPrivateFilePin,type PrivateFileSelection} from './construction-correction-private-file';
+
 type CorrectionSnapshot = {id:string;status:string;version:number;data:Record<string,unknown>;canSubmit?:boolean};
 
 /** Confirm only the exact immediate saved transition visible in the guarded job read. */
 export function findConfirmedCorrectionSubmission<T extends CorrectionSnapshot>(
-  records:readonly T[], pending:{id:string;version:unknown;evidenceId:unknown;assigneeId:unknown}, projectId:string,
+  records:readonly T[], pending:{id:string;version:unknown;evidenceId:unknown;assigneeId:unknown;privateFile?:PrivateFileSelection}, projectId:string,
 ):T|undefined {
   if(typeof pending.version!=='number'||!Number.isSafeInteger(pending.version)||pending.version<1||
     pending.version>=Number.MAX_SAFE_INTEGER||typeof pending.evidenceId!=='string'||!pending.evidenceId||
@@ -14,10 +16,15 @@ export function findConfirmedCorrectionSubmission<T extends CorrectionSnapshot>(
     row.data.evidenceId!==pending.evidenceId||row.data.assigneeId!==pending.assigneeId||
     row.data.submittedBy!==pending.assigneeId||typeof row.data.submittedAt!=='string'||
     !Number.isFinite(Date.parse(row.data.submittedAt)))return;
+  if(pending.privateFile){
+    const pin=readPrivateFilePin(row.data.privateFile,row.version);
+    if(!pin||pin.stagedRevision!==pending.version||pin.id!==pending.privateFile.id||pin.sha256!==pending.privateFile.sha256||
+      pin.attachmentVersion!==pending.privateFile.attachmentVersion)return;
+  }else if(row.data.privateFile!=null)return;
   return row;
 }
 
-export type PendingCorrectionSubmission={id:string;version:number;evidenceId:string;assigneeId:string;failureId:string;knownSaved:boolean};
+export type PendingCorrectionSubmission={id:string;version:number;evidenceId:string;assigneeId:string;failureId:string;knownSaved:boolean;privateFile?:PrivateFileSelection};
 
 /** An unchanged authorized read only makes another explicit versioned attempt possible. */
 export function classifyCorrectionReadback<T extends CorrectionSnapshot>(

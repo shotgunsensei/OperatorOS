@@ -1,0 +1,153 @@
+import {createHash} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {GivingRefusal,absent,forbidden,canRead,authorizeGivingCommand,canonicalGivingCommand,planGivingEvent,
+ projectGivingEvents,givingTotals,type Authority,type FinanceRole,type GivingCommand,type Event,type Batch} from './church-giving-ledger-domain.js';
+
+type Actor={tenantId:string;userId:string;moduleAccess:string};
+type EventRow={event_id:string;actor_id:string;kind:string;command:GivingCommand;occurred_at:Date|string;command_hash:string};
+type MemberRow={user_id:string;role:string;name:string};
+const clash=()=>new GivingRefusal(409,'CHURCH_GIVING_COMMAND_CONFLICT','This original command cannot be reused with different terms.');
+const unavailable=()=>new GivingRefusal(503,'CHURCH_GIVING_UNAVAILABLE','Could not verify the saved giving ledger.');
+const hash=(command:GivingCommand)=>createHash('sha256').update(JSON.stringify(command)).digest('hex');
+const scopeKey=(tenantId:string)=>'church-giving-ledger-v1:'+tenantId;
+const current=(b:Batch)=>b.revisions[b.revisions.length-1];
+const stamp=(value:Date|string)=>new Date(value).toISOString();
+const commandBatch=(c:GivingCommand)=>'batchId' in c?c.batchId:null;
+function publicBatch(batch:Batch,actor:Actor){
+ return {batchId:batch.batchId,revisions:batch.revisions.map(r=>({
+  eventId:r.eventId,version:r.version,preparedByYou:r.preparedBy===actor.userId,at:r.at,draft:r.draft,totals:givingTotals(r.draft.allocations),
+  ...(r.correctionReason?{correctionReason:r.correctionReason}:{}),
+  ...(r.review?{review:{eventId:r.review.eventId,reviewedByYou:r.review.reviewedBy===actor.userId,at:r.review.at,
+   counted:r.review.counted,matches:r.review.matches}}:{}),
+  ...(r.reconciliation?{reconciliation:{eventId:r.reconciliation.eventId,reconciledByYou:r.reconciliation.reconciledBy===actor.userId,
+   at:r.reconciliation.at,depositDate:r.reconciliation.depositDate,depositCents:r.reconciliation.depositCents,
+   varianceCents:r.reconciliation.varianceCents}}:{})
+ }))};
+}
+function receipt(id:string,command:GivingCommand,replayed:boolean){
+ return {commandId:id,kind:command.kind,batchId:commandBatch(command),version:'expectedVersion' in command?
+   command.expectedVersion+(command.kind==='correct'?1:0):command.kind==='create'?1:null,replayed};
+}
+export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
+ async function transaction<T>(actor:Actor,work:(client:PoolClient,authority:Authority)=>Promise<T>):Promise<T>{
+  const client=await pool.connect();
+  try{
+   await client.query('begin');
+   // All commands and access reads serialize against grants, fund creation,
+   // and exact revision review within this single tenant.
+   await client.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[scopeKey(actor.tenantId)]);
+   const membership=await client.query<{role:string}>(
+    'select tu.role from tenant_users tu join users u on u.id=tu.user_id where tu.tenant_id=$1 and tu.user_id=$2 and u.status=$3 and u.deleted_at is null for share of tu,u',
+    [actor.tenantId,actor.userId,'active']);
+   if(membership.rows.length!==1)throw forbidden();
+   const role=membership.rows[0].role;
+   const writeCapable=actor.moduleAccess==='manager'||actor.moduleAccess==='user';
+   const allowed=writeCapable&&['owner','admin','member'].includes(role);
+   const grant=allowed?await client.query<{role:FinanceRole}>(
+     'select role from church_giving_finance_grants where tenant_id=$1 and user_id=$2',[actor.tenantId,actor.userId]):null;
+   const authority={admin:allowed&&['owner','admin'].includes(role),role:grant?.rows[0]?.role??'none' as FinanceRole};
+   const result=await work(client,authority);
+   await client.query('commit');return result;
+  }catch(error){try{await client.query('rollback');}catch{/* retain the original error */}throw error;}
+  finally{client.release();}
+ }
+ async function funds(client:PoolClient,tenantId:string){
+  const rows=await client.query<{fund_code:string}>('select fund_code from church_giving_funds where tenant_id=$1 order by fund_code limit 101',[tenantId]);
+  if(rows.rows.length>100)throw unavailable();
+  return new Set(rows.rows.map(r=>r.fund_code));
+ }
+ async function load(client:PoolClient,tenantId:string,batchId:string):Promise<Batch|null>{
+  const rows=await client.query<EventRow>(
+    'select event_id,actor_id,kind,command,occurred_at,command_hash from church_giving_events where tenant_id=$1 and batch_id=$2 order by sequence limit 301',
+    [tenantId,batchId]);
+  if(rows.rows.length>300)throw unavailable();
+  const events:Event[]=rows.rows.map(row=>{
+    if(row.command.kind!==row.kind||commandBatch(row.command)!==batchId||hash(canonicalGivingCommand(row.command))!==row.command_hash)throw unavailable();
+    return {id:row.event_id,actorId:row.actor_id,at:stamp(row.occurred_at),command:canonicalGivingCommand(row.command)};
+  });
+  try{return projectGivingEvents(events);}catch{throw unavailable();}
+ }
+ const finance=(a:Authority)=>{if(!canRead(a))throw forbidden();};
+ return {
+  access:(actor:Actor)=>transaction(actor,async(client,a)=>({
+    ...a,...(canRead(a)?{fundCodes:[...await funds(client,actor.tenantId)]}:{fundCodes:[]})
+  })),
+  members:(actor:Actor)=>transaction(actor,async(client,a)=>{
+   if(!a.admin)throw forbidden();
+   const rows=await client.query<MemberRow&{finance_role:FinanceRole|null}>(
+    "select tu.user_id,tu.role,u.name,g.role as finance_role from tenant_users tu join users u on u.id=tu.user_id left join church_giving_finance_grants g on g.tenant_id=tu.tenant_id and g.user_id=tu.user_id where tu.tenant_id=$1 and u.status='active' and u.deleted_at is null order by u.name,tu.user_id limit 501",
+    [actor.tenantId]);
+   if(rows.rows.length>500)throw unavailable();
+   return {members:rows.rows.map(r=>({userId:r.user_id,name:r.name,role:r.role,financeRole:r.finance_role??'none'}))};
+  }),
+  list:(actor:Actor,before:string|null)=>transaction(actor,async(client,a)=>{
+   finance(a);
+   const ids=await client.query<{batch_id:string;seq:string}>(
+    'select batch_id,max(sequence)::text as seq from church_giving_events where tenant_id=$1 and batch_id is not null group by batch_id having ($2::bigint is null or max(sequence)<$2::bigint) order by max(sequence) desc limit 21',
+    [actor.tenantId,before]);
+   const batches=[];
+   for(const {batch_id} of ids.rows.slice(0,20)){
+    const b=await load(client,actor.tenantId,batch_id);if(!b)throw unavailable();
+    const r=current(b);batches.push({batchId:b.batchId,version:r.version,date:r.draft.date,
+     totalCents:givingTotals(r.draft.allocations).totalCents,state:r.reconciliation?
+       r.reconciliation.varianceCents===0?'deposit-matches':'deposit-difference':
+       r.review?r.review.matches?'count-matches':'count-difference':'awaiting-independent-count'});
+   }
+   return {batches,nextBefore:ids.rows.length>20?ids.rows[19].seq:null};
+  }),
+  read:(actor:Actor,batchId:string)=>transaction(actor,async(client,a)=>{
+   finance(a);const batch=await load(client,actor.tenantId,batchId);if(!batch)throw absent();return publicBatch(batch,actor);
+  }),
+  original:(actor:Actor,commandId:string)=>transaction(actor,async(client,a)=>{
+   if(!a.admin&&!canRead(a))throw forbidden();
+   const rows=await client.query<EventRow>(
+    'select event_id,actor_id,kind,command,occurred_at,command_hash from church_giving_events where tenant_id=$1 and event_id=$2',
+    [actor.tenantId,commandId]);
+   const row=rows.rows[0];
+   if(!row||row.actor_id!==actor.userId)throw absent();
+   const command=canonicalGivingCommand(row.command);
+   authorizeGivingCommand(a,command);
+   if(row.kind!==command.kind||row.command_hash!==hash(command))throw unavailable();
+   return receipt(commandId,command,true);
+  }),
+  execute:(actor:Actor,commandId:string,input:GivingCommand)=>transaction(actor,async(client,a)=>{
+   const command=canonicalGivingCommand(input);authorizeGivingCommand(a,command);
+   const digest=hash(command);
+   const previous=await client.query<EventRow>(
+    'select event_id,actor_id,kind,command,occurred_at,command_hash from church_giving_events where tenant_id=$1 and event_id=$2',
+    [actor.tenantId,commandId]);
+   const prior=previous.rows[0];
+   if(prior){
+    if(prior.actor_id!==actor.userId||prior.command_hash!==digest||prior.kind!==command.kind||
+       hash(canonicalGivingCommand(prior.command))!==digest)throw clash();
+    return receipt(commandId,command,true);
+   }
+   if(command.kind==='grant'){
+    // Revoking an already removed member remains safe. Granting always
+    // requires a live, non-viewer membership. Central module access is still
+    // evaluated for every subsequent finance request.
+    if(command.role!=='none'){
+     const target=await client.query<{role:string}>(
+      "select tu.role from tenant_users tu join users u on u.id=tu.user_id where tu.tenant_id=$1 and tu.user_id=$2 and u.status='active' and u.deleted_at is null for share of tu,u",
+      [actor.tenantId,command.targetUserId]);
+     if(target.rows.length!==1||!['owner','admin','member'].includes(target.rows[0].role))throw forbidden();
+    }
+    if(command.role==='none'){
+     await client.query('delete from church_giving_finance_grants where tenant_id=$1 and user_id=$2',[actor.tenantId,command.targetUserId]);
+    }else await client.query(
+     'insert into church_giving_finance_grants(tenant_id,user_id,role) values($1,$2,$3) on conflict(tenant_id,user_id) do update set role=excluded.role,changed_at=now()',
+     [actor.tenantId,command.targetUserId,command.role]);
+   }else if(command.kind==='fund'){
+    const existing=await funds(client,actor.tenantId);
+    if(existing.has(command.fundCode)||existing.size>=100)throw new GivingRefusal(409,'CHURCH_GIVING_FUND_CONFLICT','Fund code already exists or the fund limit was reached.');
+    await client.query('insert into church_giving_funds(tenant_id,fund_code) values($1,$2)',[actor.tenantId,command.fundCode]);
+   }else{
+    const batch=await load(client,actor.tenantId,command.batchId);
+    planGivingEvent(a,batch,{id:commandId,actorId:actor.userId,at:new Date().toISOString(),command},await funds(client,actor.tenantId));
+   }
+   await client.query('insert into church_giving_events(tenant_id,event_id,batch_id,actor_id,command_hash,kind,command) values($1,$2,$3,$4,$5,$6,$7::jsonb)',
+    [actor.tenantId,commandId,commandBatch(command),actor.userId,digest,command.kind,JSON.stringify(command)]);
+   return receipt(commandId,command,false);
+  }),
+ };
+}

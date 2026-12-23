@@ -1,0 +1,100 @@
+name: Focused disposable industry pilot qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/industry-pilot-qualification.yml'
+      - 'scripts/ci/industry-pilot-qualification.sh'
+      - 'scripts/ci/loopback-postgres.sh'
+      - 'scripts/parity/lib/database.mjs'
+      - 'apps/api/src/lib/industry/church-care-*'
+      - 'apps/api/src/lib/industry/church-private-care-*'
+      - 'apps/api/src/lib/industry/church-giving-ledger-*'
+      - 'apps/api/src/lib/industry/property-journal-close-pilot*'
+      - 'apps/api/src/lib/industry/construction-*correction*'
+      - 'apps/api/src/lib/industry/construction-private-proof-*'
+      - 'apps/api/src/routes/church-care-consent-routes.ts'
+      - 'apps/api/src/routes/church-giving-ledger-routes.ts'
+      - 'apps/api/src/routes/property-journal-close-pilot-routes.ts'
+      - 'apps/api/src/routes/construction-correction-routes.ts'
+      - 'apps/api/src/routes/industry-operations-routes.ts'
+      - 'apps/api/test/disposable/church-care-consent-routes.integration.test.ts'
+      - 'apps/api/test/disposable/church-giving-ledger-http.test.ts'
+      - 'apps/api/test/pilots/property-journal-close-pilot-db.fixture.ts'
+      - 'apps/web/src/components/industry/ChurchOperations.tsx'
+      - 'apps/web/src/components/industry/ChurchPrivateCare.tsx'
+      - 'apps/web/src/components/industry/ChurchGivingLedger.tsx'
+      - 'apps/web/src/components/industry/PropertyJournal*'
+      - 'apps/web/src/components/industry/property-journal-close-client.ts'
+      - 'apps/web/test/property-journal-close-client.test.ts'
+      - 'apps/web/src/components/industry/Construction*Correction*'
+      - 'apps/web/src/components/industry/construction-*correction*'
+      - 'apps/web/e2e/church-giving-ledger-recovery-component.spec.ts'
+      - 'apps/web/e2e/permit-private-correction-proof-component.spec.ts'
+      - 'apps/web/e2e/property-journal-close-pilot-component.spec.ts'
+      - 'apps/web/test/pilots/church-private-care-signed.test.ts'
+      - 'apps/web/test/pilots/permit-correction-custody-signed.test.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: industry-pilot-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualify-industry-pilots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-industry-pilot-browsers
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Activate pinned package manager
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install the clean checkout
+        run: pnpm install --frozen-lockfile
+
+      - name: Install pinned Chromium
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+
+      - name: Run only new pilot fixture outcomes
+        run: bash scripts/ci/industry-pilot-qualification.sh
+
+      - name: Preserve focused proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: industry-pilot-qualification
+          if-no-files-found: warn
+          retention-days: 7
+          path: |
+            build/industry-pilot/**
+            apps/web/test-results/**
+
+      - name: Stop all exact fixture clusters even on failure
+        if: always()
+        run: |
+          failed=0
+          for port in 55449 55450 55451 55452 55453 55454; do
+            bash scripts/ci/loopback-postgres.sh stop "$port" || failed=1
+          done
+          exit "$failed"

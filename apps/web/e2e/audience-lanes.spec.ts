@@ -182,3 +182,34 @@ test('search discovery includes the three public pages and rejects unknown lanes
   const missing = await page.goto(`${WEB}/for/unknown-business`);
   expect(missing?.status()).toBe(404);
 });
+
+// Public discovery uses the same local brand inventory as the module gateway;
+// opening a free game does not create a module entitlement or purchase.
+test('public catalog and ecosystem use local app artwork and fit narrow phone screens', async ({ page }) => {
+  test.setTimeout(120_000);
+  const slugs = ['tradeflowkit','pulsedesk','techdeck','torqueshed','faultlinelab','ninja-pool-hall','brandforgeos','snapproofos','studyforge-ai','ninja-launch-kit','callcommand-ai','ninjamation','outcall','fieldnode'];
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const surface of [
+      { path: '/apps', prefix: 'card-app-', discovery: 'public-apps' },
+      { path: '/ecosystem', prefix: 'ecosystem-card-', discovery: 'public-ecosystem' },
+    ]) {
+      await page.goto(`${WEB}${surface.path}`);
+      for (const slug of slugs) {
+        const card = page.getByTestId(surface.prefix + slug);
+        await expect(card).toHaveCount(1);
+        const image = card.getByTestId('catalog-app-artwork-' + slug);
+        await expect(image).toHaveAttribute('src', '/app-brand/' + slug + '-thumbnail.webp');
+        await expect(image).toHaveAttribute('alt', '');
+        await image.scrollIntoViewIfNeeded();
+        await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0)).toBe(true);
+        await expect(card.getByTestId('img-app-logo-' + slug)).toHaveAttribute('data-app-brand', 'logo');
+      }
+      const breakLink = page.getByTestId('shadow-ducks-discovery-' + surface.discovery);
+      await expect(breakLink).toHaveCount(1);
+      await expect(breakLink).toHaveAttribute('href', '/lunch-break#shadow-ducks');
+      await expect(page.getByTestId(surface.prefix + 'shadow-ducks')).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+    }
+  }
+});
