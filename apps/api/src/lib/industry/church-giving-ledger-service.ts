@@ -6,6 +6,7 @@ import {GivingRefusal,absent,forbidden,canRead,authorizeGivingCommand,canonicalG
 type Actor={tenantId:string;userId:string;moduleAccess:string};
 type EventRow={event_id:string;actor_id:string;kind:string;command:GivingCommand;occurred_at:Date|string;command_hash:string};
 type MemberRow={user_id:string;role:string;name:string};
+type Membership={role:string;membership_id:string};
 const clash=()=>new GivingRefusal(409,'CHURCH_GIVING_COMMAND_CONFLICT','This original command cannot be reused with different terms.');
 const unavailable=()=>new GivingRefusal(503,'CHURCH_GIVING_UNAVAILABLE','Could not verify the saved giving ledger.');
 const hash=(command:GivingCommand)=>createHash('sha256').update(JSON.stringify(command)).digest('hex');
@@ -36,15 +37,15 @@ export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
    // All commands and access reads serialize against grants, fund creation,
    // and exact revision review within this single tenant.
    await client.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[scopeKey(actor.tenantId)]);
-   const membership=await client.query<{role:string}>(
-    'select tu.role from tenant_users tu join users u on u.id=tu.user_id where tu.tenant_id=$1 and tu.user_id=$2 and u.status=$3 and u.deleted_at is null for share of tu,u',
+   const membership=await client.query<Membership>(
+    'select tu.role,tu.id as membership_id from tenant_users tu join users u on u.id=tu.user_id where tu.tenant_id=$1 and tu.user_id=$2 and u.status=$3 and u.deleted_at is null for share of tu,u',
     [actor.tenantId,actor.userId,'active']);
-   if(membership.rows.length!==1)throw forbidden();
-   const role=membership.rows[0].role;
+   if(membership.rows.length!==1||!membership.rows[0].membership_id)throw forbidden();
+   const {role,membership_id}=membership.rows[0];
    const writeCapable=actor.moduleAccess==='manager'||actor.moduleAccess==='user';
    const allowed=writeCapable&&['owner','admin','member'].includes(role);
    const grant=allowed?await client.query<{role:FinanceRole}>(
-     'select role from church_giving_finance_grants where tenant_id=$1 and user_id=$2',[actor.tenantId,actor.userId]):null;
+     'select role from church_giving_finance_grants where tenant_id=$1 and user_id=$2 and membership_id=$3',[actor.tenantId,actor.userId,membership_id]):null;
    const authority={admin:allowed&&['owner','admin'].includes(role),role:grant?.rows[0]?.role??'none' as FinanceRole};
    const result=await work(client,authority);
    await client.query('commit');return result;
@@ -75,7 +76,7 @@ export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
   members:(actor:Actor)=>transaction(actor,async(client,a)=>{
    if(!a.admin)throw forbidden();
    const rows=await client.query<MemberRow&{finance_role:FinanceRole|null}>(
-    "select tu.user_id,tu.role,u.name,g.role as finance_role from tenant_users tu join users u on u.id=tu.user_id left join church_giving_finance_grants g on g.tenant_id=tu.tenant_id and g.user_id=tu.user_id where tu.tenant_id=$1 and u.status='active' and u.deleted_at is null order by u.name,tu.user_id limit 501",
+    "select tu.user_id,tu.role,u.name,g.role as finance_role from tenant_users tu join users u on u.id=tu.user_id left join church_giving_finance_grants g on g.tenant_id=tu.tenant_id and g.user_id=tu.user_id and g.membership_id=tu.id where tu.tenant_id=$1 and u.status='active' and u.deleted_at is null order by u.name,tu.user_id limit 501",
     [actor.tenantId]);
    if(rows.rows.length>500)throw unavailable();
    return {members:rows.rows.map(r=>({userId:r.user_id,name:r.name,role:r.role,financeRole:r.finance_role??'none'}))};
@@ -123,20 +124,32 @@ export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
     return receipt(commandId,command,true);
    }
    if(command.kind==='grant'){
-    // Revoking an already removed member remains safe. Granting always
-    // requires a live, non-viewer membership. Central module access is still
-    // evaluated for every subsequent finance request.
-    if(command.role!=='none'){
-     const target=await client.query<{role:string}>(
-      "select tu.role from tenant_users tu join users u on u.id=tu.user_id where tu.tenant_id=$1 and tu.user_id=$2 and u.status='active' and u.deleted_at is null for share of tu,u",
-      [actor.tenantId,command.targetUserId]);
-     if(target.rows.length!==1||!['owner','admin','member'].includes(target.rows[0].role))throw forbidden();
-    }
     if(command.role==='none'){
-     await client.query('delete from church_giving_finance_grants where tenant_id=$1 and user_id=$2',[actor.tenantId,command.targetUserId]);
-    }else await client.query(
-     'insert into church_giving_finance_grants(tenant_id,user_id,role) values($1,$2,$3) on conflict(tenant_id,user_id) do update set role=excluded.role,changed_at=now()',
-     [actor.tenantId,command.targetUserId,command.role]);
+     // A no-op revocation must not record an unrelated/arbitrary user UUID in
+     // the immutable audit. First check this exact tenant's saved grant, then
+     // lock the existing user before deleting (no grant row lock before user).
+     // The hard-delete retention guard takes a conflicting user row lock.
+     const existing=await client.query<{user_id:string}>(
+      'select user_id from church_giving_finance_grants where tenant_id=$1 and user_id=$2',
+      [actor.tenantId,command.targetUserId]);
+     if(existing.rows.length!==1)throw new GivingRefusal(409,'CHURCH_GIVING_GRANT_CONFLICT','No existing finance grant was found to revoke.');
+     const locked=await client.query<{id:string}>('select id from users where id=$1 for share',[command.targetUserId]);
+     if(locked.rows.length!==1)throw forbidden();
+     const deleted=await client.query<{user_id:string}>(
+      'delete from church_giving_finance_grants where tenant_id=$1 and user_id=$2 returning user_id',
+      [actor.tenantId,command.targetUserId]);
+     if(deleted.rows.length!==1)throw new GivingRefusal(409,'CHURCH_GIVING_GRANT_CONFLICT','The finance grant changed. Refresh the exact member.');
+    }else{
+     // A grant belongs to this exact membership row, not a user UUID alone.
+     // Leaving/rejoining changes the row; old grants cannot become active.
+     const target=await client.query<Membership>(
+      "select tu.role,tu.id as membership_id from tenant_users tu join users u on u.id=tu.user_id where tu.tenant_id=$1 and tu.user_id=$2 and u.status='active' and u.deleted_at is null for share of tu,u",
+      [actor.tenantId,command.targetUserId]);
+     if(target.rows.length!==1||!target.rows[0].membership_id||!['owner','admin','member'].includes(target.rows[0].role))throw forbidden();
+     await client.query(
+      'insert into church_giving_finance_grants(tenant_id,user_id,membership_id,role) values($1,$2,$3,$4) on conflict(tenant_id,user_id) do update set membership_id=excluded.membership_id,role=excluded.role,changed_at=now()',
+      [actor.tenantId,command.targetUserId,target.rows[0].membership_id,command.role]);
+    }
    }else if(command.kind==='fund'){
     const existing=await funds(client,actor.tenantId);
     if(existing.has(command.fundCode)||existing.size>=100)throw new GivingRefusal(409,'CHURCH_GIVING_FUND_CONFLICT','Fund code already exists or the fund limit was reached.');

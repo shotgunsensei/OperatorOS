@@ -1,12 +1,13 @@
 import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {eq} from 'drizzle-orm';
+import {and,eq} from 'drizzle-orm';
 import type {FastifyInstance} from 'fastify';
 import {databasePool,db} from '../../src/db.js';
 import {tenantModules,tenantUsers,tenantUserModuleAccess} from '../../src/schema.js';
 import {ensureChurchGivingLedgerSchema,verifyChurchGivingLedgerSchema} from '../../src/lib/industry/church-giving-ledger-schema.js';
 import {mountChurchGivingLedgerIfEnabled} from '../../src/routes/church-giving-ledger-routes.js';
+import {assertChurchGivingHardDeleteRetentionResolved,ChurchGivingRetentionDecisionRequired} from '../../src/lib/industry/church-giving-ledger-lifecycle.js';
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from '../_setup.js';
 type Fixture=Awaited<ReturnType<typeof createTestUser>>;
 const slug='church-ops',base='/v1/modules/'+slug+'/giving-ledger';
@@ -65,7 +66,8 @@ test('signed private aggregate giving pilot preserves exact independently review
   assert.equal((await read('/members',ordinary)).statusCode,403);
   await ok(put(randomUUID(),admin,{kind:'fund',fundCode:'GENERAL'}));
   await ok(put(randomUUID(),admin,{kind:'fund',fundCode:'MISSIONS'}));
-  await ok(grant(preparer,'prepare'));await ok(grant(reviewer,'review'));
+  const originalGrantId=randomUUID(),originalGrant={kind:'grant',targetUserId:preparer.id,role:'prepare'};
+  await ok(put(originalGrantId,admin,originalGrant));await ok(grant(reviewer,'review'));
   const batchId=randomUUID(),creationId=randomUUID(),countId=randomUUID();
   const allocations=[{fundCode:'GENERAL',cashCents:2550,checkCents:2000},{fundCode:'MISSIONS',cashCents:450,checkCents:5000}];
   const draft={date:'2026-12-20',source:'aggregate-csv',allocations};
@@ -78,7 +80,37 @@ test('signed private aggregate giving pilot preserves exact independently review
   assert.equal(marker.statusCode,200);assert.equal(marker.json().commandId,creationId);
   assert.equal((await read('/commands/'+creationId,reviewer)).statusCode,404);
   assert.equal((await put(creationId,preparer,{...create,draft:{...draft,date:'2026-12-21'}})).statusCode,409);
+  // Exercise the same scoped deletions as tenant member removal, then re-invite
+  // the exact same account. The database grant FK must remove the old grant.
+  const [priorMembership]=await db.select({id:tenantUsers.id}).from(tenantUsers)
+   .where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,preparer.id)));
+  assert.ok(priorMembership);
+  await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,preparer.id)));
+  await db.delete(tenantUsers).where(eq(tenantUsers.id,priorMembership.id));
+  const removedGrant=await databasePool.query<{n:string}>(
+   'select count(*)::text as n from church_giving_finance_grants where tenant_id=$1 and user_id=$2',[tenant,preparer.id]);
+  assert.equal(removedGrant.rows[0].n,'0');
+  assert.equal((await read('/access',preparer)).statusCode,404);
+  const [newMembership]=await db.insert(tenantUsers).values({tenantId:tenant,userId:preparer.id,role:'member'}).returning({id:tenantUsers.id});
+  assert.notEqual(newMembership.id,priorMembership.id);
+  await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:preparer.id,moduleId:module.id,accessLevel:'user'});
+  assert.equal((await read('/access',preparer)).json().role,'none');
+  // Historic exact grant replay acknowledges history; it cannot regrant.
+  await ok(put(originalGrantId,admin,originalGrant),200);
+  assert.equal((await read('/access',preparer)).json().role,'none');
+  assert.equal((await read('/batches/'+batchId,preparer)).statusCode,403);
+  // Model an unbound legacy grant left by the older pilot DDL. It remains
+  // invisible as current authority until a fresh authorized explicit grant.
+  await databasePool.query('insert into church_giving_finance_grants(tenant_id,user_id,role,membership_id) values($1,$2,$3,NULL)',
+   [tenant,preparer.id,'prepare']);
+  assert.equal((await read('/access',preparer)).json().role,'none');
+  const memberRows=(await read('/members',admin)).json().members as {userId:string;financeRole:string}[];
+  assert.equal(memberRows.find(m=>m.userId===preparer.id)?.financeRole,'none');
   await ok(grant(preparer,'both'));
+  const bound=await databasePool.query<{membership_id:string}>(
+   'select membership_id from church_giving_finance_grants where tenant_id=$1 and user_id=$2',[tenant,preparer.id]);
+  assert.equal(bound.rows[0].membership_id,newMembership.id);
+  assert.equal((await read('/batches/'+batchId,preparer)).json().revisions[0].preparedByYou,true);
   const count={kind:'review',batchId,expectedVersion:1,counted:allocations};
   assert.equal((await put(randomUUID(),preparer,count)).statusCode,409);
   await ok(put(countId,reviewer,count));
@@ -109,6 +141,21 @@ test('signed private aggregate giving pilot preserves exact independently review
   assert.equal((await read('/batches/'+batchId,preparer)).statusCode,403);
   assert.equal((await read('/commands/'+creationId,preparer)).statusCode,403);
   assert.equal((await put(creationId,preparer,create)).statusCode,403);
+  // An unrelated or never-granted target cannot manufacture a grant audit
+  // reference. Its user-historical check is clean until an actual grant exists.
+  const fakeRevoke=randomUUID();
+  assert.equal((await put(fakeRevoke,admin,{kind:'grant',targetUserId:ordinary.id,role:'none'})).statusCode,409);
+  const fakeAudit=await databasePool.query<{n:string}>(
+   'select count(*)::text as n from church_giving_events where tenant_id=$1 and event_id=$2',[tenant,fakeRevoke]);
+  assert.equal(fakeAudit.rows[0].n,'0');
+  await db.transaction(tx=>assertChurchGivingHardDeleteRetentionResolved(tx,ordinary.id));
+  await ok(grant(ordinary,'review'));
+  await ok(grant(ordinary,'none'));
+  // These are read-only retention decisions, not real account deletions:
+  // an actor-only link and a grant-target-only link both survive revocation.
+  await assert.rejects(db.transaction(tx=>assertChurchGivingHardDeleteRetentionResolved(tx,admin.id)),ChurchGivingRetentionDecisionRequired);
+  await assert.rejects(db.transaction(tx=>assertChurchGivingHardDeleteRetentionResolved(tx,ordinary.id)),ChurchGivingRetentionDecisionRequired);
+  await assert.rejects(db.transaction(tx=>assertChurchGivingHardDeleteRetentionResolved(tx,preparer.id)),ChurchGivingRetentionDecisionRequired);
   const countSaved=await databasePool.query<{n:string}>('select count(*)::text as n from church_giving_events where tenant_id=$1 and event_id=$2',
    [tenant,creationId]);assert.equal(countSaved.rows[0].n,'1');
  }finally{

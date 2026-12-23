@@ -186,7 +186,7 @@ test('390px Pet completion retains draft on unrelated receipt and reconciles the
   await form.getByLabel('Visit outcome').selectOption('as_planned');
   await form.getByLabel('Summary to share with owner').fill('A calm walk');
   await form.getByRole('button',{name:'Complete visit'}).click();
-  await expect(agenda.getByRole('status')).toContainText('Refresh and check the agenda');
+  await expect(form.getByRole('status')).toContainText('Refresh and check the agenda');
   await expect(form.getByLabel('Summary to share with owner')).toHaveValue('A calm walk');
   await expect(form.getByRole('button',{name:'Complete visit'})).toBeDisabled();
   expect(writes).toBe(1);

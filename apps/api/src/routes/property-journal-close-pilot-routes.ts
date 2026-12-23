@@ -20,10 +20,10 @@ export function registerPropertyJournalClosePilotRoutes(app:FastifyInstance,pilo
  if(!pilot)return;
  const {tenantId,preparerId,reviewerId}=z.object({tenantId:z.string().uuid(),preparerId:z.string().uuid(),reviewerId:z.string().uuid()})
   .refine(ids=>ids.preparerId!==ids.reviewerId).parse(pilot);
- const service=propertyJournalClosePilot(pilot.pool,async(db,actor,role)=>{
+ const service=propertyJournalClosePilot(pilot.pool,async(db,actor,role,membershipId)=>{
   if(actor.tenantId!==tenantId||actor.actorId!==(role==='preparer'?preparerId:reviewerId))return false;
   const auth=await db.query<{role:string}>(`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
-    WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u`,[actor.tenantId,actor.actorId]);
+    WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.id::text=$3 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u`,[actor.tenantId,actor.actorId,membershipId]);
   if(auth.rows.length!==1||auth.rows[0].role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.actorId))return false;
   if(['owner','admin'].includes(auth.rows[0].role))return true;
   const grant=await db.query(`SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id

@@ -25,6 +25,8 @@
 
 import { deleteFoodRegisterTenantData } from '../lib/industry/food-register-lifecycle.js';
 import { deleteChurchPrivateCareTenantData, deleteChurchPrivateCareUserData } from '../lib/industry/church-private-care-lifecycle.js';
+import { assertChurchGivingHardDeleteRetentionResolved, ChurchGivingRetentionDecisionRequired } from '../lib/industry/church-giving-ledger-lifecycle.js';
+import { deletePropertyJournalTenantData, deletePropertyJournalUserData, PropertyJournalLifecycleHold } from '../lib/industry/property-journal-close-lifecycle.js';
 import type { FastifyInstance } from 'fastify';
 import { billingWebhookBindingStatus } from '../lib/billing-webhook-binding.js';
 import { and, desc, eq, gte, lte, ilike, isNull, isNotNull, inArray, ne, or, sql } from 'drizzle-orm';
@@ -139,6 +141,7 @@ async function existingOutCallTables(executor: SqlExecutor): Promise<Set<string>
  */
 async function deleteTenantOwnedData(executor: any, tenantId: string): Promise<void> {
   await executor.execute(sql`SET LOCAL operatoros.tenant_hard_delete = 'on'`);
+  await deletePropertyJournalTenantData(executor, tenantId);
   await deleteFoodRegisterTenantData(executor, tenantId);
   await deleteChurchPrivateCareTenantData(executor, tenantId);
   await executor.execute(sql`DELETE FROM snapproof_exports WHERE tenant_id = ${tenantId}`);
@@ -765,6 +768,7 @@ export async function registerPlatformRoutes(app: FastifyInstance) {
         // DB is rolled back: tenant row + audit row are both gone. Log
         // the raw error server-side; only return the raw `detail` to the
         // client outside production to avoid leaking schema info.
+        if (err instanceof PropertyJournalLifecycleHold) return reply.code(409).send({error: err.message, code: err.code});
         console.error('[platform.tenants.delete] tx failed', err);
         return reply.code(500).send({
           error: 'Hard-delete failed; tenant rolled back to prior state.',
@@ -2258,6 +2262,8 @@ export async function registerPlatformRoutes(app: FastifyInstance) {
             });
             await deleteTenantOwnedData(tx, personalTenant.id);
           }
+          await assertChurchGivingHardDeleteRetentionResolved(tx,id);
+          await deletePropertyJournalUserData(tx,id);
           await deleteChurchPrivateCareUserData(tx,id);
           await tx.delete(moduleCallLogs).where(eq(moduleCallLogs.userId, id));
           await tx.delete(moduleStudySessions).where(eq(moduleStudySessions.userId, id));
@@ -2381,6 +2387,7 @@ export async function registerPlatformRoutes(app: FastifyInstance) {
       } catch (err: any) {
         // Keep production logs useful without emitting target IDs, row
         // values, or PostgreSQL's detail string.
+        if (err instanceof ChurchGivingRetentionDecisionRequired || err instanceof PropertyJournalLifecycleHold) return reply.code(409).send({error: err.message, code: err.code});
         console.error('[platform.users.hard-delete] tx failed', {
           code: typeof err?.code === 'string' ? err.code : 'unknown',
           constraint: typeof err?.constraint === 'string' ? err.constraint : null,

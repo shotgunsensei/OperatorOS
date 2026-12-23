@@ -118,7 +118,8 @@ test('church desk opens the next service and filters plans missing confirmed cov
       service('old','Unclosed older service','2026-11-29'),
       service('next','This Sunday','2026-12-06'),
       service('later','Coming week','2026-12-13'),
-      {...base,id:'slot',title:'Greeter',kind:'coverage',status:'confirmed',data:{serviceId:'next',assignment:'Example',handoff:''}},
+      {...base,id:'volunteer-next',title:'Example',kind:'volunteer',status:'active',data:{name:'Example'}},
+      {...base,id:'slot',title:'Greeter',kind:'coverage',status:'confirmed',data:{serviceId:'next',volunteerId:'volunteer-next',assignment:'Example',handoff:''}},
     ]}});
     return route.abort();
   });

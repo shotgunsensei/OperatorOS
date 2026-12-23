@@ -8,23 +8,30 @@ import type {FinanceRole,GivingCommand} from '../src/lib/industry/church-giving-
 // PostgreSQL isolation/apply-reapply is separately tested in disposable/.
 type Stored={tenant_id:string;event_id:string;batch_id:string|null;actor_id:string;command_hash:string;kind:string;command:GivingCommand;occurred_at:Date;sequence:number};
 function fakePool(){
- const grants=new Map<string,FinanceRole>(),funds=new Set<string>(),events:Stored[]=[],witness:string[]=[];
- const membership=new Map([['T1:owner','owner'],['T1:preparer','member'],['T1:reviewer','member'],['T1:ordinary','member'],['T2:outsider','owner']]);
+ const grants=new Map<string,{role:FinanceRole;membership_id:string|null}>(),funds=new Set<string>(),events:Stored[]=[],witness:string[]=[];
+ const membership=new Map([
+  ['T1:owner',{role:'owner',membership_id:'m-owner'}],['T1:preparer',{role:'member',membership_id:'m-preparer'}],
+  ['T1:reviewer',{role:'member',membership_id:'m-reviewer'}],['T1:ordinary',{role:'member',membership_id:'m-ordinary'}],
+  ['T2:outsider',{role:'owner',membership_id:'m-outsider'}]
+ ]);
+ const knownUsers=new Set(['owner','preparer','reviewer','ordinary','outsider']);
  const rows=(r:object[])=>({rows:r});
  const query=async(sql:string,v:unknown[]=[])=>{
   witness.push(sql);
   const p=v as string[];
   if(['begin','commit','rollback'].includes(sql)||sql.startsWith('select pg_advisory_xact_lock'))return rows([]);
-  if(sql.startsWith('select tu.role from tenant_users')){
-   const role=membership.get(p[0]+':'+p[1]);return rows(role?[{role}]:[]);
+  if(sql.startsWith('select tu.role,tu.id as membership_id from tenant_users')){
+   const member=membership.get(p[0]+':'+p[1]);return rows(member?[member]:[]);
   }
   if(sql.startsWith('select role from church_giving_finance_grants')){
-   const role=grants.get(p[0]+':'+p[1]);return rows(role?[{role}]:[]);
+   const grant=grants.get(p[0]+':'+p[1]);return rows(grant&&grant.membership_id===p[2]?[{role:grant.role}]:[]);
   }
   if(sql.startsWith('select fund_code from church_giving_funds'))
    return rows([...funds].filter(key=>key.startsWith(p[0]+':')).map(key=>({fund_code:key.split(':')[1]})).sort((a,b)=>a.fund_code.localeCompare(b.fund_code)));
-  if(sql.startsWith('insert into church_giving_finance_grants')){grants.set(p[0]+':'+p[1],p[2] as FinanceRole);return rows([]);}
-  if(sql.startsWith('delete from church_giving_finance_grants')){grants.delete(p[0]+':'+p[1]);return rows([]);}
+  if(sql.startsWith('insert into church_giving_finance_grants')){grants.set(p[0]+':'+p[1],{membership_id:p[2],role:p[3] as FinanceRole});return rows([]);}
+  if(sql.startsWith('select user_id from church_giving_finance_grants'))return rows(grants.has(p[0]+':'+p[1])?[{user_id:p[1]}]:[]);
+  if(sql.startsWith('select id from users where id=$1 for share'))return rows(knownUsers.has(p[0])?[{id:p[0]}]:[]);
+  if(sql.startsWith('delete from church_giving_finance_grants')){const removed=grants.delete(p[0]+':'+p[1]);return rows(removed?[{user_id:p[1]}]:[]);}
   if(sql.startsWith('insert into church_giving_funds')){funds.add(p[0]+':'+p[1]);return rows([]);}
   if(sql.includes('from church_giving_events where tenant_id=$1 and event_id=$2'))return rows(events.filter(r=>r.tenant_id===p[0]&&r.event_id===p[1]));
   if(sql.includes('from church_giving_events where tenant_id=$1 and batch_id=$2'))return rows(events.filter(r=>r.tenant_id===p[0]&&r.batch_id===p[1]));
@@ -35,7 +42,7 @@ function fakePool(){
   throw Error('Unexpected query: '+sql);
  };
  const pool={connect:async()=>({query,release(){}})} as unknown as Pick<Pool,'connect'>;
- return {service:churchGivingLedgerService(pool),events,witness};
+ return {service:churchGivingLedgerService(pool),events,witness,membership,grants};
 }
 const actor=(userId:string,tenantId='T1',moduleAccess='user')=>({userId,tenantId,moduleAccess});
 test('actual ledger service scopes commands, grants and exact read-only retry to current tenant actor',async()=>{
@@ -70,4 +77,30 @@ test('actual ledger service scopes commands, grants and exact read-only retry to
  await assert.rejects(s.execute(prep,'create-1',create));
  assert.equal(events.filter(e=>e.event_id==='create-1').length,1);
  assert.ok(witness.some(q=>q.startsWith('select pg_advisory_xact_lock')));
+});
+
+test('same user reinvited with new membership cannot revive old finance grant or replay a historic grant into fresh authority',async()=>{
+ const {service:s,events,membership,grants}=fakePool();const admin=actor('owner'),prep=actor('preparer');
+ await s.execute(admin,'grant-1',{kind:'grant',targetUserId:'preparer',role:'prepare'});
+ assert.equal((await s.access(prep)).role,'prepare');
+ membership.delete('T1:preparer');
+ await assert.rejects(s.access(prep));
+ // Deliberately keep stale grant in this adapter to prove the live service
+ // itself cannot restore it on rejoin, even before relying on FK cascade.
+ membership.set('T1:preparer',{role:'member',membership_id:'new-membership'});
+ assert.equal((await s.access(prep)).role,'none');
+ assert.equal((await s.execute(admin,'grant-1',{kind:'grant',targetUserId:'preparer',role:'prepare'})).replayed,true);
+ assert.equal((await s.access(prep)).role,'none');
+ grants.set('T1:preparer',{role:'prepare',membership_id:null});
+ assert.equal((await s.access(prep)).role,'none');
+ await s.execute(admin,'grant-2',{kind:'grant',targetUserId:'preparer',role:'prepare'});
+ assert.equal((await s.access(prep)).role,'prepare');
+ assert.equal(grants.get('T1:preparer')?.membership_id,'new-membership');
+ const before=events.length;
+ await assert.rejects(s.execute(admin,'fake-revoke',{kind:'grant',targetUserId:'outsider',role:'none'}),e=>e instanceof Error&&e.message.includes('No existing finance grant'));
+ assert.equal(events.length,before);
+ await s.execute(admin,'real-revoke',{kind:'grant',targetUserId:'preparer',role:'none'});
+ assert.equal((await s.access(prep)).role,'none');
+ assert.equal((await s.execute(admin,'real-revoke',{kind:'grant',targetUserId:'preparer',role:'none'})).replayed,true);
+ assert.equal(events.length,before+1);
 });

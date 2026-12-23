@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes,randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { dirname,resolve } from 'node:path';
+import {createRequire} from 'node:module';
 import test from 'node:test';
 import { chromium, expect } from '@playwright/test';
 import { build } from 'esbuild';
@@ -46,6 +47,7 @@ test('signed phone browser opens, reloads, assigns, shares, recovers and revokes
     VALUES($1,$2,$3,$4,true,statement_timestamp(),$5,$6,statement_timestamp()+interval '1 hour')`,[tenantId,randomUUID(),worker.id,randomUUID(),subject.id,membership.id]);
 
     const web = resolve(import.meta.dirname, '../..');
+    const require=createRequire(resolve(web,'package.json'));
     const { outputFiles } = await build({
       stdin: { resolveDir: web, loader: 'tsx', contents: `
         import React from 'react';
@@ -54,14 +56,19 @@ test('signed phone browser opens, reloads, assigns, shares, recovers and revokes
         const tenantId=${JSON.stringify(tenantId)};localStorage.setItem('activeTenantId',tenantId);
         createRoot(document.getElementById('root')).render(<ChurchPrivateCare tenantId={tenantId}/>);
       ` }, bundle: true, write: false, outfile: 'care-pilot-fixture.js', format: 'iife',
-      platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"test"' }, nodePaths: [resolve(web, 'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')},
+      platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"test"','process.env':'{}' },
+      loader:{'.woff2':'dataurl','.woff':'dataurl'},nodePaths: [resolve(web, 'node_modules'),resolve(web,'../../node_modules')],
+      alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
     });
+    const fixtureJs=outputFiles.find(file=>file.path.endsWith('.js'));const fixtureCss=outputFiles.find(file=>file.path.endsWith('.css'));
+    assert.ok(fixtureJs,'Missing compiled browser fixture bundle');
     await app.register(cookie);
     registerChurchCareConsentRoutes(app,databasePool);
     app.get('/', async (_request, reply) => reply.type('text/html').header('Cache-Control', 'no-store').send(
-      '<!doctype html><meta name="viewport" content="width=device-width"><main id="root"></main><script src="/care-fixture.js"></script>',
+      '<!doctype html><html><head><meta name="viewport" content="width=device-width">'+(fixtureCss?'<link rel="stylesheet" href="/care-fixture.css">':'')+'</head><body><main id="root"></main><script src="/care-fixture.js"></script></body></html>',
     ));
-    app.get('/care-fixture.js', async (_request, reply) => reply.type('text/javascript').header('Cache-Control', 'no-store').send(outputFiles[0].text));
+    app.get('/care-fixture.js', async (_request, reply) => reply.type('text/javascript').header('Cache-Control', 'no-store').send(fixtureJs.text));
+    if(fixtureCss)app.get('/care-fixture.css',async(_request,reply)=>reply.type('text/css').header('Cache-Control','no-store').send(fixtureCss.text));
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
     const token = (user: typeof subject) => signToken({
       sessionType: 'module', moduleId: 'church-ops', tenantId,
@@ -104,7 +111,9 @@ test('signed phone browser opens, reloads, assigns, shares, recovers and revokes
     });
 
     const page = await subjectBrowser.newPage();
+    const pageErrors:string[]=[];page.on('pageerror',error=>pageErrors.push(error.message));
     await page.goto(origin);
+    await expect.poll(async()=>{if(pageErrors.length)throw new Error('Private care fixture startup: '+pageErrors.join('; '));return await page.getByRole('heading',{name:'Private care and prayer',exact:true}).count();},{timeout:10_000,message:'Compiled signed private care panel mounts'}).toBe(1);
     const btn = (name: string) => page.getByRole('button', { name, exact: true });
     const synthetic='Synthetic isolated prayer text, no real person.';
     await btn('Check private care availability and requests').click();
@@ -117,6 +126,7 @@ test('signed phone browser opens, reloads, assigns, shares, recovers and revokes
     });
     assert.equal((await workerAccess()).status(), 404);
     await page.reload();
+    await expect.poll(async()=>{if(pageErrors.length)throw new Error('Private care fixture reload: '+pageErrors.join('; '));return await page.getByRole('heading',{name:'Private care and prayer',exact:true}).count();},{timeout:10_000}).toBe(1);
     await btn('Check private care availability and requests').click();
     await page.getByRole('button',{name:/Your request ·/}).click();
     await expect(page.getByText(synthetic,{exact:true})).toBeVisible();
@@ -140,6 +150,7 @@ test('signed phone browser opens, reloads, assigns, shares, recovers and revokes
     assert.equal((await workerAccess()).status(), 404);
     const recorded = await databasePool.query('select action from church_private_care.consent_events order by ordinal');
     assert.deepEqual(recorded.rows.map(row => row.action), ['grant', 'revoke']);
+    assert.deepEqual(pageErrors,[]);
   } finally {
     await browser?.close();
     await app.close();

@@ -819,6 +819,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                   {careDraft.message&&<p role="status">{careDraft.message}</p>}
                 </section>}
                 <p style={css.quiet}>The practice handout is separate. The owner report includes the pet name, date, outcome, shared summary, and any selected goal measurement. Nothing is sent automatically.</p>
+                {store.refreshRequired&&<p role="status">Refresh and check the agenda for this visit before attempting another save. Your draft is still here.</p>}
                 <div style={css.row}><button disabled={!ready||store.refreshRequired||!!store.error} style={buttonStyles.primary}>Complete visit</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}
             </article>;
