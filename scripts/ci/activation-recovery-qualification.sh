@@ -90,7 +90,7 @@ grep -Fxq '# tests 21' "$artifact/selected-unit.log"
 grep -Fxq '# pass 21' "$artifact/selected-unit.log"
 for outcome in fail cancelled skipped todo; do grep -Fxq "# $outcome 0" "$artifact/selected-unit.log"; done
 
-# Both synthetic component specs have exactly 14 tests total; no runtime build
+# Both synthetic component specs have exactly 16 tests total; no runtime build
 # necessary for these, no real API/provider traffic. JSON checks reject skipped,
 # flaky, intercepted missing results or an unexpectedly different selection.
 "${isolated[@]}" "${localenv[@]}" PLAYWRIGHT_JSON_OUTPUT_FILE="$artifact/component-results.json" \
@@ -102,10 +102,10 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const report=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
 const specs=(report.suites??[]).flatMap(function collect(suite){return [...(suite.specs??[]),...(suite.suites??[]).flatMap(collect)];});
-assert.equal(specs.length,14);
-assert.equal(report.stats.expected,14);
+assert.equal(specs.length,16);
+assert.equal(report.stats.expected,16);
 for(const key of ['unexpected','flaky','skipped'])assert.equal(report.stats[key],0,key);
-assert.equal(specs.filter(s=>s.file.endsWith('outcall-readiness-component.spec.ts')).length,13);
+assert.equal(specs.filter(s=>s.file.endsWith('outcall-readiness-component.spec.ts')).length,15);
 assert.equal(specs.filter(s=>s.file.endsWith('callcommand-workspace-retry-component.spec.ts')).length,1);
 for(const s of specs){assert.equal(s.tests.length,1,s.title);const [t]=s.tests;assert.equal(t.status,'expected',s.title);assert.equal(t.results.length,1,s.title);assert.equal(t.results[0].status,'passed',s.title);assert.equal(t.results[0].retry,0,s.title);}
 JS
@@ -131,4 +131,4 @@ cp "$audit" "$artifact/food-signed-first-pass.json"
 "$node_bin" --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));assert.equal(p.schemaVersion,1);assert.deepEqual(p.skipped,[]);assert.equal(p.primary.selected,1);assert.equal(p.primary.firstPass,1);' "$artifact/food-signed-first-pass.json"
 grep -Fq 'Food Truck exact-host sealed offline cash retry preserves the original batch' "$artifact/food-signed-exact-host.log"
 "${isolated[@]}" bash scripts/ci/loopback-postgres.sh stop "$port"
-printf '%s\n' 'PASS: 21 targeted unit/API assertions, 14 component cases, one real signed Food exact-host offline retry (synthetic cash, not physical/provider). No full gate or deployment.' | tee "$artifact/verdict.txt"
+printf '%s\n' 'PASS: 21 targeted unit/API assertions, 16 component cases, one real signed Food exact-host offline retry (synthetic cash, not physical/provider). No full gate or deployment.' | tee "$artifact/verdict.txt"
