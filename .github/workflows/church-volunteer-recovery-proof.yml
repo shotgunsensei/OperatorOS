@@ -1,0 +1,50 @@
+name: Targeted Church volunteer response receipt recovery
+on:
+  push:
+    branches: ['stage/operatoros-volunteer-response-recovery-proof']
+permissions:
+  contents: read
+jobs:
+  volunteer-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-volunteer-recovery-browsers
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Prove signed volunteer receipt recovery and preserve direct role checks
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-volunteer-recovery-browsers
+        run: bash scripts/ci/church-volunteer-recovery-proof.sh
+      - name: API typecheck
+        run: pnpm --dir apps/api exec tsc --noEmit
+      - name: Web typecheck
+        run: pnpm --dir apps/web exec tsc --noEmit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: church-volunteer-recovery-proof
+          path: build/church-volunteer-recovery-proof/**
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Stop isolated databases
+        if: always()
+        run: |
+          for port in 55467 55468 55469 55470 55471; do bash scripts/ci/loopback-postgres.sh stop "$port"; done
