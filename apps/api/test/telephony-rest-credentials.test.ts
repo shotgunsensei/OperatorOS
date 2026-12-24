@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHmac } from 'node:crypto';
-import { clearTelephonyCache, resolveTelephonyConfig, resolveTelephonyRestCredentials, restAuthHeader, verifyTwilioSignature, getTelephonyInfo, twilioVerificationFailure } from '../src/lib/telephony.js';
+import { clearTelephonyCache, resolveTelephonyConfig, resolveTelephonyRestCredentials, resolvePlatformTelephonyDiagnosticInputs, restAuthHeader, verifyTwilioSignature, getTelephonyInfo, twilioVerificationFailure } from '../src/lib/telephony.js';
 
 test('REST-only setup cannot require an already-owned sender and never authorizes voice configuration',async()=>{
   const keys=['NODE_ENV','APP_ENV','TWILIO_ACCOUNT_SID','TWILIO_AUTH_TOKEN','TWILIO_API_KEY_SID','TWILIO_API_KEY_SECRET','TWILIO_FROM_NUMBER','TWILIO_PUBLIC_BASE_URL','APP_URL','REPLIT_CONNECTORS_HOSTNAME','REPL_IDENTITY','WEB_REPL_RENEWAL'] as const;
@@ -134,6 +134,38 @@ test('REST-only bound connector keeps account precedence; one cache and matching
   }finally{
     globalThis.fetch=priorFetch;
     for(const [k,v] of previous)if(v===undefined)delete process.env[k];else process.env[k]=v;
+    clearTelephonyCache();
+  }
+});
+
+test('operator diagnostic inputs preserve the selected CallCommand connector account and separate OutCall environment authority',async()=>{
+  const keys=['NODE_ENV','APP_ENV','TWILIO_ACCOUNT_SID','TWILIO_AUTH_TOKEN','TWILIO_API_KEY_SID','TWILIO_API_KEY_SECRET','TWILIO_FROM_NUMBER','TWILIO_PHONE_NUMBER','TWILIO_VERIFY_SERVICE_SID','TWILIO_PUBLIC_BASE_URL','APP_URL','REPLIT_CONNECTORS_HOSTNAME','REPL_IDENTITY','WEB_REPL_RENEWAL'] as const;
+  const previous=keys.map(key=>[key,process.env[key]] as const),priorFetch=globalThis.fetch;
+  const envAccount='AC'+'a'.repeat(32),connectorAccount='AC'+'b'.repeat(32),connectorKey='SK'+'c'.repeat(32),envKey='SK'+'d'.repeat(32);
+  const secret='SyntheticConnectorSecret123456789',envSecret='SyntheticEnvironmentSecret123456';
+  const verify='VA'+'e'.repeat(32);
+  globalThis.fetch=async(input)=>{
+    assert.equal(String(input),'https://synthetic.invalid/api/v2/connection?include_secrets=true');
+    return new Response(JSON.stringify({items:[{connector_name:'twilio',settings:{account_sid:connectorAccount,api_key:connectorKey,api_key_secret:secret,phone_number:'+12025550123'}}]}),{status:200});
+  };
+  try{
+    for(const key of keys)delete process.env[key];
+    Object.assign(process.env,{NODE_ENV:'development',APP_ENV:'test',TWILIO_ACCOUNT_SID:envAccount,TWILIO_AUTH_TOKEN:'SyntheticPrimarySigning123456',TWILIO_API_KEY_SID:envKey,TWILIO_API_KEY_SECRET:envSecret,TWILIO_FROM_NUMBER:'+12025550122',TWILIO_PHONE_NUMBER:'+12025550124',TWILIO_VERIFY_SERVICE_SID:verify,TWILIO_PUBLIC_BASE_URL:'https://synthetic.invalid',REPLIT_CONNECTORS_HOSTNAME:'synthetic.invalid',REPL_IDENTITY:'fixture'});
+    clearTelephonyCache();
+    const selected=await resolvePlatformTelephonyDiagnosticInputs();
+    assert.equal(selected.callcommand.credentials?.accountSid,connectorAccount);
+    assert.equal(selected.callcommand.credentials?.apiKeySid,connectorKey);
+    assert.equal(selected.callcommand.sender,'+12025550123');
+    assert.equal(selected.callcommand.signingConfigured,false);
+    assert.equal(selected.outcall.credentials?.accountSid,envAccount);
+    assert.equal(selected.outcall.credentials?.apiKeySid,envKey);
+    assert.equal(selected.outcall.sender,'+12025550124');
+    assert.equal(selected.outcall.signingConfigured,true);
+    assert.equal(selected.callcommand.verifyServiceSid,verify);
+    assert.equal(selected.outcall.verifyServiceSid,verify);
+  }finally{
+    globalThis.fetch=priorFetch;
+    for(const [key,value] of previous)if(value===undefined)delete process.env[key];else process.env[key]=value;
     clearTelephonyCache();
   }
 });
