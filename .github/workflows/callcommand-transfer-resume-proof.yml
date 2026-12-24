@@ -1,0 +1,75 @@
+name: CallCommand external help resume focused proof
+on:
+  push:
+    branches: [stage/operatoros-callcommand-transfer-resume-proof]
+permissions:
+  contents: read
+jobs:
+  signed-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+      PGPASSWORD: operatoros_fixture_only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir packages/sdk build
+      - run: bash scripts/ci/loopback-postgres.sh start 55465 operatoros_callcommand_transfer_resume_test
+      - name: Signed disposable exact tenant workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/callcommand-transfer-api
+          env -i PATH="$PATH" HOME="$HOME" APP_ENV=test NODE_ENV=test CI=true PARITY_DATABASE_IS_DISPOSABLE=1 DATABASE_URL=postgresql://postgres:operatoros_fixture_only@127.0.0.1:55465/operatoros_callcommand_transfer_resume_test SESSION_SECRET=synthetic-callcommand-transfer-resume-proof pnpm --dir apps/api exec tsx --test --test-concurrency=1 --test-name-pattern='external help workspace resumes' test/callcommand-phase35-db.test.ts 2>&1 | tee /tmp/callcommand-transfer-api/signed.tap
+          pnpm --dir apps/api typecheck 2>&1 | tee /tmp/callcommand-transfer-api/typecheck.log
+      - name: Stop disposable PostgreSQL
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55465
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: callcommand-transfer-api
+          path: /tmp/callcommand-transfer-api/
+          if-no-files-found: ignore
+          retention-days: 3
+  component:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Focused real component, synthetic endpoints, no live provider
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/callcommand-transfer-web
+          pnpm --dir apps/api exec tsx --test ../web/test/callcommand-transfer-verification.test.ts 2>&1 | tee /tmp/callcommand-transfer-web/helper.tap
+          env -i HOME="$HOME" PATH="$PATH" CI=true APP_ENV=test NODE_ENV=test PARITY_DATABASE_IS_DISPOSABLE=1 DATABASE_URL=postgresql://unused:unused@127.0.0.1:55465/operatoros_callcommand_transfer_resume_test pnpm --dir apps/web exec playwright test e2e/callcommand-transfer-resume-component.spec.ts --retries=0 --reporter=line 2>&1 | tee /tmp/callcommand-transfer-web/browser.log
+          pnpm --dir apps/web typecheck 2>&1 | tee /tmp/callcommand-transfer-web/typecheck.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: callcommand-transfer-web
+          path: /tmp/callcommand-transfer-web/
+          if-no-files-found: ignore
+          retention-days: 3
