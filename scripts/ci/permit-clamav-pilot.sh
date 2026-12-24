@@ -58,7 +58,8 @@ StreamMaxLength 25M
 MaxScanSize 25M
 MaxFileSize 25M
 MaxThreads 2
-LogVerbose no
+LogVerbose yes
+LogTime yes
 LogClean no
 EOF
 # Never bind a public address. The second fixed port is deliberately unused.
@@ -103,7 +104,7 @@ fi
 kill -0 "$scanner_pid"
 # Local protocol probe is independent of our client. The only responses printed
 # are classifications of two synthetic fixtures, never file contents.
-python3 - <<'PY'
+if ! python3 - <<'PY'
 import base64,socket,struct
 samples = (
  ('harmless-signature', b'%PDF-1.7\n%OperatorOS harmless PW08 scanner qualification marker\n'),
@@ -111,7 +112,10 @@ samples = (
 )
 for label,data in samples:
     with socket.create_connection(('127.0.0.1',55456),timeout=3) as s:
-        s.sendall(b'zINSTREAM\0' + struct.pack('>I',len(data)) + data + b'\0'*4)
+        s.sendall(b'zINSTREAM\0')
+        s.sendall(struct.pack('>I',len(data)))
+        s.sendall(data)
+        s.sendall(struct.pack('>I',0))
         reply=b''
         while len(reply)<1025:
             part=s.recv(1025-len(reply))
@@ -124,6 +128,11 @@ for label,data in samples:
         elif reply!=b'stream: OK\0':
             raise SystemExit('Real daemon did not return the clean synthetic PNG verdict.')
 PY
+then
+    echo 'Direct local synthetic scan failed; actual daemon log follows:' >&2
+    tail -n 50 "$fixture/clamd.log" >&2
+    exit 1
+fi
 cluster_started=1
 "${isolated[@]}" PGPASSWORD="$password" bash scripts/ci/loopback-postgres.sh start "$port" "$database"
 "${isolated[@]}" PGPASSWORD="$password" "$pg/psql" -h 127.0.0.1 -p "$port" -U postgres -d "$database" -X -v ON_ERROR_STOP=1 \
