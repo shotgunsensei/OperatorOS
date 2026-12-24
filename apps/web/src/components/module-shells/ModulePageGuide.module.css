@@ -48,3 +48,24 @@
   .content { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 14px; }
   .tips { border-left: 0; border-top: 1px solid var(--ops-border); padding: 14px 0 0; }
 }
+
+/* An optional, on-demand guide follows the existing textual guidance. */
+.visualGuide { margin: 0 20px 16px; border: 1px solid var(--ops-border); border-radius: var(--ops-radius-sm); padding: 0 12px 12px; }
+.visualGuide > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; cursor: pointer; list-style: none; font-weight: 650; }
+.visualGuide > summary::-webkit-details-marker { display: none; }
+.visualGuide > summary:focus-visible { outline: 2px solid var(--guide-accent); outline-offset: 2px; }
+.visualGuide[open] > summary svg { transform: rotate(180deg); }
+.visualGuide:not([open]) { padding-bottom: 0; }
+.visualSteps { display: grid; gap: 18px; margin: 0; padding-inline-start: 24px; }
+.visualSteps li { min-width: 0; }
+.visualSteps li::marker { color: var(--guide-accent); font-weight: 700; }
+.visualSteps figure { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); align-items: start; gap: 12px; margin: 0; }
+.visualSteps figcaption { display: grid; gap: 5px; line-height: 1.5; }
+.visualSteps figcaption span { color: var(--ops-text-muted); }
+.visualSteps img { display: block; width: auto; max-width: 100%; height: auto; border: 1px solid var(--ops-border); border-radius: 7px; }
+@media (max-width: 900px) {
+  .visualSteps figure { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .visualGuide { margin: 0 14px 14px; }
+}

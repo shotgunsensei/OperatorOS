@@ -512,13 +512,21 @@ function RevenueWorkspace({
             </form>
             <form onSubmit={createDocument} data-testid="tradeflowkit-document-create-form" style={{ ...panel, flex: '2 1 340px', display: 'grid', gap: 8 }}>
               <strong style={{ color: c.ink }}>{documentKind === 'quote' ? 'Prepare a quote' : 'Prepare an invoice'}</strong>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <select aria-label="Document type" value={documentKind} disabled={view === 'quotes' || view === 'invoices'} onChange={(e) => setDocumentKind(e.target.value as 'quote' | 'invoice')} style={{ ...input, flex: '1 1 120px' }}><option value="quote">Quote</option><option value="invoice">Direct invoice</option></select>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'start' }}>
+                <label style={{ display: 'grid', gap: 5, flex: '0 1 144px', minWidth: 120 }}>
+                  Document type
+                  <select aria-label="Document type" value={documentKind} disabled={view === 'quotes' || view === 'invoices'} onChange={(e) => setDocumentKind(e.target.value as 'quote' | 'invoice')} style={input}><option value="quote">Quote</option><option value="invoice">Direct invoice</option></select>
+                </label>
                 <TradeFlowKitRecordPicker kind="customers" label="Document customer" value={customerId} onChange={id => { setCustomerId(id); setJobId(''); }} current={isCurrent} disabled={pending} onValidityChange={setCustomerReady} />
                 <TradeFlowKitRecordPicker kind="jobs" label="Linked job" value={jobId} customerId={customerId} onChange={setJobId} current={isCurrent} disabled={pending} onValidityChange={setJobReady} />
               </div>
               <input aria-label="Line-item description" required maxLength={500} placeholder="Line-item description" value={lineDescription} onChange={(e) => setLineDescription(e.target.value)} style={input} />
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}><input aria-label="Quantity" type="number" min="1" max="10000" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} style={{ ...input, flex: '1 1 90px' }} /><input aria-label="Unit price dollars" type="number" min="0" step="0.01" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} style={{ ...input, flex: '1 1 120px' }} /><input aria-label="Tax percent" type="number" min="0" max="100" step="0.01" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} style={{ ...input, flex: '1 1 100px' }} />{documentKind === 'invoice' && <input aria-label="Invoice due date" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} style={{ ...input, flex: '1 1 150px' }} />}</div>
+              <div style={{ display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 132px), 1fr))', alignItems: 'start' }}>
+                <label style={{ display: 'grid', gap: 5 }}>Quantity<input aria-label="Quantity" type="number" min="1" max="10000" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} style={input} /></label>
+                <label style={{ display: 'grid', gap: 5 }}>Unit price ($)<input aria-label="Unit price dollars" type="number" min="0" step="0.01" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} style={input} /></label>
+                <label style={{ display: 'grid', gap: 5 }}>Tax (%)<input aria-label="Tax percent" type="number" min="0" max="100" step="0.01" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} style={input} /></label>
+                {documentKind === 'invoice' && <label style={{ display: 'grid', gap: 5 }}>Due date<input aria-label="Invoice due date" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} style={input} /></label>}
+              </div>
               <CoreSuiteSection title="Notes (optional)"><input aria-label="Document notes" maxLength={4000} placeholder="Notes (optional)" value={documentNotes} onChange={(e) => setDocumentNotes(e.target.value)} style={input} /></CoreSuiteSection>
               <button disabled={pending || !customerId || !customerReady || !jobReady || !lineDescription.trim()} style={button(c.gold)}><Plus size={14} /> Create {documentKind}</button>
             </form>
