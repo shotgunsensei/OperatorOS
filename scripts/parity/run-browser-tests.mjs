@@ -195,6 +195,7 @@ try {
       'e2e/techdeck-resolution-documents.spec.ts',
       'e2e/parity-route-control.spec.ts',
       'e2e/tradeflowkit-first-outcome.spec.ts',
+      'e2e/module-messenger-handoff-exact-host.spec.ts',
       'e2e/twilio-compliance.spec.ts',
       'e2e/callcommand-guided-setup.spec.ts',
       'e2e/callcommand-number-inventory-component.spec.ts',
