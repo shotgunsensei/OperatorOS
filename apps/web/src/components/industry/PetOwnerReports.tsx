@@ -63,6 +63,81 @@ function CareReport({value}:{value:Report}){
   <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{value.summary}</p></>;
 }
 
+type Correction={releaseId:string;reportDigest:string;state:'none'}|
+ {releaseId:string;reportDigest:string;state:'available';correctionDigest:string;content:string}|
+ {releaseId:string;reportDigest:string;state:'released';correctionDigest:string;content:string;addendumId:string;receipt:Receipt|null};
+function parseCorrection(value:unknown,releaseId:string,reportDigest:string,manager:boolean):Correction|null{
+ const v=value as Correction|null;
+ if(!v||v.releaseId!==releaseId||v.reportDigest!==reportDigest)return null;
+ if(v.state==='none')return Object.keys(v).length===3?v:null;
+ if(!hex(v.correctionDigest)||typeof v.content!=='string'||v.content.length>512||!v.content.startsWith('Visit checklist correction\n'))return null;
+ if(v.state==='available')return manager&&Object.keys(v).length===5?v:null;
+ if(v.state!=='released'||Object.keys(v).length!==7||!uuid(v.addendumId)||!receipt(v.receipt))return null;
+ return v;
+}
+
+// A correction gets its own explicit share and acknowledgment. The original
+// report and its receipt remain unchanged. Never infer a release from approval.
+function CorrectionHandoff({tenantId,releaseId,reportDigest,manager}:{tenantId:string;releaseId:string;reportDigest:string;manager:boolean}){
+ const {user,captureIdentity}=useAuth();
+ const [saved,setSaved]=useState<{value:Correction;current:()=>boolean;expires:number}|null>(null);
+ const [busy,setBusy]=useState(false),[confirmed,setConfirmed]=useState(false),[message,setMessage]=useState('');
+ const runRef=useRef<AbortController|null>(null);
+ const scope=JSON.stringify([tenantId,user?.id,releaseId,reportDigest,manager]);const latest=useRef(scope);latest.current=scope;
+ useEffect(()=>{
+  function clear(){runRef.current?.abort();runRef.current=null;setSaved(null);setBusy(false);setConfirmed(false);setMessage('');}
+  clear();
+  function hidden(){if(document.visibilityState!=='visible')clear();}
+  window.addEventListener('offline',clear);window.addEventListener('storage',clear);
+  document.addEventListener('visibilitychange',hidden);
+  const timer=window.setInterval(()=>setSaved(old=>old&&Date.now()<old.expires?old:null),1000);
+  return ()=>{clearInterval(timer);window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);
+   document.removeEventListener('visibilitychange',hidden);runRef.current?.abort();runRef.current=null;};
+ },[scope,user]);
+ const value=saved&&saved.current()&&Date.now()<saved.expires?saved.value:null;
+ const actionable=manager?value?.state==='available':value?.state==='released'&&!value.receipt;
+ async function run(write=false){
+  if(!user||runRef.current||getActiveTenantId()!==tenantId||write&&(!value||!actionable||!confirmed))return;
+  const ctl=new AbortController(),identity=captureIdentity(user),originalScope=scope;
+  runRef.current=ctl;setBusy(true);setSaved(null);setMessage('');setConfirmed(false);
+  const current=()=>identity()&&!ctl.signal.aborted&&latest.current===originalScope&&getActiveTenantId()===tenantId;
+  const path=manager?'/admin/correction':'/correction';
+  const query='?'+new URLSearchParams({releaseId,reportDigest});
+  try{
+   if(write&&value&&value.state!=='none'){
+    try{await request(tenantId,path,ctl.signal,{releaseId,reportDigest,correctionDigest:value.correctionDigest,confirmed:true,
+     ...(!manager&&value.state==='released'?{addendumId:value.addendumId}:{})});}catch{/* recover only through exact read */}
+   }
+   const result=parseCorrection(await request(tenantId,path+query,ctl.signal),releaseId,reportDigest,manager);
+   if(!current())return;
+   if(!result)throw Error();
+   setSaved({value:result,current,expires:Date.now()+60_000});
+   if(write&&value&&value.state!=='none'){
+    const same=result.state==='released'&&result.correctionDigest===value.correctionDigest&&
+      (manager||value.state==='released'&&result.addendumId===value.addendumId&&!!result.receipt);
+    setMessage(same?(manager?'Exact correction released. Original report unchanged; nothing sent.':'Exact correction acknowledgment recorded.'):
+      'Correction action not confirmed. Recheck current evidence before trying again.');
+   }else if(result.state==='none')setMessage(manager?'No approved and shareable correction is current.':'No separate correction is currently available.');
+  }catch{if(current())setMessage('The exact correction could not be verified. No result is confirmed.');}
+  finally{if(runRef.current===ctl){runRef.current=null;setBusy(false);}}
+ }
+ return <section aria-label={manager?'Approved owner checklist correction':'Owner checklist correction'} style={{...panel,border:'1px solid '+semantic.border}}>
+  <h4 style={{margin:0}}>{manager?'Separate owner correction':'Checklist correction'}</h4>
+  <button type="button" style={button} disabled={busy} onClick={()=>void run()}>{manager?'Check approved correction':'Check for a checklist correction'}</button>
+  {value&&value.state!=='none'&&<>
+   <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',margin:0}}>{value.content}</p>
+   <p style={{margin:0}}>Keep the original visit report. This separate correction does not change the appointment or credits.</p>
+   {value.state==='released'&&<p>{value.receipt?'Correction reviewed on '+value.receipt.recordedAt+'.':'Correction available; separate acknowledgment pending.'}</p>}
+   {actionable&&<>
+    <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>
+      {manager?' I verified the independently approved correction and explicitly release only this addendum to the same report recipient.':' I read this exact correction in addition to the original report.'}</label>
+    <button type="button" style={buttonStyles.primary} disabled={!confirmed||busy} onClick={()=>void run(true)}>{manager?'Release separate correction':'Acknowledge correction'}</button>
+   </>}
+  </>}
+  {message&&<p role="status" style={{margin:0}}>{message}</p>}
+ </section>;
+}
+
 // A deliberately narrow, explicitly reviewed one-report handoff. It does not
 // invite users, grant module access, send messages or change credits.
 export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
@@ -141,6 +216,7 @@ export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
   {validReview&&<>
    {validReview.report&&validReview.recipient&&<><p>Recipient: {validReview.recipient.name} · {validReview.recipient.email}</p><CareReport value={validReview.report}/></>}
    {validReview.receipt&&<p>Household acknowledgment recorded: {validReview.receipt.recordedAt}.</p>}
+   {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<CorrectionHandoff key={validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
    <label><input type="checkbox" checked={confirmed} disabled={busy||!ready} onChange={e=>setConfirmed(e.target.checked)}/>
     {validReview.state==='available'?' I verified this account belongs to this exact household and approve sharing this exact summary.':' I confirm withdrawing access to this exact report release.'}</label>
    <button type="button" style={buttonStyles.primary} disabled={!confirmed||busy||!ready}
@@ -209,6 +285,7 @@ export default function PetOwnerReports(){
     <label><input type="checkbox" disabled={busy} checked={checked===row.releaseId} onChange={e=>setChecked(e.target.checked?row.releaseId:null)}/> I read this exact visit report.</label>
     <button type="button" style={button} disabled={busy||checked!==row.releaseId} onClick={()=>void loadReport(row)}>Acknowledge report</button>
    </>}
+   <CorrectionHandoff key={row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
   </article>)}
   <PetHouseholdEntry exclude="reports"/>
   <Link href="/app">Return to OperatorOS</Link>
