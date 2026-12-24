@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {HomeownerScheduleRelease} from './HomeownerSchedulePortal';
 
 type Milestone={id:string;title:string;version:number;status:string;data:Record<string,unknown>};
 type Display={label:string;selectionPrompt:string|null;plannedStart:string;plannedThrough:string};
@@ -60,12 +61,12 @@ export function ConstructionHomeownerScheduleStage({tenantId,projectId,projectVe
   }
   return <details style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>Stage a homeowner schedule and selections</summary>
-    <p>Internal preview only. This does not give anyone access, send a notice, or confirm an official appointment. Enter homeowner-safe wording, not names, contacts, internal costs or crew notes.</p>
+    <p>Staging alone does not give anyone access, send a notice, or confirm an official appointment. Enter homeowner-safe wording, not names, contacts, internal costs or crew notes.</p>
     <button type="button" style={buttonStyles.secondary} disabled={saving} onClick={()=>rerun(n=>n+1)}>Refresh staged preview</button>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {report?.status==='historical'&&<p>The previous preview is historical. Dates or selected records changed; review before staging a new edition.</p>}
     {report?.current&&<section aria-label="Staged internal schedule preview">
-      <p>Staged {report.current.stagedAt}. Nothing was shared.</p>
+      <p>Internal edition staged {report.current.stagedAt}. Sharing, if enabled, requires a separate verified authorization below.</p>
       <ol>{report.current.display.map((d,i)=><li key={i}><strong>{d.label}</strong> · {d.plannedStart} through {d.plannedThrough} (planned)
         {d.selectionPrompt&&<p>Selection to discuss: {d.selectionPrompt}</p>}</li>)}</ol>
       {!!report.current.documents?.length&&<section aria-label="Staged document index">
@@ -97,5 +98,7 @@ export function ConstructionHomeownerScheduleStage({tenantId,projectId,projectVe
       <label><input type="checkbox" name="confirmed" required/> I reviewed the planned dates and wording for this internal-only preview.</label>
       <button type="submit" style={buttonStyles.primary} disabled={saving||!selected.length}>Stage internal preview</button>
     </form>}
+    {open&&canWrite&&<HomeownerScheduleRelease tenantId={tenantId} projectId={projectId} revision={projectVersion+':'+revision+':'+(report?.history[0]?.id??'')}
+      ready={!!report&&!saving}/>}
   </details>;
 }
