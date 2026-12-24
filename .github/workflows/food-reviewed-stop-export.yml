@@ -1,0 +1,56 @@
+name: Focused reviewed Food Truck stop export
+on:
+  push:
+    branches: [stage/operatoros-food-reviewed-stop-export]
+permissions:
+  contents: read
+concurrency:
+  group: food-reviewed-stop-export-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prove-reviewed-stop:
+    if: github.repository == 'shotgunsensei/OperatorOS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck touched API and web
+        run: pnpm --dir apps/api typecheck && pnpm --dir apps/web typecheck
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-food-stop-export-browsers
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Prove signed manager read and 390px export
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-food-stop-export-browsers
+        run: bash scripts/ci/food-reviewed-stop-export.sh
+      - name: Preserve focused evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: food-reviewed-stop-export-proof
+          path: |
+            build/food-reviewed-stop-export/**
+            apps/web/test-results/**
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Stop only disposable fixture DB
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55467

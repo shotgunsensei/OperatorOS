@@ -2201,6 +2201,22 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(check(await call('PUT',review,manager,confirm),201).contributionCents,1650);
     assert.equal(check(await call('PUT',review,manager,confirm),200).contributionCents,1650);
     assert.equal(check(await call('GET',stopLedger,manager),200).contributionCents,1650);
+    const exactStopReview=check(await call('GET',stopLedger,manager),200);
+    const exportPath=(ledger:string,digest:string,reviewId:string)=>ledger+'/review-export?'+new URLSearchParams({basisDigest:digest,reviewId});
+    const reviewedExport=exportPath(stopLedger,exactStopReview.basisDigest,exactStopReview.review.id);
+    const ledgerCounts=async()=> (await db.execute(sql`SELECT
+      (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=${t}) AS cash,
+      (SELECT count(*)::int FROM food_register_stop_reviews WHERE tenant_id=${t}) AS reviews`)).rows;
+    const beforeExport=await ledgerCounts();
+    check(await call('GET',reviewedExport,cashier),403);
+    check(await call('GET',reviewedExport,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',reviewedExport+'&extra=1',manager),400);
+    assert.equal(check(await call('GET',exportPath(stopLedger,exactStopReview.basisDigest,randomUUID()),manager),409).code,'REGISTER_STOP_REVIEW_CHANGED');
+    assert.equal(check(await call('GET',exportPath(stopLedger,'0'.repeat(64),exactStopReview.review.id),manager),409).code,'REGISTER_STOP_REVIEW_CHANGED');
+    const exported=check(await call('GET',reviewedExport,manager),200);
+    assert.deepEqual(exported,{tenantId:t,stopId,report:exactStopReview});
+    assert.deepEqual(check(await call('GET',reviewedExport,manager),200),exported);
+    assert.deepEqual(await ledgerCounts(),beforeExport);
     const missingItem=check(await call('GET',itemTrace,manager),200).rows[0];
     assert.equal(missingItem.missingCost,1);
     assert.equal(missingItem.ingredientCents,null);
@@ -2317,6 +2333,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     await db.execute(sql`UPDATE module_workflow_items SET data=${JSON.stringify({...expenses,foodCents:201})}::jsonb,version=version+1
       WHERE tenant_id=${t} AND id=${actualsId}`);
     assert.equal(check(await call('GET',stopLedger,manager),200).state,'needs_review');
+    assert.equal(check(await call('GET',reviewedExport,manager),409).code,'REGISTER_STOP_REVIEW_CHANGED');
     assert.equal(check(await call('GET',itemTrace,manager),200).rows[0].contributionCents,null);
     assert.equal(check(await call('GET',evidencePath,manager),200).evidence.rows[0].contributionCents,null);
     check(await call('PUT',stopLedger+'/reviews/'+randomUUID(),manager,confirm),409);
@@ -2342,6 +2359,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.ok(unallocated.cash.refundCents>0);
     assert.equal(unallocated.cash.beforeTaxAndTipsCents,null);
     assert.equal(unallocated.contributionCents,null);
+    check(await call('GET',exportPath(refundLedger,unallocated.basisDigest,randomUUID()),manager),409);
     const refundItemTrace=check(await call('GET',refundLedger+'/item-trace',manager),200);
     assert.ok(refundItemTrace.register.refundCents>0);
     assert.ok(refundItemTrace.rows.length>0);
@@ -2362,6 +2380,16 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       {...confirm,basisDigest:classified.basisDigest}),201);
     assert.equal(refundReview.contributionCents,1450);
     assert.equal(check(await call('GET',refundLedger,manager),200).contributionCents,1450);
+    const refundExportPath=exportPath(refundLedger,classified.basisDigest,refundReview.id);
+    const refundBeforeExport=await ledgerCounts();
+    const refundExport=check(await call('GET',refundExportPath,manager),200);
+    assert.equal(refundExport.stopId,refundStopId);assert.equal(refundExport.tenantId,t);
+    assert.deepEqual(refundExport.report.cash,{grossCents:2260,refundCents:250,netAfterRefundsCents:2010,
+      beforeTaxAndTipsCents:1800,taxCents:120,tipCents:90,receipts:1,recipeCoveredReceipts:1,varianceDrawers:0});
+    assert.deepEqual(refundExport.report.costs,{foodCents:200,laborCents:100,feesCents:50});
+    assert.deepEqual(refundExport.report.refundCategories,{refundCount:1,itemsCents:200,taxCents:40,tipCents:10});
+    assert.equal(refundExport.report.contributionCents,1450);
+    assert.deepEqual(await ledgerCounts(),refundBeforeExport);
     const stillUnknownItems=check(await call('GET',refundLedger+'/item-trace',manager),200);
     assert.equal(stillUnknownItems.state,'refunds_unallocated');
     assert.ok(stillUnknownItems.rows.every((row:{contributionCents:unknown})=>row.contributionCents===null));
@@ -2371,11 +2399,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const bad=check(await call('GET',refundLedger,manager),200);
       assert.equal(bad.state,'refund_allocation_unknown');assert.equal(bad.contributionCents,null);
       assert.equal('refundCategories' in bad,false);
+      assert.equal(check(await call('GET',refundExportPath,manager),409).code,'REGISTER_STOP_REVIEW_CHANGED');
     }finally{
       await db.execute(sql`UPDATE food_cash_refund_splits SET items_cents=200,tax_cents=40,tip_cents=10
         WHERE tenant_id=${t} AND drawer_id=${balancedRefundDrawer} AND refund_id=${returnId}::uuid`);
     }
 
+    console.info('FT-review-export: signed manager exact review export, role/tenant and stale basis/unknown return denied; cash/review counts unchanged.');
     const offerDrawer=randomUUID(), offerOrder=randomUUID();
     const offerDesk='/drawers/'+offerDrawer, offerPath=offerDesk+'/orders/'+offerOrder;
     const frozenOrder={...orderInput,expectedMenuId:cleanMenu,tipCents:100,

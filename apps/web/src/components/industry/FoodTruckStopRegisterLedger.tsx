@@ -1,8 +1,9 @@
 'use client';
 
-import { useRef,useState,type FormEvent } from 'react';
-import { foodRegisterApi as api,type FoodStopLedgerDrawer,type FoodStopLedgerReport,type FoodStopLedgerState } from '@/lib/auth';
+import { useEffect,useRef,useState,type FormEvent } from 'react';
+import { foodRegisterApi as api,getActiveTenantId,type FoodStopLedgerDrawer,type FoodStopLedgerReport,type FoodStopLedgerState } from '@/lib/auth';
 import FoodTruckStopItemTrace from './FoodTruckStopItemTrace';
+import {canExportReviewedStop,reviewedStopCsv} from './food-stop-ledger-export';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const button={...buttonStyles.secondary,minHeight:46} as const;
@@ -42,6 +43,8 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
   const [busy,setBusy]=useState(false);
   const [pending,setPending]=useState<Pending|null>(null);
   const running=useRef(false);
+  const exportRequest=useRef<AbortController|null>(null);
+  useEffect(()=>()=>exportRequest.current?.abort(),[tenant,stop]);
   const disabled=busy||!!pending;
   async function run(work:()=>Promise<void>){
     if(running.current)return;
@@ -103,6 +106,32 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
       }
     });
   }
+  function exportReview(){
+    const selectedReport=report;
+    if(running.current||disabled||!selectedReport?.review||!canExportReviewedStop(stop,selectedReport))return;
+    const ctrl=new AbortController();exportRequest.current?.abort();exportRequest.current=ctrl;
+    void run(async()=>{
+      setStatusText('');
+      try{
+        const current=await api.stopLedgerReviewExport(tenant,stop,selectedReport.basisDigest,selectedReport.review!.id,ctrl.signal);
+        if(ctrl.signal.aborted)return;
+        const csv=reviewedStopCsv(tenant,stop,selectedReport,current);
+        if(!csv||getActiveTenantId()!==tenant)throw new Error('The exact review changed.');
+        const href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+        const link=document.createElement('a');link.href=href;link.download='reviewed-stop-register-cash-'+stop+'.csv';
+        document.body.append(link);
+        try{link.click();}finally{link.remove();window.setTimeout(()=>URL.revokeObjectURL(href),1000);}
+        setStatusText('Verified reviewed stop snapshot downloaded. Nothing was posted.');
+      }catch{
+        if(ctrl.signal.aborted)return;
+        // A failed or changed export read cannot leave the old manager
+        // contribution available for another attempt. Reopen current evidence
+        // and review it explicitly before offering a new snapshot.
+        setReport(null);setOptions(null);setSelected('');setDrawerFilter('');setRemove('');
+        setError('The exact reviewed stop could not be verified. Refresh the register report before exporting again. No file was created.');
+      }
+    });
+  }
   const filter=drawerFilter.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
   const filteredDrawers=options?.drawers.filter(item=>{
     const key=[item.stationLabel,date(item.closedAt),item.closedAt.slice(0,10),item.id.slice(-6)].join(' ').toLocaleLowerCase();
@@ -133,6 +162,11 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
           <dt>Paid receipts with recipe deductions</dt><dd>{report.cash.recipeCoveredReceipts} of {report.cash.receipts}</dd>
           <dt>Reviewed register cash contribution</dt><dd>{money(report.contributionCents)}</dd>
         </dl>
+        {report.state==='reviewed'&&<div style={{display:'grid',gap:8}}>
+          {canExportReviewedStop(stop,report)?<><button type="button" style={button} disabled={disabled} onClick={exportReview}>Download reviewed stop cash CSV</button>
+            <small>Checks the exact current manager review again. Separates item sales, tax, tips, cash returns and recorded direct costs. Not profit, card settlement or a deposit.</small></>:
+            <p>CSV withheld: the exact reviewed amounts or refund categories could not all be verified.</p>}
+        </div>}
         <FoodTruckStopItemTrace key={report.state+':'+report.basisDigest} tenant={tenant} stop={stop}/>
         <section style={panel} aria-label="Linked closed drawers">
           <h3>Linked closed drawers</h3>
