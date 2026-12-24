@@ -1,7 +1,12 @@
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { createHmac } from 'node:crypto';
+import { checkPersistentAuthRateLimit } from '../lib/auth-request-limits.js';
+import { requireSessionSecret } from '../lib/session-secret.js';
+import { getRequestHostRole,getRequestPublicOrigin } from '../lib/public-url.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
-import { admitRegisterPickup,endRegisterPickup,readRegisterPickupBoard,readRegisterPickupStatus,readRegisterPickupDisposition,RegisterPickupError } from '../lib/industry/food-register-pickup.js';
+import { admitRegisterPickup,endRegisterPickup,readRegisterPickupBoard,readRegisterPickupStatus,readRegisterPickupDisposition,RegisterPickupError,readCustomerPickupGrant,issueCustomerPickupGrant,
+  verifyCustomerPickupGrant,revokeCustomerPickupGrant,verifyCustomerPickupRevoked,readCustomerPickupStatus } from '../lib/industry/food-register-pickup.js';
 import { isSelectedPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
 
 const slug='food-truck-ops';
@@ -32,7 +37,7 @@ const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'REGISTER_INVALID
 type PickupRequest=FastifyRequest & {user:{id:string};tenantContext:TenantContext;tenantModuleAccessLevel:string};
 
 /** Deliberately unmounted unless a single validated workspace was selected. */
-export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,options:{pilotTenantId?:string|null}={}) {
+export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,options:{pilotTenantId?:string|null;customerStatusEnabled?:boolean}={}) {
   const pilotTenantId=validPickupPilotTenant(options.pilotTenantId);
   if(pilotTenantId===null)return;
   function scope(request:FastifyRequest,stationId:string){
@@ -89,4 +94,77 @@ export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,optio
       return reply.code(result.created?201:200).send(result.value);
     }catch(error){return fail(request,reply,error);}
   });
+  // The public route is not registered at all except for this exact opted-in
+  // paid-pickup pilot tenant. The existing staff pickup display is independent.
+  if(options.customerStatusEnabled!==true)return;
+  const grantPath=root+'/receipts/:receiptId/customer-status';
+  const grantIdentity=z.object({grantId:z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)}).strict();
+  const grantIssue=grantIdentity.extend({tokenHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+  app.get(grantPath,guard,async(request,reply)=>{
+    const p=receipt.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readCustomerPickupGrant(scope(request,p.data.stationId),p.data.receiptId);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.post(grantPath+'/issue',guard,async(request,reply)=>{
+    const p=receipt.safeParse(request.params),body=grantIssue.safeParse(request.body);
+    if(!p.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{
+      const saved=await issueCustomerPickupGrant(scope(request,p.data.stationId),p.data.receiptId,body.data);
+      return reply.code(saved.created?201:200).send(saved.value);
+    }catch(error){return fail(request,reply,error);}
+  });
+  app.post(grantPath+'/verify',guard,async(request,reply)=>{
+    const p=receipt.safeParse(request.params),body=grantIssue.safeParse(request.body);
+    if(!p.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await verifyCustomerPickupGrant(scope(request,p.data.stationId),p.data.receiptId,body.data);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.post(grantPath+'/revoke',guard,async(request,reply)=>{
+    const p=receipt.safeParse(request.params),body=grantIdentity.safeParse(request.body);
+    if(!p.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await revokeCustomerPickupGrant(scope(request,p.data.stationId),p.data.receiptId,body.data.grantId);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.post(grantPath+'/verify-revoked',guard,async(request,reply)=>{
+    const p=receipt.safeParse(request.params),body=grantIdentity.safeParse(request.body);
+    if(!p.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await verifyCustomerPickupRevoked(scope(request,p.data.stationId),p.data.receiptId,body.data.grantId);}
+    catch(error){return fail(request,reply,error);}
+  });
+  const keySecret=requireSessionSecret();
+  const publicBody=z.object({token:z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[0-9a-f]{64}$/)}).strict();
+  const unavailable=(reply:FastifyReply)=>reply.code(404).send({error:'Pickup status unavailable. Please check with staff.'});
+  app.post('/v1/public/food-pickup/status',{
+    bodyLimit:256,
+    onRequest:async(_request,reply)=>{
+      reply.header('Cache-Control','private, no-store');reply.header('Pragma','no-cache');
+      reply.header('Referrer-Policy','no-referrer');reply.header('X-Robots-Tag','noindex, nofollow');
+      reply.header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'");
+    },
+  },async(request,reply)=>{
+    if(request.headers.origin!=='https://operatoros.net'||getRequestHostRole(request)!=='root'||
+      getRequestPublicOrigin(request)!=='https://operatoros.net')return unavailable(reply);
+    try{
+      // First limit by pseudonymous client (not a stored raw IP), then a
+      // tenant-wide ceiling. Counters are shared by all API instances. This
+      // only writes abuse-control counters, never pickup or customer records.
+      const bucket=createHmac('sha256',keySecret).update('food-pickup-status:'+request.ip).digest('hex');
+      if(!await checkPersistentAuthRateLimit('food-pickup-status:client:'+bucket,24,60_000)||
+         !await checkPersistentAuthRateLimit('food-pickup-status:pilot:'+pilotTenantId,900,60_000)){
+        reply.header('Retry-After','60');
+        return reply.code(429).send({error:'Pickup status unavailable. Please check again later or with staff.'});
+      }
+      const body=publicBody.safeParse(request.body);
+      if(!body.success||!empty.safeParse(request.query).success)return unavailable(reply);
+      const [grantId,secret]=body.data.token.split('.');
+      return await readCustomerPickupStatus(pilotTenantId,grantId,secret);
+    }catch(error){
+      if(error instanceof RegisterPickupError)return unavailable(reply);
+      // Never log the request, body, digest, token or database exception.
+      request.log.error('Customer pickup status could not be confirmed');
+      return reply.code(503).send({error:'Pickup status unavailable. Please check with staff.'});
+    }
+  });
+
 }

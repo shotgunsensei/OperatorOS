@@ -16,7 +16,7 @@ async function api(page:Page,tenant:string,path:string,method='GET',payload?:obj
  },{tenant,path,method,payload});
 }
 test('Consignment manager releases only one exact verified archive and current stock to a signed consignor viewer',async({page,request,browser,context})=>{
- test.setTimeout(150_000);
+ test.setTimeout(180_000);
  const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
  const tenant=process.env.OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID;expect(tenant).toMatch(/^[a-f0-9-]{36}$/);
  if(!tenant)throw Error('Dedicated pilot tenant required');
@@ -90,7 +90,7 @@ test('Consignment manager releases only one exact verified archive and current s
   const review=await api(page,tenant,reviewPath);expect(review.status,JSON.stringify(review.body)).toBe(200);
   expect(review.body).toMatchObject({state:'available',canRelease:true,recipient:{userId:owner.id},document:{statement:{closingCents:6000},inventory:{lines:[{label:'Approved display item',sku:'ACTIVE-TAG-ONE',askingCents:2015}]}}});
   const release={...pair,action:'release',consignorId:review.body.consignorId,consignorVersion:review.body.consignorVersion,sourceDigest:review.body.sourceDigest,
-   snapshot:review.body.snapshot,membershipId:review.body.recipient.membershipId,accessId:review.body.recipient.accessId,priorGrantId:null,confirmed:true};
+   snapshot:review.body.snapshot,membershipId:review.body.recipient.membershipId,accessId:review.body.recipient.accessId,priorGrantId:null,reviewedPages:[{offset:0,proof:review.body.pageProof}],confirmed:true};
   expect((await api(page,tenant,portal+'/admin','POST',{...release,snapshot:'0'.repeat(64)})).status).toBe(409);
   expect((await api(customer,tenant,portal+'/admin','POST',release)).status).toBe(403);
   await page.goto(app+workspace);
@@ -101,6 +101,7 @@ test('Consignment manager releases only one exact verified archive and current s
   const check=async()=>{await desk.getByLabel('Verified consignor account user ID').fill(owner.id);await desk.getByRole('button',{name:'Review consignor account and document'}).click();};
   await check();await expect(desk.getByText('Balance at period close: $60.00',{exact:true})).toBeVisible();
   await expect(desk.getByText(/Approved display item/)).toBeVisible();
+  await desk.getByRole('button',{name:'Mark this stock page reviewed'}).click();
   await desk.getByRole('checkbox').check();
   let writes=0;
   await page.route(app+portal+'/admin',async route=>{
@@ -117,6 +118,12 @@ test('Consignment manager releases only one exact verified archive and current s
   for(const privateValue of ['PRIVATE-CONSIGNOR-REFERENCE','PRIVATE-NEIGHBOR-REFERENCE','PRIVATE-SOLD-TAG','FOREIGN-TAG','Foreign inventory item',party.id,archive.id,manager.id,emails[0]])
    expect(JSON.stringify(first.body.grant)).not.toContain(privateValue);
   expect((await api(page,tenant,portal+'/admin','POST',release)).body.grantId).toBe(first.body.grant.grantId);
+  // A previously persisted v1 single-page authorization can still reopen
+  // against its exact original source; new releases require complete proof.
+  const initialGrant=(await pg.query<{data:Record<string,unknown>}>('SELECT data FROM module_workflow_items WHERE id=$1 AND tenant_id=$2',[first.body.grant.grantId,tenant])).rows[0].data;
+  await pg.query("UPDATE module_workflow_items SET data=data-'reviewedPagesDigest'-'reviewedStockCount'-'reviewedPageCount' WHERE id=$1 AND tenant_id=$2",[first.body.grant.grantId,tenant]);
+  expect((await read()).body.grant.document.inventory.knownActive).toBe(1);
+  await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[initialGrant,first.body.grant.grantId,tenant]);
   expect((await read(other)).body.grant).toBeNull();
   expect((await api(other,tenant,portal+'?entry=1')).body.active).toBe(0);
   const another=await api(page,tenant,portal+'/admin?'+new URLSearchParams(Object.entries({...pair,recipientId:neighbor.id}).map(([k,v])=>[k,String(v)])));
@@ -152,7 +159,7 @@ test('Consignment manager releases only one exact verified archive and current s
   await customer.goto(app+'/app');await expect(entry).toHaveCount(0);
   expect(await snapshot()).toEqual(before);
   // Reissue and verify membership lifetime and stale current stock separately.
-  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Release exact consignor document'}).click();
+  await desk.getByRole('button',{name:'Mark this stock page reviewed'}).click();await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Release exact consignor document'}).click();
   await expect(desk.getByRole('status')).toContainText('Exact document authorization released');
   const fresh=(await read()).body.grant;expect(fresh.grantId).not.toBe(first.body.grant.grantId);
   await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);
@@ -162,7 +169,7 @@ test('Consignment manager releases only one exact verified archive and current s
   await check();await expect(desk.getByText(/Document authorization: stale/)).toBeVisible();
   await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Revoke exact consignor document'}).click();
   await expect(desk.getByRole('status')).toContainText('Exact document access revoked');
-  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Release exact consignor document'}).click();
+  await desk.getByRole('button',{name:'Mark this stock page reviewed'}).click();await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Release exact consignor document'}).click();
   await expect(desk.getByRole('status')).toContainText('Exact document authorization released');
   expect((await read()).body.grant).not.toBeNull();
   await stage(stock,'on_floor');
@@ -174,6 +181,129 @@ test('Consignment manager releases only one exact verified archive and current s
   const ordinary=await api(page,tenant,operations);expect(JSON.stringify(ordinary.body)).not.toContain(grantKind);
   const generic=await api(page,tenant,operations+'/'+fresh.grantId,'PATCH',{expectedVersion:2,status:'active'});
   expect(generic.status).toBe(404);
+  // Real larger consignor: 51 active tags across three exact pages, with the
+  // original archive unchanged. A late page may never build on stale review.
+  await check();await expect(desk.getByText(/Document authorization: stale/)).toBeVisible();
+  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Revoke exact consignor document'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact document access revoked');
+  const added:Row[]=[];
+  for(let i=1;i<=50;i++)added.push(await intake(party.id,'WIDE-'+String(i).padStart(2,'0'),'Wide active stock '+i,2500+i));
+  const activeIds=[stock.id,...added.map(row=>row.id)];
+  const wideSource=async()=>(await pg.query("SELECT id,status,version,data FROM module_workflow_items WHERE id=ANY($1) ORDER BY id",[[...originalIds,...activeIds]])).rows;
+  const reviewPage=async(offset:number,snapshot?:string)=>{
+   const path=reviewPath+(snapshot?'&offset='+offset+'&snapshot='+snapshot:'');
+   const r=await api(page,tenant,path);expect(r.status,JSON.stringify(r.body)).toBe(200);
+   expect(r.body.document.inventory.offset).toBe(offset);expect(r.body.document.inventory.knownActive).toBe(51);
+   expect(r.body.document.statement.closingCents).toBe(6000);return r.body;
+  };
+  const old0=await reviewPage(0),old1=await reviewPage(25,old0.snapshot),old2=await reviewPage(50,old0.snapshot);
+  expect([old0,old1,old2].map(x=>x.document.inventory.lines.length)).toEqual([25,25,1]);
+  expect(old0.document.inventory.nextOffset).toBe(25);expect(old1.document.inventory.nextOffset).toBe(50);expect(old2.document.inventory.nextOffset).toBeNull();
+  expect(new Set([old0,old1,old2].flatMap(x=>x.document.inventory.lines.map((line:{sku:string})=>line.sku))).size).toBe(51);
+  expect([old0,old1,old2].every(x=>x.snapshot===old0.snapshot)).toBe(true);
+  const internalPreview=await api(page,tenant,operations+'/consignor-document-preview/'+archive.id+'?version='+archive.version);
+  expect(internalPreview.status).toBe(200);expect(internalPreview.body.inventory.knownActive).toBe(51);
+  expect(internalPreview.body.inventory.lines).toHaveLength(25);expect(internalPreview.body.allStockLines).toBeUndefined();
+  const makeRelease=(p:typeof old0,reviews:Array<{offset:number;proof:string}>)=>({...pair,action:'release',
+    consignorId:p.consignorId,consignorVersion:p.consignorVersion,sourceDigest:p.sourceDigest,snapshot:p.snapshot,
+    membershipId:p.recipient.membershipId,accessId:p.recipient.accessId,priorGrantId:p.priorGrantId,reviewedPages:reviews,confirmed:true});
+  const proofs=[old0,old1,old2].map((r,n)=>({offset:n*25,proof:r.pageProof}));
+  expect((await api(page,tenant,portal+'/admin','POST',makeRelease(old0,proofs.slice(0,1)))).status).toBe(409);
+  expect((await api(page,tenant,portal+'/admin','POST',makeRelease(old0,[proofs[0],proofs[0],proofs[2]]))).status).toBe(409);
+  expect((await api(page,tenant,portal+'/admin','POST',makeRelease(old0,[proofs[0],{offset:25,proof:'0'.repeat(64)},proofs[2]]))).status).toBe(409);
+
+  await check();await expect(desk.getByText(/Showing 1–25 of 51/)).toBeVisible();
+  await expect(desk.getByRole('button',{name:'Release exact consignor document'})).toBeDisabled();
+  await desk.getByRole('button',{name:'Mark this stock page reviewed'}).click();
+  await expect(desk.getByText(/Reviewed 1 of 3 stock pages/)).toBeVisible();
+  await desk.getByRole('button',{name:'Next stock page'}).click();
+  await expect(desk.getByText(/Showing 26–50 of 51/)).toBeVisible();
+  await desk.getByRole('button',{name:'Mark this stock page reviewed'}).click();
+  await expect(desk.getByText(/Reviewed 2 of 3 stock pages/)).toBeVisible();
+  // A legitimate stock change on another page invalidates the full snapshot.
+  await stage(added[0],'on_floor');
+  await desk.getByRole('button',{name:'Next stock page'}).click();
+  await expect(desk.getByRole('status')).toContainText('Previous page reviews cleared');
+  await expect(desk.getByText(/Showing 26–50 of 51/)).toHaveCount(0);
+  expect((await api(page,tenant,portal+'/admin','POST',makeRelease(old0,proofs))).status).toBe(409);
+  expect((await api(page,tenant,reviewPath+'&offset=50&snapshot='+old0.snapshot)).status).toBe(409);
+
+  const current0=await reviewPage(0),current1=await reviewPage(25,current0.snapshot),current2=await reviewPage(50,current0.snapshot);
+  expect(current0.snapshot).not.toBe(old0.snapshot);
+  const nowProofs=[current0,current1,current2].map((r,n)=>({offset:n*25,proof:r.pageProof}));
+  expect(nowProofs).not.toEqual(proofs);
+  const wideBefore=await wideSource();
+  await check();await expect(desk.getByText(/Reviewed 0 of 3 stock pages/)).toBeVisible();
+  for(const [n,range] of [[0,'1–25'],[1,'26–50'],[2,'51–51']] as const){
+   await expect(desk.getByText(new RegExp('Showing '+range+' of 51'))).toBeVisible();
+   await expect(desk.getByRole('button',{name:'Release exact consignor document'})).toBeDisabled();
+   await desk.getByRole('button',{name:'Mark this stock page reviewed'}).click();
+   await expect(desk.getByText(new RegExp('Reviewed '+(n+1)+' of 3 stock pages'))).toBeVisible();
+   if(n<2)await desk.getByRole('button',{name:'Next stock page'}).click();
+  }
+  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Release exact consignor document'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact document authorization released');
+  const wideGrant=(await read()).body.grant;expect(wideGrant.snapshot).toBe(current0.snapshot);
+  const pinned=(g:{snapshot:string;grantId:string},offset:number)=>portal+'?'+new URLSearchParams({offset:String(offset),snapshot:g.snapshot,grantId:g.grantId});
+  for(const pageNo of [0,25,50]){
+   const ownerPage=await api(customer,tenant,pinned(wideGrant,pageNo));
+   expect(ownerPage.status).toBe(200);expect(ownerPage.cache).toBe('private, no-store');
+   expect(ownerPage.body.grant.document).toEqual([current0,current1,current2][pageNo/25].document);
+   expect((await api(other,tenant,pinned(wideGrant,pageNo))).body.grant).toBeNull();
+   expect(JSON.stringify(ownerPage.body.grant)).not.toMatch(/PRIVATE-CONSIGNOR-REFERENCE|FOREIGN-TAG|PRIVATE-SOLD-TAG/);
+  }
+  expect((await api(customer,tenant,pinned({...wideGrant,grantId:randomUUID()},50))).body.grant).toBeNull();
+  expect((await api(customer,tenant,pinned({...wideGrant,snapshot:'0'.repeat(64)},50))).body.grant).toBeNull();
+  expect((await api(customer,tenant,pinned(wideGrant,75))).body.grant).toBeNull();
+  // Durable complete proof counts and aggregate digest, without retaining the
+  // sensitive page payload or modifying any original financial or stock row.
+  const receipt=(await pg.query<{data:Record<string,unknown>}>('SELECT data FROM module_workflow_items WHERE id=$1 AND tenant_id=$2',[wideGrant.grantId,tenant])).rows[0].data;
+  expect(receipt.reviewedPageCount).toBe(3);expect(receipt.reviewedStockCount).toBe(51);expect(receipt.reviewedPagesDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect(await wideSource()).toEqual(wideBefore);
+
+  await customer.goto(app+'/app');await expect(entry.getByRole('link',{name:'Open my consignor statement and stock'})).toBeVisible();
+  await entry.getByRole('link',{name:'Open my consignor statement and stock'}).click();
+  await customer.getByRole('button',{name:'Check my current document'}).click();
+  await expect(doc.getByText(/Showing 1–25 of 51/)).toBeVisible();
+  await doc.getByRole('button',{name:'Next stock page'}).click();await expect(doc.getByText(/Showing 26–50 of 51/)).toBeVisible();
+  await doc.getByRole('button',{name:'Next stock page'}).click();await expect(doc.getByText(/Showing 51–51 of 51/)).toBeVisible();
+  await expect(doc.getByRole('button',{name:'Next stock page'})).toHaveCount(0);
+  await expect(doc.getByText('Balance at period close: $60.00',{exact:true})).toBeVisible();
+  expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Revoke exact consignor document'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact document access revoked');
+  expect((await api(customer,tenant,pinned(wideGrant,50))).body.grant).toBeNull();
+  expect((await api(customer,tenant,portal+'?entry=1')).body.active).toBe(0);
+  // The still-visible last page cannot navigate to another stale page.
+  await expect(doc).toHaveCount(0,{timeout:20_000});
+  const afterRevoke=await reviewPage(0);
+  const afterRevoke1=await reviewPage(25,afterRevoke.snapshot),afterRevoke2=await reviewPage(50,afterRevoke.snapshot);
+  const releaseWideAgain=makeRelease(afterRevoke,[afterRevoke,afterRevoke1,afterRevoke2].map((r,n)=>({offset:n*25,proof:r.pageProof})));
+  const renewed=await api(page,tenant,portal+'/admin','POST',releaseWideAgain);
+  expect(renewed.status,JSON.stringify(renewed.body)).toBe(200);
+  const newWide=(await read()).body.grant;expect(newWide.grantId).not.toBe(wideGrant.grantId);
+  expect((await api(customer,tenant,pinned(wideGrant,25))).body.grant).toBeNull();
+  await customer.getByRole('button',{name:'Check my current document'}).click();
+  await expect(doc.getByText(/Showing 1–25 of 51/)).toBeVisible();
+  await doc.getByRole('button',{name:'Next stock page'}).click();
+  await expect(doc.getByText(/Showing 26–50 of 51/)).toBeVisible();
+  await stage(added[1],'on_floor');
+  await doc.getByRole('button',{name:'Next stock page'}).click();
+  await expect(customer.getByRole('status')).toContainText('No current consignor document');
+  await expect(doc).toHaveCount(0);
+  expect((await api(customer,tenant,pinned(newWide,50))).body.grant).toBeNull();
+  expect((await api(customer,tenant,portal+'?entry=1')).body.active).toBe(0);
+
+  // The existing full-inventory 500-row bound is still enforced; no first
+  // page or partial authorization can be prepared when 501 rows are active.
+  await pg.query(`INSERT INTO module_workflow_items(id,tenant_id,module_slug,item_type,title,status,created_by_user_id,data)
+   SELECT gen_random_uuid(),$1,'consignment','industry_v1:stock_item','Synthetic cap item','received',$2,
+   jsonb_build_object('consignorId',$3::text,'sku','CAP-'||n,'askingPriceCents',1000)
+   FROM generate_series(1,450) n`,[tenant,manager.id,party.id]);
+  const overflow=await api(page,tenant,portal+'/admin?'+new URLSearchParams(Object.entries({...pair,recipientId:neighbor.id}).map(([k,v])=>[k,String(v)])));
+  expect(overflow.status).toBe(409);expect(overflow.body.document).toBeUndefined();
+  const legacyPreview=await api(page,tenant,operations+'/consignor-document-preview/'+archive.id+'?version='+archive.version);
+  expect(legacyPreview.status).toBe(409);expect(legacyPreview.body.inventory).toBeUndefined();
  }finally{
   try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
   finally{if(connected)await pg.end();await ownerContext.close();await neighborContext.close();}

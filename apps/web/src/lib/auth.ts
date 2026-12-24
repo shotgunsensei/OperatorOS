@@ -3309,9 +3309,12 @@ export interface FoodRegisterStation {
   id:string; label:string; assignedToYou:boolean; activeDrawer:FoodRegisterDrawer|null; cashierId?:string;
   /** Present only for eligible staff at a selected pickup pilot station. */
   pickupDisplayAvailable?:true;
+  /** Present only for an independently opted-in customer status pilot. */
+  customerStatusAvailable?:true;
   quickPickWritesAvailable?:true;
 }
 export type FoodRegisterPrepLane = 'hot' | 'cold';
+export type FoodCustomerPickupGrant={grantId:string;expiresAt:string;state:'issued'|'revoked'};
 export type FoodQuickPickBadge=import('@operatoros/sdk/food-register-pricing').RegisterQuickPickBadge;
 export interface FoodRegisterItem {
   id: string; name: string; allergyNotes: string; prepLane?: FoodRegisterPrepLane; quickPickBadge?:FoodQuickPickBadge;
@@ -3683,6 +3686,11 @@ export const foodRegisterApi = {
   endPickup:(tenant:string,station:string,code:string,command:{action:'collected'|'dismissed';commandId:string;expectedActorId?:string},signal?:AbortSignal)=>
     foodRegisterFetch<{code:string;action:'collected'|'dismissed'}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code),'PUT',command,signal),
+  customerPickupGrant:(tenant:string,station:string,receipt:string,signal?:AbortSignal)=>
+    foodRegisterFetch<{grant:FoodCustomerPickupGrant|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt)+'/customer-status','GET',undefined,signal),
+  customerPickupGrantCommand:(tenant:string,station:string,receipt:string,action:'issue'|'verify'|'revoke'|'verify-revoked',
+    command:{grantId:string;tokenHash?:string},signal?:AbortSignal)=>
+    foodRegisterFetch<FoodCustomerPickupGrant>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt)+'/customer-status/'+action,'POST',command,signal),
   stations: (tenant: string, after?: string, signal?: AbortSignal) =>
     foodRegisterFetch<{stations:FoodRegisterStation[];nextCursor:string|null}>(tenant,'/stations'+registerParams(after),'GET',undefined,signal),
   cashiers:(tenant:string,after?:string,signal?:AbortSignal)=>

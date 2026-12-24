@@ -7,7 +7,8 @@ import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
 import {consignmentPeriod,validateClosedSaleAdjustment} from './consignment.js';
 import {proveConsignmentRollForward} from './consignment-roll-forward.js';
 
-const slug='consignment',max=500,pageSize=25,sourceLimit=10_000;
+export const CONSIGNOR_PREVIEW_MAX=500,CONSIGNOR_PREVIEW_PAGE_SIZE=25;
+const slug='consignment',max=CONSIGNOR_PREVIEW_MAX,pageSize=CONSIGNOR_PREVIEW_PAGE_SIZE,sourceLimit=10_000;
 type Data=Record<string,unknown>;
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -100,7 +101,7 @@ export async function readConsignorDocument(tx:Tx,tenantId:string,statementId:st
       if(snapshot!==undefined&&snapshot!==proof)
         return {ok:false as const,status:409,error:'Active inventory changed. Reload the document instead of mixing snapshots.'};
       const visible=projected.flatMap(row=>row.p?[row.p]:[]);
-      return {ok:true as const,consignorId:consignor.id,consignorVersion:consignor.version,body:{scope:{statementId:original.id,version:original.version,offset},statement:doc,archiveProof,inventory:{asOf:today,knownActive:rows.length,
+      return {ok:true as const,consignorId:consignor.id,consignorVersion:consignor.version,allStockLines:visible,body:{scope:{statementId:original.id,version:original.version,offset},statement:doc,archiveProof,inventory:{asOf:today,knownActive:rows.length,
         omitted:rows.length-visible.length,lines:visible.slice(offset,offset+pageSize),nextOffset:visible.length>offset+pageSize?offset+pageSize:null,snapshot:proof}}};
 }
 export function registerConsignmentDocumentPreview(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){

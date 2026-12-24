@@ -1,34 +1,28 @@
 # OperatorOS active release brief
 
-## Current checkpoint: 2026-12-21, evening ET
+## Current checkpoint: Dec. 24, 2026, 1:30 p.m. Eastern
 
 | State | Evidence |
 | --- | --- |
-| Live | #450, source `e8744d8972be6c11a629756ee3611453d068b6a9`, build `06ac805d07a6f289363cd571`, DB v134 on [public](https://operatoros.net/readyz) and [app](https://app.operatoros.net/readyz) hosts. |
-| Tested draft, not deployed | [#763](https://github.com/shotgunsensei/OperatorOS/pull/763), head `9689452f7093de1376c681c4f6e82bd82a68144d`; [run](https://github.com/shotgunsensei/OperatorOS/actions/runs/50921359247) and independently verified archive preserve all 477 first-pass cases and the unchanged v134 plan. Not Replit staging evidence. |
-| Rollback | `rollback/operatoros-pr450-live-2026-12-20-v134` matches #450 source. |
-| Publish decision | Dec. 21 skipped. Last Replit success was visible but complete same-day attempt history, exact staged identity, and independent signed-in phone/desktop acceptance of the candidate were unverified. No Dot attempt. |
+| Last verified live | #772 signed merge `27e12d69b280067964a80b4f7b13f3f2bc22c35c`, tree `37e452c3ab4c2676e998563ef3f7480add0c0d9a`, build `d6f78983e470c58938d4088b`, deployment Dec. 23 20:42 UTC, database v134/134 on [public](https://operatoros.net/readyz) and [app](https://app.operatoros.net/readyz) hosts. This is the last observed source, not a permanent live assertion. |
+| Today's qualified test candidate | [#789](https://github.com/shotgunsensei/OperatorOS/pull/789), signed merge `f2ba1442a4f0cc98aed19822e0e26fcc3adf0787`, tree `e587e5472e4f3cba0b66ab15a41239e869733a03`, [14/14 run](https://github.com/shotgunsensei/OperatorOS/actions/runs/51605276931), exact code-only v134. Stage branch fetched and verified in personal Replit at 12:02 p.m. ET; clean tree, exact lockfile, managed database migrations explicitly disabled. Not published yet. |
+| Held next release | [#792](https://github.com/shotgunsensei/OperatorOS/pull/792) exact head `762795bfe90d61651d93881819ea688a49b46447`, v137; semantic/focused checks passed, [integrated qualification](https://github.com/shotgunsensei/OperatorOS/actions/runs/51639063046) still in progress at 1:30 p.m. ET. New portal pilot branches are synced, not production-active. |
+| Rollback | `rollback/operatoros-pr772-live-2026-12-23-v134` matches the last verified live tree. Verify before any approved rollout; a rollback that needs another Replit attempt is not authorized automatically. |
+| Publish decision | Dec. 24 default 4:30 p.m. ET. Recheck exact staged revision, complete same-day provider attempt history and rollback before using the one permitted attempt. Dec. 23 used its slot. No production DB migration approval for v135–137. |
 
-Update this short table when a verified state changes. The
+This table is a timestamped checkpoint. Update it after a real change. Keep the
 [historical release record](https://github.com/shotgunsensei/OperatorOS/blob/6fae393affb047c2b6baec3ee58e12947c205141/docs/CURRENT_RELEASE_GATE.md)
-is retained for evidence, not as an instruction or a current baseline.
+for evidence; do not treat older observations as the current baseline.
 
-## Active work
+## Remaining decisions, not new feature scope
 
-- CallCommand is a reported release blocker: the owner could not search for or
-  request phone numbers on the live app. Start at the signed-in entry point;
-  distinguish app/auth/tenant failures, unavailable provider configuration,
-  an empty successful result, and a real provider refusal. Prove read-only search
-  and offer selection separately from purchase or verification messaging. A
-  configured status or synthetic test is not proof that real search works.
-- Close one complete user outcome per approved app in parallel. Keep the
-  [108-item ledger](INDUSTRY_COMPETITOR_ACCEPTANCE.md) as scope, with actual
-  evidence separate from mock/provider pilot cases. Current explicit evidence
-  gaps are CH-16, CH-17, PW-08 and HOA-19. Do not advertise those, CallCommand,
-  or other incomplete modules as working. No new feature scope in this brief.
-- Work on outcome-sized branches with focused checks. Avoid stacked micro-PRs
-  that each trigger the same full CI. No change to mandatory checks or branch
-  protections without a separate review of that workflow.
+1. **Daily test delivery:** publish the one exact eligible code-only bundle, then verify both hosts and the intended signed workflows. Do not delay a green compatible bundle for unrelated held improvements.
+2. **Database:** v135–137 is additive in disposable PostgreSQL, not an approved production migration. Before any schema promotion, obtain an exact approved plan, confirm a restorable production recovery point and isolated restore rehearsal, and obtain the separate migration authorization. The code-only Replit opt-out must remain in place for v134.
+3. **CallCommand / OutCall:** existing Replit Twilio connector (CallCommand REST path) returned credential rejection; OutCall's separate environment account had a valid Verify service but its sender did not match exact owned E.164 format. Reconnect/verify existing active account and distinct owned senders, then check actual read-only inventory and sender ownership. No number purchase, call, SMS or billing from a readiness check. Resend domain verified in workspace; inbox delivery remains unproven.
+4. **Stripe / TorqueShed:** recover access to existing billing account, verify live price/catalog and webhook identities, then approve an exact release pin and commercial activation only when independent payment proof exists. Do not bypass stale pin or substitute deterministic/synthetic provider results for live confirmation. Stripe Connect/Terminal, OutCall spending policy, and private ClamAV production operations remain separate gates.
+5. **Six industry workflows:** keep the full [108-item ledger](INDUSTRY_COMPETITOR_ACCEPTANCE.md). Use existing native business flows and real scoped signed synthetic evidence, not mock responses, file downloads alone, or cosmetic feature counts. Physical device, real customer/vendor, legal/financial policy and provider acceptance remain explicitly out of scope until evidenced. Do not advertise preview/pilot routes as fully operational.
+
+**Engineering cadence:** freeze one cumulative candidate. Work independently on separate modules, sync each exact tested topic branch, and integrate verified product/test changes. On failure investigate the exact failing step/trace; correct the cause and run the affected focused proof once. Preserve all previous valid evidence and assertions. Do not repeat a full gate on a superseded branch, trigger a broad gate for every micro-change, disable authentication/rate limits or count a green rerun as first-pass. Run one integrated gate on the combined candidate after focused checks; account-specific production readiness remains separate.
 
 ## Publish one frozen daily test candidate
 

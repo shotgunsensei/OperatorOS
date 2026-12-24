@@ -1,0 +1,172 @@
+import {expect,test,type Page} from '@playwright/test';
+import {signInToExactAppRoot} from './exact-host-sso';
+import {randomUUID} from 'node:crypto';
+import {Client} from 'pg';
+import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
+
+const slug='pet-service-manager',app='https://app.operatoros.net',auth='https://auth.operatoros.net';
+const workspace='/app/apps/'+slug,operations='/api/modules/'+slug+'/industry-operations';
+const reports=operations+'/owner-new-visit';
+type Row={id:string;status:string;version:number;data:Record<string,unknown>};
+async function sameOrigin(page:Page,tenant:string,path:string,method='GET',payload?:object){
+ return page.evaluate(async({tenant,path,method,payload})=>{
+  const res=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',
+   headers:{'X-Tenant-Id':tenant,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{})});
+  return {status:res.status,body:await res.json(),cache:res.headers.get('cache-control')};
+ },{tenant,path,method,payload});
+}
+test('Pet household new visit request is received and reviewed into a native draft without booking or billing',async({page,request,browser,context})=>{
+ test.setTimeout(150_000);
+ const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+ const tenant=process.env.OPERATOROS_PET_NEW_VISIT_PILOT_TENANT_ID;
+ expect(tenant).toMatch(/^[a-f0-9-]{36}$/);if(!tenant)throw Error('Dedicated pilot tenant required');
+ expect(process.env.OPERATOROS_PET_NEW_VISIT_ENABLED).toBe('1');
+ const emails=['manager','owner-a','owner-b'].map(name=>'pet-portal-'+name+'-'+randomUUID()+'@example.test');
+ const password='Synthetic-Pet-Portal-108!'+randomUUID(),staff='Synthetic care manager';
+ const expected='Practiced settling calmly today.';
+ const privateMarkers=['PRIVATE HOUSEHOLD HANDOFF','PRIVATE HANDLING','PRIVATE STAFF LOCATION','PRIVATE INSTRUCTIONS','PRIVATE FOLLOWUP','ANOTHER HOUSEHOLD REPORT'];
+ const pg=new Client({connectionString:database.url});
+ const ownerContext=await browser.newContext({viewport:{width:390,height:844},ignoreHTTPSErrors:true,serviceWorkers:'block'});
+ const otherContext=await browser.newContext({viewport:{width:390,height:844},ignoreHTTPSErrors:true,serviceWorkers:'block'});
+ let promoted:string|undefined,connected=false;
+ try{
+  const permitted=new Set([rootUrl,auth,app]);
+  for(const [i,c] of [context,ownerContext,otherContext].entries())await c.route('**/*',route=>{
+   const req=route.request();
+   if(!permitted.has(new URL(req.url()).origin))return route.abort();
+   return route.continue({headers:{...req.headers(),'x-forwarded-for':'10.77.36.'+String(31+i)}});
+  });
+  for(const [i,email] of emails.entries()){
+   const res=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
+    'x-forwarded-proto':'https','x-forwarded-for':'10.77.37.'+String(31+i)},data:{email,password,name:i===0?staff:'Synthetic household viewer '+i}});
+   expect(res.status(),await res.text()).toBe(202);
+  }
+  await pg.connect();connected=true;
+  const identities=await pg.query<{id:string;email:string;home:string}>('SELECT id,email,current_tenant_id AS home FROM users WHERE email=ANY($1)',[emails]);
+  expect(identities.rows).toHaveLength(3);
+  const [manager,owner,other]=emails.map(email=>identities.rows.find(r=>r.email===email)!);
+  const modules=await pg.query<{id:string;status:string}>('SELECT id,status FROM modules WHERE slug=$1 AND base_url=$2 AND archived_at IS NULL',[slug,workspace]);
+  expect(modules.rows).toHaveLength(1);const module=modules.rows[0];
+  if(module.status==='coming_soon'){
+   const change=await pg.query<{id:string}>("UPDATE modules SET status='beta' WHERE id=$1 AND status='coming_soon' RETURNING id",[module.id]);
+   promoted=change.rows[0]?.id;expect(promoted).toBe(module.id);
+  }else expect(['live','active','beta']).toContain(module.status);
+  await pg.query("INSERT INTO tenants(id,name,slug,type,owner_user_id,status) VALUES($1,'Synthetic Pet office',$2,'company',$3,'active')",[tenant,'pet-portal-fixture-'+tenant,manager.id]);
+  await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'viewer'),($1,$4,'viewer')",[tenant,manager.id,owner.id,other.id]);
+  await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=ANY($2)',[tenant,[manager.id,owner.id,other.id]]);
+  await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES($1,$2,'enabled','admin',true)",[tenant,module.id]);
+  await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES($1,$2,$3,'manager'),($1,$4,$3,'none'),($1,$5,$3,'none')",[tenant,manager.id,module.id,owner.id,other.id]);
+
+  await page.setViewportSize({width:1440,height:900});
+  await signInToExactAppRoot(page,rootUrl,emails[0],password);
+  // The same actual manager's own non-pilot organization gets no feature
+  // access, but the availability read resolves normally instead of producing 404.
+  await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES($1,$2,'enabled','admin',true) ON CONFLICT(tenant_id,module_id) DO UPDATE SET status='enabled',allow_all_members=true",[manager.home,module.id]);
+  expect(await sameOrigin(page,manager.home,reports+'/admin/availability')).toMatchObject({status:200,body:{tenantId:manager.home,enabled:false}});
+  const post=async(kind:string,title:string,data:object)=>{
+   const res=await sameOrigin(page,tenant,operations,'POST',{kind,title,data});expect(res.status,JSON.stringify(res.body)).toBe(201);return res.body as Row;
+  };
+  const house=await post('household','Synthetic Moss household',{handoff:privateMarkers[0]});
+  const pet=await post('pet_profile','Moss',{householdId:house.id,species:'Dog',handling:privateMarkers[1]});
+  const unrelated=await post('household','Synthetic separate household',{handoff:'OTHER HOUSEHOLD PRIVATE'});
+  const pair={householdId:house.id,householdVersion:house.version,petId:pet.id,petVersion:pet.version,recipientId:owner.id};
+  const query=(v:Record<string,unknown>)=>'?'+new URLSearchParams(Object.entries(v).map(([k,v])=>[k,String(v)]));
+  const reviewPath=reports+'/admin'+query(pair);
+  const customer=await ownerContext.newPage(),neighbor=await otherContext.newPage();
+  await signInToExactAppRoot(customer,rootUrl,emails[1],password);await signInToExactAppRoot(neighbor,rootUrl,emails[2],password);
+  const read=(p:Page=customer)=>sameOrigin(p,tenant,reports);
+  expect((await read()).body).toEqual({tenantId:tenant,recipientId:owner.id,grants:[]});
+  expect((await read(neighbor)).body.grants).toEqual([]);
+  expect((await sameOrigin(customer,tenant,operations)).status).toBe(403);
+  expect((await sameOrigin(page,tenant,reports+'/admin'+query({...pair,householdId:unrelated.id,householdVersion:unrelated.version}))).status).toBe(404);
+  const check=await sameOrigin(page,tenant,reviewPath);expect(check.status,JSON.stringify(check.body)).toBe(200);
+  expect(check.body).toMatchObject({state:'available',recipient:{userId:owner.id},preview:{petName:'Moss'}});
+  const command={action:'grant',...pair,membershipId:check.body.recipient.membershipId,accessId:check.body.recipient.accessId,
+   sourceDigest:check.body.sourceDigest,confirmed:true};
+  expect((await sameOrigin(page,tenant,reports+'/admin','POST',{...command,sourceDigest:'0'.repeat(64)})).status).toBe(409);
+  const result=await sameOrigin(page,tenant,reports+'/admin','POST',command);expect(result.status,JSON.stringify(result.body)).toBe(200);
+  const grantId=result.body.grantId;
+  expect((await sameOrigin(page,tenant,reports+'/admin','POST',command)).body.grantId).toBe(grantId);
+  expect((await read()).body.grants[0]).toMatchObject({grantId,preview:{petName:'Moss'},request:null});
+  expect((await read(neighbor)).body.grants).toEqual([]);
+  expect((await sameOrigin(customer,owner.home,reports)).status).toBe(404);
+  expect(JSON.stringify((await read()).body)).not.toContain(privateMarkers[0]);
+  expect(JSON.stringify((await read()).body)).not.toContain(privateMarkers[1]);
+  const date=new Date(Date.now()+7*86_400_000).toISOString().slice(0,10);
+  const preference={grantId,serviceType:'training',preferredDate:date,preferredTime:'09:30',confirmed:true};
+  expect((await sameOrigin(neighbor,tenant,reports,'POST',preference)).status).toBe(404);
+  await customer.goto(app+'/app/pet-new-visit-requests');
+  await customer.getByRole('button',{name:'Load my new visit authorizations'}).click();
+  const form=customer.getByRole('form',{name:'Request new visit'});
+  await expect(form).toBeVisible();
+  await form.getByLabel('Preferred service').selectOption('training');
+  await form.getByLabel('Preferred local date').fill(date);
+  await form.getByLabel('Preferred local time').fill('09:30');
+  await form.getByRole('checkbox').check();
+  let deliveries=0;
+  await customer.route(app+reports,async route=>{
+   if(route.request().method()!=='POST')return route.continue();
+   deliveries++;const r=await route.fetch({url:webUrl+reports,maxRedirects:0,headers:{...await route.request().allHeaders(),
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+   expect(r.status()).toBe(200);await route.abort('failed');
+  });
+  await form.getByRole('button',{name:'Submit pending new visit request'}).click();
+  await expect(customer.getByRole('status')).toContainText('Exact new visit request receipt recorded');
+  await customer.unroute(app+reports);
+  expect(deliveries).toBe(1);
+  const recorded=(await read()).body.grants[0].request;
+  expect(recorded).toMatchObject({serviceType:'training',preferredDate:date,preferredTime:'09:30',state:'pending',review:null});
+  expect((await sameOrigin(customer,tenant,reports,'POST',preference)).body.request.id).toBe(recorded.id);
+  expect((await sameOrigin(customer,tenant,reports,'POST',{...preference,preferredTime:'10:30'})).status).toBe(409);
+  expect((await sameOrigin(customer,tenant,reports+'/admin/queue')).status).toBe(403);
+
+  await page.goto(app+workspace);
+  const desk=page.getByRole('region',{name:'Household new visit request desk'});
+  await expect(desk).toBeVisible();
+  await desk.getByRole('button',{name:'Load current new visit request queue'}).click();
+  await desk.getByRole('button',{name:'Select this exact request'}).click();
+  await desk.getByRole('button',{name:'Check recipient and pet'}).click();
+  await expect(desk.getByText('Pending staff review. No appointment reserved.')).toBeVisible();
+  await desk.getByRole('checkbox',{name:'I reviewed the exact preference for a staff booking draft, not a confirmed appointment.'}).check();
+  let reviews=0;
+  await page.route(app+reports+'/admin',async route=>{
+   if(route.request().method()!=='POST')return route.continue();
+   reviews++;const r=await route.fetch({url:webUrl+reports+'/admin',maxRedirects:0,headers:{...await route.request().allHeaders(),
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+   expect(r.status()).toBe(200);await route.abort('failed');
+  });
+  await desk.getByRole('button',{name:'Record draft review'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact reviewed draft receipt recorded');
+  await page.unroute(app+reports+'/admin');
+  expect(reviews).toBe(1);
+  const reviewed=(await read()).body.grants[0].request;
+  expect(reviewed).toMatchObject({id:recorded.id,digest:recorded.digest,state:'reviewed_for_draft',review:{id:expect.any(String)}});
+  const draftQuery={grantId,requestId:reviewed.id,requestDigest:reviewed.digest,reviewId:reviewed.review.id};
+  expect((await sameOrigin(page,tenant,reports+'/admin/draft'+query({...draftQuery,reviewId:randomUUID()}))).status).toBe(409);
+  await desk.getByRole('button',{name:'Open exact reviewed booking draft'}).click();
+  await expect(page.getByRole('region',{name:'Reviewed household request draft'})).toContainText(reviewed.review.id);
+  await expect(page.getByLabel('Pet and household')).toHaveValue(pet.id);
+  await expect(page.getByLabel('Visit service category')).toHaveValue('training');
+  await expect(page.getByLabel('Visit date',{exact:true})).toHaveValue(date);
+  await expect(page.getByLabel('Local start time')).toHaveValue('09:30');
+  await page.getByRole('button',{name:'Cancel',exact:true}).first().click();
+  const types=await pg.query<{item_type:string;n:number}>("SELECT item_type,count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 GROUP BY item_type",[tenant]);
+  expect(types.rows.filter(x=>x.item_type.startsWith('industry_v1:private_owner_new_visit')).map(x=>x.n).sort()).toEqual([1,1,1]);
+  expect(types.rows.some(x=> /service_booking|credit_ledger/.test(x.item_type))).toBe(false);
+  const generic=await sameOrigin(page,tenant,operations);expect(generic.status).toBe(200);
+  expect(JSON.stringify(generic.body)).not.toContain('private_owner_new_visit');
+  expect(JSON.stringify(generic.body)).not.toContain(grantId);
+  const original=await pg.query('SELECT version,status FROM module_workflow_items WHERE id=ANY($1)',[[house.id,pet.id]]);
+  expect(original.rows).toEqual(expect.arrayContaining([{version:house.version,status:house.status},{version:pet.version,status:pet.status}]));
+  await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);
+  expect((await read()).status).toBe(404);
+  await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,owner.id]);
+  expect((await read()).body.grants).toEqual([]);
+  const stale=await sameOrigin(page,tenant,reports+'/admin/draft'+query(draftQuery));expect(stale.status).toBeGreaterThanOrEqual(400);
+  const revoke=await sameOrigin(page,tenant,reports+'/admin','POST',{action:'revoke',grantId,petId:pet.id,recipientId:owner.id,expectedVersion:1,confirmed:true});
+  expect(revoke.body.state).toBe('revoked');
+ }finally{
+  try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
+  finally{if(connected)await pg.end();await ownerContext.close();await otherContext.close();}
+ }
+});
