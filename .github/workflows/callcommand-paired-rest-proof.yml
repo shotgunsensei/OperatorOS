@@ -1,0 +1,46 @@
+name: Focused CallCommand paired REST authority proof
+
+on:
+  push:
+    branches: ['stage/operatoros-callcommand-paired-rest-proof']
+
+permissions:
+  contents: read
+concurrency:
+  group: callcommand-paired-rest-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  paired-rest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Verify exact synthetic REST and signing authority
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p build/callcommand-paired-rest-proof
+          env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test APP_ENV=test CI=true pnpm --dir apps/api exec tsx --test --test-concurrency=1 test/telephony-rest-credentials.test.ts test/production-env-preflight.test.ts test/callcommand-commercial-security-contract.test.ts | tee build/callcommand-paired-rest-proof/tap.log
+          grep -Fx '# fail 0' build/callcommand-paired-rest-proof/tap.log
+          grep -Fx '# skipped 0' build/callcommand-paired-rest-proof/tap.log
+      - name: API typecheck
+        run: pnpm --dir apps/api exec tsc --noEmit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: callcommand-paired-rest-proof
+          path: build/callcommand-paired-rest-proof
+          retention-days: 7

@@ -39,9 +39,9 @@ export type TelephonySource = 'connector' | 'env';
 export interface TelephonyConfig {
   accountSid: string;
   /**
-   * REST/basic-auth secret. For env-sourced config this is the account's
-   * primary auth token; for connector-sourced config it is the API key
-   * secret paired with `apiKeySid`.
+   * REST/basic-auth secret. Either the account's primary auth token or
+   * the API key secret paired with `apiKeySid`. Never infer that a REST
+   * secret is also the primary webhook-signing token.
    */
   authToken: string;
   /**
@@ -67,144 +67,164 @@ export function restAuthHeader(cfg: Pick<TelephonyConfig, 'accountSid' | 'authTo
 
 export type TelephonyRestCredentials = Pick<TelephonyConfig, 'accountSid' | 'authToken' | 'apiKeySid' | 'source'>;
 
-function readEnvRestCredentials(): TelephonyRestCredentials | null {
-  const accountSid = process.env.TWILIO_ACCOUNT_SID;
-  const authToken = process.env.TWILIO_AUTH_TOKEN;
-  if (!accountSid || !authToken) return null;
-  return { accountSid, authToken, source: 'env' };
+const ACCOUNT_SID = /^AC[a-f0-9]{32}$/i;
+const API_KEY_SID = /^SK[a-f0-9]{32}$/i;
+const API_KEY_SECRET = /^[\x21-\x7e]{20,256}$/;
+type TelephonySelection = {
+  credentials: TelephonyRestCredentials;
+  fromNumber: string | null;
+  publicBaseUrl: string | null;
+  signingToken: string | null;
+};
+
+function primarySigningToken(accountSid: string, apiSecret: string): string | null {
+  // A key's secret is never a webhook token. An explicitly configured token
+  // must identify the same account as the selected REST credentials.
+  const token = process.env.TWILIO_AUTH_TOKEN;
+  return process.env.TWILIO_ACCOUNT_SID === accountSid && token?.trim()
+    && token === token.trim() && token !== apiSecret ? token : null;
 }
 
-function readEnvConfig(): TelephonyConfig | null {
-  const credentials = readEnvRestCredentials();
-  const fromNumber = process.env.TWILIO_FROM_NUMBER;
-  const publicBaseUrl = process.env.TWILIO_PUBLIC_BASE_URL || process.env.APP_URL;
-  if (!credentials || !fromNumber || !publicBaseUrl) return null;
-  return { ...credentials, fromNumber, publicBaseUrl };
+function readEnvSelection(): TelephonySelection | null {
+  const accountSid = process.env.TWILIO_ACCOUNT_SID;
+  if (!accountSid) return null;
+  const apiKeySid = process.env.TWILIO_API_KEY_SID;
+  const apiKeySecret = process.env.TWILIO_API_KEY_SECRET;
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
+  let credentials: TelephonyRestCredentials;
+  let signingToken: string | null;
+  // Presence (even a blank value) is an explicit choice of API-key REST.
+  // Never silently retry the account token on a partial/malformed key pair.
+  if (apiKeySid !== undefined || apiKeySecret !== undefined) {
+    if (!ACCOUNT_SID.test(accountSid) || !apiKeySid || !API_KEY_SID.test(apiKeySid)
+      || !apiKeySecret || !API_KEY_SECRET.test(apiKeySecret)) return null;
+    credentials = { accountSid, authToken: apiKeySecret, apiKeySid, source: 'env' };
+    signingToken = primarySigningToken(accountSid, apiKeySecret);
+  } else {
+    if (!authToken?.trim() || authToken !== authToken.trim()) return null;
+    credentials = { accountSid, authToken, source: 'env' };
+    signingToken = authToken;
+  }
+  return {
+    credentials, signingToken,
+    fromNumber: process.env.TWILIO_FROM_NUMBER || null,
+    publicBaseUrl: process.env.TWILIO_PUBLIC_BASE_URL || process.env.APP_URL || null,
+  };
 }
 
 /**
- * Pull Twilio credentials from the Replit connector proxy. Returns null
- * when the proxy is unreachable, the connector is not wired up, or any
- * required field is missing — callers should fall back to env vars.
- *
- * The proxy is documented at https://connectors.replit.com — it serves
- * credentials for connectors the current Repl is bound to. We accept a
- * variety of Twilio field names because the connector schema has shifted
- * historically (e.g. `account_sid` vs `accountSid`, `phone_number` vs
- * `from_number`).
+ * Resolve a bound Replit connection once for both voice and REST. A usable
+ * REST-only connector keeps its priority even if env credentials have a
+ * sender for a different account. A positively identified but invalid
+ * binding fails closed. An absent/unreachable proxy retains legacy env
+ * fallback; an HTTP rejection from Twilio itself never triggers fallback.
  */
-async function readConnectorConfig(requireVoice: true): Promise<TelephonyConfig | null>;
-async function readConnectorConfig(requireVoice: false): Promise<TelephonyRestCredentials | null>;
-async function readConnectorConfig(requireVoice: boolean): Promise<TelephonyConfig | TelephonyRestCredentials | null> {
-  // Tests always exercise the env-var path with synthetic credentials;
-  // the workspace's live connector must not shadow them.
+async function readConnectorSelection(): Promise<TelephonySelection | false | null> {
   if (process.env.NODE_ENV === 'test') return null;
   const hostname = process.env.REPLIT_CONNECTORS_HOSTNAME;
-  // The proxy requires a scheme prefix on the identity token:
-  // `repl <token>` for workspace REPL_IDENTITY, `depl <token>` for
-  // deployment WEB_REPL_RENEWAL. A raw token is rejected with 401.
   const token = process.env.REPL_IDENTITY
     ? `repl ${process.env.REPL_IDENTITY}`
     : process.env.WEB_REPL_RENEWAL
       ? `depl ${process.env.WEB_REPL_RENEWAL}`
       : null;
   if (!hostname || !token) return null;
-  const publicBaseUrl = process.env.TWILIO_PUBLIC_BASE_URL || process.env.APP_URL;
-  if (requireVoice && !publicBaseUrl) return null;
-
   try {
-    // Note: the `connector_names` query filter has been observed to return
-    // zero items even when the twilio connection exists, so fetch the full
-    // list and match on `connector_name` client-side.
     const res = await fetch(`https://${hostname}/api/v2/connection?include_secrets=true`, {
       method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        X_REPLIT_TOKEN: token,
-      },
+      headers: { Accept: 'application/json', X_REPLIT_TOKEN: token },
     });
     if (!res.ok) return null;
     const body = (await res.json()) as {
       items?: Array<{ connector_name?: string; settings?: Record<string, unknown> }>;
     };
-    const settings = body.items?.find((i) => i.connector_name === 'twilio')?.settings;
-    if (!settings || typeof settings !== 'object') return null;
-
+    const item = body.items?.find((i) => i.connector_name === 'twilio');
+    if (!item) return null;
+    const settings = item.settings;
+    if (!settings || typeof settings !== 'object') return false;
     const pick = (...keys: string[]): string | null => {
-      for (const k of keys) {
-        const v = (settings as Record<string, unknown>)[k];
-        if (typeof v === 'string' && v.length > 0) return v;
+      for (const key of keys) {
+        const value = settings[key];
+        if (typeof value === 'string' && value.length > 0) return value;
       }
       return null;
     };
-
     const accountSid = pick('account_sid', 'accountSid', 'sid');
+    if (!accountSid) return false;
     const fromNumber = pick('phone_number', 'phoneNumber', 'from_number', 'fromNumber', 'from');
-    if (!accountSid || (requireVoice && !fromNumber)) return null;
-    const withVoice = (credentials: TelephonyRestCredentials) => requireVoice
-      ? { ...credentials, fromNumber: fromNumber!, publicBaseUrl: publicBaseUrl! }
-      : credentials;
-
-    // The connector serves a Twilio API key pair (`api_key` SK… +
-    // `api_key_secret`) rather than the account's primary auth token.
-    const apiKeySid = pick('api_key', 'apiKey', 'api_key_sid', 'apiKeySid');
-    const apiKeySecret = pick('api_key_secret', 'apiKeySecret', 'secret');
-    if (apiKeySid && apiKeySecret) {
-      return withVoice({ accountSid, authToken: apiKeySecret, apiKeySid, source: 'connector' });
+    const publicBaseUrl = process.env.TWILIO_PUBLIC_BASE_URL || process.env.APP_URL || null;
+    const keyAliases = ['api_key', 'apiKey', 'api_key_sid', 'apiKeySid'];
+    const secretAliases = ['api_key_secret', 'apiKeySecret', 'secret'];
+    const apiKeySid = pick(...keyAliases);
+    const apiKeySecret = pick(...secretAliases);
+    const keyPairPresent = [...keyAliases, ...secretAliases].some(key => Object.hasOwn(settings, key));
+    if (keyPairPresent) {
+      if (!ACCOUNT_SID.test(accountSid) || !apiKeySid || !API_KEY_SID.test(apiKeySid)
+        || !apiKeySecret || !API_KEY_SECRET.test(apiKeySecret)) return false;
+      return {
+        credentials: { accountSid, authToken: apiKeySecret, apiKeySid, source: 'connector' },
+        signingToken: primarySigningToken(accountSid, apiKeySecret), fromNumber, publicBaseUrl,
+      };
     }
-
-    // Fallback for older connector schemas that served the auth token.
     const authToken = pick('auth_token', 'authToken', 'token');
-    if (!authToken) return null;
-    return withVoice({ accountSid, authToken, source: 'connector' });
+    if (!authToken?.trim() || authToken !== authToken.trim()) return false;
+    // For a legacy token-based connector, use its own exact account token,
+    // never an unrelated environment token.
+    return {
+      credentials: { accountSid, authToken, source: 'connector' },
+      signingToken: authToken, fromNumber, publicBaseUrl,
+    };
   } catch {
     return null;
   }
 }
 
-// Short TTL cache to avoid hitting the connector proxy on every webhook /
-// signature verification. 60s is long enough to bound the per-request
-// latency cost but short enough that revoking the connector or rotating
-// the auth token takes effect quickly.
+// One selection cache prevents different REST and voice accounts during a
+// connector's credential rotation. No Twilio operations happen during selection.
 const CACHE_TTL_MS = 60_000;
-let cached: { at: number; value: TelephonyConfig | null } | null = null;
-let cachedRest: { at: number; value: TelephonyRestCredentials | null } | null = null;
-
-export async function resolveTelephonyConfig(): Promise<TelephonyConfig | null> {
-  // The production-artifact browser harness must never resolve an inherited
-  // environment credential or query the Replit connector for live secrets.
+let cachedSelection: { at: number; value: TelephonySelection | null } | null = null;
+let pendingSelection: Promise<TelephonySelection | null> | null = null;
+let selectionGeneration = 0;
+async function resolveSelection(): Promise<TelephonySelection | null> {
   if (isOperatorOSProductionArtifactTestEnvironment()) return null;
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
-  // Prefer the connector when present — it represents an explicit admin
-  // choice via the Replit integration UI and survives credential rotation.
-  const fromConnector = await readConnectorConfig(true);
-  const value = fromConnector ?? readEnvConfig();
-  cached = { at: Date.now(), value };
-  return value;
+  if (cachedSelection && Date.now() - cachedSelection.at < CACHE_TTL_MS) return cachedSelection.value;
+  if (pendingSelection) return pendingSelection;
+  const generation = selectionGeneration;
+  const pending = (async () => {
+    const connector = await readConnectorSelection();
+    const value = connector === false ? null : connector ?? readEnvSelection();
+    if (generation === selectionGeneration) cachedSelection = { at: Date.now(), value };
+    return value;
+  })();
+  pendingSelection = pending;
+  try { return await pending; }
+  finally { if (pendingSelection === pending) pendingSelection = null; }
 }
 
-/**
- * Inventory and Verify need REST authority, not an already-owned sender or
- * callback URL. Preserve the exact configured voice account when present;
- * only relax the unrelated voice fields when no full configuration exists.
- * This resolver never changes provider resources or asserts provider health.
- */
+function voiceConfig(selection: TelephonySelection | null): TelephonyConfig | null {
+  // Full voice needs an owned/configured sender, callback base, and a primary
+  // signing token. Configured does not mean Twilio has verified the provider.
+  if (!selection?.fromNumber || !/^\+[1-9]\d{7,14}$/.test(selection.fromNumber)
+    || !selection.publicBaseUrl || !selection.signingToken) return null;
+  return { ...selection.credentials, fromNumber: selection.fromNumber, publicBaseUrl: selection.publicBaseUrl };
+}
+
+export async function resolveTelephonyConfig(): Promise<TelephonyConfig | null> {
+  return voiceConfig(await resolveSelection());
+}
+
+/** REST authority for inventory and Verify without requiring sender, callback
+ * URL, or a webhook token. The selected exact account is never switched on
+ * provider rejection, and configuration alone does not assert connectivity. */
 export async function resolveTelephonyRestCredentials(): Promise<TelephonyRestCredentials | null> {
-  if (isOperatorOSProductionArtifactTestEnvironment()) return null;
-  if (cachedRest && Date.now() - cachedRest.at < CACHE_TTL_MS) return cachedRest.value;
-  const voice = await resolveTelephonyConfig();
-  const config = voice ?? await readConnectorConfig(false) ?? readEnvRestCredentials();
-  const value = config ? {
-    accountSid: config.accountSid, authToken: config.authToken, source: config.source,
-    ...(config.apiKeySid ? { apiKeySid: config.apiKeySid } : {}),
-  } : null;
-  cachedRest = { at: Date.now(), value };
-  return value;
+  const selection = await resolveSelection();
+  return selection ? { ...selection.credentials } : null;
 }
 
 /** Drop the cached resolution. Useful in tests and after admin actions. */
 export function clearTelephonyCache(): void {
-  cached = null; cachedRest = null;
+  selectionGeneration++;
+  pendingSelection = null;
+  cachedSelection = null;
 }
 
 export async function isTelephonyConfigured(): Promise<boolean> {
@@ -473,14 +493,9 @@ export async function verifyTwilioSignature(
   signature: string | undefined,
 ): Promise<boolean> {
   if (!signature) return false;
-  const cfg = await resolveTelephonyConfig();
-  if (!cfg) return false;
-  // Twilio signs webhooks with the account's primary Auth Token, not an API
-  // key secret. Connector-only API-key credentials can place REST requests
-  // but cannot validate inbound signatures without TWILIO_AUTH_TOKEN.
-  const signingKey = process.env.TWILIO_AUTH_TOKEN || (cfg.apiKeySid ? null : cfg.authToken);
-  if (!signingKey) return false;
-  return twilio.validateRequest(signingKey, signature, url, params);
+  const selection = await resolveSelection();
+  if (!voiceConfig(selection) || !selection?.signingToken) return false;
+  return twilio.validateRequest(selection.signingToken, signature, url, params);
 }
 
 export interface TwilioVerificationResult {
