@@ -23,7 +23,7 @@ function mock(overrides: {account?:()=>Response, sender?:(phone:string)=>Respons
     const url=new URL(String(input));
     assert.equal(init?.method,'GET');
     assert.equal(init?.redirect,'error');
-    assert.equal(init?.cache,'no-store');
+    assert.equal(new Headers(init?.headers).get('cache-control'),'no-cache');
     assert.ok(init?.signal instanceof AbortSignal);
     assert.equal(new Headers(init?.headers).get('authorization'),'Basic '+Buffer.from(KEY+':'+SECRET).toString('base64'));
     if(url.hostname==='api.twilio.com' && url.pathname==='/2010-04-01/Accounts/'+ACCOUNT+'.json'){

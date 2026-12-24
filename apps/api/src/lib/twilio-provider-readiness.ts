@@ -59,9 +59,8 @@ async function readProvider(url: URL, credentials: TelephonyRestCredentials, fet
   try {
     const response = await fetcher(url, {
       method: 'GET',
-      headers: { Authorization: restAuthHeader(credentials), Accept: 'application/json' },
+      headers: { Authorization: restAuthHeader(credentials), Accept: 'application/json', 'Cache-Control': 'no-cache' },
       redirect: 'error',
-      cache: 'no-store',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (response.status === 401 || response.status === 403) return { ok: false, status: 'auth_required' };
