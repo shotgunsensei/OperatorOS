@@ -3446,6 +3446,7 @@ export type FoodStopLedgerReport={
   costs:{foodCents:number|null;laborCents:number|null;feesCents:number|null};
   review:{id:string;reviewedAt:string}|null;
 };
+export type FoodStopLedgerExport={tenantId:string;stopId:string;report:FoodStopLedgerReport};
 export type FoodRecipeLine={ingredientId:string;quantity:number};
 export type FoodRecipeInput={baseRecipeId:string|null;itemId:string;variantId:string;ingredients:FoodRecipeLine[];batchYield?:number};
 export type FoodRecipe=Omit<FoodRecipeInput,'ingredients'|'batchYield'> & {id:string;menuId:string;revision:number;publishedBy:string|null;publishedAt:string;batchYield:number;
@@ -3625,6 +3626,9 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodStopComparison>(tenant,'/stop-comparison?'+new URLSearchParams({...filter,...(stops?{stops:stops.join(',')}:{})})),
   stopLedger:(tenant:string,stop:string)=>
     foodRegisterFetch<FoodStopLedgerReport>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)),
+  stopLedgerReviewExport:(tenant:string,stop:string,basisDigest:string,reviewId:string,signal?:AbortSignal)=>
+    foodRegisterFetch<FoodStopLedgerExport>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/review-export?'+
+      new URLSearchParams({basisDigest,reviewId}).toString(),'GET',undefined,signal),
   stopLedgerCandidates:(tenant:string,stop:string,after?:string)=>
     foodRegisterFetch<{drawers:FoodStopLedgerDrawer[];nextCursor:string|null}>(tenant,
       '/stop-ledgers/'+encodeURIComponent(stop)+'/candidates'+registerParams(after)),
