@@ -14,7 +14,7 @@
  * should be added here as named functions, not as ad-hoc HTTP calls in
  * route handlers.
  */
-import { resolveAppBaseUrl } from './public-url.js';
+import { isProductionEnv, resolveAppBaseUrl, resolvePlatformBaseUrl } from './public-url.js';
 import { isOperatorOSDeterministicProviderTestEnvironment } from './shared-service-safety.js';
 
 export interface InviteEmailInput {
@@ -105,22 +105,23 @@ function escapeHtml(s: string): string {
 }
 function escapeAttr(s: string): string { return escapeHtml(s); }
 
+/** Server-only exact sender selection; the operator preflight uses the same
+ * precedence as all transactional emails, never silently switching a bad
+ * primary sender to a fallback. */
+export function selectConfiguredEmailSender(env: Record<string,string|undefined> = process.env) {
+  if (env.EMAIL_FROM) return {source:'EMAIL_FROM' as const,value:env.EMAIL_FROM};
+  if (env.INVITE_FROM_EMAIL) return {source:'INVITE_FROM_EMAIL' as const,value:env.INVITE_FROM_EMAIL};
+  return null;
+}
 function getFromAddress(): string {
-  // Task #66: EMAIL_FROM is the primary FROM; INVITE_FROM_EMAIL is a
-  // dedicated fallback so ops can split transactional channels later
-  // without touching the rest of the email surface.
-  return (
-    process.env.EMAIL_FROM ||
-    process.env.INVITE_FROM_EMAIL ||
-    'OperatorOS <no-reply@operatoros.local>'
-  );
+  return selectConfiguredEmailSender()?.value || 'OperatorOS <no-reply@operatoros.local>';
 }
 
 /** Public probe used by /v1/platform/health. Booleans only — never the value. */
 export function getEmailFromHealth(): { configured: boolean; provider: 'resend' | 'test' | 'disabled' } {
   const testEnvironment = isOperatorOSDeterministicProviderTestEnvironment();
   const resendConfigured = Boolean(
-    process.env.RESEND_API_KEY && (process.env.EMAIL_FROM || process.env.INVITE_FROM_EMAIL),
+    process.env.RESEND_API_KEY && selectConfiguredEmailSender(),
   );
   return {
     configured: !testEnvironment && resendConfigured,
@@ -134,6 +135,7 @@ interface TransactionalEmail {
   text: string;
   html: string;
   testId: string;
+  timeoutMs?: number;
 }
 
 async function sendViaResend(input: TransactionalEmail): Promise<SendResult> {
@@ -151,7 +153,8 @@ async function sendViaResend(input: TransactionalEmail): Promise<SendResult> {
       text: input.text,
       html: input.html,
     }),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(input.timeoutMs ?? 15_000),
+    redirect: 'error',
   });
   if (!res.ok) {
     return {
@@ -179,13 +182,50 @@ async function sendTransactionalEmail(input: TransactionalEmail): Promise<SendRe
       return await sendViaResend(input);
     }
     return { ok: false, provider: 'disabled', error: 'EMAIL_PROVIDER_DISABLED' };
-  } catch (err: any) {
+  } catch (err: unknown) {
+    // A network exception can contain provider request details. Keep it out of
+    // audit logs, especially when the message contains a sign-in capability.
+    const name = err instanceof Error ? err.name : '';
     return {
       ok: false,
       provider,
-      error: String(err?.message ?? err).slice(0, 240),
+      error: name === 'TimeoutError' || name === 'AbortError' ? 'EMAIL_PROVIDER_TIMEOUT' : 'EMAIL_PROVIDER_UNAVAILABLE',
     };
   }
+}
+
+/** Keep the reset capability in a browser fragment so it is never sent in
+ * the login request URL. Production always uses the trusted auth host; only
+ * explicit loopback development may use a local host. */
+export function buildPasswordResetUrl(token: string): string {
+  if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid reset capability shape');
+  let origin = 'https://auth.operatoros.net';
+  if (!isProductionEnv()) {
+    try {
+      const local = new URL(resolvePlatformBaseUrl());
+      if ((local.protocol === 'http:' || local.protocol === 'https:') &&
+        ['localhost','127.0.0.1','[::1]'].includes(local.hostname) &&
+        !local.username && !local.password) origin = local.origin;
+    } catch { /* Never use an untrusted origin. */ }
+  }
+  const url = new URL('/login', origin);
+  url.searchParams.set('mode','reset-password');
+  url.hash = new URLSearchParams({token}).toString();
+  return url.toString();
+}
+
+// The public reset route uses a synchronized response floor longer than this
+// timeout to reduce provider-driven account-enumeration timing differences.
+export const PASSWORD_RESET_EMAIL_TIMEOUT_MS = 5_000;
+export async function sendPasswordResetEmail(input: { to: string; token: string; expiresAt: Date }): Promise<SendResult> {
+  const resetUrl = buildPasswordResetUrl(input.token);
+  const expires = input.expiresAt.toUTCString();
+  return sendTransactionalEmail({
+    to: input.to, subject: 'Reset your OperatorOS password',
+    text: ['Reset your OperatorOS password','',resetUrl,'','If the link is unavailable, open the reset-password screen and paste this single-use token:',input.token,'',`This link expires on ${expires}.`,'If you did not request a reset, ignore this email.'].join('\n'),
+    html: `<p>Reset your OperatorOS password.</p><p><a href="${escapeAttr(resetUrl)}">Choose a new password</a></p><p>If the link is unavailable, paste this single-use token on the reset-password screen:</p><p>${escapeHtml(input.token)}</p><p>This link expires on ${escapeHtml(expires)}. If you did not request a reset, ignore this email.</p>`,
+    testId:'operatoros-test-password-reset',timeoutMs:PASSWORD_RESET_EMAIL_TIMEOUT_MS,
+  });
 }
 
 export async function sendEmailChangeConfirmation(input: EmailVerificationInput): Promise<SendResult> {

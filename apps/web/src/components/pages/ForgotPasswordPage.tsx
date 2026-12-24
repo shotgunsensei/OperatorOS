@@ -31,7 +31,7 @@ export default function ForgotPasswordPage({ onSwitch }: ForgotPasswordPageProps
   };
 
   return (
-    <AccountFlowFrame title="Reset your OperatorOS access" description={sent ? 'If an account uses this email, reset instructions are on the way.' : 'Enter your email and we will send reset instructions.'}>
+    <AccountFlowFrame title="Reset your OperatorOS access" description={sent ? 'If an eligible account exists, reset instructions may arrive shortly.' : 'Enter your email and we will send reset instructions.'}>
 
         {error && (
           <div role="alert" style={{
@@ -57,7 +57,7 @@ export default function ForgotPasswordPage({ onSwitch }: ForgotPasswordPageProps
         ) : (
           <div style={{ textAlign: 'center', padding: '20px 0' }}>
             <div data-testid="reset-sent" role="status" style={{ color: colors.accentGreen, fontSize: 14, marginBottom: 16 }}>
-              If that email exists, reset instructions have been sent.
+              If an eligible account exists, reset instructions may arrive shortly. Check your inbox and spam folder. If you do not receive them, try again later.
             </div>
             <button
               data-testid="link-reset-password"

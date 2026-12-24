@@ -37,15 +37,15 @@ test.beforeAll(async () => {
   css = readFileSync(resolve(root, 'src/app/globals.css'), 'utf8') + '\n' + (result.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '');
 });
 
-async function mount(page: Page, mode: string, query = '') {
+async function mount(page: Page, mode: string, query = '', origin = 'http://localhost:55498') {
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
-    if (url.hostname !== 'localhost') return route.abort();
+    if (url.hostname !== new URL(origin).hostname) return route.abort();
     const asset = resolve(root, 'public', url.pathname.slice(1));
     if (/\.(png|webp|svg|ico|woff2)$/i.test(url.pathname) && asset.startsWith(resolve(root, 'public')) && existsSync(asset)) return route.fulfill({ path: asset });
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;font-family:Inter Variable,Inter,sans-serif"><div id="root"></div></body></html>' });
   });
-  await page.goto(`http://localhost:55498/login${query}`);
+  await page.goto(`${origin}/login${query}`);
   await page.evaluate(mode => { (window as any).fixture = { mode, calls: [], navigation: [] }; }, mode);
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: bundle });
@@ -96,15 +96,31 @@ test('password recovery validates matching passwords and keeps token out of URL'
   expect(page.url()).not.toContain('local-disposable-fixture');
 });
 
-test('forgot request and one-use verification keep their original message contracts', async ({ page }) => {
+test('forgot request remains non-committal about delivery and one-use verification keeps its contract', async ({ page }) => {
   await mount(page, 'forgot');
   await page.getByLabel('Email', { exact: true }).fill('local-fixture@example.invalid');
   await page.getByTestId('button-reset').click();
-  await expect(page.getByTestId('reset-sent')).toContainText('If that email exists');
+  await expect(page.getByTestId('reset-sent')).toContainText('If an eligible account exists, reset instructions may arrive shortly.');
   await page.getByTestId('link-reset-password').click();
   expect(await page.evaluate(() => (window as any).fixture.navigation)).toEqual(['reset-password']);
   await mount(page, 'verify', '?mode=verify-email&token=local-disposable-fixture');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Email verified');
   expect(page.url()).not.toContain('token=');
   expect(await page.evaluate(() => (window as any).fixture.calls.length)).toBe(1);
+});
+
+test('canonical reset email fragment is consumed and erased before submitting only the token and password', async ({ page }) => {
+  const token='a'.repeat(64);
+  const password='SyntheticOnlyPassword123!';
+  await mount(page,'reset','?mode=reset-password#token='+token,'https://auth.operatoros.net');
+  await expect(page.getByLabel('Reset token',{exact:true})).toHaveValue(token);
+  await expect(page).toHaveURL('https://auth.operatoros.net/login?mode=reset-password');
+  expect(await page.evaluate(()=>(window as any).fixture.calls.length)).toBe(0);
+  await page.getByLabel('New password',{exact:true}).fill(password);
+  await page.getByLabel('Confirm password',{exact:true}).fill(password);
+  await page.getByTestId('button-reset-password').click();
+  await expect(page.getByRole('status')).toContainText('Password reset successfully');
+  expect(await page.evaluate(()=>(window as any).fixture.calls)).toEqual([{method:'reset',args:[token,password]}]);
+  await expect(page.getByLabel('Reset token',{exact:true})).toHaveValue('');
+  await expect(page).toHaveURL('https://auth.operatoros.net/login?mode=reset-password');
 });
