@@ -1,0 +1,51 @@
+name: Targeted Church care consent and retention review
+on:
+  push:
+    branches: ['stage/operatoros-church-care-review-proof']
+permissions:
+  contents: read
+jobs:
+  care-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-care-review-browsers
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Prove signed care review with actual isolated DB and browser
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-care-review-browsers
+        run: bash scripts/ci/church-care-review-proof.sh
+      - name: API typecheck
+        run: pnpm --dir apps/api exec tsc --noEmit
+      - name: Web typecheck
+        run: pnpm --dir apps/web exec tsc --noEmit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: church-care-review-proof
+          path: build/church-care-review-proof/**
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Stop isolated databases
+        if: always()
+        run: |
+          bash scripts/ci/loopback-postgres.sh stop 55463
+          bash scripts/ci/loopback-postgres.sh stop 55464
