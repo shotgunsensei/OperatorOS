@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {churchGivingCents} from './church-giving-deposit-count';
+import {expectedGivingComparisonEvidence,givingEvidencePath,verifyGivingComparisonEvidence,type VerifiedGivingComparison} from './church-giving-comparison-evidence';
 
 type Role='prepare'|'review'|'both'|'none';
 type Access={admin:boolean;role:Role;fundCodes:string[]};
@@ -12,7 +13,7 @@ type Draft={date:string;source:'manual'|'aggregate-csv';allocations:Allocation[]
 type Review={eventId:string;reviewedByYou:boolean;at:string;counted:Allocation[];matches:boolean};
 type Revision={eventId:string;version:number;preparedByYou:boolean;at:string;draft:Draft;
  totals:{cashCents:number;checkCents:number;totalCents:number};correctionReason?:string;review?:Review;
- reconciliation?:{eventId:string;depositDate:string;depositCents:number;varianceCents:number}};
+ reconciliation?:{eventId:string;at:string;depositDate:string;depositCents:number;varianceCents:number}};
 type Batch={batchId:string;revisions:Revision[]};
 type Summary={batchId:string;date:string;version:number;totalCents:number;state:string};
 type Member={userId:string;name:string;role:string;financeRole:Role};
@@ -68,6 +69,10 @@ const labels:Record<string,string>={
 export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
  const [access,setAccess]=useState<Access|null>(null),[available,setAvailable]=useState(true);
  const [batches,setBatches]=useState<Summary[]>([]),[next,setNext]=useState<string|null>(null),[batch,setBatch]=useState<Batch|null>(null);
+ const [evidence,setEvidence]=useState<VerifiedGivingComparison|null>(null);
+ const evidenceGeneration=useRef(0);
+ const clearEvidence=()=>{evidenceGeneration.current++;setEvidence(null);};
+ const evidenceVisible=()=>document.visibilityState!=='hidden';
  const [members,setMembers]=useState<Member[]>([]),[member,setMember]=useState(''),[grant,setGrant]=useState<Role>('prepare');
  const [fund,setFund]=useState(''),[date,setDate]=useState(''),[lines,setLines]=useState<Line[]>([blankLine()]);
  const [source,setSource]=useState<Draft['source']>('manual'),[csv,setCsv]=useState(''),[correction,setCorrection]=useState('');
@@ -80,7 +85,7 @@ export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
  const currentScope=(signal:AbortSignal)=>!signal.aborted&&getActiveTenantId()===tenantId;
  const begin=()=>{if(activeRequest.current)return null;const ctl=new AbortController();activeRequest.current=ctl;setBusy(true);setError('');setNotice('');return ctl;};
  const end=(ctl:AbortController)=>{if(activeRequest.current===ctl){activeRequest.current=null;setBusy(false);}};
- const resetPrivate=()=>{setAccess(null);setBatches([]);setMembers([]);setMember('');setNext(null);setBatch(null);setCount([]);setLines([blankLine()]);setCsv('');setDate('');setDeposit('');setDepositDate('');setPending(null);};
+ const resetPrivate=()=>{clearEvidence();setAccess(null);setBatches([]);setMembers([]);setMember('');setNext(null);setBatch(null);setCount([]);setLines([blankLine()]);setCsv('');setDate('');setDeposit('');setDepositDate('');setPending(null);};
  async function req<T>(ctl:AbortController,path:string,command?:Command):Promise<T>{
   if(!currentScope(ctl.signal))throw 403;
   const res=await fetch(root+path,{method:command?'PUT':'GET',credentials:'same-origin',cache:'no-store',
@@ -94,6 +99,7 @@ export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
  }
  function failed(e:unknown,ctl:AbortController){
   if(ctl.signal.aborted)return;
+  clearEvidence();
   if(e===401||e===403){resetPrivate();setError('Your current finance access could not be verified. Refresh access.');}
   else if(e===409){setBatch(null);setError('The exact command conflicted. Check the original status before preparing another change.');}
   else {
@@ -114,7 +120,7 @@ export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
   if(!currentScope(ctl.signal)||typeof a.admin!=='boolean'||!['prepare','review','both','none'].includes(a.role)||!Array.isArray(a.fundCodes))throw 403;
   setAccess(a);setAvailable(true);
   if(a.role!=='none')await list(ctl);
-  else {setBatches([]);setBatch(null);setNext(null);setCount([]);setLines([blankLine()]);setCsv('');setDate('');setDeposit('');setDepositDate('');}
+  else {clearEvidence();setBatches([]);setBatch(null);setNext(null);setCount([]);setLines([blankLine()]);setCsv('');setDate('');setDeposit('');setDepositDate('');}
   if(!a.admin){setMembers([]);setMember('');}
  }
  useEffect(()=>{
@@ -125,9 +131,10 @@ export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
   // The parent mounts this component with exact tenant key.
   // eslint-disable-next-line react-hooks/exhaustive-deps
  },[tenantId]);
- async function refresh(){const ctl=begin();if(!ctl)return;try{await loadAccess(ctl);}catch(e){failed(e,ctl);}finally{end(ctl);}}
+ async function refresh(){clearEvidence();const ctl=begin();if(!ctl)return;try{await loadAccess(ctl);}catch(e){failed(e,ctl);}finally{end(ctl);}}
  async function pickBatch(id:string,ctl?:AbortController){
   const c=ctl??begin();if(!c)return;
+  clearEvidence();
   try{
    const data=await req<Batch>(c,'/batches/'+encodeURIComponent(id));
    if(data.batchId!==id||!Array.isArray(data.revisions)||!data.revisions.length)throw new Error('The exact saved batch could not be verified.');
@@ -148,6 +155,7 @@ export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
    clearReference();setNotice('Original ledger command confirmed. Review the reopened saved history; no money was moved.');
  }
  async function execute(command:Command,retry?:Pending){
+  clearEvidence();
   if(referenceUnavailable||(!retry&&reference))return;
   const ctl=begin();if(!ctl)return;
   const original=retry??{id:crypto.randomUUID(),command};
@@ -175,6 +183,39 @@ export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
  async function loadMembers(){
   const ctl=begin();if(!ctl)return;
   try{const m=await req<{members:Member[]}>(ctl,'/members');setMembers(m.members);}catch(e){failed(e,ctl);}finally{end(ctl);}
+ }
+ // A private comparison is a short-lived checked snapshot. Clear it when
+ // changing visibility or tenant, and re-read on the explicit download click.
+ useEffect(()=>{
+  const hidden=()=>{if(document.visibilityState==='hidden')clearEvidence();};
+  const scope=()=>{if(getActiveTenantId()!==tenantId)clearEvidence();};
+  document.addEventListener('visibilitychange',hidden);window.addEventListener('storage',scope);
+  return()=>{document.removeEventListener('visibilitychange',hidden);window.removeEventListener('storage',scope);};
+ },[tenantId]);
+ async function reviewComparison(version:number,save=false){
+  const previously=evidence;
+  if(!batch||!access||access.role==='none'||!evidenceVisible()||save&&(!previously||previously.packet.revisionVersion!==version))return;
+  const ctl=begin();if(!ctl)return;
+  clearEvidence();const generation=evidenceGeneration.current;
+  try{
+   const expected=expectedGivingComparisonEvidence(tenantId,batch,version);
+   const raw=await req<unknown>(ctl,givingEvidencePath(expected));
+   const confirmed=await verifyGivingComparisonEvidence(raw,expected);
+   if(!currentScope(ctl.signal)||!evidenceVisible()||evidenceGeneration.current!==generation)throw 403;
+   if(save){
+    if(previously?.sha256!==confirmed.sha256)throw Error('The saved comparison changed. Review again before downloading.');
+    const url=URL.createObjectURL(new Blob([JSON.stringify(confirmed,null,2)+'\n'],{type:'application/json'}));
+    try{const a=document.createElement('a');a.href=url;a.download='giving-comparison-'+confirmed.packet.batchId+'-v'+version+'.json';
+      document.body.appendChild(a);a.click();a.remove();}
+    finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    setNotice('Exact recorded comparison rechecked and downloaded. No ledger write or payment occurred.');
+   }else setNotice('Exact recorded comparison verified. Review its standing and differences before downloading.');
+   setEvidence(confirmed);
+  }catch(e){
+   if(ctl.signal.aborted)return;
+   if(e===409){setBatch(null);setError('The saved comparison or current version changed. Reopen the batch and review again.');}
+   else failed(e,ctl);
+  }finally{end(ctl);}
  }
  const revision=batch?.revisions.at(-1);
  const prepare=access?.role==='prepare'||access?.role==='both',review=access?.role==='review'||access?.role==='both';
@@ -246,8 +287,24 @@ export default function ChurchGivingLedger({tenantId}:{tenantId:string}){
         {r.review?.counted.find(c=>c.fundCode===a.fundCode)&&' · independently counted '+money(r.review.counted.find(c=>c.fundCode===a.fundCode)!.cashCents)+' cash, '+money(r.review.counted.find(c=>c.fundCode===a.fundCode)!.checkCents)+' checks'}</li>)}</ul>
        {r.review&&<p>{r.review.matches?'Matched independent count':'Count discrepancy'} · {r.review.at}</p>}
        {r.reconciliation&&<p>Recorded aggregate comparison · {r.reconciliation.depositDate} · variance {money(r.reconciliation.varianceCents)}</p>}
+       {r.version!==revision.version&&r.review?.matches&&r.reconciliation&&<button type="button" style={secondary} disabled={busy} onClick={()=>void reviewComparison(r.version)}>Review historical comparison v{r.version}</button>}
      </article>)}
     </details>
+    {revision.review?.matches&&revision.reconciliation&&<button type="button" style={secondary} disabled={busy} onClick={()=>void reviewComparison(revision.version)}>Review current comparison v{revision.version}</button>}
+    {evidence&&<section aria-label="Exact aggregate comparison evidence" style={{...cardStyle,padding:space.sm,minWidth:0,display:'grid',gap:space.xs,overflowWrap:'anywhere'}}>
+      <h5>Verified comparison · v{evidence.packet.revisionVersion}</h5>
+      <p>{evidence.packet.standing==='superseded'?'Historical revision, superseded by v'+evidence.packet.latestVersion+'. Not the current figures.':'Current recorded revision at verification.'}</p>
+      <p>Source {evidence.packet.source.date} ({evidence.packet.source.format}) · {money(evidence.packet.source.totals.totalCents)}.</p>
+      <p>Independent count: all exact fund and tender amounts matched · {money(evidence.packet.independentCount.totals.totalCents)}.</p>
+      <ul>{evidence.packet.source.allocations.map(a=><li key={a.fundCode}>{a.fundCode}: {money(a.cashCents)} cash; {money(a.checkCents)} checks</li>)}</ul>
+      <p>Documented deposit {evidence.packet.depositComparison.date} · {money(evidence.packet.depositComparison.depositCents)} · recorded variance {money(evidence.packet.depositComparison.varianceCents)}.</p>
+      {evidence.packet.correction&&<><p>Correction from v{evidence.packet.correction.priorVersion} · {evidence.packet.correction.reason} · total change {money(evidence.packet.correction.totalDeltaCents)}.</p>
+        <ul>{evidence.packet.correction.fundDeltas.map(d=><li key={d.fundCode}>{d.fundCode}: cash change {money(d.cashDeltaCents)}; checks change {money(d.checkDeltaCents)}</li>)}</ul></>}
+      <p>{evidence.packet.limitations}</p>
+      <p style={{fontSize:'0.875rem'}}>Packet checksum (SHA-256, not a signature): {evidence.sha256}</p>
+      <button type="button" style={primary} disabled={busy} onClick={()=>void reviewComparison(evidence.packet.revisionVersion,true)}>Recheck and download comparison JSON</button>
+      <button type="button" style={secondary} disabled={busy} onClick={clearEvidence}>Hide comparison evidence</button>
+    </section>}
     {review&&!revision.preparedByYou&&!revision.review&&<form onSubmit={e=>{e.preventDefault();try{void execute({kind:'review',batchId:batch.batchId,expectedVersion:revision.version,counted:readLines(count)});}catch(e){setError((e as Error).message);}}}
       style={{display:'grid',gap:space.sm}}>
      <h5>Independent count (enter separately counted amounts)</h5>

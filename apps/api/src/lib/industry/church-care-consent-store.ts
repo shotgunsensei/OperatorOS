@@ -4,12 +4,44 @@ import { churchCareAudience } from './church-care-audience.js';
 
 type Scope = { tenantId: string; caseId: string };
 type Key = { value: Buffer; version: string };
-export function churchCareKey():Key|null {
- const encoded=process.env.CHURCH_CARE_ENCRYPTION_KEY?.trim();
- const version=process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION?.trim();
- if(!encoded||!version||!/^[-\w.]{1,60}$/.test(version))return null;
- const value=/^[a-f0-9]{64}$/i.test(encoded)?Buffer.from(encoded,'hex'):Buffer.from(encoded,'base64');
- return value.length===32?{value,version}:null;
+type Keyring = { current: Key; read: ReadonlyMap<string,Key> };
+const validKeyVersion=(version:string)=>/^[-\w.]{1,60}$/.test(version);
+function decodeCareKey(encoded:string):Buffer|null {
+ if(/^[a-f0-9]{64}$/i.test(encoded))return Buffer.from(encoded,'hex');
+ // Buffer's permissive base64 decoder accepts junk and mixed alphabets. A
+ // dedicated key must be exactly 32 bytes and canonically encoded.
+ if(!/^[A-Za-z0-9+/]{43}=?$/.test(encoded)&&!/^[A-Za-z0-9_-]{43}=?$/.test(encoded))return null;
+ const value=Buffer.from(encoded,'base64');
+ if(value.length!==32)return null;
+ const unpadded=encoded.replace(/=$/,'');
+ return unpadded===value.toString('base64').replace(/=$/,'')||unpadded===value.toString('base64url')?value:null;
+}
+// Current write key remains the existing dedicated pair. Optional historical
+// read keys are explicit [version,key] tuples, never used for new encryption.
+// An invalid or ambiguous configuration makes the entire pilot unavailable.
+// Never log, expose, or fall back to shared/application secrets.
+export function churchCareKeyring(env:Record<string,string|undefined>=process.env):Keyring|null {
+ const encoded=env.CHURCH_CARE_ENCRYPTION_KEY?.trim();
+ const version=env.CHURCH_CARE_ENCRYPTION_KEY_VERSION?.trim();
+ if(!encoded||!version||!validKeyVersion(version))return null;
+ const value=decodeCareKey(encoded);
+ if(!value)return null;
+ const current={value,version},read=new Map<string,Key>([[version,current]]);
+ const previous=env.CHURCH_CARE_PREVIOUS_READ_KEYS;
+ if(previous!==undefined){
+  if(previous.length>8192)return null;
+  let entries:unknown;
+  try{entries=JSON.parse(previous);}catch{return null;}
+  if(!Array.isArray(entries)||entries.length>16)return null;
+  for(const entry of entries){
+   if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||typeof entry[1]!=='string'||
+      !validKeyVersion(entry[0])||read.has(entry[0]))return null;
+   const historical=decodeCareKey(entry[1]);
+   if(!historical||[...read.values()].some(k=>timingSafeEqual(k.value,historical)))return null;
+   read.set(entry[0],{version:entry[0],value:historical});
+  }
+ }
+ return {current,read};
 }
 const aad=(tenant:string,caseId:string,subject:string,version:string)=>Buffer.from(JSON.stringify(['church-private-care-v1',tenant,caseId,subject,version]));
 export function sealChurchCare(text:string,tenant:string,caseId:string,subject:string,key:Key){
@@ -87,12 +119,13 @@ const safeDisplayName = (name: string) => {
 const currentEventWhere = `e.tenant_id=c.tenant_id AND e.case_id=c.id AND e.case_version=c.version
   AND e.assignment_id=c.assignment_id AND e.assignment_version=c.assignment_version`;
 
-type CarePolicy={retention_hours:number;roster_hours:number};
+type CarePolicy={retention_hours:number;roster_hours:number;purge_expired_content:boolean};
 export async function churchCarePolicy(db:Query,tenantId:string){
- return row<CarePolicy>(db,`SELECT retention_hours,roster_hours FROM church_private_care.policies WHERE tenant_id=$1 AND enabled`,[tenantId]);
+ return row<CarePolicy>(db,`SELECT retention_hours,roster_hours,purge_expired_content FROM church_private_care.policies WHERE tenant_id=$1 AND enabled`,[tenantId]);
 }
 // Exactly one immutable request body, sealed to its tenant, case and signed subject.
-export async function openChurchCareIntake(db:Query,tenantId:string,actor:Actor,requestId:string,content:string,key:Key){
+export async function openChurchCareIntake(db:Query,tenantId:string,actor:Actor,requestId:string,content:string,keys:Keyring){
+ const key=keys.current;
  if(!validIdentity(tenantId,actor)||!id(requestId)||!safeCareText(content))return null;
  type IntakeRow={id:string;created_at:Date;retention_until:Date;content_digest:Buffer;key_version:string};
  const caseId=randomUUID(),sealed=sealChurchCare(content,tenantId,caseId,actor.actorId,key);
@@ -109,8 +142,10 @@ export async function openChurchCareIntake(db:Query,tenantId:string,actor:Actor,
    WHERE tenant_id=$1 AND subject_id=$2 AND intake_request_id=$3 AND status='open' AND retention_until>statement_timestamp()
     AND ciphertext IS NOT NULL AND EXISTS(SELECT 1 FROM church_private_care.policies p WHERE p.tenant_id=$1 AND p.enabled)
     AND EXISTS(SELECT 1 FROM public.tenant_users m WHERE m.tenant_id::text=$1 AND m.user_id::text=$2 AND m.id::text=subject_membership_id AND m.role IN ('owner','admin','member'))`,ids);
- if(!saved||saved.key_version!==key.version||!Buffer.isBuffer(saved.content_digest))return null;
- const attempted=sealChurchCare(content,tenantId,saved.id,actor.actorId,key).digest;
+ if(!saved||!Buffer.isBuffer(saved.content_digest))return null;
+ const receiptKey=keys.read.get(saved.key_version);
+ if(!receiptKey)return null;
+ const attempted=sealChurchCare(content,tenantId,saved.id,actor.actorId,receiptKey).digest;
  if(attempted.length!==saved.content_digest.length||!timingSafeEqual(attempted,saved.content_digest))return null;
  return {created:!!added,receipt:{caseId:saved.id,requestId,openedAt:saved.created_at.toISOString(),retentionUntil:saved.retention_until.toISOString()}};
 }
@@ -316,25 +351,80 @@ export async function listChurchCare(db:Query,tenantId:string,actor:Actor){
   ORDER BY c.created_at DESC,c.id LIMIT 101`,[tenantId,actor.actorId]);
  return {cases:rows.slice(0,100).map(c=>summary(c,actor)),truncated:rows.length>100};
 }
-export async function readChurchCare(db:Query,scope:Scope,actor:Actor,key:Key){
+export async function readChurchCare(db:Query,scope:Scope,actor:Actor,keys:Keyring){
  if(!allowedActor(scope,actor))return null;
  type ContentRow=ListCase&{ciphertext:Buffer;iv:Buffer;tag:Buffer;key_version:string};
  const found=await row<ContentRow>(db,`SELECT c.id,c.subject_id,c.version,c.created_at,CASE WHEN c.subject_id=$2 THEN c.retention_until ELSE least(c.retention_until,c.assignment_until) END retention_until,c.ciphertext,c.iv,c.tag,c.key_version
  FROM church_private_care.cases c WHERE c.tenant_id=$1 AND c.id=$3 AND ${visibleCareWhere}`,
  [scope.tenantId,actor.actorId,scope.caseId]);
- return found?{...summary(found,actor),content:unsealChurchCare(found,scope.tenantId,scope.caseId,found.subject_id,key)}:null;
+ if(!found)return null;
+ const key=keys.read.get(found.key_version);
+ return key?{...summary(found,actor),content:unsealChurchCare(found,scope.tenantId,scope.caseId,found.subject_id,key)}:null;
 }
-// Exact subject withdrawal irreversibly clears encrypted content; prior consent metadata is retained to audit.
+// Read-only metadata projection. An unrelated manager never receives request
+// rows; only an exact current subject membership or a currently consented
+// recipient can review one. Historical/withdrawn rows are subject-only.
+const exactReviewSubject=`c.subject_id=$2 AND EXISTS (
+ SELECT 1 FROM public.users u JOIN public.tenant_users m ON m.user_id=u.id AND m.tenant_id::text=c.tenant_id
+ WHERE u.id::text=c.subject_id AND m.id::text=c.subject_membership_id AND u.status='active'
+ AND u.deleted_at IS NULL AND m.role IN ('owner','admin','member'))`;
+type CareReviewRow={id:string;version:number;subject_id:string;status:string;created_at:Date;retention_until:Date;
+ observed_at:Date;stored:boolean;withdrawn_at:Date|null;withdrawal_request_id:string|null;purged_at:Date|null;
+ assignment_id:string|null;assignment_until:Date|null;assignment_active:boolean;assignment_eligible:boolean;
+ assigned_at:Date|null;assignee_id:string|null;action:'grant'|'revoke'|null;
+ decision_subject:string|null;decision_recipient:string|null;recorded_at:Date|null;expires_at:Date|null};
+function projectCareReview(c:CareReviewRow,actor:Actor){
+ const now=c.observed_at.getTime(),subject=c.subject_id===actor.actorId,expires=c.retention_until.getTime();
+ const state=c.status==='withdrawn'&&!c.stored&&c.withdrawn_at&&c.withdrawal_request_id?'withdrawn' as const:
+  c.status==='closed'&&!c.stored&&c.purged_at?'purged' as const:
+  c.status==='open'&&expires<=now?'expired' as const:
+  c.status==='open'&&c.stored?'open' as const:'closed' as const;
+ const cutoff=c.assignment_until?Math.min(expires,c.assignment_until.getTime(),c.expires_at?.getTime()??Infinity):null;
+ const validDecision=!c.action||!!c.recorded_at&&!!c.assigned_at&&c.decision_subject===c.subject_id&&c.decision_recipient===c.assignee_id&&
+  c.recorded_at>=c.assigned_at&&c.recorded_at.getTime()<=now;
+ const consent=state!=='open'?'inactive' as const:!c.assignment_id?'not-selected' as const:
+  !validDecision||cutoff===null||!c.assigned_at||c.assigned_at.getTime()>now?'unconfirmed' as const:
+  c.action==='revoke'?'revoked' as const:cutoff<=now?'expired' as const:
+  !c.assignment_active||!c.assignment_eligible?'recipient-unavailable' as const:
+  c.action==='grant'?'shared' as const:'not-shared' as const;
+ return {caseId:c.id,caseVersion:c.version,access:subject?'subject' as const:'assigned-care' as const,
+  openedAt:c.created_at.toISOString(),retentionUntil:new Date(subject?expires:cutoff??expires).toISOString(),
+  checkedAt:c.observed_at.toISOString(),state,consent,consentUntil:state==='open'&&cutoff!==null?new Date(cutoff).toISOString():null,
+  storedEncryptedText:c.stored,withdrawalReceipt:subject&&state==='withdrawn'&&c.withdrawn_at&&c.withdrawal_request_id?
+   {caseId:c.id,caseVersion:c.version,requestId:c.withdrawal_request_id,withdrawnAt:c.withdrawn_at.toISOString()}:null,
+  purgedAt:subject&&state==='purged'&&c.purged_at?c.purged_at.toISOString():null};
+}
+export async function reviewChurchCare(db:Query,tenantId:string,actor:Actor,caseId?:string){
+ if(!validIdentity(tenantId,actor)||caseId!==undefined&&!id(caseId))return null;
+ const {rows}=await db.query<CareReviewRow>(`SELECT c.id,c.version,c.subject_id,c.status,c.created_at,c.retention_until,
+  statement_timestamp() AS observed_at,c.ciphertext IS NOT NULL AS stored,c.withdrawn_at,c.withdrawal_request_id,c.purged_at,
+  c.assignment_id,c.assignment_until,c.assignment_active,${assignedRosterActive} AS assignment_eligible,c.assigned_at,c.assignee_id,
+  d.action,d.subject_id AS decision_subject,d.assignee_id AS decision_recipient,d.recorded_at,d.expires_at
+ FROM church_private_care.cases c LEFT JOIN LATERAL (
+  SELECT e.action,e.subject_id,e.assignee_id,e.recorded_at,e.expires_at FROM church_private_care.consent_events e
+  WHERE ${currentEventWhere} ORDER BY e.ordinal DESC LIMIT 1
+ ) d ON true WHERE c.tenant_id=$1 AND ($3::text IS NULL OR c.id=$3)
+ AND EXISTS(SELECT 1 FROM church_private_care.policies p WHERE p.tenant_id=c.tenant_id AND p.enabled)
+ AND ((${exactReviewSubject}) OR (c.subject_id<>$2 AND ${visibleCareWhere}))
+ ORDER BY c.created_at DESC,c.id LIMIT 101`,[tenantId,actor.actorId,caseId??null]);
+ const records=rows.slice(0,100).map(c=>projectCareReview(c,actor)).filter(c=>c.access==='subject'||c.state==='open'&&c.consent==='shared');
+ if(caseId!==undefined)return records.length===1?{records,truncated:false}:null;
+ return {records,truncated:rows.length>100};
+}
+// Exact subject withdrawal removes encrypted text from the operational record; prior consent metadata is retained to audit.
 export async function withdrawChurchCare(db:Query,scope:Scope,actor:Actor,caseVersion:number,requestId:string){
  if(!allowedActor(scope,actor)||!revision(caseVersion)||!id(requestId))return null;
  type Withdrawal={id:string;withdrawn_at:Date};
- const saved=await row<Withdrawal>(db,`UPDATE church_private_care.cases SET status='withdrawn',assignment_active=false,
+ const saved=await row<Withdrawal>(db,`UPDATE church_private_care.cases c SET status='withdrawn',assignment_active=false,
  ciphertext=NULL,iv=NULL,tag=NULL,content_digest=NULL,key_version=NULL,withdrawn_at=statement_timestamp(),withdrawal_request_id=$5
- WHERE tenant_id=$1 AND id=$2 AND subject_id=$3 AND version=$4 AND status='open' AND retention_until>statement_timestamp()
+ WHERE c.tenant_id=$1 AND c.id=$2 AND c.subject_id=$3 AND c.version=$4 AND c.status='open' AND c.retention_until>statement_timestamp()
+ AND (${exactReviewSubject.replaceAll('$2','$3')})
  AND EXISTS(SELECT 1 FROM church_private_care.policies p WHERE p.tenant_id=$1 AND p.enabled)
  RETURNING id,withdrawn_at`,[scope.tenantId,scope.caseId,actor.actorId,caseVersion,requestId]);
- const prior=saved??await row<Withdrawal>(db,`SELECT id,withdrawn_at FROM church_private_care.cases
- WHERE tenant_id=$1 AND id=$2 AND subject_id=$3 AND version=$4 AND status='withdrawn' AND withdrawal_request_id=$5`,
+ const prior=saved??await row<Withdrawal>(db,`SELECT id,withdrawn_at FROM church_private_care.cases c
+ WHERE c.tenant_id=$1 AND c.id=$2 AND c.subject_id=$3 AND c.version=$4 AND c.status='withdrawn' AND c.withdrawal_request_id=$5
+ AND (${exactReviewSubject.replaceAll('$2','$3')})
+ AND EXISTS(SELECT 1 FROM church_private_care.policies p WHERE p.tenant_id=$1 AND p.enabled)`,
  [scope.tenantId,scope.caseId,actor.actorId,caseVersion,requestId]);
  return prior?{caseId:prior.id,requestId,withdrawnAt:prior.withdrawn_at.toISOString()}:null;
 }

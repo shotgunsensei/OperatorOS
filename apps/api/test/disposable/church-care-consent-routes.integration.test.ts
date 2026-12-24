@@ -18,8 +18,10 @@ test('signed durable Church private text, independent roster, exact consent, reo
  const url=new URL(databasePool.options.connectionString??'');
  assert.ok(process.env.NODE_ENV==='test'&&process.env.PARITY_DATABASE_IS_DISPOSABLE==='1'&&process.env.CHURCH_CARE_INTEGRATED_FIXTURE==='1'&&url.protocol==='postgresql:'&&
   url.hostname==='127.0.0.1'&&url.username==='church_fixture'&&url.pathname==='/operatoros_church_care_test');
- const keyBefore=process.env.CHURCH_CARE_ENCRYPTION_KEY,versionBefore=process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION,workerBefore=process.env.CHURCH_CARE_PURGE_WORKER_ENABLED;
- process.env.CHURCH_CARE_ENCRYPTION_KEY=randomBytes(32).toString('hex');process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION='isolated-v1';
+ const keyBefore=process.env.CHURCH_CARE_ENCRYPTION_KEY,versionBefore=process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION,workerBefore=process.env.CHURCH_CARE_PURGE_WORKER_ENABLED,previousBefore=process.env.CHURCH_CARE_PREVIOUS_READ_KEYS;
+ const originalKey=randomBytes(32).toString('hex');
+ delete process.env.CHURCH_CARE_PREVIOUS_READ_KEYS;
+ process.env.CHURCH_CARE_ENCRYPTION_KEY=originalKey;process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION='isolated-v1';
  process.env.CHURCH_CARE_PURGE_WORKER_ENABLED='false';
  const app=fastify();
  try{
@@ -53,6 +55,17 @@ test('signed durable Church private text, independent roster, exact consent, reo
   await status(send(subject,'',{...input,content:'A changed retry'}),404);
   const privateStored=await databasePool.query("SELECT ciphertext,iv,tag,content_digest,key_version FROM church_private_care.cases WHERE tenant_id=$1 AND id=$2",[tenant,caseId]);
   assert.ok(!JSON.stringify(privateStored.rows).includes(synthetic));assert.equal(privateStored.rows[0].ciphertext.includes(Buffer.from(synthetic)),false);
+  const safeReview=await status(send(subject,path+'/review'),200);
+  assert.equal(safeReview.record.state,'open');assert.equal(safeReview.record.consent,'not-selected');
+  assert.equal(safeReview.record.storedEncryptedText,true);assert.equal(safeReview.record.withdrawalReceipt,null);
+  assert.ok(!JSON.stringify(safeReview).includes(synthetic)&&!('content' in safeReview.record)&&!('subjectId' in safeReview.record)&&!('key_version' in safeReview.record));
+  assert.deepEqual((await status(send(subject,'/review'),200)).records.map((r:any)=>r.caseId),[caseId]);
+  const managerReview=await status(send(manager,'/review'),200);
+  assert.deepEqual(managerReview.records,[]);
+  assert.deepEqual(managerReview.policy,{retentionHours:24,rosterHours:72,expiredContentPurgeApproved:true,purgeWorkerConfigured:false});
+  await status(send(manager,path+'/review'),404);await status(send(worker,path+'/review'),404);
+  await status(send(outsider,path+'/review',undefined,outsider.currentTenantId),404);
+  await status(send(noModule,path+'/review'),403);
   const reopened=await status(send(subject,path),200);
   assert.equal(reopened.detail.content,synthetic);assert.equal(reopened.detail.access,'subject');
   assert.equal((await status(send(subject),200)).cases[0].caseId,caseId);
@@ -73,11 +86,53 @@ test('signed durable Church private text, independent roster, exact consent, reo
   const chosen=(await status(send(subject,path+'/recipient',choice),201)).receipt;
   await status(send(worker,path),404);
   const preview=(await status(send(subject,path+'/consent'),200)).preview;assert.equal(preview.state,'not-shared');
+  assert.equal((await status(send(subject,path+'/review'),200)).record.consent,'not-shared');
+  await status(send(worker,path+'/review'),404);
   const grant={caseVersion:preview.caseVersion,assignmentId:chosen.assignmentId,assignmentVersion:chosen.assignmentVersion,expectedAssigneeId:worker.id,
    requestId:randomUUID(),action:'grant',confirmed:true};
   await status(send(manager,path+'/consent',grant),404);await status(send(subject,path+'/consent',{...grant,expectedAssigneeId:manager.id}),404);
   const recorded=await status(send(subject,path+'/consent',grant),200);assert.deepEqual(await status(send(subject,path+'/consent',grant),200),recorded);
   assert.equal((await status(send(worker,path),200)).detail.content,synthetic);
+  const workerReview=await status(send(worker,path+'/review'),200);
+  assert.equal(workerReview.record.consent,'shared');assert.equal(workerReview.record.access,'assigned-care');
+  assert.equal(workerReview.record.retentionUntil,preview.expiresAt);assert.equal(workerReview.record.withdrawalReceipt,null);
+  assert.ok(!JSON.stringify(workerReview).includes(synthetic)&&!('content' in workerReview.record));
+  assert.equal((await status(send(worker,'/review'),200)).policy,null);
+  await status(send(manager,path+'/review'),404);
+  // Rotate only in this disposable fixture. An authorized receipt from the
+  // prior write version is replayable without changing its stored ciphertext.
+  const nextKey=randomBytes(32).toString('hex');
+  process.env.CHURCH_CARE_ENCRYPTION_KEY=nextKey;
+  process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION='isolated-v2';
+  const previous=JSON.stringify([['isolated-v1',originalKey]]);
+  process.env.CHURCH_CARE_PREVIOUS_READ_KEYS=previous;
+  assert.deepEqual(await status(send(subject,'',input),200),answers[0].json());
+  await status(send(subject,'',{...input,content:'A changed retry after rotation'}),404);
+  assert.equal((await status(send(subject,path),200)).detail.content,synthetic);
+  assert.equal((await status(send(worker,path),200)).detail.content,synthetic);
+  const freshInput={...input,requestId:randomUUID(),content:'New synthetic private request after rotation.'};
+  const fresh=(await status(send(subject,'',freshInput),201)).receipt.caseId;
+  assert.equal((await status(send(subject,'/'+fresh),200)).detail.content,freshInput.content);
+  const after=(await databasePool.query("SELECT ciphertext,iv,tag,content_digest,key_version FROM church_private_care.cases WHERE tenant_id=$1 AND id=$2",[tenant,caseId])).rows[0];
+  assert.deepEqual(after,privateStored.rows[0]);
+  assert.equal((await databasePool.query("SELECT key_version FROM church_private_care.cases WHERE tenant_id=$1 AND id=$2",[tenant,fresh])).rows[0].key_version,'isolated-v2');
+  const originalCount=(await databasePool.query("SELECT count(*)::int n FROM church_private_care.cases WHERE tenant_id=$1",[tenant])).rows[0].n;
+  delete process.env.CHURCH_CARE_PREVIOUS_READ_KEYS;
+  await status(send(subject,path),404);await status(send(worker,path),404);await status(send(subject,'',input),404);
+  assert.equal((await status(send(subject,'/'+fresh),200)).detail.content,freshInput.content);
+  assert.equal((await databasePool.query("SELECT count(*)::int n FROM church_private_care.cases WHERE tenant_id=$1",[tenant])).rows[0].n,originalCount);
+  const incorrect=randomBytes(32).toString('hex');
+  process.env.CHURCH_CARE_PREVIOUS_READ_KEYS=JSON.stringify([['isolated-v1',incorrect]]);
+  const failure=await status(send(subject,path),503);
+  assert.ok(!JSON.stringify(failure).includes(originalKey)&&!JSON.stringify(failure).includes(nextKey)&&!JSON.stringify(failure).includes(incorrect));
+  await status(send(subject,'',input),404);
+  process.env.CHURCH_CARE_PREVIOUS_READ_KEYS='invalid keyring syntax';
+  await status(send(subject,'/'+fresh),404);
+  process.env.CHURCH_CARE_PREVIOUS_READ_KEYS=previous;
+  await status(send(worker,path),200);await status(send(outsider,path,undefined,outsider.currentTenantId),404);
+  // Withdraw the extra current-version fixture so the original retention
+  // and lifecycle assertions remain scoped to their original exact records.
+  await status(send(subject,'/'+fresh+'/withdraw',{caseVersion:1,requestId:randomUUID(),confirmed:true}),200);
   const moduleCookie=signToken({userId:worker.id,email:worker.email,role:worker.role,tokenVersion:worker.tokenVersion,sessionType:'module',tenantId:tenant,moduleId:'church-ops'});
   assert.equal((await status(app.inject({url:entry+path,cookies:{[SESSION_COOKIE_NAME]:moduleCookie}}),200)).detail.content,synthetic);
   assert.equal((await status(send(worker),200)).cases[0].access,'assigned-care');
@@ -87,33 +142,55 @@ test('signed durable Church private text, independent roster, exact consent, reo
   await db.insert(tenantUsers).values({userId:worker.id,tenantId:tenant,role:'member'});
   await status(send(worker,path),404);
   assert.equal((await status(send(subject,path+'/consent'),200)).preview.recipientAvailable,false);
+  assert.equal((await status(send(subject,path+'/review'),200)).record.consent,'recipient-unavailable');
+  await status(send(worker,path+'/review'),404);
   const revoke={...grant,requestId:randomUUID(),action:'revoke'};
   await status(send(subject,path+'/consent',revoke),200);await status(send(worker,path),404);
+  assert.equal((await status(send(subject,path+'/review'),200)).record.consent,'revoked');
+  await status(send(worker,path+'/review'),404);
   assert.deepEqual((await status(send(worker),200)).cases,[]);
   const withdrawn={caseVersion:1,requestId:randomUUID(),confirmed:true};
   const withdrawal=await status(send(subject,path+'/withdraw',withdrawn),200);
   assert.deepEqual(await status(send(subject,path+'/withdraw',withdrawn),200),withdrawal);
   assert.equal((await databasePool.query("SELECT ciphertext FROM church_private_care.cases WHERE tenant_id=$1 AND id=$2",[tenant,caseId])).rows[0].ciphertext,null);
   await status(send(subject,path),404);
+  const exactWithdrawal=(await status(send(subject,path+'/review'),200)).record;
+  assert.equal(exactWithdrawal.state,'withdrawn');assert.equal(exactWithdrawal.consent,'inactive');assert.equal(exactWithdrawal.storedEncryptedText,false);
+  assert.deepEqual(exactWithdrawal.withdrawalReceipt,{...withdrawal.receipt,caseVersion:1});
+  await status(send(worker,path+'/review'),404);await status(send(manager,path+'/review'),404);
   const expiry=(await status(send(subject,'',{...input,requestId:randomUUID()}),201)).receipt.caseId;
   await databasePool.query("UPDATE church_private_care.cases SET created_at=statement_timestamp()-interval '26 hours',retention_until=statement_timestamp()-interval '1 hour' WHERE tenant_id=$1 AND id=$2",[tenant,expiry]);
   await status(send(subject,'/'+expiry),404);
+  const expired=(await status(send(subject,'/'+expiry+'/review'),200)).record;
+  assert.equal(expired.state,'expired');assert.equal(expired.storedEncryptedText,true);assert.equal(expired.purgedAt,null);
+  await status(send(manager,'/'+expiry+'/review'),404);
   await databasePool.query("UPDATE church_private_care.policies SET purge_expired_content=false WHERE tenant_id=$1",[tenant]);
   assert.equal(await purgeExpiredChurchCareContent(databasePool),0);
   await databasePool.query("UPDATE church_private_care.policies SET purge_expired_content=true WHERE tenant_id=$1",[tenant]);
   assert.equal(await purgeExpiredChurchCareContent(databasePool),1);assert.equal(await purgeExpiredChurchCareContent(databasePool),0);
   assert.equal((await databasePool.query("SELECT ciphertext FROM church_private_care.cases WHERE tenant_id=$1 AND id=$2",[tenant,expiry])).rows[0].ciphertext,null);
+  const purged=(await status(send(subject,'/'+expiry+'/review'),200)).record;
+  assert.equal(purged.state,'purged');assert.equal(purged.storedEncryptedText,false);assert.ok(purged.purgedAt);
   const keep=(await status(send(subject,'',{...input,requestId:randomUUID()}),201)).receipt.caseId;
   await db.transaction(async tx=>deleteChurchPrivateCareUserData(tx,worker.id));
   assert.equal((await status(send(subject,'/'+keep),200)).detail.content,synthetic);
   const neighbor=outsider.currentTenantId;
   await databasePool.query("INSERT INTO church_private_care.policies(tenant_id,enabled,retention_hours,roster_hours) VALUES($1,true,24,72)",[neighbor]);
   const neighborCase=(await status(send(outsider,'',{...input,requestId:randomUUID()},neighbor),201)).receipt.caseId;
+  await status(send(outsider,path+'/review',undefined,neighbor),404);
+  // Rejoining the same tenant does not inherit an earlier exact subject membership
+  // or recreate authorization for withdrawal/status receipts.
+  await db.delete(tenantUsers).where(eq(tenantUsers.id,(await db.select().from(tenantUsers).where(eq(tenantUsers.userId,subject.id))).find(m=>m.tenantId===tenant)!.id));
+  await db.insert(tenantUsers).values({userId:subject.id,tenantId:tenant,role:'owner'});
+  await status(send(subject,path+'/review'),404);
+  await status(send(subject,path+'/withdraw',withdrawn),404);
+  await status(send(subject,'/'+keep+'/withdraw',{...withdrawn,requestId:randomUUID()}),404);
+  assert.equal((await databasePool.query("SELECT status FROM church_private_care.cases WHERE tenant_id=$1 AND id=$2",[tenant,keep])).rows[0].status,'open');
   await db.transaction(async tx=>deleteChurchPrivateCareTenantData(tx,tenant));
   assert.equal((await databasePool.query('SELECT count(*)::int AS n FROM church_private_care.cases WHERE tenant_id=$1',[tenant])).rows[0].n,0);
   assert.equal((await status(send(outsider,'/'+neighborCase,undefined,neighbor),200)).detail.content,synthetic);
  }finally{
   await app.close();await closeDatabasePool();
-  for(const [k,v] of Object.entries({CHURCH_CARE_ENCRYPTION_KEY:keyBefore,CHURCH_CARE_ENCRYPTION_KEY_VERSION:versionBefore,CHURCH_CARE_PURGE_WORKER_ENABLED:workerBefore})){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  for(const [k,v] of Object.entries({CHURCH_CARE_ENCRYPTION_KEY:keyBefore,CHURCH_CARE_ENCRYPTION_KEY_VERSION:versionBefore,CHURCH_CARE_PURGE_WORKER_ENABLED:workerBefore,CHURCH_CARE_PREVIOUS_READ_KEYS:previousBefore})){if(v===undefined)delete process.env[k];else process.env[k]=v;}
  }
 });

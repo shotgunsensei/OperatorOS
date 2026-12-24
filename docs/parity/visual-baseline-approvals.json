@@ -67,10 +67,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-desktop-linux.png",
-      "sha256": "c57856e2eea78ae3a1bcd71be2ac51ba820c662f0a3412f614f0f395f5bf5a7e",
+      "sha256": "fd8663e51c4aaf03d0430a0c7938908a7403fd80feb45cfbc5eb0a9b253006c0",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-24T02:10:14.000Z",
+      "reason": "Reviewed exact CallCommand desktop/tablet/mobile screenshots from run 51471234194, artifact 17724416306, for intentional distinct voice, number inventory and Verify readiness. All 526 browser checks and visual snapshots passed on succeeding run 51481044777. Existing accessibility and screenshot thresholds retained; Windows baselines unchanged."
     },
     {
       "moduleSlug": "callcommand-ai",
@@ -87,10 +87,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-mobile-linux.png",
-      "sha256": "e3289b6ad96896073b8d66ea573a17ffee09f468b3f996961861e9c6b1253a87",
+      "sha256": "42819252eeee7eeaeddf81247cf584c00252e57f814e874a3310d89476fb26de",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-24T02:10:14.000Z",
+      "reason": "Reviewed exact CallCommand desktop/tablet/mobile screenshots from run 51471234194, artifact 17724416306, for intentional distinct voice, number inventory and Verify readiness. All 526 browser checks and visual snapshots passed on succeeding run 51481044777. Existing accessibility and screenshot thresholds retained; Windows baselines unchanged."
     },
     {
       "moduleSlug": "callcommand-ai",
@@ -107,10 +107,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-tablet-linux.png",
-      "sha256": "5fc825594ff22c15889cb148ec866d8fb24e3e387acd40a294293c9fd0c17aa4",
+      "sha256": "ecdb1d500a72d24903385f09b7495f20b1db8effd2e63990b4b8de1c1cefb422",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-24T02:10:14.000Z",
+      "reason": "Reviewed exact CallCommand desktop/tablet/mobile screenshots from run 51471234194, artifact 17724416306, for intentional distinct voice, number inventory and Verify readiness. All 526 browser checks and visual snapshots passed on succeeding run 51481044777. Existing accessibility and screenshot thresholds retained; Windows baselines unchanged."
     },
     {
       "moduleSlug": "callcommand-ai",

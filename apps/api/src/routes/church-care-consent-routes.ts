@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { purgeExpiredChurchCareContent,churchCareKey,churchCarePolicy,listChurchCare,readChurchCare,withdrawChurchCare,selfCareRoster,listCareRoster,volunteerCareRoster,reviewCareRoster, churchCareConsentPreview, churchCareRecipientOptions, openChurchCareIntake, recordChurchCareConsent, selectChurchCareRecipient } from '../lib/industry/church-care-consent-store.js';
+import { purgeExpiredChurchCareContent,churchCareKeyring,churchCarePolicy,listChurchCare,readChurchCare,reviewChurchCare,withdrawChurchCare,selfCareRoster,listCareRoster,volunteerCareRoster,reviewCareRoster, churchCareConsentPreview, churchCareRecipientOptions, openChurchCareIntake, recordChurchCareConsent, selectChurchCareRecipient } from '../lib/industry/church-care-consent-store.js';
 import { requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
 const slug = 'church-ops';
@@ -48,12 +48,12 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pool: Stor
     app.addHook('onClose',async()=>{if(timer)clearInterval(timer);});
   }
   async function context(request:FastifyRequest){
-    const actor=signedActor(request),key=churchCareKey();
-    if(!actor||!key)return null;
+    const actor=signedActor(request),keys=churchCareKeyring();
+    if(!actor||!keys)return null;
     const expected=request.headers['x-expected-care-actor'];
     if(expected!==undefined&&expected!==actor.actorId)return null;
     const policy=await churchCarePolicy(pool,actor.tenantId);
-    return policy?{actor,key,tenantId:actor.tenantId,policy}:null;
+    return policy?{actor,keys,tenantId:actor.tenantId,policy}:null;
   }
   const options = {
     onRequest: async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -71,6 +71,20 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pool: Stor
     try { const result=await listChurchCare(pool,tenantId,actor);
       return result?{...result,actorId:actor.actorId,canManageRoster:actor.manager,retentionHours:policy.retention_hours}:unavailable(reply);
     } catch {return reply.code(503).send({error:'Private requests are unavailable.'});}
+  });
+  // Separate read-only review: manager policy settings do not authorize any
+  // requester or recipient record. All case rows use exact signed scope.
+  app.get(entry+'/review', { ...options, preHandler:[moduleAccess] },async(request,reply)=>{
+    const c=await context(request).catch(()=>null);if(!c)return unavailable(reply);
+    try{
+      const review=await reviewChurchCare(pool,c.tenantId,c.actor);
+      if(!review)return unavailable(reply);
+      return {...review,actorId:c.actor.actorId,policy:c.actor.manager?{
+        retentionHours:c.policy.retention_hours,rosterHours:c.policy.roster_hours,
+        expiredContentPurgeApproved:c.policy.purge_expired_content,
+        purgeWorkerConfigured:process.env.CHURCH_CARE_PURGE_WORKER_ENABLED==='true'
+      }:null};
+    }catch{return reply.code(503).send({error:'Private care review could not be confirmed.'});}
   });
   app.get(entry+'/roster', { ...options, preHandler:[moduleAccess] },async(request,reply)=>{
     const c=await context(request).catch(()=>null);if(!c)return unavailable(reply);
@@ -110,11 +124,18 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pool: Stor
     if (!input.success) return reply.code(400).send({ error: 'Confirm opening your own private care request.' });
     let outcome;
     try {
-      outcome = await openChurchCareIntake(pool, tenantId, actor, input.data.requestId,input.data.content,current.key);
+      outcome = await openChurchCareIntake(pool, tenantId, actor, input.data.requestId,input.data.content,current.keys);
     } catch {
       return reply.code(503).send({ error: 'Private request could not be confirmed. Retry the same request.' });
     }
     return outcome ? reply.code(outcome.created ? 201 : 200).send({ receipt: outcome.receipt }) : unavailable(reply);
+  });
+  app.get(path+'/review', { ...options, preHandler:[moduleAccess] },async(request,reply)=>{
+    const c=await context(request).catch(()=>null);if(!c)return unavailable(reply);
+    const p=z.object({caseId:uuid}).safeParse(request.params);if(!p.success)return unavailable(reply);
+    try{const review=await reviewChurchCare(pool,c.tenantId,c.actor,p.data.caseId);
+      return review?{record:review.records[0],actorId:c.actor.actorId}:unavailable(reply);}
+    catch{return reply.code(503).send({error:'Private care review could not be confirmed.'});}
   });
   app.get(path, { ...options, preHandler: [moduleAccess] }, async (request, reply) => {
     const current = await context(request).catch(()=>null);
@@ -124,7 +145,7 @@ export function registerChurchCareConsentRoutes(app: FastifyInstance, pool: Stor
     if (!actor || !keys.success) return unavailable(reply);
     let detail;
     try {
-      detail = await readChurchCare(pool, { tenantId, caseId: keys.data.caseId }, actor,current.key);
+      detail = await readChurchCare(pool, { tenantId, caseId: keys.data.caseId }, actor,current.keys);
     } catch {
       return reply.code(503).send({ error: 'Private care access could not be confirmed. Try again.' });
     }

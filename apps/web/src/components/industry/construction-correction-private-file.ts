@@ -9,7 +9,7 @@ export type PrivateFileSelection={id:string;attachmentVersion:number;sha256:stri
 export type PrivateFilePin=PrivateFileSelection & {stagedRevision:number};
 type Scan='pending'|'clean'|'infected'|'unavailable'|'error';
 const scans:readonly Scan[]=['pending','clean','infected','unavailable','error'];
-export type PrivateFileReceipt=PrivateFileSelection & {correctionVersion:number;mimeType:Mime;sizeBytes:number;scanStatus:Scan};
+export type PrivateFileReceipt=PrivateFileSelection & {correctionVersion:number;mimeType:Mime;sizeBytes:number;scanStatus:Scan;scanRetryAvailable?:true};
 export type PrivateFileDraft={requestId:string;expectedVersion:number;sha256:string;mimeType:Mime;contentBase64:string;sizeBytes:number};
 const revision=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>0&&n<=2_147_483_647;
 const map=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
@@ -42,12 +42,24 @@ export function readPrivateFileReceipt(value:unknown,draft:Pick<PrivateFileDraft
   const record=map(value);
   if(!record)return null;
   const selection=readSelection(record);
-  const {correctionVersion,mimeType,sizeBytes,scanStatus}=record;
+  const {correctionVersion,mimeType,sizeBytes,scanStatus,scanRetryAvailable}=record;
   if(!selection||selection.sha256!==draft.sha256||correctionVersion!==draft.expectedVersion||
     mimeType!==draft.mimeType||sizeBytes!==draft.sizeBytes||!scan(scanStatus)||
+    (Object.hasOwn(record,'scanRetryAvailable')&&(scanRetryAvailable!==true||!['pending','unavailable'].includes(scanStatus)))||
     (previous&&(previous.id!==selection.id||selection.attachmentVersion<previous.attachmentVersion||
       (previous.attachmentVersion===selection.attachmentVersion&&previous.scanStatus!==scanStatus))))return null;
-  return {...selection,correctionVersion:draft.expectedVersion,mimeType:draft.mimeType,sizeBytes:draft.sizeBytes,scanStatus};
+  return {...selection,correctionVersion:draft.expectedVersion,mimeType:draft.mimeType,sizeBytes:draft.sizeBytes,scanStatus,...(scanRetryAvailable===true?{scanRetryAvailable:true as const}:{})};
+}
+// Submitted manager review must match the exact immutable clean pin. Unlike
+// a worker's staged list, a newer receipt is not interchangeable here.
+export function readSubmittedPrivateFileReceipt(value:unknown,selection:PrivateFileSelection,version:number):PrivateFileReceipt|null {
+  const packet=map(value),row=map(packet?.file);
+  if(!packet||Object.keys(packet).length!==1||!row||
+    Object.keys(row).sort().join(',')!=='attachmentVersion,correctionVersion,id,mimeType,scanStatus,sha256,sizeBytes'||
+    !revision(version)||!mime(row.mimeType)||typeof row.sizeBytes!=='number'||!Number.isInteger(row.sizeBytes)||
+    row.sizeBytes<1||row.sizeBytes>MAX_PRIVATE_REPAIR_BYTES||row.scanStatus!=='clean')return null;
+  const parsed=readPrivateFileReceipt(row,{expectedVersion:version,sha256:selection.sha256,mimeType:row.mimeType,sizeBytes:row.sizeBytes});
+  return parsed&&parsed.id===selection.id&&parsed.attachmentVersion===selection.attachmentVersion?parsed:null;
 }
 export function readPrivateFilePin(value:unknown,version:number):PrivateFilePin|null{
   if(typeof value!=='string'||value.length>255)return null;
@@ -58,7 +70,7 @@ export function readPrivateFilePin(value:unknown,version:number):PrivateFilePin|
     return p?{...p,stagedRevision:record.stagedRevision}:null;
   }catch{return null;}
 }
-export function privateFileStatusPath(correctionId:string,selection:PrivateFileSelection,correctionVersion:number,mode:'status'|'download'){
+export function privateFileStatusPath(correctionId:string,selection:PrivateFileSelection,correctionVersion:number,mode:'status'|'download'|'retry-scan'){
   return '/'+encodeURIComponent(correctionId)+'/private-files/'+encodeURIComponent(selection.id)+'/'+mode+
     '?'+new URLSearchParams({revision:String(correctionVersion),sha256:selection.sha256}).toString();
 }
@@ -72,7 +84,8 @@ export function readSavedPrivateRepairFiles(value:unknown,version:number):Privat
   const ids=new Set<string>(),files:PrivateFileReceipt[]=[];
   for(const item of packet.files){
     const row=map(item);
-    if(!row||Object.keys(row).sort().join(',')!=='attachmentVersion,correctionVersion,id,mimeType,scanStatus,sha256,sizeBytes'||
+    if(!row||!['attachmentVersion,correctionVersion,id,mimeType,scanStatus,sha256,sizeBytes',
+      'attachmentVersion,correctionVersion,id,mimeType,scanRetryAvailable,scanStatus,sha256,sizeBytes'].includes(Object.keys(row).sort().join(','))||
       !mime(row.mimeType)||typeof row.sizeBytes!=='number'||!Number.isInteger(row.sizeBytes)||row.sizeBytes<1||row.sizeBytes>MAX_PRIVATE_REPAIR_BYTES||
       typeof row.sha256!=='string')return null;
     const parsed=readPrivateFileReceipt(row,{expectedVersion:version,sha256:row.sha256,mimeType:row.mimeType,sizeBytes:row.sizeBytes});

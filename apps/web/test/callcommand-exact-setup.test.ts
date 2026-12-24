@@ -79,3 +79,25 @@ test('pending number marker survives reload only for the same signed actor and t
  assert.throws(()=>readSetupSelectionMarker(serialized,'',tenant));
  assert.throws(()=>readSetupSelectionMarker('{',actor,tenant));
 });
+
+import * as setupGuide from '../src/components/module-shells/callcommand-exact-setup.ts';
+const {setupNextAction}=setupGuide;
+const baseGuide={order:selected,readiness:'ready' as const,canAdmin:true,canActivate:false,live:false,callVerified:false,checkoutAvailable:false,canRepair:false,exactChannel:false,billingReady:false};
+test('guided next action prioritizes exact ownership and otherwise preserves the saved order',()=>{
+ assert.equal(setupNextAction({...baseGuide,order:{...selected,lastErrorCode:'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED'},checkoutAvailable:true}).kind,'ownership');
+ assert.equal(setupNextAction({...baseGuide,readiness:'unconfigured'}).kind,'voice');
+ assert.equal(setupNextAction({...baseGuide,order:{...selected,status:'awaiting_payment'},checkoutAvailable:true}).kind,'payment');
+ assert.equal(setupNextAction({...baseGuide,order:{...selected,status:'awaiting_payment'}}).kind,'settlement');
+ assert.equal(setupNextAction(baseGuide).kind,'continue');
+});
+test('guided next action never recommends activation or repair against mismatched or stale readiness',()=>{
+ const order={...selected,status:'ready',channelId};
+ assert.equal(setupNextAction({...baseGuide,order,canRepair:true,exactChannel:false}).kind,'review');
+ assert.equal(setupNextAction({...baseGuide,order,exactChannel:true,canRepair:true,billingReady:true,readiness:'unverified',canActivate:true,live:true}).kind,'refresh');
+ assert.equal(setupNextAction({...baseGuide,order,exactChannel:true,billingReady:false,canRepair:true}).kind,'billing');
+ assert.equal(setupNextAction({...baseGuide,order,exactChannel:true,billingReady:true,canRepair:true}).kind,'repair');
+ assert.equal(setupNextAction({...baseGuide,order,exactChannel:true,billingReady:true,canActivate:true}).kind,'activate');
+ assert.equal(setupNextAction({...baseGuide,order,exactChannel:true,billingReady:true,canActivate:true,live:true}).kind,'test-call');
+ assert.equal(setupNextAction({...baseGuide,order,exactChannel:true,billingReady:true,canActivate:true,live:true,callVerified:true}).kind,'review-calls');
+ assert.equal(setupNextAction({...baseGuide,canAdmin:false}).kind,'admin');
+});

@@ -26,6 +26,7 @@ export async function requestAttachmentRescan(input: {
       UPDATE shared_attachments SET scan_status = 'pending', version = version + 1, updated_at = NOW()
       WHERE id = ${input.attachmentId} AND tenant_id = ${input.tenantId}
         AND module_id = ${input.moduleId} AND deleted_at IS NULL
+        AND object_type <> ${permitWarrantyPrivateProofObjectType}
         AND scan_status IN ('unavailable', 'error')
       RETURNING id, version
     `);

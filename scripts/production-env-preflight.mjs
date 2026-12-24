@@ -259,7 +259,7 @@ function checkEmail(env, issues) {
   }
 }
 
-function checkCallCommand(env, issues) {
+function checkCallCommand(env, issues, warnings) {
   const contract = PRODUCTION_ENVIRONMENT_CONTRACT.callcommand;
   requirePresent(env, issues, 'callcommand', contract.required);
 
@@ -284,23 +284,35 @@ function checkCallCommand(env, issues) {
     }
   }
 
+  const keyPairPresent = env.TWILIO_API_KEY_SID !== undefined || env.TWILIO_API_KEY_SECRET !== undefined;
+  const keyPairValid = /^AC[0-9a-fA-F]{32}$/.test(env.TWILIO_ACCOUNT_SID ?? '')
+    && /^SK[0-9a-fA-F]{32}$/.test(env.TWILIO_API_KEY_SID ?? '')
+    && /^[A-Za-z0-9]{20,256}$/.test(env.TWILIO_API_KEY_SECRET ?? '');
   const envCredentials = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER']
-    .every((name) => isPresent(env, name));
+    .every((name) => isPresent(env, name))
+    && env.TWILIO_AUTH_TOKEN === env.TWILIO_AUTH_TOKEN.trim()
+    && (!keyPairPresent || (keyPairValid && env.TWILIO_AUTH_TOKEN !== env.TWILIO_API_KEY_SECRET));
   const connectorCredentials = isPresent(env, 'REPLIT_CONNECTORS_HOSTNAME')
     && (isPresent(env, 'REPL_IDENTITY') || isPresent(env, 'WEB_REPL_RENEWAL'));
-  if (!envCredentials && !connectorCredentials) {
-    addIssue(
-      issues,
-      'callcommand',
-      'TWILIO_CREDENTIALS',
-      'require the three TWILIO_* credential variables or a bound Replit Twilio connector',
-    );
+  if (keyPairPresent && !keyPairValid) {
+    addIssue(issues, 'callcommand', 'TWILIO_API_KEY_PAIR', 'requires a valid Account SID, API Key SID and nonblank paired secret; never falls back to the account token');
   }
-  if (envCredentials && !env.TWILIO_ACCOUNT_SID.startsWith('AC')) {
+  if (keyPairPresent && keyPairValid && !connectorCredentials
+    && (!isPresent(env, 'TWILIO_AUTH_TOKEN') || env.TWILIO_AUTH_TOKEN !== env.TWILIO_AUTH_TOKEN.trim()
+      || env.TWILIO_AUTH_TOKEN === env.TWILIO_API_KEY_SECRET)) {
+    addIssue(issues, 'callcommand', 'TWILIO_AUTH_TOKEN', 'API-key REST can support inventory and Verify; voice requires a separate primary signing token for the same account');
+  }
+  if (!envCredentials && !connectorCredentials) {
+    addIssue(issues, 'callcommand', 'TWILIO_CREDENTIALS', 'full voice requires the exact account, separate primary auth token, and E.164 sender or a verified connector with equivalent authority');
+  }
+  if (isPresent(env, 'TWILIO_ACCOUNT_SID') && !env.TWILIO_ACCOUNT_SID.startsWith('AC')) {
     addIssue(issues, 'callcommand', 'TWILIO_ACCOUNT_SID', 'must be a Twilio Account SID');
   }
-  if (envCredentials && !/^\+[1-9]\d{7,14}$/.test(env.TWILIO_FROM_NUMBER)) {
+  if (isPresent(env, 'TWILIO_FROM_NUMBER') && !/^\+[1-9]\d{7,14}$/.test(env.TWILIO_FROM_NUMBER)) {
     addIssue(issues, 'callcommand', 'TWILIO_FROM_NUMBER', 'must be an E.164 phone number');
+  }
+  if (connectorCredentials) {
+    warnings.push({ profile: 'callcommand', name: 'TWILIO_CONNECTOR', message: 'connector identity is configured, not verified; voice also requires the selected account signing token and sender' });
   }
 }
 
@@ -380,6 +392,16 @@ export function evaluateProductionEnvironment(env = process.env, profiles = ['co
   const issues = [];
   const warnings = [];
   for (const profile of normalizedProfiles) CHECKS[profile](env, issues, warnings);
+  // Full product profiles must not share the same configured platform sender.
+  // This is only a static conflict check; actual ownership requires an explicit
+  // provider read, and the connector may select a different sender at runtime.
+  const callSender = env.TWILIO_FROM_NUMBER?.trim();
+  const outSender = env.TWILIO_PHONE_NUMBER?.trim();
+  if (callSender && callSender === outSender) {
+    for (const profile of normalizedProfiles.filter(profile => profile === 'callcommand' || profile === 'outcall')) {
+      addIssue(issues, profile, 'TWILIO_SENDER_CONFLICT', 'CallCommand and OutCall require distinct provider-owned senders; review both configured numbers');
+    }
+  }
   const results = normalizedProfiles.map((profile) => ({
     profile,
     ok: !issues.some((issue) => issue.profile === profile),

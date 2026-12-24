@@ -171,6 +171,32 @@ test.describe('Phase 49 TorqueShed route application', () => {
     await page.reload();
     await expect(detailCover).toBeChecked();
     await expect(profile.getByRole('radio', { name: 'Redline' })).toBeChecked();
+    const covers = [
+      ['Classic Muscle', 'torqueshed-classic-muscle-cover.webp'],
+      ['Trail Built', 'torqueshed-trail-built-cover.webp'],
+      ['Track Day', 'torqueshed-track-day-cover.webp'],
+    ] as const;
+    for (const [label, file] of covers) {
+      await profile.getByRole('radio', { name: label, exact: true }).check();
+      await expect(profile.getByTestId('torqueshed-profile-cover')).toHaveCSS('background-image', new RegExp(file.replace('.', '\\.')));
+      expect(await page.evaluate(async name => {
+        const image = new Image();
+        image.src = `/app-brand/${name}`;
+        await image.decode();
+        return image.naturalWidth > 0;
+      }, file)).toBe(true);
+    }
+    await profile.getByRole('radio', { name: 'Track Green' }).check();
+    await page.reload();
+    await expect(profile.getByRole('radio', { name: 'Track Day', exact: true })).toBeChecked();
+    await expect(profile.getByRole('radio', { name: 'Track Green' })).toBeChecked();
+    await profile.getByRole('button', { name: 'Reset garage appearance' }).click();
+    await expect(workshopCover).toBeChecked();
+    await expect(profile.getByRole('radio', { name: 'Apex' })).toBeChecked();
+    await page.reload();
+    await expect(workshopCover).toBeChecked();
+    await expect(profile.getByRole('radio', { name: 'Apex' })).toBeChecked();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 1440, height: 1000 });
 
     await page.goto(`${WEB}/maintenance`);

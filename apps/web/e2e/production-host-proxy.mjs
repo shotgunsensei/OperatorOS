@@ -100,6 +100,15 @@ server.on('clientError', (_error, socket) => {
 });
 
 server.on('upgrade', (req, socket, head) => {
+  // A browser can cancel an upgraded connection when closing a context. A
+  // socket reset belongs to that connection, not the shared exact-host proxy.
+  let upgradedSocket;
+  const closePeer = () => {
+    upgradedSocket?.destroy();
+    if (!socket.destroyed) socket.destroy();
+  };
+  socket.on('error', closePeer);
+  socket.once('close', () => upgradedSocket?.destroy());
   const publicHost = req.headers.host || 'operatoros.net';
   const headers = {
     ...req.headers,
@@ -118,6 +127,10 @@ server.on('upgrade', (req, socket, head) => {
   });
 
   upstream.on('upgrade', (upstreamResponse, upstreamSocket, upstreamHead) => {
+    upgradedSocket = upstreamSocket;
+    upstreamSocket.on('error', closePeer);
+    upstreamSocket.once('close', () => { if (!socket.destroyed) socket.destroy(); });
+    if (socket.destroyed) { upstreamSocket.destroy(); return; }
     const responseHeaders = Object.entries(upstreamResponse.headers).flatMap(([name, value]) => {
       if (value == null) return [];
       return Array.isArray(value) ? value.map((item) => `${name}: ${item}`) : [`${name}: ${value}`];

@@ -1,5 +1,6 @@
 'use client';
 
+import {PetOwnerReportRelease} from './PetOwnerReports';
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
@@ -19,6 +20,7 @@ import {exactBookedVisit,confirmsPetVisitTransition} from './pet-visit-transitio
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
+import {PetOwnerTimingDesk} from './PetOwnerTiming';
 import { PetDispatchFromVisit, PetVisitDispatch, type PetDispatchHandle } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
@@ -898,6 +900,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 </article>;
               })}
             </details>}
+            {store.canManage&&canWrite&&household&&<PetOwnerReportRelease key={tenantId+':'+household.id+':'+pet.id} tenantId={tenantId} household={household} pet={pet} visits={petHistory} ready={exportReady}/>}
             {petHistory.some(row=>row.status==='completed'&&row.data.careRecordedAt)&&<details><summary>Internal care checklist history</summary>
               {petHistory.filter(row=>row.status==='completed'&&row.data.careRecordedAt).map(row=><article key={row.id} aria-label={'Care checklist from '+s(row,'date')} style={css.day}>
                 <strong>{s(row,'date')} · {row.title} · {s(row,'staff')}</strong>
@@ -927,6 +930,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
         store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
         target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
+      {store.canManage&&canWrite&&<PetOwnerTimingDesk key={'owner-timing:'+tenantId} tenantId={tenantId} records={store.records} ready={Boolean(user&&ready&&!store.refreshRequired&&!store.error)} reload={store.reload}/>}
       <PetStaffRequestIntake key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
       <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}
         onReviewIncident={target=>dispatchDesk.current?.reviewCoverageIncident(target)??false}/>

@@ -1,5 +1,6 @@
 import { test, expect, type APIRequestContext, type BrowserContext, type Page, type Request } from '@playwright/test';
 import { Client } from 'pg';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -120,7 +121,13 @@ async function registerAndSeed(
 ): Promise<SeededIdentity> {
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const email = `sso-v1-${suffix}@example.com`;
-  const registrationIp = `10.78.0.${10 + (registrationSequence++ % 200)}`;
+  // Worker restarts reuse module state but must never reuse the previous
+  // worker's synthetic registration IP within the same disposable database.
+  // Preserve the real production limiter; each fixture is a distinct client.
+  const worker = test.info().workerIndex;
+  const sequence = ++registrationSequence;
+  if (worker >= 256 || sequence >= 255) throw new Error('Synthetic SSO registration IP pool exhausted');
+  const registrationIp = `10.78.${worker}.${sequence}`;
   const response = await request.post(`${API}/v1/auth/register`, {
     headers: { ...PUBLIC_AUTH_HEADERS, 'x-forwarded-for': registrationIp },
     data: { email, password: PASSWORD, name: 'SSO V1 Browser Gate' },
@@ -2968,6 +2975,115 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await assertHostOnlySession(modulePage.context(), 'scriptops.operatoros.net');
     await assertNoBrowserCredentialStorage(modulePage);
     assertNoCredentialQuery(modulePage.url());
+  });
+
+
+  test('Ready AutomationPacks opens an approved script and restores its exact TechDeck runbook once', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    if (!pg) throw new Error('SSO v1 browser database client was not initialized');
+    const identity = await registerAndSeed(request,pg);
+    identities.push(identity);
+    const neighbor = await registerAndSeed(request,pg);
+    identities.push(neighbor);
+    const source = 'Write-Output "Synthetic catalog documentation only"';
+    const checksum = createHash('sha256').update(source).digest('hex');
+    const suffix = randomUUID().slice(0,8);
+    async function fixture(who:SeededIdentity,label:string,catalog:boolean,approved:boolean) {
+      const title = 'Synthetic '+label+' '+suffix;
+      const created = await pg!.query<{id:string}>(`INSERT INTO ninjamation_scripts
+        (tenant_id,created_by_user_id,owner_user_id,approved_by_user_id,name,description,language,category,source,risk_tier,status,current_version_number,
+         approved_at,source_repository,source_path,source_commit,source_content_sha256,sync_state)
+        VALUES ($1,$2::varchar(36),$2::varchar(36),CASE WHEN $3::boolean THEN $2::varchar(36) ELSE NULL::varchar(36) END,$4,'Synthetic fixture only','powershell','Inventory',$5,'low',
+          CASE WHEN $3::boolean THEN 'approved' ELSE 'draft' END,1,CASE WHEN $3::boolean THEN NOW() ELSE NULL END,$6,$7,$8,$9,'active') RETURNING id`,
+        [who.tenantId,who.userId,approved,title,catalog?'catalog_import':'manual',catalog?'shotgunsensei/AutomationPacks':null,
+         catalog?'fixtures/'+randomUUID()+'.ps1':null,catalog?'a'.repeat(40):null,catalog?checksum:null]);
+      const id = created.rows[0].id;
+      await pg!.query(`INSERT INTO ninjamation_script_versions (tenant_id,script_id,version_number,content,content_sha256,static_analysis,created_by_user_id,safety_status)
+        VALUES($1,$2,1,$3,$4,'{"analyzerVersion":"synthetic-catalog-proof","findings":[]}'::jsonb,$5,$6)`,[who.tenantId,id,source,checksum,who.userId,approved?'admin_reviewed':'review_required']);
+      return {id,title};
+    }
+    const ready=await fixture(identity,'Ready catalog',true,true);
+    const draft=await fixture(identity,'Draft catalog',true,false);
+    const manual=await fixture(identity,'Reviewed manual',false,true);
+    const other=await fixture(neighbor,'Neighbor catalog',true,true);
+    const libraryUrl='https://scriptops.operatoros.net/library';
+    async function verifyVisualHandoffGuide(module:string) {
+      const guide=page.getByTestId('module-page-guide');
+      await expect(guide).toHaveAttribute('data-module',module);
+      const visual=guide.getByTestId('scriptops-runbook-visual-guide');
+      await expect(visual.locator('img')).toHaveCount(0);
+      await guide.locator('summary').first().press('Enter');
+      await expect(visual).toBeVisible();
+      await visual.locator('summary').press('Enter');
+      await expect(visual.locator('img')).toHaveCount(4);
+      for(const image of await visual.locator('img').all()){
+        await image.scrollIntoViewIfNeeded();
+        await expect.poll(()=>image.evaluate(node=>{const img=node as HTMLImageElement;return img.complete&&img.naturalWidth>0;})).toBe(true);
+        await expect(image).toHaveAttribute('src',/^\/media\/operatoros\/workflows\/scriptops\//u);
+      }
+      await expect(visual).toContainText('Synthetic practice screenshots');
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+      await visual.locator('summary').press('Enter');
+      await guide.locator('summary').first().press('Enter');
+    }
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(libraryUrl);
+    await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+    await page.getByTestId('input-email').fill(identity.email);
+    await page.getByTestId('input-password').fill(PASSWORD);
+    await Promise.all([page.waitForURL(libraryUrl,{timeout:30_000}),page.getByTestId('button-login').click()]);
+    await assertHostOnlySession(page.context(),'scriptops.operatoros.net');
+    await verifyVisualHandoffGuide('ninjamation');
+    await expect(page.getByTestId('button-ninjamation-script-'+ready.id)).toBeVisible();
+    await page.getByTestId('input-ninjamation-search').fill('irrelevant-filter-that-hides-everything');
+    await page.getByTestId('input-ninjamation-search').press('Enter');
+    await expect(page.getByTestId('button-ninjamation-script-'+ready.id)).toHaveCount(0);
+    // A single direct action resets unrelated filters and selects only the current
+    // active reviewed AutomationPacks for the signed organization.
+    await page.getByRole('button',{name:'Browse ready AutomationPacks',exact:true}).click();
+    await expect(page.getByTestId('input-ninjamation-search')).toHaveValue('');
+    await expect(page.getByTestId('button-ninjamation-script-'+ready.id)).toBeVisible();
+    for(const script of [draft,manual,other]) await expect(page.getByTestId('button-ninjamation-script-'+script.id)).toHaveCount(0);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await page.getByTestId('button-ninjamation-script-'+ready.id).click();
+    const exactScriptUrl='https://scriptops.operatoros.net/scripts/'+ready.id;
+    await expect(page).toHaveURL(exactScriptUrl);
+    const handoff=page.getByTestId('scriptops-techdeck-handoff');
+    await handoff.getByRole('button',{name:'Review TechDeck package'}).click();
+    await handoff.getByTestId('scriptops-techdeck-handoff-confirmation').check();
+    await handoff.getByTestId('scriptops-techdeck-handoff-confirm').click();
+    const receipt=handoff.locator('a[href^="/modules/techdeck/runbooks/"]');
+    await expect(receipt).toHaveAttribute('href',/^\/modules\/techdeck\/runbooks\/[a-f0-9-]{36}$/i,{timeout:60_000});
+    const receiptPath=(await receipt.getAttribute('href'))!;
+    const runbookId=receiptPath.split('/').at(-1)!;
+    // Existing continuity UI deliberately requires an explicit fresh read
+    // after reload, rather than rendering a cached link as a current receipt.
+    let recoveryWrites=0;
+    const trackRecoveryWrites=(req:Request)=>{
+      if(req.method()==='POST'&&new URL(req.url()).pathname.includes('/data-fabric/workflows/'))recoveryWrites++;
+    };
+    page.on('request',trackRecoveryWrites);
+    await page.reload();
+    await expect(handoff.getByText('Previously submitted work is saved for this record.',{exact:false})).toBeVisible();
+    await expect(receipt).toHaveCount(0);
+    await handoff.getByRole('button',{name:'Check status',exact:true}).click();
+    await expect(receipt).toHaveAttribute('href',receiptPath,{timeout:30_000});
+    page.off('request',trackRecoveryWrites);
+    expect(recoveryWrites).toBe(0);
+    const docs=await pg.query<{id:string;status:string;content:string}>(`SELECT id,status,content FROM techdeck_documents WHERE tenant_id=$1 AND title=$2`,[identity.tenantId,ready.title]);
+    expect(docs.rows).toEqual([{id:runbookId,status:'draft',content:expect.stringContaining(checksum)}]);
+    await receipt.click();
+    await expect(page).toHaveURL('https://techdeck.operatoros.net/runbooks/'+runbookId,{timeout:30_000});
+    await assertHostOnlySession(page.context(),'techdeck.operatoros.net');
+    await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found','true');
+    await expect(page.getByTestId('techdeck-route-record-context')).toContainText(ready.title);
+    await page.setViewportSize({width:1440,height:950});
+    await verifyVisualHandoffGuide('techdeck');
+    await page.reload();
+    await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found','true');
+    await expect(page.getByTestId('techdeck-scriptops-guide')).toBeVisible();
+    const final=await pg.query<{count:string}>(`SELECT count(*)::text AS count FROM techdeck_documents WHERE tenant_id=$1 AND title=$2`,[identity.tenantId,ready.title]);
+    expect(final.rows[0].count).toBe('1');
   });
 
 });

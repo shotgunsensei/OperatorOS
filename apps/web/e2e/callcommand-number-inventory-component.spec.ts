@@ -237,10 +237,16 @@ test('390px guided setup retries only the selected order and gates activation on
   expect(continues).toBe(0);
   await wizard.getByRole('button',{name:'Continue saved setup'}).click();
   await expect.poll(()=>continues).toBe(1);
+  const action=wizard.getByTestId('callcommand-setup-next-action');
+  await expect(action).toHaveAttribute('data-state','repair');
+  const checks=wizard.locator('details').filter({hasText:'Connection checks'});
+  await expect(checks).toHaveJSProperty('open',false);
+  await checks.locator('summary').press('Enter');
   await expect(wizard.getByText('Exact answering workflow — Not verified')).toBeVisible();
   await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toHaveCount(0);
   connection='wrong-phone';
   await wizard.getByRole('button',{name:'Check progress'}).click();
+  await expect(action).toHaveAttribute('data-state','review');
   await expect(wizard.getByText('Matching phone number — Not verified')).toBeVisible();
   await expect(wizard.getByRole('button',{name:'Check and repair connection'})).toHaveCount(0);
   connection='ready';

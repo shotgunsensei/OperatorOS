@@ -195,6 +195,7 @@ try {
       'e2e/techdeck-resolution-documents.spec.ts',
       'e2e/parity-route-control.spec.ts',
       'e2e/tradeflowkit-first-outcome.spec.ts',
+      'e2e/module-messenger-handoff-exact-host.spec.ts',
       'e2e/twilio-compliance.spec.ts',
       'e2e/callcommand-guided-setup.spec.ts',
       'e2e/callcommand-number-inventory-component.spec.ts',
@@ -324,9 +325,9 @@ try {
       'e2e/food-offline-shell.spec.ts',
       'e2e/food-pickup-display-component.spec.ts',
     ];
-    // Keep retries for diagnostic evidence, but a first-attempt failure is
-    // not a clean release result even if Playwright recovers on retry.
-    if (suite === 'all') browserArgs.push('--fail-on-flaky-tests');
+    // The exact release gate requires first-attempt evidence. A diagnostic
+    // retry belongs in a focused follow-up, not the already-red full run.
+    if (suite === 'all') browserArgs.push('--retries=0', '--fail-on-flaky-tests');
     const focusedPattern = process.env.PARITY_BROWSER_GREP?.trim();
     if (focusedPattern) browserArgs.push('--grep', focusedPattern);
     const requireFullBrowserAudit = suite === 'all' && !focusedPattern;
@@ -392,7 +393,7 @@ try {
       { cwd: webRoot, env: { ...runtimeEnv, OPERATOROS_NATIVE_PROOF_GROUP: nativeProof.id } });
     exitCode = proof.status;
   }
-  if (suite === 'visual' || suite === 'all') {
+  if (suite === 'visual' || (suite === 'all' && exitCode === 0)) {
     const visualArgs = ['test', '--config', 'playwright.visual.config.ts'];
     // Explicit regeneration must capture current copy even when a small text
     // change falls below the normal full-page comparison tolerance.
@@ -416,7 +417,7 @@ try {
 }
 // Restart the exact runtime after the ordinary suite, but also use a fresh
 // database per native group: the real limiter is persisted, not in memory.
-if (suite === 'all' && !process.env.PARITY_BROWSER_GREP?.trim()) {
+if (suite === 'all' && exitCode === 0 && !process.env.PARITY_BROWSER_GREP?.trim()) {
   const proofCode = await runNativeProofs(browserEnv);
   if (exitCode === 0) exitCode = proofCode;
 }

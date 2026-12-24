@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
 import {preparePrivateRepairFile,privateFileStatusPath,readPrivateFileReceipt,privateFileListPath,readSavedPrivateRepairFiles,matchingSavedFiles,
-  type PrivateFileDraft,type PrivateFileReceipt,type PrivateFileSelection} from './construction-correction-private-file';
+  readSubmittedPrivateFileReceipt,type PrivateFileDraft,type PrivateFileReceipt,type PrivateFileSelection} from './construction-correction-private-file';
 
 type ScopedApi=<T>(path?:string,init?:RequestInit)=>Promise<T>;
 export type PrivateFileChoice={selected:boolean;clean?:PrivateFileSelection};
@@ -16,6 +16,9 @@ const scanText={pending:'Uploaded privately. Waiting for the file scan. Check sc
   unavailable:'The scanner could not run. This file cannot be submitted.',
   error:'The scan could not be confirmed. This file cannot be submitted.'};
 const failure='The exact private file could not be confirmed. Retry this file or remove it from this submission.';
+const receiptText=(file:PrivateFileReceipt)=>file.scanRetryAvailable
+  ?'The scanner could not finish. This saved file is blocked. Retry its safety check without uploading again.'
+  :scanText[file.scanStatus];
 
 export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,version,disabled,api,onChoice}:{
   tenantId:string;correctionId:string;version:number;disabled:boolean;api:ScopedApi;onChoice:(v:PrivateFileChoice)=>void;
@@ -78,7 +81,7 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
       if(!inScope(ctrl))return;
       const exact=readPrivateFileReceipt(result.file,{expectedVersion:version,sha256:saved.sha256,mimeType:saved.mimeType,sizeBytes:saved.sizeBytes},saved);
       if(!exact)throw new Error(failure);
-      setReceipt(exact);setSavedFiles(undefined);setMessage(scanText[exact.scanStatus]);
+      setReceipt(exact);setSavedFiles(undefined);setMessage(receiptText(exact));
       onChoice({selected:true,clean:exact.scanStatus==='clean'?{id:exact.id,attachmentVersion:exact.attachmentVersion,sha256:exact.sha256}:undefined});
     }catch{if(inScope(ctrl))setMessage(failure);}
     finally{if(inScope(ctrl))setBusy(false);}
@@ -115,7 +118,7 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
       // Once exact metadata confirms the stored copy, release both local
       // references to its encoded bytes. Scan refresh uses the receipt only.
       retainedDraft.current=undefined;setDraft(undefined);
-      setReceipt(exact);setSavedFiles(undefined);setMessage(scanText[exact.scanStatus]);
+      setReceipt(exact);setSavedFiles(undefined);setMessage(receiptText(exact));
       onChoice({selected:true,clean:exact.scanStatus==='clean'?
         {id:exact.id,attachmentVersion:exact.attachmentVersion,sha256:exact.sha256}:undefined});
     }catch{
@@ -138,6 +141,44 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
     }
     finally{if(inScope(ctrl))setBusy(false);}
   }
+  async function retrySafetyCheck(){
+    const prior=receipt;
+    if(disabled||busy||getActiveTenantId()!==tenantId||!prior?.scanRetryAvailable)return;
+    const ctrl=start();
+    const basis={expectedVersion:version,sha256:prior.sha256,mimeType:prior.mimeType,sizeBytes:prior.sizeBytes};
+    onChoice({selected:true});setMessage('Requesting a new safety check for the exact saved file…');
+    const applyReceipt=(exact:PrivateFileReceipt)=>{
+      setReceipt(exact);setSavedFiles(undefined);setMessage(receiptText(exact));
+      onChoice({selected:true,clean:exact.scanStatus==='clean'?
+        {id:exact.id,attachmentVersion:exact.attachmentVersion,sha256:exact.sha256}:undefined});
+    };
+    try{
+      const result=await api<{file:unknown}>(privateFileStatusPath(correctionId,prior,version,'retry-scan'),
+        {method:'POST',signal:ctrl.signal,body:JSON.stringify({attachmentVersion:prior.attachmentVersion})});
+      if(!inScope(ctrl))return;
+      const exact=readPrivateFileReceipt(result.file,basis,prior);
+      if(!exact||exact.attachmentVersion!==prior.attachmentVersion+1||exact.scanStatus!=='pending'||exact.scanRetryAvailable)
+        throw new Error(failure);
+      applyReceipt(exact);
+    }catch{
+      if(!inScope(ctrl))return;
+      // A lost retry response must never cause a second POST. Recover the
+      // current exact metadata once; require authoritative newer evidence
+      // before describing a new safety check as queued or complete.
+      try{
+        const result=await api<{file:unknown}>(privateFileStatusPath(correctionId,prior,version,'status'),{signal:ctrl.signal});
+        if(!inScope(ctrl))return;
+        const exact=readPrivateFileReceipt(result.file,basis,prior);
+        if(exact){
+          applyReceipt(exact);
+          if(exact.attachmentVersion===prior.attachmentVersion)
+            setMessage('The retry could not be confirmed. Check the saved scan or retry after the safety service is restored.');
+          return;
+        }
+      }catch{/* Keep the exact receipt; no mutation was confirmed. */}
+      if(inScope(ctrl))setMessage('The safety check retry could not be confirmed. Check the saved scan before trying again.');
+    }finally{if(inScope(ctrl))setBusy(false);}
+  }
   return <section aria-label="Private repair file" style={{display:'grid',gap:space.xs,minWidth:0}}>
     <strong>Attach a private repair file (optional)</strong>
     <small>One PDF, PNG or JPEG, up to 2 MiB. You choose when to upload it. Only a file that passes the scan can be submitted.</small>
@@ -148,33 +189,121 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
     {message&&<p role="status">{message}</p>}
     <button type="button" style={button} disabled={disabled||busy} onClick={()=>void loadSaved()}>Find my saved private files</button>
     {savedFiles?.map(file=><div key={file.id} style={{display:'grid',gap:space.xs,minWidth:0,border:'1px solid currentColor',padding:space.xs,borderRadius:8}}>
-      <small>{file.mimeType} · {file.sizeBytes} bytes · SHA-256 {file.sha256.slice(0,12)}… · {file.scanStatus}</small>
+      <small>{file.mimeType} · {file.sizeBytes} bytes · SHA-256 {file.sha256.slice(0,12)}… · {file.scanRetryAvailable?'Scan retry available':file.scanStatus}</small>
       <button type="button" style={button} disabled={disabled||busy} onClick={()=>void restore(file)}>Use saved file {file.id.slice(-8)}</button>
     </div>)}
     {uploadAttempted&&<small>If the upload reached the server, continuing without the file does not delete the stored copy.</small>}
     <div style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
       {draft&&!receipt&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>void action(false)}>Upload selected file privately</button>}
       {receipt&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>void action(true)}>Check scan status</button>}
+      {receipt?.scanRetryAvailable&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>void retrySafetyCheck()}>Retry saved file scan</button>}
       {message&&<button type="button" style={button} disabled={disabled} onClick={clear}>Continue without a file</button>}
     </div>
   </section>;
 }
 
 const filenames:Record<string,string>={'application/pdf':'inspection-proof.pdf','image/png':'inspection-proof.png','image/jpeg':'inspection-proof.jpg'};
+type ReviewedFile={scope:string;receipt:PrivateFileReceipt;url?:string};
 export function ConstructionPrivateCorrectionDownload({tenantId,projectId,correctionId,version,file,disabled}:{
   tenantId:string;projectId:string;correctionId:string;version:number;file:PrivateFileSelection;disabled:boolean;
 }){
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
+  const [reviewed,setReviewed]=useState<ReviewedFile>();
   const operation=useRef<AbortController>();
-  useEffect(()=>()=>operation.current?.abort(),[tenantId,projectId,correctionId,version,file.id,file.sha256,file.attachmentVersion]);
+  const previewUrl=useRef<string>();
+  const reviewTimer=useRef<ReturnType<typeof setTimeout>>();
+  const scope=[tenantId,projectId,correctionId,version,file.id,file.sha256,file.attachmentVersion].join(':');
+  function revokePreview(){
+    if(reviewTimer.current){clearTimeout(reviewTimer.current);reviewTimer.current=undefined;}
+    if(previewUrl.current){URL.revokeObjectURL(previewUrl.current);previewUrl.current=undefined;}
+  }
+  function clearReview(){
+    operation.current?.abort();operation.current=undefined;
+    revokePreview();setReviewed(undefined);setBusy(false);setMessage('');
+  }
+  useEffect(()=>{
+    // A preview is an attended, short-lived review of the exact current pin.
+    // Scope changes, return/reassignment/working state, a hidden tab or an
+    // offline transition all withdraw the local view. Never keep a fallback.
+    clearReview();
+    const hide=()=>{if(document.hidden)clearReview();};
+    const storage=()=>{if(getActiveTenantId()!==tenantId)clearReview();};
+    window.addEventListener('offline',clearReview);
+    window.addEventListener('pagehide',clearReview);
+    window.addEventListener('storage',storage);
+    document.addEventListener('visibilitychange',hide);
+    return ()=>{
+      operation.current?.abort();operation.current=undefined;revokePreview();
+      window.removeEventListener('offline',clearReview);
+      window.removeEventListener('pagehide',clearReview);
+      window.removeEventListener('storage',storage);
+      document.removeEventListener('visibilitychange',hide);
+    };
+  },[scope,disabled]);
+  const endpoint=(mode:'status'|'download')=>'/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspection-corrections'+
+    privateFileStatusPath(correctionId,file,version,mode);
+  function expireReview(){
+    reviewTimer.current=setTimeout(()=>{clearReview();setMessage('Private review expired. Review again to confirm current access.');},60_000);
+  }
+  async function review(){
+    if(busy||disabled||getActiveTenantId()!==tenantId||document.hidden)return;
+    if(navigator.onLine===false){clearReview();setMessage('Reconnect before reviewing the current private proof.');return;}
+    revokePreview();setReviewed(undefined);
+    const ctrl=new AbortController();operation.current=ctrl;setBusy(true);setMessage('Checking the exact submitted file…');
+    const active=()=>operation.current===ctrl&&!ctrl.signal.aborted&&getActiveTenantId()===tenantId&&navigator.onLine!==false&&!document.hidden;
+    const read=async(mode:'status'|'download')=>{
+      const path=endpoint(mode);
+      const res=await fetch(path,{credentials:'include',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
+        signal:ctrl.signal,headers:{'X-Tenant-Id':tenantId}});
+      if(!active()||!res.ok||res.redirected||res.url!==new URL(path,location.origin).href||
+        !/\bno-store\b/i.test(res.headers.get('cache-control')??''))throw new Error(failure);
+      return res;
+    };
+    const exactReceipt=async()=>{
+      const res=await read('status');
+      if(!/^application\/json(?:;|$)/i.test(res.headers.get('content-type')??''))throw new Error(failure);
+      const receipt=readSubmittedPrivateFileReceipt(await res.json(),file,version);
+      if(!active()||!receipt)throw new Error(failure);
+      return receipt;
+    };
+    try{
+      const receipt=await exactReceipt();
+      if(receipt.mimeType==='application/pdf'){
+        // No PDF iframe or active PDF content. Download remains explicit.
+        setReviewed({scope,receipt});expireReview();
+        setMessage('Exact PDF receipt verified. Use the download button to review the document.');
+        return;
+      }
+      const res=await read('download');
+      if(res.headers.get('content-type')?.split(';')[0]!==receipt.mimeType||
+        res.headers.get('x-content-type-options')?.toLowerCase()!=='nosniff')throw new Error(failure);
+      const blob=await res.blob();
+      if(!active()||blob.size!==receipt.sizeBytes||blob.size<1||blob.size>2*1024*1024)throw new Error(failure);
+      const scratch=new Uint8Array(await blob.arrayBuffer());
+      let digest:string;
+      try{digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',scratch)),b=>b.toString(16).padStart(2,'0')).join('');}
+      finally{scratch.fill(0);}
+      if(!active()||digest!==receipt.sha256)throw new Error(failure);
+      // A return, reassignment, changed source, policy withdrawal or expiry
+      // during transfer must deny the subsequent exact review. No old bytes
+      // are promoted merely because their hash matches an earlier receipt.
+      const current=await exactReceipt();
+      if(!active()||current.mimeType!==receipt.mimeType||current.sizeBytes!==receipt.sizeBytes)throw new Error(failure);
+      const url=URL.createObjectURL(blob);
+      if(!active()){URL.revokeObjectURL(url);return;}
+      previewUrl.current=url;setReviewed({scope,receipt:current,url});expireReview();
+      setMessage('Verified private image. This attended review expires after one minute.');
+    }catch{if(active()){revokePreview();setReviewed(undefined);setMessage('The current file could not be verified. Refresh the correction before trying again.');}}
+    finally{if(active())setBusy(false);}
+  }
   async function download(){
     if(busy||disabled||getActiveTenantId()!==tenantId)return;
+    revokePreview();setReviewed(undefined);
     const ctrl=new AbortController();operation.current=ctrl;setBusy(true);setMessage('');
     const active=()=>operation.current===ctrl&&!ctrl.signal.aborted&&getActiveTenantId()===tenantId;
     try{
-      const res=await fetch('/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspection-corrections'+
-        privateFileStatusPath(correctionId,file,version,'download'),{credentials:'include',cache:'no-store',signal:ctrl.signal,
+      const res=await fetch(endpoint('download'),{credentials:'include',cache:'no-store',signal:ctrl.signal,
           headers:{'X-Tenant-Id':tenantId}});
       const type=res.headers.get('content-type')?.split(';')[0]??'';
       if(!active()||!res.ok||!Object.hasOwn(filenames,type))throw new Error(failure);
@@ -190,7 +319,18 @@ export function ConstructionPrivateCorrectionDownload({tenantId,projectId,correc
     }catch{if(active())setMessage('The current file could not be verified. Refresh the correction before trying again.');}
     finally{if(active())setBusy(false);}
   }
-  return <div><button type="button" style={button} disabled={busy||disabled} onClick={()=>void download()}>Download submitted private proof</button>
+  const visible=!disabled&&reviewed?.scope===scope?reviewed:undefined;
+  return <div style={{display:'grid',gap:space.xs,minWidth:0}}>
+    <div style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
+      <button type="button" style={button} disabled={busy||disabled} onClick={()=>void review()}>Review submitted private proof</button>
+      <button type="button" style={button} disabled={busy||disabled} onClick={()=>void download()}>Download submitted private proof</button>
+    </div>
     {message&&<p role="status">{message}</p>}
+    {visible&&<section aria-label="Verified private proof review" style={{display:'grid',gap:space.xs,minWidth:0}}>
+      <small>{visible.receipt.mimeType} · {visible.receipt.sizeBytes} bytes · SHA-256 {visible.receipt.sha256.slice(0,12)}…</small>
+      {visible.url&&<img src={visible.url} alt="Verified submitted private repair image" style={{display:'block',width:'100%',maxWidth:720,maxHeight:'min(65vh, 640px)',objectFit:'contain'}}
+        onError={()=>{clearReview();setMessage('The verified bytes could not be displayed as an image. Refresh the correction before trying again.');}}/>}
+      <button type="button" style={button} onClick={clearReview}>Close private proof review</button>
+    </section>}
   </div>;
 }

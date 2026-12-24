@@ -1098,11 +1098,21 @@ async function ninjamationToTechDeck(context: FabricDeliveryContext): Promise<Fa
   const found = await context.executor.execute(sql`
     SELECT s.*,v.id AS script_version_id,v.version_number,v.content,v.content_sha256,v.static_analysis
     FROM ninjamation_scripts s JOIN ninjamation_script_versions v ON v.tenant_id=s.tenant_id AND v.script_id=s.id AND v.version_number=s.current_version_number
-    WHERE s.tenant_id=${context.tenantId} AND s.id=${context.aggregateId} AND s.status='approved' AND s.deleted_at IS NULL LIMIT 1
+    WHERE s.tenant_id=${context.tenantId} AND s.id=${context.aggregateId} AND s.status='approved'
+      AND s.sync_state='active' AND s.deleted_at IS NULL LIMIT 1 FOR SHARE OF s,v
   `);
   const script = found.rows[0] as Row | undefined;
   if (!script) fabricError('FABRIC_SOURCE_NOT_APPROVED', 'Script Ops script must be approved and active');
   assertExpectedSourceVersion(context, script.version_number, 'The Script Ops version');
+  // The checksum evidence must describe the actual immutable reviewed bytes,
+  // not a stale or corrupt database digest. Do not create any runbook or
+  // evidence when the exact active approval cannot be established.
+  const sourceContent = script.content;
+  const sourceChecksum = script.content_sha256;
+  if (typeof sourceContent !== 'string' || typeof sourceChecksum !== 'string'
+    || !/^[a-f0-9]{64}$/.test(sourceChecksum) || digest(sourceContent) !== sourceChecksum) {
+    fabricError('FABRIC_SOURCE_INTEGRITY_FAILED', 'Stored script integrity check failed; no runbook was created.');
+  }
   const slug = `ninjamation-${String(script.id).slice(0,8)}-${context.eventId.slice(0,8)}`;
   const content = [
     `# ${script.name}`,
@@ -1115,7 +1125,7 @@ async function ninjamationToTechDeck(context: FabricDeliveryContext): Promise<Fa
     `SHA-256: ${script.content_sha256}`,
     '',
     '```',
-    String(script.content),
+    sourceContent,
     '```',
   ].join('\n');
   const document = await context.executor.execute(sql`

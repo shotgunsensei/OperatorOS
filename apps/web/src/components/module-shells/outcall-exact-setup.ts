@@ -46,3 +46,23 @@ export function exactOutCallScheduleReceipt(basis:OutCallScheduleScope,request:O
   ['scheduled','processing','completed','failed','canceled'].includes(String(call.status))&&finiteDate(call.scheduledAt)&&
   (!request.runAt||(finiteDate(request.runAt)&&Date.parse(call.scheduledAt)===Date.parse(request.runAt)));
 }
+
+// Time selections are drafts only. A quick pick stores the exact instant even
+// when daylight saving produces the same local clock value twice.
+export function callbackLocalMinute(date:Date):string{
+ const pad=(n:number)=>String(n).padStart(2,'0');
+ return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+export function callbackQuickMinute(minutes:number,now=Date.now()):{local:string;iso:string}{
+ const date=new Date(Math.ceil((now+minutes*60000)/60000)*60000);
+ return {local:callbackLocalMinute(date),iso:date.toISOString()};
+}
+export type CallbackTimeDraft={kind:'immediate'}|{kind:'scheduled';iso:string}|{kind:'invalid'};
+export function callbackTimeDraft(local:string,quickIso:string|null,now=Date.now()):CallbackTimeDraft{
+ if(local==='')return quickIso?{kind:'invalid'}:{kind:'immediate'};
+ if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local))return {kind:'invalid'};
+ const date=new Date(quickIso??local);
+ const ms=date.getTime();
+ if(!Number.isFinite(ms)||callbackLocalMinute(date)!==local||ms<=now||ms>now+31*86400000)return {kind:'invalid'};
+ return {kind:'scheduled',iso:date.toISOString()};
+}
