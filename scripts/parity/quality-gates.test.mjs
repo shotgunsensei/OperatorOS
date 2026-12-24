@@ -431,10 +431,19 @@ test('six industry workflow databases remain required by the release gate', () =
   assert.match(runner, /requiredTestExitCode\(result.status, summary\)/u);
 });
 
-test('the full release primary browser suite fails if a retry masks a failure', () => {
+test('the full release primary browser suite requires first-attempt passes and no retries', () => {
   const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts', 'parity', 'run-browser-tests.mjs'), 'utf8');
   const ordinary = runner.split("if (suite === 'e2e' || suite === 'all') {")[1]?.split('const browserResult =')[0];
-  assert.match(ordinary ?? '', /suite === 'all'\) browserArgs\.push\('--fail-on-flaky-tests'\)/u);
+  assert.match(ordinary ?? '', /suite === 'all'\) browserArgs\.push\('--retries=0', '--fail-on-flaky-tests'\)/u);
+  assert.match(runner, /audit\.primary\.firstPass !== selected/u);
+});
+
+test('a failed primary or receipt release lane does not start later browser lanes', () => {
+  const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts', 'parity', 'run-browser-tests.mjs'), 'utf8');
+  assert.match(runner, /suite === 'visual' \|\| \(suite === 'all' && exitCode === 0\)/u);
+  assert.match(runner, /if \(suite === 'all' && exitCode === 0 && !process\.env\.PARITY_BROWSER_GREP\?\.trim\(\)\)/u);
+  assert.match(runner, /if \(exitCode === 0\) exitCode = visualResult\.status/u);
+  assert.match(runner, /if \(exitCode === 0\) exitCode = proofCode/u);
 });
 
 test('primary hosted release runs the Pet invoice adjustment and eligibility component scenarios', () => {
