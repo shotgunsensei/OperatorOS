@@ -80,13 +80,21 @@ test('signed declined repair receipt, independent manager review and linked foll
     assert.equal(reopenedView.canResolve,false);assert.equal(reopenedView.canReopen,true);
     const scheduled=status(await call('PATCH',records+'/'+claim.id,{expectedVersion:claim.version,status:'scheduled'}),200);
     assert.equal((await call('PATCH',records+'/'+claim.id,{expectedVersion:scheduled.version,status:'resolved',data:{resolution:'Incorrect closure'}})).statusCode,409);
-    const followUp=status(await call('POST',url+'/reopen',{requestId:randomUUID(),expectedVersion:saved.version,reason:'Review remaining leak',assigneeId:technician.id,startsAt:offset(24),endsAt:offset(25),workNote:'Follow-up'}),201).visit;
+    const followUp=status(await call('POST',url+'/reopen',{requestId:randomUUID(),expectedVersion:saved.version,reason:'Review remaining leak',assigneeId:technician.id,startsAt:offset(-0.25),endsAt:offset(0.75),workNote:'Follow-up'}),201).visit;
     const history=status(await call('GET',path),200).visits;
     assert.equal(followUp.data.reopensVisitId,saved.id);assert.equal(followUp.data.declineReference,undefined);
     const old=history.find((r:Row)=>r.id===saved.id);assert.equal(old.data.declineReference,command.ackReference);assert.equal(old.data.successorId,followUp.id);
     assert.equal((await call('PATCH',url,command,reviewer)).statusCode,409);
     assert.equal((await call('PATCH',records+'/'+claim.id,{expectedVersion:scheduled.version,status:'resolved',data:{resolution:'Still not accepted'}})).statusCode,409);
 
+    const successorUrl=path+'/'+followUp.id;
+    const followArrival=status(await call('PATCH',successorUrl,{action:'arrive',expectedVersion:followUp.version},technician),200).visit;
+    const followProof=status(await call('PATCH',successorUrl,{action:'submit_proof',expectedVersion:followArrival.version,repairSummary:'Corrected remaining seal',proofReference:'REPAIR-FOLLOWUP'},technician),200).visit;
+    const followAcceptance=status(await call('PATCH',successorUrl,{action:'accept',expectedVersion:followProof.version,ackDate:today,ackReference:'ACCEPTED-FOLLOWUP'},reviewer),200).visit;
+    const acceptedClosure=status(await call('POST',successorUrl+'/resolve-callback',{requestId:randomUUID(),expectedClaimVersion:scheduled.version,expectedVisitVersion:followAcceptance.version}),201).receipt;
+    assert.equal(acceptedClosure.visitId,followUp.id);
+    const resolved=(await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,claim.id)))[0];
+    assert.equal(resolved.status,'resolved');
     const second=await proofFixture('Phone callback',-1);
     const changed={...second.command,expectedClaimVersion:second.claim.version+1};
     assert.equal((await call('PATCH',second.url,changed,reviewer)).statusCode,409);

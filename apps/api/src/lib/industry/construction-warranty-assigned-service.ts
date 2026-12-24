@@ -15,7 +15,7 @@ type Reopen={id:string;expectedVersion:number;reason:string;replaceUnstarted?:{e
 export const handbackReasons=['access_unavailable','parts_required','unsafe_to_continue','outside_assigned_scope','scheduled_window_missed'] as const;
 type HandbackReason=typeof handbackReasons[number];
 type Update={action:'hand_back';expectedVersion:number;reasonCode:HandbackReason;detail:string}|{action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
-  {action:'accept';expectedVersion:number;ackReference:string;ackDate:string};
+  {action:'accept';expectedVersion:number;ackReference:string;ackDate:string}|{action:'decline';expectedVersion:number;expectedClaimVersion:number;ackReference:string;ackDate:string;declineReason:string};
 export class WarrantyServiceError extends Error{
   constructor(readonly status:403|404|409,message:string){super(message);}
 }
@@ -53,10 +53,11 @@ function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistor
     canSubmit:row.status==='arrived'&&row.data.assigneeId===s.actorId,
     canResolve:row.status==='accepted'&&s.manager&&row.data.assigneeId!==s.actorId,
     canAccept:row.status==='proof_submitted'&&s.manager&&row.data.assigneeId!==s.actorId,
+    canDecline:row.status==='proof_submitted'&&s.manager&&row.data.assigneeId!==s.actorId,
     holdReview:holdReview??null,holdHistory,canReviewHold,canAmendHold:canReviewHold&&(!held||holdActor===s.actorId),
     canReleaseHold:canReviewHold&&held&&!!holdActor&&holdActor!==s.actorId,
     canReplaceUnstarted:s.manager&&row.data.assigneeId!==s.actorId&&unstarted(row),
-    canReopen:['proof_submitted','accepted','handed_back'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId&&holdReview?.action!=='hold'};
+    canReopen:['proof_submitted','accepted','handed_back','declined'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId&&holdReview?.action!=='hold'};
 }
 async function claim(tx:Tx,s:Scope){
   const [job]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
@@ -111,8 +112,8 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
       !['reported','scheduled'].includes(source.status)||!unstarted(prior)||prior.data.assigneeId!==replacement.expectedAssigneeId||
       prior.data.assigneeId===c.assigneeId||Date.parse(c.startsAt)<Date.now()))
       throw blocked('Review the current open callback, exact unstarted visit and a different technician with a future window.');
-    if(!replacement&&reopen&&prior&&(prior.version!==reopen.expectedVersion||!['proof_submitted','accepted','handed_back'].includes(prior.status)))
-      throw blocked('Only the current handed-back visit or submitted or accepted service proof can receive a follow-up.');
+    if(!replacement&&reopen&&prior&&(prior.version!==reopen.expectedVersion||!['proof_submitted','accepted','handed_back','declined'].includes(prior.status)))
+      throw blocked('Only the current handed-back visit or submitted, declined or accepted service proof can receive a follow-up.');
     if(prior){
       const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
         .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
@@ -156,11 +157,20 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
   });
 }
 export async function updateWarrantyService(s:Scope,id:string,c:Update){
-  if(c.action==='accept'&&!s.manager)throw new WarrantyServiceError(403,'An independent manager records service acceptance.');
+  if((c.action==='accept'||c.action==='decline')&&!s.manager)throw new WarrantyServiceError(403,'An independent manager records the external service response.');
   return db.transaction(async tx=>{
     await lock(tx,s);
-    await claim(tx,s);
+    const source=await claim(tx,s);
     const row=await visit(tx,s,id);
+    if(c.action==='decline'){
+      if(!['reported','scheduled'].includes(source.status)||source.version!==c.expectedClaimVersion)
+        throw blocked('The open callback changed. Reload before recording the homeowner response.');
+      const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+      if(latest?.id!==row.id)throw blocked('Review the latest exact service visit.');
+      if(row.status==='declined'&&row.data.declinedBy===s.actorId&&row.data.declineFromVersion===c.expectedVersion&&
+        row.data.declineClaimVersion===c.expectedClaimVersion&&row.data.declineReference===c.ackReference&&row.data.declineDate===c.ackDate&&row.data.declineReason===c.declineReason)
+        return view(row,s);
+    }
     if(c.action==='hand_back'&&row.status==='handed_back'&&row.data.assigneeId===s.actorId&&row.data.handbackBy===s.actorId&&
       row.data.handbackFromVersion===c.expectedVersion&&row.data.handbackReasonCode===c.reasonCode&&row.data.handbackDetail===c.detail)
       return view(row,s);
@@ -190,12 +200,18 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
       Object.assign(data,{repairSummary:c.repairSummary,proofReference:c.proofReference,proofSubmittedBy:s.actorId,proofSubmittedAt:time.toISOString()});
     }else{
       if(row.status!=='proof_submitted'||!data.proofReference||!data.proofSubmittedAt)throw blocked('The technician must submit service proof before acceptance.');
-      if(data.assigneeId===s.actorId||data.proofSubmittedBy===s.actorId)throw blocked('A manager other than the technician must accept this repair.');
+      if(data.assigneeId===s.actorId||data.proofSubmittedBy===s.actorId)throw blocked('A manager other than the technician must record this homeowner response.');
       if(c.ackDate<String(data.proofSubmittedAt).slice(0,10)||c.ackDate>time.toISOString().slice(0,10))
         throw blocked('The recorded acknowledgment date must be between the proof date and today.');
-      Object.assign(data,{ackReference:c.ackReference,ackDate:c.ackDate,acceptedBy:s.actorId,acceptedAt:time.toISOString()});
+      if(c.action==='decline'){
+        if(data.proofSubmittedBy!==data.assigneeId||data.arrivedBy!==data.assigneeId||!data.arrivedAt||!data.repairSummary||
+          data.acceptedBy!=null||data.acceptedAt!=null||data.ackReference!=null||data.ackDate!=null||data.declinedBy!=null)
+          throw blocked('Review the exact original technician repair proof before recording a decline.');
+        Object.assign(data,{declineReference:c.ackReference,declineDate:c.ackDate,declineReason:c.declineReason,
+          declinedBy:s.actorId,declinedAt:time.toISOString(),declineFromVersion:row.version,declineClaimVersion:source.version});
+      }else Object.assign(data,{ackReference:c.ackReference,ackDate:c.ackDate,acceptedBy:s.actorId,acceptedAt:time.toISOString()});
     }
-    const status=c.action==='arrive'?'arrived':c.action==='submit_proof'?'proof_submitted':c.action==='hand_back'?'handed_back':'accepted';
+    const status=c.action==='arrive'?'arrived':c.action==='submit_proof'?'proof_submitted':c.action==='hand_back'?'handed_back':c.action==='decline'?'declined':'accepted';
     if(!activeStates.includes(row.status))throw blocked('Closed service proof cannot be rewritten.');
     const [updated]=await tx.update(items).set({data,status,version:row.version+1,updatedAt:time})
       .where(and(visitScope(s),eq(items.id,id),eq(items.version,row.version))).returning();
