@@ -21,7 +21,7 @@ import {registerConstructionPunchRoutes} from './construction-punch-list-routes.
 import {registerConstructionIntakeRoutes} from './construction-job-intake-routes.js';
 import {registerConstructionCorrectionRoutes} from './construction-correction-routes.js';
 
-import { registerConstructionHomeownerScheduleStage } from './construction-homeowner-schedule-stage-routes.js';
+import { registerConstructionHomeownerScheduleStage, registerConstructionHomeownerPortal } from './construction-homeowner-schedule-stage-routes.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/closeout-packets';
 const projectPath=z.object({projectId:z.string().uuid()}).strict();
@@ -44,6 +44,7 @@ function scope(request:FastifyRequest,projectId:string) {
 /** Mount only with the existing industry effective-manager resolver. */
 export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   registerConstructionHomeownerScheduleStage(app,hasManagerAccess);
+  registerConstructionHomeownerPortal(app,hasManagerAccess);
   registerConstructionCorrectionRoutes(app,hasManagerAccess);
   registerConstructionIntakeRoutes(app,hasManagerAccess);
   registerConstructionPunchRoutes(app,hasManagerAccess);

@@ -1,0 +1,181 @@
+import {expect,test,type Page} from '@playwright/test';
+import {signInToExactAppRoot} from './exact-host-sso';
+import {randomUUID} from 'node:crypto';
+import {Client} from 'pg';
+import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
+const slug='consignment',app='https://app.operatoros.net',auth='https://auth.operatoros.net';
+const workspace='/app/apps/'+slug,operations='/api/modules/'+slug+'/industry-operations';
+const portal=operations+'/consignor-portal';
+const grantKind='industry_v1:private_consignor_document_grant';
+type Row={id:string;version:number;status:string;data:Record<string,unknown>};
+async function api(page:Page,tenant:string,path:string,method='GET',payload?:object){
+ return page.evaluate(async({tenant,path,method,payload})=>{
+  const res=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',
+   headers:{'X-Tenant-Id':tenant,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{})});
+  return {status:res.status,body:await res.json(),cache:res.headers.get('cache-control')};
+ },{tenant,path,method,payload});
+}
+test('Consignment manager releases only one exact verified archive and current stock to a signed consignor viewer',async({page,request,browser,context})=>{
+ test.setTimeout(150_000);
+ const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+ const tenant=process.env.OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID;expect(tenant).toMatch(/^[a-f0-9-]{36}$/);
+ if(!tenant)throw Error('Dedicated pilot tenant required');
+ expect(process.env.OPERATOROS_CONSIGNOR_PORTAL_ENABLED).toBe('1');
+ const emails=['manager','consignor','neighbor'].map(n=>'consignor-portal-'+n+'-'+randomUUID()+'@example.test');
+ const password='Synthetic-Consignment-Portal-108!'+randomUUID();
+ const pg=new Client({connectionString:database.url});
+ const ownerContext=await browser.newContext({viewport:{width:390,height:844},ignoreHTTPSErrors:true,serviceWorkers:'block'});
+ const neighborContext=await browser.newContext({viewport:{width:390,height:844},ignoreHTTPSErrors:true,serviceWorkers:'block'});
+ let promoted:string|undefined,connected=false;
+ try{
+  const permitted=new Set([rootUrl,auth,app]);
+  for(const [i,c] of [context,ownerContext,neighborContext].entries())await c.route('**/*',route=>{
+   const req=route.request();if(!permitted.has(new URL(req.url()).origin))return route.abort();
+   return route.continue({headers:{...req.headers(),'x-forwarded-for':'10.77.58.'+String(31+i)}});
+  });
+  for(const [i,email] of emails.entries()){
+   const res=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
+    'x-forwarded-proto':'https','x-forwarded-for':'10.77.59.'+String(31+i)},data:{email,password,name:'Synthetic consignor actor '+i}});
+   expect(res.status(),await res.text()).toBe(202);
+  }
+  await pg.connect();connected=true;
+  const identities=await pg.query<{id:string;email:string;home:string}>('SELECT id,email,current_tenant_id AS home FROM users WHERE email=ANY($1)',[emails]);
+  expect(identities.rows).toHaveLength(3);
+  const [manager,owner,neighbor]=emails.map(email=>identities.rows.find(r=>r.email===email)!);
+  const modules=await pg.query<{id:string;status:string}>('SELECT id,status FROM modules WHERE slug=$1 AND base_url=$2 AND archived_at IS NULL',[slug,workspace]);
+  expect(modules.rows).toHaveLength(1);const module=modules.rows[0];
+  if(module.status==='coming_soon'){
+   const change=await pg.query<{id:string}>("UPDATE modules SET status='beta' WHERE id=$1 AND status='coming_soon' RETURNING id",[module.id]);
+   promoted=change.rows[0]?.id;expect(promoted).toBe(module.id);
+  }else expect(['live','active','beta']).toContain(module.status);
+  await pg.query("INSERT INTO tenants(id,name,slug,type,owner_user_id,status) VALUES($1,'Synthetic Consignment shop',$2,'company',$3,'active')",[tenant,'consignor-portal-fixture-'+tenant,manager.id]);
+  await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'viewer'),($1,$4,'viewer')",[tenant,manager.id,owner.id,neighbor.id]);
+  await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=ANY($2)',[tenant,[manager.id,owner.id,neighbor.id]]);
+  await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES($1,$2,'enabled','admin',true)",[tenant,module.id]);
+  await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES($1,$2,$3,'manager'),($1,$4,$3,'none'),($1,$5,$3,'none')",[tenant,manager.id,module.id,owner.id,neighbor.id]);
+  await page.setViewportSize({width:1440,height:900});
+  await signInToExactAppRoot(page,rootUrl,emails[0],password);
+  await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES($1,$2,'enabled','admin',true) ON CONFLICT(tenant_id,module_id) DO UPDATE SET status='enabled',allow_all_members=true",[manager.home,module.id]);
+  expect(await api(page,manager.home,portal+'/admin/availability')).toMatchObject({status:200,body:{tenantId:manager.home,enabled:false}});
+  expect(await api(page,tenant,portal+'/admin/availability')).toMatchObject({status:200,body:{tenantId:tenant,enabled:true}});
+  const post=async(kind:string,title:string,data:object)=>{
+   const r=await api(page,tenant,operations,'POST',{kind,title,data});expect(r.status,JSON.stringify(r.body)).toBe(201);return r.body as Row;
+  };
+  const stage=async(row:Row,status:string,data?:object)=>{
+   const r=await api(page,tenant,operations+'/'+row.id,'PATCH',{expectedVersion:row.version,status,...(data?{data}:{})});
+   expect(r.status,JSON.stringify(r.body)).toBe(200);return r.body as Row;
+  };
+  const party=await post('consignor','Synthetic consignor selected',{reference:'PRIVATE-CONSIGNOR-REFERENCE'});
+  const otherParty=await post('consignor','Synthetic other consignor',{reference:'PRIVATE-NEIGHBOR-REFERENCE'});
+  const utc=(delta:number,d:number)=>{const now=new Date();return new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+delta,d)).toISOString().slice(0,10);};
+  const month=utc(-3,1).slice(0,7),saleDay=utc(-3,5);
+  const intake=(id:string,sku:string,title:string,cents:number)=>post('stock_item',title,{consignorId:id,sku,askingPriceCents:cents,consignorShareBps:6000,
+   saleCents:null,saleDate:null,settledDate:null,settlementReference:null});
+  const sold=await stage(await stage(await intake(party.id,'PRIVATE-SOLD-TAG','Historical lamp',10000),'on_floor'),'sold',{saleDate:saleDay,saleCents:10000});
+  const stock=await intake(party.id,'ACTIVE-TAG-ONE','Approved display item',2015);
+  const otherStock=await intake(otherParty.id,'FOREIGN-TAG','Foreign inventory item',3000);
+  const archive=await post('period_statement','Synthetic closed archive',{consignorId:party.id,month});
+  const originalIds=[party.id,otherParty.id,sold.id,stock.id,otherStock.id,archive.id];
+  const snapshot=async()=>(await pg.query("SELECT id,status,version,data FROM module_workflow_items WHERE id=ANY($1) ORDER BY id",[originalIds])).rows;
+  const before=await snapshot();
+  const customer=await ownerContext.newPage(),other=await neighborContext.newPage();
+  await signInToExactAppRoot(customer,rootUrl,emails[1],password);
+  await signInToExactAppRoot(other,rootUrl,emails[2],password);
+  const read=(p:Page=customer)=>api(p,tenant,portal);
+  expect((await read()).body).toEqual({tenantId:tenant,recipientId:owner.id,grant:null});
+  expect((await api(customer,tenant,operations)).status).toBe(403);
+  expect((await api(customer,tenant,operations+'/consignor-document-preview/'+archive.id+'?version='+archive.version)).status).toBe(403);
+  const pair={statementId:archive.id,statementVersion:archive.version,recipientId:owner.id};
+  const reviewPath=portal+'/admin?'+new URLSearchParams(Object.entries(pair).map(([k,v])=>[k,String(v)]));
+  const review=await api(page,tenant,reviewPath);expect(review.status,JSON.stringify(review.body)).toBe(200);
+  expect(review.body).toMatchObject({state:'available',canRelease:true,recipient:{userId:owner.id},document:{statement:{closingCents:6000},inventory:{lines:[{label:'Approved display item',sku:'ACTIVE-TAG-ONE',askingCents:2015}]}}});
+  const release={...pair,action:'release',consignorId:review.body.consignorId,consignorVersion:review.body.consignorVersion,sourceDigest:review.body.sourceDigest,
+   snapshot:review.body.snapshot,membershipId:review.body.recipient.membershipId,accessId:review.body.recipient.accessId,priorGrantId:null,confirmed:true};
+  expect((await api(page,tenant,portal+'/admin','POST',{...release,snapshot:'0'.repeat(64)})).status).toBe(409);
+  expect((await api(customer,tenant,portal+'/admin','POST',release)).status).toBe(403);
+  await page.goto(app+workspace);
+  await page.getByRole('button',{name:'Settlements',exact:true}).click();
+  await page.getByLabel('Show settlements for').selectOption(party.id);
+  const desk=page.getByRole('region',{name:'Private consignor document release'});
+  await expect(desk).toBeVisible();
+  const check=async()=>{await desk.getByLabel('Verified consignor account user ID').fill(owner.id);await desk.getByRole('button',{name:'Review consignor account and document'}).click();};
+  await check();await expect(desk.getByText('Balance at period close: $60.00',{exact:true})).toBeVisible();
+  await expect(desk.getByText(/Approved display item/)).toBeVisible();
+  await desk.getByRole('checkbox').check();
+  let writes=0;
+  await page.route(app+portal+'/admin',async route=>{
+   if(route.request().method()!=='POST')return route.continue();
+   writes++;
+   const res=await route.fetch({url:webUrl+portal+'/admin',maxRedirects:0,headers:{...await route.request().allHeaders(),
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+   expect(res.status()).toBe(200);await route.abort('failed');
+  },{times:1});
+  await desk.getByRole('button',{name:'Release exact consignor document'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact document authorization released');expect(writes).toBe(1);
+  const first=await read();expect(first.status).toBe(200);expect(first.cache).toBe('private, no-store');
+  expect(first.body.grant.document.statement.closingCents).toBe(6000);expect(first.body.grant.document.inventory.lines).toHaveLength(1);
+  for(const privateValue of ['PRIVATE-CONSIGNOR-REFERENCE','PRIVATE-NEIGHBOR-REFERENCE','PRIVATE-SOLD-TAG','FOREIGN-TAG','Foreign inventory item',party.id,archive.id,manager.id,emails[0]])
+   expect(JSON.stringify(first.body.grant)).not.toContain(privateValue);
+  expect((await api(page,tenant,portal+'/admin','POST',release)).body.grantId).toBe(first.body.grant.grantId);
+  expect((await read(other)).body.grant).toBeNull();
+  expect((await api(other,tenant,portal+'?entry=1')).body.active).toBe(0);
+  const another=await api(page,tenant,portal+'/admin?'+new URLSearchParams(Object.entries({...pair,recipientId:neighbor.id}).map(([k,v])=>[k,String(v)])));
+  expect(another.status).toBe(409);
+  await customer.goto(app+'/app');
+  const entry=customer.getByRole('region',{name:'My consignor documents'});
+  await expect(entry.getByRole('link',{name:'Open my consignor statement and stock'})).toBeVisible();
+  await entry.getByRole('link',{name:'Open my consignor statement and stock'}).click();
+  await expect(customer.getByRole('heading',{name:'My consignor statement and stock'})).toBeVisible();
+  await customer.getByRole('button',{name:'Check my current document'}).click();
+  const doc=customer.getByRole('article',{name:'Shared consignor document'});
+  await expect(doc.getByText('Balance at period close: $60.00',{exact:true})).toBeVisible();
+  await expect(doc.getByText(/Approved display item/)).toBeVisible();
+  await expect(doc.getByText(/Foreign inventory item/)).toHaveCount(0);
+  expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  await other.goto(app+'/app');await expect(other.getByRole('region',{name:'My consignor documents'})).toHaveCount(0);
+  expect(await snapshot()).toEqual(before);
+  // A retained archive with changed source semantics must not produce a stale financial document.
+  await pg.query("UPDATE module_workflow_items SET data=data||jsonb_build_object('saleCents',20000) WHERE id=$1 AND tenant_id=$2",[sold.id,tenant]);
+  expect((await read()).body.grant).toBeNull();
+  await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[sold.data,sold.id,tenant]);
+  expect((await read()).body.grant.grantId).toBe(first.body.grant.grantId);
+  // Revocation clears both the owner document and its My Apps discovery on fresh reads.
+  await page.reload();await page.getByRole('button',{name:'Settlements',exact:true}).click();await page.getByLabel('Show settlements for').selectOption(party.id);
+  await check();await expect(desk.getByText(/Document authorization: released/)).toBeVisible();
+  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Revoke exact consignor document'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact document access revoked');
+  expect((await read()).body.grant).toBeNull();
+  expect((await api(customer,tenant,portal+'?entry=1')).body.active).toBe(0);
+  await customer.reload();await customer.getByRole('button',{name:'Check my current document'}).click();
+  await expect(customer.getByRole('status')).toContainText('No current consignor document');
+  await expect(doc).toHaveCount(0);
+  await customer.goto(app+'/app');await expect(entry).toHaveCount(0);
+  expect(await snapshot()).toEqual(before);
+  // Reissue and verify membership lifetime and stale current stock separately.
+  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Release exact consignor document'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact document authorization released');
+  const fresh=(await read()).body.grant;expect(fresh.grantId).not.toBe(first.body.grant.grantId);
+  await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);
+  expect((await read()).status).toBe(404);
+  await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,owner.id]);
+  expect((await read()).body.grant).toBeNull();
+  await check();await expect(desk.getByText(/Document authorization: stale/)).toBeVisible();
+  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Revoke exact consignor document'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact document access revoked');
+  await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Release exact consignor document'}).click();
+  await expect(desk.getByRole('status')).toContainText('Exact document authorization released');
+  expect((await read()).body.grant).not.toBeNull();
+  await stage(stock,'on_floor');
+  expect((await read()).body.grant).toBeNull();
+  expect((await api(customer,tenant,portal+'?entry=1')).body.active).toBe(0);
+  expect((await api(page,tenant,reviewPath)).body.state).toBe('stale');
+  const grants=await pg.query<{status:string;n:number}>("SELECT status,count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type=$2 GROUP BY status ORDER BY status",[tenant,grantKind]);
+  expect(grants.rows).toEqual([{status:'active',n:1},{status:'revoked',n:2}]);
+  const ordinary=await api(page,tenant,operations);expect(JSON.stringify(ordinary.body)).not.toContain(grantKind);
+  const generic=await api(page,tenant,operations+'/'+fresh.grantId,'PATCH',{expectedVersion:2,status:'active'});
+  expect(generic.status).toBe(404);
+ }finally{
+  try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
+  finally{if(connected)await pg.end();await ownerContext.close();await neighborContext.close();}
+ }
+});
