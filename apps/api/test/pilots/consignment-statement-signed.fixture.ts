@@ -7,6 +7,7 @@ import cookie from '@fastify/cookie';
 import { db,databasePool,closeDatabasePool } from '../../src/db.js';
 import { signToken } from '../../src/lib/auth.js';
 import { registerIndustryOperationsRoutes } from '../../src/routes/industry-operations-routes.js';
+import { registerConsignmentStatementPilotRoutes } from '../../src/routes/consignment-statement-pilot-routes.js';
 import { moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess } from '../../src/schema.js';
 import { createTestModule,createTestUser,ensureSchemaReady } from '../_setup.js';
 
@@ -40,12 +41,7 @@ test('signed corrected statement is available only to matching consignor and ind
     })));
     await app.register(cookie);
     await registerIndustryOperationsRoutes(app);
-    // On the red revision the route file does not yet exist. Continue to
-    // the actual signed HTTP assertion, rather than report an import error.
-    const routePath='../../src/routes/consignment-statement-pilot-routes.js';
-    let pilot:typeof import('../../src/routes/consignment-statement-pilot-routes.js')|undefined;
-    try{pilot=await import(routePath);}catch(e){if(!(e instanceof Error)||!('code' in e)||e.code!=='ERR_MODULE_NOT_FOUND'||!e.message.includes('consignment-statement-pilot-routes'))throw e;}
-    pilot?.registerConsignmentStatementPilotRoutes(app,{tenantId,
+    registerConsignmentStatementPilotRoutes(app,{tenantId,
       bookkeeper:{userId:bookkeeper.id,membershipId:bookMembership.id},
       consignors:[{userId:seller.id,membershipId:sellerMembership.id,consignorId:party},
         {userId:neighbor.id,membershipId:neighborMembership.id,consignorId:otherParty}]});

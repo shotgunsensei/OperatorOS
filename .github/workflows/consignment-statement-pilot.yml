@@ -25,6 +25,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Prove exact corrected statement under signed roles
         run: bash scripts/ci/consignment-statement-pilot.sh
+      - name: API type check
+        run: pnpm --dir apps/api typecheck
       - uses: actions/upload-artifact@v4
         if: always()
         with:
