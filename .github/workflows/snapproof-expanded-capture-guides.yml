@@ -1,0 +1,65 @@
+name: Verify expanded SnapProofOS capture guide catalog
+
+on:
+  push:
+    branches:
+      - stage/operatoros-snapproof-expanded-capture-guides
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snapproof-expanded-capture-guides-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guide-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-snapproof-guide-chromium
+    steps:
+      - name: Check out exact branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Verify scope and clean source
+        run: |
+          set -euo pipefail
+          base=ffa6a58763421c9c573f248f0291f8d105471599
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$base^{tree}")" = 4a735b9ebe164fb78b61b088d0b794366f20e45b
+          git merge-base --is-ancestor "$base" HEAD
+          test -z "$(git status --porcelain --untracked-files=no)"
+          diff -u <(printf '%s\n' '.github/workflows/snapproof-expanded-capture-guides.yml' 'apps/api/src/lib/snapproof-starter-templates.ts' 'apps/api/test/snapproof-starter-templates.test.ts' 'apps/web/e2e/snapproof-template-guide-component.spec.ts' | sort) <(git diff --name-only "$base" HEAD | sort)
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.5
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Verify catalog IDs and exact section data
+        run: node --import tsx --test apps/api/test/snapproof-starter-templates.test.ts
+      - name: Install pinned Chromium
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Exercise search, attachment, and mobile capture with synthetic fixture
+        run: |
+          mkdir -p build/snapproof-guide-proof
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/build/snapproof-guide-proof/browser.json" pnpm --dir apps/web exec playwright test --config=playwright.snapproof-template-guide.config.ts --reporter=line,json --retries=0 --workers=1
+          node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const r=JSON.parse(fs.readFileSync("build/snapproof-guide-proof/browser.json","utf8"));assert.ok(r.stats.expected>0);for(const k of ["unexpected","flaky","skipped"])assert.equal(r.stats[k],0);console.log("First pass:",r.stats.expected);'
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapproof-guide-proof
+          path: |
+            build/snapproof-guide-proof/**
+            apps/web/test-results/snapproof-template-guide/**
+          retention-days: 7
+          if-no-files-found: warn
