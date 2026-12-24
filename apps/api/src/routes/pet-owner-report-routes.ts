@@ -1,12 +1,13 @@
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest,preHandlerHookHandler} from 'fastify';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {authenticate} from '../lib/auth.js';
 import {resolveTenantContext,type TenantContext} from '../lib/tenant-auth.js';
 import {tenantHasModuleEntitlement,resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
+import {petOwnerCareAddendum} from '../lib/industry/pet-care-owner-addendum.js';
 
 const slug='pet-service-manager';
 const released='industry_v1:private_owner_report_release',acknowledged='industry_v1:private_owner_report_ack';
@@ -21,6 +22,13 @@ const command=z.discriminatedUnion('action',[
   z.object({action:z.literal('revoke'),releaseId:id,visitId:id,recipientId:id,expectedVersion:version}).strict(),
 ]);
 const ackCommand=z.object({releaseId:id,reportDigest:digest,confirmed:z.literal(true)}).strict();
+const correctionRelease='industry_v1:private_owner_report_correction_release',correctionAck='industry_v1:private_owner_report_correction_ack';
+const exactCorrection=z.object({releaseId:id,reportDigest:digest}).strict();
+const releaseCorrection=exactCorrection.extend({correctionDigest:digest,confirmed:z.literal(true)}).strict();
+const reviewCorrection=releaseCorrection.extend({addendumId:id}).strict();
+const correctionStored=exactCorrection.extend({correctionDigest:digest,proposalId:id,decisionId:id,recipientId:id,membershipId:id,accessId:id,
+  releasedAt:z.string().refine(value=>timestamp(value))}).strict();
+const correctionReceipt=exactCorrection.extend({addendumId:id,correctionDigest:digest,membershipId:id,recordedAt:z.string().refine(value=>timestamp(value))}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Item=typeof items.$inferSelect;
 type Source=z.infer<typeof pair>;
@@ -225,6 +233,140 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
     return {releaseId:row.id,reportDigest:d.reportDigest,report:safeReport(report),
       receipt:await readAck(tx,tenantId,row,d)};
   }
+  // An addendum never changes or widens the original report grant. It has a
+  // separately reviewed immutable release and receipt, under the same lock.
+  async function currentOriginal(tx:Tx,tenantId:string,input:z.infer<typeof exactCorrection>,actorId?:string){
+    const [row]=await tx.select().from(items).where(and(scope(tenantId,released),eq(items.id,input.releaseId),eq(items.status,'active'))).limit(1);
+    if(!row)throw missing();
+    const d=exactRelease(row);
+    if(actorId&&d.recipientId!==actorId)throw missing();
+    const who=await exactRecipient(tx,tenantId,d.recipientId);
+    const match=await matchingActive(tx,tenantId,d);
+    if(match?.row.id!==row.id)throw conflict();
+    const view=await ownerView(tx,tenantId,who,row);
+    if(view.reportDigest!==input.reportDigest)throw conflict();
+    return {row,d,who};
+  }
+  async function approvedCorrection(tx:Tx,tenantId:string,row:Item,d:Release){
+    const [visit]=await tx.select().from(items).where(and(scope(tenantId,'industry_v1:service_booking'),eq(items.id,d.visitId),
+      eq(items.version,d.visitVersion),eq(items.status,'completed'))).limit(1);
+    if(!visit||visit.data.shareCareChecklist!==true||!timestamp(visit.data.careRecordedAt)||!timestamp(visit.data.actualCompletedAt)||
+      !id.safeParse(visit.data.careRecordedBy).success||visit.data.careRecordedBy!==visit.data.actualCompletionWorkerId)return null;
+    const correctionType='industry_v1:private_care_correction',decisionType='industry_v1:private_care_correction_decision';
+    const evidence=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
+      inArray(items.itemType,[correctionType,decisionType]),sql`${items.data}->>'visitId'=${d.visitId}`)).limit(3);
+    if(!evidence.length)return null;
+    const proposals=evidence.filter(e=>e.itemType===correctionType),decisions=evidence.filter(e=>e.itemType===decisionType);
+    if(proposals.length!==1||decisions.length>1||evidence.some(e=>e.deletedAt||e.version!==1||e.data.visitVersion!==d.visitVersion))throw conflict();
+    const [proposal]=proposals,[decision]=decisions;
+    const field=z.enum(['water','activity','condition']).safeParse(proposal.data.field);
+    if(!field.success||proposal.status!=='recorded'||proposal.createdByUserId!==visit.data.careRecordedBy||!timestamp(proposal.data.recordedAt))throw conflict();
+    const key={water:'careWater',activity:'careActivity',condition:'careCondition'}[field.data];
+    if(proposal.data.original!==visit.data[key])throw conflict();
+    const content=petOwnerCareAddendum(visit.data.date,field.data,proposal.data.original,proposal.data.corrected);
+    if(!content)throw conflict();
+    if(!decision)return null;
+    if(decision.data.proposalId!==proposal.id||decision.createdByUserId===proposal.createdByUserId||!decision.createdByUserId||
+      !timestamp(decision.data.recordedAt)||String(decision.data.recordedAt)<String(proposal.data.recordedAt)||
+      !['approved','declined'].includes(decision.status))throw conflict();
+    if(decision.status!=='approved')return null;
+    const correctionDigest=createHash('sha256').update(JSON.stringify([row.id,d.reportDigest,d.visitId,d.visitVersion,proposal.id,decision.id,content])).digest('hex');
+    return {correctionDigest,proposalId:proposal.id,decisionId:decision.id,decisionAt:String(decision.data.recordedAt),content};
+  }
+  async function existingCorrection(tx:Tx,tenantId:string,row:Item){
+    const found=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,correctionRelease),
+      sql`${items.data}->>'releaseId'=${row.id}`)).limit(2);
+    if(found.length>1||found.some(e=>e.deletedAt||e.version!==1||e.status!=='active'))throw conflict();
+    return found[0]??null;
+  }
+  async function correctionView(tx:Tx,tenantId:string,original:Awaited<ReturnType<typeof currentOriginal>>,row:Item,approved:NonNullable<Awaited<ReturnType<typeof approvedCorrection>>>){
+    const info=correctionStored.safeParse(row.data),{d}=original;
+    if(!info.success||!id.safeParse(row.createdByUserId).success||info.data.releaseId!==original.row.id||info.data.reportDigest!==d.reportDigest||
+      info.data.recipientId!==d.recipientId||info.data.membershipId!==d.membershipId||info.data.accessId!==d.accessId||
+      info.data.correctionDigest!==approved.correctionDigest||info.data.proposalId!==approved.proposalId||
+      info.data.decisionId!==approved.decisionId||info.data.releasedAt<d.releasedAt||info.data.releasedAt<approved.decisionAt)throw conflict();
+    const found=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,correctionAck),
+      sql`${items.data}->>'addendumId'=${row.id}`)).limit(2);
+    let receipt:{id:string;recordedAt:string}|null=null;
+    if(found.length){
+      const [ack]=found,parsed=correctionReceipt.safeParse(ack.data);
+      if(found.length!==1||ack.deletedAt||ack.status!=='recorded'||ack.version!==1||ack.createdByUserId!==d.recipientId||
+        !parsed.success||parsed.data.releaseId!==original.row.id||parsed.data.reportDigest!==d.reportDigest||
+        parsed.data.addendumId!==row.id||parsed.data.correctionDigest!==approved.correctionDigest||
+        parsed.data.membershipId!==d.membershipId||parsed.data.recordedAt<info.data.releasedAt)throw conflict();
+      receipt={id:ack.id,recordedAt:parsed.data.recordedAt};
+    }
+    return {releaseId:original.row.id,reportDigest:d.reportDigest,state:'released' as const,addendumId:row.id,
+      correctionDigest:approved.correctionDigest,content:approved.content,receipt};
+  }
+  app.get(path+'/admin/correction',manager,async(request,reply)=>{
+    try{
+      const actor=managerActor(request),input=exactCorrection.parse(request.query);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await verifyCurrentManager(tx,actor.tenantId,actor.userId);
+        const original=await currentOriginal(tx,actor.tenantId,input);
+        const previous=await existingCorrection(tx,actor.tenantId,original.row);
+        const approved=await approvedCorrection(tx,actor.tenantId,original.row,original.d);
+        if(!approved){if(previous)throw conflict();return {...input,state:'none'};}
+        if(previous)return correctionView(tx,actor.tenantId,original,previous,approved);
+        return {...input,state:'available',correctionDigest:approved.correctionDigest,content:approved.content};
+      });
+    }catch(error){return failure(reply,request,error);}
+  });
+  app.post(path+'/admin/correction',manager,async(request,reply)=>{
+    try{
+      const actor=managerActor(request),input=releaseCorrection.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await verifyCurrentManager(tx,actor.tenantId,actor.userId);
+        const original=await currentOriginal(tx,actor.tenantId,input);
+        const approved=await approvedCorrection(tx,actor.tenantId,original.row,original.d);
+        if(!approved)throw missing();
+        if(approved.correctionDigest!==input.correctionDigest)throw conflict();
+        const previous=await existingCorrection(tx,actor.tenantId,original.row);
+        if(previous)return correctionView(tx,actor.tenantId,original,previous,approved);
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:correctionRelease,status:'active',
+          createdByUserId:actor.userId,title:'Private owner checklist correction release',data:{releaseId:input.releaseId,
+           reportDigest:input.reportDigest,correctionDigest:approved.correctionDigest,proposalId:approved.proposalId,decisionId:approved.decisionId,
+           recipientId:original.d.recipientId,membershipId:original.d.membershipId,accessId:original.d.accessId,releasedAt:new Date().toISOString()}}).returning();
+        return correctionView(tx,actor.tenantId,original,saved,approved);
+      });
+    }catch(error){return failure(reply,request,error);}
+  });
+  app.get(path+'/correction',viewer,async(request,reply)=>{
+    try{
+      const actor=await viewerActor(request),input=exactCorrection.parse(request.query);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);const original=await currentOriginal(tx,actor.tenantId,input,actor.userId);
+        const previous=await existingCorrection(tx,actor.tenantId,original.row);
+        // Nonreleased internal proposal/decision is indistinguishable from no correction.
+        if(!previous)return {...input,state:'none'};
+        const approved=await approvedCorrection(tx,actor.tenantId,original.row,original.d);
+        if(!approved)throw missing();
+        return correctionView(tx,actor.tenantId,original,previous,approved);
+      });
+    }catch(error){return failure(reply,request,error);}
+  });
+  app.post(path+'/correction',viewer,async(request,reply)=>{
+    try{
+      const actor=await viewerActor(request),input=reviewCorrection.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);const original=await currentOriginal(tx,actor.tenantId,input,actor.userId);
+        const previous=await existingCorrection(tx,actor.tenantId,original.row);
+        if(!previous||previous.id!==input.addendumId)throw missing();
+        const approved=await approvedCorrection(tx,actor.tenantId,original.row,original.d);
+        if(!approved)throw missing();
+        const value=await correctionView(tx,actor.tenantId,original,previous,approved);
+        if(value.correctionDigest!==input.correctionDigest)throw conflict();
+        if(value.receipt)return value;
+        const recordedAt=new Date().toISOString();
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:correctionAck,status:'recorded',
+          createdByUserId:actor.userId,title:'Private owner checklist correction acknowledgment',
+          data:{releaseId:input.releaseId,reportDigest:input.reportDigest,addendumId:previous.id,correctionDigest:value.correctionDigest,
+            membershipId:original.d.membershipId,recordedAt}}).returning({id:items.id});
+        return {...value,receipt:{id:saved.id,recordedAt}};
+      });
+    }catch(error){return failure(reply,request,error);}
+  });
   app.get(path,viewer,async(request,reply)=>{
     try{
       const actor=await viewerActor(request);const query=z.object({entry:z.literal('1').optional()}).strict().parse(request.query);

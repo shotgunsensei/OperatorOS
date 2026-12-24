@@ -1,7 +1,7 @@
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
-import { admitRegisterPickup,endRegisterPickup,readRegisterPickupBoard,readRegisterPickupStatus,RegisterPickupError } from '../lib/industry/food-register-pickup.js';
+import { admitRegisterPickup,endRegisterPickup,readRegisterPickupBoard,readRegisterPickupStatus,readRegisterPickupDisposition,RegisterPickupError } from '../lib/industry/food-register-pickup.js';
 import { isSelectedPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
 
 const slug='food-truck-ops';
@@ -11,7 +11,7 @@ const station=z.object({stationId:id}).strict();
 const receipt=station.extend({receiptId:id});
 const admission=z.object({current:z.literal('1').optional()}).strict();
 const entry=station.extend({code:z.string().regex(/^[2-9A-HJKMNP-Z]{6}$/)});
-const terminal=z.object({commandId:id,action:z.enum(['collected','dismissed'])}).strict();
+const terminal=z.object({commandId:id,action:z.enum(['collected','dismissed']),expectedActorId:id.optional()}).strict();
 const empty=z.object({}).strict();
 
 const failures={
@@ -73,6 +73,12 @@ export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,optio
     const path=entry.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{return await readRegisterPickupStatus(scope(request,path.data.stationId),path.data.code);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/entries/:code/disposition',guard,async(request,reply)=>{
+    const path=entry.safeParse(request.params),query=terminal.safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{return await readRegisterPickupDisposition(scope(request,path.data.stationId),path.data.code,query.data);}
     catch(error){return fail(request,reply,error);}
   });
   app.put(root+'/entries/:code',guard,async(request,reply)=>{

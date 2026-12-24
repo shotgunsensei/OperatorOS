@@ -10,6 +10,7 @@ const origin='http://127.0.0.1:55787';
 const station='3b729de0-2161-4ddd-8bd2-b2caf6ceb537';
 const tenant='bbeb5ced-55f2-4059-b8b1-5ac38a422045';
 const receipt='499c4d0e-07be-41ef-b84b-6d3779a4428e';
+const actorId='e4d1ca0d-eec2-4ce1-9ffe-9500fb0d4123';
 const privateName='Synthetic Private Order Name';
 const privateLink='https://private.example.test/not-for-pickup';
 const code='JX6G9R';
@@ -53,13 +54,15 @@ test.beforeAll(async()=>{
           if(!response.ok)throw result;
           return result;
         }
+        export const getActiveTenantId=()=>"bbeb5ced-55f2-4059-b8b1-5ac38a422045";
         export const foodRegisterApi={
           pickupMenuPreview:(tenant,stop,station,signal)=>send(tenant,'/menu/'+station+'/'+stop,'GET',undefined,signal),
           pickupBoard:(tenant,station,signal)=>send(tenant,path(station)+'/board','GET',undefined,signal),
           pickupStatus:(tenant,station,code,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'GET',undefined,signal),
           admitCurrentPickup:(tenant,station,receipt,signal)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt)+'?current=1','PUT',{},signal),
           admitPickup:(tenant,station,receipt)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt),'PUT',{}),
-          endPickup:(tenant,station,code,command)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command),
+          pickupDisposition:(tenant,station,code,command,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code)+'/disposition?'+new URLSearchParams(command),'GET',undefined,signal),
+          endPickup:(tenant,station,code,command,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command,signal),
         };
       `}));
     }}],
@@ -67,7 +70,7 @@ test.beforeAll(async()=>{
   bundle=result.outputFiles[0].text;
 });
 
-type Disposition={action:string;commandId:string};
+type Disposition={action:string;commandId:string;expectedActorId?:string};
 
 async function mount(page:Page) {
   let mode:'good'|'malformed'|'failed'='good';
@@ -102,8 +105,17 @@ async function mount(page:Page) {
     if(request.method()==='PUT'&&url.pathname===base+'/receipts/'+receipt){
       admissions.push(receipt);return route.fulfill({status:201,json:{code}});
     }
+    if(request.method()==='GET'&&url.pathname===base+'/entries/'+code+'/disposition'){
+      const action=url.searchParams.get('action'),commandId=url.searchParams.get('commandId'),expected=url.searchParams.get('expectedActorId');
+      expect(commandId).toMatch(/^[a-f0-9-]{36}$/);expect(action).toBe('collected');
+      if(expected&&expected!==actorId)return route.fulfill({status:404,json:{code:'REGISTER_PICKUP_NOT_FOUND'}});
+      if(committed&&(committed.action!==action||committed.commandId!==commandId))
+        return route.fulfill({status:409,json:{code:'REGISTER_PICKUP_CONFLICT'}});
+      return route.fulfill({json:{state:committed?'recorded':'not_recorded',code,action,commandId,actorId}});
+    }
     if(request.method()==='PUT'&&url.pathname===base+'/entries/'+code){
       const command=request.postDataJSON() as Disposition;
+      expect(command.expectedActorId).toBe(actorId);
       dispositions.push(command);
       if(committed===null){
         committed=command;
@@ -162,6 +174,18 @@ test('390px staff popup exposes anonymous ready codes only and clears malformed 
 test('390px disposition retries the exact server-accepted reference after a lost response',async({page})=>{
   const boundary=await mount(page);
   const form=page.getByRole('form',{name:'Remove pickup code'});
+  await page.evaluate(()=>{
+    const original=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){
+      if(key.startsWith('operatoros-food-pickup-disposition-v1:'))throw new DOMException('Fixture storage refused','QuotaExceededError');
+      return original.call(this,key,value);
+    };
+  });
+  await form.getByLabel('Pickup code').fill(code);
+  await form.getByRole('button',{name:'Record disposition'}).click();
+  await expect(page.getByText(/This tab could not save the original pickup action/)).toBeVisible();
+  expect(boundary.dispositions).toEqual([]);
+  await page.reload();await page.addScriptTag({content:bundle});
   await form.getByLabel('Pickup code').fill(code);
   await form.getByLabel('Disposition').selectOption('collected');
   await form.getByRole('button',{name:'Record disposition'}).click();
@@ -170,7 +194,7 @@ test('390px disposition retries the exact server-accepted reference after a lost
   await form.getByRole('button',{name:'Retry saved pickup action'}).click();
   await expect(page.getByRole('status')).toHaveText('Pickup '+code+' collected.');
   expect(boundary.dispositions).toHaveLength(2);
-  expect(boundary.dispositions[0]).toMatchObject({action:'collected',commandId:expect.stringMatching(/^[0-9a-f-]{36}$/)});
+  expect(boundary.dispositions[0]).toMatchObject({action:'collected',commandId:expect.stringMatching(/^[0-9a-f-]{36}$/),expectedActorId:actorId});
   expect(boundary.dispositions[1]).toEqual(boundary.dispositions[0]);
   expect(boundary.denied).toEqual([]);
 });
@@ -326,7 +350,7 @@ test('390px checked pickup code transfers only on staff selection and wrong rece
   await expect(retry).toBeVisible();
   boundary.wrongNextDisposition();
   await retry.click();
-  await expect(page.getByRole('alert')).toHaveText('Could not confirm the order. Please retry.');
+  await expect(page.getByRole('alert')).toContainText('Could not verify the original pickup action.');
   await expect(retry).toBeVisible();
   await expect(page.getByText('Pickup JX6G9S collected.')).toHaveCount(0);
   await page.evaluate(()=>window.dispatchEvent(new Event('offline')));

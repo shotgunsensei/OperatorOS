@@ -133,9 +133,29 @@ export async function readRegisterPickupStatus(s:Scope,code:string) {
   });
 }
 
-export async function endRegisterPickup(s:Scope,code:string,input:{action:PickupTerminal;commandId:string}) {
+/** Read-only authority and exact recovery of the original terminal command.
+ * A different actor/reference never receives another disposition receipt. */
+export async function readRegisterPickupDisposition(s:Scope,code:string,input:{action:PickupTerminal;commandId:string;expectedActorId?:string}) {
+  return db.transaction(async tx=>{
+    await authorize(tx,s,false);
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw notFound();
+    const entry=(await tx.execute<{action:PickupTerminal|null;command:string|null;actor:string|null}>(sql`
+      SELECT e.terminal_action AS action,e.terminal_command AS command,e.terminal_by AS actor
+      FROM food_register_pickup_display e WHERE ${entriesScope(s)} AND e.code=${code}`)).rows[0];
+    if(!entry)throw notFound();
+    if(entry.action){
+      if(entry.command!==input.commandId||entry.action!==input.action||entry.actor!==s.actor)
+        throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+      return {state:'recorded' as const,code,action:entry.action,commandId:entry.command,actorId:s.actor};
+    }
+    return {state:'not_recorded' as const,code,action:input.action,commandId:input.commandId,actorId:s.actor};
+  });
+}
+
+export async function endRegisterPickup(s:Scope,code:string,input:{action:PickupTerminal;commandId:string;expectedActorId?:string}) {
   return db.transaction(async tx=>{
     await authorize(tx,s,true);
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw notFound();
     const entry=(await tx.execute<{action:PickupTerminal|null;command:string|null;actor:string|null}>(sql`
       SELECT e.terminal_action AS action,e.terminal_command AS command,e.terminal_by AS actor
       FROM food_register_pickup_display e WHERE ${entriesScope(s)} AND e.code=${code}`)).rows[0];
