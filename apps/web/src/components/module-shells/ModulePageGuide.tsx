@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { BookOpen, ChevronDown } from 'lucide-react';
 import { findHelpPage, HELP_GUIDES, normalizeHelpPagePath } from '@/lib/help';
@@ -7,6 +8,36 @@ import { MODULE_GLOSSARY } from '@/lib/help/module-glossary';
 import { useModuleAccessLevel } from '@/components/ModuleAccessContext';
 import { buildOperatorOSHelpUrl } from '../../../../../packages/modules/navigation.js';
 import styles from './ModulePageGuide.module.css';
+
+const firstInvoiceFrames = [
+  { file: 'first-customer.webp', width: 513, height: 536, label: '1. Add or choose the customer', description: 'Choose an existing directory customer or enter a name and optional email. Select Add customer and check that the record appears.' },
+  { file: 'first-quote.webp', width: 312, height: 259, label: '2. Prepare the quote', description: 'Open Quotes, choose the customer, enter the line item, quantity, unit price and tax, then select Create quote.' },
+  { file: 'first-job.webp', width: 328, height: 200, label: '3. Turn accepted work into a job', description: 'Record that the quote was sent and accepted only after those events are confirmed. Select Create job, then Create invoice to keep the records linked.' },
+  { file: 'first-payment.webp', width: 328, height: 149, label: '4. Confirm the paid invoice', description: 'When the invoice is delivered, mark it as sent. Once payment has actually been received outside the app, record the payment and confirm Paid and a zero balance. This does not charge a card.' },
+] as const;
+
+function TradeFlowKitFirstInvoiceGuide() {
+  const [hasOpened, setHasOpened] = useState(false);
+  return (
+    <details className={styles.visualGuide} data-testid="tradeflowkit-first-invoice-guide"
+      onToggle={event => { if (event.currentTarget.open) setHasOpened(true); }}>
+      <summary>Show me a customer-to-payment example <ChevronDown size={16} aria-hidden="true" /></summary>
+      <p className={styles.description}>Actual workflow screenshots using synthetic practice records. These are examples, not actions or live financial records.</p>
+      <ol className={styles.visualSteps}>
+        {firstInvoiceFrames.map(step => <li key={step.file}>
+          <figure>
+            <figcaption><strong>{step.label}</strong><span>{step.description}</span></figcaption>
+            {hasOpened && (
+              // These real, reviewed workflow crops are locally hosted and captioned.
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={`/media/operatoros/workflows/tradeflowkit/${step.file}`} alt="" width={step.width} height={step.height} loading="lazy" decoding="async" />
+            )}
+          </figure>
+        </li>)}
+      </ol>
+    </details>
+  );
+}
 
 /** Read-only guidance. Access and workflow results still come from the server. */
 export default function ModulePageGuide({ moduleSlug, routePath }: { moduleSlug: string; routePath?: string }) {
@@ -42,6 +73,7 @@ export default function ModulePageGuide({ moduleSlug, routePath }: { moduleSlug:
             {MODULE_GLOSSARY[moduleSlug] && <dl className={styles.glossary}>{MODULE_GLOSSARY[moduleSlug].map(([term, meaning]) => <div key={term}><dt>{term}</dt><dd>{meaning}</dd></div>)}</dl>}
           </div>
         </div>
+        {moduleSlug === 'tradeflowkit' && (currentPath === '/' || /^\/(?:dashboard|customers|quotes|jobs|invoices|payments)(?:[/?#]|$)/u.test(currentPath)) && <TradeFlowKitFirstInvoiceGuide />}
       </details>
     </aside>
   );
