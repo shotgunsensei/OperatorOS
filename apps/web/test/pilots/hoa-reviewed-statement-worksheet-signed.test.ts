@@ -10,6 +10,7 @@ import {db,databasePool,closeDatabasePool} from '../../../api/src/db.js';
 import {signToken} from '../../../api/src/lib/auth.js';
 import {tenantModules,tenantUserModuleAccess,tenantUsers} from '../../../api/src/schema.js';
 import {createTestUser,createTestModule,ensureSchemaReady} from '../../../api/test/_setup.js';
+import {applyPropertyCasesSchema,verifyPropertyCasesSchema} from '../../../api/src/lib/industry/property-cases-db.js';
 import {applyPropertyJournalClosePilotSchema} from '../../../api/src/lib/industry/property-journal-close-pilot-schema.js';
 import {registerPropertyJournalClosePilotRoutes} from '../../../api/src/routes/property-journal-close-pilot-routes.js';
 import {journalDigest} from '../../../api/src/lib/industry/property-journal-close-pilot-core.js';
@@ -33,7 +34,7 @@ test('signed HOA reviewed draft worksheet reopens and exports exact cents only w
  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined;
  try{
   await ensureSchemaReady();
-  const setupDb=await databasePool.connect();try{await applyPropertyJournalClosePilotSchema(setupDb);}finally{setupDb.release();}
+  const setupDb=await databasePool.connect();try{await applyPropertyCasesSchema(setupDb);await verifyPropertyCasesSchema(setupDb);await applyPropertyJournalClosePilotSchema(setupDb);}finally{setupDb.release();}
   const [preparer,reviewer,unassigned,foreign]=await Promise.all([createTestUser(),createTestUser(),createTestUser(),createTestUser()]);
   const tenantId=preparer.currentTenantId;
   const module=await createTestModule('hoa-property-management');
