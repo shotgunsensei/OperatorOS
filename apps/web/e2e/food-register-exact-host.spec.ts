@@ -66,7 +66,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     expect((await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
       SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')`,[tenant,cashierId])).rowCount).toBe(1);
   }finally{await pg.end();}
-  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900}});
   const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true});
   try{
     type Context=typeof expo;
@@ -188,15 +188,74 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     await finish.getByRole('button',{name:'Record disposition'}).click();
     await expect(desk.getByRole('alert')).toContainText('Pickup is not ready for handoff');
     await ready('cold');await assertBoard([code]);
-    // A refused attempt clears the command and remounts the required field.
+    // A refused first attempt must not leave an uncertain marker. Next,
+    // commit the actual signed terminal pickup action but lose its response.
+    const key='operatoros-food-pickup-disposition-v1:'+tenant+':'+station;
+    expect(await counterPage.evaluate(k=>sessionStorage.getItem(k),key)).toBeNull();
+    const terminalPath=pickup+'/entries/'+code;
+    const impersonated=await local(expoPage,terminalPath,'PUT',{action:'collected',commandId:randomUUID(),expectedActorId:cashierId});
+    expect(impersonated.status).toBe(404);
+    await assertBoard([code]);
+    let originalCommand:{action:'collected';commandId:string;expectedActorId:string}|undefined;
+    await counterPage.route(appOrigin+terminalPath,async route=>{
+      if(route.request().method()!=='PUT')return route.continue();
+      try{
+        originalCommand=route.request().postDataJSON();
+        expect(originalCommand).toEqual({action:'collected',commandId:expect.stringMatching(/^[a-f0-9-]{36}$/),expectedActorId:cashierId});
+        const stored=await counterPage.evaluate(k=>JSON.parse(sessionStorage.getItem(k)??'null'),key);
+        expect(stored).toEqual({tenant,station,actorId:cashierId,code,command:{action:'collected',commandId:originalCommand!.commandId}});
+        expect(await send(counterPage,terminalPath,'PUT',201,originalCommand)).toEqual({code,action:'collected'});
+      }finally{await route.abort();}
+    },{times:1});
     await finish.getByLabel('Pickup code').fill(code);
     await finish.getByRole('button',{name:'Record disposition'}).click();
-    await expect(notice).toHaveText('Pickup '+code+' collected.');
+    await expect(finish.getByRole('button',{name:'Check saved pickup action'})).toBeVisible();
+    await expect(desk.getByRole('alert')).toContainText('Could not verify the original pickup action');
     await assertBoard([]);
+    const dispositionRead=terminalPath+'/disposition?'+new URLSearchParams(originalCommand!);
+    // A different signed actor and a wrong expected command cannot see or
+    // claim the original cashier's terminal disposition receipt.
+    const wrongActor=await local(expoPage,dispositionRead,'GET');
+    expect(wrongActor.status).toBe(404);
+    const wrongCommand=await local(counterPage,terminalPath+'/disposition?'+new URLSearchParams({...originalCommand!,commandId:randomUUID()}),'GET');
+    expect(wrongCommand.status).toBe(409);
+    await desk.getByRole('button',{name:'Close staff-operated display'}).click();
+    const lateWrites:string[]=[];
+    const watch=(req:import('@playwright/test').Request)=>{
+      if(new URL(req.url()).pathname===terminalPath&&req.method()==='PUT')lateWrites.push(req.postData()??'');
+    };
+    counterPage.on('request',watch);
+    await counterPage.reload();
+    await counterPage.getByRole('button',{name:'Open register',exact:true}).click();
+    await counterPage.getByLabel('Register station').selectOption(station);
+    await expect(finish.getByText('Saved action: '+code+' · collected.',{exact:false})).toBeVisible();
+    await expect(finish.getByRole('button',{name:'Record disposition'})).toHaveCount(0);
+    await expect(admit.getByRole('button',{name:'Add paid pickup'})).toBeDisabled();
+    const exactCheck=counterPage.waitForResponse(res=>new URL(res.url()).pathname===terminalPath+'/disposition'&&res.request().method()==='GET');
+    await finish.getByRole('button',{name:'Check saved pickup action'}).click();
+    const checked=await exactCheck;expect(checked.status()).toBe(200);
+    expect(await checked.json()).toEqual({state:'recorded',code,action:'collected',commandId:originalCommand!.commandId,actorId:cashierId});
+    await expect(notice).toHaveText('Pickup '+code+' collected.');
+    expect(await counterPage.evaluate(k=>sessionStorage.getItem(k),key)).toBeNull();
+    expect(lateWrites).toEqual([]);
+    counterPage.off('request',watch);
+    const custody=new Client({connectionString:database.url});
+    await custody.connect();
+    try{
+      const rows=await custody.query(`SELECT terminal_action AS action,terminal_command::text AS command,terminal_by AS actor FROM food_register_pickup_display
+        WHERE tenant_id=$1 AND station_id=$2 AND code=$3`,[tenant,station,code]);
+      expect(rows.rows).toEqual([{action:'collected',command:originalCommand!.commandId,actor:cashierId}]);
+      expect((await custody.query('SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3',[tenant,drawer,paid])).rows).toEqual([{n:1}]);
+    }finally{await custody.end();}
+    expect(await send(counterPage,pickup+'/board','GET',200)).toEqual({ready:[]});
+    // Reopening the original paid receipt after the exact disposition does not
+    // admit or recreate a code for the already handed-off order.
+    await originals.getByText('Original receipts',{exact:true}).click();
+    await originals.getByRole('button',{name:'Find recent receipts'}).click();
+    await originals.getByRole('button',{name:new RegExp('^Receipt '+receipt.slice(0,8))}).click();
     await paidPickup.getByRole('button',{name:/^(Check pickup code again|Add this paid pickup)$/}).click();
     await expect(paidPickup.getByRole('alert')).toContainText('no longer available');
     await expect(paidPickup.getByRole('status')).toHaveCount(0);
-    await desk.getByRole('button',{name:'Close staff-operated display'}).click();
     if(process.env.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF==='1')await test.step(
       'Assigned cashier uses the real published quick picks without any register write',async()=>{
         expect(process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID).toBe(tenant);
