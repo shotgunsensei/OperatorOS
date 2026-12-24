@@ -1,4 +1,4 @@
-import {registerPetOwnerReports} from './pet-owner-report-routes.js';
+import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-report-routes.js';
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
 import {registerPetNewVisitRequest} from './pet-new-visit-request-routes.js';
@@ -351,7 +351,22 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       registerPetOwnerTiming(app,path+'/owner-timing',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetNewVisitRequest(app,path+'/owner-new-visit',writeGuards,hasManagerAccess,
-        (tx,tenantId)=>lockScope(tx,tenantId,slug));
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,title,input)=>{
+          try{
+            const contract=kinds.service_booking,data=parseRecordData(contract,input);
+            // Identical native booking domain guards, while the exact private
+            // request and ordinary booking are locked in one transaction.
+            await enforce(tx,tenantId,slug,'service_booking',contract,{status:contract.initial,data},actorId,undefined,true);
+            const [created]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,
+              itemType:typeName('service_booking'),title,status:contract.initial,data}).returning();
+            await tx.insert(activityFeed).values({tenantId,userId:actorId,action:`${slug}_industry_created`,
+              entityType:created.itemType,entityId:created.id,metadata:{moduleSlug:slug,status:created.status}});
+            return created;
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
       app.get(path + '/care-recovery-scope', {preHandler:writeGuards}, async(request,reply)=>{
         reply.header('Cache-Control','private, no-store');
         const errors={error:'Current assigned visit recovery scope was not confirmed.'};

@@ -22,7 +22,8 @@ const isService=(v:unknown):v is Service=>typeof v==='string'&&Object.hasOwn(ser
 type Preview={petName:string};
 type Pair={householdId:string;householdVersion:number;petId:string;petVersion:number;recipientId:string};
 type Preference={serviceType:Service;preferredDate:string;preferredTime:string};
-type RequestView=Preference&{id:string;digest:string;recordedAt:string;state:'pending'|'reviewed_for_draft';review:{id:string;recordedAt:string}|null};
+type BookingDisposition={id:string;recordedAt:string;duration:number;state:'booked_as_requested'|'cancelled'|'booking_changed'};
+type RequestView=Preference&{id:string;digest:string;recordedAt:string;state:'pending'|'reviewed_for_draft';review:{id:string;recordedAt:string}|null;booking:BookingDisposition|null};
 type Grant={grantId:string;expiresAt:string;preview:Preview;request:RequestView|null};
 type ManagerView=Pair&{tenantId:string;state:'available'|'granted'|'stale';
  grant:{id:string;version:number;expiresAt:string}|null;recipient?:{userId:string;membershipId:string;accessId:string;name:string;email:string};
@@ -39,11 +40,16 @@ function validPair(t:Pair){return !!t&&uuid(t.householdId)&&version(t.householdV
 function preview(v:unknown):v is Preview{
  const p=v as Preview|null;return !!p&&Object.keys(p).length===1&&typeof p.petName==='string'&&p.petName.trim().length>0&&p.petName.length<=160;
 }
+function bookingView(v:unknown):v is BookingDisposition|null{
+ if(v===null)return true;const b=v as BookingDisposition|null;
+ return !!b&&Object.keys(b).length===4&&uuid(b.id)&&iso(b.recordedAt)&&Number.isInteger(b.duration)&&b.duration>=5&&b.duration<=480&&
+ ['booked_as_requested','cancelled','booking_changed'].includes(b.state);
+}
 function reqView(v:unknown):v is RequestView|null{
  if(v===null)return true;const r=v as RequestView|null;
- if(!r||Object.keys(r).length!==8||!uuid(r.id)||!hex(r.digest)||!date(r.preferredDate)||!time(r.preferredTime)||!isService(r.serviceType)||
+ if(!r||Object.keys(r).length!==9||!uuid(r.id)||!hex(r.digest)||!date(r.preferredDate)||!time(r.preferredTime)||!isService(r.serviceType)||
    !iso(r.recordedAt)||!['pending','reviewed_for_draft'].includes(r.state))return false;
- return r.state==='pending'?r.review===null:!!r.review&&Object.keys(r.review).length===2&&uuid(r.review.id)&&iso(r.review.recordedAt);
+ return bookingView(r.booking)&&(r.state==='pending'?r.review===null&&r.booking===null:!!r.review&&Object.keys(r.review).length===2&&uuid(r.review.id)&&iso(r.review.recordedAt));
 }
 function validGrant(v:unknown):v is Grant{
  const g=v as Grant|null;return !!g&&Object.keys(g).length===4&&uuid(g.grantId)&&iso(g.expiresAt)&&preview(g.preview)&&reqView(g.request);
@@ -73,9 +79,30 @@ export async function recheckNewVisitDraft(d:NewVisitDraft,signal:AbortSignal){
  const q=new URLSearchParams({grantId:d.grantId,requestId:d.requestId,requestDigest:d.requestDigest,reviewId:d.reviewId});
  try{return draftMatches(await api(d.tenantId,'/admin/draft?'+q,signal),d);}catch{return false;}
 }
+export async function saveReviewedNewVisit(d:NewVisitDraft,title:string,data:Record<string,unknown>,signal:AbortSignal){
+ const q={grantId:d.grantId,requestId:d.requestId,requestDigest:d.requestDigest,reviewId:d.reviewId};
+ let failure='The linked booking could not be confirmed. Reload the exact request before trying another action.';
+ // Submit once. Recover the exact durable outcome by GET, not another POST.
+ try{
+  if(getActiveTenantId()!==d.tenantId||signal.aborted||!navigator.onLine)throw Error();
+  const res=await fetch(endpoint+'/admin/book',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
+    headers:{'X-Tenant-Id':d.tenantId,'Content-Type':'application/json'},body:JSON.stringify({...q,confirmed:true,title,data})});
+  if(!res.ok&&[400,403,404,409].includes(res.status)){
+    const body=await res.json();
+    if(typeof body.error==='string'&&body.error.length<=180)failure=body.error;
+  }
+ }catch{}
+ try{
+  const result=await api(d.tenantId,'/admin/book-receipt?'+new URLSearchParams(q),signal) as {tenantId:string;grantId:string;requestId:string;requestDigest:string;reviewId:string;booking:BookingDisposition|null};
+  if(result.tenantId!==d.tenantId||result.grantId!==q.grantId||result.requestId!==q.requestId||result.requestDigest!==q.requestDigest||
+    result.reviewId!==q.reviewId||!bookingView(result.booking)||!result.booking)throw Error();
+  return result.booking;
+ }catch{throw Error(failure);}
+}
 function RequestSummary({value}:{value:RequestView}){
  return <div><p>{services[value.serviceType]} · Preferred local time: {value.preferredDate} at {value.preferredTime}</p>
- <p>{value.state==='pending'?'Pending staff review. No appointment reserved.':'Reviewed for a staff booking draft. No appointment, credit or payment is confirmed.'}</p>
+ <p>{value.booking?(value.booking.state==='booked_as_requested'?'Appointment booked for the requested preference · '+value.booking.duration+' minutes. No payment or credit is confirmed.':value.booking.state==='cancelled'?'The linked appointment is cancelled. Contact staff for a new request.':'A linked appointment was recorded but its current schedule or stage changed. Verify details with staff.'):value.state==='pending'?'Pending staff review. No appointment reserved.':'Reviewed for a staff booking draft. No appointment, credit or payment is confirmed.'}</p>
+ {value.booking&&<p>Booking receipt: {value.booking.id}</p>}
  <p>Request receipt: {value.id}</p>{value.review&&<p>Draft review receipt: {value.review.id}</p>}</div>;
 }
 export function PetNewVisitDesk({tenantId,records,ready,canPrefill,onPrefill}:{
@@ -122,7 +149,7 @@ export function PetNewVisitDesk({tenantId,records,ready,canPrefill,onPrefill}:{
   if(action==='revoke'&&!currentReview?.grant)return;
   if(action==='review'&&(currentReview?.state!=='granted'||!currentReview.grant||currentReview.request?.state!=='pending'))return;
   if(action==='draft'&&(!prefillRef.current.canPrefill||currentReview?.state!=='granted'||!currentReview.grant||
-   currentReview.request?.state!=='reviewed_for_draft'||!currentReview.request.review))return;
+   currentReview.request?.state!=='reviewed_for_draft'||!currentReview.request.review||currentReview.request.booking))return;
   const ctl=new AbortController(),identity=captureIdentity(user),original=context;
   running.current=ctl;setBusy(true);setMessage('');setConfirmation(null);
   const current=()=>!ctl.signal.aborted&&identity()&&latest.current===original&&getActiveTenantId()===tenantId;
@@ -189,7 +216,7 @@ export function PetNewVisitDesk({tenantId,records,ready,canPrefill,onPrefill}:{
     <label><input type="checkbox" checked={confirmation==='review'} disabled={busy||!ready} onChange={e=>setConfirmation(e.target.checked?'review':null)}/>
      I reviewed the exact preference for a staff booking draft, not a confirmed appointment.</label>
     <button type="button" style={buttonStyles.primary} disabled={confirmation!=='review'||busy||!ready} onClick={()=>void run('review')}>Record draft review</button></>}
-   {currentReview.state==='granted'&&currentReview.request?.state==='reviewed_for_draft'&&
+   {currentReview.state==='granted'&&currentReview.request?.state==='reviewed_for_draft'&&!currentReview.request.booking&&
     <button type="button" style={button} disabled={busy||!ready||!canPrefill} onClick={()=>void run('draft')}>Open exact reviewed booking draft</button>}
    {currentReview.grant&&<>
     <label><input type="checkbox" checked={confirmation==='revoke'} disabled={busy||!ready} onChange={e=>setConfirmation(e.target.checked?'revoke':null)}/>Withdraw this exact new visit authorization.</label>
@@ -254,7 +281,7 @@ export default function PetNewVisitPortal(){
  }
  return <main style={{maxWidth:'42rem',margin:'auto',padding:'clamp(12px,3vw,24px)',display:'grid',gap:16,minWidth:0}}>
   <h1 style={{margin:0}}>My pet new visit requests</h1>
-  <p>Request a new visit for a specifically authorized household pet. Staff review availability and service requirements; nothing is reserved, booked or billed here.</p>
+  <p>Request a new visit for a specifically authorized household pet. Staff review availability and service requirements; your request alone reserves nothing. An authorized staff member may later book it; view the recorded disposition here.</p>
   {user&&<label style={label}>Organization<select style={field} value={tenantId} disabled={loading||busy} onChange={e=>{setSaved(null);void switchTenant(e.target.value);}}>
    <option value="">Choose organization</option>{tenants.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>}
   <button type="button" style={buttonStyles.primary} disabled={authLoading||loading||!user||activeRole!=='viewer'||!tenantId||busy} onClick={()=>void load()}>Load my new visit authorizations</button>
