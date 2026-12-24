@@ -132,7 +132,8 @@ test('Pet household entry discovers only separately granted current report and t
   expect(await sameOrigin(neighbor,tenant,reports+'?entry=1')).toMatchObject({status:200,body:{active:0,attention:0,pending:0}});
   await expect(entry(neighbor)).toHaveCount(0);
   expect((await sameOrigin(customer,tenant,operations)).status).toBe(403);
-  expect((await sameOrigin(page,tenant,reports+'?entry=1')).status).toBe(403);
+  // Recipient route deliberately returns 404 (does not disclose missing or wrong role scope).
+  expect((await sameOrigin(page,tenant,reports+'?entry=1')).status).toBe(404);
   expect((await sameOrigin(customer,owner.home,reports+'?entry=1')).status).toBe(404);
   expect((await sameOrigin(customer,tenant,reports+'?entry=1&tenantId='+tenant)).status).toBe(400);
 
