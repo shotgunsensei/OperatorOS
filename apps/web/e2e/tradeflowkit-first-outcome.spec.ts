@@ -112,6 +112,24 @@ for (const [index, width] of [1440, 390].entries()) {
       // console contract after canonical authentication settles, not that probe.
       page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
       const customerForm = page.getByTestId('tradeflowkit-customer-create');
+      const picker = customerForm.getByTestId('shared-customer-picker');
+      // Measure rendered contrast against the actual picker surface, not just
+      // declared CSS values: previous light-theme text inherited onto navy.
+      const contrast = await picker.evaluate(element => {
+        const luminance = (value: string) => {
+          const colors = value.match(/\d+(?:\.\d+)?/g)?.slice(0, 3).map(Number);
+          if (!colors || colors.length !== 3) throw new Error('Expected a rendered RGB color');
+          return colors.map(channel => { const t = channel / 255; return t <= .04045 ? t / 12.92 : ((t + .055) / 1.055) ** 2.4; })
+            .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+        };
+        const background = luminance(getComputedStyle(element).backgroundColor);
+        return Array.from(element.querySelectorAll('strong, p:not([role]), label'), node => {
+          const foreground = luminance(getComputedStyle(node).color);
+          return (Math.max(background, foreground) + .05) / (Math.min(background, foreground) + .05);
+        });
+      });
+      expect(contrast.length).toBeGreaterThanOrEqual(3);
+      expect(Math.min(...contrast), 'shared picker text remains readable against its actual surface').toBeGreaterThanOrEqual(4.5);
       await customerForm.getByLabel('Customer name').fill('Synthetic Pilot Customer');
       await customerForm.getByLabel('Customer email').fill('pilot@example.invalid');
       await customerForm.screenshot({ path: testInfo.outputPath(`guide-01-customer-${width}.png`), animations: 'disabled', caret: 'hide' });
@@ -120,6 +138,12 @@ for (const [index, width] of [1440, 390].entries()) {
 
       await page.goto(`${MODULE}/quotes/new`, { waitUntil: 'domcontentloaded' });
       const document = page.getByTestId('tradeflowkit-document-create-form');
+      const typeControl = document.getByRole('combobox', { name: 'Document type', exact: true });
+      await expect(typeControl).toBeVisible();
+      expect((await typeControl.boundingBox())?.height, 'the type selector must not stretch to the record search panel height').toBeLessThanOrEqual(62);
+      for (const label of ['Quantity', 'Unit price ($)', 'Tax (%)']) {
+        await expect(document.locator('label').filter({ hasText: label })).toBeVisible();
+      }
       await document.getByRole('combobox', { name: 'Document customer', exact: true }).selectOption(customer.id);
       await document.getByLabel('Line-item description').fill('Valve replacement and labor');
       await document.getByLabel('Quantity', { exact: true }).fill('2');

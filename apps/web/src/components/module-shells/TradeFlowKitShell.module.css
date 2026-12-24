@@ -415,6 +415,23 @@
   color: var(--tfk-muted-foreground) !important;
 }
 
+/* Shared directory is used in dark and light modules. Use this shell's
+   surface and label tokens rather than leaving its dark standalone styling
+   below the light theme's global foreground overrides. */
+.shell :global([data-testid="shared-customer-picker"]) {
+  background: var(--tfk-panel-soft);
+  border-color: var(--tfk-border-strong);
+  color: var(--tfk-foreground);
+}
+
+.shell :global([data-testid="shared-customer-picker"] label) {
+  color: var(--tfk-foreground);
+}
+
+.shell :global([data-testid="shared-customer-picker"] dt) {
+  color: var(--tfk-muted-foreground);
+}
+
 .shell :global(:is(input, select, textarea)) {
   min-height: 40px;
   border-color: var(--tfk-border-strong) !important;
@@ -509,6 +526,13 @@
 .shell :global([data-testid="tradeflowkit-revenue-flow"] button:not([style*="185, 28, 28"]):not([style*="dc2626"])) {
   background: var(--tfk-primary) !important;
   color: white !important;
+}
+
+.shell :global([data-testid="tradeflowkit-revenue-flow"] button:disabled) {
+  background: var(--tfk-panel-soft) !important;
+  border: 1px solid var(--tfk-border-strong);
+  color: var(--tfk-muted-foreground) !important;
+  cursor: not-allowed;
 }
 
 .shell :global([data-testid="tradeflowkit-revenue-flow"] a) {
