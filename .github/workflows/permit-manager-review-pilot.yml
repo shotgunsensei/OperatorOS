@@ -1,0 +1,61 @@
+name: Focused PW08 signed manager image review
+
+on:
+  push:
+    branches: [stage/operatoros-pw08-manager-review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pw08-manager-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualify-private-custody:
+    if: github.repository == 'shotgunsensei/OperatorOS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - name: Activate pinned package manager
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install exact dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck the touched web package
+        run: pnpm --dir apps/web typecheck
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-pw08-manager-review-browsers
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Exercise signed phone/desktop manager review
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-pw08-manager-review-browsers
+        run: bash scripts/ci/permit-manager-review-pilot.sh
+      - name: Preserve focused non-customer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pw08-manager-review-custody-proof
+          retention-days: 7
+          if-no-files-found: warn
+          path: build/permit-manager-review-pilot/**
+      - name: Stop only the disposable fixture database
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55463

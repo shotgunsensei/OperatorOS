@@ -50,6 +50,17 @@ export function readPrivateFileReceipt(value:unknown,draft:Pick<PrivateFileDraft
       (previous.attachmentVersion===selection.attachmentVersion&&previous.scanStatus!==scanStatus))))return null;
   return {...selection,correctionVersion:draft.expectedVersion,mimeType:draft.mimeType,sizeBytes:draft.sizeBytes,scanStatus,...(scanRetryAvailable===true?{scanRetryAvailable:true as const}:{})};
 }
+// Submitted manager review must match the exact immutable clean pin. Unlike
+// a worker's staged list, a newer receipt is not interchangeable here.
+export function readSubmittedPrivateFileReceipt(value:unknown,selection:PrivateFileSelection,version:number):PrivateFileReceipt|null {
+  const packet=map(value),row=map(packet?.file);
+  if(!packet||Object.keys(packet).length!==1||!row||
+    Object.keys(row).sort().join(',')!=='attachmentVersion,correctionVersion,id,mimeType,scanStatus,sha256,sizeBytes'||
+    !revision(version)||!mime(row.mimeType)||typeof row.sizeBytes!=='number'||!Number.isInteger(row.sizeBytes)||
+    row.sizeBytes<1||row.sizeBytes>MAX_PRIVATE_REPAIR_BYTES||row.scanStatus!=='clean')return null;
+  const parsed=readPrivateFileReceipt(row,{expectedVersion:version,sha256:selection.sha256,mimeType:row.mimeType,sizeBytes:row.sizeBytes});
+  return parsed&&parsed.id===selection.id&&parsed.attachmentVersion===selection.attachmentVersion?parsed:null;
+}
 export function readPrivateFilePin(value:unknown,version:number):PrivateFilePin|null{
   if(typeof value!=='string'||value.length>255)return null;
   try{
