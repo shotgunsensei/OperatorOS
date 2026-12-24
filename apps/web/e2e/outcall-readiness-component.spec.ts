@@ -41,7 +41,7 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
   await page.goto('http://localhost:55499/');
   await page.evaluate(({ view, configured, ready, initialFailure, overrides }) => {
     const fixture = window as any;
-    fixture.fixtureView = view; fixture.fixtureTenant='fixture-outcall-tenant'; fixture.navigation = []; fixture.scheduleKeys = []; fixture.reads = 0;fixture.statusReads=[];fixture.originalReceipt=null;fixture.statusMissing=false;
+    fixture.fixtureView = view; fixture.fixtureTenant='fixture-outcall-tenant'; fixture.navigation = []; fixture.scheduleKeys = []; fixture.scheduleRunTimes = []; fixture.reads = 0;fixture.statusReads=[];fixture.originalReceipt=null;fixture.statusMissing=false;
     fixture.failSchedule = false; fixture.failLoad = initialFailure; fixture.scheduleProfiles=[];fixture.scheduleReviews=[];fixture.verificationRequests=[];fixture.badReceipt=false; fixture.badScheduleReceipt=false;
     fixture.cancelWrites = []; fixture.callReads = []; fixture.cancelResponseLost = false; fixture.recordMismatch = false;
     fixture.workspace = {
@@ -52,7 +52,7 @@ async function mount(page: Page, view: string, configured = true, ready = true, 
     };
     fixture.outcallApi = {
       workspace: async () => { fixture.reads++; if (fixture.failLoad) throw new Error('Temporary workspace failure'); return structuredClone(fixture.workspace); },
-      schedule: async (payload: any) => { fixture.scheduleKeys.push(payload.idempotencyKey);fixture.scheduleProfiles.push(payload.profileId);fixture.scheduleReviews.push({masked:payload.expectedPhoneMasked,verifiedAt:payload.expectedPhoneVerifiedAt}); if(fixture.failSchedule!=='validation')fixture.originalReceipt={call:{id:'scheduled-once',tenantId:fixture.workspace.settings.tenantId,userId:fixture.workspace.settings.userId,profileId:payload.profileId,idempotencyKey:payload.idempotencyKey,source:'web',destinationMasked:payload.expectedPhoneMasked,scheduledAt:payload.runAt??new Date().toISOString(),status:'scheduled'},replayed:true}; if (fixture.failSchedule && fixture.scheduleKeys.length === 1) throw fixture.failSchedule === 'validation' ? { status: 400, error: 'Choose a future time' } : new Error('Response lost'); return {call:{id:'scheduled-once',tenantId:fixture.workspace.settings.tenantId,userId:fixture.workspace.settings.userId,
+      schedule: async (payload: any) => { fixture.scheduleKeys.push(payload.idempotencyKey);fixture.scheduleRunTimes.push(payload.runAt??null);fixture.scheduleProfiles.push(payload.profileId);fixture.scheduleReviews.push({masked:payload.expectedPhoneMasked,verifiedAt:payload.expectedPhoneVerifiedAt}); if(fixture.failSchedule!=='validation')fixture.originalReceipt={call:{id:'scheduled-once',tenantId:fixture.workspace.settings.tenantId,userId:fixture.workspace.settings.userId,profileId:payload.profileId,idempotencyKey:payload.idempotencyKey,source:'web',destinationMasked:payload.expectedPhoneMasked,scheduledAt:payload.runAt??new Date().toISOString(),status:'scheduled'},replayed:true}; if (fixture.failSchedule && fixture.scheduleKeys.length === 1) throw fixture.failSchedule === 'validation' ? { status: 400, error: 'Choose a future time' } : new Error('Response lost'); return {call:{id:'scheduled-once',tenantId:fixture.workspace.settings.tenantId,userId:fixture.workspace.settings.userId,
         profileId:payload.profileId,idempotencyKey:fixture.badScheduleReceipt?'wrong-key':payload.idempotencyKey,source:'web',
         destinationMasked:fixture.workspace.settings.phoneMasked,scheduledAt:payload.runAt??new Date().toISOString(),status:'scheduled'},
         replayed:fixture.scheduleKeys.length>1}; },
@@ -134,15 +134,21 @@ test('provider activation and load recovery are presented honestly', async ({ pa
 });
 
 test('an initial validation rejection allows correction without replacing an uncertain intent', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-24T07:30:10Z'));
   await mount(page, 'schedules');
   await page.evaluate(() => { (window as any).failSchedule = 'validation'; });
   await page.getByTestId('button-outcall-schedule').click();
   await expect(page.getByText('Choose a future time')).toBeVisible();
-  await expect(page.getByLabel('When to call (optional)')).toBeEnabled();
+  const dateTime = page.getByLabel('Or choose a date and time');
+  await expect(dateTime).toBeEnabled();
+  await page.getByRole('group', { name: 'When to call' }).getByRole('button', { name: 'In 15 min' }).click();
+  await expect(dateTime).not.toHaveValue('');
+  expect(await page.evaluate(() => (window as any).scheduleKeys)).toHaveLength(1);
   await page.getByTestId('button-outcall-schedule').click();
   await expect(page.getByText('Durable call request scheduled.')).toBeVisible();
-  const keys = await page.evaluate(() => (window as any).scheduleKeys);
+  const { keys, times } = await page.evaluate(() => ({ keys: (window as any).scheduleKeys, times: (window as any).scheduleRunTimes }));
   expect(keys).toHaveLength(2); expect(keys[0]).not.toBe(keys[1]);
+  expect(times).toEqual([null, '2026-12-24T07:46:00.000Z']);
 });
 
 
