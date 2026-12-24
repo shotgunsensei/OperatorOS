@@ -829,6 +829,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;
+          if(slug==='permit-warranty'&&kind==='warranty'&&status==='resolved'&&current.status!=='resolved'){
+            const [declined]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+              eq(items.itemType,'construction_warranty_service_v1'),sql`${items.data}->>'claimId'=${current.id}`,
+              sql`${items.data}->>'declinedAt' IS NOT NULL`)).limit(1);
+            if(declined)throw badState('A homeowner-declined repair is on record. Resolve this callback from a later independently accepted assigned repair.');
+          }
           if(slug==='permit-warranty'&&kind==='inspection'&&input.data?.date!==undefined&&input.data.date!==current.data.date&&
             (current.status==='scheduled'||current.status==='passed'||status!=='scheduled'))
             throw badState('Use the reviewed inspection schedule move to change the internal date.');
