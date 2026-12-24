@@ -36,7 +36,7 @@ printf '%s\n' "head=$head" "base_tree=$base_tree" "base=$base" > "$artifact/revi
 pg=/usr/lib/postgresql/16/bin
 password=operatoros_food_catering_witness_fixture_only
 database=operatoros_food_catering_witness_test
-port=55476
+port=55477
 # The same guarded local harness as the full gate. Do not inherit any provider
 # credentials, paid-operation switches, outbound proxies, or production DB.
 isolated=(env -i "PATH=$PATH" "HOME=$HOME" LANG=C.UTF-8 TZ=UTC CI=true
@@ -69,7 +69,12 @@ cleanup(){ "${isolated[@]}" bash scripts/ci/loopback-postgres.sh stop "$port" ||
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-"${isolated[@]}" "PGPASSWORD=$password" bash scripts/ci/loopback-postgres.sh start "$port" "$database"
+if ! "${isolated[@]}" "PGPASSWORD=$password" bash scripts/ci/loopback-postgres.sh start "$port" "$database"; then
+  # Only the owned temporary local cluster; preserve failure diagnostics.
+  log="${RUNNER_TEMP%/}/operatoros-ci-pg-$port/postgres.log"
+  if [[ -f "$log" && ! -L "$log" ]]; then cp -- "$log" "$artifact/postgres-start.log"; cat -- "$artifact/postgres-start.log" >&2; fi
+  exit 1
+fi
 "${isolated[@]}" "PGPASSWORD=$password" "$pg/psql" -h 127.0.0.1 -p "$port" -U postgres -d "$database" -X -v ON_ERROR_STOP=1 \
   -v fixture_password="$password" -v dbname="$database" <<'SQL'
 CREATE ROLE food_catering_witness_fixture LOGIN PASSWORD :'fixture_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
