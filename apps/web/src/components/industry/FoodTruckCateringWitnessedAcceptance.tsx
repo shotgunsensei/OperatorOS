@@ -62,7 +62,7 @@ export default function FoodTruckCateringWitnessedAcceptance({tenant,inquiry,quo
     if(!/^[A-Z0-9][A-Z0-9-]{5,39}$/.test(reference)||!(method==='in_person'||method==='phone')||f.get('attested')!=='on'){
       setError('Use an opaque reference, select how you personally witnessed acceptance, and confirm the exact quote.');return;
     }
-    const action={key:crypto.randomUUID(),input:{reference,method,witnessedExactQuote:true as const,
+    const action:Pending={key:crypto.randomUUID(),input:{reference,method,witnessedExactQuote:true as const,
       expectedApprovedAt:approvedAt,expectedSubtotalCents:subtotal,expectedActorId:state.currentWitnessActorId}};
     void run(()=>persist(action));
   }
