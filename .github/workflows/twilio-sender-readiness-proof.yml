@@ -1,0 +1,46 @@
+name: Focused platform Twilio readiness proof
+
+on:
+  push:
+    branches: ['stage/operatoros-twilio-sender-readiness-proof']
+
+permissions:
+  contents: read
+concurrency:
+  group: twilio-sender-readiness-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  platform-provider-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Verify exact platform read-only readiness, no provider calls
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p build/twilio-sender-readiness-proof
+          env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test APP_ENV=test CI=true pnpm --dir apps/api exec tsx --test --test-concurrency=1 test/twilio-provider-readiness.test.ts test/telephony-rest-credentials.test.ts test/production-env-preflight.test.ts | tee build/twilio-sender-readiness-proof/tap.log
+          grep -Fx '# fail 0' build/twilio-sender-readiness-proof/tap.log
+          grep -Fx '# skipped 0' build/twilio-sender-readiness-proof/tap.log
+      - name: API typecheck
+        run: pnpm --dir apps/api exec tsc --noEmit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: twilio-sender-readiness-proof
+          path: build/twilio-sender-readiness-proof
+          retention-days: 7
