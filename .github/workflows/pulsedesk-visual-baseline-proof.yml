@@ -1,0 +1,147 @@
+name: PulseDesk exact Linux baseline proof
+
+on:
+  push:
+    branches: [stage/operatoros-pulsedesk-visual-baseline-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  focused-visual:
+    runs-on: ubuntu-24.04
+    # Full first-pass browser evidence now includes more role workflows; keep a
+    # bounded margin for CI runner variance without changing required checks.
+    timeout-minutes: 20
+    env:
+      CI: "true"
+      PARITY_DATABASE_IS_DISPOSABLE: "1"
+      OPERATOROS_DETERMINISTIC_PROVIDER_MODE: "1"
+      DATABASE_URL: postgresql://postgres:phase21_disposable_only@127.0.0.1:55439/operatoros_phase21_release_test
+      SESSION_SECRET: phase21-disposable-session-secret-only
+      SSO_CODE_ENCRYPTION_SECRET: phase21-disposable-sso-encryption-secret-only
+      SHARED_SECRET_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      ADMIN_PASSWORD: phase21-disposable-admin-password-only
+      APP_ENV: production
+      NODE_ENV: production
+      OPERATOROS_BASE_URL: https://operatoros.net
+      OPERATOROS_APPS_URL: https://app.operatoros.net/
+      INTERNAL_API_URL: http://localhost:5001
+      RUNNER_MODE: disabled
+      TRUST_PROXY: "true"
+      TRADEFLOWKIT_URL: https://tradeflowkit.operatoros.net
+      TORQUESHED_URL: https://torqueshed.operatoros.net
+      TECHDECK_URL: https://techdeck.operatoros.net
+      PULSEDESK_URL: https://pulsedesk.operatoros.net
+      FAULTLINELAB_URL: https://faultlinelab.operatoros.net
+      OPERATOR_POOL_HALL_URL: https://operatorpoolhall.operatoros.net
+      NINJA_POOL_HALL_URL: https://operatorpoolhall.operatoros.net
+      BRANDFORGEOS_URL: https://brandforgeos.operatoros.net
+      SNAPPROOFOS_URL: https://snapproofos.operatoros.net
+      STUDYFORGE_AI_URL: https://studyforge-ai.operatoros.net
+      DEPLOY_OPS_URL: https://deployops.operatoros.net
+      NINJA_LAUNCH_KIT_URL: https://deployops.operatoros.net
+      CALLCOMMAND_AI_URL: https://callcommand-ai.operatoros.net
+      SCRIPT_OPS_URL: https://scriptops.operatoros.net
+      NINJAMATION_URL: https://scriptops.operatoros.net
+      OUTCALL_URL: https://outcall.operatoros.net
+      PARITY_MODULE_FILTER: pulsedesk
+      PARITY_CAPTURE_MODULE: pulsedesk
+      OPERATOROS_RELEASE_COMMIT: ${{ github.sha }}
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+
+      - name: Enforce exact baseline-only scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 256e3106ecd001f2b749651001650cff1441f81c HEAD
+          test "$(git rev-parse 256e3106ecd001f2b749651001650cff1441f81c^{tree})" = "41965df3f1fe295b7ae0060e5158e5afe7694ead"
+          diff -u <(printf '%s\n' .github/workflows/pulsedesk-visual-baseline-proof.yml docs/parity/visual-baseline-approvals.json | sort) <(git diff --name-only 256e3106ecd001f2b749651001650cff1441f81c HEAD | sort)
+          test "$(git rev-parse HEAD:apps/web/e2e/visual-baselines/pulsedesk-desktop-linux.png)" = 0e8ca297e6e914f5b9fc964c9c4db530406e198b
+          test "$(git rev-parse HEAD:apps/web/e2e/visual-baselines/pulsedesk-tablet-linux.png)" = 39825ab2f3333d69d517ff693edd28084fe9729b
+          test "$(git rev-parse HEAD:apps/web/e2e/visual-baselines/pulsedesk-mobile-linux.png)" = e23a9a0c745bc0756260b9b747eff90c31a5a2c5
+      - name: Activate the pinned package manager
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Use Node.js 20 with immutable pnpm-store caching
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Permit the exact-host TLS proxy to bind HTTPS
+        run: sudo setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")"
+
+      - name: Install the clean checkout
+        run: pnpm install --frozen-lockfile
+
+      - name: Install the pinned browser
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+
+      - name: Start isolated loopback PostgreSQL 16
+        env:
+          PGPASSWORD: phase21_disposable_only
+        run: bash scripts/ci/loopback-postgres.sh start 55439 operatoros_phase21_release_test
+
+      - name: Capture the read-only migration plan
+        run: |
+          mkdir -p build/parity
+          node --import tsx apps/api/src/scripts/database-release.ts --plan > build/parity/migration-plan.json
+
+      - name: Apply and verify only the disposable database
+        env:
+          APP_ENV: test
+          NODE_ENV: test
+          OPERATOROS_DATABASE_RELEASE_MODE: apply
+        run: |
+          pnpm db:apply
+          pnpm db:verify
+
+      - name: Build exact production-shaped runtime
+        run: pnpm build:production
+
+      - name: Verify approval metadata against immutable baselines
+        run: node scripts/parity/verify-visual-contracts.mjs
+
+      - name: Run unchanged signed host visual and axe assertions
+        run: |
+          test -z "${PARITY_UPDATE_SNAPSHOTS:-}"
+          node scripts/parity/run-browser-tests.mjs --suite visual
+          test -z "$(git status --porcelain --untracked-files=no)"
+
+      - name: Upload parity reports and release-gate results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsedesk-visual-baseline-proof
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build/parity/**
+            build/operatoros-release.json
+            build/phase39/security-scan.json
+
+      - name: Upload Playwright reports, screenshots, traces, and videos
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsedesk-visual-playwright-evidence
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            apps/web/playwright-report/**
+            apps/web/test-results/**
+            test-results/**
+
+
+      - name: Stop the isolated PostgreSQL cluster
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55439
