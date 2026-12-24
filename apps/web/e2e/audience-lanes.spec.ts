@@ -199,10 +199,17 @@ test('public catalog and ecosystem use local app artwork and fit narrow phone sc
         const card = page.getByTestId(surface.prefix + slug);
         await expect(card).toHaveCount(1);
         const image = card.getByTestId('catalog-app-artwork-' + slug);
-        await expect(image).toHaveAttribute('src', '/app-brand/' + slug + '-thumbnail.webp');
-        await expect(image).toHaveAttribute('alt', '');
-        await image.scrollIntoViewIfNeeded();
-        await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0)).toBe(true);
+        // Auth hydration can replace a catalog card's wrapper (link vs button).
+        // Re-resolve the scoped locator for the entire scroll-and-load assertion,
+        // rather than retaining a detached server-rendered image.
+        await expect(async () => {
+          await expect(image).toHaveAttribute('src', '/app-brand/' + slug + '-thumbnail.webp', { timeout: 1500 });
+          await expect(image).toHaveAttribute('alt', '', { timeout: 1500 });
+          await image.scrollIntoViewIfNeeded({ timeout: 1500 });
+          await expect(image).toBeInViewport({ timeout: 1500 });
+          expect(await image.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0,
+            undefined, { timeout: 1500 })).toBe(true);
+        }).toPass({ timeout: 10_000, intervals: [100, 250, 500] });
         await expect(card.getByTestId('img-app-logo-' + slug)).toHaveAttribute('data-app-brand', 'logo');
       }
       const breakLink = page.getByTestId('shadow-ducks-discovery-' + surface.discovery);

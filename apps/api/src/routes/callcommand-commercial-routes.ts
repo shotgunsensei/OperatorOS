@@ -43,6 +43,7 @@ import {
   checkTwilioVerification,
   getTelephonyInfo,
   resolveTelephonyConfig,
+  resolveTelephonyRestCredentials,
   startTwilioVerification,
 } from '../lib/telephony.js';
 import {
@@ -237,6 +238,21 @@ async function parentTwilioCredentials(): Promise<TwilioProviderCredentials> {
       'The OperatorOS Twilio parent connection is not configured',
       'CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE',
       409,
+    );
+  }
+  return {
+    accountSid: config.accountSid,
+    authToken: config.authToken,
+    ...(config.apiKeySid ? { apiKeySid: config.apiKeySid } : {}),
+  } as TwilioProviderCredentials;
+}
+
+async function parentTwilioInventoryCredentials(): Promise<TwilioProviderCredentials> {
+  const config = await resolveTelephonyRestCredentials();
+  if (!config) {
+    throw new CallCommandCommercialError(
+      'The OperatorOS Twilio number inventory connection is not configured',
+      'CALLCOMMAND_TWILIO_PARENT_UNAVAILABLE', 409,
     );
   }
   return {
@@ -1696,7 +1712,7 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
         }
         // Only the bounded inventory interface receives the server-only parent credentials.
         // No creation, number reservation, provisioning, routing or billing occurs on this path.
-        credentials = await parentTwilioCredentials();
+        credentials = await parentTwilioInventoryCredentials();
         providerAccountId = credentials.accountSid;
       }
       let numbers;
@@ -2829,7 +2845,7 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       );
       if (outcome.status === 'provider_unavailable') {
         return reply.code(503).send({
-          error: 'Transfer verification is not configured',
+          error: outcome.reasonCode === 'TWILIO_VERIFY_AUTH_REQUIRED' ? 'Transfer verification provider credentials or permissions need review' : 'Transfer verification is not configured',
           code: outcome.reasonCode ?? 'TWILIO_VERIFY_NOT_CONFIGURED',
           verification: outcome,
           providerActionConfirmed: false,
@@ -2946,7 +2962,7 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       if(outcome.kind==='expired')throw new CallCommandCommercialError('The verification challenge expired; send a new code','CALLCOMMAND_TRANSFER_VERIFICATION_EXPIRED',409);
       if(outcome.kind==='changed')throw new CallCommandCommercialError('The destination changed; send a new verification code','CALLCOMMAND_TRANSFER_VERIFICATION_DESTINATION_CHANGED',409);
       if(outcome.kind==='attempts')return reply.code(409).send({error:'Verification failed after the maximum attempts',code:'CALLCOMMAND_TRANSFER_VERIFICATION_LIMIT',verification:{status:'failed',attemptsRemaining:0},providerActionConfirmed:false});
-      if(outcome.kind==='unavailable')return reply.code(503).send({error:'Transfer verification is not configured',code:outcome.reasonCode,providerActionConfirmed:false});
+      if(outcome.kind==='unavailable')return reply.code(503).send({error:outcome.reasonCode==='TWILIO_VERIFY_AUTH_REQUIRED'?'Transfer verification provider credentials or permissions need review':'Transfer verification is not configured',code:outcome.reasonCode,providerActionConfirmed:false});
       const {approved,terminalFailure,attempts,verificationId,verifiedAt,reasonCode}=outcome;
       await activity(
         request,

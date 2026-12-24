@@ -29,7 +29,8 @@ import {foodRegisterMenuMatcher} from './food-register-menu-search';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
 import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
-import { readWorkspaceOfflineSetup, stageWorkspaceOfflineSetup } from './food-offline-workspace';
+import { stageWorkspaceOfflineSetup } from './food-offline-workspace';
+import { readWorkspaceOfflineStatus, resumeWorkspaceOfflineDrawer } from './food-offline-recovery';
 import {drawerOpeningMarkerKey,readDrawerOpeningMarker,exactDrawerOpeningReceipt,type DrawerOpeningMarker} from './food-exact-drawer-opening';
 import {drawerCloseMarkerKey,readDrawerCloseMarker,exactDrawerCloseReceipt,type DrawerCloseMarker} from './food-exact-drawer-close';
 import {foodVoidMarkerKey,readFoodVoidMarker,exactFoodVoidReceipt,currentFoodVoidOutcome,type FoodVoidBasis} from './food-exact-ticket-void';
@@ -463,7 +464,7 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
       {openError&&<p role="alert">{openError}</p>}
     </form>}
     {drawer&&<>
-      {!marker&&!sealedHere&&(()=>{const v=loadVoidRecovery(tenant,station.id,drawer.id);return !v.marker&&!v.unreadable;})()&&<OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />}
+      {!marker&&!sealedHere&&(()=>{const v=loadVoidRecovery(tenant,station.id,drawer.id);return !v.marker&&!v.unreadable;})()&&<OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} actor={station.cashierId??''} station={station.id} />}
       <Shift key={drawer.id} tenant={tenant} stationId={station.id} drawer={drawer} menu={menu} canManage={canManage}
         pickupDisplayAvailable={station.pickupDisplayAvailable===true&&!sealedHere} refreshMenu={()=>setMenuRevision(value=>value+1)}
         recoveredClose={marker} onCloseChange={onCloseChange} onSeal={onSeal}/>
@@ -472,17 +473,28 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
   </>;
 }
 
-function OfflinePilotLink({tenant,drawer}:{tenant:string;drawer:string}) {
-  const [offered,setOffered]=useState(false);
+function OfflinePilotLink({tenant,drawer,actor,station}:{tenant:string;drawer:string;actor:string;station:string}) {
+  const [offered,setOffered]=useState<'ready'|'pending'|null>(null);
   const [busy,setBusy]=useState(false);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
     const abort=new AbortController();
-    void readWorkspaceOfflineSetup(tenant,drawer,abort.signal)
-      .then(()=>{if(!abort.signal.aborted)setOffered(true);},()=>{if(!abort.signal.aborted)setOffered(false);});
+    setOffered(null);
+    void readWorkspaceOfflineStatus(tenant,drawer,abort.signal)
+      .then(result=>{if(!abort.signal.aborted)setOffered(result.state);},()=>{if(!abort.signal.aborted)setOffered(null);});
     return()=>abort.abort();
   },[tenant,drawer]);
   if(!offered)return null;
+  if(offered==='pending')return <div>
+    <p role="status">An offline test drawer is already pending. Return to the original browser to reconcile it. Do not collect cash again or clear browser storage.</p>
+    <button type="button" style={button} disabled={busy} onClick={async()=>{
+      if(busy)return;
+      setBusy(true);setFailed(false);
+      try{await resumeWorkspaceOfflineDrawer(tenant,drawer,actor,station);}
+      catch{setBusy(false);setFailed(true);}
+    }}>Resume original offline test drawer</button>
+    {failed&&<p role="alert">The original local drawer could not be verified. Ask a manager to reconcile it; do not collect cash again or open another drawer.</p>}
+  </div>;
   const open=async()=>{
     if(busy)return;
     setBusy(true);setFailed(false);

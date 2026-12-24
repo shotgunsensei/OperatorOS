@@ -148,7 +148,9 @@ async function twilioFormRequest<T>(url: string, form: URLSearchParams, voiceSub
   }
   if (!response.ok) {
     throw new OutCallProviderError(
-      'The phone provider rejected the request',
+      response.status === 401 || response.status === 403
+        ? 'The phone provider rejected its configured credentials or permissions. Ask OperatorOS support to review the connection before retrying.'
+        : 'The phone provider rejected the request',
       voiceSubmission && response.status >= 500 ? 'OUTCALL_PROVIDER_OUTCOME_UNKNOWN' : `OUTCALL_PROVIDER_HTTP_${response.status}`,
       !voiceSubmission && (response.status === 429 || response.status >= 500),
     );

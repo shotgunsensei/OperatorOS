@@ -263,7 +263,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
           <Status ok={accepted} text={accepted ? 'Safety acknowledgement saved' : 'Review the safety acknowledgement'} />
           <Status ok={verified} text={verified ? `Verified ${workspace.settings?.phoneMasked}` : 'Mobile verification required'} />
           <Status ok={workspace.profiles.length > 0} text={workspace.profiles.length > 0 ? 'Rescue profile configured' : 'Add a rescue profile'} />
-          <Status ok={providerReady} text={workspace.provider.name === 'test' ? 'Test mode: no real calls' : providerReady ? 'Calling service connected' : workspace.provider.configured ? 'Calling awaits activation' : 'Calling setup required'} />
+          <Status ok={providerReady} text={workspace.provider.name === 'test' ? 'Test mode: no real calls' : providerReady ? 'Calling setup authorized; provider connection not checked' : workspace.provider.configured ? 'Calling awaits activation' : 'Calling setup required'} />
         </div>
         {!accepted && (
           <button data-testid="button-outcall-accept-safety" style={{ ...button, marginTop: 16 }} disabled={!canWrite || !!busy}
@@ -272,6 +272,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
           </button>
         )}
         {!providerReady && <p style={{ color: '#d29922', marginBottom: 0 }}>{workspace.provider.configured ? 'Calling is configured and awaiting controlled activation. Phone verification, calls, and SMS triggers are unavailable until activation is accepted.' : 'Phone verification and calling are not connected yet. You can prepare a profile; contact support to review service setup.'}</p>}
+        {providerReady && workspace.provider.name === 'twilio' && <p style={{ color: semantic.textMuted, marginBottom: 0 }}>The configured resource policy permits requests, but this screen has not tested Twilio authentication or delivery. If a verification or callback fails, review the provider connection with support before retrying.</p>}
       </section>
 
       {view === 'overview' && <OutCallRehearsal nextAction={nextAction} canWrite={canWrite} />}
