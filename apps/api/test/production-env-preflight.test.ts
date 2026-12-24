@@ -391,3 +391,26 @@ test('OutCall supported countries do not bypass the exact-host, live-activation 
     assert.deepEqual(report.issues.map((issue: { name: string }) => issue.name), [name]);
   }
 });
+
+test('CallCommand paired API-key REST diagnostics do not claim full voice without distinct signing authority',()=>{
+  const env={
+    ...coreEnv,TWILIO_PUBLIC_BASE_URL:'https://callcommand-ai.operatoros.net',
+    TWILIO_ACCOUNT_SID:'AC'+'a'.repeat(32),TWILIO_API_KEY_SID:'SK'+'b'.repeat(32),
+    TWILIO_API_KEY_SECRET:'SyntheticPairedSecret123456789012',TWILIO_FROM_NUMBER:'+12025550123',
+    OPENAI_API_KEY:'sk-test-placeholder',OPENAI_PROJECT_ID:'proj_testplaceholder',OPENAI_WEBHOOK_SECRET:'whsec_testplaceholder',
+    CALLCOMMAND_SIP_ROUTE_SECRET:'callcommand-sip-route-secret-32-plus',CALLCOMMAND_REALTIME_MODEL:'gpt-realtime-2.1-mini',
+    TWILIO_VERIFY_SERVICE_SID:'VA'+'c'.repeat(32),STRIPE_PRICE_CALLCOMMAND_CONCURRENT_LANE_MONTHLY:'price_callcommand_lane',
+    STRIPE_PRICE_CALLCOMMAND_ADDITIONAL_LOCAL_NUMBER_MONTHLY:'price_callcommand_local_number',
+    STRIPE_PRICE_CALLCOMMAND_TOLL_FREE_NUMBER_MONTHLY:'price_callcommand_toll_free_number',
+  };
+  const keyOnly=preflight.evaluateProductionEnvironment(env,['core','callcommand']);
+  assert.equal(keyOnly.ok,false);
+  assert.ok(keyOnly.issues.some((x:{name:string})=>x.name==='TWILIO_AUTH_TOKEN'));
+  assert.equal(preflight.evaluateProductionEnvironment({...env,TWILIO_AUTH_TOKEN:env.TWILIO_API_KEY_SECRET},['core','callcommand']).ok,false);
+  const paired={...env,TWILIO_AUTH_TOKEN:'synthetic-primary-token'};
+  assert.equal(preflight.evaluateProductionEnvironment(paired,['core','callcommand']).ok,true);
+  const partial=preflight.evaluateProductionEnvironment({...paired,TWILIO_API_KEY_SECRET:undefined},['core','callcommand']);
+  assert.equal(partial.ok,false);
+  assert.ok(partial.issues.some((x:{name:string})=>x.name==='TWILIO_API_KEY_PAIR'));
+  assert.doesNotMatch(preflight.formatReport(partial),/synthetic-primary-token|SyntheticPairedSecret/);
+});
