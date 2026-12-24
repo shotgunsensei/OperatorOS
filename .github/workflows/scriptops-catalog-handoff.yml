@@ -38,12 +38,6 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install frozen dependencies
         run: pnpm install --frozen-lockfile
-      - name: Install pinned Chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-scriptops-handoff-chromium
-        run: pnpm --dir apps/web exec playwright install --with-deps chromium
-      - name: Permit local exact-host proxy to bind HTTPS
-        run: sudo setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")"
       - name: Run isolated targeted qualification
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-scriptops-handoff-chromium

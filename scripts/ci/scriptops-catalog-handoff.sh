@@ -87,6 +87,10 @@ SQL
 grep -Fx '# pass 1' "$artifact/api-signed.log"
 grep -Fx '# fail 0' "$artifact/api-signed.log"
 # Only the green candidate reaches the production-shaped browser build.
+# The failing API regression needs no browser install. It is only installed after
+# the exact signed API test is green, reducing unnecessary work on red runs.
+"${isolated[@]}" "$pnpm_bin" --dir apps/web exec playwright install --with-deps chromium
+sudo setcap cap_net_bind_service=+ep "$(readlink -f "$node_bin")"
 "${isolated[@]}" "${runtimeenv[@]}" "$node_bin" scripts/generate-release-metadata.mjs
 "${isolated[@]}" "${runtimeenv[@]}" "$pnpm_bin" verify:techdeck:resolution-contract
 "${isolated[@]}" "${runtimeenv[@]}" "$pnpm_bin" build 2>&1 | tee "$artifact/build.log"
