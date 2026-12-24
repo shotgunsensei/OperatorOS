@@ -25,6 +25,7 @@ function current(props:Props){try{return validPilotIdentity(props.identity)&&get
 /** Only mount this component inside the separately authorized, signed synthetic
  * pilot host. It is not a live accounting module or a production route. */
 export function PropertyJournalClosePilot(props:Props){
+ const fundControlId=useId();
  const [fund,setFund]=useState<Scope['fund']>(props.initialFund??'operating'),[period,setPeriod]=useState(props.initialPeriod??'');
  if(!current(props))return null;
  const scope:Scope={tenantId:props.identity.tenantId,fund,period};
@@ -35,7 +36,7 @@ export function PropertyJournalClosePilot(props:Props){
    <p className="text-sm text-slate-200 mt-2">One fund, one period, traceable evidence, independent sign-off. This is an isolated accounting preview, not live books or a general-ledger replacement.</p>
   </section>
   <div className={box} style={grid}>
-   <label>Fund<select className={field} value={fund} onChange={e=>setFund(e.currentTarget.value==='reserve'?'reserve':'operating')}><option value="operating">Operating</option><option value="reserve">Reserve</option></select></label>
+   <label htmlFor={fundControlId}>Fund<select id={fundControlId} aria-label="Fund" className={field} value={fund} onChange={e=>setFund(e.currentTarget.value==='reserve'?'reserve':'operating')}><option value="operating">Operating</option><option value="reserve">Reserve</option></select></label>
    <label>Accounting period<input className={field} type="month" value={period} onChange={e=>setPeriod(e.currentTarget.value)}/></label>
    <Metric label="Signed pilot role" value={props.identity.role==='preparer'?'Preparer':'Independent reviewer'}/>
   </div>
