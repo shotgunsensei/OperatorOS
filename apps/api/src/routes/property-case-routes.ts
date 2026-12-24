@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { databasePool } from '../db.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 import { propertyModuleSlug as slug } from '../lib/industry/property-case-fence.js';
+import {residentArcIntakeEnabled} from './property-resident-arc-intake-routes.js';
 import { propertyVendorWorkService } from '../lib/industry/property-vendor-work.js';
 import { propertyCaseService, PropertyCaseError, type PropertyActor } from '../lib/industry/property-cases.js';
 
@@ -53,13 +54,15 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
   app.get(base+'/access',read,async(request,reply)=>{
     try {
       empty.parse(request.query);
-      const {canFollowupAsResident,...access}=await service.access(actor(request),options.followups===true);
+      const identity=actor(request);
+      const {canFollowupAsResident,...access}=await service.access(identity,options.followups===true);
       const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
       const canReview=access.canReview&&(level==='user'||level==='manager');
       const vendor=options.vendorWork
         ?await propertyVendorWorkService(databasePool).visibility(actor(request),level==='user'||level==='manager')
         :null;
       return {...access,canReview,
+        ...(residentArcIntakeEnabled(identity.tenantId)&&(access.portalOnly||access.canRoute)?{architecturalIntake:true}:{}),
         ...(options.followups&&(canFollowupAsResident||canReview)?{followups:true}:{}),
         ...(vendor?.canVendorWork?{canVendorWork:true}:{}),
         ...(vendor?.canDispatchVendorWork?{canDispatchVendorWork:true}:{})};

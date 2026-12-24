@@ -181,6 +181,10 @@ test('Signed homeowner sees only a current explicitly released schedule, then lo
   if(deny.status===200)expect(deny.body.grants).toEqual([]);
   const grants=await pg.query("SELECT status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:private_homeowner_schedule_release' ORDER BY (data->>'generation')::int",[tenant]);
   expect(grants.rows).toHaveLength(2);expect(grants.rows.map(x=>[x.status,x.version])).toEqual([['revoked',2],['active',1]]);
+  // The private grant carries its issuing and revoking actor; neither private
+  // release identity nor project ID should persist in the generic feed.
+  const generic=await pg.query("SELECT id FROM activity_feed WHERE tenant_id=$1 AND (entity_type='industry_v1:private_homeowner_schedule_release' OR action IN ('permit_homeowner_schedule_released','permit_homeowner_schedule_revoked'))",[tenant]);
+  expect(generic.rows).toEqual([]);
  }finally{
   await Promise.allSettled([householdContext.close(),otherContext.close()]);
   if(connected){if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);await pg.end();}
