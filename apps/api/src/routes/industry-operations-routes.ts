@@ -65,6 +65,7 @@ import { registerConsignmentSettlementWitnesses } from '../lib/industry/consignm
 import { registerConsignmentPosException } from '../lib/industry/consignment-pos-exception.js';
 import { registerConsignmentPosNativeLine } from '../lib/industry/consignment-pos-native-line.js';
 import { registerConsignmentDocumentPreview } from '../lib/industry/consignment-document-preview.js';
+import {registerConsignorPortal} from './consignor-portal-routes.js';
 import { registerConsignmentStoreCredit } from '../lib/industry/consignment-store-credit.js';
 import { registerConsignmentPhysicalHandback } from '../lib/industry/consignment-physical-handback.js';
 import { registerConsignmentPayoutException } from '../lib/industry/consignment-payout-exception.js';
@@ -301,6 +302,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentReturnQuarantine(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosNativeLine(app,hasManagerAccess);
   registerConsignmentDocumentPreview(app,hasManagerAccess);
+  registerConsignorPortal(app,hasManagerAccess);
   registerConsignmentSettlementWitnesses(app,hasManagerAccess);
   registerConsignmentStockCsv(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
