@@ -96,11 +96,11 @@ test('password recovery validates matching passwords and keeps token out of URL'
   expect(page.url()).not.toContain('local-disposable-fixture');
 });
 
-test('forgot request and one-use verification keep their original message contracts', async ({ page }) => {
+test('forgot request remains non-committal about delivery and one-use verification keeps its contract', async ({ page }) => {
   await mount(page, 'forgot');
   await page.getByLabel('Email', { exact: true }).fill('local-fixture@example.invalid');
   await page.getByTestId('button-reset').click();
-  await expect(page.getByTestId('reset-sent')).toContainText('If that email exists');
+  await expect(page.getByTestId('reset-sent')).toContainText('If an eligible account exists, reset instructions may arrive shortly.');
   await page.getByTestId('link-reset-password').click();
   expect(await page.evaluate(() => (window as any).fixture.navigation)).toEqual(['reset-password']);
   await mount(page, 'verify', '?mode=verify-email&token=local-disposable-fixture');
