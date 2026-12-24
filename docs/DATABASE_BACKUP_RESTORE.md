@@ -45,6 +45,71 @@ The release is idempotent and additive. Do not run imported child migrations,
 supported destructive down migration. Rollback means restore into a new
 database and switch traffic after validation.
 
+### v134 → v136 Church pilots: current candidate (December 24, 2026)
+
+**Status: not authorized for production application.** The last verified production
+release is #772 on database v134. v135 adds the encrypted private-care pilot
+and v136 adds aggregate giving; both remain disabled by default. No real keys,
+recipients, finance grants, sends, or payment activation are part of this
+migration. Verify the actual live revision and database before the change.
+
+Exact disposable evidence:
+- [v136 rehearsal 51459944199](https://github.com/shotgunsensei/OperatorOS/actions/runs/51459944199):
+  v134 apply/verify, v136 rejected the old contract before upgrade, v136 applied
+  and reverified twice, eight synthetic records preserved, seven new pilot
+  tables empty.
+- [Same-database application rollback 51480774624](https://github.com/shotgunsensei/OperatorOS/actions/runs/51480774624):
+  exact previously-live #772 compiled runtime and v134 verifier became ready
+  against migrated disposable v136; committed synthetic post-upgrade customer
+  record unchanged. This does not prove production recovery, every workflow,
+  or compatibility if a pilot is subsequently activated or its encryption
+  keys rotated. Do not restore an older snapshot merely to roll back code.
+
+**Production cutover checklist (separate approved maintenance operation)**
+
+1. Confirm the intended exact qualified candidate, production versus development
+   database identity without printing connection strings, explicit authorization,
+   and current rollback evidence. Keep automatic schema copying/changes off.
+   Replit's migration diff does not cover all functions, triggers, grants and
+   procedures; root apply/verify remains authoritative.
+2. Confirm an actual dated recoverable provider backup/PITR point in the
+   production database settings. [Replit recovery documentation](https://docs.replit.com/features/data-and-storage/data-recovery)
+   distinguishes history inspection from live replacement: a restore replaces
+   current data and cannot be moved forward through PITR. Scheduled backup
+   creation is daily, not an immediate backup button; enabling the schedule
+   alone is not a verified backup. The 7-day plan retention is shorter than
+   OperatorOS's 30-day requirement; maintain a separately authorized encrypted
+   logical-backup policy.
+3. Verify a whole-platform encrypted logical archive and isolated recovery
+   target, with independent schema and aggregate reconciliation. Replit documents
+   [whole database Shell export](https://docs.replit.com/features/data-and-storage/work-with-your-data#export-from-the-shell).
+   Do not follow the plaintext repository-file example for this application:
+   use the exact owner-approved secure connection, a custom-format dump
+   streamed directly to encryption, an approved private storage destination
+   outside source/history, a restricted key, and an isolated non-production
+   restore. Never enter a production URL or decrypted archive in chat,
+   revision control, CI, shared preview, or a provider ticket. Retain only
+   backup identifier/timestamp, encrypted archive SHA-256, aggregate verification,
+   and restore result in the release ledger. The restored target must not
+   accept production traffic, send email/text, or call payment/AI providers.
+   A paid preview deploy is not automatically authorized by the one-publish
+   rule; if a separate service, charge, or data-sharing change is required,
+   get specific approval. Never use the live restore button as a rehearsal.
+4. Before applying, record the confirmed backup recovery point and accepted-write
+   continuity plan. Reconcile selected aggregate authority, billing, webhook and
+   workflow records, not customer identifiers. Use the exact root apply once
+   against the explicitly selected database(s), unset apply mode, and verify
+   the new schema independently. The approved app-only rollback must preserve
+   accepted writes; do not switch to a stale snapshot. A destructive or uncertain
+   diff, missing backup/isolated restore proof, or changed schema candidate
+   requires holding the migration. Keep v134-compatible test release available
+   instead of forcing an unapproved upgrade.
+5. Verify post-cutover exact release/build and both canonical host readiness,
+   no provider/pilot activation, documented rollback and reconciliation. A
+   production data restore or traffic switch is independently authorized,
+   never part of rehearsal. Retain the prior recovered data if an incident
+   requires reconciliation.
+
 ### Historical release v67 OutCall resource accounting
 
 The October27 local quality/Workspace candidate is v68/68, ending in
