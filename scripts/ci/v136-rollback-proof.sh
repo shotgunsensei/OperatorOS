@@ -87,7 +87,7 @@ UPDATE users SET current_tenant_id='00000000-0000-4000-8100-000000000001' WHERE 
 INSERT INTO tenant_users(id,tenant_id,user_id,role) VALUES
  ('00000000-0000-4000-8200-000000000001','00000000-0000-4000-8100-000000000001','00000000-0000-4000-8000-000000000001','owner');
 INSERT INTO tradeflowkit_customers(id,tenant_id,created_by_user_id,name,notes,version) VALUES
- ('00000000-0000-4000-8300-000000000001','00000000-0000-4000-8100-000000000001','Post-migration customer','Committed after v136 upgrade',7);
+ ('00000000-0000-4000-8300-000000000001','00000000-0000-4000-8100-000000000001','00000000-0000-4000-8000-000000000001','Post-migration customer','Committed after v136 upgrade',7);
 SQL
 snapshot(){ psql_fixture -c "SELECT jsonb_build_object('user',(SELECT to_jsonb(t) FROM users t WHERE id='00000000-0000-4000-8000-000000000001'),'tenant',(SELECT to_jsonb(t) FROM tenants t WHERE id='00000000-0000-4000-8100-000000000001'),'membership',(SELECT to_jsonb(t) FROM tenant_users t WHERE id='00000000-0000-4000-8200-000000000001'),'business',(SELECT to_jsonb(t) FROM tradeflowkit_customers t WHERE id='00000000-0000-4000-8300-000000000001'))" > "$artifact/$1.json"; }
 snapshot before-old-runtime
