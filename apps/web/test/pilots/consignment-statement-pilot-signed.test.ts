@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {resolve} from 'node:path';
+import {chromium,expect} from '@playwright/test';
+import {build} from 'esbuild';
+import {SESSION_COOKIE_NAME} from '../../../../packages/auth/index.js';
 import { randomUUID } from 'node:crypto';
 import { and,eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
-import { db,databasePool,closeDatabasePool } from '../../src/db.js';
-import { signToken } from '../../src/lib/auth.js';
-import { registerIndustryOperationsRoutes } from '../../src/routes/industry-operations-routes.js';
-import { registerConsignmentStatementPilotRoutes } from '../../src/routes/consignment-statement-pilot-routes.js';
-import { moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess } from '../../src/schema.js';
-import { createTestModule,createTestUser,ensureSchemaReady } from '../_setup.js';
+import { db,databasePool,closeDatabasePool } from '../../../api/src/db.js';
+import { signToken } from '../../../api/src/lib/auth.js';
+import { registerIndustryOperationsRoutes } from '../../../api/src/routes/industry-operations-routes.js';
+import { registerConsignmentStatementPilotRoutes } from '../../../api/src/routes/consignment-statement-pilot-routes.js';
+import { moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess } from '../../../api/src/schema.js';
+import { createTestModule,createTestUser,ensureSchemaReady } from '../../../api/test/_setup.js';
 
 const root='/v1/modules/consignment', records=root+'/industry-operations';
 type Actor=Awaited<ReturnType<typeof createTestUser>>;
@@ -18,7 +22,9 @@ test('signed corrected statement is available only to matching consignor and ind
   const target=new URL(databasePool.options.connectionString??'');
   assert.ok(process.env.NODE_ENV==='test'&&process.env.PARITY_DATABASE_IS_DISPOSABLE==='1'&&
     target.hostname==='127.0.0.1'&&target.username==='church_fixture'&&target.pathname==='/operatoros_consignment_statement_test');
-  const app=Fastify();
+  const app=Fastify({rewriteUrl:req=>req.url?.startsWith('/api/modules/consignment/statement-pilot/')?'/v1'+req.url.slice(4):req.url??'/'});
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined;
+  let bundle='';
   try{
     await ensureSchemaReady();
     const [manager,bookkeeper,seller,neighbor,outsider]=await Promise.all([createTestUser(),createTestUser(),createTestUser(),createTestUser(),createTestUser()]);
@@ -45,6 +51,8 @@ test('signed corrected statement is available only to matching consignor and ind
       bookkeeper:{userId:bookkeeper.id,membershipId:bookMembership.id},
       consignors:[{userId:seller.id,membershipId:sellerMembership.id,consignorId:party},
         {userId:neighbor.id,membershipId:neighborMembership.id,consignorId:otherParty}]});
+    app.get('/pilot',async(_r,reply)=>reply.type('text/html').send('<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div><script src="/pilot.js"></script>'));
+    app.get('/pilot.js',async(_r,reply)=>reply.type('text/javascript').send(bundle));
     await app.ready();
     function call(method:'GET'|'POST'|'PATCH',url:string,payload?:Record<string,unknown>,actor:Actor=manager,tenant=tenantId,sessionModule='consignment'){
       return app.inject({method,url,payload,headers:{authorization:'Bearer '+signToken({
@@ -108,6 +116,58 @@ test('signed corrected statement is available only to matching consignor and ind
     for(const privateValue of [sold.id,adjustment.id,party,'SECRET-EXTERNAL-REF','SECRET-ADJUSTMENT-REF','PRIVATE-REF','OTHER-SELLER']){
       assert.ok(!own.body.includes(privateValue));assert.ok(!review.body.includes(privateValue));
     }
+    // Render the same exact signed reader on a real phone viewport and
+    // bookkeeper desktop. No general module UI or real SSO grant is mounted.
+    const web=resolve(import.meta.dirname,'../..');
+    const {outputFiles}=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+      import React from 'react';import {createRoot} from 'react-dom/client';
+      import Reader from './src/components/industry/ConsignmentStatementPilot';
+      localStorage.setItem('activeTenantId',${JSON.stringify(tenantId)});
+      const p=new URLSearchParams(location.search);
+      createRoot(document.getElementById('root')!).render(<Reader tenantId={${JSON.stringify(tenantId)}} statementId={p.get('id')!}
+        version={Number(p.get('version'))} role={p.get('role') as 'consignor'|'bookkeeper'}/>);
+    `},bundle:true,write:false,outfile:'pilot.js',platform:'browser',format:'iife',jsx:'automatic',
+      define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')},nodePaths:[resolve(web,'node_modules')]});
+    bundle=outputFiles[0].text;
+    const origin=await app.listen({host:'127.0.0.1',port:0});
+    browser=await chromium.launch({args:['--no-proxy-server','--disable-background-networking']});
+    const signed=async(actor:Actor,width:number)=>{
+      const context=await browser!.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+      await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      await context.addCookies([{name:SESSION_COOKIE_NAME,url:origin,httpOnly:true,sameSite:'Strict',value:signToken({
+        userId:actor.id,email:actor.email,role:actor.role,tokenVersion:actor.tokenVersion,sessionType:'module',moduleId:'consignment',tenantId,
+      })}]);
+      return context;
+    };
+    const [phone,desktop,foreign]=await Promise.all([signed(seller,390),signed(bookkeeper,1366),signed(neighbor,390)]);
+    const [sellerPage,bookPage,neighborPage]=await Promise.all([phone.newPage(),desktop.newPage(),foreign.newPage()]);
+    const path='/api/modules/consignment/statement-pilot/'+close.id+'?version='+close.version;
+    const sellerUrl=origin+'/pilot?id='+close.id+'&version='+close.version+'&role=consignor';
+    const observed:string[]=[];
+    sellerPage.on('request',r=>{if(r.url()===origin+path)observed.push(r.method());});
+    let interrupted=false;
+    await sellerPage.route(origin+path,route=>{
+      if(!interrupted){interrupted=true;return route.abort('failed');}return route.continue();
+    });
+    await sellerPage.goto(sellerUrl);
+    await expect(sellerPage.getByRole('alert')).toContainText('Retry this exact statement');
+    await expect(sellerPage.getByText('$2.75',{exact:true})).toHaveCount(0);
+    await sellerPage.getByRole('button',{name:'Retry statement'}).click();
+    await expect(sellerPage.getByRole('status')).toContainText('Consignor view');
+    await expect(sellerPage.getByText('$2.75',{exact:true})).toHaveCount(2);
+    await sellerPage.reload();
+    await expect(sellerPage.getByRole('status')).toContainText('Consignor view');
+    assert.deepEqual(observed,['GET','GET','GET']);
+    assert.equal(await sellerPage.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    await bookPage.goto(origin+'/pilot?id='+close.id+'&version='+close.version+'&role=bookkeeper');
+    await expect(bookPage.getByRole('status')).toContainText('Bookkeeper review');
+    await expect(bookPage.getByText('$2.75',{exact:true})).toHaveCount(2);
+    await bookPage.getByRole('button',{name:'Reopen exact statement'}).click();
+    await expect(bookPage.getByRole('status')).toContainText('Bookkeeper review');
+    await neighborPage.goto(sellerUrl);
+    await expect(neighborPage.getByRole('alert')).toContainText('Exact archived statement unavailable');
+    await expect(neighborPage.getByText('$2.75',{exact:true})).toHaveCount(0);
+    await phone.close();await desktop.close();await foreign.close();
     assert.deepEqual(await db.select().from(moduleWorkflowItems),before,'Reads must not change any source, close or payout evidence');
     // Source tampering cannot turn a previously seen aggregate into a new verified statement.
     await db.update(moduleWorkflowItems).set({data:{...adjustment.data,adjustmentCents:276} as Record<string,string|number|boolean|null>}).where(eq(moduleWorkflowItems.id,adjustment.id));
@@ -121,5 +181,5 @@ test('signed corrected statement is available only to matching consignor and ind
     assert.equal((await read(seller)).statusCode,404);
     await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(and(eq(tenantUserModuleAccess.tenantId,tenantId),eq(tenantUserModuleAccess.userId,bookkeeper.id),eq(tenantUserModuleAccess.moduleId,module.id)));
     assert.notEqual((await read(bookkeeper)).statusCode,200);
-  }finally{await app.close();await closeDatabasePool();}
+  }finally{await browser?.close();await app.close();await closeDatabasePool();}
 });

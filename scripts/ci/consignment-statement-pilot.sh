@@ -4,6 +4,7 @@ umask 077
 [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${PARITY_DATABASE_IS_DISPOSABLE:-} == 1 && ${GITHUB_REF:-} == refs/heads/stage/operatoros-consignment-statement-pilot &&
    ${RUNNER_TEMP:-} == /* && ${RUNNER_TEMP:-} != / ]] || exit 1
+[[ ${PLAYWRIGHT_BROWSERS_PATH:-} == "${RUNNER_TEMP%/}/operatoros-consignment-statement-browsers" ]] || exit 1
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 [[ "$(git rev-parse HEAD)" == "${GITHUB_SHA:-}" ]] || exit 1
 password=consignment_statement_fixture_only
@@ -13,7 +14,7 @@ pg=/usr/lib/postgresql/16/bin
 artifact=build/consignment-statement-pilot
 mkdir -p "$artifact"
 isolated=(env -i "PATH=$PATH" "HOME=$HOME" LANG=C.UTF-8 TZ=UTC CI=true GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted
-  "RUNNER_TEMP=$RUNNER_TEMP" PARITY_DATABASE_IS_DISPOSABLE=1 NODE_ENV=test APP_ENV=test
+  "RUNNER_TEMP=$RUNNER_TEMP" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" PARITY_DATABASE_IS_DISPOSABLE=1 NODE_ENV=test APP_ENV=test
   OPERATOROS_DETERMINISTIC_PROVIDER_MODE=1 RUNNER_MODE=disabled TRUST_PROXY=false
   SESSION_SECRET=consignment-statement-disposable-signing-only SSO_CODE_ENCRYPTION_SECRET=consignment-statement-disposable-sso-only
   SHARED_SECRET_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -28,7 +29,7 @@ SQL
   -c "SELECT current_database() || '|' || current_user || '|' || host(inet_server_addr()) || '|' || current_setting('listen_addresses') || '|' || inet_server_port()" \
   | grep -Fx "$database|church_fixture|127.0.0.1|127.0.0.1|$port"
 "${isolated[@]}" "DATABASE_URL=postgresql://church_fixture:$password@127.0.0.1:$port/$database" \
-  node --import tsx --test --test-concurrency=1 --test-reporter=tap apps/api/test/pilots/consignment-statement-signed.fixture.ts 2>&1 | tee "$artifact/tap.txt"
+  node --import tsx --test --test-concurrency=1 --test-reporter=tap apps/web/test/pilots/consignment-statement-pilot-signed.test.ts 2>&1 | tee "$artifact/tap.txt"
 grep -Fx '# pass 1' "$artifact/tap.txt"
 grep -Fx '# fail 0' "$artifact/tap.txt"
 grep -Fx '# skipped 0' "$artifact/tap.txt"

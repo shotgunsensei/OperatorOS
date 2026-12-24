@@ -23,10 +23,18 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-browsers
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
       - name: Prove exact corrected statement under signed roles
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-browsers
         run: bash scripts/ci/consignment-statement-pilot.sh
       - name: API type check
         run: pnpm --dir apps/api typecheck
+      - name: Web type check
+        run: pnpm --dir apps/web typecheck
       - uses: actions/upload-artifact@v4
         if: always()
         with:
