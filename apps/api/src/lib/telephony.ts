@@ -67,9 +67,9 @@ export function restAuthHeader(cfg: Pick<TelephonyConfig, 'accountSid' | 'authTo
 
 export type TelephonyRestCredentials = Pick<TelephonyConfig, 'accountSid' | 'authToken' | 'apiKeySid' | 'source'>;
 
-const ACCOUNT_SID = /^AC[a-f0-9]{32}$/i;
-const API_KEY_SID = /^SK[a-f0-9]{32}$/i;
-const API_KEY_SECRET = /^[\x21-\x7e]{20,256}$/;
+const ACCOUNT_SID = /^AC[0-9a-fA-F]{32}$/;
+const API_KEY_SID = /^SK[0-9a-fA-F]{32}$/;
+const API_KEY_SECRET = /^[A-Za-z0-9]{20,256}$/;
 type TelephonySelection = {
   credentials: TelephonyRestCredentials;
   fromNumber: string | null;

@@ -285,9 +285,9 @@ function checkCallCommand(env, issues, warnings) {
   }
 
   const keyPairPresent = env.TWILIO_API_KEY_SID !== undefined || env.TWILIO_API_KEY_SECRET !== undefined;
-  const keyPairValid = /^AC[a-f0-9]{32}$/i.test(env.TWILIO_ACCOUNT_SID ?? '')
-    && /^SK[a-f0-9]{32}$/i.test(env.TWILIO_API_KEY_SID ?? '')
-    && /^[\x21-\x7e]{20,256}$/.test(env.TWILIO_API_KEY_SECRET ?? '');
+  const keyPairValid = /^AC[0-9a-fA-F]{32}$/.test(env.TWILIO_ACCOUNT_SID ?? '')
+    && /^SK[0-9a-fA-F]{32}$/.test(env.TWILIO_API_KEY_SID ?? '')
+    && /^[A-Za-z0-9]{20,256}$/.test(env.TWILIO_API_KEY_SECRET ?? '');
   const envCredentials = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER']
     .every((name) => isPresent(env, name))
     && env.TWILIO_AUTH_TOKEN === env.TWILIO_AUTH_TOKEN.trim()

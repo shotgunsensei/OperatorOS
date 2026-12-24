@@ -13,7 +13,7 @@ test('REST-only setup cannot require an already-owned sender and never authorize
     assert.equal(init?.method,'GET');
     proxyReads++;
     return new Response(JSON.stringify({items:[{connector_name:'twilio',settings:{
-      account_sid:'AC'+'b'.repeat(32),api_key:'SK'+'c'.repeat(32),api_key_secret:'synthetic-api-secret-connector-32'
+      account_sid:'AC'+'b'.repeat(32),api_key:'SK'+'c'.repeat(32),api_key_secret:'SyntheticApiSecretConnector123456'
     }}]}),{status:200});
   };
   try {
@@ -32,7 +32,7 @@ test('REST-only setup cannot require an already-owned sender and never authorize
     process.env.NODE_ENV='development';process.env.REPLIT_CONNECTORS_HOSTNAME='synthetic.invalid';process.env.REPL_IDENTITY='synthetic-repl';
     clearTelephonyCache();
     assert.equal(await resolveTelephonyConfig(),null);
-    assert.deepEqual(await resolveTelephonyRestCredentials(),{accountSid:'AC'+'b'.repeat(32),authToken:'synthetic-api-secret-connector-32',apiKeySid:'SK'+'c'.repeat(32),source:'connector'});
+    assert.deepEqual(await resolveTelephonyRestCredentials(),{accountSid:'AC'+'b'.repeat(32),authToken:'SyntheticApiSecretConnector123456',apiKeySid:'SK'+'c'.repeat(32),source:'connector'});
     assert.equal(proxyReads,1);
     assert.equal(await resolveTelephonyConfig(),null);
     assert.equal(proxyReads,1);
@@ -56,7 +56,7 @@ test('Verify HTTP auth rejection is provider unavailable, never approval or a us
 test('explicit env REST key pair requires both fields and never substitutes its secret for webhook signing', async () => {
   const keys = ['NODE_ENV','APP_ENV','TWILIO_ACCOUNT_SID','TWILIO_AUTH_TOKEN','TWILIO_API_KEY_SID','TWILIO_API_KEY_SECRET','TWILIO_FROM_NUMBER','TWILIO_PUBLIC_BASE_URL','APP_URL','REPLIT_CONNECTORS_HOSTNAME','REPL_IDENTITY','WEB_REPL_RENEWAL'] as const;
   const previous=keys.map(key=>[key,process.env[key]] as const), priorFetch=globalThis.fetch;
-  const account='AC'+'a'.repeat(32), key='SK'+'b'.repeat(32), secret='synthetic-api-secret-32-characters', primary='synthetic-separate-primary-token';
+  const account='AC'+'a'.repeat(32), key='SK'+'b'.repeat(32), secret='SyntheticApiSecret123456789012345', primary='synthetic-separate-primary-token';
   const url='https://synthetic.invalid/twilio/incoming', params={AccountSid:account,To:'+12025550123'};
   const signature=(token:string)=>createHmac('sha1',token).update(url+Object.keys(params).sort().map(k=>k+params[k as keyof typeof params]).join('')).digest('base64');
   globalThis.fetch=async()=>{throw Error('Unexpected network request');};
@@ -100,7 +100,7 @@ test('explicit env REST key pair requires both fields and never substitutes its 
 test('REST-only bound connector keeps account precedence; one cache and matching primary token for voice',async()=>{
   const keys=['NODE_ENV','APP_ENV','TWILIO_ACCOUNT_SID','TWILIO_AUTH_TOKEN','TWILIO_API_KEY_SID','TWILIO_API_KEY_SECRET','TWILIO_FROM_NUMBER','TWILIO_PUBLIC_BASE_URL','APP_URL','REPLIT_CONNECTORS_HOSTNAME','REPL_IDENTITY','WEB_REPL_RENEWAL'] as const;
   const previous=keys.map(key=>[key,process.env[key]] as const),priorFetch=globalThis.fetch;
-  const envAccount='AC'+'a'.repeat(32),connectorAccount='AC'+'b'.repeat(32),key='SK'+'c'.repeat(32),secret='synthetic-connector-api-secret-32',primary='synthetic-env-primary-token';
+  const envAccount='AC'+'a'.repeat(32),connectorAccount='AC'+'b'.repeat(32),key='SK'+'c'.repeat(32),secret='SyntheticConnectorSecret123456789',primary='synthetic-env-primary-token';
   const url='https://synthetic.invalid/incoming',params={To:'+12025550123'};
   const signature=(token:string)=>createHmac('sha1',token).update(url+'To'+params.To).digest('base64');
   let settings:Record<string,string>={account_sid:connectorAccount,api_key:key,api_key_secret:secret}, proxyReads=0;
