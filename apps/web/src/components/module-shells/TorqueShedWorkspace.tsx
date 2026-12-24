@@ -42,6 +42,7 @@ import {
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
 import { buildOperatorOSHelpUrl, DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 import TorqueShedNativeAuthorizePanel from './TorqueShedNativeAuthorizePanel';
+import { GARAGE_COVERS, GARAGE_STYLES, DEFAULT_GARAGE_APPEARANCE, garageAppearanceScope, readGarageAppearance, saveGarageAppearance, type GarageAppearance } from './torqueshed-profile-appearance';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { newPurchaseIntent, readPurchaseIntent, matchesPurchaseQuote, exactCheckoutPurchase, exactPurchaseStatus, type TorquePurchaseIntent } from './torqueshed-exact-purchase';
 import {
@@ -136,6 +137,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
   const { user } = useAuth();
   const { activeTenant, activeRole } = useTenant();
   const creditScope = JSON.stringify([user?.id, activeTenant?.id ?? user?.currentTenantId]);
+  const profileScope = garageAppearanceScope(user?.id, activeTenant?.id ?? user?.currentTenantId);
   const moduleAccessLevel = useModuleAccessLevel();
   const platformAdmin = user?.platformRole === 'super_admin';
   const canWriteModule = platformAdmin || (activeRole !== 'viewer' && (moduleAccessLevel
@@ -486,7 +488,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       {route.area === 'community' && <TorqueShedCommunityPanel canWrite={canWriteModule} canManage={canManageModule} />}
       {route.area === 'journal' && <TorqueShedJournalPanel builds={builds} canWrite={canWriteModule} />}
       {route.area === 'live' && <TorqueShedLiveBayPanel vehicles={vehicles} builds={builds} diagnostics={diagnostics} initialBayId={route.recordId} canWrite={canWriteModule} />}
-      {route.kind === 'profile' && <TorqueProfilePanel email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
+      {route.kind === 'profile' && <TorqueProfilePanel key={profileScope ?? 'unavailable'} preferenceScope={profileScope} email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
       {route.area === 'tools' && route.kind !== 'profile' && <TorqueShedUtilityPanel diagnostics={diagnostics} routeKind={route.kind as 'activity' | 'search' | 'exports' | 'settings'} canWrite={canWriteModule} />}
       {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} />}
 
@@ -1232,39 +1234,24 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
 
 type TorqueCreditLedger = Awaited<ReturnType<typeof moduleShellApi.torqueshed.getTokenLedger>>;
 
-const garageStyles = [
-  { name: 'Apex', accent: '#fbbf24' },
-  { name: 'Pit Lane', accent: '#67e8f9' },
-  { name: 'Redline', accent: '#fda4af' },
-] as const;
-const garageCovers = [
-  { id: 'shop', name: 'The Workshop', image: '/app-brand/torqueshed-hero.webp', position: 'center 52%' },
-  { id: 'detail', name: 'Under the Hood', image: '/app-brand/torqueshed-garage-detail-hero.webp', position: 'center 50%' },
-] as const;
-const garageCoverPreference = 'torqueshed:profile:garage-cover:v1';
-const garageStylePreference = 'torqueshed:profile:garage-style:v1';
-
-function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
-  email: string; organization: string; garageHref: string; journalHref: string;
+function TorqueProfilePanel({ email, organization, garageHref, journalHref, preferenceScope }: {
+  email: string; organization: string; garageHref: string; journalHref: string; preferenceScope: string | null;
 }) {
-  const [styleName, setStyleName] = useState<string>(garageStyles[0].name);
-  const [coverId, setCoverId] = useState<string>(garageCovers[0].id);
+  const [appearance, setAppearance] = useState<GarageAppearance>(DEFAULT_GARAGE_APPEARANCE);
   const [styleNotice, setStyleNotice] = useState('');
-  const garageStyle = garageStyles.find((style) => style.name === styleName) ?? garageStyles[0];
-  const cover = garageCovers.find(({ id }) => id === coverId) ?? garageCovers[0];
+  const garageStyle = GARAGE_STYLES.find((style) => style.name === appearance.styleName) ?? GARAGE_STYLES[0];
+  const cover = GARAGE_COVERS.find(({ id }) => id === appearance.coverId) ?? GARAGE_COVERS[0];
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(garageStylePreference);
-      const savedCover = window.localStorage.getItem(garageCoverPreference);
-      if (savedCover && garageCovers.some(({ id }) => id === savedCover)) setCoverId(savedCover);
-      if (saved && garageStyles.some((style) => style.name === saved)) setStyleName(saved);
-    } catch { /* Profile remains usable with storage disabled. */ }
-  }, []);
+    try { setAppearance(readGarageAppearance(window.localStorage, preferenceScope)); }
+    catch { setAppearance(DEFAULT_GARAGE_APPEARANCE); }
+    setStyleNotice('');
+  }, [preferenceScope]);
 
-  function saveCoverPreference(key: string, value: string) {
+  function updateAppearance(next: GarageAppearance) {
+    setAppearance(next);
     try {
-      window.localStorage.setItem(key, value);
-      setStyleNotice('Saved on this browser.');
+      const saved = saveGarageAppearance(window.localStorage, preferenceScope, next);
+      setStyleNotice(saved ? 'Saved on this browser.' : 'Preview only. This browser did not save your choice.');
     } catch { setStyleNotice('Preview only. This browser did not save your choice.'); }
   }
 
@@ -1273,7 +1260,7 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
       <article style={{ ...cardStyle, gridColumn: '1 / -1', overflow: 'hidden', padding: 0 }}>
         <div data-testid="torqueshed-profile-cover" style={{
           minHeight: 250, padding: 'clamp(20px, 5vw, 56px)', display: 'grid', alignContent: 'end',
-          background: `linear-gradient(90deg,rgba(8,10,12,.97),rgba(8,10,12,.84) 52%,rgba(8,10,12,.57)), url("${cover.image}") ${cover.position} / cover #080a0c`,
+          background: `linear-gradient(90deg,rgba(8,10,12,.97),rgba(8,10,12,.82) 48%,rgba(8,10,12,.22)), linear-gradient(0deg,rgba(8,10,12,.82),transparent 70%), url("${cover.image}") ${cover.position} / cover #080a0c`,
           borderTop: `5px solid ${garageStyle.accent}`,
         }}>
           <p style={{ margin: 0, color: garageStyle.accent, letterSpacing: '.16em', fontWeight: 900 }}>TORQUESHED GARAGE</p>
@@ -1286,8 +1273,8 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
         </div>
         <fieldset aria-describedby="torqueshed-cover-privacy" style={{ border: 0, margin: 0, minWidth: 0, padding: 16 }}>
           <legend style={{ marginLeft: 16, paddingTop: 12, fontWeight: 800 }}>Cover photo</legend>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
-            {garageCovers.map(({ id, name, image, position }) => {
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 156px), 1fr))', gap: 10 }}>
+            {GARAGE_COVERS.map(({ id, name, image, position }) => {
               const selected = id === cover.id;
               return (
                 <label key={id} style={{
@@ -1300,8 +1287,7 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
                   }} />
                   <span style={{ minHeight: 44, display: 'flex', alignItems: 'center', gap: 6, overflowWrap: 'anywhere' }}>
                     <input type="radio" name="torqueshed-cover-photo" checked={selected} onChange={() => {
-                      setCoverId(id);
-                      saveCoverPreference(garageCoverPreference, id);
+                      updateAppearance({ ...appearance, coverId: id });
                     }} />
                     {name}
                   </span>
@@ -1313,16 +1299,19 @@ function TorqueProfilePanel({ email, organization, garageHref, journalHref }: {
         <fieldset aria-describedby="torqueshed-cover-privacy" style={{ border: 0, margin: 0, minWidth: 0, padding: 16 }}>
           <legend style={{ marginLeft: 16, paddingTop: 12, fontWeight: 800 }}>Cover accent</legend>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-            {garageStyles.map(({ name, accent }) => (
+            {GARAGE_STYLES.map(({ name, accent }) => (
               <label key={name} style={{ display: 'inline-flex', minHeight: 44, alignItems: 'center', gap: 6, color: accent }}>
                 <input type="radio" name="torqueshed-cover-accent" checked={name === garageStyle.name} onChange={() => {
-                  setStyleName(name);
-                  saveCoverPreference(garageStylePreference, name);
+                  updateAppearance({ ...appearance, styleName: name });
                 }} />{name}
               </label>
             ))}
           </div>
           <small id="torqueshed-cover-privacy" style={{ color: semantic.textMuted }}>Cover choices stay in this browser. Nothing is published or synced.</small>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+            <span style={{ color: semantic.textMuted, fontSize: 13 }}>Saved separately for your signed-in account and organization.</span>
+            <button type="button" style={{ ...button, minHeight: 44, background: '#111315', border: '1px solid #a8a29e', color: '#fff' }} onClick={() => updateAppearance(DEFAULT_GARAGE_APPEARANCE)}>Reset garage appearance</button>
+          </div>
           {styleNotice && <div role="status" style={{ color: semantic.textMuted, marginTop: 6 }}>{styleNotice}</div>}
         </fieldset>
       </article>

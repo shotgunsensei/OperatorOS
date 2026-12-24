@@ -3001,6 +3001,25 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     const manual=await fixture(identity,'Reviewed manual',false,true);
     const other=await fixture(neighbor,'Neighbor catalog',true,true);
     const libraryUrl='https://scriptops.operatoros.net/library';
+    async function verifyVisualHandoffGuide(module:string) {
+      const guide=page.getByTestId('module-page-guide');
+      await expect(guide).toHaveAttribute('data-module',module);
+      const visual=guide.getByTestId('scriptops-runbook-visual-guide');
+      await expect(visual.locator('img')).toHaveCount(0);
+      await guide.locator('summary').first().press('Enter');
+      await expect(visual).toBeVisible();
+      await visual.locator('summary').press('Enter');
+      await expect(visual.locator('img')).toHaveCount(4);
+      for(const image of await visual.locator('img').all()){
+        await image.scrollIntoViewIfNeeded();
+        await expect.poll(()=>image.evaluate(node=>{const img=node as HTMLImageElement;return img.complete&&img.naturalWidth>0;})).toBe(true);
+        await expect(image).toHaveAttribute('src',/^\/media\/operatoros\/workflows\/scriptops\//u);
+      }
+      await expect(visual).toContainText('Synthetic practice screenshots');
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+      await visual.locator('summary').press('Enter');
+      await guide.locator('summary').first().press('Enter');
+    }
     await page.setViewportSize({width:390,height:844});
     await page.goto(libraryUrl);
     await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
@@ -3008,6 +3027,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await page.getByTestId('input-password').fill(PASSWORD);
     await Promise.all([page.waitForURL(libraryUrl,{timeout:30_000}),page.getByTestId('button-login').click()]);
     await assertHostOnlySession(page.context(),'scriptops.operatoros.net');
+    await verifyVisualHandoffGuide('ninjamation');
     await expect(page.getByTestId('button-ninjamation-script-'+ready.id)).toBeVisible();
     await page.getByTestId('input-ninjamation-search').fill('irrelevant-filter-that-hides-everything');
     await page.getByTestId('input-ninjamation-search').press('Enter');
@@ -3051,6 +3071,8 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await assertHostOnlySession(page.context(),'techdeck.operatoros.net');
     await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found','true');
     await expect(page.getByTestId('techdeck-route-record-context')).toContainText(ready.title);
+    await page.setViewportSize({width:1440,height:950});
+    await verifyVisualHandoffGuide('techdeck');
     await page.reload();
     await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found','true');
     await expect(page.getByTestId('techdeck-scriptops-guide')).toBeVisible();
