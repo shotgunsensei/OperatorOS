@@ -30,7 +30,8 @@ const grantSchema=pair.extend({membershipId:id,accessId:id,sourceDigest:digest,i
 const requestSchema=preference.extend({grantId:id,recipientId:id,membershipId:id,sourceDigest:digest,requestDigest:digest,recordedAt:iso}).strict();
 const reviewSchema=z.object({grantId:id,requestId:id,requestDigest:digest,recordedAt:iso}).strict();
 const draftQuery=z.object({grantId:id,requestId:id,requestDigest:digest,reviewId:id}).strict();
-const bookingCommand=draftQuery.extend({confirmed:z.literal(true),title:z.string().trim().min(2).max(160),data:z.object({petId:id, serviceType:service,packageId:z.null().optional(),date,startTime:time,duration:z.number().int().min(5).max(480),staff:z.string().min(1).max(100),location:z.string().min(1).max(140),instruction:z.string().max(600),followUp:z.literal(''),workerQualificationId:id.optional(),roomId:id.optional()}).strict()}).strict();
+const bookingProof=draftQuery.extend({commandDigest:digest}).strict();
+const bookingCommand=draftQuery.extend({commandNonce:id,confirmed:z.literal(true),title:z.string().trim().min(2).max(160),data:z.object({petId:id, serviceType:service,packageId:z.null().optional(),date,startTime:time,duration:z.number().int().min(5).max(480),staff:z.string().min(1).max(100),location:z.string().min(1).max(140),instruction:z.string().max(600),followUp:z.literal(''),workerQualificationId:id.optional(),roomId:id.optional()}).strict()}).strict();
 const bookingReceipt=draftQuery.extend({visitId:id,commandDigest:digest,duration:z.number().int().min(5).max(480),recordedAt:iso}).strict();
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const day=86_400_000,grantLife=7*day;
@@ -231,11 +232,12 @@ export function registerPetNewVisitRequest(app:FastifyInstance,path:string,manag
  });
  app.get(path+'/admin/book-receipt',manager,async(request,reply)=>{
   try{
-   const actor=managerActor(request),input=draftQuery.parse(request.query);
+   const actor=managerActor(request),input=bookingProof.parse(request.query);
    return await db.transaction(async tx=>{
     await lock(tx,actor.tenantId);await verifyCurrentManager(tx,actor.tenantId,actor.userId);
     const {row,g,req,review}=await exactReviewed(tx,actor.tenantId,input);
     const existing=await linkedBooking(tx,actor.tenantId,g,row,req,review);
+    if(existing&&(existing.receipt.createdByUserId!==actor.userId||existing.d.commandDigest!==input.commandDigest))throw conflict();
     return {tenantId:actor.tenantId,...input,booking:existing?.view??null};
    });
   }catch(e){return failure(reply,request,e);}
@@ -248,10 +250,10 @@ export function registerPetNewVisitRequest(app:FastifyInstance,path:string,manag
     const {row,g,req,review}=await exactReviewed(tx,actor.tenantId,input);
     if(input.data.petId!==g.petId||input.data.serviceType!==req.data.serviceType||input.data.date!==req.data.preferredDate||
        input.data.startTime!==req.data.preferredTime)throw conflict();
-    const commandDigest=hash([input.title,Object.entries(input.data).sort(([a],[b])=>a.localeCompare(b))]);
+    const commandDigest=hash([input.commandNonce,input.title,Object.entries(input.data).sort(([a],[b])=>a<b?-1:a>b?1:0)]);
     const existing=await linkedBooking(tx,actor.tenantId,g,row,req,review);
     if(existing){
-     if(existing.d.commandDigest!==commandDigest)throw conflict();
+     if(existing.receipt.createdByUserId!==actor.userId||existing.d.commandDigest!==commandDigest)throw conflict();
      return {booking:existing.view};
     }
     const ms=await now(tx);

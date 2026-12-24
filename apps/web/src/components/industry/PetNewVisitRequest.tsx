@@ -81,21 +81,32 @@ export async function recheckNewVisitDraft(d:NewVisitDraft,signal:AbortSignal){
 }
 export async function saveReviewedNewVisit(d:NewVisitDraft,title:string,data:Record<string,unknown>,signal:AbortSignal){
  const q={grantId:d.grantId,requestId:d.requestId,requestDigest:d.requestDigest,reviewId:d.reviewId};
- let failure='The linked booking could not be confirmed. Reload the exact request before trying another action.';
- // Submit once. Recover the exact durable outcome by GET, not another POST.
+ const failure='The exact submitted booking could not be confirmed. Reopen the request to see its current disposition before another action.';
+ if(getActiveTenantId()!==d.tenantId||signal.aborted||!navigator.onLine)throw Error(failure);
+ // Random salt avoids exposing a guessable hash of private staff details.
+ // The server hashes the same strictly parsed JSON command, and only the
+ // original manager with this exact digest can recover its receipt.
+ const commandNonce=crypto.randomUUID(),normalized=JSON.parse(JSON.stringify(data)) as Record<string,unknown>;
+ const commandDigest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([
+  commandNonce,title.trim(),Object.entries(normalized).sort(([a],[b])=>a<b?-1:a>b?1:0)
+ ]))))).map(byte=>byte.toString(16).padStart(2,'0')).join('');
+ if(getActiveTenantId()!==d.tenantId||signal.aborted||!navigator.onLine)throw Error(failure);
+ let response:Response|null=null;
+ // Submit exactly once. A definitive rejection is never a successful
+ // recovery; an uncertain response only permits exact command-bound GET.
  try{
-  if(getActiveTenantId()!==d.tenantId||signal.aborted||!navigator.onLine)throw Error();
-  const res=await fetch(endpoint+'/admin/book',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
-    headers:{'X-Tenant-Id':d.tenantId,'Content-Type':'application/json'},body:JSON.stringify({...q,confirmed:true,title,data})});
-  if(!res.ok&&[400,403,404,409].includes(res.status)){
-    const body=await res.json();
-    if(typeof body.error==='string'&&body.error.length<=180)failure=body.error;
-  }
+  response=await fetch(endpoint+'/admin/book',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
+    headers:{'X-Tenant-Id':d.tenantId,'Content-Type':'application/json'},body:JSON.stringify({...q,commandNonce,confirmed:true,title,data:normalized})});
  }catch{}
+ if(response&&response.status>=400&&response.status<500&&response.status!==408){
+  let message='This booking submission was rejected. Reopen the request to check the current disposition.';
+  try{const body=await response.json();if(typeof body.error==='string'&&body.error.length<=180)message=body.error;}catch{}
+  throw Error(message);
+ }
  try{
-  const result=await api(d.tenantId,'/admin/book-receipt?'+new URLSearchParams(q),signal) as {tenantId:string;grantId:string;requestId:string;requestDigest:string;reviewId:string;booking:BookingDisposition|null};
+  const result=await api(d.tenantId,'/admin/book-receipt?'+new URLSearchParams({...q,commandDigest}),signal) as {tenantId:string;grantId:string;requestId:string;requestDigest:string;reviewId:string;commandDigest:string;booking:BookingDisposition|null};
   if(result.tenantId!==d.tenantId||result.grantId!==q.grantId||result.requestId!==q.requestId||result.requestDigest!==q.requestDigest||
-    result.reviewId!==q.reviewId||!bookingView(result.booking)||!result.booking)throw Error();
+    result.reviewId!==q.reviewId||result.commandDigest!==commandDigest||!bookingView(result.booking)||!result.booking)throw Error();
   return result.booking;
  }catch{throw Error(failure);}
 }
