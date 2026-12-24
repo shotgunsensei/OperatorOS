@@ -1,3 +1,5 @@
+'use client';
+import AuthProvider from '@/components/AuthProvider';
+import TenantProvider from '@/components/TenantProvider';
 import ChurchVolunteerInterest from '@/components/industry/ChurchVolunteerInterest';
-export const metadata={title:'Adult volunteer interest',robots:{index:false,follow:false}};
-export default function Page(){return <ChurchVolunteerInterest/>;}
+export default function Page(){return <AuthProvider><TenantProvider><ChurchVolunteerInterest/></TenantProvider></AuthProvider>;}

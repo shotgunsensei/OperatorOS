@@ -69,6 +69,7 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
   await entry.getByRole('link').click();
   await expect(volunteer.getByRole('heading',{name:'Adult volunteer interest',exact:true})).toBeVisible();
   const own=volunteer.getByRole('region',{name:'My adult volunteer interest'});
+  await expect(own.getByRole('button',{name:'Check my volunteer interest'})).toBeVisible({timeout:15_000});
   await own.getByRole('button',{name:'Check my volunteer interest'}).click();
   await own.getByLabel('Area of interest').selectOption('service-setup');
   await expect(own.getByRole('button',{name:'Submit adult interest'})).toBeDisabled();
