@@ -369,6 +369,15 @@ export default function NinjamationShell({
     setQuery(filters);void browseLibrary(1,filters);
   }
 
+  function chooseReadyAutomationPacks(){
+    // One deliberate starting point for the current organization's reviewed
+    // catalog. Clear stale searches/favorites/ownership/other filters, but do
+    // not grant access, review a draft, or change a script's approval.
+    const filters={search:'',format:'',category:'',source:'automationpacks',status:'approved',
+      sort:'name',favoritesOnly:false,ownedOnly:false,includeDeprecated:false};
+    setQuery(filters);void browseLibrary(1,filters);
+  }
+
   async function toggleFavorite() {
     if (!canWrite || !detail || busy) return;
     setBusy('favorite');
@@ -848,8 +857,12 @@ export default function NinjamationShell({
                 <section style={{ ...card, borderColor: '#2997ff66', background: 'linear-gradient(115deg,#10223d,#081020 70%)' }} aria-label="Choose a script library">
                   <h2 style={{ margin: '0 0 6px' }}>Find a script before writing one</h2>
                   <p style={{ color: colors.muted, marginTop: 0 }}>
-                    AutomationPacks shows scripts synced from the project repository. Approved versions are ready to download; new and changed versions are available to review.
+                    Start with the reviewed AutomationPacks already available to this organization. New and changed scripts still require review.
                   </p>
+                  <button type="button" disabled={busy==='search'} style={{...button,minHeight:44,marginBottom:10}}
+                    onClick={chooseReadyAutomationPacks}>
+                    <ShieldCheck size={16} aria-hidden="true"/>Browse ready AutomationPacks
+                  </button>
                   <div role="group" aria-label="Library source" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     {[['', 'All scripts'], ['automationpacks', 'AutomationPacks']].map(([source, label]) => (
                       <button key={label} type="button" aria-pressed={query.source === source} disabled={busy === 'search'}
