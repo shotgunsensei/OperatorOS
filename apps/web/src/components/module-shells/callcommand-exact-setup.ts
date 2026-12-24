@@ -151,3 +151,26 @@ export function exactRepairedSetup(before:Row,result:Row|null|undefined,after:Ro
  if(result.readyForActivation?result.lifecycleState!=='ACTIVE':!['ACTION_REQUIRED','SUSPENDED'].includes(result.lifecycleState))return false;
  return exactContinuedOrder(before,{state,channelId:result.channelId},after,tenant);
 }
+
+// Guidance is derived only from the saved order and the same exact facts as
+// the action controls. It never submits payment, repairs or activates a line.
+export function setupNextAction(state:{order:Row|null;readiness:ReturnType<typeof voiceReadiness>;canAdmin:boolean;canActivate:boolean;live:boolean;callVerified:boolean;checkoutAvailable:boolean;canRepair:boolean;exactChannel:boolean;billingReady:boolean}):{kind:string;title:string;description:string}{
+ const {order,readiness,canAdmin,canActivate,live,callVerified,checkoutAvailable,canRepair,exactChannel,billingReady}=state;
+ const hint=(kind:string,title:string,description:string)=>({kind,title,description});
+ if(readiness==='unverified')return hint('refresh','Refresh the current connection','Use Check progress or Retry workspace connection before trusting phone readiness. Your original setup remains saved.');
+ if(!canAdmin)return hint('admin','Ask your organization administrator','You can review the saved setup, but an administrator needs to make changes.');
+ if(setupNeedsProviderReview(order))return hint('ownership','Confirm existing number ownership','Check provider ownership for the saved number. Do not choose or purchase another number while ownership is uncertain.');
+ if(readiness==='unconfigured')return hint('voice','Voice service needs support attention','Contact OperatorOS support to finish the voice connection. Your business and number selection remain saved.');
+ if(!order)return hint('review','Review your saved setup','Use Check progress before making a new number selection.');
+ if(!order.channelId){
+  if(order.status==='awaiting_payment')return checkoutAvailable?hint('payment','Complete the reviewed number payment','Use the secure payment link for this exact number, then return and check progress.'):hint('settlement','Review the saved number payment','Check progress for settlement. Continue only the saved setup if further review is needed.');
+  if(['selected','provisioning'].includes(order.status))return hint('continue','Continue the saved number setup','Your number selection is saved. Continue the original setup, not a replacement purchase.');
+  return hint('review','Review the saved number order','Check progress and review connection issues before choosing another number.');
+ }
+ if(!exactChannel)return hint('review','Review the saved connection','The saved number does not match current connection records. Check progress before attempting activation.');
+ if(!billingReady)return hint('billing','Confirm the number subscription','Billing for this exact line has not been verified. Check progress; do not buy a replacement number.');
+ if(live&&canActivate)return callVerified?hint('review-calls','Review recent calls and follow-ups','A completed call is saved. Make a new test call if the connection changed, then review the current result.'):hint('test-call','Make a short test call','Use Call your receptionist, leave a simple request, and then review the call and follow-up.');
+ if(canActivate)return hint('activate','Enable your verified receptionist','Your exact number and its connection are ready for the activation request. Use Turn on my receptionist, then check progress.');
+ if(canRepair)return hint('repair','Check the saved phone connection','Use Check and repair connection for this number. This does not purchase a new line or turn on AI answering.');
+ return hint('review','Review the receptionist and workflow','The saved connection is not ready for activation. Check progress or review connection issues.');
+}

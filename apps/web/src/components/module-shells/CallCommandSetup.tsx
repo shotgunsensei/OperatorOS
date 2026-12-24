@@ -5,7 +5,7 @@ import { CheckCircle2, Circle, Loader2, PhoneCall, Sparkles } from 'lucide-react
 import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import styles from './CallCommandSetup.module.css';
 import { CallCommandRehearsal } from './VoiceRehearsal';
-import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,type SetupSelection} from './callcommand-exact-setup';
+import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,setupNextAction,type SetupSelection} from './callcommand-exact-setup';
 
 type Row = Record<string, any>;
 const api = moduleShellApi.callcommand;
@@ -92,12 +92,18 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   useEffect(()=>{if(!voiceReady)setApprovedQuote(null);},[voiceReady]);
   const channel = (commercial?.numbers as Row[] || []).find(n => n.id === order?.channelId);
   const runtime = commercial?.runtime || {};
-  const facts=setupActivationFacts(order,channel,commercial?.readiness?.realtimeConfigured===true);
+  const facts=setupActivationFacts(order,channel,voiceReady);
   const billingReady=facts.billingReady;
   const canActivate=facts.canActivate&&profiles.some(item=>item.id===order?.profileId)&&flows.some(item=>item.id===order?.flowId);
   const live=canActivate&&channel?.status==='active'&&runtime.realtimeEnabled===true;
   const callVerified=live&&(product.calls as Row[] || []).some(call=>call.channelId===order?.channelId&&call.provider==='twilio'
     &&call.realtimeStatus==='completed'&&call.status==='completed');
+  const nextAction=setupNextAction({order,readiness,canAdmin,canActivate,live,callVerified,checkoutAvailable:!!checkoutUrl,canRepair:facts.canRepair,exactChannel:facts.exactChannel,billingReady});
+  const setupChecks=[
+    [facts.profileReady, 'Exact business receptionist'], [facts.workflowReady, 'Exact answering workflow'],
+    [facts.exactChannel, 'Matching phone number'], [facts.providerReady, 'Provider verification'], [facts.routingReady, 'Number routing and health'],
+    [!!billingReady, 'Number subscription confirmed'], [live, 'AI answering enabled'], [callVerified, 'Prior completed AI call'],
+  ] as const;
 
   const acceptOrder=useCallback((next:Row|null)=>{
     setOrder(next);setOwnershipReview(null);
@@ -336,11 +342,14 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     </section> : <section className={styles.panel}>
       <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>3. {live ? 'Your receptionist is answering' : 'Start answering calls'}</h3>
       {order && <p className={styles.price}><strong>{order.phone}</strong><br/><span className={styles.muted}>{Number(order.monthlyAmountCents) === 0 ? 'Included local number' : `${money(Number(order.monthlyAmountCents))} / month through OperatorOS`}</span></p>}
-      <ul className={styles.checks}>{[
-        [facts.profileReady, 'Exact business receptionist'], [facts.workflowReady, 'Exact answering workflow'],
-        [facts.exactChannel, 'Matching phone number'], [facts.providerReady, 'Provider verification'], [facts.routingReady, 'Number routing and health'],
-        [!!billingReady, 'Number subscription confirmed'], [live, 'AI answering enabled'], [callVerified, 'Prior completed AI call'],
-      ].map(([done,label]) => <li key={String(label)}>{done ? <CheckCircle2 size={19}/> : <Circle size={19}/>}<span>{label} — {done?'Verified':'Not verified'}</span></li>)}</ul>
+      <div className={styles.nextAction} data-testid="callcommand-setup-next-action" data-state={nextAction.kind} aria-live="polite">
+        <Sparkles size={24} aria-hidden="true"/>
+        <div><span className={styles.eyebrow}>Your next step</span><h4>{nextAction.title}</h4><p>{nextAction.description}</p></div>
+      </div>
+      <details className={styles.verificationDetails} open={nextAction.kind==='review'}>
+        <summary>Connection checks <span>{setupChecks.filter(([done])=>done).length} of {setupChecks.length} verified</span></summary>
+        <ul className={styles.checks}>{setupChecks.map(([done,label]) => <li key={label}>{done ? <CheckCircle2 size={19} aria-hidden="true"/> : <Circle size={19} aria-hidden="true"/>}<span>{label} — {done?'Verified':'Not verified'}</span></li>)}</ul>
+      </details>
       {setupNeedsProviderReview(order)&&<div role="status" className={styles.notice}><strong>Number ownership needs review</strong><p>Your exact selection is saved. Do not purchase another number or cancel this order until OperatorOS confirms its provider status. Check progress refreshes the saved order without submitting another purchase.</p><button className={styles.secondary} disabled={!canAdmin||!!busy} onClick={()=>void run('Checking provider ownership',async()=>{
         const tenant=tenantForSetup();if(!exactSetupOrder(order,tenant)||!setupNeedsProviderReview(order)||!order)return;
         setOwnershipReview(null);
@@ -366,7 +375,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
           <button className={styles.button} disabled={!canAdmin||!!busy||!voiceReady} onClick={()=>void run('Continuing saved setup',async()=>{
             setReadOnlyRecovered(false);setPollCount(0);await continueOrder(order);
           })}>Continue saved setup</button>}
-        <button className={styles.secondary} disabled={!!busy || !canAdmin} onClick={() => void run('Checking setup', async () => { if(order)await loadOrder(order);await refresh(); })}>{busy ? <Loader2 size={18}/> : null}Check progress</button>
+        <button className={styles.secondary} disabled={!!busy || !canAdmin} onClick={() => void run('Checking setup', async () => { if(order)await loadOrder(order);await refreshReadiness(); })}>{busy ? <Loader2 size={18}/> : null}Check progress</button>
         <a className={styles.secondary} href={hrefFor('/calls')}>View calls and follow-ups</a>
         {order && !order.channelId && !setupNeedsProviderReview(order) && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Changing selection', async () => { const tenant=tenantForSetup();if(!exactSetupOrder(order,tenant)||order.channelId)return;const result=await api.setupCancel(order.id,tenant) as Row;if(result?.canceled!==true||getActiveTenantId()!==tenant)throw new Error('The exact number cancellation could not be confirmed. Check setup before trying again.');setOrder(null); setCheckoutUrl(''); setSelected(null); setNumbers([]); setApprovedQuote(null); setNotice('Choose another number. Existing paid number capacity stays on your account.'); setStep(2); })}>Choose another number</button>}
         {live && <button className={styles.secondary} onClick={() => { setOrder(null); setSelected(null); setApprovedQuote(null); setNumbers([]); setStep(2); }}>Add another number</button>}
