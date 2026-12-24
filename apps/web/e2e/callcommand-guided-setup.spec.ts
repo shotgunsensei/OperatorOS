@@ -84,6 +84,7 @@ test('synthetic billing return restores the selected number, waits for settlemen
   await expect(wizard.getByRole('alert')).toContainText('Answering activation was not confirmed for this number');
   await expect(wizard.getByRole('link',{name:'Call your receptionist'})).toHaveCount(0);
   await wizard.getByRole('button',{name:'Turn on my receptionist'}).click();await expect(wizard.getByRole('link',{name:'Call your receptionist'})).toHaveAttribute('href',`tel:${number.phoneE164}`);
+  await expect(wizard.getByRole('heading',{name:'3. Answering enabled'})).toBeVisible();
   await expect(nextAction).toHaveAttribute('data-state','test-call');
   await expect(nextAction).toContainText('Make a short test call');
   expect(requests).toHaveLength(2);expect(requests[1]).toEqual(requests[0]);expect(requests[0].monthlyAmountCents).toBe(500);expect(continueCount).toBeGreaterThanOrEqual(2);

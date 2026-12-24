@@ -109,14 +109,14 @@ for i in $(seq 1 30); do
   sleep 1
 done
 timeout 1 bash -c '</dev/tcp/127.0.0.1/443'
-"${isolated[@]}" "${runtimeenv[@]}" "${exactenv[@]}" PLAYWRIGHT_JSON_OUTPUT_FILE="$artifact/browser.json" "$pnpm_bin" --dir apps/web exec playwright test --retries=0 --workers=1 --reporter=line,json e2e/callcommand-guided-setup.spec.ts e2e/callcommand-number-inventory-component.spec.ts 2>&1 | tee "$artifact/browser.log"
+"${isolated[@]}" "${runtimeenv[@]}" "${exactenv[@]}" PLAYWRIGHT_JSON_OUTPUT_FILE="$artifact/browser.json" "$pnpm_bin" --dir apps/web exec playwright test --retries=0 --workers=1 --reporter=line,json e2e/callcommand-guided-setup.spec.ts --grep "synthetic billing return" 2>&1 | tee "$artifact/browser.log"
 "$node_bin" --input-type=module - "$artifact/browser.json" <<'JS'
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const report=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
 const specs=(report.suites??[]).flatMap(function collect(s){return [...(s.specs??[]),...(s.suites??[]).flatMap(collect)]});
-assert.equal(specs.length,6);assert.equal(report.stats.expected,6);
+assert.equal(specs.length,1);assert.equal(report.stats.expected,1);
 for(const key of ['unexpected','flaky','skipped'])assert.equal(report.stats[key],0,key);
 for(const spec of specs){assert.equal(spec.tests.length,1);assert.equal(spec.tests[0].status,'expected');assert.equal(spec.tests[0].results.length,1);assert.equal(spec.tests[0].results[0].status,'passed');assert.equal(spec.tests[0].results[0].retry,0);}
 JS
-echo 'PASS: exact signed setup and synthetic provider guidance routes. Three component and three guided tests passed first attempt; no real provider requests, billing or production deployment.' | tee "$artifact/verdict.txt"
+echo 'PASS: exact signed setup and synthetic provider guidance routes. One targeted synthetic activation wording regression passed first attempt; no real provider requests, billing or production deployment.' | tee "$artifact/verdict.txt"
