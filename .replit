@@ -28,6 +28,11 @@ deploymentTarget = "autoscale"
 run = ["node", "scripts/start-unified-runtime.mjs"]
 build = ["bash", "-c", "export CI=true && npm exec --yes --package=pnpm@10.34.5 -- pnpm install --frozen-lockfile && export INTERNAL_API_URL=http://localhost:5001 && export NODE_OPTIONS='--max-old-space-size=4096' && npm exec --yes --package=pnpm@10.34.5 -- pnpm build:production"]
 
+# OperatorOS applies its ordered database releases separately. Code-only
+# publishes must never reconcile the development schema into production.
+[deployment.database]
+replitManagedMigrations = false
+
 [workflows]
 runButton = "Project"
 

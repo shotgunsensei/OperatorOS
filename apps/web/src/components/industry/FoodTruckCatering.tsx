@@ -2,6 +2,7 @@
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine} from '@/lib/auth';
+import FoodTruckCateringWitnessedAcceptance from './FoodTruckCateringWitnessedAcceptance';
 import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
 import FoodTruckCateringCostPlan from './FoodTruckCateringCostPlan';
 import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
@@ -84,7 +85,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
   }
   return <section aria-label="Private catering desk" style={panel}>
     <h2>Private catering desk</h2>
-    <p>Plan with an internal reference, not a customer name. Quotes and prep briefs stay in this workspace. This does not book the job, contact anyone, invoice, or move money.</p>
+    <p>Plan with an internal reference, not a customer name. Quotes and prep briefs stay in this workspace. A manager may separately record a witnessed acceptance where enabled; this does not book the job, contact anyone, invoice, or move money.</p>
     {error&&<p role="alert">{error}</p>}
     {pending&&<div><p role="status">The result is unconfirmed. Retry the original action before starting another.</p>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original catering action</button></div>}
@@ -124,6 +125,9 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
           inquiry={selected.inquiry.id} quote={selected.quote.requestId} subtotal={selected.quote.subtotalCents}/>}
         <p>Approved {time(selected.quote.approvedAt)} · Quote subtotal {money(selected.quote.subtotalCents)} before tax or fees</p>
         <ul>{selected.quote.lines.map((line,i)=><li key={i}>{line.quantity} × {line.item} · {money(line.unitCents)} each</li>)}</ul>
+        {selected.witnessedAcceptanceAvailable&&<FoodTruckCateringWitnessedAcceptance key={'witness-'+selected.quote.requestId}
+          tenant={tenant} inquiry={selected.inquiry.id} quote={selected.quote.requestId}
+          subtotal={selected.quote.subtotalCents} approvedAt={selected.quote.approvedAt}/>}
       </section>}
       {selected.prepBrief&&<section aria-label="Catering prep brief">
         <h4>Catering prep brief</h4>
