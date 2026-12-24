@@ -104,7 +104,7 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
   const teammateContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const neighborContext = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 },
     extraHTTPHeaders: { 'x-forwarded-for': '10.91.70.23' } });
-  let bodyFailed = false;
+  let cleanupFailure: PromiseRejectedResult | undefined;
   try {
     page.setDefaultTimeout(8_000);
     await page.context().setExtraHTTPHeaders({ 'x-forwarded-for': '10.91.70.21' });
@@ -190,13 +190,12 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
     expect(records.rows).toEqual([{ tenant_id: owner.tenantId, id: conversationId }]);
     const messages = await pg.query('select count(*)::int as count from tenant_messenger_messages where tenant_id=any($1)', [[owner.tenantId, neighbor.tenantId]]);
     expect(messages.rows[0].count).toBe(0);
-  } catch (error) {
-    bodyFailed = true;
-    throw error;
   } finally {
-    // Do not overwrite evidence from the actual failed assertion with a
-    // secondary browser-context disposal error after a test timeout.
+    // Always dispose the owned resources without replacing a failed assertion.
     const cleanup = await Promise.allSettled([neighborContext.close(), teammateContext.close(), pg.end()]);
-    if (!bodyFailed) for (const outcome of cleanup) if (outcome.status === 'rejected') throw outcome.reason;
+    cleanupFailure = cleanup.find((result): result is PromiseRejectedResult => result.status === 'rejected');
   }
+  // Reached only if the test body completed normally; a cleanup failure still
+  // fails the proof, but never overwrites the original test failure.
+  if (cleanupFailure) throw cleanupFailure.reason;
 });
