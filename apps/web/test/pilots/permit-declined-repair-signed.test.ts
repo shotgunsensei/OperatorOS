@@ -72,7 +72,7 @@ test('signed declined repair receipt, independent manager review and linked foll
     assert.deepEqual(await db.select().from(activityFeed).where(eq(activityFeed.entityId,saved.id)),audits);
     assert.equal((await call('PATCH',url,{...command,declineReason:'A different response'},reviewer)).statusCode,409);
     assert.equal((await call('PATCH',url,command,manager)).statusCode,409);
-    assert.equal((await call('PATCH',url,command,outsider)).statusCode,403);
+    const outsideTenant=await call('PATCH',url,command,outsider);assert.equal(outsideTenant.statusCode,404);assert.ok(!outsideTenant.body.includes(command.ackReference));
     assert.equal((await call('PATCH',url.replace(job.id,neighbor.id),command,reviewer)).statusCode,404);
     assert.equal((await call('POST',url+'/resolve-callback',{requestId:randomUUID(),expectedClaimVersion:claim.version,expectedVisitVersion:saved.version})).statusCode,409);
     const reopenedView=status(await call('GET',path,undefined,reviewer),200).visits[0];
