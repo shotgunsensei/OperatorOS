@@ -1,0 +1,52 @@
+name: Consignment verified statement handoff proof
+on:
+  push:
+    branches: [stage/operatoros-consignment-statement-handoff]
+permissions:
+  contents: read
+jobs:
+  signed-handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CI: "true"
+      PARITY_DATABASE_IS_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.19.5"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-handoff-browsers
+        run: |
+          if git diff --name-only c9b97fa2435a8aadc2c9ea77993af04c31b138a0 HEAD | grep -Fxq 'apps/web/src/components/industry/ConsignmentDocumentPreview.tsx'; then
+            pnpm --dir apps/web exec playwright install --with-deps chromium
+          fi
+      - name: Prove exact archived statement and private download
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-handoff-browsers
+        run: bash scripts/ci/consignment-statement-handoff.sh
+      - name: API type check
+        run: pnpm --dir apps/api typecheck
+      - name: Web type check
+        run: pnpm --dir apps/web typecheck
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consignment-statement-handoff-proof
+          path: build/consignment-statement-handoff/**
+          retention-days: 7
+      - name: Stop isolated database
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55468
