@@ -227,7 +227,7 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
   }
   app.get(path,viewer,async(request,reply)=>{
     try{
-      const actor=await viewerActor(request);z.object({}).strict().parse(request.query);
+      const actor=await viewerActor(request);const query=z.object({entry:z.literal('1').optional()}).strict().parse(request.query);
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);
         const recipient=await exactRecipient(tx,actor.tenantId,actor.userId);
@@ -243,6 +243,7 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
           try{reports.push(await ownerView(tx,actor.tenantId,recipient,row));}
           catch(e){if(!(e instanceof Refusal))throw e;/* stale scope never displays */}
         }
+        if(query.entry==='1')return {tenantId:actor.tenantId,recipientId:actor.userId,active:reports.length,attention:reports.filter(r=>!r.receipt).length,pending:0};
         return {tenantId:actor.tenantId,recipientId:actor.userId,reports:reports.sort((a,b)=>b.report.date.localeCompare(a.report.date))};
       });
     }catch(error){return failure(reply,request,error);}
