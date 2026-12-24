@@ -38,7 +38,7 @@ const labels={as_planned:'Completed as planned',adapted:'Completed with adjustme
 const reportSchema=z.object({petName:z.string().trim().min(1).max(160),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   outcome:z.enum(['as_planned','adapted','ended_early']),summary:z.string().trim().min(1).max(1000)}).strict();
 type Preview=z.infer<typeof reportSchema>;
-class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
+export class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
 const missing=()=>new Refusal(404,'The exact household report is unavailable.');
 const conflict=()=>new Refusal(409,'The selected report, recipient or release changed. Recheck before continuing.');
 const scope=(tenantId:string,kind:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,kind),isNull(items.deletedAt));
@@ -67,7 +67,7 @@ async function failure(reply:FastifyReply,request:FastifyRequest,error:unknown){
   request.log.error('Pet household report verification unavailable');
   return reply.code(503).send({error:'The household report could not be verified. Reload before retrying.'});
 }
-async function exactRecipient(tx:Tx,tenantId:string,userId:string):Promise<Recipient>{
+export async function exactRecipient(tx:Tx,tenantId:string,userId:string):Promise<Recipient>{
   // The customer gets no ordinary Pet module rights. The specific saved
   // viewer membership and explicit deny row must both remain unchanged.
   const result=await tx.execute<Recipient>(sql`
@@ -88,7 +88,7 @@ async function exactRecipient(tx:Tx,tenantId:string,userId:string):Promise<Recip
     !await tenantHasModuleEntitlement(tenantId,slug))throw missing();
   return result.rows[0];
 }
-async function verifyCurrentManager(tx:Tx,tenantId:string,userId:string){
+export async function verifyCurrentManager(tx:Tx,tenantId:string,userId:string){
   const current=await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
     WHERE m.tenant_id=${tenantId} AND m.user_id=${userId} AND m.role IN ('owner','admin','member')
       AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF m,u`);

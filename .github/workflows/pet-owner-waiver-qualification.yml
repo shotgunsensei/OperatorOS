@@ -1,0 +1,66 @@
+name: Targeted signed Pet household waiver qualification
+
+on:
+  push:
+    branches:
+      - stage/operatoros-pet-owner-waiver
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pet-owner-waiver-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovery-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - name: Check out exact Pet household waiver pilot
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Activate pinned package manager
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - name: Activate pinned Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.5
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-pet-owner-waiver-proof-chromium
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Permit local exact-host proxy to bind HTTPS
+        run: sudo setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")"
+      - name: Run isolated targeted qualification
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-pet-owner-waiver-proof-chromium
+        run: bash scripts/ci/pet-owner-waiver-qualification.sh
+      - name: Preserve targeted proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pet-owner-waiver-qualification
+          path: |
+            build/pet-owner-waiver-proof/**
+            build/pet-owner-waiver-proof/runtime.log
+            build/pet-owner-waiver-proof/exact-host-proxy.log
+            apps/web/test-results/**
+            apps/web/playwright-report/**
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Stop dedicated disposable loopback database
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55464
