@@ -1677,3 +1677,70 @@ test('every named Phase 38 workflow creates native destination records and trace
   assert.ok(activity.length >= 14);
   assert.ok(activity.every((row: any) => String(row.source_deep_link).startsWith('/')));
 });
+
+
+test('Script Ops catalog handoff requires active immutable reviewed bytes and reuses one exact run', async () => {
+  const fabric = await import('../src/lib/cross-module-data-fabric.js');
+  const tenantId = owner.currentTenantId;
+  const base = `/v1/tenants/${tenantId}/modules/ninjamation/data-fabric`;
+  const headers = bearer(owner,'ninjamation');
+  const content = 'Write-Output "Synthetic documentation fixture only"';
+  const hash = createHash('sha256').update(content).digest('hex');
+  async function insertCatalog(label:string, digest:string) {
+    const title = `Synthetic reviewed AutomationPacks ${label} ${randomUUID()}`;
+    const script = await db.execute(sql`INSERT INTO ninjamation_scripts
+      (tenant_id,created_by_user_id,approved_by_user_id,name,description,language,category,source,risk_tier,status,current_version_number,approved_at,
+       source_repository,source_branch,source_path,source_commit,source_content_sha256,sync_state)
+      VALUES (${tenantId},${owner.id},${owner.id},${title},'Fixture documentation only.','powershell','Inventory','catalog_import','low','approved',1,NOW(),
+       'shotgunsensei/AutomationPacks','main',${'fixtures/'+randomUUID()+'.ps1'},${'a'.repeat(40)},${digest},'active') RETURNING id`);
+    const id = String(script.rows[0].id);
+    await db.execute(sql`INSERT INTO ninjamation_script_versions
+      (tenant_id,script_id,version_number,content,content_sha256,static_analysis,created_by_user_id,safety_status)
+      VALUES (${tenantId},${id},1,${content},${digest},'{"analyzerVersion":"synthetic-catalog-proof","findings":[]}'::jsonb,${owner.id},'admin_reviewed')`);
+    return {id,title};
+  }
+  const queue = async (id:string) => {
+    const payload = {aggregateId:id,sourceDeepLink:`/modules/ninjamation/scripts/${id}`,expectedSourceVersion:1,
+      idempotencyKey:`scriptops-catalog-proof:${id}`,maxAttempts:1};
+    const res = await app.inject({method:'POST',url:`${base}/workflows/ninjamation.script_to_techdeck`,headers,payload});
+    assert.equal(res.statusCode,202,res.body);
+    return {run:res.json().run,payload};
+  };
+  const approved = await insertCatalog('active',hash);
+  const first = await queue(approved.id);
+  await fabric.deliverDataFabricInbox(String(first.run.inbox_id));
+  const detail = await app.inject({method:'GET',url:`${base}/runs/${first.run.id}`,headers});
+  assert.equal(detail.statusCode,200,detail.body);
+  assert.equal(detail.json().run.status,'completed');
+  assert.equal(detail.json().links.length,2);
+  const replay = await app.inject({method:'POST',url:`${base}/workflows/ninjamation.script_to_techdeck`,headers,
+    payload:{...first.payload,idempotencyKey:first.payload.idempotencyKey+':new-tab'}});
+  assert.equal(replay.statusCode,200,replay.body);
+  assert.equal(replay.json().run.id,first.run.id);
+  const docs = await db.execute(sql`SELECT id,status,page_type,content FROM techdeck_documents WHERE tenant_id=${tenantId} AND title=${approved.title}`);
+  assert.equal(docs.rows.length,1);
+  assert.equal(docs.rows[0].status,'draft');
+  assert.equal(docs.rows[0].page_type,'runbook');
+  assert.ok(String(docs.rows[0].content).includes(content));
+  assert.ok(String(docs.rows[0].content).includes(hash));
+  const evidence = await db.execute(sql`SELECT source_reference FROM techdeck_evidence WHERE tenant_id=${tenantId} AND document_id=${String(docs.rows[0].id)}`);
+  assert.equal(evidence.rows.length,1);
+  assert.ok(String(evidence.rows[0].source_reference).endsWith(hash));
+  const noCrossTenant = await app.inject({method:'GET',url:`${base}/runs/${first.run.id}`,headers:bearer(foreign,'ninjamation')});
+  assert.equal(noCrossTenant.statusCode,404,noCrossTenant.body);
+
+  for (const invalid of [
+    {name:'corrupt',storedHash:'0'.repeat(64),deprecate:false,error:'FABRIC_SOURCE_INTEGRITY_FAILED'},
+    {name:'deprecated after review',storedHash:hash,deprecate:true,error:'FABRIC_SOURCE_NOT_APPROVED'},
+  ]) {
+    const script = await insertCatalog(invalid.name,invalid.storedHash);
+    const queued = await queue(script.id);
+    if(invalid.deprecate) await db.execute(sql`UPDATE ninjamation_scripts SET sync_state='deprecated',deprecated_at=NOW() WHERE tenant_id=${tenantId} AND id=${script.id}`);
+    await fabric.deliverDataFabricInbox(String(queued.run.inbox_id));
+    const outcome = await db.execute(sql`SELECT status,last_error_code FROM shared_event_inbox WHERE tenant_id=${tenantId} AND id=${String(queued.run.inbox_id)}`);
+    assert.equal(outcome.rows[0].status,'dead_letter',invalid.name);
+    assert.equal(outcome.rows[0].last_error_code,invalid.error);
+    const none = await db.execute(sql`SELECT count(*)::int AS count FROM techdeck_documents WHERE tenant_id=${tenantId} AND title=${script.title}`);
+    assert.equal(Number(none.rows[0].count),0);
+  }
+});
