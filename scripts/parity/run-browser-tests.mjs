@@ -72,6 +72,7 @@ assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
 // fresh selected tenant created in the guarded suite below can write badges.
 delete browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
 delete browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF;
+delete browserEnv.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED;
 // Never inherit private pilot enablement or tenant identifiers. New pilot
 // tenants are allocated only inside the corresponding guarded disposable
 // native group after exact database identity has been checked.
@@ -102,6 +103,9 @@ if (nativeProof) {
 if (suite === 'all' || suite === 'e2e') {
   const pilotTenant = randomUUID();
   browserEnv.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID = pilotTenant;
+  // Exercise the customer status branch in the existing signed two-device
+  // pickup case once, using only this freshly allocated disposable tenant.
+  browserEnv.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED = '1';
   browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID = pilotTenant;
   browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF = '1';
 }

@@ -44,6 +44,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'church-adult-interest', file: 'church-volunteer-interest-exact-host.spec.ts', title: 'Adult Church interest follows exact signed consent to a coordinator-linked roster review without granting work' }),
   Object.freeze({ id: 'pet-owner-practice-progress', file: 'pet-owner-practice-progress-exact-host.spec.ts', title: 'Pet household independently receives and acknowledges approved practice and witnessed progress by exact purpose' }),
   Object.freeze({ id: 'pet-owner-waiver', file: 'pet-owner-waiver-exact-host.spec.ts', title: 'Pet household reads only the exact separately granted multi-pet waiver without signature or clearance' }),
+  Object.freeze({ id: 'pet-owner-new-visit-request', file: 'pet-new-visit-request-exact-host.spec.ts', title: 'Pet household new visit request is received and reviewed into a native draft without booking or billing' }),
 ]);
 
 const regexEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -87,6 +88,8 @@ export const industryNativeProofGroups = Object.freeze([
     pilots: Object.freeze([Object.freeze({ enabled: 'OPERATOROS_HOA_ARC_RESIDENT_INTAKE_ENABLED', tenant: 'OPERATOROS_HOA_ARC_RESIDENT_INTAKE_PILOT_TENANT_ID' }), Object.freeze({ enabled: 'OPERATOROS_CH_VOLUNTEER_INTEREST_ENABLED', tenant: 'OPERATOROS_CH_VOLUNTEER_INTEREST_PILOT_TENANT_ID' })]) }),
   Object.freeze({ id: 'private-pet-household', authentications: 7, ids: Object.freeze(['pet-owner-practice-progress', 'pet-owner-waiver']),
     pilots: Object.freeze([Object.freeze({ enabled: 'OPERATOROS_PET_OWNER_REPORT_PORTAL_ENABLED', tenant: 'OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID' }), Object.freeze({ enabled: 'OPERATOROS_PET_OWNER_WAIVER_PORTAL_ENABLED', tenant: 'OPERATOROS_PET_OWNER_WAIVER_PILOT_TENANT_ID' })]) }),
+  Object.freeze({ id: 'private-pet-new-visit', authentications: 3, ids: Object.freeze(['pet-owner-new-visit-request']),
+    pilots: Object.freeze([Object.freeze({ enabled: 'OPERATOROS_PET_NEW_VISIT_ENABLED', tenant: 'OPERATOROS_PET_NEW_VISIT_PILOT_TENANT_ID' })]) }),
 ]);
 
 export function nativeProofGroup(id) {
