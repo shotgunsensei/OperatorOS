@@ -6,7 +6,7 @@ import {
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers } from '../lib/industry/food-register-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
-import { changeKitchenTicket } from '../lib/industry/food-register-kitchen-actions.js';
+import { changeKitchenTicket, readKitchenActionReceipt } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
 import { foodPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
@@ -39,7 +39,8 @@ const kitchenPath=stationPath.extend({lane:z.enum(['hot','cold'])});
 const ticketPage=z.object({state:z.enum(['active','ready','offline-review']).default('active'),drawerId:identifier.optional(),orderId:identifier.optional()})
   .strict().refine(value=>Boolean(value.drawerId)===Boolean(value.orderId));
 const actionPath=kitchenPath.extend({drawerId:identifier,orderId:identifier});
-const actionBody=z.object({action:z.enum(['ready','recall','send-offline-to-prep','mark-offline-fulfilled']),revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
+const actionBody=z.object({action:z.enum(['ready','recall','send-offline-to-prep','mark-offline-fulfilled']),revision:z.number().int().min(0).max(2147483646),commandId:identifier,expectedActorId:identifier.optional()}).strict();
+const actionReceiptQuery=actionBody.extend({revision:z.string().regex(/^(0|[1-9][0-9]{0,9})$/).transform(Number).pipe(z.number().int().min(0).max(2147483646))});
 const assignmentBody=z.object({staffId:identifier.nullable(),revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
 
 const failure = {
@@ -138,14 +139,23 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined);}
     catch(error){return errorResponse(request,reply,error);}
   });
+  app.get(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/action-receipt',write,async(request,reply)=>{
+    const p=actionPath.safeParse(request.params),q=actionReceiptQuery.safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    const {stationId,lane,drawerId,orderId}=p.data;
+    try{return await readKitchenActionReceipt(kitchenScope(request),stationId,lane,drawerId,orderId,q.data);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
   app.put(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/action',write,async(request,reply)=>{
     const path=actionPath.safeParse(request.params),body=actionBody.safeParse(request.body);
     if(!path.success||!body.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
     const {stationId,lane,drawerId,orderId}=path.data;
     try{
-      const saved=await changeKitchenTicket(kitchenScope(request),stationId,lane,drawerId,orderId,body.data);
+      const scope=kitchenScope(request);
+      const saved=await changeKitchenTicket(scope,stationId,lane,drawerId,orderId,body.data);
       // Bind both commit and replay acknowledgments to the exact authorized command.
-      return {...saved,stationId,lane,drawerId,orderId,action:body.data.action,commandId:body.data.commandId};
+      return {...saved,stationId,lane,drawerId,orderId,action:body.data.action,commandId:body.data.commandId,
+        ...(body.data.expectedActorId?{actorId:scope.actorId}:{})};
     }
     catch(error){return errorResponse(request,reply,error);}
   });

@@ -7,7 +7,7 @@ import {
   stripExternalProviderEnvironment,
 } from './lib/database.mjs';
 import { runCaptured, spawnLogged, stopChild, waitForHttp, waitForPort } from './lib/process.mjs';
-import { nativeProofGroup } from './lib/industry-native-proof.mjs';
+import { industryNativeProofGroups, nativeProofGroup } from './lib/industry-native-proof.mjs';
 import { runNativeProofs } from './lib/industry-native-runner.mjs';
 
 const suiteIndex = process.argv.indexOf('--suite');
@@ -72,6 +72,15 @@ assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
 // fresh selected tenant created in the guarded suite below can write badges.
 delete browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
 delete browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF;
+// Never inherit private pilot enablement or tenant identifiers. New pilot
+// tenants are allocated only inside the corresponding guarded disposable
+// native group after exact database identity has been checked.
+for (const group of industryNativeProofGroups) {
+  for (const pilot of group.pilots ?? []) {
+    delete browserEnv[pilot.enabled];
+    delete browserEnv[pilot.tenant];
+  }
+}
 if (suite === 'industry-native-ops') process.exit(await runNativeProofs(browserEnv));
 const proofGroupIndex = process.argv.indexOf('--proof-group');
 const nativeProof = suite === 'industry-native-proof-group' && proofGroupIndex >= 0
@@ -79,6 +88,12 @@ const nativeProof = suite === 'industry-native-proof-group' && proofGroupIndex >
 if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$/.test(browserEnv.OPERATOROS_NATIVE_PROOF_RUN ?? '') ||
     new URL(browserEnv.DATABASE_URL).pathname !== '/operatoros_native_test_' + browserEnv.OPERATOROS_NATIVE_PROOF_RUN + '_' + nativeProof.ordinal)) {
   throw new Error('Native proof group requires its own fresh disposable database');
+}
+if (nativeProof) {
+  for (const pilot of nativeProof.pilots ?? []) {
+    browserEnv[pilot.enabled] = '1';
+    browserEnv[pilot.tenant] = randomUUID();
+  }
 }
 
 // Allocate per run only after proving the harness uses a disposable DB and

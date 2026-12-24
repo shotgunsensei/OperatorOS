@@ -1,5 +1,5 @@
 import { expect, test as base } from '@playwright/test';
-import { randomInt, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import { Client } from 'pg';
@@ -42,10 +42,13 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
   const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops';
   const allowed=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
   const password='FoodPickup-Disposable-Only-91!';
+  // Distinct synthetic clients under the disposable exact-host guard. Keep the
+  // real production-shaped per-client login limiter enabled in the browser.
+  const expoIp='10.78.231.11',counterIp='10.78.231.12',prepIp='10.78.231.13';
   const managerEmail='food-expo-'+randomUUID()+'@example.test',cashierEmail='food-counter-'+randomUUID()+'@example.test';
   for(const [email,name] of [[managerEmail,'Synthetic Expo Manager'],[cashierEmail,'Synthetic Pickup Cashier']]){
     const response=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net',
-      'x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':'10.78.16.'+randomInt(10,230)},
+      'x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':email===managerEmail?expoIp:counterIp},
       data:{email,password,name}});
     expect(response.status(),await response.text()).toBe(202);
   }
@@ -66,8 +69,8 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     expect((await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
       SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')`,[tenant,cashierId])).rowCount).toBe(1);
   }finally{await pg.end();}
-  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900}});
-  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true});
+  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900},extraHTTPHeaders:{'x-forwarded-for':expoIp}});
+  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':counterIp}});
   try{
     type Context=typeof expo;
     const login=async(context:Context,email:string)=>{
@@ -176,7 +179,81 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
       await queue.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Mark ready'}).click();
       await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
     };
-    await ready('hot');await assertBoard([]);
+    // A signed assigned prep worker loses the committed Ready response, then
+    // reloads the same phone. The original receipt must be read, not posted again.
+    await send(expoPage,stationRoot+'/kitchen/hot/assignment','PUT',200,{staffId:cashierId,revision:0,commandId:randomUUID()});
+    const prep=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':prepIp}});
+    try{
+      const worker=await login(prep,cashierEmail);
+      await worker.getByRole('button',{name:'Open kitchen',exact:true}).click();
+      await worker.getByLabel('Prep lane').selectOption(station+':hot');
+      const queue=worker.getByRole('region',{name:'Hot prep queue'});
+      const actionPath=stationRoot+'/kitchen/hot/tickets/'+drawer+'/'+paid+'/action';
+      const receiptPath=actionPath+'-receipt';
+      const markerKey='operatoros-food-kitchen-action-v1:'+tenant;
+      const observed:{command?:{action:string;revision:number;commandId:string;expectedActorId:string};writes:number}={writes:0};
+      // Prove a failed marker write blocks the signed mutation.
+      await worker.evaluate(k=>{
+        const original=Storage.prototype.setItem;
+        Object.defineProperty(Storage.prototype,'setItem',{configurable:true,writable:true,value:function(name:string,value:string){
+          if(name===k)throw new Error('Synthetic marker storage refusal');
+          return original.call(this,name,value);
+        }});
+        (window as unknown as {restorePrepStorage:()=>void}).restorePrepStorage=()=>{Object.defineProperty(Storage.prototype,'setItem',{configurable:true,writable:true,value:original});};
+      },markerKey);
+      const refusedWrites:string[]=[];
+      const watchRefusal=(req:import('@playwright/test').Request)=>{if(req.method()==='PUT'&&new URL(req.url()).pathname===actionPath)refusedWrites.push(req.postData()??'');};
+      worker.on('request',watchRefusal);
+      await queue.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Mark ready'}).click();
+      await expect(queue.getByRole('alert')).toContainText('Could not safely start this prep action');
+      expect(refusedWrites).toEqual([]);
+      worker.off('request',watchRefusal);
+      await worker.evaluate(()=>(window as unknown as {restorePrepStorage:()=>void}).restorePrepStorage());
+      await worker.route(appOrigin+actionPath,async route=>{
+        if(route.request().method()!=='PUT'){await route.continue();return;}
+        observed.writes++;
+        try{
+          observed.command=route.request().postDataJSON();
+          expect(observed.command).toMatchObject({action:'ready',revision:0,expectedActorId:cashierId});
+          expect(await worker.evaluate(k=>JSON.parse(sessionStorage.getItem(k)??'null'),markerKey)).toEqual({
+            tenant,station,lane:'hot',actorId:cashierId,ticket:{drawerId:drawer,orderId:paid},
+            command:{action:'ready',revision:0,commandId:observed.command!.commandId}});
+          const result=await send(worker,actionPath,'PUT',200,observed.command);
+          expect(result).toMatchObject({action:'ready',commandId:observed.command!.commandId,actorId:cashierId,revision:1});
+        }finally{await route.abort('failed');}
+      },{times:1});
+      await queue.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Mark ready'}).click();
+      await expect(queue.getByRole('alert')).toContainText('Could not confirm the ticket change');
+      const command=observed.command!;
+      expect(command).toBeTruthy();
+      const exactQuery=new URLSearchParams({action:command.action,revision:String(command.revision),commandId:command.commandId,expectedActorId:cashierId});
+      expect((await local(expoPage,receiptPath+'?'+exactQuery,'GET')).status).toBe(404);
+      const wrong=new URLSearchParams(exactQuery);wrong.set('revision','1');
+      expect((await local(worker,receiptPath+'?'+wrong,'GET')).status).toBe(409);
+      const lateWrites:string[]=[];
+      worker.on('request',req=>{if(req.method()==='PUT'&&new URL(req.url()).pathname===actionPath)lateWrites.push(req.postData()??'');});
+      await worker.reload();
+      await worker.getByRole('button',{name:'Open kitchen',exact:true}).click();
+      await expect(worker.getByLabel('Prep lane')).toHaveValue(station+':hot');
+      await expect(queue.getByText(/Saved action: Ticket/)).toBeVisible();
+      await expect(queue.getByRole('button',{name:'Ready tickets'})).toBeDisabled();
+      await expect(queue.getByRole('button',{name:'Retry ticket action'})).toHaveCount(0);
+      const confirmed=worker.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname===receiptPath);
+      await queue.getByRole('button',{name:'Check saved ticket action'}).click();
+      const response=await confirmed;expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({state:'recorded',actorId:cashierId,commandId:command.commandId,action:'ready',revision:1});
+      await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
+      expect(await worker.evaluate(k=>sessionStorage.getItem(k),markerKey)).toBeNull();
+      expect(observed.writes).toBe(1);expect(lateWrites).toEqual([]);
+      const proof=new Client({connectionString:database.url});await proof.connect();
+      try{
+        const actions=await proof.query('SELECT action,revision,actor_id,command_id FROM food_register_kitchen_actions WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane=$4',[tenant,drawer,paid,'hot']);
+        expect(actions.rows).toEqual([{action:'ready',revision:1,actor_id:cashierId,command_id:command.commandId}]);
+        expect((await proof.query('SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3',[tenant,drawer,paid])).rows).toEqual([{n:1}]);
+      }finally{await proof.end();}
+      expect(await worker.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    }finally{await prep.close();}
+    await assertBoard([]);
     await ready('cold');await assertBoard([code]);
     const cold=await focusLane('cold');
     await cold.getByRole('button',{name:'Ready tickets'}).click();
@@ -334,6 +411,135 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
   }finally{await Promise.all([expo.close(),counter.close()]);}
 });
 
+test('Food Truck exact-host manager-witnessed quote acceptance',async({browser,request,foodRegisterCatalog})=>{
+  void foodRegisterCatalog;
+  const enabled=process.env.OPERATOROS_FOOD_CATERING_ACCEPTANCE_ENABLED==='1';
+  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  test.setTimeout(105_000);
+  const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops',tenant=randomUUID();
+  const allowed=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
+  const password='Catering-Witness-Disposable-91!';
+  const phoneIp='10.78.232.11',desktopIp='10.78.232.12',staffIp='10.78.232.13',otherIp='10.78.232.14';
+  const managerEmail='catering-witness-'+randomUUID()+'@example.test',staffEmail='catering-staff-'+randomUUID()+'@example.test',otherEmail='catering-other-'+randomUUID()+'@example.test';
+  for(const [email,name] of [[managerEmail,'Synthetic Catering Manager'],[staffEmail,'Synthetic Catering Staff'],[otherEmail,'Synthetic Other Tenant']]){
+    const response=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
+      'x-forwarded-proto':'https','x-forwarded-for':email===managerEmail?phoneIp:email===staffEmail?staffIp:otherIp},data:{email,password,name}});
+    expect(response.status(),await response.text()).toBe(202);
+  }
+  const pg=new Client({connectionString:database.url});await pg.connect();
+  let managerId='',otherTenant='';
+  try{
+    const actors=await pg.query<{id:string;email:string;current_tenant_id:string}>('SELECT id,email,current_tenant_id FROM users WHERE email=ANY($1)',[[managerEmail,staffEmail,otherEmail]]);
+    const manager=actors.rows.find(u=>u.email===managerEmail)!,staff=actors.rows.find(u=>u.email===staffEmail)!,other=actors.rows.find(u=>u.email===otherEmail)!;
+    managerId=manager.id;otherTenant=other.current_tenant_id;
+    await pg.query('INSERT INTO tenants(id,name,slug,type,owner_user_id) VALUES ($1,$2,$3,$4,$5)',[tenant,'Disposable Catering Workspace','catering-witness-'+tenant,'company',managerId]);
+    await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'owner'),($1,$3,'member')",[tenant,managerId,staff.id]);
+    await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=ANY($2)',[tenant,[managerId,staff.id]]);
+    for(const scope of [tenant,otherTenant])expect((await pg.query(`INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members)
+      SELECT $1,id,'enabled','admin',true FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')
+      ON CONFLICT(tenant_id,module_id) DO UPDATE SET status='enabled',source='admin',allow_all_members=true`,[scope])).rowCount).toBe(1);
+    await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
+      SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops'`,[tenant,staff.id]);
+  }finally{await pg.end();}
+  const phone=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':phoneIp}});
+  const desktop=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900},extraHTTPHeaders:{'x-forwarded-for':desktopIp}});
+  const staff=await browser.newContext({ignoreHTTPSErrors:true,extraHTTPHeaders:{'x-forwarded-for':staffIp}}),other=await browser.newContext({ignoreHTTPSErrors:true,extraHTTPHeaders:{'x-forwarded-for':otherIp}});
+  try{
+    const login=async(context:typeof phone,email:string)=>{
+      await context.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+      const page=await context.newPage();await page.goto(appOrigin+appPath);
+      await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+      await page.getByTestId('input-email').fill(email);await page.getByTestId('input-password').fill(password);await page.getByTestId('button-login').click();
+      await expect(page).toHaveURL(appOrigin+appPath);
+      await expect.poll(async()=>(await context.cookies(appOrigin)).some(c=>c.name==='operatoros_session')).toBe(true);
+      return page;
+    };
+    const phonePage=await login(phone,managerEmail),staffPage=await login(staff,staffEmail),otherPage=await login(other,otherEmail);
+    const root='/api/modules/food-truck-ops/register/catering';
+    const send=async(page:typeof phonePage,scope:string,path:string,method:string,data?:object)=>page.evaluate(async({scope,path,method,data})=>{
+      const response=await fetch(path,{method,credentials:'same-origin',headers:{'X-Tenant-Id':scope,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});
+      return {status:response.status,value:await response.json()};
+    },{scope,path,method,data});
+    const open=async(page:typeof phonePage)=>{
+      await page.getByRole('button',{name:'Open private catering'}).click();
+      return page.getByRole('region',{name:'Private catering desk'});
+    };
+    const desk=await open(phonePage),inquiry=desk.getByRole('form',{name:'Record catering inquiry'});
+    await inquiry.getByLabel('Internal reference').fill('SYN-WITNESS-QUOTE');
+    await inquiry.getByLabel('Service date and time (UTC)').fill('2090-01-12T15:00');
+    await inquiry.getByLabel('Headcount').fill('24');
+    await inquiry.getByRole('button',{name:'Save catering inquiry'}).click();
+    const form=desk.getByRole('form',{name:'Approve catering quote'});
+    await form.getByLabel('Prep deadline (UTC)').fill('2090-01-12T11:00');
+    await form.getByLabel('Prep item').fill('Synthetic trays');
+    await form.getByLabel('Quantity').fill('3');await form.getByLabel('Price each (cents)').fill('1234');
+    await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Approve quote and freeze prep brief'}).click();
+    await expect(desk.getByText(/Quote subtotal \$37\.02 before tax or fees/)).toBeVisible();
+    if(!enabled){await expect(desk.getByRole('region',{name:'Witnessed customer acceptance'})).toHaveCount(0);return;}
+    const query=await send(phonePage,tenant,root,'GET'),id=query.value.entries.find((entry:{reference:string})=>entry.reference==='SYN-WITNESS-QUOTE').id;
+    const approved=(await send(phonePage,tenant,root+'/'+id,'GET')).value.quote;
+    const path=root+'/'+id+'/quotes/'+approved.requestId+'/witnessed-acceptance';
+    const control=desk.getByRole('region',{name:'Witnessed customer acceptance'});
+    await control.getByRole('button',{name:'Load acceptance receipt'}).click();
+    const fields=control.getByRole('form',{name:'Record witnessed acceptance'});
+    const bad={expectedSubtotalCents:3701,expectedApprovedAt:approved.approvedAt,expectedActorId:managerId,reference:'SYN-STALE-REF',method:'in_person',witnessedExactQuote:true};
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',bad)).status).toBe(409);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,expectedActorId:randomUUID()})).status).toBe(404);
+    expect((await send(staffPage,tenant,path,'GET')).status).toBe(403);
+    expect((await send(otherPage,otherTenant,path,'GET')).status).toBe(404);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,witnessedExactQuote:false})).status).toBe(400);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,recordedReceivedCents:3702})).status).toBe(400);
+    await fields.getByLabel('External acceptance reference').fill('SYN-WITNESS-REF');
+    await fields.getByLabel('How acceptance was witnessed').selectOption('in_person');
+    await fields.getByRole('checkbox').check();
+    const observed:{original?:{status:number;recorded:Record<string,unknown>;data:Record<string,unknown>;savePath:string};writes:number}={writes:0};
+    // Real server commit followed by a lost client response; only the exact read may clear the uncertainty.
+    await phonePage.route('**/witnessed-acceptance/*',async route=>{
+      if(route.request().method()!=='PUT'){await route.continue();return;}
+      observed.writes++;
+      // route.fetch uses Node DNS, outside Chromium's guarded host mapping.
+      // Repeat the intercepted body once within the signed loopback browser,
+      // then lose the original response. No external network request.
+      const data=route.request().postDataJSON(),savePath=new URL(route.request().url()).pathname;
+      try{
+        expect(new URL(route.request().url()).origin).toBe(appOrigin);
+        expect(savePath.startsWith(path+'/')).toBe(true);
+        expect(savePath.slice(path.length+1)).toMatch(/^[a-f0-9-]{36}$/);
+        const result=await send(phonePage,tenant,savePath,'PUT',data);
+        observed.original={status:result.status,recorded:result.value,data,savePath};
+      }finally{await route.abort('failed');}
+    },{times:1});
+    await fields.getByRole('button',{name:'Record witnessed acceptance'}).click();
+    await expect(control.getByRole('alert')).toBeVisible();
+    expect(observed.original?.status,JSON.stringify(observed.original?.recorded)).toBe(201);
+    const {recorded,data,savePath}=observed.original!;
+    expect(recorded).toMatchObject({reference:'SYN-WITNESS-REF',quoteId:approved.requestId,quoteSubtotalCents:3702,witnessActorId:managerId});
+    await control.getByRole('button',{name:'Check saved acceptance receipt'}).click();
+    await expect(control.getByText('Manager-witnessed acceptance recorded')).toBeVisible();
+    await expect(control.getByText(/Next: verify deposit and invoice terms separately/)).toBeVisible();
+    expect(observed.writes).toBe(1);
+    const replay=await send(phonePage,tenant,savePath,'PUT',data);expect(replay.status).toBe(200);expect(replay.value).toEqual(recorded);
+    expect((await send(phonePage,tenant,savePath,'PUT',{...data,reference:'SYN-DIFFERENT-REF'})).status).toBe(409);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',data)).status).toBe(409);
+    expect((await send(staffPage,tenant,savePath,'PUT',data)).status).toBe(403);
+    const desktopPage=await login(desktop,managerEmail),desk2=await open(desktopPage);
+    await desk2.getByRole('button',{name:'Load inquiries'}).click();
+    await desk2.getByRole('button',{name:'SYN-WITNESS-QUOTE · Approved quote'}).click();
+    const reopened=desk2.getByRole('region',{name:'Witnessed customer acceptance'});
+    await reopened.getByRole('button',{name:'Load acceptance receipt'}).click();
+    await expect(reopened.getByText(/SYN-WITNESS-REF/)).toBeVisible();
+    await expect(reopened.getByText(/Not a customer signature, deposit receipt, or invoice/)).toBeVisible();
+    await expect(reopened.getByRole('form',{name:'Record witnessed acceptance'})).toHaveCount(0);
+    expect(await phonePage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    const read=await send(desktopPage,tenant,path,'GET');expect(read.value.receipt).toEqual(recorded);
+    expect(read.value.recordedReceivedCents).toBeNull();expect(read.value.actualOutstandingCents).toBeNull();
+    const proof=new Client({connectionString:database.url});await proof.connect();
+    try{const rows=await proof.query('SELECT quote_id,command_id,witness_actor_id,reference FROM food_catering_witnessed_acceptances WHERE tenant_id=$1',[tenant]);
+      expect(rows.rows).toEqual([{quote_id:approved.requestId,command_id:recorded.commandId,witness_actor_id:managerId,reference:'SYN-WITNESS-REF'}]);}
+    finally{await proof.end();}
+  }finally{await Promise.all([phone.close(),desktop.close(),staff.close(),other.close()]);}
+});
+
 test('Food Truck exact-host register: Workspace to persisted close and receipt', async ({ page, request, context, browser, foodRegisterCatalog }) => {
   void foodRegisterCatalog;
   test.setTimeout(185_000);
@@ -345,16 +551,18 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   }
   const email = 'food-register-' + randomUUID() + '@example.test';
   const password = 'FoodRegister-Disposable-Only-91!';
+  const operatorIp='10.78.233.11',staffIp='10.78.233.12',reviewerIp='10.78.233.13';
+  await context.setExtraHTTPHeaders({'x-forwarded-for':operatorIp});
   const registered = await request.post(apiUrl + '/v1/auth/register', {
     headers: { host: 'auth.operatoros.net', 'x-forwarded-host': 'auth.operatoros.net',
-      'x-forwarded-proto': 'https', 'x-forwarded-for': '10.78.14.' + randomInt(10, 230) },
+      'x-forwarded-proto': 'https', 'x-forwarded-for': operatorIp },
     data: { email, password, name: 'Disposable Food Register Operator' },
   });
   expect(registered.status(), await registered.text()).toBe(202);
   const staffEmail='prep-'+randomUUID()+'@example.test', staffName='Disposable Prep Staff';
   const staffRegistration=await request.post(apiUrl+'/v1/auth/register',{
     headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
-      'x-forwarded-for':'10.78.15.'+randomInt(10,230)},
+      'x-forwarded-for':staffIp},
     data:{email:staffEmail,password,name:staffName},
   });
   expect(staffRegistration.status(),await staffRegistration.text()).toBe(202);
@@ -1332,7 +1540,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await editorForm.getByRole('button',{name:'Save assignment'}).click();
   await expect(editorForm.getByText('Prep staff assigned.')).toBeVisible();
 
-  const staffContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+  const staffContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},extraHTTPHeaders:{'x-forwarded-for':staffIp}});
   try{
     await staffContext.route('**/*',route=>permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
     const staffPage=await staffContext.newPage();
@@ -1386,11 +1594,10 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await expect(nextHeading).toBeFocused();
     expect(writes).toHaveLength(0);
     await ticket.getByRole('button',{name:'Mark ready'}).click();
-    await expect(activeQueue.getByRole('alert').filter({hasText:'Retry the original action'})).toBeVisible();
-    await activeQueue.getByRole('button',{name:'Retry ticket action'}).click();
+    await expect(activeQueue.getByRole('alert').filter({hasText:'Check the saved action before retrying the original action'})).toBeVisible();
+    await activeQueue.getByRole('button',{name:'Check saved ticket action'}).click();
     await expect(activeQueue.getByText('Ticket marked ready.')).toBeVisible();
-    expect(writes).toHaveLength(2);
-    expect(writes[0]).toEqual(writes[1]);
+    expect(writes).toHaveLength(1);
     await expect(ticket).toHaveCount(0);
     await activeQueue.getByRole('button',{name:'Ready tickets'}).click();
     await expect(nextPrep).toHaveCount(0);
@@ -1402,7 +1609,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await activeQueue.getByRole('button',{name:'Active tickets'}).click();
     await expect(ticket).toHaveCount(1);
     await expect(ticket.locator('time').first()).toHaveAttribute('datetime',queued!);
-    expect(writes).toHaveLength(3);
+    expect(writes).toHaveLength(2);
     expect(await staffPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     await editorForm.getByLabel('Assigned prep staff').selectOption('');
     await editorForm.getByRole('button',{name:'Save assignment'}).click();
@@ -1413,7 +1620,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     expect((await denied).status()).toBe(404);
     await expect(activeQueue.getByRole('heading',{name:/^Ticket /})).toHaveCount(0);
     await expect(staffPage.getByText('Iced tea',{exact:false})).toHaveCount(0);
-    expect(writes).toHaveLength(3);
+    expect(writes).toHaveLength(2);
   }finally{await staffContext.close();}
   if(pilotTenant) await test.step('signed pilot cash survives a lost response through the compiled same-origin gateway',async()=>{
     const drawer=randomUUID();
@@ -1718,7 +1925,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await expect(applicant.getByText('Awaiting another current manager.',{exact:true})).toBeVisible();
     await expect(applicant.getByRole('button',{name:'Approve expedite',exact:true})).toHaveCount(0);
 
-    const reviewerContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+    const reviewerContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},extraHTTPHeaders:{'x-forwarded-for':reviewerIp}});
     try{
       await reviewerContext.route('**/*',route=>permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
       const reviewer=await reviewerContext.newPage();
@@ -1861,9 +2068,11 @@ test('Food Truck exact-host paid modifier prompts a blank physical stock count',
   test.setTimeout(115_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const email='food-spot-count-'+randomUUID()+'@example.test', password='Disposable-Spot-Count-Only-53!';
+  const fixtureIp='10.78.234.11';
+  await context.setExtraHTTPHeaders({'x-forwarded-for':fixtureIp});
   const registered=await request.post(apiUrl+'/v1/auth/register',{
     headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
-      'x-forwarded-proto':'https','x-forwarded-for':'10.78.92.'+randomInt(10,230)},
+      'x-forwarded-proto':'https','x-forwarded-for':fixtureIp},
     data:{email,password,name:'Synthetic Food Truck stock supervisor'},
   });
   expect(registered.status(),await registered.text()).toBe(202);

@@ -3455,9 +3455,10 @@ export type FoodKitchenLane = {stationId:string;label:string;lane:FoodRegisterPr
 export type FoodKitchenCursor = {drawerId:string;orderId:string};
 export type FoodKitchenAssignment = {staffId:string|null;revision:number};
 export type FoodKitchenState = 'active'|'ready'|'offline-review';
-export type FoodKitchenCommand = {action:'ready'|'recall'|'send-offline-to-prep'|'mark-offline-fulfilled';revision:number;commandId:string};
-type FoodKitchenActionReceipt = FoodKitchenCursor & Pick<FoodKitchenTicket,'revision'|'readyAt'>
-  & Pick<FoodKitchenCommand,'action'|'commandId'> & {stationId:string;lane:FoodRegisterPrepLane};
+export type FoodKitchenCommand = {action:'ready'|'recall'|'send-offline-to-prep'|'mark-offline-fulfilled';revision:number;commandId:string;expectedActorId?:string};
+export type FoodKitchenActionReceipt = FoodKitchenCursor & Pick<FoodKitchenTicket,'revision'|'readyAt'>
+  & Pick<FoodKitchenCommand,'action'|'commandId'> & {stationId:string;lane:FoodRegisterPrepLane;actorId?:string};
+export type FoodKitchenReceiptState=(FoodKitchenActionReceipt & {actorId:string;state:'recorded'})| (Omit<FoodKitchenActionReceipt,'readyAt'> & {actorId:string;state:'not_recorded'});
 export type FoodKitchenExpediteAction='request'|'approve'|'withdraw';
 export type FoodKitchenExpediteInput={action:FoodKitchenExpediteAction;ticketRevision:number;revision:number;commandId:string;reason:string};
 export type FoodKitchenExpediteEvent={revision:number;ticketRevision:number;action:FoodKitchenExpediteAction;actorId:string|null;reason:string;actedAt:string};
@@ -3487,7 +3488,10 @@ export type FoodCateringDepositRevision={quoteId:string;quoteSubtotalCents:numbe
 export type FoodCateringDepositPlan={quoteId:string;quoteSubtotalCents:number;serviceAt:string;asOf:string;
   status:'not_reviewed'|'target_passed'|'planning_only';plan:FoodCateringDepositRevision|null;priorRevisions:FoodCateringDepositRevision[];
   recordedReceivedCents:null;actualOutstandingCents:null};
-export type FoodCateringCase={costPlanAvailable?:true;depositPlanAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
+export type FoodCateringWitnessInput={expectedSubtotalCents:number;expectedApprovedAt:string;expectedActorId:string;reference:string;method:'in_person'|'phone';witnessedExactQuote:true};
+export type FoodCateringWitnessReceipt={quoteId:string;commandId:string;quoteSubtotalCents:number;quoteApprovedAt:string;witnessActorId:string|null;reference:string;method:FoodCateringWitnessInput['method'];recordedAt:string;witnessedOnly:true};
+export type FoodCateringWitnessState={quoteId:string;quoteSubtotalCents:number;quoteApprovedAt:string;currentWitnessActorId:string;state:'witnessed'|'service_passed'|'awaiting_witness';receipt:FoodCateringWitnessReceipt|null;recordedReceivedCents:null;actualOutstandingCents:null};
+export type FoodCateringCase={costPlanAvailable?:true;depositPlanAvailable?:true;witnessedAcceptanceAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
   prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
 export type FoodCateringPrepState='ready'|'needs_review'|'shortage';
 export type FoodCateringHandoffInput={stationId:string;reviewRevision:number;readyUnits:number;shortfall:number;reference:string;internalOnly:true};
@@ -3537,6 +3541,12 @@ export const foodRegisterApi = {
   kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal)=>
     foodRegisterFetch<{tickets:FoodKitchenTicket[];next:FoodKitchenCursor|null}>(tenant,kitchenPath(station,lane)+
       '?'+new URLSearchParams({state,...after}),'GET',undefined,signal),
+  kitchenActionReceipt:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenCommand)=>
+    foodRegisterFetch<FoodKitchenReceiptState>(tenant,kitchenPath(station,lane)+'/tickets/'+
+      encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/action-receipt?'+new URLSearchParams({
+        action:command.action,revision:String(command.revision),commandId:command.commandId,
+        ...(command.expectedActorId?{expectedActorId:command.expectedActorId}:{})
+      }).toString()),
   actOnKitchenTicket:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenCommand)=>
     foodRegisterFetch<FoodKitchenActionReceipt>(tenant,kitchenPath(station,lane)+'/tickets/'+
       encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/action','PUT',command),
@@ -3572,6 +3582,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodCateringLaneSheet>(tenant,cateringReadinessPath(id,quote)+'/lane-sheet/'+lane,'GET',undefined,signal),
   recordCateringReadiness:(tenant:string,id:string,quote:string,line:number,command:string,input:FoodCateringPrepAction)=>
     foodRegisterFetch<FoodCateringPrepReview>(tenant,cateringReadinessPath(id,quote)+'/'+line+'/'+encodeURIComponent(command),'PUT',input),
+  cateringWitnessedAcceptance:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringWitnessState>(tenant,
+    cateringReadinessPath(id,quote).replace(/prep-readiness$/,'witnessed-acceptance')),
+  recordCateringWitnessedAcceptance:(tenant:string,id:string,quote:string,command:string,input:FoodCateringWitnessInput)=>
+    foodRegisterFetch<FoodCateringWitnessReceipt>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'witnessed-acceptance')+'/'+encodeURIComponent(command),'PUT',input),
   cateringDepositPlan:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringDepositPlan>(tenant,
     cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')),
   reviewCateringDepositPlan:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDepositInput)=>

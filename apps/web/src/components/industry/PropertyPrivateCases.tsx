@@ -14,6 +14,7 @@ import PropertyPolicyRecords from './PropertyPolicyRecords';
 import PropertyBoardFollowthrough from './PropertyBoardFollowthrough';
 import PropertyIssueCureDesk from './PropertyIssueCureDesk';
 import PropertyArchitecturalReview from './PropertyArchitecturalReview';
+import PropertyResidentArcIntake from './PropertyResidentArcIntake';
 import PropertyVendorCloseout from './PropertyVendorCloseout';
 import PropertyBoardMinutes from './PropertyBoardMinutes';
 import PropertyAdvisoryPollEntry from './PropertyAdvisoryPollEntry';
@@ -41,7 +42,7 @@ const reviewedThread=(item:Review,thread:Thread|null)=>{
   return thread?.caseId===item.id&&basis?.caseId===item.id&&basis.caseVersion===item.version&&basis.noteCount===thread.notes.length&&
     typeof basis.digest==='string'&&/^[a-f0-9]{64}$/.test(basis.digest)?basis.digest:null;
 };
-type CaseAccess={portalOnly:boolean;canReview:boolean;canRoute?:boolean;followups?:boolean;canVendorWork?:boolean;canDispatchVendorWork?:boolean};
+type CaseAccess={architecturalIntake?:boolean;portalOnly:boolean;canReview:boolean;canRoute?:boolean;followups?:boolean;canVendorWork?:boolean;canDispatchVendorWork?:boolean};
 type Props={tenantId:string;mode:Mode;followups?:boolean;reviewerChoices?:Choice[];unitChoices?:Choice[];residentChoices?:Choice[]};
 class CaseError extends Error {
   constructor(readonly status:number,message:string){super(message);}
@@ -554,6 +555,7 @@ function ResidentPortal({tenantId}:{tenantId:string}) {
       </nav>}
       {mode==='vendor'&&ready.canVendorWork?<VendorWorkWithOffers tenantId={tenantId} mode="vendor"/>:
         <PropertyPrivateCases tenantId={tenantId} mode={mode==='reviewer'&&ready.canReview?'reviewer':'resident'} followups={ready.followups}/>}
+      {mode==='resident'&&ready.architecturalIntake&&<PropertyResidentArcIntake tenantId={tenantId} mode="resident"/>}
     </>}
   </section>;
 }
@@ -649,7 +651,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {view==='assessment'&&access.canRoute&&canWrite&&<PropertyAssessmentReviewDesk tenantId={tenantId}/>}
     {view==='board-minutes'&&access.canRoute&&canWrite&&<PropertyBoardMinutes tenantId={tenantId}/>}
     {view==='vendor-closeout'&&access.canRoute&&canWrite&&<PropertyVendorCloseout tenantId={tenantId}/>}
-    {view==='arc'&&access.canRoute&&canWrite&&<PropertyArchitecturalReview tenantId={tenantId}/>}
+    {view==='arc'&&access.canRoute&&canWrite&&<PropertyArchitecturalReview tenantId={tenantId} residentIntake={access.architecturalIntake}/>}
     {view==='issue-cure'&&access.canRoute&&canWrite&&<PropertyIssueCureDesk tenantId={tenantId}/>}
     {view==='board-followthrough'&&access.canRoute&&canWrite&&<PropertyBoardFollowthrough tenantId={tenantId}/>}
     {view==='policy-records'&&access.canRoute&&canWrite&&<PropertyPolicyRecords tenantId={tenantId}/>}

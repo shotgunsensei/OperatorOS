@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
-import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type FoodKitchenCursor, type FoodKitchenAssignment, type FoodKitchenState, type FoodKitchenCommand, type FoodKitchenTicket } from '@/lib/auth';
+import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type FoodKitchenCursor, type FoodKitchenAssignment, type FoodKitchenState, type FoodKitchenCommand, type FoodKitchenTicket, type FoodKitchenActionReceipt } from '@/lib/auth';
+import {clearKitchenActionMarker,markerLane,pendingKitchenCommand,readKitchenActionMarker,retainKitchenActionMarker,
+  verifyKitchenActionReceipt,verifyKitchenReceiptState,type KitchenActionMarker,type KitchenActionRecovery} from './food-kitchen-action-recovery';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
 import {buildFoodPrepTally,prepTallyTicketKey} from './food-kitchen-prep-tally';
 import {prepWaitMinutes,prepWaitMatches,prepWaitSummary,type PrepWaitBand} from './food-kitchen-wait';
@@ -29,7 +31,14 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
   const [lobby,setLobby]=useState<Awaited<ReturnType<typeof api.kitchenLanes>>|null>(null);
   const [after,setAfter]=useState<string>();
   const [selected,setSelected]=useState('');
-  const [pendingLane,setPendingLane]=useState<string|null>(null);
+  const [recovery,setRecovery]=useState<KitchenActionRecovery>({loaded:false,marker:null,blocked:false});
+  const [recoveryTenant,setRecoveryTenant]=useState('');
+  const [actionInProgress,setActionInProgress]=useState(false);
+  useEffect(()=>{
+    const saved=readKitchenActionMarker(tenant);
+    setRecovery(saved);setRecoveryTenant(tenant);setActionInProgress(false);setLobby(null);setAfter(undefined);
+    setSelected(saved.marker?markerLane(saved.marker):'');
+  },[tenant]);
   const [revision,setRevision]=useState(0);
   const [error,setError]=useState('');
   useEffect(()=>{
@@ -40,10 +49,11 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
     return ()=>c.abort();
   },[tenant,after,revision]);
   const active=lobby?.lanes.find(row=>key(row)===selected);
-  const laneLocked=pendingLane===tenant+':'+selected;
+  const marker=recovery.marker?.tenant===tenant?recovery.marker:null;
+  const laneLocked=!!marker||actionInProgress;
   const load=(cursor?:string)=>{
-    if(laneLocked)return;
-    setAfter(cursor);setLobby(null);setSelected('');setError('');setRevision(v=>v+1);
+    if(laneLocked&&active)return;
+    setAfter(cursor);setLobby(null);setSelected(marker?markerLane(marker):'');setError('');setRevision(v=>v+1);
   };
   return <section aria-label="Kitchen" style={panel}>
     <header><h2 style={{margin:0}}>Kitchen</h2><p>Only paid tickets appear here. Choose a prep lane to see its work.</p></header>
@@ -54,17 +64,20 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
       <option value="">Choose a prep lane</option>
       {lobby.lanes.map(lane=><option key={key(lane)} value={key(lane)}>{lane.label} · {team(lane.lane)}</option>)}
     </select></label>}
-    {laneLocked&&<p role="status">Finish confirming the ticket action before changing prep lanes.</p>}
+    {laneLocked&&<p role="status">Finish confirming the ticket action before changing prep lanes.{!active?' Find the original lane on this list; if assignment was removed, ask your manager.':''}</p>}
+    {recovery.blocked&&<p role="alert">Saved prep action storage is unavailable or unreadable. Prep changes are blocked in this browser; do not clear or repeat an uncertain physical action.</p>}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-      <button type="button" style={button} disabled={laneLocked} onClick={()=>load()}>Refresh prep lanes</button>
-      {lobby?.nextCursor&&<button type="button" style={button} disabled={laneLocked} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
+      <button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load()}>Refresh prep lanes</button>
+      {lobby?.nextCursor&&<button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
     </div>
-    {active&&<Queue key={tenant+':'+key(active)} tenant={tenant} active={active} canManage={canManage}
-      onPendingChange={locked=>setPendingLane(locked?tenant+':'+key(active):null)}/>}
+    {active&&recovery.loaded&&recoveryTenant===tenant&&<Queue key={tenant+':'+key(active)} tenant={tenant} active={active} canManage={canManage}
+      initialMarker={marker&&markerLane(marker)===key(active)?marker:null} storageBlocked={recovery.blocked||!!marker&&markerLane(marker)!==key(active)}
+      onRecoveryChange={setRecovery} onActionBusy={setActionInProgress}/>}
   </section>;
 }
 
-function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:FoodKitchenLane;canManage:boolean;onPendingChange:(locked:boolean)=>void}) {
+function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryChange,onActionBusy}:{tenant:string;active:FoodKitchenLane;canManage:boolean;
+  initialMarker:KitchenActionMarker|null;storageBlocked:boolean;onRecoveryChange:(value:KitchenActionRecovery)=>void;onActionBusy:(busy:boolean)=>void}) {
   const [state,setState]=useState<FoodKitchenState>('active');
   const [allergyOnly,setAllergyOnly]=useState(false);
   const [waitBand,setWaitBand]=useState<PrepWaitBand>(0),[queueClock,setQueueClock]=useState<number|null>(null);
@@ -78,11 +91,14 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
   const [offline,setOffline]=useState(false);
   const [viewGeneration,setViewGeneration]=useState<number|null>(null);
   const fresh=useRef(false);
-  const [pending,setPending]=useState<{ticket:FoodKitchenCursor;command:FoodKitchenCommand}|null>(null);
+  const [pending,setPending]=useState<KitchenActionMarker|null>(initialMarker);
+  const [retryAllowed,setRetryAllowed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [actionError,setActionError]=useState('');
   const [status,setStatus]=useState('');
   const writing=useRef(false);
+  const mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   const generation=useRef(0);
   const focusRequest=useRef<number|null>(null);
   const automaticFocus=useRef(false);
@@ -169,49 +185,99 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
     setFocusTarget(null);if(!keepVisible)setView(null);setError('');setAfter(cursor);setRefresh(next);
   };
   const pick=(next:FoodKitchenState)=>{if(next!==state){setTicketQuery('');setItemQuery('');setWaitBand(0);setState(next);go(null);}};
+  const updateSaved=(marker:KitchenActionMarker|null,blocked=false)=>{
+    setPending(marker);onRecoveryChange({loaded:true,marker,blocked});
+  };
+  const confirm=(saved:KitchenActionMarker,receipt:FoodKitchenActionReceipt,advance=false,recovered=false)=>{
+    const basis={station:saved.station,lane:saved.lane,ticket:saved.ticket,command:pendingKitchenCommand(saved)};
+    if(!verifyKitchenActionReceipt(receipt,basis))throw new Error('Mismatched kitchen action receipt');
+    clearKitchenActionMarker(saved);
+    updateSaved(null);setRetryAllowed(false);
+    setStatus({
+      ready:'Ticket marked ready.', recall:'Ticket returned to active prep.',
+      'send-offline-to-prep':'Offline ticket sent to active prep.',
+      'mark-offline-fulfilled':'Recorded as already fulfilled. Not sent to prep.',
+    }[saved.command.action]+(recovered?' Original receipt recovered; the refreshed queue shows the current state.':''));
+    go(null,advance,false,advance);
+  };
+  async function checkSaved(){
+    if(writing.current||!pending||storageBlocked||!navigator.onLine||getActiveTenantId()!==tenant)return;
+    const saved=pending,basis={station:saved.station,lane:saved.lane,ticket:saved.ticket,command:pendingKitchenCommand(saved)};
+    writing.current=true;onActionBusy(true);setBusy(true);setRetryAllowed(false);setActionError('');setStatus('');
+    try{
+      const read=await api.kitchenActionReceipt(tenant,saved.station,saved.lane,saved.ticket,basis.command);
+      if(!mounted.current||getActiveTenantId()!==tenant)return;
+      if(!verifyKitchenReceiptState(read,basis))throw new Error('Mismatched kitchen action receipt');
+      if(read.state==='recorded')confirm(saved,read,false,true);
+      else{setRetryAllowed(true);setStatus('No record of this exact action. Verify the physical prep state before explicitly retrying the original reference.');}
+    }catch(e){
+      if(mounted.current&&getActiveTenantId()===tenant)setActionError(responseText(e,'Could not confirm the original ticket change. Keep the saved action and ask your manager if it remains unavailable.'));
+    }finally{writing.current=false;if(mounted.current){onActionBusy(false);setBusy(false);}}
+  }
   async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action'],trigger?:HTMLButtonElement){
-    if(writing.current||!fresh.current||!navigator.onLine||getActiveTenantId()!==tenant)return;
+    if(writing.current||storageBlocked||!fresh.current||!navigator.onLine||getActiveTenantId()!==tenant)return;
     if(ticket&&(pending||!view?.tickets.some(row=>exactIdentity(row)===exactIdentity(ticket))))return;
-    const request=pending??(ticket?{ticket:{drawerId:ticket.drawerId,orderId:ticket.orderId},
-      command:{action:action??(ticket.readyAt?'recall':'ready'),revision:ticket.revision,commandId:crypto.randomUUID()}}:null);
-    if(!request)return;
+    if(!ticket&&(!pending||!retryAllowed))return;
+    const command:FoodKitchenCommand|undefined=ticket?{action:action??(ticket.readyAt?'recall':'ready'),revision:ticket.revision,commandId:crypto.randomUUID()}:undefined;
+    let saved=pending;
+    const newCommand=!!ticket;
     const actionGeneration=generation.current;
     const canAdvance=!!trigger&&(document.activeElement===trigger||document.activeElement===document.body);
-    writing.current=true;onPendingChange(true);setBusy(true);setPending(request);setActionError('');setStatus('');
+    let writeStarted=false;
+    writing.current=true;setBusy(true);setRetryAllowed(false);setActionError('');setStatus('');
     try{
-      const receipt=await api.actOnKitchenTicket(tenant,active.stationId,active.lane,request.ticket,request.command);
-      if(getActiveTenantId()!==tenant)return;
-      const {ticket:{drawerId,orderId},command:{action,commandId,revision}}=request;
-      const matchingReadyTime=action==='ready'
-        ? typeof receipt?.readyAt==='string'&&Number.isFinite(Date.parse(receipt.readyAt))
-        : receipt?.readyAt===null;
-      if(!receipt||receipt.stationId!==active.stationId||receipt.lane!==active.lane||
-        receipt.drawerId!==drawerId||receipt.orderId!==orderId||receipt.action!==action||
-        receipt.commandId!==commandId||receipt.revision!==revision+1||!matchingReadyTime){
-        // A 2xx alone is not an acknowledgment. Keep the original command
-        // available for a deliberate, idempotent retry; never advance the lane.
-        throw new Error('Mismatched kitchen action receipt');
+      if(!saved&&ticket&&command){
+        const cursor={drawerId:ticket.drawerId,orderId:ticket.orderId};
+        const basis={station:active.stationId,lane:active.lane,ticket:cursor,command};
+        const checked=await api.kitchenActionReceipt(tenant,active.stationId,active.lane,cursor,command);
+        if(!mounted.current||getActiveTenantId()!==tenant||!navigator.onLine||generation.current!==actionGeneration||!fresh.current)return;
+        if(!verifyKitchenReceiptState(checked,basis)||checked.state!=='not_recorded')throw new Error('Cannot confirm the current actor and exact fresh prep action.');
+        saved={tenant,station:active.stationId,lane:active.lane,actorId:checked.actorId,ticket:cursor,
+          command:{action:command.action,revision:command.revision,commandId:command.commandId}};
+        retainKitchenActionMarker(saved);
+        updateSaved(saved);
+      }else if(saved){
+        // A deliberate retry never writes when the exact command was recorded
+        // since the last check. Re-read under current actor/assignment scope.
+        const basis={station:saved.station,lane:saved.lane,ticket:saved.ticket,command:pendingKitchenCommand(saved)};
+        const checked=await api.kitchenActionReceipt(tenant,saved.station,saved.lane,saved.ticket,basis.command);
+        if(!mounted.current||getActiveTenantId()!==tenant||!navigator.onLine||generation.current!==actionGeneration||!fresh.current)return;
+        if(!verifyKitchenReceiptState(checked,basis))throw new Error('Mismatched kitchen action receipt');
+        if(checked.state==='recorded'){confirm(saved,checked,false,true);return;}
+        retainKitchenActionMarker(saved);
       }
-      setPending(null);onPendingChange(false);
-      setStatus({
-        ready:'Ticket marked ready.', recall:'Ticket returned to active prep.',
-        'send-offline-to-prep':'Offline ticket sent to active prep.',
-        'mark-offline-fulfilled':'Recorded as already fulfilled. Not sent to prep.',
-      }[request.command.action]);
-      const advance=request.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand&&generation.current===actionGeneration&&
-        canAdvance&&(document.activeElement===trigger||document.activeElement===document.body);
-      go(null,advance,false,advance);
+      if(!saved||!mounted.current||getActiveTenantId()!==tenant||!navigator.onLine||generation.current!==actionGeneration||!fresh.current)return;
+      writeStarted=true;
+      const receipt=await api.actOnKitchenTicket(tenant,saved.station,saved.lane,saved.ticket,pendingKitchenCommand(saved));
+      if(!mounted.current||getActiveTenantId()!==tenant)return;
+      // Both fresh and deliberately retried writes may advance focus; a receipt-only
+      // recovery returns earlier and never advances focus.
+      const advance=saved.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand&&
+        generation.current===actionGeneration&&canAdvance&&(document.activeElement===trigger||document.activeElement===document.body);
+      confirm(saved,receipt,advance);
     }catch(e){
-      if(getActiveTenantId()!==tenant)return;
+      if(!mounted.current||getActiveTenantId()!==tenant)return;
       const known=['KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT','KITCHEN_LANE_NOT_FOUND',
         'TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_MODULE_ACCESS_REQUIRED','TENANT_WRITE_ACCESS_REQUIRED'].includes(String(errorCode(e)));
-      setActionError(known?responseText(e,'This action is no longer available.'):'Could not confirm the ticket change. Retry the original action.');
-      if(known){setPending(null);onPendingChange(false);go(null);}
-    }finally{writing.current=false;setBusy(false);}
+      if(newCommand&&known){
+        // An initial explicit refusal is a definitive no-write outcome. A
+        // later recovery failure is never permission to discard the marker.
+        try{if(saved&&writeStarted)clearKitchenActionMarker(saved);
+          if(!writeStarted&&saved){const stored=readKitchenActionMarker(tenant);updateSaved(stored.marker,stored.blocked);}
+          else updateSaved(null);
+        }catch{const stored=readKitchenActionMarker(tenant);updateSaved(stored.marker,stored.blocked);}
+        setActionError(responseText(e,'This action is no longer available.'));go(null);
+      }else{
+        const stored=readKitchenActionMarker(tenant);
+        updateSaved(stored.marker,stored.blocked);
+        setActionError(stored.marker?'Could not confirm the ticket change. Check the saved action before retrying the original action.':
+          responseText(e,'Could not safely start this prep action. Refresh the lane and confirm browser storage.'));
+      }
+    }finally{writing.current=false;if(mounted.current){onActionBusy(false);setBusy(false);}}
   }
   return <section aria-label={team(active.lane)+' queue'} style={panel}>
     <header><h3 style={{margin:0}}>{team(active.lane)} queue</h3><span>{active.label}</span></header>
-    {canManage&&<PrepAssignment tenant={tenant} active={active}/>}
+    {canManage&&!pending&&!storageBlocked&&<PrepAssignment tenant={tenant} active={active}/>}
     <div role="group" aria-label="Ticket status" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} disabled={!!pending||busy} onClick={()=>pick('active')}>Active tickets</button>
       <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} disabled={!!pending||busy} onClick={()=>pick('ready')}>Ready tickets</button>
@@ -281,7 +347,9 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
-    {pending&&<button type="button" style={button} disabled={busy||!currentView} onClick={event=>void act(undefined,undefined,event.currentTarget)}>Retry ticket action</button>}
+    {pending&&<div style={{display:'grid',gap:8}}><p>Saved action: Ticket {pending.ticket.orderId.slice(-6).toUpperCase()} · {pending.command.action}. Do not repeat physical preparation or handoff until you check the exact saved action.</p>
+      <button type="button" style={button} disabled={busy||offline||storageBlocked} onClick={()=>void checkSaved()}>Check saved ticket action</button>
+      {retryAllowed&&<button type="button" style={button} disabled={busy||!currentView||storageBlocked} onClick={event=>void act(undefined,undefined,event.currentTarget)}>Retry ticket action</button>}</div>}
     {error&&<p role="alert">{error}</p>}
     {offline?<p role="status">Prep queue paused offline. It will recheck this lane before showing ticket actions.</p>:
       !view&&!error&&<p role="status">Loading paid tickets…</p>}
@@ -306,13 +374,13 @@ function Queue({tenant,active,canManage,onPendingChange}:{tenant:string;active:F
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
-      {canManage&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
+      {canManage&&!pending&&!storageBlocked&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
         tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}
         refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-        <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
-        <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
-      </div>:<button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={event=>void act(ticket,undefined,event.currentTarget)}>
+        <button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
+        <button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
+      </div>:<button type="button" style={button} disabled={!!pending||busy||!currentView||storageBlocked} onClick={event=>void act(ticket,undefined,event.currentTarget)}>
         {ticket.readyAt?'Recall to prep':'Mark ready'}
       </button>}
     </article>)}

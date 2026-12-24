@@ -39,29 +39,15 @@ export function consignorPreviewStock(row:{title:string;status:string;data:Data}
   return {label:label(row.title,72)??'Stock item',sku:label(row.data.sku,48),stage:row.status==='received'?'Received' as const:'On floor' as const,
     askingCents:askingPriceCents};
 }
-export function registerConsignmentDocumentPreview(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
-  app.get('/v1/modules/consignment/industry-operations/consignor-document-preview/:id',
-    {preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
-    reply.header('Cache-Control','private, no-store');
-    const {tenantContext:ctx}=request as unknown as {tenantContext:{tenantId:string;viaPlatformRole?:boolean;membershipRole?:string}};
-    if(!hasManagerAccess(request)||ctx.viaPlatformRole||!['owner','admin','member'].includes(ctx.membershipRole??''))return reply.code(403).send({error:'The internal consignor document preview requires shop manager access.'});
-    const {id:statementId}=request.params as {id:string};
-    if(!id(statementId))return reply.code(404).send({error:'Closed statement unavailable.'});
-    const query=(request.query??{}) as Record<string,unknown>,{version,snapshot}=query,rawOffset=query.offset??'0';
-    if(Object.keys(query).some(k=>!['version','offset','snapshot'].includes(k))||typeof version!=='string'||!/^[1-9][0-9]{0,9}$/.test(version)||
-      Number(version)>2147483647||typeof rawOffset!=='string'||!/^(?:0|[1-9][0-9]{0,2})$/.test(rawOffset)||Number(rawOffset)%pageSize!==0||
-      Number(rawOffset)>=max||(snapshot!==undefined&&!hash(snapshot))||(Number(rawOffset)>0&&!snapshot))
-      return reply.code(400).send({error:'Choose one original closed statement and exact inventory preview page.'});
-    const offset=Number(rawOffset),{tenantId}=ctx;
-    try{
-    const result=await db.transaction(async tx=>{
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+export async function readConsignorDocument(tx:Tx,tenantId:string,statementId:string,version:number,offset=0,snapshot?:string){
       const lane=[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
       const [original]=await tx.select().from(items).where(and(...lane,eq(items.itemType,'industry_v1:period_statement'),
         eq(items.status,'closed'),eq(items.id,statementId))).limit(1);
       if(!original)return {ok:false as const,status:404,error:'Closed statement unavailable.'};
       const today=new Date().toISOString().slice(0,10);
       const doc=consignorPreviewArchive(original.data),consignorId=original.data.consignorId;
-      if(original.version!==Number(version)||!doc||!id(consignorId)||doc.periodThrough>=today)
+      if(original.version!==version||!doc||!id(consignorId)||doc.periodThrough>=today)
         return {ok:false as const,status:409,error:'The exact original historical statement is incomplete or changed.'};
       const [consignor]=await tx.select({id:items.id,version:items.version}).from(items).where(and(...lane,eq(items.itemType,'industry_v1:consignor'),
         eq(items.status,'active'),eq(items.id,consignorId))).limit(1);
@@ -114,9 +100,25 @@ export function registerConsignmentDocumentPreview(app:FastifyInstance,hasManage
       if(snapshot!==undefined&&snapshot!==proof)
         return {ok:false as const,status:409,error:'Active inventory changed. Reload the document instead of mixing snapshots.'};
       const visible=projected.flatMap(row=>row.p?[row.p]:[]);
-      return {ok:true as const,body:{scope:{statementId:original.id,version:original.version,offset},statement:doc,archiveProof,inventory:{asOf:today,knownActive:rows.length,
+      return {ok:true as const,consignorId:consignor.id,consignorVersion:consignor.version,body:{scope:{statementId:original.id,version:original.version,offset},statement:doc,archiveProof,inventory:{asOf:today,knownActive:rows.length,
         omitted:rows.length-visible.length,lines:visible.slice(offset,offset+pageSize),nextOffset:visible.length>offset+pageSize?offset+pageSize:null,snapshot:proof}}};
-    },{isolationLevel:'repeatable read',accessMode:'read only'});
+}
+export function registerConsignmentDocumentPreview(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
+  app.get('/v1/modules/consignment/industry-operations/consignor-document-preview/:id',
+    {preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {tenantContext:ctx}=request as unknown as {tenantContext:{tenantId:string;viaPlatformRole?:boolean;membershipRole?:string}};
+    if(!hasManagerAccess(request)||ctx.viaPlatformRole||!['owner','admin','member'].includes(ctx.membershipRole??''))return reply.code(403).send({error:'The internal consignor document preview requires shop manager access.'});
+    const {id:statementId}=request.params as {id:string};
+    if(!id(statementId))return reply.code(404).send({error:'Closed statement unavailable.'});
+    const query=(request.query??{}) as Record<string,unknown>,{version,snapshot}=query,rawOffset=query.offset??'0';
+    if(Object.keys(query).some(k=>!['version','offset','snapshot'].includes(k))||typeof version!=='string'||!/^[1-9][0-9]{0,9}$/.test(version)||
+      Number(version)>2147483647||typeof rawOffset!=='string'||!/^(?:0|[1-9][0-9]{0,2})$/.test(rawOffset)||Number(rawOffset)%pageSize!==0||
+      Number(rawOffset)>=max||(snapshot!==undefined&&!hash(snapshot))||(Number(rawOffset)>0&&!snapshot))
+      return reply.code(400).send({error:'Choose one original closed statement and exact inventory preview page.'});
+    const offset=Number(rawOffset),{tenantId}=ctx;
+    try{
+    const result=await db.transaction(tx=>readConsignorDocument(tx,tenantId,statementId,Number(version),offset,snapshot as string|undefined),{isolationLevel:'repeatable read',accessMode:'read only'});
     if(!result.ok)return reply.code(result.status).send({error:result.error});
     return result.body;
     }catch{

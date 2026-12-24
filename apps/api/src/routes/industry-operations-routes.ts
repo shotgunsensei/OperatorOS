@@ -1,4 +1,5 @@
 import {registerPetOwnerReports} from './pet-owner-report-routes.js';
+import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
 import {registerPetVisitContacts} from './pet-visit-contact-routes.js';
 import {registerPetEligibilityRenewal} from './pet-eligibility-renewal-routes.js';
@@ -40,6 +41,7 @@ import { enforceChurchReadiness } from '../lib/industry/church-readiness.js';
 import { enforceChurchCommunicationDraft } from '../lib/industry/church-communication-drafts.js';
 import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-attendance.js';
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
+import { registerChurchVolunteerInterestRoutes } from './church-volunteer-interest-routes.js';
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchAdultServiceDoorRoutes } from './church-adult-service-door-routes.js';
@@ -64,6 +66,7 @@ import { registerConsignmentSettlementWitnesses } from '../lib/industry/consignm
 import { registerConsignmentPosException } from '../lib/industry/consignment-pos-exception.js';
 import { registerConsignmentPosNativeLine } from '../lib/industry/consignment-pos-native-line.js';
 import { registerConsignmentDocumentPreview } from '../lib/industry/consignment-document-preview.js';
+import {registerConsignorPortal} from './consignor-portal-routes.js';
 import { registerConsignmentStoreCredit } from '../lib/industry/consignment-store-credit.js';
 import { registerConsignmentPhysicalHandback } from '../lib/industry/consignment-physical-handback.js';
 import { registerConsignmentPayoutException } from '../lib/industry/consignment-payout-exception.js';
@@ -275,6 +278,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerChurchCareConsentRoutes(app,databasePool);
   await mountChurchGivingLedgerIfEnabled(app);
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
+  registerChurchVolunteerInterestRoutes(app,hasManagerAccess);
   await registerChurchRosterDuplicateReviewRoutes(app, hasManagerAccess);
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   registerConstructionCloseoutRoutes(app,hasManagerAccess);
@@ -300,6 +304,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentReturnQuarantine(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosNativeLine(app,hasManagerAccess);
   registerConsignmentDocumentPreview(app,hasManagerAccess);
+  registerConsignorPortal(app,hasManagerAccess);
   registerConsignmentSettlementWitnesses(app,hasManagerAccess);
   registerConsignmentStockCsv(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
@@ -337,6 +342,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       registerPetBookedHandoff(app,path+'/booked-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetOwnerWaiver(app,path+'/owner-waiver',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetOwnerReports(app,path+'/owner-reports',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
