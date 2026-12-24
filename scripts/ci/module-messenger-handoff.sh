@@ -19,7 +19,7 @@ head="$(git rev-parse HEAD)"
 [[ $head == "${GITHUB_SHA:-}" && "$(git rev-parse "$base^{tree}")" == "$base_tree" ]] || exit 1
 git merge-base --is-ancestor "$base" "$head"
 [[ -z $(git status --porcelain --untracked-files=no) ]] || exit 1
-diff -u <(printf '%s\n' '.github/workflows/module-messenger-handoff.yml' 'scripts/ci/module-messenger-handoff.sh' 'apps/web/e2e/module-messenger-handoff-exact-host.spec.ts' | sort) <(git diff --name-only "$base" "$head" | sort)
+diff -u <(printf '%s\n' '.github/workflows/module-messenger-handoff.yml' 'scripts/ci/module-messenger-handoff.sh' 'apps/web/e2e/module-messenger-handoff-exact-host.spec.ts' 'apps/web/src/components/TenantMessenger.tsx' 'apps/web/src/components/TenantMessenger.module.css' | sort) <(git diff --name-only "$base" "$head" | sort)
 
 node_bin="$(command -v node)"
 pnpm_bin="$(command -v pnpm)"

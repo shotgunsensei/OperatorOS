@@ -51,10 +51,13 @@ async function visitMessages(page: Page, moduleSlug: string, tenantName: string,
   await expect(panel.getByText('No messages yet. Start the conversation below.', { exact: true })).toBeVisible();
   await expect(page).toHaveURL(original);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
-  await panel.getByRole('button', { name: 'Close messenger' }).click();
+  const close = panel.getByRole('button', { name: 'Close messenger' });
+  await expect(close).toBeVisible({ timeout: 5_000 });
+  await close.click();
   await expect(panel).toHaveCount(0);
   await expect(page).toHaveURL(original);
   await expect(trigger).toBeVisible();
+  await expect(trigger).toBeFocused();
 }
 
 // This is not a delivery/composer proof. It exercises two actual signed
