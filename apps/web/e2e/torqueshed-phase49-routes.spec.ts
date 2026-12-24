@@ -89,7 +89,7 @@ async function noUnlabelledControls(page: Page) {
 test.describe('Phase 49 TorqueShed route application', () => {
   test.setTimeout(300_000);
 
-  test('canonical pages, records, aliases, history, responsive shell, and focused loading remain honest', async ({ page }) => {
+  test('canonical pages, records, aliases, history, responsive shell, and focused loading remain honest', async ({ page }, testInfo) => {
     const consoleErrors: string[] = [];
     page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
     await establishExactHostSession(page);
@@ -171,6 +171,36 @@ test.describe('Phase 49 TorqueShed route application', () => {
     await page.reload();
     await expect(detailCover).toBeChecked();
     await expect(profile.getByRole('radio', { name: 'Redline' })).toBeChecked();
+    const covers = [
+      ['Classic Muscle', 'torqueshed-classic-muscle-cover.webp'],
+      ['Trail Built', 'torqueshed-trail-built-cover.webp'],
+      ['Track Day', 'torqueshed-track-day-cover.webp'],
+    ] as const;
+    for (const [label, file] of covers) {
+      await profile.getByRole('radio', { name: label, exact: true }).check();
+      await expect(profile.getByTestId('torqueshed-profile-cover')).toHaveCSS('background-image', new RegExp(file.replace('.', '\\.')));
+      expect(await page.evaluate(async name => {
+        const image = new Image();
+        image.src = `/app-brand/${name}`;
+        await image.decode();
+        return image.naturalWidth > 0;
+      }, file)).toBe(true);
+      await profile.getByTestId('torqueshed-profile-cover').screenshot({ path: testInfo.outputPath(`profile-mobile-${file.replace('.webp', '.png')}`), animations: 'disabled' });
+    }
+    await profile.getByRole('radio', { name: 'Track Green' }).check();
+    await page.reload();
+    await expect(profile.getByRole('radio', { name: 'Track Day', exact: true })).toBeChecked();
+    await expect(profile.getByRole('radio', { name: 'Track Green' })).toBeChecked();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await profile.getByTestId('torqueshed-profile-cover').screenshot({ path: testInfo.outputPath('profile-desktop-track-day.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await profile.getByRole('button', { name: 'Reset garage appearance' }).click();
+    await expect(workshopCover).toBeChecked();
+    await expect(profile.getByRole('radio', { name: 'Apex' })).toBeChecked();
+    await page.reload();
+    await expect(workshopCover).toBeChecked();
+    await expect(profile.getByRole('radio', { name: 'Apex' })).toBeChecked();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 1440, height: 1000 });
 
     await page.goto(`${WEB}/maintenance`);
