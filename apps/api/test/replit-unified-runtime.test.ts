@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createConnection, type Socket } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
@@ -13,6 +15,103 @@ const launcher = await import(pathToFileURL(launcherPath).href);
 const preflight = await import(pathToFileURL(resolve(repoRoot, 'scripts/production-env-preflight.mjs')).href);
 const apiSource = readFileSync(resolve(repoRoot, 'apps/api/src/index.ts'), 'utf8');
 const runnerSource = readFileSync(resolve(repoRoot, 'apps/runner-gateway/src/index.ts'), 'utf8');
+
+test('gateway isolates client and upstream resets on upgraded connections', { timeout: 10_000 }, async () => {
+  const peers = new Set<Socket>();
+  let backend: Socket | undefined;
+  const upstream = createServer((_request, response) => response.end('still healthy'));
+  upstream.on('upgrade', (request, socket) => {
+    assert.equal(request.url, '/live');
+    backend = socket as Socket;
+    peers.add(backend);
+    backend.on('error', () => {});
+    backend.once('end', () => socket.destroy());
+    backend.once('close', () => peers.delete(socket as Socket));
+    backend.resume();
+    backend.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const upstreamAddress = upstream.address();
+  assert.ok(upstreamAddress && typeof upstreamAddress === 'object');
+  const gateway = launcher.createPublicGateway({ apiPort: upstreamAddress.port, nextPort: upstreamAddress.port });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  const gatewayAddress = gateway.address();
+  assert.ok(gatewayAddress && typeof gatewayAddress === 'object');
+  async function upgrade() {
+    const client = createConnection({ host: '127.0.0.1', port: gatewayAddress.port });
+    peers.add(client);
+    client.on('error', () => {});
+    client.once('close', () => peers.delete(client));
+    await once(client, 'connect');
+    client.write('GET /ws/live HTTP/1.1\r\nHost: operatoros.net\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    const [data] = await once(client, 'data');
+    assert.match(String(data), /^HTTP\/1\.1 101/);
+    client.resume();
+    assert.ok(backend);
+    return { client, backend };
+  }
+  try {
+    const first = await upgrade();
+    const clientClosed = new Promise<void>(resolvePromise => first.client.once('close', () => resolvePromise()));
+    first.backend.resetAndDestroy();
+    await clientClosed;
+    const second = await upgrade();
+    const backendClosed = new Promise<void>(resolvePromise => second.backend.once('close', () => resolvePromise()));
+    second.client.resetAndDestroy();
+    await backendClosed;
+    const response = await fetch(`http://127.0.0.1:${gatewayAddress.port}/readyz`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'still healthy');
+  } finally {
+    for (const socket of peers) socket.destroy();
+    gateway.closeAllConnections();
+    upstream.closeAllConnections();
+    await Promise.all([
+      new Promise<void>(resolvePromise => gateway.close(() => resolvePromise())),
+      new Promise<void>(resolvePromise => upstream.close(() => resolvePromise())),
+    ]);
+  }
+});
+
+test('gateway closes interrupted HTTP streams without taking down healthy requests', { timeout: 10_000 }, async () => {
+  const upstream = createServer((request, response) => {
+    if (request.url === '/stream') {
+      response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '128' });
+      response.write('partial');
+      setTimeout(() => response.socket?.resetAndDestroy(), 25);
+      return;
+    }
+    response.end('healthy');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const upstreamAddress = upstream.address();
+  assert.ok(upstreamAddress && typeof upstreamAddress === 'object');
+  const gateway = launcher.createPublicGateway({ apiPort: upstreamAddress.port, nextPort: upstreamAddress.port });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  const gatewayAddress = gateway.address();
+  assert.ok(gatewayAddress && typeof gatewayAddress === 'object');
+  const base = `http://127.0.0.1:${gatewayAddress.port}`;
+  try {
+    await assert.rejects(async () => {
+      const interrupted = await fetch(base + '/stream');
+      await interrupted.text();
+    });
+    const healthy = await fetch(base + '/readyz');
+    assert.equal(healthy.status, 200);
+    assert.equal(await healthy.text(), 'healthy');
+  } finally {
+    gateway.closeAllConnections();
+    upstream.closeAllConnections();
+    await Promise.all([
+      new Promise<void>(resolvePromise => gateway.close(() => resolvePromise())),
+      new Promise<void>(resolvePromise => upstream.close(() => resolvePromise())),
+    ]);
+  }
+});
 
 test('unified Replit launcher validates production authority and port separation', () => {
   const valid = {
