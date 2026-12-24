@@ -1,0 +1,40 @@
+name: OutCall readiness wording and correction proof
+on:
+  push:
+    branches:
+      - stage/operatoros-outcall-time-label-proof
+permissions:
+  contents: read
+jobs:
+  outcall-readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CI: 'true'
+      APP_ENV: test
+      NODE_ENV: test
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:55499/operatoros_test
+      E2E_API_URL: http://127.0.0.1:5001
+      E2E_WEB_URL: http://127.0.0.1:5000
+      E2E_ROOT_URL: http://127.0.0.1:5000
+      E2E_PRODUCTION_HOSTS: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Exercise actual OutCall component first-pass only
+        run: pnpm --dir apps/web exec playwright test e2e/outcall-readiness-component.spec.ts --retries=0 --fail-on-flaky-tests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: outcall-readiness-proof
+          path: apps/web/test-results/playwright
+          if-no-files-found: ignore
