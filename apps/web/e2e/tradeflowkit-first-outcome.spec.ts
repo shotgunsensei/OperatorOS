@@ -73,7 +73,7 @@ async function paymentSnapshot(pg: Client, invoice: Invoice, tenantId: string) {
 }
 
 for (const [index, width] of [1440, 390].entries()) {
-  test(`TradeFlowKit saves its first invoice and offline payment across reload and a read-only teammate at ${width}px`, async ({ page, browser }) => {
+  test(`TradeFlowKit saves its first invoice and offline payment across reload and a read-only teammate at ${width}px`, async ({ page, browser }, testInfo) => {
     test.setTimeout(180_000);
     const safety = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
     const pg = new Client({ connectionString: safety.database.url });
@@ -114,6 +114,7 @@ for (const [index, width] of [1440, 390].entries()) {
       const customerForm = page.getByTestId('tradeflowkit-customer-create');
       await customerForm.getByLabel('Customer name').fill('Synthetic Pilot Customer');
       await customerForm.getByLabel('Customer email').fill('pilot@example.invalid');
+      await customerForm.screenshot({ path: testInfo.outputPath(`guide-01-customer-${width}.png`), animations: 'disabled', caret: 'hide' });
       const customer = await save(page, '/customers', () => customerForm.getByRole('button', { name: 'Add customer', exact: true }).click(), 201);
       await expect(page.getByTestId(`tradeflowkit-customer-${customer.id}`)).toContainText('Synthetic Pilot Customer');
 
@@ -124,6 +125,7 @@ for (const [index, width] of [1440, 390].entries()) {
       await document.getByLabel('Quantity', { exact: true }).fill('2');
       await document.getByLabel('Unit price dollars').fill('125.00');
       await document.getByLabel('Tax percent').fill('0');
+      await document.screenshot({ path: testInfo.outputPath(`guide-02-quote-${width}.png`), animations: 'disabled', caret: 'hide' });
       const quote = await save<RecordId & { totalCents: number }>(page, '/quotes', () => document.getByRole('button', { name: 'Create quote', exact: true }).click(), 201);
       expect(quote.totalCents).toBe(25000);
       const quoteRow = page.getByTestId(`tradeflowkit-quote-${quote.id}`);
@@ -131,6 +133,7 @@ for (const [index, width] of [1440, 390].entries()) {
         quoteRow.getByRole('button', { name: 'Mark as sent', exact: true }), 'It does not email or deliver the quote.'), 200);
       await save(page, `/quotes/${quote.id}/transition`, () => recordedAction(page,
         quoteRow.getByRole('button', { name: 'Record customer acceptance', exact: true }), 'does not contact the customer or independently prove acceptance.'), 200);
+      await quoteRow.screenshot({ path: testInfo.outputPath(`guide-03-job-${width}.png`), animations: 'disabled', caret: 'hide' });
       const job = await save(page, `/quotes/${quote.id}/job`, () => quoteRow.getByRole('button', { name: 'Create job', exact: true }).click(), 201);
       await expect(quoteRow.getByRole('button', { name: 'Create job', exact: true })).toHaveCount(0);
       const invoice = await save<Invoice>(page, `/quotes/${quote.id}/invoice`, () => quoteRow.getByRole('button', { name: 'Create invoice', exact: true }).click(), 201);
@@ -176,6 +179,7 @@ for (const [index, width] of [1440, 390].entries()) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
       expect(consoleErrors, 'owner browser console errors').toEqual([]);
 
+      await invoiceRow.screenshot({ path: testInfo.outputPath(`guide-04-payment-${width}.png`), animations: 'disabled', caret: 'hide' });
       const beforeRepeat = await paymentSnapshot(pg, invoice, owner.tenantId);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const repeated = await page.evaluate(async ({ path, expectedVersion, reference }) => {
