@@ -58,6 +58,46 @@ export const snapProofStarterTemplates = [
     ['checks', 'Diagnostic checks', 'Record observations, readings and checks actually completed without exposing passwords or personal data.'],
     ['result', 'Retest and handoff', 'Document the result, remaining issues and any follow-up needed.'],
   ]),
+  makeStarter('builtin-sp-hvac-service-1', 'HVAC service and verification', 'Show the unit condition, service performed and final operating observations.', 'wrench', 'hvac_service', [
+    ['baseline', 'Unit and initial condition', 'Identify the unit and capture the visible condition, reported symptom and authorized starting readings.'],
+    ['service', 'Service record', 'Record work actually completed by qualified personnel and any replaced consumables, without photographing customer information.'],
+    ['verification', 'Operating verification', 'Record the final observed readings, remaining concerns and next service actions; do not claim a safety certification from photos alone.'],
+  ]),
+  makeStarter('builtin-sp-plumbing-leak-1', 'Plumbing leak investigation', 'Show the affected areas, intervention and observed result.', 'camera', 'plumbing_leak', [
+    ['condition', 'Arrival and affected area', 'Record the reported leak location, visible water damage and any areas not safely accessible.'],
+    ['work', 'Repair documentation', 'Capture the affected fixture or pipe, work actually authorized and materials replaced. Avoid photographing private belongings.'],
+    ['verification', 'Leak recheck', 'Record the authorized recheck result and any remaining damp areas or required follow-up. Distinguish observed evidence from suspected cause.'],
+  ]),
+  makeStarter('builtin-sp-electrical-service-1', 'Electrical service handoff', 'Document an authorized electrical service visit without implying an inspection or certification.', 'shield', 'electrical_service', [
+    ['scope', 'Scope and safe access', 'Record reported concern, asset identification and restrictions. Capture only from a safe position; do not open energized equipment for a photo.'],
+    ['work', 'Completed service', 'Record the qualified technician’s documented work, components and relevant approved observations. Avoid exposing private facility details.'],
+    ['result', 'Verification and exceptions', 'Record the authorized technician’s actual verification result, uninspected areas and unresolved issues; keep formal inspection approval separate.'],
+  ]),
+  makeStarter('builtin-sp-roof-exterior-1', 'Roof and exterior condition', 'Capture exterior condition from safe viewing locations and identify areas for further review.', 'house', 'roof_exterior_condition', [
+    ['context', 'Property and viewpoints', 'Record exterior location, weather and safe ground-level viewpoints. Do not climb a roof or enter an unsafe area solely to collect evidence.'],
+    ['findings', 'Observed exterior findings', 'Photograph visible gutters, flashing or exterior damage from an authorized safe position. Note precise locations and areas not inspected.'],
+    ['handoff', 'Follow-up and limitations', 'Document reported versus observed findings and refer any inaccessible or unresolved condition to an appropriately qualified inspector.'],
+  ]),
+  makeStarter('builtin-sp-network-closet-1', 'Network closet audit', 'Give the next IT technician a reliable visual inventory and remediation handoff.', 'clipboard', 'network_closet_audit', [
+    ['baseline', 'Rack and power inventory', 'Capture the rack layout, identified equipment and visible power or environmental concerns. Avoid patient information or unrelated personal details.'],
+    ['layout', 'Cable and port evidence', 'Record authorized port labels, patching and visible cable management; never include passwords, credentials, access codes or confidential network diagrams in shareable evidence.'],
+    ['handoff', 'Changes and next technician', 'Record verified changes, observable service status, unresolved findings and follow-up ownership; do not claim connectivity that was not tested.'],
+  ]),
+  makeStarter('builtin-sp-endpoint-handoff-1', 'IT endpoint handoff', 'Record a workstation setup or replacement and the user-ready checks.', 'clipboard', 'it_endpoint_handoff', [
+    ['inventory', 'Device and peripherals', 'Record approved asset ID, model, physical condition and required peripherals. Keep personal identifiers and screen content out of photos.'],
+    ['setup', 'Configuration completed', 'Document completed onboarding tasks, approved software and verified connectivity without recording passwords, tokens or sensitive configuration values.'],
+    ['validation', 'User-ready verification', 'Record checks actually performed, open issues and handoff ownership. Record acceptance only when confirmed by the authorized recipient.'],
+  ]),
+  makeStarter('builtin-sp-vehicle-walkaround-1', 'Vehicle service walkaround', 'Separate pre-service condition from completed repairs and outstanding concerns.', 'camera', 'vehicle_service_walkaround', [
+    ['arrival', 'Pre-service walkaround', 'Capture exterior views and the relevant affected area before work, with asset ID only where authorized. Avoid capturing other people or private information.'],
+    ['work', 'Service and parts', 'Record the authorized service work and relevant replaced parts. Document visible findings before and after, without implying mechanical safety from images alone.'],
+    ['handoff', 'Final condition', 'Retake comparable views, note verification actually performed and list outstanding issues before returning the vehicle.'],
+  ]),
+  makeStarter('builtin-sp-site-cleaning-1', 'Commercial cleaning verification', 'Make completed cleaning scope, exceptions and handoff clear to the customer.', 'camera', 'commercial_cleaning_verification', [
+    ['before', 'Starting areas', 'Capture agreed room or zone views before work, noting existing issues while keeping people, documents and sensitive screens out of the frame.'],
+    ['service', 'Completed cleaning scope', 'Document serviced areas and remaining exceptions using comparable viewpoints. Record only tasks actually completed.'],
+    ['handoff', 'After photos and acceptance', 'Capture final condition, any access-limited areas and outstanding tasks. Record customer acceptance only when the authorized recipient confirms it.'],
+  ]),
 ];
 
 export function findSnapProofStarterTemplate(id: string) {
