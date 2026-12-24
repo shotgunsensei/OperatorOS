@@ -126,7 +126,7 @@ for label,data in samples:
             reply += part
         print(f'Local fixture protocol {label}: {reply!r}')
         if label=='harmless-signature':
-            if not reply.startswith(b'stream: ') or not reply.endswith(b' FOUND\0'):
+            if reply!=b'stream: OperatorOS.PW08.Fixture.UNOFFICIAL FOUND\0':
                 raise SystemExit('Real daemon did not return the intended synthetic signature verdict.')
         elif reply!=b'stream: OK\0':
             raise SystemExit('Real daemon did not return the clean synthetic PNG verdict.')
@@ -147,6 +147,9 @@ SQL
  -c "SELECT current_database() || '|' || current_user || '|' || host(inet_server_addr()) || '|' || current_setting('listen_addresses') || '|' || inet_server_port() || '|' || (NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication))::text FROM pg_roles WHERE rolname=current_user" \
  | grep -Fx "$database|church_fixture|127.0.0.1|127.0.0.1|$port|true"
 node_bin="$(command -v node)"
+unit_log="$artifact/private-rescan-unit.log"
+"${isolated[@]}" "$node_bin" --import tsx --test --test-concurrency=1 --test-reporter=tap apps/api/test/attachment-rescan.test.ts 2>&1 | tee "$unit_log"
+for line in '# tests 4' '# pass 4' '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do grep -Fxq "$line" "$unit_log"; done
 log="$artifact/signed-custody.log"
 "${isolated[@]}" "DATABASE_URL=postgresql://church_fixture:$password@127.0.0.1:$port/$database" \
  PERMIT_CUSTODY_SIGNED_FIXTURE=1 PERMIT_CUSTODY_CLAMAV_FIXTURE=1 \
@@ -155,4 +158,6 @@ for line in '# tests 1' '# pass 1' '# fail 0' '# cancelled 0' '# skipped 0' '# t
 grep -Fq 'PW08-CLAMAV: actual daemon matched the harmless synthetic signature' "$log"
 grep -Fq 'PW08-CLAMAV: refused connection retained pending storage and exact retry job' "$log"
 grep -Fq 'PW08-CLAMAV: same original job retried against the actual daemon' "$log"
-printf '%s\n' 'PASS: real loopback ClamAV with synthetic signature, signed blocked infected/outage, exact clean retry and phone-to-desktop custody; not a production scanner or threat-feed efficacy proof.' | tee "$artifact/verdict.txt"
+grep -Fq 'PW08-CLAMAV: explicit unavailable receipt recovered only through authorized private route' "$log"
+grep -Fq 'PW08-CLAMAV: actual five-attempt dead-letter recovered through signed phone workflow' "$log"
+printf '%s\n' 'PASS: real loopback ClamAV with synthetic signature, signed blocked infected/outage, exact clean retry, private dead-letter and unavailable recovery, one original job, phone-to-desktop custody; not a production scanner or threat-feed efficacy proof.' | tee "$artifact/verdict.txt"

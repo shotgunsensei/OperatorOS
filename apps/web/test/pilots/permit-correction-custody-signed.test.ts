@@ -15,6 +15,7 @@ import {closeDatabasePool,databasePool,db} from '../../../api/src/db.js';
 import {signToken} from '../../../api/src/lib/auth.js';
 import {ATTACHMENT_SCAN_JOB,setAttachmentScannerForTests} from '../../../api/src/lib/shared-attachments.js';
 import {processSharedJob} from '../../../api/src/lib/shared-background-jobs.js';
+import {requestAttachmentRescan} from '../../../api/src/lib/shared-platform-control-plane.js';
 import {moduleWorkflowItems as items,tenantModules,tenantUsers,tenantUserModuleAccess} from '../../../api/src/schema.js';
 import {registerConstructionCorrectionRoutes} from '../../../api/src/routes/construction-correction-routes.js';
 import {createTestModule,createTestUser,ensureSchemaReady} from '../../../api/test/_setup.js';
@@ -88,7 +89,7 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
     };
     const phone=await login(worker,390),desktop=await login(owner,1366);
     let fileId='';
-    const payloads:unknown[]=[];
+    const payloads:unknown[]=[],retryRequests:unknown[]=[];
     await phone.route('**/*',async route=>{
       const address=new URL(route.request().url());
       if(address.origin!==origin)return route.abort();
@@ -100,6 +101,13 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
         assert.equal(result.file.id,fileId);
         payloads.push(route.request().postDataJSON());
         if(payloads.length===1)return route.abort('connectionreset');
+        return route.fulfill({response:upstream});
+      }
+      if(realClamAv&&address.pathname===upload+'/'+fileId+'/retry-scan'&&route.request().method()==='POST'){
+        const upstream=await route.fetch({maxRedirects:0});
+        assert.equal(upstream.status(),202);
+        retryRequests.push(route.request().postDataJSON());
+        if(retryRequests.length===1)return route.abort('connectionreset');
         return route.fulfill({response:upstream});
       }
       return route.continue();
@@ -145,7 +153,7 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
         const downloadUrl=itemUrl+'/private-files/'+file.id+'/download?revision='+record.version+'&sha256='+checksum;
         return {record,itemUrl,file,checksum,statusUrl,downloadUrl,evidenceId:fixtureEvidence.id};
       };
-      const scan=async(fileId:string,scanner:ReturnType<typeof realScanner>,previous:'pending'|'retry')=>{
+      const scan=async(fileId:string,scanner:ReturnType<typeof realScanner>|null,previous:'pending'|'retry')=>{
         // Claim exactly the named fixture's job; never run the global queue.
         // The retry case advances only the isolated fixture clock (run_at).
         const lease='permit-real-clamav-'+randomUUID();
@@ -161,7 +169,7 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
         assert.equal(result.rows.length,1);
         return result.rows[0];
       };
-      const deny=async(staged:Awaited<ReturnType<typeof stage>>,expectedScan:'infected'|'pending')=>{
+      const deny=async(staged:Awaited<ReturnType<typeof stage>>,expectedScan:'infected'|'pending'|'unavailable')=>{
         const status=await phone.request.get(staged.statusUrl);
         assert.equal(status.status(),200);
         const receipt=(await status.json()).file;
@@ -213,6 +221,30 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
         WHERE tenant_id=${tenantId} AND object_id LIKE ${'correction:'+interrupted.record.id+':%'} AND sha256=${interrupted.checksum}`);
       assert.equal(exactRows.rows[0]?.n,1);
       console.info('PW08-CLAMAV: same original job retried against the actual daemon; clean receipt and exact authorized bytes recovered without a second upload.');
+      // A disabled scanner can produce an explicit unavailable receipt rather
+      // than a transport retry. Only the worker's private route may recover it.
+      const disabled=await stage(bytes,'image/png');
+      assert.deepEqual(await scan(disabled.file.id,null,'pending'),{status:'completed',attempt_count:1,last_error_code:null});
+      await deny(disabled,'unavailable');
+      const unavailableReceipt=(await (await phone.request.get(disabled.statusUrl)).json()).file;
+      assert.equal(unavailableReceipt.scanRetryAvailable,true);
+      setAttachmentScannerForTests(realScanner());
+      try{
+        await assert.rejects(requestAttachmentRescan({tenantId,moduleId:module.id,attachmentId:disabled.file.id,actorUserId:owner.id}),
+          {code:'ATTACHMENT_RESCAN_NOT_FOUND'});
+        const retryUrl=disabled.statusUrl.replace('/status?','/retry-scan?');
+        const restarted=await phone.request.post(retryUrl,{data:{attachmentVersion:unavailableReceipt.attachmentVersion}});
+        assert.equal(restarted.status(),202);
+        const pending=(await restarted.json()).file;
+        assert.equal(pending.id,disabled.file.id);assert.equal(pending.scanStatus,'pending');
+        assert.equal(pending.attachmentVersion,unavailableReceipt.attachmentVersion+1);
+        assert.equal(pending.scanRetryAvailable,undefined);
+      }finally{setAttachmentScannerForTests(null);}
+      assert.deepEqual(await scan(disabled.file.id,realScanner(),'pending'),{status:'completed',attempt_count:1,last_error_code:null});
+      const cleared=(await (await phone.request.get(disabled.statusUrl)).json()).file;
+      assert.equal(cleared.scanStatus,'clean');
+      assert.equal(cleared.id,disabled.file.id);
+      console.info('PW08-CLAMAV: explicit unavailable receipt recovered only through authorized private route; generic rescan remained fenced.');
     }
     await workerPage.goto(origin+'/worker');
     await workerPage.getByLabel('Your recorded repair reference').selectOption(evidence.id);
@@ -241,6 +273,70 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
     const downloads=upload+'/'+fileId+'/download';
     const denied=await desktop.request.get(origin+downloads+'?revision='+correction.version+'&sha256='+digest);
     assert.equal(denied.status(),404);
+    if(realClamAv){
+      // Exercise five real refused connections to reach the original job's
+      // actual dead-letter state; no injected verdicts and no synthetic row
+      // status edits. Move only the fixture retry timestamp when claiming.
+      const exactJob=()=>db.execute(sql`SELECT id,idempotency_key,requested_by_user_id,payload_json,
+        status,attempt_count,max_attempts,last_error_code FROM shared_jobs WHERE tenant_id=${tenantId}
+        AND module_id=${module.id} AND handler_key=${ATTACHMENT_SCAN_JOB} AND payload_json->>'attachmentId'=${fileId}`);
+      const originalJob=(await exactJob()).rows[0];
+      assert.ok(originalJob);assert.equal(originalJob.status,'pending');assert.equal(originalJob.max_attempts,5);
+      for(let attempt=1;attempt<=5;attempt++){
+        const lease='permit-dead-letter-fixture-'+randomUUID();
+        const claimed=await db.execute(sql`UPDATE shared_jobs SET status='processing',lease_owner=${lease},
+          run_at=NOW()-interval '1 second' WHERE tenant_id=${tenantId} AND id=${String(originalJob.id)}
+            AND status=${attempt===1?'pending':'retry'} RETURNING *`);
+        assert.equal(claimed.rows.length,1);
+        setAttachmentScannerForTests(outageScanner());
+        try{await processSharedJob(claimed.rows[0]);}finally{setAttachmentScannerForTests(null);}
+        const result=(await exactJob()).rows[0];
+        assert.equal(result.attempt_count,attempt);
+        assert.equal(result.status,attempt===5?'dead_letter':'retry');
+        assert.equal(result.last_error_code,'ATTACHMENT_SCANNER_UNAVAILABLE');
+      }
+      const statusUrl=origin+upload+'/'+fileId+'/status?revision='+correction.version+'&sha256='+digest;
+      const retryUrl=statusUrl.replace('/status?','/retry-scan?');
+      const dead=(await (await phone.request.get(statusUrl)).json()).file;
+      assert.equal(dead.scanStatus,'pending');assert.equal(dead.scanRetryAvailable,true);
+      await workerPage.getByRole('button',{name:'Check scan status'}).click();
+      const scanButton=workerPage.getByRole('button',{name:'Retry saved file scan'});
+      await expect(scanButton).toBeEnabled();await expect(submit).toBeDisabled();
+      setAttachmentScannerForTests(realScanner());
+      try{
+        // Exact same tenant manager cannot restart the worker's staged proof.
+        assert.equal((await desktop.request.post(retryUrl,{data:{attachmentVersion:dead.attachmentVersion}})).status(),404);
+        assert.equal((await phone.request.post(retryUrl.replace(digest,'0'.repeat(64)),{data:{attachmentVersion:dead.attachmentVersion}})).status(),404);
+        assert.equal((await phone.request.post(retryUrl,{data:{attachmentVersion:dead.attachmentVersion,contentBase64:'YQ=='}})).status(),400);
+        // Simulated DB corruption of this synthetic blob must not requeue.
+        const corrupted=Buffer.from(bytes);corrupted[corrupted.length-1]=corrupted[corrupted.length-1]!^1;
+        await db.execute(sql`UPDATE shared_attachment_blobs SET content=${corrupted} WHERE tenant_id=${tenantId} AND attachment_id=${fileId}`);
+        assert.equal((await phone.request.post(retryUrl,{data:{attachmentVersion:dead.attachmentVersion}})).status(),409);
+        assert.equal((await exactJob()).rows[0]?.status,'dead_letter');
+        await db.execute(sql`UPDATE shared_attachment_blobs SET content=${bytes} WHERE tenant_id=${tenantId} AND attachment_id=${fileId}`);
+        // The accepted 202 response is deliberately lost. Browser must recover
+        // the exact newer metadata, without replaying bytes or a second POST.
+        await scanButton.click();
+        await expect(workerPage.getByText('Waiting for the file scan.',{exact:false})).toBeVisible();
+        await expect(scanButton).toHaveCount(0);
+        await expect(submit).toBeDisabled();
+        assert.deepEqual(retryRequests,[{attachmentVersion:dead.attachmentVersion}]);
+        assert.equal((await phone.request.post(retryUrl,{data:{attachmentVersion:dead.attachmentVersion}})).status(),404);
+      }finally{setAttachmentScannerForTests(null);}
+      const jobs=(await exactJob()).rows;
+      assert.equal(jobs.length,1);
+      assert.equal(jobs[0].id,originalJob.id);assert.equal(jobs[0].idempotency_key,originalJob.idempotency_key);
+      assert.deepEqual(jobs[0].payload_json,originalJob.payload_json);
+      assert.equal(jobs[0].requested_by_user_id,originalJob.requested_by_user_id);
+      assert.equal(jobs[0].status,'pending');assert.equal(jobs[0].attempt_count,0);
+      const current=(await (await phone.request.get(statusUrl)).json()).file;
+      assert.equal(current.id,fileId);assert.equal(current.attachmentVersion,dead.attachmentVersion+1);
+      assert.equal(current.scanRetryAvailable,undefined);assert.equal(payloads.length,1);
+      const audit=await db.execute(sql`SELECT count(*)::int AS n FROM admin_audit_logs WHERE tenant_id=${tenantId}
+        AND action='permit_private_proof_scan_retry_requested' AND details->>'targetId'=${fileId}`);
+      assert.equal(audit.rows[0]?.n,1);
+      console.info('PW08-CLAMAV: actual five-attempt dead-letter recovered through signed phone workflow, one audit, original job and exact blob preserved, lost response required no second POST.');
+    }
     const lease='permit-browser-fixture-'+randomUUID();
     const job=await db.execute(sql`UPDATE shared_jobs SET status='processing',lease_owner=${lease}
       WHERE tenant_id=${tenantId} AND module_id=${module.id} AND handler_key=${ATTACHMENT_SCAN_JOB}

@@ -37,6 +37,8 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install exact dependencies
         run: pnpm install --frozen-lockfile
+      - name: Typecheck only touched API and web packages
+        run: pnpm --dir apps/api typecheck && pnpm --dir apps/web typecheck
       - name: Install pinned Chromium
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-pw08-clamav-browsers

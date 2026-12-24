@@ -3,7 +3,8 @@ import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
-import { createAttachmentWithOutcome,detectAttachmentMimeType,postgresAttachmentStorage } from '../shared-attachments.js';
+import { ATTACHMENT_SCAN_JOB,createAttachmentWithOutcome,detectAttachmentMimeType,getAttachmentServiceStatus,postgresAttachmentStorage } from '../shared-attachments.js';
+import { writeAudit } from '../audit.js';
 import { permitWarrantyPrivateProofObjectType,readPrivateProofAttachment } from '../private-proof-attachment.js';
 import { canStagePrivateCorrectionFile,parsePrivateCorrectionFile,PrivateCorrectionFileInputError,readPrivateCorrectionPin,reviewAbandonedPrivateCorrectionFile,type PrivateCorrectionSelection } from './construction-private-correction-file.js';
 import { validPrivateProofRetention } from './construction-private-proof-policy.js';
@@ -78,10 +79,29 @@ const privateProofType=permitWarrantyPrivateProofObjectType;
 const privateFilePrefix=(id:string)=>`correction:${id}:`;
 const privateFileObject=(r:Row,revision=r.version)=>`${privateFilePrefix(r.id)}${revision}:${String(r.data.assigneeId)}`;
  type StagedFile={id:string;created_by_user_id:string;sha256:string;detected_mime_type:string;scan_status:string;version:number;retained:boolean;size_bytes:string};
-const fileReceipt=(row:StagedFile,revision:number)=>({
+const fileReceipt=(row:StagedFile,revision:number,scanRetryAvailable=false)=>({
   id:row.id,correctionVersion:revision,attachmentVersion:row.version,sha256:row.sha256,
   mimeType:row.detected_mime_type,scanStatus:row.scan_status,sizeBytes:Number(row.size_bytes),
+  ...(scanRetryAvailable?{scanRetryAvailable:true as const}:{}),
 });
+type RecoverableScanJob={id:string;status:string;attempt_count:number;max_attempts:number;last_error_code:string|null};
+// Only the exact original failed safety job for this assigned worker and
+// retained private attachment is eligible. Do not surface other job metadata.
+async function recoverablePrivateScanJob(tx:Tx,s:Scope,moduleId:string,row:StagedFile,lock=false){
+  if(row.scan_status!=='pending'&&row.scan_status!=='unavailable')return null;
+  const key='scan:'+row.id+':'+row.sha256;
+  const {rows}=await tx.execute<RecoverableScanJob>(sql`SELECT id,status,attempt_count,max_attempts,last_error_code FROM shared_jobs
+    WHERE tenant_id=${s.tenantId} AND module_id=${moduleId} AND requested_by_user_id=${s.actorId}
+      AND handler_key=${ATTACHMENT_SCAN_JOB} AND idempotency_key=${key}
+      AND payload_json=jsonb_build_object('attachmentId',${row.id}::text)
+      AND ((${row.scan_status}::text='pending' AND status='dead_letter' AND attempt_count>=max_attempts
+        AND last_error_code='ATTACHMENT_SCANNER_UNAVAILABLE' AND completed_at IS NULL)
+        OR (${row.scan_status}::text='unavailable' AND status='completed' AND attempt_count>=1
+        AND last_error_code IS NULL AND completed_at IS NOT NULL))
+      AND lease_owner IS NULL AND lease_expires_at IS NULL
+      LIMIT 2 ${lock?sql`FOR UPDATE`:sql``}`);
+  return rows.length===1?rows[0]:null;
+}
 async function privateFileContext(tx:Tx,s:Scope,id:string,revision:number) {
   await lockCorrectionTenant(tx,s);
   const [r]=await tx.select().from(items).where(and(correctionScope(s),eq(items.id,id))).limit(1);
@@ -161,7 +181,7 @@ export async function stageConstructionCorrectionFile(s:Scope,id:string,input:Re
         prior.detected_mime_type!==input.declaredMimeType)throw blocked('The private file receipt no longer matches this request.');
       const stored=await postgresAttachmentStorage.get({tenantId:s.tenantId,attachmentId:prior.id},tx);
       if(!stored?.equals(input.content))throw blocked('The saved file cannot be confirmed. Nothing was restored.');
-      return {file:fileReceipt(prior,r.version),duplicate:true};
+      return {file:fileReceipt(prior,r.version,!!await recoverablePrivateScanJob(tx,s,moduleId,prior)),duplicate:true};
     }
     // A different request key must not stage the same retained file again.
     // The worker can explicitly reopen the existing receipt; do not invent
@@ -199,7 +219,7 @@ export async function listConstructionStagedCorrectionFiles(s:Scope,id:string,re
         AND deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until>statement_timestamp()
       ORDER BY created_at DESC,id DESC LIMIT 5 FOR SHARE`);
     if(rows.length>4)throw proofUnavailable();
-    return rows.map(row=>fileReceipt(row,revision));
+    return Promise.all(rows.map(async row=>fileReceipt(row,revision,!!await recoverablePrivateScanJob(tx,s,moduleId,row))));
   });
 }
 
@@ -221,11 +241,49 @@ export async function getConstructionCorrectionFile(s:Scope,id:string,revision:n
     const objectId=privateFileObject(r,isStaged?r.version:pin!.stagedRevision);
     const row=await exactPrivateFile(tx,s,r,moduleId,objectId,fileId,sha256,isStaged?undefined:pin!.attachmentVersion);
     if(!row)throw proofUnavailable();
-    const file=fileReceipt(row,revision);
+    const file=fileReceipt(row,revision,metadataOnly&&isStaged&&!!await recoverablePrivateScanJob(tx,s,moduleId,row));
     if(metadataOnly)return {file,content:null};
     const saved=await readCleanPrivateFile(tx,s,moduleId,objectId,row);
     if(!saved)throw proofUnavailable();
     return {file,content:saved.content};
+  });
+}
+
+/** Explicit current-worker recovery of the same stored file and original exhausted job.
+ * No upload bytes, no duplicate job, no extension of retention or reassignment.
+ * A newer attachment version fences stale and lost-response retry commands.
+ */
+export async function retryConstructionCorrectionFileScan(s:Scope,id:string,revision:number,fileId:string,sha256:string,version:number){
+  return db.transaction(async tx=>{
+    const {r,moduleId,objectId}=await privateFileContext(tx,s,id,revision);
+    if(!canStagePrivateCorrectionFile({currentAssigneeId:String(r.data.assigneeId),currentStatus:r.status,currentVersion:r.version,
+      actorId:s.actorId,expectedVersion:revision}))throw proofUnavailable();
+    const row=await exactPrivateFile(tx,s,r,moduleId,objectId,fileId,sha256,version);
+    if(!row)throw proofUnavailable();
+    if(!getAttachmentServiceStatus().scanner.configured)throw blocked('The file safety service is not configured. Wait for it to be restored.');
+    const job=await recoverablePrivateScanJob(tx,s,moduleId,row,true);
+    if(!job||row.version>=2_147_483_647)throw blocked('This file does not have a recoverable safety check. Refresh its current scan status.');
+    const content=await postgresAttachmentStorage.get({tenantId:s.tenantId,attachmentId:row.id},tx);
+    if(!content||content.length!==Number(row.size_bytes)||createHash('sha256').update(content).digest('hex')!==row.sha256)
+      throw blocked('The stored private file cannot be confirmed. Nothing was restored or queued.');
+    const next=await tx.execute<StagedFile>(sql`UPDATE shared_attachments SET scan_status='pending',version=version+1,updated_at=NOW()
+      WHERE tenant_id=${s.tenantId} AND module_id=${moduleId} AND id=${row.id} AND object_type=${privateProofType}
+        AND object_id=${objectId} AND created_by_user_id=${s.actorId} AND sha256=${row.sha256} AND version=${row.version}
+        AND scan_status=${row.scan_status} AND deleted_at IS NULL AND blob_purged_at IS NULL AND retention_until>statement_timestamp()
+      RETURNING id,created_by_user_id,sha256,detected_mime_type,scan_status,version,size_bytes`);
+    if(next.rows.length!==1)throw proofUnavailable();
+    const retried=await tx.execute(sql`UPDATE shared_jobs SET status='pending',attempt_count=0,run_at=NOW(),
+      lease_owner=NULL,lease_expires_at=NULL,last_error_code=NULL,completed_at=NULL,updated_at=NOW()
+      WHERE tenant_id=${s.tenantId} AND module_id=${moduleId} AND id=${job.id}
+        AND handler_key=${ATTACHMENT_SCAN_JOB} AND status=${job.status} AND attempt_count=${job.attempt_count}
+        AND last_error_code IS NOT DISTINCT FROM ${job.last_error_code}::text AND lease_owner IS NULL AND lease_expires_at IS NULL
+      RETURNING id`);
+    if(retried.rows.length!==1)throw blocked('The original safety check changed. Refresh before retrying.');
+    await writeAudit({tenantId:s.tenantId,actorUserId:s.actorId,targetType:'shared_attachment',targetId:row.id,
+      action:'permit_private_proof_scan_retry_requested',
+      before:{scanStatus:row.scan_status,jobStatus:job.status,attemptCount:job.attempt_count,version:row.version},
+      after:{scanStatus:'pending',jobStatus:'pending',attemptCount:0,version:next.rows[0].version}},undefined,tx);
+    return {file:fileReceipt(next.rows[0],revision)};
   });
 }
 
