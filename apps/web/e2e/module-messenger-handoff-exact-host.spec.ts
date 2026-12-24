@@ -22,8 +22,21 @@ async function requestJson(page: Page, path: string, method = 'GET', data?: obje
 async function signIn(page: Page, actor: ParitySession) {
   await signInToExactAppRoot(page, ROOT, actor.email, actor.password);
 }
-async function exactModule(page: Page, url: string, moduleSlug: string) {
+async function exactModule(page: Page, url: string, moduleSlug: string, actor: ParitySession) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
+  // Host-only sessions can require a fresh authentication on a new module
+  // despite a valid app session. Retry neither credentials nor navigation:
+  // complete the one real challenge only for the exact expected destination.
+  const loginHost = 'https://auth.operatoros.net';
+  await page.waitForURL(current => current.href === url || (current.origin === loginHost && current.pathname === '/login'), { timeout: 30_000 });
+  if (new URL(page.url()).origin === loginHost) {
+    const challenge = new URL(page.url());
+    expect(challenge.searchParams.get('next')).toBe(url);
+    expect(challenge.searchParams.get('code_challenge_method')).toBe('S256');
+    await page.getByTestId('input-email').fill(actor.email);
+    await page.getByTestId('input-password').fill(actor.password);
+    await Promise.all([page.waitForURL(url, { timeout: 30_000 }), page.getByTestId('button-login').click()]);
+  }
   await expect(page).toHaveURL(url, { timeout: 30_000 });
   await expect(page.getByTestId(moduleSlug + '-module-shell')).toBeVisible();
   const cookie = (await page.context().cookies(url)).find(item => item.name === 'operatoros_session');
@@ -82,7 +95,7 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
     await pg.query("insert into tenant_users(tenant_id,user_id,role) values($1,$2,'member')", [owner.tenantId, teammate.userId]);
     await signIn(page, owner);
     await page.setViewportSize({ width: 1440, height: 900 });
-    await exactModule(page, TRADE + '/customers', 'tradeflowkit');
+    await exactModule(page, TRADE + '/customers', 'tradeflowkit', owner);
     const made = await requestJson(page, '/api/messenger/conversations', 'POST', { participantUserIds: [teammate.userId] });
     expect(made.status).toBeGreaterThanOrEqual(200); expect(made.status).toBeLessThan(300);
     const conversationId = String(made.body.conversation.id);
@@ -98,7 +111,7 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
     expect(saved.status()).toBe(201);
     const customer = await saved.json();
     await expect(page.getByTestId('tradeflowkit-customer-' + customer.id)).toContainText('Messages proof selected customer');
-    await exactModule(page, TRADE + '/quotes/new', 'tradeflowkit');
+    await exactModule(page, TRADE + '/quotes/new', 'tradeflowkit', owner);
     const draft = page.getByTestId('tradeflowkit-document-create-form');
     const selected = draft.getByRole('combobox', { name: 'Document customer', exact: true });
     const description = draft.getByLabel('Line-item description');
@@ -114,13 +127,13 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
     expect((await pg.query('select * from tradeflowkit_quotes where tenant_id=$1 order by id', [owner.tenantId])).rows).toEqual(tradeBefore.rows);
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await exactModule(page, TECH + '/clients', 'techdeck');
+    await exactModule(page, TECH + '/clients', 'techdeck', owner);
     const client = await requestJson(page, '/api/modules/techdeck/directory/organizations', 'POST', { name: 'Messages proof managed client', type: 'client' });
     expect(client.status).toBe(201);
     const profile = await requestJson(page, '/api/modules/techdeck/directory/organizations/' + client.body.id + '/profile', 'PUT', { serviceTier: 'managed' });
     expect(profile.status).toBe(200);
     const clientPath = TECH + '/clients/' + client.body.id;
-    await exactModule(page, clientPath, 'techdeck');
+    await exactModule(page, clientPath, 'techdeck', owner);
     const activeClient = page.getByTestId('techdeck-business-directory').locator('.directory-row[data-active="true"]').filter({ hasText: 'Messages proof managed client' });
     await expect(activeClient).toBeVisible();
     for (const width of [1440, 390]) {
@@ -135,7 +148,7 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
     const other = await neighborContext.newPage();
     await signIn(other, neighbor);
     for (const [host, moduleSlug, route] of [[TRADE, 'tradeflowkit', '/customers'], [TECH, 'techdeck', '/clients']]) {
-      await exactModule(other, host + route, moduleSlug);
+      await exactModule(other, host + route, moduleSlug, neighbor);
       await other.getByTestId('tenant-messenger-toggle').click();
       const panel = other.getByTestId('tenant-messenger-panel');
       await expect(panel.getByText('Messages Proof Beta messages', { exact: true })).toBeVisible();
