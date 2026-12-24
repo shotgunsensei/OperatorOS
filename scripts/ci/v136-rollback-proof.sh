@@ -2,6 +2,7 @@
 # Exact #772 app-only rollback rehearsal; synthetic hosted loopback only.
 set -euo pipefail
 umask 077
+fail(){ printf '%s\n' "Rollback proof refused: $1" >&2; exit 1; }
 oldsha=27e12d69b280067964a80b4f7b13f3f2bc22c35c
 oldtree=37e452c3ab4c2676e998563ef3f7480add0c0d9a
 newsha=d6e2aa428603063af6ccb75823f657743d2d2a
@@ -9,20 +10,20 @@ newtree=94e8be74033a669ce52a0c50f9656920099a503b
 [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
  ${GITHUB_REF:-} == refs/heads/stage/operatoros-v136-rollback-proof &&
  ${PARITY_DATABASE_IS_DISPOSABLE:-} == 1 && ${GITHUB_WORKSPACE:-} == /* &&
- ${GITHUB_WORKSPACE:-} != / && ${RUNNER_TEMP:-} == /* && ${RUNNER_TEMP:-} != / ]]
+ ${GITHUB_WORKSPACE:-} != / && ${RUNNER_TEMP:-} == /* && ${RUNNER_TEMP:-} != / ]] || fail 'hosted disposable execution guard'
 new="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 old="$(realpath -- "$GITHUB_WORKSPACE/old-live")"
-[[ "$new" == "$(realpath -- "$GITHUB_WORKSPACE/rollback-proof")" ]]
-[[ "$(git -C "$old" rev-parse HEAD)" == "$oldsha" && "$(git -C "$old" rev-parse HEAD^{tree})" == "$oldtree" ]]
+[[ "$new" == "$(realpath -- "$GITHUB_WORKSPACE/rollback-proof")" ]] || fail 'checkout path identity'
+[[ "$(git -C "$old" rev-parse HEAD)" == "$oldsha" && "$(git -C "$old" rev-parse HEAD^{tree})" == "$oldtree" ]] || fail 'old exact revision or tree'
 [[ "$(git -C "$new" rev-parse HEAD)" == "${GITHUB_SHA:-}" &&
- "$(git -C "$new" rev-parse HEAD^)" == "$newsha" &&
- "$(git -C "$new" rev-parse "$newsha^{tree}")" == "$newtree" ]]
+ "$(git -C "$new" rev-parse "$newsha^{tree}")" == "$newtree" ]] || fail 'new revision or base tree'
+git -C "$new" merge-base --is-ancestor "$newsha" HEAD || fail 'new checkout ancestry'
 diff -u <(printf '%s\n' '.github/workflows/v136-rollback-proof.yml' 'scripts/ci/v136-rollback-proof.sh' | sort) \
- <(git -C "$new" diff --name-only "$newsha" HEAD | sort)
-[[ -z $(git -C "$old" status --porcelain --untracked-files=no) && -z $(git -C "$new" status --porcelain --untracked-files=no) ]]
+ <(git -C "$new" diff --name-only "$newsha" HEAD | sort) || fail 'unexpected source file changes'
+[[ -z $(git -C "$old" status --porcelain --untracked-files=no) && -z $(git -C "$new" status --porcelain --untracked-files=no) ]] || { git -C "$old" status --short --untracked-files=no; git -C "$new" status --short --untracked-files=no; fail 'tracked checkout dirt after frozen install'; }
 node_bin="$(command -v node)"
 pnpm_bin="$(command -v pnpm)"
-[[ $("$node_bin" --version) == v20.19.5 && $("$pnpm_bin" --version) == 10.34.5 ]]
+[[ $("$node_bin" --version) == v20.19.5 && $("$pnpm_bin" --version) == 10.34.5 ]] || fail 'pinned runtime version mismatch'
 pg=/usr/lib/postgresql/16/bin
 port=55458
 database=operatoros_v136_rollback_test

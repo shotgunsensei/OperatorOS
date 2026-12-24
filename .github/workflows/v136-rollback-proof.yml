@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: rollback-proof
-          fetch-depth: 3
+          fetch-depth: 16
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
