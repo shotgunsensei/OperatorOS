@@ -1,0 +1,70 @@
+name: HOA pilot restricted database role proof
+on:
+  push:
+    branches: [stage/operatoros-hoa-journal-privilege-proof]
+permissions:
+  contents: read
+concurrency:
+  group: hoa-journal-privilege-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prove-journal-privilege:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.5
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Prove separate disposable role permissions and lifecycle approval
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${PARITY_DATABASE_IS_DISPOSABLE:-} == 1 && ${RUNNER_TEMP:-} == /* && ${RUNNER_TEMP:-} != / && ${GITHUB_REF:-} == refs/heads/stage/operatoros-hoa-journal-privilege-proof ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && -z "$(git status --porcelain --untracked-files=no)" ]]
+          port=55459
+          db=operatoros_hoa_privilege_test
+          password=hoa_disposable_fixture_only
+          pg=/usr/lib/postgresql/16/bin
+          isolated=(env -i "PATH=$PATH" "HOME=$HOME" LANG=C.UTF-8 TZ=UTC CI=true GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted PARITY_DATABASE_IS_DISPOSABLE=1 "RUNNER_TEMP=$RUNNER_TEMP")
+          mkdir -p build/hoa-role-proof
+          trap '"${isolated[@]}" bash scripts/ci/loopback-postgres.sh stop "$port"' EXIT
+          "${isolated[@]}" "PGPASSWORD=$password" bash scripts/ci/loopback-postgres.sh start "$port" "$db"
+          "${isolated[@]}" "PGPASSWORD=$password" "$pg/psql" -h 127.0.0.1 -p "$port" -U postgres -d "$db" -X -v ON_ERROR_STOP=1 -v fixture_password="$password" -v db="$db" <<'SQL'
+          CREATE ROLE hoa_fixture_owner LOGIN PASSWORD :'fixture_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+          CREATE ROLE hoa_fixture_runtime LOGIN PASSWORD :'fixture_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+          CREATE ROLE hoa_fixture_lifecycle LOGIN PASSWORD :'fixture_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+          ALTER DATABASE :"db" OWNER TO hoa_fixture_owner;
+          REVOKE CONNECT,TEMPORARY ON DATABASE :"db" FROM PUBLIC;
+          GRANT CONNECT ON DATABASE :"db" TO hoa_fixture_owner,hoa_fixture_runtime,hoa_fixture_lifecycle;
+          SQL
+          "${isolated[@]}" "HOA_ROLE_OWNER_URL=postgresql://hoa_fixture_owner:$password@127.0.0.1:$port/$db" "HOA_ROLE_RUNTIME_URL=postgresql://hoa_fixture_runtime:$password@127.0.0.1:$port/$db" "HOA_ROLE_LIFECYCLE_URL=postgresql://hoa_fixture_lifecycle:$password@127.0.0.1:$port/$db" node --import tsx --test --test-concurrency=1 --test-reporter=tap apps/api/test/pilots/property-journal-close-pilot-privilege.fixture.ts | tee build/hoa-role-proof/tap.txt
+          grep -Fx '# tests 1' build/hoa-role-proof/tap.txt
+          grep -Fx '# pass 1' build/hoa-role-proof/tap.txt
+          grep -Fx '# fail 0' build/hoa-role-proof/tap.txt
+          grep -Fx '# skipped 0' build/hoa-role-proof/tap.txt
+          printf 'commit=%s\ntree=%s\n' "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})" > build/hoa-role-proof/revision.txt
+      - name: Preserve focused proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hoa-journal-role-proof
+          path: build/hoa-role-proof/**
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Stop disposable cluster even after failure
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55459
