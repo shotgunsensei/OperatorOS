@@ -351,7 +351,7 @@ async function scanAttachmentJob(context: {
 }): Promise<void> {
   const attachmentId = String(context.payload.attachmentId || '');
   const metadataResult = await db.execute(sql`
-    SELECT id, detected_mime_type, sha256, scan_status
+    SELECT id, detected_mime_type, sha256, scan_status, object_type, size_bytes, version
     FROM shared_attachments
     WHERE id = ${attachmentId} AND tenant_id = ${context.tenantId}
       AND module_id = ${context.moduleId} AND deleted_at IS NULL
@@ -361,6 +361,11 @@ async function scanAttachmentJob(context: {
   if (!metadata || metadata.scan_status !== 'pending') return;
   const content = await getAttachmentStorageAdapter().get({ tenantId: context.tenantId, attachmentId });
   if (!content) throw Object.assign(new Error('Attachment blob is missing'), { code: 'ATTACHMENT_BLOB_MISSING' });
+  // The private proof verdict must belong to the immutable uploaded bytes.
+  // An integrity mismatch cannot advance custody even if a scanner says clean.
+  const privateProof=metadata.object_type===permitWarrantyPrivateProofObjectType;
+  if(privateProof&&(content.length!==Number(metadata.size_bytes)||createHash('sha256').update(content).digest('hex')!==metadata.sha256))
+    throw Object.assign(new Error('Stored private proof failed integrity verification'), {code:'ATTACHMENT_STORAGE_INTEGRITY'});
   const status = await attachmentScanner().scan({
     content,
     detectedMimeType: String(metadata.detected_mime_type),
@@ -371,6 +376,8 @@ async function scanAttachmentJob(context: {
     SET scan_status = ${status}, updated_at = NOW(), version = version + 1
     WHERE id = ${attachmentId} AND tenant_id = ${context.tenantId}
       AND module_id = ${context.moduleId} AND scan_status = 'pending'
+      ${privateProof?sql`AND version=${Number(metadata.version)} AND sha256=${String(metadata.sha256)}
+        AND deleted_at IS NULL AND blob_purged_at IS NULL`:sql``}
   `);
 }
 

@@ -18,8 +18,10 @@ test('signed durable Church private text, independent roster, exact consent, reo
  const url=new URL(databasePool.options.connectionString??'');
  assert.ok(process.env.NODE_ENV==='test'&&process.env.PARITY_DATABASE_IS_DISPOSABLE==='1'&&process.env.CHURCH_CARE_INTEGRATED_FIXTURE==='1'&&url.protocol==='postgresql:'&&
   url.hostname==='127.0.0.1'&&url.username==='church_fixture'&&url.pathname==='/operatoros_church_care_test');
- const keyBefore=process.env.CHURCH_CARE_ENCRYPTION_KEY,versionBefore=process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION,workerBefore=process.env.CHURCH_CARE_PURGE_WORKER_ENABLED;
- process.env.CHURCH_CARE_ENCRYPTION_KEY=randomBytes(32).toString('hex');process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION='isolated-v1';
+ const keyBefore=process.env.CHURCH_CARE_ENCRYPTION_KEY,versionBefore=process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION,workerBefore=process.env.CHURCH_CARE_PURGE_WORKER_ENABLED,previousBefore=process.env.CHURCH_CARE_PREVIOUS_READ_KEYS;
+ const originalKey=randomBytes(32).toString('hex');
+ delete process.env.CHURCH_CARE_PREVIOUS_READ_KEYS;
+ process.env.CHURCH_CARE_ENCRYPTION_KEY=originalKey;process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION='isolated-v1';
  process.env.CHURCH_CARE_PURGE_WORKER_ENABLED='false';
  const app=fastify();
  try{
@@ -78,6 +80,40 @@ test('signed durable Church private text, independent roster, exact consent, reo
   await status(send(manager,path+'/consent',grant),404);await status(send(subject,path+'/consent',{...grant,expectedAssigneeId:manager.id}),404);
   const recorded=await status(send(subject,path+'/consent',grant),200);assert.deepEqual(await status(send(subject,path+'/consent',grant),200),recorded);
   assert.equal((await status(send(worker,path),200)).detail.content,synthetic);
+  // Rotate only in this disposable fixture. An authorized receipt from the
+  // prior write version is replayable without changing its stored ciphertext.
+  const nextKey=randomBytes(32).toString('hex');
+  process.env.CHURCH_CARE_ENCRYPTION_KEY=nextKey;
+  process.env.CHURCH_CARE_ENCRYPTION_KEY_VERSION='isolated-v2';
+  const previous=JSON.stringify([['isolated-v1',originalKey]]);
+  process.env.CHURCH_CARE_PREVIOUS_READ_KEYS=previous;
+  assert.deepEqual(await status(send(subject,'',input),200),answers[0].json());
+  await status(send(subject,'',{...input,content:'A changed retry after rotation'}),404);
+  assert.equal((await status(send(subject,path),200)).detail.content,synthetic);
+  assert.equal((await status(send(worker,path),200)).detail.content,synthetic);
+  const freshInput={...input,requestId:randomUUID(),content:'New synthetic private request after rotation.'};
+  const fresh=(await status(send(subject,'',freshInput),201)).receipt.caseId;
+  assert.equal((await status(send(subject,'/'+fresh),200)).detail.content,freshInput.content);
+  const after=(await databasePool.query("SELECT ciphertext,iv,tag,content_digest,key_version FROM church_private_care.cases WHERE tenant_id=$1 AND id=$2",[tenant,caseId])).rows[0];
+  assert.deepEqual(after,privateStored.rows[0]);
+  assert.equal((await databasePool.query("SELECT key_version FROM church_private_care.cases WHERE tenant_id=$1 AND id=$2",[tenant,fresh])).rows[0].key_version,'isolated-v2');
+  const originalCount=(await databasePool.query("SELECT count(*)::int n FROM church_private_care.cases WHERE tenant_id=$1",[tenant])).rows[0].n;
+  delete process.env.CHURCH_CARE_PREVIOUS_READ_KEYS;
+  await status(send(subject,path),404);await status(send(worker,path),404);await status(send(subject,'',input),404);
+  assert.equal((await status(send(subject,'/'+fresh),200)).detail.content,freshInput.content);
+  assert.equal((await databasePool.query("SELECT count(*)::int n FROM church_private_care.cases WHERE tenant_id=$1",[tenant])).rows[0].n,originalCount);
+  const incorrect=randomBytes(32).toString('hex');
+  process.env.CHURCH_CARE_PREVIOUS_READ_KEYS=JSON.stringify([['isolated-v1',incorrect]]);
+  const failure=await status(send(subject,path),503);
+  assert.ok(!JSON.stringify(failure).includes(originalKey)&&!JSON.stringify(failure).includes(nextKey)&&!JSON.stringify(failure).includes(incorrect));
+  await status(send(subject,'',input),404);
+  process.env.CHURCH_CARE_PREVIOUS_READ_KEYS='invalid keyring syntax';
+  await status(send(subject,'/'+fresh),404);
+  process.env.CHURCH_CARE_PREVIOUS_READ_KEYS=previous;
+  await status(send(worker,path),200);await status(send(outsider,path,undefined,outsider.currentTenantId),404);
+  // Withdraw the extra current-version fixture so the original retention
+  // and lifecycle assertions remain scoped to their original exact records.
+  await status(send(subject,'/'+fresh+'/withdraw',{caseVersion:1,requestId:randomUUID(),confirmed:true}),200);
   const moduleCookie=signToken({userId:worker.id,email:worker.email,role:worker.role,tokenVersion:worker.tokenVersion,sessionType:'module',tenantId:tenant,moduleId:'church-ops'});
   assert.equal((await status(app.inject({url:entry+path,cookies:{[SESSION_COOKIE_NAME]:moduleCookie}}),200)).detail.content,synthetic);
   assert.equal((await status(send(worker),200)).cases[0].access,'assigned-care');
@@ -114,6 +150,6 @@ test('signed durable Church private text, independent roster, exact consent, reo
   assert.equal((await status(send(outsider,'/'+neighborCase,undefined,neighbor),200)).detail.content,synthetic);
  }finally{
   await app.close();await closeDatabasePool();
-  for(const [k,v] of Object.entries({CHURCH_CARE_ENCRYPTION_KEY:keyBefore,CHURCH_CARE_ENCRYPTION_KEY_VERSION:versionBefore,CHURCH_CARE_PURGE_WORKER_ENABLED:workerBefore})){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  for(const [k,v] of Object.entries({CHURCH_CARE_ENCRYPTION_KEY:keyBefore,CHURCH_CARE_ENCRYPTION_KEY_VERSION:versionBefore,CHURCH_CARE_PURGE_WORKER_ENABLED:workerBefore,CHURCH_CARE_PREVIOUS_READ_KEYS:previousBefore})){if(v===undefined)delete process.env[k];else process.env[k]=v;}
  }
 });
