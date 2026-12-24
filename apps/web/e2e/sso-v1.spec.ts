@@ -2972,7 +2972,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
   });
 
 
-  test('Ready AutomationPacks opens an approved script and restores its exact TechDeck runbook once', async ({ page, request }) => {
+  test('Ready AutomationPacks opens an approved script and restores its exact TechDeck runbook once', async ({ page, request }, testInfo) => {
     test.setTimeout(120_000);
     if (!pg) throw new Error('SSO v1 browser database client was not initialized');
     const identity = await registerAndSeed(request,pg);
@@ -3015,6 +3015,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     // A single direct action resets unrelated filters and selects only the current
     // active reviewed AutomationPacks for the signed organization.
     await page.getByRole('button',{name:'Browse ready AutomationPacks',exact:true}).click();
+    await page.getByRole('region',{name:'Choose a script library'}).screenshot({path:testInfo.outputPath('scriptops-guide-library.png'),animations:'disabled'});
     await expect(page.getByTestId('input-ninjamation-search')).toHaveValue('');
     await expect(page.getByTestId('button-ninjamation-script-'+ready.id)).toBeVisible();
     for(const script of [draft,manual,other]) await expect(page.getByTestId('button-ninjamation-script-'+script.id)).toHaveCount(0);
@@ -3024,6 +3025,8 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(page).toHaveURL(exactScriptUrl);
     const handoff=page.getByTestId('scriptops-techdeck-handoff');
     await handoff.getByRole('button',{name:'Review TechDeck package'}).click();
+    await expect(handoff.getByTestId('scriptops-techdeck-handoff-confirmation')).toBeVisible();
+    await handoff.screenshot({path:testInfo.outputPath('scriptops-guide-review.png'),animations:'disabled'});
     await handoff.getByTestId('scriptops-techdeck-handoff-confirmation').check();
     await handoff.getByTestId('scriptops-techdeck-handoff-confirm').click();
     const receipt=handoff.locator('a[href^="/modules/techdeck/runbooks/"]');
@@ -3042,6 +3045,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(receipt).toHaveCount(0);
     await handoff.getByRole('button',{name:'Check status',exact:true}).click();
     await expect(receipt).toHaveAttribute('href',receiptPath,{timeout:30_000});
+    await handoff.screenshot({path:testInfo.outputPath('scriptops-guide-receipt.png'),animations:'disabled'});
     page.off('request',trackRecoveryWrites);
     expect(recoveryWrites).toBe(0);
     const docs=await pg.query<{id:string;status:string;content:string}>(`SELECT id,status,content FROM techdeck_documents WHERE tenant_id=$1 AND title=$2`,[identity.tenantId,ready.title]);
@@ -3051,6 +3055,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await assertHostOnlySession(page.context(),'techdeck.operatoros.net');
     await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found','true');
     await expect(page.getByTestId('techdeck-route-record-context')).toContainText(ready.title);
+    await page.getByTestId('techdeck-route-record-context').screenshot({path:testInfo.outputPath('scriptops-guide-runbook.png'),animations:'disabled'});
     await page.reload();
     await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found','true');
     await expect(page.getByTestId('techdeck-scriptops-guide')).toBeVisible();
