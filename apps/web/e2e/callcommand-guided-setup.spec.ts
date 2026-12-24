@@ -63,6 +63,7 @@ test('synthetic billing return restores the selected number, waits for settlemen
   await expect(wizard.getByLabel('Preferred area code')).toBeDisabled();
   await wizard.getByRole('button',{name:'Retry exact selection'}).click();
   await expect(wizard).toContainText('Waiting for payment confirmation');
+  await expect(wizard.getByRole('heading',{name:'3. Start answering calls'})).toBeFocused();
   const nextAction=wizard.getByTestId('callcommand-setup-next-action');
   await expect(nextAction).toHaveAttribute('data-state','settlement');
   const connectionDetails=wizard.locator('details').filter({hasText:'Connection checks'});
@@ -71,7 +72,6 @@ test('synthetic billing return restores the selected number, waits for settlemen
   await expect(wizard.getByText('Matching phone number — Not verified')).toBeVisible();
   await connectionDetails.locator('summary').press('Enter');
   await expect(connectionDetails).toHaveJSProperty('open',false);
-  await expect(wizard.getByRole('heading',{name:'3. Start answering calls'})).toBeFocused();
   await page.reload();await expect(wizard).toContainText(number.phoneE164);
   await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toHaveCount(0);
   const beforeRead=continueCount;paid=true;

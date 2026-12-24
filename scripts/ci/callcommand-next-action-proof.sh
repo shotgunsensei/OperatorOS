@@ -18,7 +18,7 @@ head="$(git rev-parse HEAD)"
 [[ $head == "${GITHUB_SHA:-}" && "$(git rev-parse "$base^{tree}")" == "$base_tree" ]] || exit 1
 git merge-base --is-ancestor "$base" "$head"
 [[ -z $(git status --porcelain --untracked-files=no) ]] || exit 1
-diff -u <(printf '%s\n' '.github/workflows/callcommand-next-action-proof.yml' 'scripts/ci/callcommand-next-action-proof.sh' 'apps/web/src/components/module-shells/CallCommandSetup.tsx' 'apps/web/src/components/module-shells/CallCommandSetup.module.css' 'apps/web/src/components/module-shells/callcommand-exact-setup.ts' 'apps/web/test/callcommand-exact-setup.test.ts' 'apps/web/e2e/callcommand-guided-setup.spec.ts' | sort) <(git diff --name-only "$base" "$head" | sort)
+diff -u <(printf '%s\n' '.github/workflows/callcommand-next-action-proof.yml' 'scripts/ci/callcommand-next-action-proof.sh' 'apps/web/src/components/module-shells/CallCommandSetup.tsx' 'apps/web/src/components/module-shells/CallCommandSetup.module.css' 'apps/web/src/components/module-shells/callcommand-exact-setup.ts' 'apps/web/test/callcommand-exact-setup.test.ts' 'apps/web/e2e/callcommand-guided-setup.spec.ts' 'apps/web/e2e/callcommand-number-inventory-component.spec.ts' | sort) <(git diff --name-only "$base" "$head" | sort)
 
 node_bin="$(command -v node)"
 pnpm_bin="$(command -v pnpm)"
