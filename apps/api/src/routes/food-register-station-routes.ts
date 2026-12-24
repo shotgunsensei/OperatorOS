@@ -112,12 +112,13 @@ function invalid(reply: FastifyReply) {
 export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env:NodeJS.ProcessEnv=process.env): Promise<void> {
   await registerFoodRegisterStockRoutes(app);
   const pickupTenantId=foodPickupPilotTenant(env);
+  const customerStatusEnabled=pickupTenantId!==null&&env.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED==='1';
   const quickPickTenantId=validPickupPilotTenant(env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID);
   const canWriteQuickPick=(request:FastifyRequest)=>{
     const {tenantContext,tenantModuleAccessLevel}=context(request);
     return pickupPilotAuthority(tenantContext,tenantModuleAccessLevel,quickPickTenantId)?.manager===true;
   };
-  await registerFoodRegisterPickupRoutes(app,{pilotTenantId:pickupTenantId});
+  await registerFoodRegisterPickupRoutes(app,{pilotTenantId:pickupTenantId,customerStatusEnabled});
   const noStore = async (_request: FastifyRequest, reply: FastifyReply) => { reply.header('Cache-Control','no-store'); };
   const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess('food-truck-ops')] };
   const write = { ...read, preHandler: [...read.preHandler, requireTenantModuleWriteAccess], bodyLimit: 2048 };
@@ -202,7 +203,7 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       const quickPick=canWriteQuickPick(request);
       if(!access&&!quickPick)return result;
       return {...result,stations:result.stations.map(station=>({...station,
-        ...(access&&(access.manager||station.assignedToYou)?{pickupDisplayAvailable:true as const}:{}),
+        ...(access&&(access.manager||station.assignedToYou)?{pickupDisplayAvailable:true as const,...(customerStatusEnabled?{customerStatusAvailable:true as const}:{})}:{}),
         ...(quickPick?{quickPickWritesAvailable:true as const}:{})}))};
     } catch(error){return errorResponse(request,reply,error);}
   });
