@@ -47,3 +47,24 @@ test('green release still runs all required checks in the same order',t=>{
   assert.deepEqual(report.results.map(result=>result.id),planned);
   assert.equal('notRun' in report,false);
 });
+
+for (const [failure, gate] of [
+  ['test:unit', 'unit'],
+  ['typecheck', 'typecheck'],
+  ['scripts/parity/verify-visual-contracts.mjs', 'visual-contract-static'],
+  ['build:production', 'production-build'],
+]) {
+  test(`failed ${gate} prerequisite does not waste downstream release checks`,t=>{
+    const {outcome,report,planned}=runGate(t,failure);
+    const index=planned.indexOf(gate);
+    assert.ok(index>=0);
+    assert.equal(outcome.status,1);
+    assert.equal(report.stoppedAfter,gate);
+    assert.equal(report.complete,false);
+    assert.equal(report.failed,1);
+    assert.deepEqual(report.results.map(result=>result.id),planned.slice(0,index+1));
+    assert.deepEqual(report.notRun,planned.slice(index+1));
+    assert.ok(report.notRun.includes('exact-host-visual-accessibility'));
+    assert.doesNotMatch(outcome.stdout,/START exact-host-visual-accessibility/);
+  });
+}
