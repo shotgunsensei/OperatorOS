@@ -92,7 +92,7 @@ test('signed phone officer and desktop independent reviewer read the exact board
   const check=phone.getByRole('button',{name:'Check saved completion evidence without resubmitting'});
   await expect(check).toBeVisible();assert.equal(writes.length,1);
   await check.click();
-  await expect(phone.getByRole('status')).toContainText('Confirmed by the original signed receipt; no write repeated.');
+  await expect(phone.getByRole('status').filter({hasText:'Confirmed by the original signed receipt; no write repeated.'})).toBeVisible();
   await expect(action.getByText('Completion evidence submitted; independent review pending.')).toBeVisible();
   assert.equal(writes.length,1);assert.equal(receiptReads.length,1);
   const queue=(await inject('GET',root,reviewer)).json();const digest=queue.current[0].completion.evidenceDigest;
@@ -112,7 +112,7 @@ test('signed phone officer and desktop independent reviewer read the exact board
   const before=await databasePool.query("select id,status,version,data from module_workflow_items where tenant_id=$1 and item_type='private_hoa_board_action_completion_v1'",[tenantId]);
   assert.equal(before.rowCount,1);assert.equal(before.rows[0].status,'internally-reviewed');
   await desktop.getByRole('button',{name:'Check saved completion review without resubmitting'}).click();
-  await expect(desktop.getByRole('status')).toContainText('Confirmed by the original signed receipt; no write repeated.');
+  await expect(desktop.getByRole('status').filter({hasText:'Confirmed by the original signed receipt; no write repeated.'})).toBeVisible();
   await expect(desktop.getByText('No current completion reviews are assigned to you.')).toBeVisible();
   assert.deepEqual((await databasePool.query("select id,status,version,data from module_workflow_items where tenant_id=$1 and item_type='private_hoa_board_action_completion_v1'",[tenantId])).rows,before.rows);
   assert.deepEqual(writes,[complete,verify]);assert.equal(receiptReads.length,2);
