@@ -1,8 +1,8 @@
 'use client';
 import {useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
-import {acceptedReceipt,cents,commandDigest,hash,markerKey,normalizeAdjustments,normalizeLines,normalizeOpening,parseMarker,parseReport,sameIdentity,validPilotIdentity,validScope,
- type AccountKind,type Adjustment,type Command,type Line,type Opening,type Pending,type PilotIdentity,type Report,type Scope,type Side} from './property-journal-close-client';
+import {acceptedReceipt,cents,commandDigest,hash,markerKey,normalizeAdjustments,normalizeLines,normalizeOpening,parseMarker,parseReport,reviewedWorksheet,reviewedWorksheetCsv,draftWorksheetNotice,sameIdentity,validPilotIdentity,validScope,
+ type ReviewedWorksheet,type AccountKind,type Adjustment,type Command,type Line,type Opening,type Pending,type PilotIdentity,type Report,type Scope,type Side} from './property-journal-close-client';
 
 type Props={identity:PilotIdentity;currentIdentity:()=>PilotIdentity|null;initialFund?:Scope['fund'];initialPeriod?:string};
 const endpoint='/api/modules/hoa-property-management/industry-operations/journal-close-preview';
@@ -132,6 +132,34 @@ function Desk(props:Props&{scope:Scope}){
    finish(response.data,original);
   });
  }
+ function downloadWorksheet(){
+  if(!report||busy||pending||storageState!=='ready'||!allowed())return;
+  const reviewed=reviewedWorksheet(report,scope);if(!reviewed)return;
+  void run(async signal=>{
+   if(readStored()){setStatus('An original command remains unresolved. No download was created.');return;}
+   let result:Awaited<ReturnType<typeof request>>;
+   try{result=await request('',signal);}catch(error){if(!signal.aborted)setReport(undefined);throw error;}
+   if(!result.ok||!result.data||typeof result.data!=='object'||!('role' in result.data)||result.data.role!==identity.role||!('report' in result.data)){
+    setReport(undefined);setStatus('The signed worksheet could not be confirmed. No download was created.');return;
+   }
+   const latest=parseReport(result.data.report,scope);
+   if(!latest){setReport(undefined);setStatus('The signed worksheet no longer matches the selected scope. No download was created.');return;}
+   setReport(latest);
+   const currentWorksheet=reviewedWorksheet(latest,scope);
+   if(!currentWorksheet||currentWorksheet.exactReadKey!==reviewed.exactReadKey){
+    setStatus('The source or review state changed. No download was created. Check the current reviewed worksheet before trying again.');return;
+   }
+   if(!allowed()||signal.aborted||readStored())throw Error('Access or request state changed');
+   const blob=new Blob([reviewedWorksheetCsv(currentWorksheet)],{type:'text/csv;charset=utf-8'});
+   const url=URL.createObjectURL(blob);
+   try{
+    const anchor=document.createElement('a');anchor.href=url;anchor.download='hoa-reviewed-draft-'+scope.fund+'-'+scope.period+'.csv';
+    anchor.rel='noopener';document.body.appendChild(anchor);anchor.click();anchor.remove();
+   }finally{window.setTimeout(()=>URL.revokeObjectURL(url),1000);}
+   setStatus('Exact reviewed draft worksheet downloaded locally. Nothing posted, reconciled or closed.');
+  });
+ }
+ const worksheet=report&&!busy&&!pending&&storageState==='ready'?reviewedWorksheet(report,scope):null;
  const prep=identity.role==='preparer';
  if(!allowed())return null;
  return <section aria-labelledby={title} className="space-y-3">
@@ -166,6 +194,7 @@ function Desk(props:Props&{scope:Scope}){
     {!report.openingReviewed&&!prep&&!report.closed&&<Action disabled={busy||storageState!=='ready'} title="Approve exact opening evidence" invoke={()=>submit({type:'review-opening',openingDigest:report.openingDigest})}/>}
     </section>
     <TrialBalance report={report}/>
+    <ReviewedStatementWorksheet sheet={worksheet} busy={busy} onDownload={downloadWorksheet}/>
     <Card title="Journal and corrections">
       {report.entries.length===0?<p>No journal entries in this period.</p>:<ul className="space-y-2">{report.entries.map(e=><li key={e.id} className="rounded-lg border border-slate-300 p-3">
        <div className="flex flex-wrap justify-between gap-2"><strong>{e.reversesId?'Exact reversal':'Balanced journal entry'}</strong><span>{e.reviewed?'Independently reviewed':'Pending independent review'}</span></div>
@@ -241,6 +270,42 @@ function TrialBalance({report:r}:{report:Report}){
  <div className="space-y-2">{r.accounts.map(a=><div key={a.id} className="rounded-lg border border-slate-300 p-3"><div className="flex flex-wrap justify-between gap-2"><strong>{a.id} · {a.kind}{a.bank?' · bank':''}</strong><span>{money(a.balanceCents)} signed balance</span></div>
   <div style={grid} className="text-sm mt-2"><span>Opening {money(a.openingCents)}</span><span>Debit movement {money(a.debitCents)}</span><span>Credit movement {money(a.creditCents)}</span></div>
  </div>)}</div></Card>;
+}
+function ReviewedStatementWorksheet({sheet,busy,onDownload}:{sheet:ReviewedWorksheet|null;busy:boolean;onDownload:()=>void}){
+ const title=useId();
+ const balanceColumns=(row:ReviewedWorksheet['totals'])=><div style={grid} className="text-sm mt-2">
+  <div><strong>Opening</strong><p>Debit {money(row.openingDebitCents)}</p><p>Credit {money(row.openingCreditCents)}</p></div>
+  <div><strong>Reviewed period movement</strong><p>Debit {money(row.movementDebitCents)}</p><p>Credit {money(row.movementCreditCents)}</p></div>
+  <div><strong>Ending</strong><p>Debit {money(row.endingDebitCents)}</p><p>Credit {money(row.endingCreditCents)}</p></div>
+ </div>;
+ return <section className={box} aria-labelledby={title}>
+  <h3 id={title} className="font-semibold text-lg">Reviewed draft statement worksheet</h3>
+  <p className="mt-2 text-sm">{draftWorksheetNotice}</p>
+  {!sheet?<p className="mt-3 font-semibold">{busy?'Checking current signed source; worksheet withheld.':'Worksheet withheld until the exact signed opening and every journal entry have been independently reviewed, with no unresolved request.'}</p>:
+   <>
+    <div className="flex flex-wrap items-start justify-between gap-2 mt-3">
+     <div><strong>{sheet.scope.fund==='reserve'?'Reserve':'Operating'} · {sheet.scope.period} · chart v{sheet.chartVersion}</strong>
+      <p className="text-sm">Reviewed entries: {sheet.entries.length} · current bank reconciliation: {sheet.reconciliationCurrent} / {sheet.reconciliationRequired}</p>
+      <p className="text-sm">Reconciliation is reported for context only. This preview does not verify a bank statement or complete a month-end close.</p>
+     </div>
+     <button type="button" className={secondary} onClick={onDownload}>Download reviewed draft CSV</button>
+    </div>
+    <div className="space-y-2 mt-3">{sheet.rows.map(row=><section key={row.accountId} aria-label={'Draft account '+row.accountId} className="border border-slate-300 rounded-lg p-3">
+      <strong className="break-words">{row.accountId}</strong> · {row.kind}
+      {balanceColumns(row)}
+     </section>)}</div>
+    <section aria-label="Reviewed worksheet totals" className="border border-slate-400 rounded-lg p-3 mt-3 bg-slate-50">
+     <strong>Exact debit and credit totals</strong>{balanceColumns(sheet.totals)}
+     <p className="mt-2 text-sm">Period income {money(sheet.movementIncome)} · period expenses {money(sheet.movementExpense)} · net income {money(sheet.netIncome)}</p>
+     <p className="text-sm">Assets {money(sheet.assets)} = liabilities {money(sheet.liabilities)} + equity {money(sheet.equity)} + period net income {money(sheet.netIncome)}</p>
+    </section>
+    <details className="mt-3"><summary>Exact reviewed source references</summary>
+     <p className="text-xs break-all">Policy: {sheet.policyDigest}</p><p className="text-xs break-all">Opening evidence: {sheet.openingSourceDigest}</p>
+     <p className="text-xs break-all">Opening digest: {sheet.openingDigest}</p>
+     {sheet.entries.map(entry=><p key={entry.id} className="text-xs break-all">Entry {entry.id} · review digest {entry.digest} · source {entry.sourceDigest}</p>)}
+    </details>
+   </>}
+ </section>;
 }
 function EntryComposer({report,disabled,onSubmit,onError}:Composer&{report:Report}){
  const [count,setCount]=useState(2);
