@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import PetHouseholdEntry from './PetHouseholdEntry';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
@@ -209,6 +210,7 @@ export default function PetOwnerReports(){
     <button type="button" style={button} disabled={busy||checked!==row.releaseId} onClick={()=>void loadReport(row)}>Acknowledge report</button>
    </>}
   </article>)}
+  <PetHouseholdEntry exclude="reports"/>
   <Link href="/app">Return to OperatorOS</Link>
  </main>;
 }
