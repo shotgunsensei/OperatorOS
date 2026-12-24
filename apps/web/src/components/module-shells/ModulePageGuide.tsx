@@ -16,21 +16,30 @@ const firstInvoiceFrames = [
   { file: 'first-payment.webp', width: 328, height: 149, label: '4. Confirm the paid invoice', description: 'When the invoice is delivered, mark it as sent. Once payment has actually been received outside the app, record the payment and confirm Paid and a zero balance. This does not charge a card.' },
 ] as const;
 
-function TradeFlowKitFirstInvoiceGuide() {
+const scriptOpsRunbookFrames = [
+  { file: 'library.webp', width: 362, height: 369, label: '1. Start with a reviewed script', description: 'In Script Ops, select Browse ready AutomationPacks to see the active, reviewed catalog for your organization. Open the script you want to document.' },
+  { file: 'review.webp', width: 324, height: 298, label: '2. Review the documentation package', description: 'Select Review TechDeck package. Confirm the draft runbook, saved revision and checksum evidence only after reviewing exactly what will be created. This does not run the script.' },
+  { file: 'receipt.webp', width: 324, height: 208, label: '3. Open the existing receipt', description: 'After creation, use Open TechDeck Document for the exact draft. If the page was refreshed or the result was uncertain, use Check status rather than creating another package.' },
+  { file: 'runbook.webp', width: 324, height: 55, label: '4. Verify the exact runbook', description: 'The opened-document banner identifies the draft. Compare its title, version and checksum evidence to your Script Ops receipt. Review the draft before approving it in your normal process.' },
+] as const;
+
+type VisualFrame = { file: string; width: number; height: number; label: string; description: string };
+
+function WorkflowVisualGuide({ testId, title, intro, folder, frames }: { testId: string; title: string; intro: string; folder: string; frames: readonly VisualFrame[] }) {
   const [hasOpened, setHasOpened] = useState(false);
   return (
-    <details className={styles.visualGuide} data-testid="tradeflowkit-first-invoice-guide"
+    <details className={styles.visualGuide} data-testid={testId}
       onToggle={event => { if (event.currentTarget.open) setHasOpened(true); }}>
-      <summary>Show me a customer-to-payment example <ChevronDown size={16} aria-hidden="true" /></summary>
-      <p className={styles.description}>Actual workflow screenshots using synthetic practice records. These are examples, not actions or live financial records.</p>
+      <summary>{title} <ChevronDown size={16} aria-hidden="true" /></summary>
+      <p className={styles.description}>{intro}</p>
       <ol className={styles.visualSteps}>
-        {firstInvoiceFrames.map(step => <li key={step.file}>
+        {frames.map(step => <li key={step.file}>
           <figure>
             <figcaption><strong>{step.label}</strong><span>{step.description}</span></figcaption>
             {hasOpened && (
               // These real, reviewed workflow crops are locally hosted and captioned.
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={`/media/operatoros/workflows/tradeflowkit/${step.file}`} alt="" width={step.width} height={step.height} loading="lazy" decoding="async" />
+              <img src={`/media/operatoros/workflows/${folder}/${step.file}`} alt="" width={step.width} height={step.height} loading="lazy" decoding="async" />
             )}
           </figure>
         </li>)}
@@ -73,7 +82,8 @@ export default function ModulePageGuide({ moduleSlug, routePath }: { moduleSlug:
             {MODULE_GLOSSARY[moduleSlug] && <dl className={styles.glossary}>{MODULE_GLOSSARY[moduleSlug].map(([term, meaning]) => <div key={term}><dt>{term}</dt><dd>{meaning}</dd></div>)}</dl>}
           </div>
         </div>
-        {moduleSlug === 'tradeflowkit' && (currentPath === '/' || /^\/(?:dashboard|customers|quotes|jobs|invoices|payments)(?:[/?#]|$)/u.test(currentPath)) && <TradeFlowKitFirstInvoiceGuide />}
+        {moduleSlug === 'tradeflowkit' && (currentPath === '/' || /^\/(?:dashboard|customers|quotes|jobs|invoices|payments)(?:[/?#]|$)/u.test(currentPath)) && <WorkflowVisualGuide testId="tradeflowkit-first-invoice-guide" title="Show me a customer-to-payment example" intro="Actual workflow screenshots using synthetic practice records. These are examples, not actions or live financial records." folder="tradeflowkit" frames={firstInvoiceFrames} />}
+        {((moduleSlug === 'ninjamation' && /^\/(?:library|scripts)(?:[/?#]|$)/u.test(currentPath)) || (moduleSlug === 'techdeck' && /^\/runbooks(?:[/?#]|$)/u.test(currentPath))) && <WorkflowVisualGuide testId="scriptops-runbook-visual-guide" title="Show me how a reviewed script becomes a runbook" intro="Synthetic practice screenshots from the real signed workflow. The examples create documentation only; no script is executed and no runbook is automatically approved." folder="scriptops" frames={scriptOpsRunbookFrames} />}
       </details>
     </aside>
   );
