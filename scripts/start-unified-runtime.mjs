@@ -190,6 +190,7 @@ export function createPublicGateway(
       writeBootstrapResponse(request, response, publicHub ? '/' : '/readyz');
       return;
     }
+    let upstreamBody;
     const upstream = http.request({
       hostname: nextHost,
       port: nextPort,
@@ -197,10 +198,31 @@ export function createPublicGateway(
       path: request.url,
       headers: request.headers,
     }, (upstreamResponse) => {
+      upstreamBody = upstreamResponse;
+      upstreamResponse.on('error', () => response.destroy());
+      if (response.destroyed) {
+        upstreamResponse.destroy();
+        return;
+      }
       response.writeHead(upstreamResponse.statusCode || 502, upstreamResponse.headers);
       upstreamResponse.pipe(response);
     });
+    const cancelUpstream = () => {
+      upstreamBody?.destroy();
+      upstream.destroy();
+    };
+    request.on('aborted', cancelUpstream);
+    request.on('error', cancelUpstream);
+    response.on('error', cancelUpstream);
+    response.once('close', () => {
+      if (!response.writableFinished) cancelUpstream();
+    });
     upstream.on('error', (error) => {
+      if (response.destroyed || response.writableEnded) return;
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
       if (!response.headersSent) response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
       response.end(`OperatorOS web gateway could not reach Next: ${error.message}`);
     });
@@ -208,6 +230,18 @@ export function createPublicGateway(
   });
 
   server.on('upgrade', (request, socket, head) => {
+    let pending;
+    let peer;
+    // Browser navigation and backend restarts can reset a single upgraded
+    // connection. Install listeners before any handshake write and cancel
+    // the still-pending request if its client disconnects.
+    const closeConnection = () => {
+      if (pending) pending.destroy();
+      peer?.destroy();
+      if (!socket.destroyed) socket.destroy();
+    };
+    socket.on('error', closeConnection);
+    socket.once('close', closeConnection);
     // The public policy and Lunch Break hosts have no WebSocket routes.
     if (
       isNinjaRemotePolicyHost(request.headers) ||
@@ -222,7 +256,7 @@ export function createPublicGateway(
       return;
     }
     const websocketPath = request.url?.startsWith('/ws/') === true;
-    const upstream = http.request({
+    const upstream = pending = http.request({
       hostname: websocketPath ? INTERNAL_SERVICE_HOST : nextHost,
       port: websocketPath ? apiPort : nextPort,
       method: request.method,
@@ -230,13 +264,23 @@ export function createPublicGateway(
       headers: request.headers,
     });
     upstream.on('upgrade', (response, upstreamSocket, upstreamHead) => {
+      pending = undefined;
+      peer = upstreamSocket;
+      upstreamSocket.on('error', closeConnection);
+      upstreamSocket.once('close', closeConnection);
+      if (socket.destroyed) {
+        upstreamSocket.destroy();
+        return;
+      }
       upgradeResponse(socket, response, upstreamSocket, head, upstreamHead);
     });
     upstream.on('response', (response) => {
-      socket.end(`HTTP/1.1 ${response.statusCode || 502} ${response.statusMessage || 'Upgrade failed'}\r\nConnection: close\r\n\r\n`);
+      response.on('error', closeConnection);
+      response.resume();
+      if (!socket.destroyed) socket.end(`HTTP/1.1 ${response.statusCode || 502} ${response.statusMessage || 'Upgrade failed'}\r\nConnection: close\r\n\r\n`);
     });
     upstream.on('error', (error) => {
-      socket.end(`HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n${error.message}`);
+      if (!socket.destroyed && !socket.writableEnded) socket.end(`HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n${error.message}`);
     });
     upstream.end();
   });
