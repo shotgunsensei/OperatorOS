@@ -1,5 +1,6 @@
 import { test, expect, type APIRequestContext, type BrowserContext, type Page, type Request } from '@playwright/test';
 import { Client } from 'pg';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2968,6 +2969,82 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await assertHostOnlySession(modulePage.context(), 'scriptops.operatoros.net');
     await assertNoBrowserCredentialStorage(modulePage);
     assertNoCredentialQuery(modulePage.url());
+  });
+
+
+  test('Ready AutomationPacks opens an approved script and restores its exact TechDeck runbook once', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    if (!pg) throw new Error('SSO v1 browser database client was not initialized');
+    const identity = await registerAndSeed(request,pg);
+    identities.push(identity);
+    const neighbor = await registerAndSeed(request,pg);
+    identities.push(neighbor);
+    const source = 'Write-Output "Synthetic catalog documentation only"';
+    const checksum = createHash('sha256').update(source).digest('hex');
+    const suffix = randomUUID().slice(0,8);
+    async function fixture(who:SeededIdentity,label:string,catalog:boolean,approved:boolean) {
+      const title = 'Synthetic '+label+' '+suffix;
+      const created = await pg!.query<{id:string}>(`INSERT INTO ninjamation_scripts
+        (tenant_id,created_by_user_id,owner_user_id,approved_by_user_id,name,description,language,category,source,risk_tier,status,current_version_number,
+         approved_at,source_repository,source_path,source_commit,source_content_sha256,sync_state)
+        VALUES ($1,$2,$2,CASE WHEN $3 THEN $2 ELSE NULL END,$4,'Synthetic fixture only','powershell','Inventory',$5,'low',
+          CASE WHEN $3 THEN 'approved' ELSE 'draft' END,1,CASE WHEN $3 THEN NOW() ELSE NULL END,$6,$7,$8,$9,'active') RETURNING id`,
+        [who.tenantId,who.userId,approved,title,catalog?'catalog_import':'manual',catalog?'shotgunsensei/AutomationPacks':null,
+         catalog?'fixtures/'+randomUUID()+'.ps1':null,catalog?'a'.repeat(40):null,catalog?checksum:null]);
+      const id = created.rows[0].id;
+      await pg!.query(`INSERT INTO ninjamation_script_versions (tenant_id,script_id,version_number,content,content_sha256,static_analysis,created_by_user_id,safety_status)
+        VALUES($1,$2,1,$3,$4,'{"findings":[]}'::jsonb,$5,$6)`,[who.tenantId,id,source,checksum,who.userId,approved?'admin_reviewed':'review_required']);
+      return {id,title};
+    }
+    const ready=await fixture(identity,'Ready catalog',true,true);
+    const draft=await fixture(identity,'Draft catalog',true,false);
+    const manual=await fixture(identity,'Reviewed manual',false,true);
+    const other=await fixture(neighbor,'Neighbor catalog',true,true);
+    const libraryUrl='https://scriptops.operatoros.net/library';
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(libraryUrl);
+    await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+    await page.getByTestId('input-email').fill(identity.email);
+    await page.getByTestId('input-password').fill(PASSWORD);
+    await Promise.all([page.waitForURL(libraryUrl,{timeout:30_000}),page.getByTestId('button-login').click()]);
+    await assertHostOnlySession(page.context(),'scriptops.operatoros.net');
+    await expect(page.getByTestId('button-ninjamation-script-'+ready.id)).toBeVisible();
+    await page.getByTestId('input-ninjamation-search').fill('irrelevant-filter-that-hides-everything');
+    await page.getByTestId('input-ninjamation-search').press('Enter');
+    await expect(page.getByTestId('button-ninjamation-script-'+ready.id)).toHaveCount(0);
+    // A single direct action resets unrelated filters and selects only the current
+    // active reviewed AutomationPacks for the signed organization.
+    await page.getByRole('button',{name:'Browse ready AutomationPacks',exact:true}).click();
+    await expect(page.getByTestId('input-ninjamation-search')).toHaveValue('');
+    await expect(page.getByTestId('button-ninjamation-script-'+ready.id)).toBeVisible();
+    for(const script of [draft,manual,other]) await expect(page.getByTestId('button-ninjamation-script-'+script.id)).toHaveCount(0);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await page.getByTestId('button-ninjamation-script-'+ready.id).click();
+    const exactScriptUrl='https://scriptops.operatoros.net/scripts/'+ready.id;
+    await expect(page).toHaveURL(exactScriptUrl);
+    const handoff=page.getByTestId('scriptops-techdeck-handoff');
+    await handoff.getByRole('button',{name:'Review TechDeck package'}).click();
+    await handoff.getByTestId('scriptops-techdeck-handoff-confirmation').check();
+    await handoff.getByTestId('scriptops-techdeck-handoff-confirm').click();
+    const receipt=handoff.locator('a[href^="/modules/techdeck/runbooks/"]');
+    await expect(receipt).toHaveAttribute('href',/^\/modules\/techdeck\/runbooks\/[a-f0-9-]{36}$/i,{timeout:60_000});
+    const receiptPath=(await receipt.getAttribute('href'))!;
+    const runbookId=receiptPath.split('/').at(-1)!;
+    await page.reload();
+    // Reload reopens a receipt, not a write or a new draft.
+    await expect(receipt).toHaveAttribute('href',receiptPath,{timeout:30_000});
+    const docs=await pg.query<{id:string;status:string;content:string}>(`SELECT id,status,content FROM techdeck_documents WHERE tenant_id=$1 AND title=$2`,[identity.tenantId,ready.title]);
+    expect(docs.rows).toEqual([{id:runbookId,status:'draft',content:expect.stringContaining(checksum)}]);
+    await receipt.click();
+    await expect(page).toHaveURL('https://techdeck.operatoros.net/runbooks/'+runbookId,{timeout:30_000});
+    await assertHostOnlySession(page.context(),'techdeck.operatoros.net');
+    await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found','true');
+    await expect(page.getByTestId('techdeck-route-record-context')).toContainText(ready.title);
+    await page.reload();
+    await expect(page.getByTestId('techdeck-route-record-context')).toHaveAttribute('data-found','true');
+    await expect(page.getByTestId('techdeck-scriptops-guide')).toBeVisible();
+    const final=await pg.query<{count:string}>(`SELECT count(*)::text AS count FROM techdeck_documents WHERE tenant_id=$1 AND title=$2`,[identity.tenantId,ready.title]);
+    expect(final.rows[0].count).toBe('1');
   });
 
 });
