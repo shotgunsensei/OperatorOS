@@ -6,6 +6,7 @@ import type {IndustryRecord} from './useIndustryRecords';
 import ConsignmentCloseCoverage from './ConsignmentCloseCoverage';
 import ConsignmentPayoutException from './ConsignmentPayoutException';
 import ConsignmentPayoutSubset from './ConsignmentPayoutSubset';
+import ConsignmentBatchPayoutReview from './ConsignmentBatchPayoutReview';
 import ConsignmentDocumentPreview from './ConsignmentDocumentPreview';
 import {matchesPayableProof,payableSourceKinds as kinds,type PayableProof as Proof} from './consignment-payable-proof-receipt';
 import ConsignmentSettlementWitnesses,{type GoToWorksheet} from './ConsignmentSettlementWitnesses';
@@ -57,6 +58,7 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
     {!statements.length&&<p>No archived statements yet.</p>}
     {!!statements.length&&<ConsignmentCloseCoverage key={'coverage:'+tenantId} tenantId={tenantId} statements={statements}
       onInspect={id=>{setSelected(id);void check(id,0);}}/>}
+    {!!statements.length&&<ConsignmentBatchPayoutReview key={'batch-review:'+tenantId} tenantId={tenantId} statements={statements}/>}
     {!!statements.length&&<ConsignmentPayoutSubset key={'subset:'+tenantId} tenantId={tenantId} statements={statements}/>}
     {!!statements.length&&<ConsignmentPayoutException key={'exception:'+tenantId} tenantId={tenantId} statements={statements}/>}
     {!!statements.length&&<ConsignmentDocumentPreview key={'document:'+tenantId} tenantId={tenantId} statements={statements}/>}
