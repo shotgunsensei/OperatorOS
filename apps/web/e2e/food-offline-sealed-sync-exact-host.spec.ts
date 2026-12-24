@@ -238,10 +238,60 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
           throw error;
         }
       },{timeout:4_000}).toBe('recorded');
+      // Cashier's next sale crosses the physical handoff boundary. Closing
+      // the tab before confirmation must never offer fresh collection on
+      // restart, post cash automatically or admit a third sale.
+      await launcher.getByRole('combobox',{name:'Menu item'}).selectOption('tea');
+      await launcher.getByLabel('Quantity',{exact:true}).fill('2');
+      await launcher.getByRole('button',{name:'Quote test sale'}).click();
+      await expect(launcher.getByText('Total $5.00',{exact:true})).toBeVisible();
+      await launcher.getByLabel('Test cash tendered (USD)',{exact:true}).fill('10.00');
+      await launcher.getByRole('button',{name:'Prepare to collect test cash'}).click();
+      await expect(launcher.getByText('Collect test cash $10.00 and give $5.00 change.')).toBeVisible();
+      const pending=await launcher.evaluate(({scope})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.inspectOfflineRegister(scope);
+      },{scope});
+      expect(pending).toEqual({state:'handoff_pending',orderIds:[orderId],pendingOrderId:expect.any(String)});
+      const secondId=pending.pendingOrderId!;
+      const secondSale={...sale,orderId:secondId,expectedTotalCents:500,receivedCents:1000,
+        lines:[{...sale.lines[0],quantity:2}]};
+      expect(secondId).not.toBe(orderId);
+      await launcher.close();
+      launcher=await context.newPage();
+      await launcher.setViewportSize({width:390,height:844});
+      await launcher.goto(appOrigin+launcherPath);
+      await expect(launcher.locator('.status[role="status"]')).toHaveText('Offline screen verified');
+      expect(await launcher.evaluate(()=>navigator.onLine)).toBe(false);
+      await expect(launcher.getByText('Cash may already have changed hands. Do not collect it again.')).toBeVisible();
+      await expect(launcher.getByText('Original total $5.00 · tender $10.00 · change $5.00')).toBeVisible();
+      await expect(launcher.getByRole('button',{name:'Prepare to collect test cash'})).toHaveCount(0);
+      await expect(launcher.getByRole('button',{name:'Sync test cash now'})).toHaveCount(0);
+      await expect(launcher.evaluate(({scope,secondSale})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.beginOfflineRegisterHandoff(scope,{...secondSale,orderId:crypto.randomUUID()});
+      },{scope,secondSale})).rejects.toThrow('HANDOFF_PENDING');
+      await expect(launcher.evaluate(({scope,orderId})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.syncOfflineRegister(scope,[orderId]);
+      },{scope,orderId})).rejects.toThrow('HANDOFF_PENDING');
+      expect((await pg.query('SELECT id FROM food_register_orders WHERE tenant_id=$1 AND drawer_id=$2',[scope.tenant,drawer])).rowCount).toBe(0);
+      // The attended confirmation records the original marker exactly once.
+      await launcher.getByRole('button',{name:'Confirm original test cash was received'}).click();
+      await expect(launcher.getByText('Saved on this device: 2 · Not sent to kitchen.')).toBeVisible();
+      expect(await launcher.evaluate(({scope,secondSale})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.recordReceivedOfflineCash(scope,secondSale);
+      },{scope,secondSale})).toEqual({sequence:2,replayed:true});
+      expect(await launcher.evaluate(({scope})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.inspectOfflineRegister(scope);
+      },{scope})).toEqual({state:'active',orderIds:[orderId,secondId]});
+      expect((await pg.query('SELECT id FROM food_register_orders WHERE tenant_id=$1 AND drawer_id=$2',[scope.tenant,drawer])).rowCount).toBe(0);
       await context.setOffline(false);
 
       const requests:string[]=[];
-      let committed:{sales:Array<{receiptId:string;changeCents:number}>}|undefined;
+      let committed:{sales:Array<{orderId:string;receiptId:string;appliedCents:number;changeCents:number}>}|undefined;
       await launcher.route(appOrigin+path+'/offline/cash',async route=>{
         requests.push(route.request().postData()??'');
         if(requests.length>1)return route.continue();
@@ -255,7 +305,8 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
       });
       await launcher.getByRole('button',{name:'Sync test cash now'}).click();
       await expect(launcher.getByRole('alert')).toContainText('Could not confirm the last action');
-      expect(committed?.sales[0]).toMatchObject({changeCents:50,receiptId:expect.any(String)});
+      expect(committed?.sales).toEqual([{orderId,appliedCents:250,changeCents:50,receiptId:expect.any(String)},{orderId:secondId,appliedCents:500,changeCents:500,receiptId:expect.any(String)}]);
+      expect(committed!.sales[0].receiptId).not.toBe(committed!.sales[1].receiptId);
       const release=()=>launcher.evaluate(({scope})=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.releaseSettledOfflineSelection(scope);
@@ -265,6 +316,7 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
       await expect(launcher.getByText(/This batch is sealed/)).toBeVisible();
       await launcher.getByRole('button',{name:'Retry original test cash sync'}).click();
       await expect(launcher.getByText('Receipt '+committed!.sales[0].receiptId,{exact:false})).toBeVisible();
+      await expect(launcher.getByText('Receipt '+committed!.sales[1].receiptId,{exact:false})).toBeVisible();
       await launcher.reload();
       await expect(launcher.getByText('Test cash synced. Routed tickets still need review in Kitchen before prep.')).toBeVisible();
       const done=launcher.getByRole('button',{name:'Done with this test drawer'});
@@ -277,6 +329,20 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
         (SELECT count(*)::int FROM food_register_kitchen_tickets WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane='cold') AS prep`,
       [actor.tenant_id,drawer,orderId]);
       expect(proof.rows).toEqual([{cash:1,prep:1}]);
+      const secondProof=await pg.query(`SELECT
+        (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3) AS cash,
+        (SELECT count(*)::int FROM food_register_kitchen_tickets WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane='cold') AS prep`,
+      [actor.tenant_id,drawer,secondId]);
+      expect(secondProof.rows).toEqual([{cash:1,prep:1}]);
+      const total=await pg.query(`SELECT count(*)::int n FROM food_register_cash_postings WHERE tenant_id=$1 AND drawer_id=$2`,[scope.tenant,drawer]);
+      expect(total.rows).toEqual([{n:2}]);
+      const close=await put(path+'/close',{countedCents:1750});
+      expect(close).toMatchObject({status:201,body:{drawerId:drawer,openingFloatCents:1000,appliedCashCents:750,expectedCents:1750,countedCents:1750,varianceCents:0}});
+      const replay=await put(path+'/close',{countedCents:1750});
+      expect(replay).toMatchObject({status:200,body:close.body});
+      const discrepancy=await put(path+'/close',{countedCents:1800});
+      expect(discrepancy.status).toBe(409);
+      expect((await pg.query('SELECT drawer_id FROM food_register_closes WHERE tenant_id=$1 AND drawer_id=$2',[scope.tenant,drawer])).rowCount).toBe(1);
     }finally{await context.setOffline(false); await launcher.close(); await pg.end();}
   });
 });
