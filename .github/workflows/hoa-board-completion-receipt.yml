@@ -1,7 +1,7 @@
 name: HOA exact board completion receipt signed proof
 on:
   push:
-    branches: [stage/operatoros-hoa-board-completion-receipt]
+    branches: [stage/operatoros-hoa-board-exact-completion-receipt]
 permissions:
   contents: read
 jobs:

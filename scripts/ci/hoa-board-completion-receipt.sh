@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
-   ${PARITY_DATABASE_IS_DISPOSABLE:-} == 1 && ${GITHUB_REF:-} == refs/heads/stage/operatoros-hoa-board-completion-receipt &&
+   ${PARITY_DATABASE_IS_DISPOSABLE:-} == 1 && ${GITHUB_REF:-} == refs/heads/stage/operatoros-hoa-board-exact-completion-receipt &&
    ${RUNNER_TEMP:-} == /* && ${RUNNER_TEMP:-} != / ]] || exit 1
 [[ ${PLAYWRIGHT_BROWSERS_PATH:-} == "${RUNNER_TEMP%/}/operatoros-hoa-board-completion-receipt-browsers" ]] || exit 1
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
