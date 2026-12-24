@@ -65,13 +65,21 @@ export function restAuthHeader(cfg: Pick<TelephonyConfig, 'accountSid' | 'authTo
   return `Basic ${Buffer.from(`${username}:${cfg.authToken}`).toString('base64')}`;
 }
 
-function readEnvConfig(): TelephonyConfig | null {
+export type TelephonyRestCredentials = Pick<TelephonyConfig, 'accountSid' | 'authToken' | 'apiKeySid' | 'source'>;
+
+function readEnvRestCredentials(): TelephonyRestCredentials | null {
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
   const authToken = process.env.TWILIO_AUTH_TOKEN;
+  if (!accountSid || !authToken) return null;
+  return { accountSid, authToken, source: 'env' };
+}
+
+function readEnvConfig(): TelephonyConfig | null {
+  const credentials = readEnvRestCredentials();
   const fromNumber = process.env.TWILIO_FROM_NUMBER;
   const publicBaseUrl = process.env.TWILIO_PUBLIC_BASE_URL || process.env.APP_URL;
-  if (!accountSid || !authToken || !fromNumber || !publicBaseUrl) return null;
-  return { accountSid, authToken, fromNumber, publicBaseUrl, source: 'env' };
+  if (!credentials || !fromNumber || !publicBaseUrl) return null;
+  return { ...credentials, fromNumber, publicBaseUrl };
 }
 
 /**
@@ -85,7 +93,9 @@ function readEnvConfig(): TelephonyConfig | null {
  * historically (e.g. `account_sid` vs `accountSid`, `phone_number` vs
  * `from_number`).
  */
-async function readConnectorConfig(): Promise<TelephonyConfig | null> {
+async function readConnectorConfig(requireVoice: true): Promise<TelephonyConfig | null>;
+async function readConnectorConfig(requireVoice: false): Promise<TelephonyRestCredentials | null>;
+async function readConnectorConfig(requireVoice: boolean): Promise<TelephonyConfig | TelephonyRestCredentials | null> {
   // Tests always exercise the env-var path with synthetic credentials;
   // the workspace's live connector must not shadow them.
   if (process.env.NODE_ENV === 'test') return null;
@@ -100,7 +110,7 @@ async function readConnectorConfig(): Promise<TelephonyConfig | null> {
       : null;
   if (!hostname || !token) return null;
   const publicBaseUrl = process.env.TWILIO_PUBLIC_BASE_URL || process.env.APP_URL;
-  if (!publicBaseUrl) return null;
+  if (requireVoice && !publicBaseUrl) return null;
 
   try {
     // Note: the `connector_names` query filter has been observed to return
@@ -130,27 +140,23 @@ async function readConnectorConfig(): Promise<TelephonyConfig | null> {
 
     const accountSid = pick('account_sid', 'accountSid', 'sid');
     const fromNumber = pick('phone_number', 'phoneNumber', 'from_number', 'fromNumber', 'from');
-    if (!accountSid || !fromNumber) return null;
+    if (!accountSid || (requireVoice && !fromNumber)) return null;
+    const withVoice = (credentials: TelephonyRestCredentials) => requireVoice
+      ? { ...credentials, fromNumber: fromNumber!, publicBaseUrl: publicBaseUrl! }
+      : credentials;
 
     // The connector serves a Twilio API key pair (`api_key` SK… +
     // `api_key_secret`) rather than the account's primary auth token.
     const apiKeySid = pick('api_key', 'apiKey', 'api_key_sid', 'apiKeySid');
     const apiKeySecret = pick('api_key_secret', 'apiKeySecret', 'secret');
     if (apiKeySid && apiKeySecret) {
-      return {
-        accountSid,
-        authToken: apiKeySecret,
-        apiKeySid,
-        fromNumber,
-        publicBaseUrl,
-        source: 'connector',
-      };
+      return withVoice({ accountSid, authToken: apiKeySecret, apiKeySid, source: 'connector' });
     }
 
     // Fallback for older connector schemas that served the auth token.
     const authToken = pick('auth_token', 'authToken', 'token');
     if (!authToken) return null;
-    return { accountSid, authToken, fromNumber, publicBaseUrl, source: 'connector' };
+    return withVoice({ accountSid, authToken, source: 'connector' });
   } catch {
     return null;
   }
@@ -162,6 +168,7 @@ async function readConnectorConfig(): Promise<TelephonyConfig | null> {
 // the auth token takes effect quickly.
 const CACHE_TTL_MS = 60_000;
 let cached: { at: number; value: TelephonyConfig | null } | null = null;
+let cachedRest: { at: number; value: TelephonyRestCredentials | null } | null = null;
 
 export async function resolveTelephonyConfig(): Promise<TelephonyConfig | null> {
   // The production-artifact browser harness must never resolve an inherited
@@ -170,15 +177,34 @@ export async function resolveTelephonyConfig(): Promise<TelephonyConfig | null> 
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
   // Prefer the connector when present — it represents an explicit admin
   // choice via the Replit integration UI and survives credential rotation.
-  const fromConnector = await readConnectorConfig();
+  const fromConnector = await readConnectorConfig(true);
   const value = fromConnector ?? readEnvConfig();
   cached = { at: Date.now(), value };
   return value;
 }
 
+/**
+ * Inventory and Verify need REST authority, not an already-owned sender or
+ * callback URL. Preserve the exact configured voice account when present;
+ * only relax the unrelated voice fields when no full configuration exists.
+ * This resolver never changes provider resources or asserts provider health.
+ */
+export async function resolveTelephonyRestCredentials(): Promise<TelephonyRestCredentials | null> {
+  if (isOperatorOSProductionArtifactTestEnvironment()) return null;
+  if (cachedRest && Date.now() - cachedRest.at < CACHE_TTL_MS) return cachedRest.value;
+  const voice = await resolveTelephonyConfig();
+  const config = voice ?? await readConnectorConfig(false) ?? readEnvRestCredentials();
+  const value = config ? {
+    accountSid: config.accountSid, authToken: config.authToken, source: config.source,
+    ...(config.apiKeySid ? { apiKeySid: config.apiKeySid } : {}),
+  } : null;
+  cachedRest = { at: Date.now(), value };
+  return value;
+}
+
 /** Drop the cached resolution. Useful in tests and after admin actions. */
 export function clearTelephonyCache(): void {
-  cached = null;
+  cached = null; cachedRest = null;
 }
 
 export async function isTelephonyConfigured(): Promise<boolean> {
@@ -469,32 +495,41 @@ function verifyServiceSid(): string | null {
   return sid && /^VA[A-Za-z0-9]{20,62}$/.test(sid) ? sid : null;
 }
 
-function twilioClient(cfg: TelephonyConfig) {
+function twilioClient(cfg: TelephonyRestCredentials) {
   return twilio(cfg.apiKeySid ?? cfg.accountSid, cfg.authToken, { accountSid: cfg.accountSid });
+}
+
+/** Only credential/permission rejection is classified as unavailable; never expose provider details. */
+export function twilioVerificationFailure(error: unknown, action: 'start' | 'check'): TwilioVerificationResult {
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : null;
+  if (status === 401 || status === 403) {
+    return { ok: false, status: 'provider_unavailable', reasonCode: 'TWILIO_VERIFY_AUTH_REQUIRED' };
+  }
+  return { ok: false, status: 'failed', reasonCode: action === 'start' ? 'TWILIO_VERIFY_DISPATCH_FAILED' : 'TWILIO_VERIFY_CHECK_FAILED' };
 }
 
 /** Send an SMS possession challenge to a previously registered destination. */
 export async function startTwilioVerification(destinationE164: string): Promise<TwilioVerificationResult> {
-  const [cfg, serviceSid] = await Promise.all([resolveTelephonyConfig(), Promise.resolve(verifyServiceSid())]);
+  const [cfg, serviceSid] = await Promise.all([resolveTelephonyRestCredentials(), Promise.resolve(verifyServiceSid())]);
   if (!cfg || !serviceSid) return { ok: false, status: 'provider_unavailable', reasonCode: 'TWILIO_VERIFY_NOT_CONFIGURED' };
   try {
     const result = await twilioClient(cfg).verify.v2.services(serviceSid).verifications.create({ to: destinationE164, channel: 'sms' });
     return { ok: result.status === 'pending', status: result.status === 'pending' ? 'pending' : 'failed', providerReference: result.sid, reasonCode: result.status === 'pending' ? undefined : 'TWILIO_VERIFY_NOT_PENDING' };
-  } catch {
-    return { ok: false, status: 'failed', reasonCode: 'TWILIO_VERIFY_DISPATCH_FAILED' };
+  } catch (error) {
+    return twilioVerificationFailure(error, 'start');
   }
 }
 
 /** Check a Twilio Verify challenge without retaining the submitted code. */
 export async function checkTwilioVerification(destinationE164: string, code: string): Promise<TwilioVerificationResult> {
-  const [cfg, serviceSid] = await Promise.all([resolveTelephonyConfig(), Promise.resolve(verifyServiceSid())]);
+  const [cfg, serviceSid] = await Promise.all([resolveTelephonyRestCredentials(), Promise.resolve(verifyServiceSid())]);
   if (!cfg || !serviceSid) return { ok: false, status: 'provider_unavailable', reasonCode: 'TWILIO_VERIFY_NOT_CONFIGURED' };
   if (!/^\d{4,10}$/.test(code)) return { ok: false, status: 'failed', reasonCode: 'TWILIO_VERIFY_CODE_INVALID' };
   try {
     const result = await twilioClient(cfg).verify.v2.services(serviceSid).verificationChecks.create({ to: destinationE164, code });
     return { ok: result.status === 'approved', status: result.status === 'approved' ? 'approved' : 'failed', providerReference: result.sid, reasonCode: result.status === 'approved' ? undefined : 'TWILIO_VERIFY_CHALLENGE_FAILED' };
-  } catch {
-    return { ok: false, status: 'failed', reasonCode: 'TWILIO_VERIFY_CHECK_FAILED' };
+  } catch (error) {
+    return twilioVerificationFailure(error, 'check');
   }
 }
 

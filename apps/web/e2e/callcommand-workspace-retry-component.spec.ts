@@ -69,9 +69,13 @@ test('unavailable commercial workspace can recover read-only without reporting f
   const check=page.getByRole('button',{name:'Check connections',exact:true});
   const refresh=page.getByRole('button',{name:'Refresh',exact:true});
   await expect(check).toBeEnabled();
+  const provider=page.getByTestId('banner-callcommand-provider');
+  await expect(provider).toContainText('Twilio voice credentials configured; connection not verified');
+  await expect(provider).not.toContainText('Saved number and routing checks passed');
   mode='malformed-product';await refresh.click();
   await expect(check).toBeDisabled();
   await expect(retry).toBeVisible();
+  await expect(provider).toContainText('Twilio voice setup not confirmed');
   await expect(page.getByText('CallCommand setup and health status were refreshed.',{exact:false})).toHaveCount(0);
   mode='admin';await retry.click();
   await expect(check).toBeEnabled();

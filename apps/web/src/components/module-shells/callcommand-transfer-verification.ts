@@ -16,6 +16,8 @@ export function transferVerificationResult(value:unknown,action:'start'|'check',
 }
 export function transferVerificationError(value:unknown):{message:string;clearCode:boolean} {
   const p=value as Payload|null;
+  if(p?.code==='TWILIO_VERIFY_AUTH_REQUIRED')
+    return {message:'Twilio rejected the verification credentials or permissions. No SMS delivery or code approval is confirmed. Ask OperatorOS support to review the Verify service connection before trying again.',clearCode:false};
   if(p?.code==='TWILIO_VERIFY_NOT_CONFIGURED'||p?.status===503)
     return {message:'Twilio Verify is not available. Support needs to check the verification service and credentials before a text can be requested.',clearCode:false};
   if(['CALLCOMMAND_TRANSFER_VERIFICATION_EXPIRED','CALLCOMMAND_TRANSFER_VERIFICATION_NOT_PENDING','CALLCOMMAND_TRANSFER_VERIFICATION_DESTINATION_CHANGED'].includes(p?.code??''))

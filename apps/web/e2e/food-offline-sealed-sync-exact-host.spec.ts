@@ -160,8 +160,15 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
       },{scope,sale})).rejects.toThrow('OFFLINE_ENROLLMENT_UNCONFIRMED');
       await launcher.close();
       launcher=await context.newPage();
-      await launcher.goto(appOrigin+launcherPath);
+      await launcher.goto(appOrigin+'/app/apps/food-truck-ops');
+      await launcher.getByRole('button',{name:'Open register'}).click();
+      await expect(launcher.getByRole('button',{name:'Open offline test drawer'})).toHaveCount(0);
+      await expect(launcher.getByText(/An offline test drawer is already pending/)).toBeVisible();
+      const recovery=launcher.getByRole('button',{name:'Resume original offline test drawer'});
+      await recovery.click();
+      await expect(launcher).toHaveURL(appOrigin+launcherPath);
       await expect(launcher.locator('.status[role="status"]')).toHaveText('Offline screen verified');
+      await expect(launcher.getByRole('button',{name:'Prepare test drawer',exact:true})).toHaveCount(0);
       expect(await selected()).toEqual({...scope,grantId,menu,station:stationId,state:'linking'});
       await launcher.route(enrollPath,route=>{
         enrollmentAttempts.push(route.request().postData()??'');
