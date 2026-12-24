@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {PetWaiverRelease} from './PetOwnerWaiver';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -133,6 +134,7 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
         <details><summary>Private intake record</summary><p>{row.data.contactName} · {row.data.contactPhone}</p><p>{row.data.privateNote}</p>
           {row.status==='acknowledged'&&<p>{row.data.acknowledger} · {row.data.ackSource==='in_person'?'In person':'Written record'} · {row.data.ackReference} · {row.data.ackAt}</p>}
         </details>
+        {canWrite&&household&&<PetWaiverRelease key={row.id+':'+row.version+':'+waiver.id} household={household} intake={row} waiver={waiver} ready={ready&&!store.refreshRequired}/>}
         {canWrite&&row.status==='pending'&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={()=>{
           if(window.confirm('Void this pending intake? The original record will be retained.'))
             void store.update(row,{status:'voided'}).catch(()=>{});
