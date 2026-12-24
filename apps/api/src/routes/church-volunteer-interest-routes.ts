@@ -2,7 +2,7 @@ import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import { and,desc,eq,isNull,inArray,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { activityFeed,moduleWorkflowItems as items } from '../schema.js';
+import { moduleWorkflowItems as items } from '../schema.js';
 import { authenticate } from '../lib/auth.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,resolveTenantContext,type TenantContext } from '../lib/tenant-auth.js';
 import { resolveTenantModuleAccess,tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
@@ -117,10 +117,7 @@ async function managerProjection(tx:Tx,a:Actor,row:Row,at:number){
  const p=await projection(tx,a.tenantId,row,d,at);
  return {...p,accountId:row.createdByUserId,linked:linked?{linkId:linked.linkId,linkVersion:linked.linkVersion,rosterId:linked.rosterId,rosterVersion:linked.rosterVersion,rosterName:linked.rosterName}:null,canAccept:p.state==='pending'&&!!linked,decidedByMe:d.decisionActor===a.userId};
 }
-async function audit(tx:Tx,a:Actor,rowId:string,event:string){
- await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:event,entityType:kind,entityId:rowId,metadata:{moduleSlug:slug}});
-}
-export function registerChurchVolunteerInterestRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
+// The private row retains the exact submitting account, consent edition,\n// decision actor/time and withdrawal time. Do not emit a shared activity event\n// that could disclose a person's religious/volunteer association to a general feed.\nexport function registerChurchVolunteerInterestRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
  const cache=async(_:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
  const self={onRequest:cache,preHandler:[authenticate],bodyLimit:4096};
  const admin={onRequest:cache,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
@@ -171,7 +168,6 @@ export function registerChurchVolunteerInterestRoutes(app:FastifyInstance,hasMan
     if(history.length>=50||history.some(x=>!x.d.withdrawnAt&&Date.parse(x.d.expiresAt)>at&&['pending','accepted'].includes(x.row.status)))throw changed();
     const [row]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:kind,title:'Private adult volunteer interest',
      status:'pending',createdByUserId:a.userId,data:{...input,membershipId:m.id,submittedAt:new Date(at).toISOString(),expiresAt:new Date(at+duration).toISOString()}}).returning();
-    await audit(tx,a,row.id,'church_adult_volunteer_interest_submitted');
     return {created:true,request:await projection(tx,a.tenantId,row,parse(row),at)};
    });
    return reply.code(result.created?201:200).send({tenantId:a.tenantId,accountId:a.userId,request:result.request});
@@ -187,7 +183,6 @@ export function registerChurchVolunteerInterestRoutes(app:FastifyInstance,hasMan
     if(row.status==='withdrawn'&&row.version===input.expectedVersion+1)return {tenantId:a.tenantId,accountId:a.userId,request:await projection(tx,a.tenantId,row,d,at)};
     if(d.withdrawnAt||row.version!==input.expectedVersion||Date.parse(d.expiresAt)<=at)throw changed();
     const [saved]=await tx.update(items).set({status:'withdrawn',version:row.version+1,updatedAt:new Date(at),data:{...d,withdrawnAt:new Date(at).toISOString()}}).where(eq(items.id,row.id)).returning();
-    await audit(tx,a,row.id,'church_adult_volunteer_interest_withdrawn');
     return {tenantId:a.tenantId,accountId:a.userId,request:await projection(tx,a.tenantId,saved,parse(saved),at)};
    });
   }catch(e){return fail(reply,e);}
@@ -220,7 +215,6 @@ export function registerChurchVolunteerInterestRoutes(app:FastifyInstance,hasMan
     if(row.version!==input.expectedVersion||row.status!=='pending'||input.action==='accept'&&!review.canAccept)throw changed();
     const recorded={decisionAction:input.action,decisionActor:a.userId,decisionAt:new Date(at).toISOString(),...(input.action==='accept'?input.evidence:{})};
     const [saved]=await tx.update(items).set({status:input.action==='accept'?'accepted':'declined',version:row.version+1,updatedAt:new Date(at),data:{...d,...recorded}}).where(eq(items.id,row.id)).returning();
-    await audit(tx,a,row.id,input.action==='accept'?'church_adult_volunteer_interest_accepted':'church_adult_volunteer_interest_declined');
     return {tenantId:a.tenantId,accountId:a.userId,request:await managerProjection(tx,a,saved,at)};
    });
   }catch(e){return fail(reply,e);}
