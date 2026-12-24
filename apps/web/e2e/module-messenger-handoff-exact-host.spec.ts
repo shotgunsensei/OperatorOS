@@ -33,9 +33,29 @@ async function exactModule(page: Page, url: string, moduleSlug: string, actor: P
     const challenge = new URL(page.url());
     expect(challenge.searchParams.get('next')).toBe(url);
     expect(challenge.searchParams.get('code_challenge_method')).toBe('S256');
-    await page.getByTestId('input-email').fill(actor.email);
-    await page.getByTestId('input-password').fill(actor.password);
-    await Promise.all([page.waitForURL(url, { timeout: 30_000 }), page.getByTestId('button-login').click()]);
+    // Auth may already have a reusable session and redirect while its URL
+    // is briefly observable. Wait for an actual form OR the exact workspace.
+    const email = page.getByTestId('input-email');
+    const state = await Promise.race([
+      page.waitForURL(url, { timeout: 12_000 }).then(() => 'workspace' as const),
+      email.waitFor({ state: 'visible', timeout: 12_000 }).then(() => 'form' as const),
+    ]);
+    if (state === 'form' && new URL(page.url()).origin === loginHost) {
+      try {
+        await email.fill(actor.email, { timeout: 3_000 });
+        await page.getByTestId('input-password').fill(actor.password, { timeout: 3_000 });
+        await Promise.all([
+          page.waitForURL(url, { timeout: 20_000 }),
+          page.getByTestId('button-login').click({ timeout: 3_000 }),
+        ]);
+      } catch (error) {
+        // A known race can remove the form before a fill/click completes.
+        // Only the exact resulting module URL is a valid recovery; otherwise
+        // report the original failure rather than retrying credentials.
+        try { await page.waitForURL(url, { timeout: 5_000 }); }
+        catch { throw error; }
+      }
+    }
   }
   await expect(page).toHaveURL(url, { timeout: 30_000 });
   await expect(page.getByTestId(moduleSlug + '-module-shell')).toBeVisible();
@@ -84,7 +104,9 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
   const teammateContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const neighborContext = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 },
     extraHTTPHeaders: { 'x-forwarded-for': '10.91.70.23' } });
+  let bodyFailed = false;
   try {
+    page.setDefaultTimeout(8_000);
     await page.context().setExtraHTTPHeaders({ 'x-forwarded-for': '10.91.70.21' });
     const owner = await establishParitySession(page.request);
     const teammate = await establishParitySession(teammateContext.request);
@@ -146,6 +168,7 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
     // Independent real neighbor session on both exact module hosts cannot
     // read the known conversation ID or impersonate the original tenant.
     const other = await neighborContext.newPage();
+    other.setDefaultTimeout(8_000);
     await signIn(other, neighbor);
     for (const [host, moduleSlug, route] of [[TRADE, 'tradeflowkit', '/customers'], [TECH, 'techdeck', '/clients']]) {
       await exactModule(other, host + route, moduleSlug, neighbor);
@@ -167,9 +190,13 @@ test('TradeFlowKit and TechDeck signed Messages preserve exact work context and 
     expect(records.rows).toEqual([{ tenant_id: owner.tenantId, id: conversationId }]);
     const messages = await pg.query('select count(*)::int as count from tenant_messenger_messages where tenant_id=any($1)', [[owner.tenantId, neighbor.tenantId]]);
     expect(messages.rows[0].count).toBe(0);
+  } catch (error) {
+    bodyFailed = true;
+    throw error;
   } finally {
-    await neighborContext.close();
-    await teammateContext.close();
-    await pg.end();
+    // Do not overwrite evidence from the actual failed assertion with a
+    // secondary browser-context disposal error after a test timeout.
+    const cleanup = await Promise.allSettled([neighborContext.close(), teammateContext.close(), pg.end()]);
+    if (!bodyFailed) for (const outcome of cleanup) if (outcome.status === 'rejected') throw outcome.reason;
   }
 });
