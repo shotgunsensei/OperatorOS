@@ -1,5 +1,5 @@
 import { expect, test as base } from '@playwright/test';
-import { randomUUID } from 'node:crypto';
+import { createHash,randomBytes,randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import { Client } from 'pg';
@@ -37,7 +37,8 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
   const tenant=process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
   if(!tenant)throw new Error('Run through the disposable exact-host harness to allocate a selected pickup-pilot tenant');
   expect(tenant).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
-  test.setTimeout(110_000);
+  const customerPilot=process.env.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED==='1';
+  test.setTimeout(customerPilot?185_000:110_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops';
   const allowed=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
@@ -71,6 +72,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
   }finally{await pg.end();}
   const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900},extraHTTPHeaders:{'x-forwarded-for':expoIp}});
   const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':counterIp}});
+  let guestContext:typeof expo|null=null,neighborContext:typeof expo|null=null;
   try{
     type Context=typeof expo;
     const login=async(context:Context,email:string)=>{
@@ -148,6 +150,119 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     const code=firstCode!;
     expect(code).toMatch(/^[2-9A-HJKMNP-Z]{6}$/);
     await expect(paidPickup.getByRole('status')).toContainText(code);
+
+    const sharing=counterPage.getByRole('region',{name:'Private customer pickup status'});
+    let guestPage:typeof expoPage|null=null,customerToken='';
+    const customerPath=pickup+'/receipts/'+receipt+'/customer-status';
+    const publicCheck=async(token:string,page=guestPage!)=>{
+      const result=await page.evaluate(async token=>{
+        const response=await fetch('/api/public/food-pickup/status',{method:'POST',credentials:'omit',cache:'no-store',
+          referrerPolicy:'no-referrer',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+        return {status:response.status,headers:response.headers.get('cache-control'),body:await response.json()};
+      },token);
+      expect(result.headers).toContain('no-store');return result;
+    };
+    const expectUnavailable=async(token:string)=>{
+      const denied=await publicCheck(token);expect(denied.status).toBe(404);
+      expect(denied.body).toEqual({error:'Pickup status unavailable. Please check with staff.'});
+    };
+    const tokenParts=(token:string)=>{const [grantId,secret]=token.split('.');return {grantId,secret,tokenHash:createHash('sha256').update(secret).digest('hex')};};
+    if(!customerPilot)await expect(sharing).toHaveCount(0);
+    else{
+      await expect(sharing).toBeVisible();
+      await sharing.getByRole('button',{name:'Check sharing access'}).click();
+      await expect(sharing.getByRole('button',{name:'Issue private status link'})).toBeVisible();
+      let issueBody:{grantId:string;tokenHash:string}|undefined;
+      let issueWrites=0;
+      await counterPage.route(appOrigin+customerPath+'/issue',async route=>{
+        try{
+          issueWrites++;issueBody=route.request().postDataJSON();
+          expect(Object.keys(issueBody!).sort()).toEqual(['grantId','tokenHash']);
+          expect(issueBody!.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+          const stored=await send(counterPage,customerPath+'/issue','POST',201,issueBody);
+          expect(stored).toMatchObject({grantId:issueBody!.grantId,state:'issued'});
+        }finally{await route.abort();}
+      },{times:1});
+      await sharing.getByRole('button',{name:'Issue private status link'}).click();
+      await expect(sharing.getByRole('alert')).toContainText('Original sharing request unconfirmed');
+      await expect(sharing.getByLabel('Private status link')).toHaveCount(0);
+      const lateIssuance:string[]=[];
+      const observeIssue=(request:import('@playwright/test').Request)=>{if(request.method()==='POST'&&new URL(request.url()).pathname===customerPath+'/issue')lateIssuance.push(request.postData()??'');};
+      counterPage.on('request',observeIssue);
+      await sharing.getByRole('button',{name:'Check original sharing request'}).click();
+      const privateLink=sharing.getByLabel('Private status link');
+      await expect(privateLink).toBeVisible();
+      const link=await privateLink.inputValue(),firstToken=new URL(link).hash.slice(1),first=tokenParts(firstToken);
+      expect(new URL(link).origin+new URL(link).pathname).toBe(rootUrl+'/pickup-status');
+      expect({grantId:first.grantId,tokenHash:first.tokenHash}).toEqual(issueBody);
+      expect(issueWrites).toBe(1);expect(lateIssuance).toEqual([]);
+      counterPage.off('request',observeIssue);
+      expect(await counterPage.evaluate(token=>[...Array(localStorage.length).keys()].every(i=>!String(localStorage.getItem(localStorage.key(i)!)).includes(token))
+        &&[...Array(sessionStorage.length).keys()].every(i=>!String(sessionStorage.getItem(sessionStorage.key(i)!)).includes(token)),firstToken)).toBe(true);
+      const inspect=new Client({connectionString:database.url});await inspect.connect();
+      try{
+        const rows=await inspect.query('SELECT id,created_by_user_id,status,version,data AS d FROM module_workflow_items WHERE tenant_id=$1 AND item_type=$2',[tenant,'private_food_customer_status_grant_v1']);
+        expect(rows.rows).toHaveLength(1);
+        expect(rows.rows[0]).toMatchObject({id:first.grantId,created_by_user_id:cashierId,status:'active',version:1,
+          d:{stationId:station,drawerId:drawer,receiptId:receipt,orderId:paid,code,tokenHash:first.tokenHash}});
+        expect(JSON.stringify(rows.rows)).not.toContain(first.secret);
+      }finally{await inspect.end();}
+      // The generic industry API does not read or hand out the private kind.
+      expect((await local(expoPage,'/api/modules/food-truck-ops/industry-operations','GET')).body).not.toContain(first.tokenHash);
+      expect((await local(counterPage,customerPath+'/issue','POST',{grantId:randomUUID(),tokenHash:randomBytes(32).toString('hex')})).status).toBe(409);
+      expect((await local(counterPage,customerPath+'/issue','POST',{grantId:first.grantId,tokenHash:randomBytes(32).toString('hex')})).status).toBe(409);
+      expect((await local(counterPage,pickup+'/receipts/'+held+'/customer-status/verify','POST',issueBody!)).status).toBe(404);
+      const neighborEmail='food-unassigned-'+randomUUID()+'@example.test';
+      const registered=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
+        'x-forwarded-proto':'https','x-forwarded-for':'10.78.231.14'},data:{email:neighborEmail,password,name:'Synthetic unassigned staff'}});
+      expect(registered.status(),await registered.text()).toBe(202);
+      const neighborDb=new Client({connectionString:database.url});await neighborDb.connect();
+      try{
+        const actor=(await neighborDb.query('SELECT id FROM users WHERE email=$1',[neighborEmail])).rows[0].id;
+        await neighborDb.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'member')",[tenant,actor]);
+        await neighborDb.query('UPDATE users SET current_tenant_id=$1 WHERE id=$2',[tenant,actor]);
+        await neighborDb.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops'",[tenant,actor]);
+      }finally{await neighborDb.end();}
+      neighborContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},extraHTTPHeaders:{'x-forwarded-for':'10.78.231.14'}});
+      const neighbor=await login(neighborContext,neighborEmail);
+      expect((await local(neighbor,customerPath,'GET')).status).toBe(404);
+      expect((await local(neighbor,customerPath+'/issue','POST',{grantId:randomUUID(),tokenHash:randomBytes(32).toString('hex')})).status).toBe(404);
+      expect((await local(neighbor,customerPath+'/revoke','POST',{grantId:first.grantId})).status).toBe(404);
+      const wrongTenant=await counterPage.evaluate(async({path,tenant})=>{
+        const r=await fetch(path,{headers:{'X-Tenant-Id':tenant},credentials:'same-origin'});return r.status;
+      },{path:customerPath,tenant:randomUUID()});expect(wrongTenant).toBe(404);
+      guestContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},extraHTTPHeaders:{'x-forwarded-for':'10.78.231.15'}});
+      await guestContext.route('**/*',route=>new URL(route.request().url()).origin===rootUrl?route.continue():route.abort());
+      guestPage=await guestContext.newPage();
+      const network:string[]=[];guestPage.on('request',req=>network.push(req.url()));
+      await guestPage.goto(link);
+      await expect(guestPage).toHaveURL(rootUrl+'/pickup-status');
+      await expect(guestPage.getByLabel('Private access code')).toHaveValue(firstToken);
+      await guestPage.getByRole('button',{name:'Check pickup status'}).click();
+      await expect(guestPage.getByRole('status')).toHaveText('Not ready yet. Check again in a moment.');
+      expect((await guestContext.cookies(rootUrl)).some(c=>c.name==='operatoros_session')).toBe(false);
+      expect(network.some(url=>url.includes(first.secret)||url.includes('/login'))).toBe(false);
+      expect(await guestPage.evaluate(secret=>[...Array(localStorage.length).keys()].every(i=>!String(localStorage.getItem(localStorage.key(i)!)).includes(secret))
+        &&[...Array(sessionStorage.length).keys()].every(i=>!String(sessionStorage.getItem(sessionStorage.key(i)!)).includes(secret)),first.secret)).toBe(true);
+      await expectUnavailable(first.grantId+'.'+randomBytes(32).toString('hex'));await expectUnavailable(randomUUID()+'.'+first.secret);await expectUnavailable(code);
+      const revoked=await send(expoPage,customerPath+'/revoke','POST',200,{grantId:first.grantId});
+      expect(revoked).toMatchObject({grantId:first.grantId,state:'revoked'});
+      expect(await send(expoPage,customerPath+'/verify-revoked','POST',200,{grantId:first.grantId})).toEqual(revoked);
+      await expectUnavailable(firstToken);
+      // Issue a successor on the same receipt with the cashier's deliberate UI.
+      await counterPage.bringToFront();
+      await sharing.getByRole('button',{name:'Check sharing access'}).click();
+      await sharing.getByRole('button',{name:'Issue private status link'}).click();
+      await expect(privateLink).toBeVisible();
+      customerToken=new URL(await privateLink.inputValue()).hash.slice(1);
+      expect(customerToken).not.toBe(firstToken);
+      expect((await publicCheck(customerToken)).body).toEqual({state:'preparing'});
+      await expectUnavailable(firstToken);
+      // No signed workspace or order metadata leaked to the customer page.
+      for(const privateValue of [receipt,paid,held,cashierEmail,managerEmail,'Synthetic private order note','Synthetic hot bowl'])
+        await expect(guestPage.locator('body')).not.toContainText(privateValue);
+      expect(await guestPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    }
     const notice=desk.getByRole('status');
     const popupPromise=counter.waitForEvent('page');
     await desk.getByRole('button',{name:'Open staff-operated display'}).click();
@@ -255,11 +370,13 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     }finally{await prep.close();}
     await assertBoard([]);
     await ready('cold');await assertBoard([code]);
+    if(customerPilot)expect((await publicCheck(customerToken)).body).toEqual({state:'ready'});
     const cold=await focusLane('cold');
     await cold.getByRole('button',{name:'Ready tickets'}).click();
     await cold.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Recall to prep'}).click();
     await expect(cold.getByText('Ticket returned to active prep.')).toBeVisible();
     await assertBoard([]);
+    if(customerPilot)expect((await publicCheck(customerToken)).body).toEqual({state:'preparing'});
     const finish=desk.getByRole('form',{name:'Remove pickup code'});
     await finish.getByLabel('Pickup code').fill(code);
     await finish.getByRole('button',{name:'Record disposition'}).click();
@@ -289,6 +406,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     await expect(finish.getByRole('button',{name:'Check saved pickup action'})).toBeVisible();
     await expect(desk.getByRole('alert')).toContainText('Could not verify the original pickup action');
     await assertBoard([]);
+    if(customerPilot)await expectUnavailable(customerToken);
     const dispositionRead=terminalPath+'/disposition?'+new URLSearchParams(originalCommand!);
     // A different signed actor and a wrong expected command cannot see or
     // claim the original cashier's terminal disposition receipt.
@@ -325,6 +443,43 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
       expect((await custody.query('SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3',[tenant,drawer,paid])).rows).toEqual([{n:1}]);
     }finally{await custody.end();}
     expect(await send(counterPage,pickup+'/board','GET',200)).toEqual({ready:[]});
+
+    if(customerPilot){
+      // Once collected, the original credential remains unavailable.
+      await expectUnavailable(customerToken);
+      const newOrder=randomUUID();
+      await send(counterPage,orderRoot+newOrder,'PUT',201,{expectedMenuId:menu,channel:'pickup',note:'Synthetic expiration/refund test',tipCents:0,
+        lines:foods.map(row=>({itemId:row.id,variantId:'regular',quantity:1,modifierIds:[]}))});
+      const otherReceipt=(await send(counterPage,orderRoot+newOrder+'/cash','POST',200,
+        {operationId:'synthetic-customer-refund',expectedVersion:1,receivedCents:1000})).receiptId;
+      await send(counterPage,pickup+'/receipts/'+otherReceipt+'?current=1','PUT',201,{});
+      const otherPath=pickup+'/receipts/'+otherReceipt+'/customer-status';
+      const fresh=()=>{const secret=randomBytes(32).toString('hex'),grantId=randomUUID();return {token:grantId+'.'+secret,grantId,tokenHash:createHash('sha256').update(secret).digest('hex')};};
+      const expired=fresh();
+      const issue=await send(expoPage,otherPath+'/issue','POST',201,{grantId:expired.grantId,tokenHash:expired.tokenHash});
+      expect(issue).toMatchObject({state:'issued',grantId:expired.grantId});
+      expect(Date.parse(issue.expiresAt)-Date.now()).toBeLessThanOrEqual(45*60_000+2000);
+      const clock=new Client({connectionString:database.url});await clock.connect();
+      try{
+        await clock.query("UPDATE module_workflow_items SET data=jsonb_set(data,'{expiresAt}',to_jsonb($2::text),false) WHERE tenant_id=$1 AND id=$3 AND item_type='private_food_customer_status_grant_v1'",
+          [tenant,new Date(Date.now()-60_000).toISOString(),expired.grantId]);
+      }finally{await clock.end();}
+      await expectUnavailable(expired.token);
+      const refundable=fresh();
+      await send(expoPage,otherPath+'/issue','POST',201,{grantId:refundable.grantId,tokenHash:refundable.tokenHash});
+      expect((await publicCheck(refundable.token)).body).toEqual({state:'preparing'});
+      await send(expoPage,root+'/drawers/'+drawer+'/receipts/'+otherReceipt+'/cash-refunds/'+randomUUID(),'PUT',201,{amountCents:100,reason:'Synthetic partial refund'});
+      await expectUnavailable(refundable.token);
+      // Dedicated anonymous abuse-proof client; 24 attempts per minute,
+      // including invalid secrets, with no weakening of signed auth policy.
+      const limited=await browser.newContext({ignoreHTTPSErrors:true,extraHTTPHeaders:{'x-forwarded-for':'10.78.231.16'}});
+      try{
+        await limited.route('**/*',route=>new URL(route.request().url()).origin===rootUrl?route.continue():route.abort());
+        const abuse=await limited.newPage();await abuse.goto(rootUrl+'/pickup-status');
+        for(let i=0;i<24;i++)expect((await publicCheck('wrong',abuse)).status).toBe(404);
+        expect((await publicCheck('wrong',abuse)).status).toBe(429);
+      }finally{await limited.close();}
+    }
     // Reopening the original paid receipt after the exact disposition does not
     // admit or recreate a code for the already handed-off order.
     await originals.getByText('Original receipts',{exact:true}).click();
@@ -408,7 +563,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
         await expect(counterPage.getByRole('region',{name:'Ticket draft'})).toHaveCount(0);
         expect(writes).toEqual([]);
       });
-  }finally{await Promise.all([expo.close(),counter.close()]);}
+  }finally{await Promise.all([expo.close(),counter.close(),guestContext?.close(),neighborContext?.close()]);}
 });
 
 test('Food Truck exact-host manager-witnessed quote acceptance',async({browser,request,foodRegisterCatalog})=>{

@@ -29,6 +29,7 @@ import {foodRegisterMenuMatcher} from './food-register-menu-search';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
 import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
+import FoodTruckCustomerPickupGrant from './FoodTruckCustomerPickupGrant';
 import { stageWorkspaceOfflineSetup } from './food-offline-workspace';
 import { readWorkspaceOfflineStatus, resumeWorkspaceOfflineDrawer } from './food-offline-recovery';
 import {drawerOpeningMarkerKey,readDrawerOpeningMarker,exactDrawerOpeningReceipt,type DrawerOpeningMarker} from './food-exact-drawer-opening';
@@ -466,7 +467,7 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
     {drawer&&<>
       {!marker&&!sealedHere&&(()=>{const v=loadVoidRecovery(tenant,station.id,drawer.id);return !v.marker&&!v.unreadable;})()&&<OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} actor={station.cashierId??''} station={station.id} />}
       <Shift key={drawer.id} tenant={tenant} stationId={station.id} drawer={drawer} menu={menu} canManage={canManage}
-        pickupDisplayAvailable={station.pickupDisplayAvailable===true&&!sealedHere} refreshMenu={()=>setMenuRevision(value=>value+1)}
+        pickupDisplayAvailable={station.pickupDisplayAvailable===true&&!sealedHere} customerStatusAvailable={station.customerStatusAvailable===true&&!sealedHere} refreshMenu={()=>setMenuRevision(value=>value+1)}
         recoveredClose={marker} onCloseChange={onCloseChange} onSeal={onSeal}/>
       {sealedHere&&<button type="button" style={button} onClick={reloadStation}>Reload station</button>}
     </>}
@@ -593,8 +594,8 @@ function findHeldTickets(orders:FoodRegisterOrder[],input:string){
   })),notice:''};
 }
 
-function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable,recoveredClose,onCloseChange,onSeal}:{
-  tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean;
+function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable,customerStatusAvailable,recoveredClose,onCloseChange,onSeal}:{
+  tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean;customerStatusAvailable:boolean;
   recoveredClose:DrawerCloseMarker|null;onCloseChange:()=>void;onSeal:()=>void;
 }) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
@@ -1106,7 +1107,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <p style={{overflowWrap:'anywhere'}}>Receipt {receipt.id}</p>
       {pickupDisplayAvailable&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&
         receipt.channel==='pickup'&&receipt.stationId===stationId&&receipt.drawerId===drawer.id&&
-        <FoodTruckPaidPickupHandoff key={'paid-pickup:'+receipt.id} tenant={tenant} station={stationId} receiptId={receipt.id}/>}
+        <><FoodTruckPaidPickupHandoff key={'paid-pickup:'+receipt.id} tenant={tenant} station={stationId} receiptId={receipt.id}/>
+          {customerStatusAvailable&&<FoodTruckCustomerPickupGrant key={'customer-status:'+receipt.id} tenant={tenant} station={stationId} receiptId={receipt.id}/>}</>}
       {receipt.quote.lines.map((line,i)=><div key={i}>
         {line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}
         {!!line.modifiers?.length&&<div>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</div>}

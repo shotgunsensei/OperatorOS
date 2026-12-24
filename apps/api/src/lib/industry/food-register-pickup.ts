@@ -1,4 +1,5 @@
-import { randomInt } from 'node:crypto';
+import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 
@@ -14,7 +15,7 @@ const alphabet='23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const allocate=()=>Array.from({length:6},()=>alphabet[randomInt(alphabet.length)]).join('');
 const openWindow=sql`interval '4 hours'`;
 const capacity=30;
-const entriesScope=(s:Scope)=>sql`e.tenant_id=${s.tenant} AND e.station_id=${s.station}`;
+const entriesScope=(s:Pick<Scope,'tenant'|'station'>)=>sql`e.tenant_id=${s.tenant} AND e.station_id=${s.station}`;
 
 // Both board reads and mutations keep the current station/actor grant through
 // the query. A kitchen-only grant is not a pickup board grant.
@@ -184,5 +185,182 @@ export async function endRegisterPickup(s:Scope,code:string,input:{action:Pickup
       WHERE ${entriesScope(s)} AND e.code=${code} AND e.terminal_action IS NULL RETURNING code`);
     if(!updated.rows.length)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
     return {created:true,value:{code,action:input.action}};
+  });
+}
+
+/** Explicit, short-lived bearer status for one native paid pickup. The private
+ * workflow item has no generic workflow contract; its primary key is only a
+ * lookup identifier, never a credential. The 256-bit secret is stored hashed. */
+export const CUSTOMER_PICKUP_KIND='private_food_customer_status_grant_v1';
+const fixedUuid=z.string().uuid().refine(v=>v===v.toLowerCase());
+const tokenDigest=z.string().regex(/^[a-f0-9]{64}$/);
+const grantData=z.object({stationId:fixedUuid,drawerId:fixedUuid,receiptId:fixedUuid,orderId:fixedUuid,
+  code:z.string().regex(/^[2-9A-HJKMNP-Z]{6}$/),admittedAt:z.string().min(1).max(64),tokenHash:tokenDigest,
+  expiresAt:z.string().datetime(),revokedBy:fixedUuid.optional(),revokedAt:z.string().datetime().optional()}).strict();
+type GrantData=z.infer<typeof grantData>;
+type GrantRow={id:string;actorId:string;status:string;version:number;data:unknown;now:Date|string};
+type CustomerSource={drawerId:string;orderId:string;code:string;admittedAt:string;expiresAt:Date|string;state:'preparing'|'ready'};
+type GrantReceipt={grantId:string;expiresAt:string;state:'issued'|'revoked'};
+function parseGrant(row:GrantRow|undefined):GrantData|null{
+  if(!row||!fixedUuid.safeParse(row.id).success||!fixedUuid.safeParse(row.actorId).success)return null;
+  const parsed=grantData.safeParse(row.data);
+  if(!parsed.success||!Number.isFinite(new Date(row.now).getTime()))return null;
+  const data=parsed.data;
+  if(row.status==='active'&&row.version===1&&!data.revokedBy&&!data.revokedAt)return data;
+  if(row.status==='revoked'&&row.version===2&&data.revokedBy&&data.revokedAt)return data;
+  return null;
+}
+const stillActive=(row:GrantRow,data:GrantData)=>row.status==='active'&&Date.parse(data.expiresAt)>new Date(row.now).getTime();
+const sameHash=(a:string,b:string)=>tokenDigest.safeParse(a).success&&tokenDigest.safeParse(b).success&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
+const grantReceipt=(row:GrantRow,data:GrantData):GrantReceipt=>({grantId:row.id,expiresAt:data.expiresAt,state:row.status==='revoked'?'revoked':'issued'});
+const grantScope=(tenant:string)=>sql`tenant_id=${tenant} AND module_slug='food-truck-ops' AND item_type=${CUSTOMER_PICKUP_KIND} AND deleted_at IS NULL`;
+async function currentModule(tx:Executor,tenant:string){
+  const active=await tx.execute(sql`SELECT tm.id FROM tenants t JOIN tenant_modules tm ON tm.tenant_id=t.id
+    JOIN modules mod ON mod.id=tm.module_id AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL
+    WHERE t.id=${tenant} AND t.status='active' AND tm.status IN ('enabled','trial','purchased','beta')
+      AND mod.status IN ('beta','live','active') FOR SHARE OF t,tm,mod`);
+  if(active.rows.length!==1)throw notFound();
+}
+async function currentStaffModule(tx:Executor,s:Scope){
+  await currentModule(tx,s.tenant);
+  const membership=(await tx.execute<{role:string;allowAll:boolean}>(sql`SELECT m.role,tm.allow_all_members AS "allowAll"
+    FROM tenant_users m JOIN tenant_modules tm ON tm.tenant_id=m.tenant_id
+    JOIN modules mod ON mod.id=tm.module_id AND mod.slug='food-truck-ops'
+    WHERE m.tenant_id=${s.tenant} AND m.user_id=${s.actor} AND m.role IN ('owner','admin','member')
+      AND tm.status IN ('enabled','trial','purchased','beta') FOR SHARE OF m,tm`)).rows[0];
+  if(!membership)throw notFound();
+  const grants=(await tx.execute<{level:string}>(sql`SELECT g.access_level AS level FROM tenant_user_module_access g
+    JOIN modules mod ON mod.id=g.module_id AND mod.slug='food-truck-ops'
+    WHERE g.tenant_id=${s.tenant} AND g.user_id=${s.actor} FOR SHARE OF g`)).rows;
+  if(grants.length>1||grants.some(g=>!['user','manager','module_user','module_admin'].includes(g.level))||
+    (!grants.length&&membership.role==='member'&&!membership.allowAll))throw notFound();
+}
+async function stationFence(tx:Executor,tenant:string,station:string){
+  const found=await tx.execute(sql`SELECT id FROM food_register_stations WHERE tenant_id=${tenant} AND id=${station} FOR SHARE`);
+  if(found.rows.length!==1)throw notFound();
+}
+async function sourceForCustomer(tx:Executor,s:{tenant:string;station:string},receiptId:string):Promise<CustomerSource>{
+  // Match the pickup admission/handoff fence order: station (already held),
+  // then drawer. Read the source after taking the drawer fence, so a refund,
+  // close, or prep transition committed while waiting is not invisible.
+  const drawer=await tx.execute(sql`SELECT d.id /* customer_pickup_drawer_fence */
+    FROM food_register_drawers d JOIN food_register_pickup_display e
+    ON e.tenant_id=d.tenant_id AND e.station_id=d.station_id AND e.drawer_id=d.id
+    WHERE ${entriesScope(s)} AND e.receipt_id=${receiptId} FOR SHARE OF d`);
+  if(drawer.rows.length!==1)throw notFound();
+  const row=(await tx.execute<CustomerSource>(sql`
+    SELECT e.drawer_id AS "drawerId",p.order_id AS "orderId",e.code,e.admitted_at::text AS "admittedAt",
+      LEAST(statement_timestamp()+interval '45 minutes',
+        e.admitted_at+interval '4 hours',p.posted_at+interval '4 hours') AS "expiresAt",
+      CASE WHEN ${ready} THEN 'ready' ELSE 'preparing' END AS state
+    ${entryJoin} WHERE ${entriesScope(s)} AND e.receipt_id=${receiptId} AND ${live} AND ${eligible}`)).rows[0];
+  if(!row||!Number.isFinite(new Date(row.expiresAt).getTime())||!['preparing','ready'].includes(row.state))throw notFound();
+  return row;
+}
+const sameSource=(data:GrantData,row:CustomerSource)=>data.drawerId===row.drawerId&&data.orderId===row.orderId&&
+  data.code===row.code&&data.admittedAt===row.admittedAt;
+async function grantById(tx:Executor,tenant:string,id:string){
+  return (await tx.execute<GrantRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data,statement_timestamp() AS now
+    FROM module_workflow_items WHERE ${grantScope(tenant)} AND id=${id} FOR SHARE`)).rows[0];
+}
+async function currentGrant(tx:Executor,s:Scope,receiptId:string){
+  // The station write lock serializes competing issue/revoke requests; never
+  // infer unique authority from a limited list or silently rotate a live grant.
+  const rows=(await tx.execute<GrantRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data,statement_timestamp() AS now
+    FROM module_workflow_items WHERE ${grantScope(s.tenant)} AND status='active'
+      AND data->>'stationId'=${s.station} AND data->>'receiptId'=${receiptId}
+      AND (data->>'expiresAt')::timestamptz>statement_timestamp() LIMIT 2 FOR SHARE`)).rows;
+  if(rows.length>1)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+  if(!rows.length)return null;
+  const row=rows[0],data=parseGrant(row);
+  if(!data||!stillActive(row,data))throw notFound();
+  return {row,data};
+}
+function staffGrant(row:GrantRow|undefined,s:Scope,receiptId:string){
+  const data=parseGrant(row);
+  if(!row||!data||data.stationId!==s.station||data.receiptId!==receiptId)throw notFound();
+  return {row,data};
+}
+
+/** Safe metadata only. A new browser never receives the old secret or hash. */
+export async function readCustomerPickupGrant(s:Scope,receiptId:string){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,false);await currentStaffModule(tx,s);
+    const source=await sourceForCustomer(tx,s,receiptId);
+    const current=await currentGrant(tx,s,receiptId);
+    if(current&&!sameSource(current.data,source))throw notFound();
+    return {grant:current?grantReceipt(current.row,current.data):null};
+  });
+}
+export async function issueCustomerPickupGrant(s:Scope,receiptId:string,command:{grantId:string;tokenHash:string}){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);await currentStaffModule(tx,s);
+    const source=await sourceForCustomer(tx,s,receiptId);
+    const prior=await grantById(tx,s.tenant,command.grantId);
+    if(prior){
+      const {row,data}=staffGrant(prior,s,receiptId);
+      if(row.actorId!==s.actor||!stillActive(row,data)||!sameHash(data.tokenHash,command.tokenHash)||!sameSource(data,source))
+        throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+      return {created:false,value:grantReceipt(row,data)};
+    }
+    if(await currentGrant(tx,s,receiptId))throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+    const expiresAt=new Date(source.expiresAt).toISOString();
+    const data:GrantData={stationId:s.station,drawerId:source.drawerId,receiptId,orderId:source.orderId,
+      code:source.code,admittedAt:source.admittedAt,tokenHash:command.tokenHash,expiresAt};
+    const row=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES (${command.grantId},${s.tenant},${s.actor},'food-truck-ops',${CUSTOMER_PICKUP_KIND},'Private customer pickup status','active',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT (id) DO NOTHING RETURNING id`);
+    if(row.rows.length!==1)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+    return {created:true,value:{grantId:command.grantId,expiresAt,state:'issued' as const}};
+  });
+}
+/** Exact, non-mutating receipt lookup after a lost issue response. */
+export async function verifyCustomerPickupGrant(s:Scope,receiptId:string,input:{grantId:string;tokenHash:string}){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,false);await currentStaffModule(tx,s);
+    const source=await sourceForCustomer(tx,s,receiptId);
+    const {row,data}=staffGrant(await grantById(tx,s.tenant,input.grantId),s,receiptId);
+    if(row.actorId!==s.actor||!stillActive(row,data)||!sameHash(data.tokenHash,input.tokenHash)||!sameSource(data,source))throw notFound();
+    return grantReceipt(row,data);
+  });
+}
+export async function revokeCustomerPickupGrant(s:Scope,receiptId:string,grantId:string){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);await currentStaffModule(tx,s);
+    const {row,data}=staffGrant(await grantById(tx,s.tenant,grantId),s,receiptId);
+    if(row.status==='revoked')return grantReceipt(row,data);
+    const updated=await tx.execute(sql`UPDATE module_workflow_items SET status='revoked',version=2,
+      data=data||jsonb_build_object('revokedBy',${s.actor}::text,'revokedAt',${new Date(row.now).toISOString()}::text),updated_at=statement_timestamp()
+      WHERE ${grantScope(s.tenant)} AND id=${grantId} AND version=1 AND status='active' RETURNING id`);
+    if(updated.rows.length!==1)throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
+    return {grantId,expiresAt:data.expiresAt,state:'revoked' as const};
+  });
+}
+export async function verifyCustomerPickupRevoked(s:Scope,receiptId:string,grantId:string){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,false);await currentStaffModule(tx,s);
+    const {row,data}=staffGrant(await grantById(tx,s.tenant,grantId),s,receiptId);
+    if(row.status!=='revoked')throw notFound();
+    return grantReceipt(row,data);
+  });
+}
+
+/** No identifiers, codes, contents, prices, location or staff details cross this boundary. */
+export async function readCustomerPickupStatus(tenant:string,grantId:string,secret:string){
+  const digest=createHash('sha256').update(secret,'utf8').digest('hex');
+  return db.transaction(async tx=>{
+    // First check without taking a grant lock (station/drawer first), then
+    // re-read the same exact grant under the fences. An unknown credential
+    // gets the same denial as a revoked, expired, refunded or collected one.
+    const initial=(await tx.execute<GrantRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data,statement_timestamp() AS now
+      FROM module_workflow_items WHERE ${grantScope(tenant)} AND id=${grantId}`)).rows[0];
+    const first=parseGrant(initial);
+    if(!initial||!first||!stillActive(initial,first)||!sameHash(first.tokenHash,digest))throw notFound();
+    await stationFence(tx,tenant,first.stationId);await currentModule(tx,tenant);
+    const source=await sourceForCustomer(tx,{tenant,station:first.stationId},first.receiptId);
+    const row=await grantById(tx,tenant,grantId),data=parseGrant(row);
+    if(!row||!data||!stillActive(row,data)||data.stationId!==first.stationId||data.receiptId!==first.receiptId||
+      !sameHash(data.tokenHash,digest)||!sameSource(data,source))throw notFound();
+    return {state:source.state};
   });
 }
