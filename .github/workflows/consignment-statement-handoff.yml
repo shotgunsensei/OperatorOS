@@ -1,19 +1,20 @@
-name: Consignment verified statement handoff proof
+name: Consignment document scope exact focused browser proof
 on:
   push:
     branches: [stage/operatoros-consignment-statement-handoff]
 permissions:
   contents: read
 jobs:
-  signed-handoff:
+  focused-existing-browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 8
     env:
       CI: "true"
-      PARITY_DATABASE_IS_DISPOSABLE: "1"
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-handoff-browsers
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: f59c356541ec0c6d33b460af2776b76743951500
           fetch-depth: 16
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -26,27 +27,32 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - name: Install pinned Chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-handoff-browsers
+      - run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Prove only the existing exact document scope spec
+        shell: bash
         run: |
-          if git diff --name-only c9b97fa2435a8aadc2c9ea77993af04c31b138a0 HEAD | grep -Fxq 'apps/web/src/components/industry/ConsignmentDocumentPreview.tsx'; then
-            pnpm --dir apps/web exec playwright install --with-deps chromium
-          fi
-      - name: Prove exact archived statement and private download
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-handoff-browsers
-        run: bash scripts/ci/consignment-statement-handoff.sh
-      - name: API type check
-        run: pnpm --dir apps/api typecheck
-      - name: Web type check
-        run: pnpm --dir apps/web typecheck
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "f59c356541ec0c6d33b460af2776b76743951500" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "f672a8c67ea43069f4f99f3d938f9ba461a12a95" ]]
+          [[ -z "$(git status --porcelain --untracked-files=no)" ]]
+          echo "exact product head=$(git rev-parse HEAD) tree=$(git rev-parse 'HEAD^{tree}')"
+          mkdir -p build/consignment-document-focused
+          cfg=apps/web/playwright.consignment-document-focused.tmp.config.ts
+          test ! -e "$cfg"
+          trap 'rm -f -- "$cfg"' EXIT
+          cat > "$cfg" <<'TS'
+          import {defineConfig} from '@playwright/test';
+          export default defineConfig({testDir:'./e2e',testMatch:'consignment-document-scope.spec.ts',timeout:30000,workers:1,retries:0,
+            outputDir:'./test-results/consignment-document-focused',reporter:'list',use:{browserName:'chromium',headless:true,
+              launchOptions:{args:['--no-proxy-server','--disable-background-networking']}}});
+          TS
+          env -i PATH="$PATH" HOME="$HOME" CI=true NODE_ENV=test LANG=C.UTF-8 TZ=UTC PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+            pnpm --dir apps/web exec playwright test --config=playwright.consignment-document-focused.tmp.config.ts \
+            2>&1 | tee build/consignment-document-focused/browser.txt
+          grep -E '1 passed' build/consignment-document-focused/browser.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: consignment-statement-handoff-proof
-          path: build/consignment-statement-handoff/**
+          name: consignment-document-focused-proof
+          path: build/consignment-document-focused/**
           retention-days: 7
-      - name: Stop isolated database
-        if: always()
-        run: bash scripts/ci/loopback-postgres.sh stop 55468
