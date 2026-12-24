@@ -117,7 +117,10 @@ async function managerProjection(tx:Tx,a:Actor,row:Row,at:number){
  const p=await projection(tx,a.tenantId,row,d,at);
  return {...p,accountId:row.createdByUserId,linked:linked?{linkId:linked.linkId,linkVersion:linked.linkVersion,rosterId:linked.rosterId,rosterVersion:linked.rosterVersion,rosterName:linked.rosterName}:null,canAccept:p.state==='pending'&&!!linked,decidedByMe:d.decisionActor===a.userId};
 }
-// The private row retains the exact submitting account, consent edition,\n// decision actor/time and withdrawal time. Do not emit a shared activity event\n// that could disclose a person's religious/volunteer association to a general feed.\nexport function registerChurchVolunteerInterestRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
+// The private row retains the exact submitting account, consent edition,
+// decision actor/time and withdrawal time. Do not emit a shared activity event
+// that could disclose a person's religious/volunteer association to a general feed.
+export function registerChurchVolunteerInterestRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
  const cache=async(_:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
  const self={onRequest:cache,preHandler:[authenticate],bodyLimit:4096};
  const admin={onRequest:cache,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
