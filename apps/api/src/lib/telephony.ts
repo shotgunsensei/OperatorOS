@@ -220,7 +220,32 @@ export async function resolveTelephonyRestCredentials(): Promise<TelephonyRestCr
   return selection ? { ...selection.credentials } : null;
 }
 
-/** Drop the cached resolution. Useful in tests and after admin actions. */
+/** Server-only, explicit operator diagnostics. Do not serialize credentials or
+ * expose these inputs to a tenant route. OutCall always uses environment REST
+ * authority, not the Replit connector. The stricter commercial credential
+ * shape is deliberate: an ambiguous or partial pair cannot prove readiness.
+ */
+export async function resolvePlatformTelephonyDiagnosticInputs() {
+  const selected = await resolveSelection();
+  const env = isOperatorOSProductionArtifactTestEnvironment() ? null : readEnvSelection();
+  const verifyServiceSid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim() || null;
+  return {
+    callcommand: {
+      credentials: selected?.credentials ?? null,
+      sender: selected?.fromNumber ?? null,
+      signingConfigured: Boolean(selected?.signingToken),
+      verifyServiceSid,
+    },
+    outcall: {
+      credentials: env?.credentials ?? null,
+      sender: process.env.TWILIO_PHONE_NUMBER?.trim() || null,
+      signingConfigured: Boolean(env?.signingToken),
+      verifyServiceSid,
+    },
+  };
+}
+
+
 export function clearTelephonyCache(): void {
   selectionGeneration++;
   pendingSelection = null;
