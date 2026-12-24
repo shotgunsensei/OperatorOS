@@ -121,7 +121,13 @@ async function registerAndSeed(
 ): Promise<SeededIdentity> {
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const email = `sso-v1-${suffix}@example.com`;
-  const registrationIp = `10.78.0.${10 + (registrationSequence++ % 200)}`;
+  // Worker restarts reuse module state but must never reuse the previous
+  // worker's synthetic registration IP within the same disposable database.
+  // Preserve the real production limiter; each fixture is a distinct client.
+  const worker = test.info().workerIndex;
+  const sequence = ++registrationSequence;
+  if (worker >= 256 || sequence >= 255) throw new Error('Synthetic SSO registration IP pool exhausted');
+  const registrationIp = `10.78.${worker}.${sequence}`;
   const response = await request.post(`${API}/v1/auth/register`, {
     headers: { ...PUBLIC_AUTH_HEADERS, 'x-forwarded-for': registrationIp },
     data: { email, password: PASSWORD, name: 'SSO V1 Browser Gate' },
