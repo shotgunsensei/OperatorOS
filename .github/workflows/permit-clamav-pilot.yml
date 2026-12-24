@@ -19,7 +19,6 @@ jobs:
     env:
       CI: 'true'
       PARITY_DATABASE_IS_DISPOSABLE: '1'
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-pw08-clamav-browsers
     steps:
       - name: Check out the exact revision
         uses: actions/checkout@v4
@@ -39,6 +38,8 @@ jobs:
       - name: Install exact dependencies
         run: pnpm install --frozen-lockfile
       - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-pw08-clamav-browsers
         run: pnpm --dir apps/web exec playwright install --with-deps chromium
       - name: Install only disposable runner scanner
         run: |
@@ -47,6 +48,8 @@ jobs:
           sudo apt-get install --no-install-recommends -y clamav-daemon
           test -x /usr/sbin/clamd
       - name: Exercise actual local scanner and signed custody workflow
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-pw08-clamav-browsers
         run: bash scripts/ci/permit-clamav-pilot.sh
       - name: Preserve focused non-customer evidence
         if: always()
