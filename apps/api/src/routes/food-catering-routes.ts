@@ -9,12 +9,15 @@ import {CateringReadinessError,readCateringReadiness,recordCateringReadiness} fr
 import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff} from '../lib/industry/food-catering-prep-handoff.js';
 import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
 
+import {CateringWitnessError,cateringWitnessInput,readCateringWitnessedAcceptance,recordCateringWitnessedAcceptance,verifyFoodCateringWitnessedAcceptance} from '../lib/industry/food-catering-witnessed-acceptance.js';
+
 const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/catering';
 const inquiry=z.object({id:cateringId}).strict();
 const readiness=inquiry.extend({quoteId:cateringId});
 const readinessAction=readiness.extend({lineNo:z.string().regex(/^(?:[1-9]|1[0-9]|20)$/).transform(Number),commandId:cateringId});
 const depositPath=root+'/:id/quotes/:quoteId/deposit-plan';
 const depositAction=readiness.extend({commandId:cateringId});
+const witnessPath=root+'/:id/quotes/:quoteId/witnessed-acceptance';
 const costPath=root+'/:id/quotes/:quoteId/estimated-costs';
 const prepPath=root+'/:id/quotes/:quoteId/prep-readiness';
 const handoffPath=root+'/:id/quotes/:quoteId/prep-handoffs';
@@ -34,6 +37,12 @@ const prepFailures={
   CATERING_PREP_QUANTITY:[409,'The shortage cannot exceed the frozen approved quantity.'],
 } as const satisfies Record<CateringReadinessError['code'],readonly [number,string]>;
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof CateringWitnessError){
+    const details={WITNESS_NOT_FOUND:[404,'The exact approved quote is unavailable.'],WITNESS_CHANGED:[409,'The frozen quote differs from the reviewed evidence. Reload and review.'],
+      WITNESS_CONFLICT:[409,'An immutable witnessed receipt or reference already exists. Reopen the exact quote.'],
+      WITNESS_PAST_SERVICE:[409,'Service has passed. Do not create a new witnessed receipt now.']} as const;
+    const [status,message]=details[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if(error instanceof CateringDepositPlanError){
     const map={DEPOSIT_PLAN_NOT_FOUND:[404,'The exact approved quote is unavailable.'],DEPOSIT_PLAN_CHANGED:[409,'The quote or plan revision changed. Reload before reviewing.'],
       DEPOSIT_PLAN_CONFLICT:[409,'This reference already belongs to different evidence.'],DEPOSIT_PLAN_DUE:[409,'The UTC target must be in the future and before service.']} as const;
@@ -68,6 +77,11 @@ function scope(request:FastifyRequest){
 }
 const forbidden=(reply:FastifyReply)=>reply.code(403).send({code:'CATERING_MANAGER_REQUIRED',error:'Manager access is required for private catering.'});
 export async function registerFoodCateringRoutes(app:FastifyInstance){
+  let witnessedAcceptanceEnabled=false;
+  if(process.env.OPERATOROS_FOOD_CATERING_ACCEPTANCE_ENABLED==='1'){
+    try{await verifyFoodCateringWitnessedAcceptance();witnessedAcceptanceEnabled=true;}
+    catch{app.log.warn('Manager-witnessed catering acceptance remains unavailable until schema verification');}
+  }
   let depositPlanEnabled=false;
   if(process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED==='1'){
     try{await verifyFoodCateringDepositPlan();depositPlanEnabled=true;}
@@ -97,7 +111,8 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     try{
       const record=await readFoodCatering(s,path.data.id);
       return {...record,...(costPlanEnabled&&record.quote?{costPlanAvailable:true}:{}),
-        ...(depositPlanEnabled&&record.quote?{depositPlanAvailable:true}:{})};
+        ...(depositPlanEnabled&&record.quote?{depositPlanAvailable:true}:{}),
+        ...(witnessedAcceptanceEnabled&&record.quote?{witnessedAcceptanceAvailable:true}:{})};
     }catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/:id',guard,async(request,reply)=>{
@@ -157,6 +172,19 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
       const out=await recordCateringReadiness({...s,inquiry:id,quote:quoteId},lineNo,commandId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(e){return fail(request,reply,e);}
+  });
+  if(witnessedAcceptanceEnabled)app.get(witnessPath,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readCateringWitnessedAcceptance({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  if(witnessedAcceptanceEnabled)app.put(witnessPath+'/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=depositAction.safeParse(request.params),b=cateringWitnessInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await recordCateringWitnessedAcceptance({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);}catch(e){return fail(request,reply,e);}
   });
   if(costPlanEnabled)app.get(costPath,guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);

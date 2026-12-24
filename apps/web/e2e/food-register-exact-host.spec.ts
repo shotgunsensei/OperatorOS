@@ -404,20 +404,34 @@ test('Food Truck exact-host manager-witnessed quote acceptance',async({browser,r
     const control=desk.getByRole('region',{name:'Witnessed customer acceptance'});
     await control.getByRole('button',{name:'Load acceptance receipt'}).click();
     const fields=control.getByRole('form',{name:'Record witnessed acceptance'});
-    const bad={expectedSubtotalCents:3701,expectedApprovedAt:approved.approvedAt,reference:'SYN-STALE-REF',method:'in_person',witnessedExactQuote:true};
+    const bad={expectedSubtotalCents:3701,expectedApprovedAt:approved.approvedAt,expectedActorId:managerId,reference:'SYN-STALE-REF',method:'in_person',witnessedExactQuote:true};
     expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',bad)).status).toBe(409);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,expectedActorId:randomUUID()})).status).toBe(404);
     expect((await send(staffPage,tenant,path,'GET')).status).toBe(403);
     expect((await send(otherPage,otherTenant,path,'GET')).status).toBe(404);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,witnessedExactQuote:false})).status).toBe(400);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,recordedReceivedCents:3702})).status).toBe(400);
     await fields.getByLabel('External acceptance reference').fill('SYN-WITNESS-REF');
     await fields.getByLabel('How acceptance was witnessed').selectOption('in_person');
     await fields.getByRole('checkbox').check();
-    const confirmation=phonePage.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/witnessed-acceptance/'));
+    const observed:{original?:{status:number;recorded:Record<string,unknown>;data:Record<string,unknown>;savePath:string};writes:number}={writes:0};
+    // Real server commit followed by a lost client response; only the exact read may clear the uncertainty.
+    await phonePage.route('**/witnessed-acceptance/*',async route=>{
+      if(route.request().method()!=='PUT'){await route.continue();return;}
+      observed.writes++;
+      const result=await route.fetch();
+      observed.original={status:result.status(),recorded:await result.json(),data:route.request().postDataJSON(),savePath:new URL(route.request().url()).pathname};
+      await route.abort('failed');
+    },{times:1});
     await fields.getByRole('button',{name:'Record witnessed acceptance'}).click();
-    const result=await confirmation;expect(result.status()).toBe(201);
-    const recorded=await result.json();expect(recorded).toMatchObject({reference:'SYN-WITNESS-REF',quoteId:approved.requestId,quoteSubtotalCents:3702,witnessActorId:managerId});
+    await expect(control.getByRole('alert')).toBeVisible();
+    expect(observed.original?.status).toBe(201);
+    const {recorded,data,savePath}=observed.original!;
+    expect(recorded).toMatchObject({reference:'SYN-WITNESS-REF',quoteId:approved.requestId,quoteSubtotalCents:3702,witnessActorId:managerId});
+    await control.getByRole('button',{name:'Check saved acceptance receipt'}).click();
     await expect(control.getByText('Manager-witnessed acceptance recorded')).toBeVisible();
     await expect(control.getByText(/Next: verify deposit and invoice terms separately/)).toBeVisible();
-    const data=result.request().postDataJSON();const savePath=new URL(result.url()).pathname;
+    expect(observed.writes).toBe(1);
     const replay=await send(phonePage,tenant,savePath,'PUT',data);expect(replay.status).toBe(200);expect(replay.value).toEqual(recorded);
     expect((await send(phonePage,tenant,savePath,'PUT',{...data,reference:'SYN-DIFFERENT-REF'})).status).toBe(409);
     expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',data)).status).toBe(409);

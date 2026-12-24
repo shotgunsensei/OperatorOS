@@ -84,11 +84,14 @@ SQL
 "${isolated[@]}" "${runtimeenv[@]}" "$node_bin" scripts/generate-release-metadata.mjs
 "${isolated[@]}" "${runtimeenv[@]}" "$pnpm_bin" verify:techdeck:resolution-contract
 "${isolated[@]}" "${runtimeenv[@]}" "$pnpm_bin" build 2>&1 | tee "$artifact/build.log"
-# Exact current v136 release plan on this empty dedicated cluster, before the
+# Exact current v137 release plan on this empty dedicated cluster, before the
 # start script's own read-only verification. No schema switch on any real DB.
 "${isolated[@]}" "${runtimeenv[@]}" "$node_bin" --import tsx apps/api/src/scripts/database-release.ts --plan > "$artifact/migration-plan.json"
-"$node_bin" --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));assert.ok([136,137].includes(p.contract.releaseVersion));assert.equal(p.steps.length,p.contract.releaseVersion);assert.equal(p.contract.destructive,false);' "$artifact/migration-plan.json"
+"$node_bin" --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));assert.equal(p.contract.releaseVersion,137);assert.equal(p.steps.length,137);assert.equal(p.steps.at(-1).id,"food_catering_witnessed_acceptance");assert.equal(p.contract.destructive,false);assert.equal(p.contract.rollback,"restore-to-new-database-and-switch-traffic");' "$artifact/migration-plan.json"
 "${isolated[@]}" "${runtimeenv[@]}" OPERATOROS_DATABASE_RELEASE_MODE=apply "$node_bin" --import tsx apps/api/src/scripts/database-release.ts --apply 2>&1 | tee "$artifact/disposable-db-apply.log"
+# Reapply the single additive step to an existing database and verify the complete contract.
+"${isolated[@]}" "${runtimeenv[@]}" "$node_bin" --import tsx --input-type=module -e 'import {ensureFoodCateringWitnessedAcceptance,verifyFoodCateringWitnessedAcceptance} from "./apps/api/src/lib/industry/food-catering-witnessed-acceptance.ts"; import {databasePool} from "./apps/api/src/db.ts"; try {await ensureFoodCateringWitnessedAcceptance();await verifyFoodCateringWitnessedAcceptance();} finally {await databasePool.end();}' | tee "$artifact/disposable-db-reapply.log"
+"${isolated[@]}" "${runtimeenv[@]}" "$node_bin" --import tsx apps/api/src/scripts/database-release.ts --verify-current | tee "$artifact/disposable-db-verify.log"
 # Use existing guarded exact-host suite with one name filter (not full gate).
 # The selected fresh pilot tenant is allocated inside its runner. Require no
 # retry/flaky outcome and exactly one passed test.
@@ -97,7 +100,7 @@ SQL
 grep -Fq 'Food Truck exact-host manager-witnessed quote acceptance' "$artifact/food-signed-exact-host.log"
 grep -Eq '(^|[[:space:]])1 passed[[:space:]]*\(' "$artifact/food-signed-exact-host.log"
 if grep -Eiq '\(retry #[1-9]|[0-9]+ flaky|[0-9]+ skipped|[0-9]+ failed' "$artifact/food-signed-exact-host.log"; then
-  echo 'Focused pickup did not pass on the first attempt.' >&2; exit 1
+  echo 'Focused witnessed acceptance did not pass on the first attempt.' >&2; exit 1
 fi
 "${isolated[@]}" bash scripts/ci/loopback-postgres.sh stop "$port"
 printf '%s\n' 'PASS: signed disposable PG/phone+desktop witnessed catering acceptance, exact replay and role/tenant isolation; no cash, invoice, payment or external sends. No full release gate or deployment.' | tee "$artifact/verdict.txt"
