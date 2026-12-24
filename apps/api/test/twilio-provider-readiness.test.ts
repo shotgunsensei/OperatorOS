@@ -152,6 +152,18 @@ test('malformed or absent settings do not result in guessed queries or unsafe fa
   assert.deepEqual(m.calls,[{kind:'account'}]);
 });
 
+test('identical digits-only settings expose a conflict but do not guess or look up a malformed number',async()=>{
+  const inputs=fixture();
+  inputs.callcommand.sender='12025550123';
+  inputs.outcall.sender='12025550123';
+  const m=mock(), r=await checkPlatformTwilioProviderSetup(inputs,m.fetcher);
+  assert.equal(r.distinctSenders,'conflict');
+  assert.equal(r.callcommand.sender,'invalid_format');
+  assert.equal(r.outcall.sender,'invalid_format');
+  assert.equal(r.providerReadChecksPassed,false);
+  assert.equal(m.calls.filter(x=>x.kind==='sender').length,0);
+});
+
 test('explicit operator CLI refuses unspecified actions and never calls providers in CI',()=>{
   const script=fileURLToPath(new URL('../src/scripts/twilio-provider-readiness.ts',import.meta.url));
   for(const args of [[],['--apply'],['--check-provider','--apply'],['--check-provider']]){

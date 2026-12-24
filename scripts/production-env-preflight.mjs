@@ -397,7 +397,7 @@ export function evaluateProductionEnvironment(env = process.env, profiles = ['co
   // provider read, and the connector may select a different sender at runtime.
   const callSender = env.TWILIO_FROM_NUMBER?.trim();
   const outSender = env.TWILIO_PHONE_NUMBER?.trim();
-  if (callSender && /^\+[1-9]\d{7,14}$/.test(callSender) && callSender === outSender) {
+  if (callSender && callSender === outSender) {
     for (const profile of normalizedProfiles.filter(profile => profile === 'callcommand' || profile === 'outcall')) {
       addIssue(issues, profile, 'TWILIO_SENDER_CONFLICT', 'CallCommand and OutCall require distinct provider-owned senders; review both configured numbers');
     }

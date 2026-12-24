@@ -422,6 +422,9 @@ test('optional voice profiles flag duplicate configured E.164 senders without bl
   const out=preflight.evaluateProductionEnvironment(env,['core','outcall']);
   assert.equal(out.ok,false);
   assert.ok(out.issues.some((x:{name:string,profile:string})=>x.name==='TWILIO_SENDER_CONFLICT'&&x.profile==='outcall'));
+  const malformed=preflight.evaluateProductionEnvironment({...env,TWILIO_PHONE_NUMBER:'12025550123',TWILIO_FROM_NUMBER:'12025550123'},['core','outcall']);
+  assert.ok(malformed.issues.some((x:{name:string})=>x.name==='TWILIO_SENDER_CONFLICT'));
+  assert.ok(malformed.issues.some((x:{name:string})=>x.name==='TWILIO_PHONE_NUMBER'));
   const both=preflight.evaluateProductionEnvironment(env,['core','callcommand','outcall']);
   assert.deepEqual(both.issues.filter((x:{name:string})=>x.name==='TWILIO_SENDER_CONFLICT').map((x:{profile:string})=>x.profile),['callcommand','outcall']);
   assert.doesNotMatch(preflight.formatReport(both),new RegExp(outCallEnv.TWILIO_PHONE_NUMBER.slice(1)));

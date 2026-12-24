@@ -167,8 +167,10 @@ export async function checkPlatformTwilioProviderSetup(
 ): Promise<Report> {
   const left = inputs.callcommand.sender;
   const right = inputs.outcall.sender;
-  const distinctSenders = left && right && E164.test(left) && E164.test(right)
-    ? left === right ? 'conflict' : 'distinct' : 'not_confirmed';
+  // Detect an identical configured value even if both are malformed. Never
+  // normalize or guess a number for a provider lookup.
+  const distinctSenders = left && right && left === right ? 'conflict'
+    : left && right && E164.test(left) && E164.test(right) ? 'distinct' : 'not_confirmed';
   const [callcommand, outcall] = await Promise.all([
     checkModule(inputs.callcommand, fetcher), checkModule(inputs.outcall, fetcher),
   ]);
@@ -219,7 +221,7 @@ export function formatPlatformTwilioProviderSetup(report: Report): string {
     lines.push('  Verify (TWILIO_VERIFY_SERVICE_SID): '+verifyText[item.verifyService]);
     lines.push('  Separate primary signing token configured: '+(item.signingTokenConfigured?'yes (not validated)':'no'));
   }
-  lines.push('Distinct senders: '+(report.distinctSenders === 'conflict' ? 'CONFLICT — both modules select the same E.164 number; use distinct owned senders.' : report.distinctSenders === 'distinct' ? 'Distinct configured numbers; see ownership above.' : 'Not confirmed.'));
+  lines.push('Distinct senders: '+(report.distinctSenders === 'conflict' ? 'CONFLICT — both modules select the same configured number; use distinct exact E.164 owned senders.' : report.distinctSenders === 'distinct' ? 'Distinct configured numbers; see ownership above.' : 'Not confirmed.'));
   lines.push(report.providerReadChecksPassed ? 'Provider read checks passed.' : 'Provider read checks incomplete or blocked.');
   lines.push('Live calling, routing, tenant ownership, consent and SMS delivery are NOT validated. No charges or changes initiated.');
   return lines.join('\n');
