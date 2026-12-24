@@ -10,7 +10,6 @@ jobs:
     timeout-minutes: 8
     env:
       CI: "true"
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-handoff-browsers
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,8 +27,12 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir apps/web exec playwright install --with-deps chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-handoff-browsers
       - name: Prove only the existing exact document scope spec
         shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-statement-handoff-browsers
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "f59c356541ec0c6d33b460af2776b76743951500" ]]
