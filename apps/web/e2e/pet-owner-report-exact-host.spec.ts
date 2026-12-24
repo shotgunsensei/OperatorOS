@@ -133,6 +133,7 @@ test('Pet household receives and acknowledges only its released completed report
 
   await customer.goto(app+'/app/pet-reports');
   await expect(customer.getByRole('heading',{name:'My pet visit reports'})).toBeVisible();
+  await expect(customer.getByRole('button',{name:'Load my reports'})).toBeEnabled();
   await customer.getByRole('button',{name:'Load my reports'}).click();
   await expect(customer.getByText(expected,{exact:true})).toBeVisible();
   await expect(customer.getByText(privateMarkers[5],{exact:true})).toHaveCount(0);
@@ -152,6 +153,7 @@ test('Pet household receives and acknowledges only its released completed report
   expect(writes).toBe(1);
   await customer.unroute('**'+reports+'/acknowledge');
   await customer.reload();
+  await expect(customer.getByRole('button',{name:'Load my reports'})).toBeEnabled();
   await customer.getByRole('button',{name:'Load my reports'}).click();
   await expect(customer.getByText(/Review acknowledged on/)).toBeVisible();
   expect((await sameOrigin(customer,tenant,reports+'/acknowledge','POST',ack)).status).toBe(200);
