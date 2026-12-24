@@ -15,8 +15,8 @@ async function sameOrigin(page:Page,tenant:string,path:string,method='GET',paylo
   return {status:r.status,body:await r.json(),cache:r.headers.get('cache-control')};
  },{tenant,path,method,payload});
 }
-test('Signed homeowner sees only a current explicitly released schedule, then loses access on stale source, revoke and rejoin',async({page,request,browser,context})=>{
- test.setTimeout(170_000);
+test('Signed homeowner submits and tracks exact reviewed change requests, manager decides independently, and stale or revoked scope denies access',async({page,request,browser,context})=>{
+ test.setTimeout(220_000);
  const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
  const tenant=process.env.OPERATOROS_PW_HOMEOWNER_PORTAL_PILOT_TENANT_ID;
  expect(tenant).toMatch(/^[a-f0-9-]{36}$/);if(!tenant)throw Error('Dedicated pilot tenant required');
@@ -154,15 +154,86 @@ test('Signed homeowner sees only a current explicitly released schedule, then lo
   await neighbor.goto(app+ownerPath);await neighbor.getByRole('button',{name:'Load my schedules'}).click();
   await expect(neighbor.getByText('No current homeowner schedules are available for this account.')).toBeVisible();
 
+  // Phone submits one proposal against the exact reviewed line. Lose the
+  // first committed POST response; the authenticated GET recovers the original.
+  const changePath=schedules+'/change-requests',reviewPath=release+'/change-requests';
+  const initial=(await read()).body.grants[0],choice=initial.changeOptions[0];
+  expect(choice).toMatchObject({itemIndex:0,kinds:['date_review','selection_review']});
+  expect(initial.changeRequests).toEqual([]);
+  const nativeSnapshot=async()=>(await pg.query("SELECT id,status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND data->>'projectId'=$2 AND item_type NOT IN ('industry_v1:private_homeowner_schedule_change_request','industry_v1:private_homeowner_schedule_change_receipt') ORDER BY id",[tenant,job.id])).rows;
+  const nativeBefore=await nativeSnapshot();
+  // The item is an explicitly labelled view, so select its form by the only
+  // currently authorized proposal field, independent of the surrounding card.
+  await customer.getByLabel('Proposed start date').fill(day(8));
+  await customer.getByLabel('I understand this is a request for review, not an approved change or appointment.').check();
+  let ownerWrites=0;let captured:Record<string,unknown>={};
+  await customer.route(app+changePath,async rt=>{
+   if(rt.request().method()!=='POST')return rt.fallback();
+   ownerWrites++;captured=rt.request().postDataJSON();const res=await rt.fetch({url:webUrl+changePath,maxRedirects:0,headers:{...await rt.request().allHeaders(),
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+   expect(res.status()).toBe(200);await rt.abort('failed');
+  },{times:1});
+  await customer.getByRole('button',{name:'Submit change request'}).click();
+  await expect(customer.getByText('Exact change request recorded. No change was authorized.',{exact:true})).toBeVisible();
+  expect(ownerWrites).toBe(1);expect(captured).toMatchObject({grantId:initial.grantId,itemIndex:0,itemDigest:choice.itemDigest,kind:'date_review',requestedValue:day(8)});
+  const pending=(await read()).body.grants[0].changeRequests;
+  expect(pending).toHaveLength(1);expect(pending[0]).toMatchObject({status:'pending',decision:null,requestId:captured.requestId,requestedValue:day(8)});
+  const requestRow=pending[0];
+  expect((await sameOrigin(customer,tenant,changePath,'POST',captured)).body).toEqual({requestId:requestRow.id,state:'recorded'});
+  expect((await sameOrigin(customer,tenant,changePath,'POST',{...captured,requestId:randomUUID()})).status).toBe(409);
+  expect((await sameOrigin(customer,tenant,changePath,'POST',{...captured,requestedValue:day(9)})).status).toBe(409);
+  expect((await sameOrigin(customer,tenant,changePath,'POST',{...captured,itemDigest:'0'.repeat(64),requestId:randomUUID()})).status).toBe(409);
+  expect((await sameOrigin(neighbor,tenant,changePath,'POST',captured)).status).toBe(404);
+  expect([403,404]).toContain((await sameOrigin(page,tenant,changePath,'POST',captured)).status);
+  expect([403,404]).toContain((await sameOrigin(customer,homeowner.home,changePath,'POST',captured)).status);
+  const reviewCommand={recipientId:homeowner.id,grantId:initial.grantId,requestId:requestRow.id,requestDigest:requestRow.requestDigest,disposition:'refer_for_review',confirmed:true};
+  expect([403,404]).toContain((await sameOrigin(customer,tenant,reviewPath,'POST',reviewCommand)).status);
+  expect((await sameOrigin(page,tenant,otherStage+'/release/change-requests','POST',reviewCommand)).status).toBe(404);
+  expect((await sameOrigin(page,tenant,reviewPath,'POST',{...reviewCommand,requestDigest:'0'.repeat(64)})).status).toBe(409);
+  await review();
+  const requestsDesk=desk.getByRole('region',{name:'Homeowner change request review'});
+  await expect(requestsDesk.getByText('Awaiting contractor review',{exact:true})).toBeVisible();
+  await requestsDesk.getByLabel('Review outcome').selectOption('refer_for_review');
+  await requestsDesk.getByLabel('I reviewed this exact homeowner request and confirm this is not an authorization to change the job.').check();
+  let decisionWrites=0;
+  await page.route(app+reviewPath,async rt=>{
+   if(rt.request().method()!=='POST')return rt.fallback();
+   decisionWrites++;expect(rt.request().postDataJSON()).toEqual(reviewCommand);
+   const res=await rt.fetch({url:webUrl+reviewPath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+   expect(res.status()).toBe(200);await rt.abort('failed');
+  },{times:1});
+  await requestsDesk.getByRole('button',{name:'Record request decision'}).click();
+  await expect(desk.getByText('Exact request decision recorded. No change was authorized.',{exact:true})).toBeVisible();
+  expect(decisionWrites).toBe(1);
+  const decided=(await read()).body.grants[0].changeRequests[0];
+  expect(decided).toMatchObject({id:requestRow.id,status:'refer_for_review',decision:{disposition:'refer_for_review'}});
+  expect((await sameOrigin(page,tenant,reviewPath,'POST',reviewCommand)).body).toEqual({receiptId:decided.decision.id,state:'refer_for_review'});
+  expect((await sameOrigin(page,tenant,reviewPath,'POST',{...reviewCommand,disposition:'not_proceeding'})).status).toBe(409);
+  await load();await expect(customer.getByText('Referred for internal review',{exact:true})).toBeVisible();
+  await expect(customer.getByText('Review receipt '+decided.decision.id,{exact:false})).toBeVisible();
+  expect((await read(neighbor)).body.grants).toEqual([]);
+  // The second allowed proposal is the explicit requested selection. Keep it
+  // pending so a subsequent source change can prove no stale manager decision.
+  const selection={...captured,requestId:randomUUID(),kind:'selection_review',requestedValue:'Brushed nickel'};
+  expect((await sameOrigin(customer,tenant,changePath,'POST',selection)).status).toBe(200);
+  const openSelection=(await read()).body.grants[0].changeRequests.find((r:Record<string,unknown>)=>r.kind==='selection_review');
+  expect(openSelection).toMatchObject({status:'pending',requestedValue:'Brushed nickel'});
+  const staleDecision={...reviewCommand,requestId:openSelection.id,requestDigest:openSelection.requestDigest};
+  expect(await nativeSnapshot()).toEqual(nativeBefore);
+
   // A different closeout requirement invalidates the exact packet document
   // reference; the original stage, project and authorized native proof are unchanged.
   await post('closeout','New internal requirement',{projectId:job.id,due:day(7),signedBy:'',note:''});
   expect((await read()).body.grants).toEqual([]);
+  expect((await sameOrigin(page,tenant,reviewPath,'POST',staleDecision)).status).toBe(404);
+  expect((await sameOrigin(customer,tenant,changePath,'POST',selection)).status).toBe(404);
   await load();await expect(customer.getByText('No current homeowner schedules are available for this account.')).toBeVisible();
   await expect(customer.getByText('Lighting review',{exact:true})).toHaveCount(0);
   await review();await expect(desk.getByRole('status')).toContainText('stale');
   await desk.getByRole('checkbox').check();await desk.getByRole('button',{name:'Revoke exact homeowner schedule'}).click();
   await expect(desk.getByRole('status')).toHaveText('Exact homeowner schedule access revoked.');
+  expect((await sameOrigin(page,tenant,reviewPath,'POST',staleDecision)).status).toBe(404);
+  expect((await sameOrigin(customer,tenant,changePath,'POST',selection)).status).toBe(404);
   const after=await pg.query("SELECT id,status,version,data FROM module_workflow_items WHERE id=ANY($1) ORDER BY id",[[job.id,complete.id,turnover.id,saved.id]]);
   expect(after.rows).toEqual(original.rows);
   const second=await sameOrigin(page,tenant,stage,'POST',{...command,requestId:randomUUID(),previousDraftId:saved.id,
@@ -174,6 +245,7 @@ test('Signed homeowner sees only a current explicitly released schedule, then lo
    accessId:newer.body.recipient.accessId,draftId:newer.body.draftId,draftSha256:newer.body.draftSha256,priorGrantId:newer.body.priorGrantId,confirmed:true});
   expect(released.status).toBe(200);
   expect((await read()).body.grants[0].preview.display[0].label).toBe('Current lighting schedule');
+  expect((await read()).body.grants[0].changeRequests).toEqual([]);
   // Deleting/rejoining the same viewer must not inherit prior authorization.
   await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,homeowner.id]);
   await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,homeowner.id]);
@@ -183,8 +255,12 @@ test('Signed homeowner sees only a current explicitly released schedule, then lo
   expect(grants.rows).toHaveLength(2);expect(grants.rows.map(x=>[x.status,x.version])).toEqual([['revoked',2],['active',1]]);
   // The private grant carries its issuing and revoking actor; neither private
   // release identity nor project ID should persist in the generic feed.
-  const generic=await pg.query("SELECT id FROM activity_feed WHERE tenant_id=$1 AND (entity_type='industry_v1:private_homeowner_schedule_release' OR action IN ('permit_homeowner_schedule_released','permit_homeowner_schedule_revoked'))",[tenant]);
+  const generic=await pg.query("SELECT id FROM activity_feed WHERE tenant_id=$1 AND (entity_type IN ('industry_v1:private_homeowner_schedule_release','industry_v1:private_homeowner_schedule_change_request','industry_v1:private_homeowner_schedule_change_receipt') OR action IN ('permit_homeowner_schedule_released','permit_homeowner_schedule_revoked'))",[tenant]);
   expect(generic.rows).toEqual([]);
+  const privateRequests=await pg.query("SELECT id,created_by_user_id,status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:private_homeowner_schedule_change_request'",[tenant]);
+  const receipts=await pg.query("SELECT id,created_by_user_id,status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:private_homeowner_schedule_change_receipt'",[tenant]);
+  expect(privateRequests.rows).toHaveLength(2);expect(privateRequests.rows.every(x=>x.status==='pending'&&x.version===1&&x.created_by_user_id===homeowner.id)).toBe(true);
+  expect(receipts.rows).toHaveLength(1);expect(receipts.rows[0]).toMatchObject({id:decided.decision.id,status:'recorded',version:1,created_by_user_id:manager.id,data:{requestId:requestRow.id,disposition:'refer_for_review'}});
  }finally{
   await Promise.allSettled([householdContext.close(),otherContext.close()]);
   if(connected){if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);await pg.end();}

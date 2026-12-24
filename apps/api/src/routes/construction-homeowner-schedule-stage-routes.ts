@@ -221,6 +221,85 @@ function actor(r:FastifyRequest,manager:boolean,pilotRequired=true){
   (a.authSession?.sessionType!=='platform'&&(!manager||a.authSession?.sessionType!=='module'||a.authSession.moduleId!==slug)))throw unavailable();
  return {tenantId:c.tenantId,actorId:a.user.id};
 }
+
+const requestType='industry_v1:private_homeowner_schedule_change_request';
+const receiptType='industry_v1:private_homeowner_schedule_change_receipt';
+const itemIndex=z.number().int().min(0).max(11),kind=z.enum(['date_review','selection_review']);
+const disposition=z.enum(['refer_for_review','not_proceeding']);
+const ownerCommand=z.object({grantId:uuid,requestId:uuid,itemIndex,itemDigest:digest,kind,requestedValue:label,confirmed:z.literal(true)}).strict();
+const managerCommand=z.object({recipientId:uuid,grantId:uuid,requestId:uuid,requestDigest:digest,disposition,confirmed:z.literal(true)}).strict();
+const requestSchema=ownerCommand.omit({confirmed:true}).extend({projectId:uuid,recipientId:uuid,membershipId:uuid,accessId:uuid,
+  draftId:uuid,draftSha256:digest,submittedAt:instant}).strict();
+const receiptSchema=z.object({requestId:uuid,requestDigest:digest,grantId:uuid,projectId:uuid,recipientId:uuid,disposition,decidedAt:instant}).strict();
+type ChangeRequest=z.infer<typeof requestSchema>;
+type PreviewFacts=Awaited<ReturnType<typeof currentPreview>>;
+const itemOptions=(grantId:string,f:PreviewFacts)=>f.preview.display.map((item,index)=>({itemIndex:index,
+ itemDigest:hash([grantId,f.draftId,f.draftSha256,index,item]),
+ kinds:item.selectionPrompt===null?['date_review']:['date_review','selection_review']}));
+function requestValueAllowed(i:Pick<ChangeRequest,'itemIndex'|'kind'|'requestedValue'>,f:PreviewFacts){
+ const item=f.preview.display[i.itemIndex];
+ if(!item)return false;
+ return i.kind==='date_review'?day(i.requestedValue)&&i.requestedValue!==item.plannedStart:
+   item.selectionPrompt!==null&&label.safeParse(i.requestedValue).success;
+}
+function requestFingerprint(row:Row,request:ChangeRequest){return hash([row.id,request]);}
+async function requireCurrentGrant(tx:Tx,s:Scope,grantId:string,recipientId:string){
+ const prior=await history(tx,s),at=await clock(tx);
+ if(!prior||prior.row.id!==grantId||prior.row.status!=='active'||prior.d.recipientId!==recipientId||Date.parse(prior.d.expiresAt)<=at)throw unavailable();
+ const who=await exactRecipient(tx,s.tenantId,recipientId),f=await currentPreview(tx,s),g=prior.d;
+ if(who.membershipId!==g.membershipId||who.accessId!==g.accessId||f.draftId!==g.draftId||f.draftSha256!==g.draftSha256)throw unavailable();
+ return {...prior,who,f,at};
+}
+function checkRequest(row:Row,grantRow:Row,g:Grant,f:PreviewFacts):ChangeRequest{
+ const p=requestSchema.safeParse(row.data);
+ if(!p.success||row.deletedAt||row.version!==1||row.status!=='pending'||row.createdByUserId!==g.recipientId||
+  p.data.grantId!==grantRow.id||p.data.projectId!==g.projectId||p.data.recipientId!==g.recipientId||
+  p.data.membershipId!==g.membershipId||p.data.accessId!==g.accessId||p.data.draftId!==g.draftId||p.data.draftSha256!==g.draftSha256||
+  p.data.submittedAt<g.issuedAt||p.data.submittedAt>=g.expiresAt||
+  itemOptions(grantRow.id,f)[p.data.itemIndex]?.itemDigest!==p.data.itemDigest||!requestValueAllowed(p.data,f))throw releaseChanged();
+ return p.data;
+}
+async function requestRows(tx:Tx,s:Scope,grantRow:Row,g:Grant,f:PreviewFacts){
+ const rows=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,requestType),
+  sql`${items.data}->>'grantId'=${grantRow.id}`)).limit(25);
+ if(rows.length>24)throw releaseChanged();
+ const all=rows.map(row=>({row,d:checkRequest(row,grantRow,g,f)}));
+ if(new Set(all.map(v=>v.d.requestId)).size!==all.length||new Set(all.map(v=>v.d.itemIndex+':'+v.d.kind)).size!==all.length)throw releaseChanged();
+ return all;
+}
+async function decisionFor(tx:Tx,s:Scope,row:Row,d:ChangeRequest,g:Grant){
+ const receipts=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,receiptType),
+   sql`${items.data}->>'requestId'=${row.id}`)).limit(2);
+ if(!receipts.length)return null;
+ const [receipt]=receipts,p=receiptSchema.safeParse(receipt.data);
+ if(receipts.length!==1||!p.success||receipt.deletedAt||receipt.version!==1||receipt.status!=='recorded'||
+    receipt.createdByUserId===d.recipientId||p.data.requestId!==row.id||p.data.requestDigest!==requestFingerprint(row,d)||
+    p.data.grantId!==d.grantId||p.data.projectId!==d.projectId||p.data.recipientId!==d.recipientId||
+    p.data.decidedAt<d.submittedAt||p.data.decidedAt>=g.expiresAt)throw releaseChanged();
+ return {id:receipt.id,disposition:p.data.disposition,decidedAt:p.data.decidedAt};
+}
+async function requestSummary(tx:Tx,s:Scope,grantRow:Row,g:Grant,f:PreviewFacts){
+ const all=await requestRows(tx,s,grantRow,g,f),result=[];
+ for(const {row,d} of all){
+  const decision=await decisionFor(tx,s,row,d,g);
+  result.push({id:row.id,requestId:d.requestId,requestDigest:requestFingerprint(row,d),itemIndex:d.itemIndex,itemDigest:d.itemDigest,
+    kind:d.kind,requestedValue:d.requestedValue,submittedAt:d.submittedAt,status:decision?.disposition??'pending',decision});
+ }
+ return result.sort((a,b)=>a.submittedAt.localeCompare(b.submittedAt)||a.id.localeCompare(b.id));
+}
+async function findViewerGrant(tx:Tx,a:{tenantId:string;actorId:string},grantId:string){
+ const [row]=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,releaseType),
+    eq(items.id,grantId),eq(items.status,'active'),isNull(items.deletedAt),sql`${items.data}->>'recipientId'=${a.actorId}`)).limit(1);
+ if(!row)throw unavailable();
+ const scope={...a,projectId:exactGrant(row).projectId};
+ return {scope,...await requireCurrentGrant(tx,scope,grantId,a.actorId)};
+}
+async function viewerScope(r:FastifyRequest){
+ const c=await resolveTenantContext(r);if(!c)throw unavailable();
+ (r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;
+ return actor(r,false);
+}
+
 async function reviewGrant(tx:Tx,s:Scope,recipientId:string){
  await job(tx,s);
  const prior=await history(tx,s),at=await clock(tx);
@@ -236,7 +315,7 @@ async function reviewGrant(tx:Tx,s:Scope,recipientId:string){
    const g=prior.d;
    if(g.membershipId!==who.membershipId||g.accessId!==who.accessId||g.draftId!==facts.draftId||g.draftSha256!==facts.draftSha256)
     return {...basic,state:'stale',canRelease:false};
-   return {...base,state:'released',canRelease:false};
+   return {...base,state:'released',canRelease:false,changeOptions:itemOptions(prior.row.id,facts),changeRequests:await requestSummary(tx,s,prior.row,g,facts)};
  }
  return {...base,state:info?(prior?.row.status==='revoked'?'revoked':'expired'):'available',canRelease:true};
 }
@@ -296,9 +375,7 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
  app.get(ownerPath,{onRequest:noStore,preHandler:[authenticate]},async(r,reply)=>{
   try{
    empty.parse(r.query);
-   const c=await resolveTenantContext(r);if(!c)throw unavailable();
-   (r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;
-   const a=actor(r,false);
+   const a=await viewerScope(r);
    return await db.transaction(async tx=>{
     const s={...a,projectId:''};await lock(tx,s);const who=await exactRecipient(tx,a.tenantId,a.actorId),at=await clock(tx);
     const rows=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,releaseType),
@@ -312,11 +389,59 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
       if((await history(tx,scope))?.row.id!==row.id)continue;
       const f=await currentPreview(tx,scope);
       if(f.draftId!==g.draftId||f.draftSha256!==g.draftSha256)continue;
-      grants.push({grantId:row.id,expiresAt:g.expiresAt,preview:f.preview});
+      grants.push({grantId:row.id,expiresAt:g.expiresAt,preview:f.preview,changeOptions:itemOptions(row.id,f),changeRequests:await requestSummary(tx,scope,row,g,f)});
      }catch(e){if(!(e instanceof StageError))throw e;}
     }
     return {tenantId:a.tenantId,recipientId:a.actorId,grants};
    });
   }catch(e){return failure(r,reply,e);}
  });
+ app.post(ownerPath+'/change-requests',{onRequest:noStore,preHandler:[authenticate],bodyLimit:2048},async(r,reply)=>{
+  try{
+   empty.parse(r.query);const input=ownerCommand.parse(r.body),a=await viewerScope(r);
+   return await db.transaction(async tx=>{
+    await lock(tx,{...a,projectId:''});const {scope,row,d,f}=await findViewerGrant(tx,a,input.grantId);
+    const option=itemOptions(row.id,f)[input.itemIndex];
+    if(!option||option.itemDigest!==input.itemDigest||!requestValueAllowed(input,f))throw releaseChanged();
+    const all=await requestRows(tx,scope,row,d,f),prior=all.find(v=>v.d.requestId===input.requestId);
+    if(prior){
+     if(prior.d.itemIndex!==input.itemIndex||prior.d.itemDigest!==input.itemDigest||prior.d.kind!==input.kind||prior.d.requestedValue!==input.requestedValue)throw releaseChanged();
+     return {requestId:prior.row.id,state:'recorded'};
+    }
+    if(all.length>=24||all.some(v=>v.d.itemIndex===input.itemIndex&&v.d.kind===input.kind))throw releaseChanged();
+    const at=await clock(tx);if(at>=Date.parse(d.expiresAt))throw unavailable();
+    const {confirmed:_,...command}=input;
+    const [made]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:requestType,status:'pending',
+      title:'Private homeowner schedule change request',createdByUserId:a.actorId,
+      data:{...command,projectId:scope.projectId,recipientId:a.actorId,membershipId:d.membershipId,accessId:d.accessId,
+       draftId:d.draftId,draftSha256:d.draftSha256,submittedAt:new Date(at).toISOString()}}).returning({id:items.id});
+    return {requestId:made.id,state:'recorded'};
+   });
+  }catch(e){return failure(r,reply,e);}
+ });
+ app.post(grantPath+'/change-requests',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+  try{
+   const s=managerScope(r),input=managerCommand.parse(r.body);empty.parse(r.query);
+   return await db.transaction(async tx=>{
+    await lock(tx,s);await exactManager(tx,s);
+    if(s.actorId===input.recipientId)throw unavailable();
+    const {row,d,f}=await requireCurrentGrant(tx,s,input.grantId,input.recipientId);
+    const all=await requestRows(tx,s,row,d,f),selected=all.find(x=>x.row.id===input.requestId);
+    if(!selected)throw unavailable();
+    if(requestFingerprint(selected.row,selected.d)!==input.requestDigest)throw releaseChanged();
+    const prior=await decisionFor(tx,s,selected.row,selected.d,d);
+    if(prior){
+     if(prior.disposition!==input.disposition)throw releaseChanged();
+     return {receiptId:prior.id,state:prior.disposition};
+    }
+    const at=await clock(tx);if(at>=Date.parse(d.expiresAt))throw unavailable();
+    const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:receiptType,status:'recorded',
+      title:'Private homeowner change request review receipt',createdByUserId:s.actorId,
+      data:{requestId:selected.row.id,requestDigest:input.requestDigest,grantId:row.id,projectId:s.projectId,
+       recipientId:input.recipientId,disposition:input.disposition,decidedAt:new Date(at).toISOString()}}).returning({id:items.id});
+    return {receiptId:receipt.id,state:input.disposition};
+   });
+  }catch(e){return failure(r,reply,e);}
+ });
+
 }
