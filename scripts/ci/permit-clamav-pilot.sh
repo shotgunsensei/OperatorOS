@@ -51,17 +51,20 @@ PY
 cat > "$fixture/clamd.conf" <<EOF
 Foreground yes
 DatabaseDirectory $fixture/db
-TemporaryDirectory $fixture
+TemporaryDirectory /tmp
 TCPSocket 55456
 TCPAddr 127.0.0.1
 StreamMaxLength 25M
 MaxScanSize 25M
 MaxFileSize 25M
+AlertExceedsMax yes
 MaxThreads 2
 LogVerbose yes
 LogTime yes
 LogClean no
 EOF
+# Use the scanner package's permitted default temporary location. Never relax
+# AppArmor or grant the daemon arbitrary filesystem permissions.
 # Never bind a public address. The second fixed port is deliberately unused.
 python3 - <<'PY'
 import socket
