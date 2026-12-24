@@ -2423,7 +2423,10 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await page.getByTestId('button-launch-callcommand-ai').click();
     const modulePage = page;
     await expect(modulePage.getByTestId('callcommand-module-shell')).toBeVisible({ timeout: 30_000 });
-    await expect(modulePage.getByTestId('banner-callcommand-provider')).toContainText('Twilio voice connection');
+    const voiceReadiness = modulePage.getByTestId('banner-callcommand-provider');
+    await expect(voiceReadiness).toContainText('Twilio voice setup not confirmed');
+    await expect(voiceReadiness).toContainText('Number inventory and Verify have separate requirements.');
+    await expect(voiceReadiness).toContainText('before enabling live calls or transfers.');
     assertNoCredentialQuery(modulePage.url());
 
     await followModuleLink(modulePage, 'AI receptionists');

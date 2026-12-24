@@ -129,7 +129,8 @@ test('provider activation and load recovery are presented honestly', async ({ pa
   await expect(page.getByText('Temporary workspace failure')).toBeVisible();
   await page.evaluate(() => { (window as any).failLoad = false; });
   await page.getByRole('button', { name: 'Try again' }).click();
-  await expect(page.getByText('Calling service connected')).toBeVisible();
+  await expect(page.getByText('Calling setup authorized; provider connection not checked')).toBeVisible();
+  await expect(page.getByText('Calling service connected')).toHaveCount(0);
 });
 
 test('an initial validation rejection allows correction without replacing an uncertain intent', async ({ page }) => {

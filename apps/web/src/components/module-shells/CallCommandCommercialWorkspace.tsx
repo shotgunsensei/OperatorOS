@@ -250,9 +250,8 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const activeFlow = activeChannel ? generalFlows.find(item => item.id === activeChannel.activeFlowId && item.status === 'active') ?? null : null;
   const endpoints = rows(product?.providers?.webhookEndpoints);
   const telephonyProvider = product?.providers?.telephony as Row | undefined;
-  const telephonyReady = !commercialUnavailable && (telephonyProvider?.configured === true
-    || telephonyProvider?.ready === true
-    || Boolean(telephonyProvider?.fromNumber));
+  // Runtime credential presence is configuration, not a provider response.
+  const telephonyConfigured = !commercialUnavailable && telephonyProvider?.configured === true;
   const callRows = generalCalls.filter(item => !callQuery || `${item.subjectName ?? ''} ${item.phoneMasked ?? ''} ${item.summary ?? ''} ${item.status ?? ''}`.toLowerCase().includes(callQuery.toLowerCase()));
   const commercialNumbers = rows(firstValue(commercial, ['numbers', 'phoneNumbers', 'telephony.numbers']));
   const displayedNumbers = commercialNumbers.length ? commercialNumbers : generalChannels;
@@ -263,6 +262,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const providerReady = selectedCommercialNumber?.providerReady === true;
   const numberVerified = Boolean(selectedCommercialNumber?.providerNumberStatus === 'active' && selectedCommercialNumber?.providerVerifiedAt);
   const routingVerified = Boolean(selectedCommercialNumber?.healthStatus === 'healthy' && selectedCommercialNumber?.healthCheckedAt);
+  const voiceChecksPassed = telephonyConfigured && providerReady && numberVerified && routingVerified;
   const numberBillingReady = !selectedCommercialNumber || ['included','active'].includes(String(selectedCommercialNumber.billingStatus ?? ''))
     || (selectedCommercialNumber.billingStatus === 'grace_period' && selectedCommercialNumber.billingGraceExpiresAt
       && new Date(selectedCommercialNumber.billingGraceExpiresAt).getTime() > Date.now());
@@ -636,9 +636,9 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     {readOnlyNotice}
     {error && <div role="alert" style={{ ...panel, borderColor: 'rgba(251,113,133,.5)', color: '#fda4af', marginBottom: space.md }}><AlertTriangle size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>{error}</div>}
     {notice && <div role="status" style={{ ...panel, borderColor: 'rgba(52,211,153,.45)', color: '#6ee7b7', marginBottom: space.md }}><CheckCircle2 size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>{notice}</div>}
-    <section data-testid="banner-callcommand-provider" style={{ ...panel, display: view === 'setup' ? 'none' : 'flex', gap: 12, alignItems: 'center', marginBottom: space.lg, borderColor: telephonyReady ? 'rgba(52,211,153,.45)' : 'rgba(251,191,36,.45)' }}>
-      <span style={{ color: telephonyReady ? '#34d399' : '#fbbf24' }}>{telephonyReady ? <CheckCircle2 size={19}/> : <AlertTriangle size={19}/>}</span>
-      <div style={{ flex: 1 }}><strong>{telephonyReady ? 'Twilio voice connection available' : 'Twilio voice connection unavailable'}</strong><div style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>{telephonyReady ? "Twilio setup is available. Each organization's business number, incoming route, and receptionist workflow are checked separately below." : 'Configuration, workflows, simulations, and call review remain available. Live calls and transfers remain unavailable until an administrator configures Twilio.'}</div></div>
+    <section data-testid="banner-callcommand-provider" style={{ ...panel, display: view === 'setup' ? 'none' : 'flex', gap: 12, alignItems: 'center', marginBottom: space.lg, borderColor: voiceChecksPassed ? 'rgba(52,211,153,.45)' : 'rgba(251,191,36,.45)' }}>
+      <span style={{ color: voiceChecksPassed ? '#34d399' : '#fbbf24' }}>{voiceChecksPassed ? <CheckCircle2 size={19}/> : <AlertTriangle size={19}/>}</span>
+      <div style={{ flex: 1 }}><strong>{voiceChecksPassed ? 'Saved number and routing checks passed' : telephonyConfigured ? 'Twilio voice credentials configured; connection not verified' : 'Twilio voice setup not confirmed'}</strong><div style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>{voiceChecksPassed ? 'These are saved provider and routing checks, not a new live connection test. Review the receptionist workflow separately.' : 'Number inventory and Verify have separate requirements. Configuration, workflows, simulations, and call review remain available; review provider setup and connection checks before enabling live calls or transfers.'}</div></div>
     </section>
     {commercialUnavailable && <div role="status" style={{ ...panel, borderColor: 'rgba(251,191,36,.35)', color: '#fde68a', marginBottom: space.md }}>
       <p><AlertTriangle size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>Current access, number pricing and readiness could not be verified. Setup changes and provider actions are paused until the workspace is refreshed. {product ? 'Your existing configuration is available to review.' : 'Your saved workspace has not loaded yet.'}</p>
