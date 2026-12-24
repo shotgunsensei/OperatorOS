@@ -18,7 +18,6 @@ jobs:
     timeout-minutes: 15
     env:
       CI: 'true'
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-snapproof-guide-chromium
     steps:
       - name: Check out exact branch
         uses: actions/checkout@v4
@@ -47,8 +46,12 @@ jobs:
       - name: Verify catalog IDs and exact section data
         run: node --import tsx --test apps/api/test/snapproof-starter-templates.test.ts
       - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-snapproof-guide-chromium
         run: pnpm --dir apps/web exec playwright install --with-deps chromium
       - name: Exercise search, attachment, and mobile capture with synthetic fixture
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-snapproof-guide-chromium
         run: |
           mkdir -p build/snapproof-guide-proof
           PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/build/snapproof-guide-proof/browser.json" pnpm --dir apps/web exec playwright test --config=playwright.snapproof-template-guide.config.ts --reporter=line,json --retries=0 --workers=1
