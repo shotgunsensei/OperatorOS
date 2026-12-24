@@ -1,0 +1,52 @@
+name: Consignment signed multi-consignor payout review proof
+on:
+  push:
+    branches: [stage/operatoros-consignment-batch-payout-review]
+permissions:
+  contents: read
+jobs:
+  signed-statement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CI: "true"
+      PARITY_DATABASE_IS_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.19.5"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-batch-browsers
+        run: |
+          if git diff --name-only 7dbb177752827546ec88fff2e0b88004d8973d1e HEAD | grep -Fxq 'apps/web/src/components/industry/ConsignmentBatchPayoutReview.tsx'; then
+            pnpm --dir apps/web exec playwright install --with-deps chromium
+          fi
+      - name: Prove exact multi-consignor read-only payout review
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-consignment-batch-browsers
+        run: bash scripts/ci/consignment-batch-payout-review.sh
+      - name: API type check
+        run: pnpm --dir apps/api typecheck
+      - name: Web type check
+        run: pnpm --dir apps/web typecheck
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consignment-batch-payout-proof
+          path: build/consignment-batch-payout-review/**
+          retention-days: 7
+      - name: Stop isolated database
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55466
