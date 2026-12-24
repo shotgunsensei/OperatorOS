@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { authApi } from '@/lib/auth';
+import { takePasswordResetFragment } from '@/lib/password-reset-fragment';
 import { colors } from '../SaasLayout';
 import { brand } from '@/lib/brand';
 import AccountFlowFrame from './AccountFlowFrame';
@@ -17,6 +18,11 @@ export default function ResetPasswordPage({ onSwitch }: ResetPasswordPageProps) 
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const capability = takePasswordResetFragment(window.location,window.history);
+    if (capability) setToken(capability);
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,7 +43,7 @@ export default function ResetPasswordPage({ onSwitch }: ResetPasswordPageProps) 
   };
 
   return (
-    <AccountFlowFrame title="Choose a new password" description="Paste the reset token from your email, then choose a password.">
+    <AccountFlowFrame title="Choose a new password" description="Use the link from your email or paste the reset token, then choose a password.">
 
         {error && (
           <div data-testid="reset-error" role="alert" style={{
@@ -60,7 +66,7 @@ export default function ResetPasswordPage({ onSwitch }: ResetPasswordPageProps) 
             <label htmlFor="reset-token" style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6, color: colors.text }}>Reset token</label>
             <input
               id="reset-token" autoComplete="off" data-testid="input-reset-token"
-              type="text"
+              type="password"
               value={token}
               onChange={e => setToken(e.target.value)}
               style={{

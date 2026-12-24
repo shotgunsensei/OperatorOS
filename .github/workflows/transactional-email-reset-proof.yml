@@ -1,0 +1,50 @@
+name: Transactional email reset focused proof
+on:
+  push:
+    branches: [stage/operatoros-transactional-email-reset-proof]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+      PGPASSWORD: operatoros_fixture_only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir packages/sdk build
+      - run: bash scripts/ci/loopback-postgres.sh start 55464 operatoros_password_reset_email_test
+      - name: Focused synthetic and disposable database checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/operatoros-email-proof
+          env -i PATH="$PATH" HOME="$HOME" APP_ENV=test NODE_ENV=test CI=true PARITY_DATABASE_IS_DISPOSABLE=1 DATABASE_URL=postgresql://postgres:operatoros_fixture_only@127.0.0.1:55464/operatoros_password_reset_email_test SESSION_SECRET=synthetic-session-fixture-password-reset-proof pnpm --dir apps/api exec tsx --test --test-concurrency=1 test/email-sender-readiness.test.ts test/disposable/password-reset-email.integration.test.ts 2>&1 | tee /tmp/operatoros-email-proof/api.tap
+          env -i PATH="$PATH" HOME="$HOME" CI=true NODE_ENV=test pnpm --dir apps/api exec tsx --test ../web/test/password-reset-fragment.test.ts 2>&1 | tee /tmp/operatoros-email-proof/web.tap
+      - name: Type checks only (no release/browser matrix)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir apps/api typecheck 2>&1 | tee /tmp/operatoros-email-proof/api-typecheck.log
+          pnpm --dir apps/web typecheck 2>&1 | tee /tmp/operatoros-email-proof/web-typecheck.log
+      - name: Stop disposable PostgreSQL
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55464
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transactional-email-reset-focus
+          path: /tmp/operatoros-email-proof/
+          if-no-files-found: ignore
+          retention-days: 3

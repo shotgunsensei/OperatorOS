@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { db } from '../db.js';
-import { users, passwordResetTokens, revokedSessionTokens } from '../schema.js';
+import { users, revokedSessionTokens, adminAuditLogs } from '../schema.js';
 import { eq, sql } from 'drizzle-orm';
-import crypto from 'crypto';
 import {
   hashPassword,
   verifyPassword,
@@ -55,7 +54,11 @@ import {
   sendEmailVerification,
   sendEmailChangeConfirmation,
   sendEmailChangedNotice,
+  sendPasswordResetEmail,
+  PASSWORD_RESET_EMAIL_TIMEOUT_MS,
 } from '../lib/email-service.js';
+import { issuePasswordResetForAddress, consumePasswordReset } from '../lib/password-reset.js';
+import { isOperatorOSDeterministicProviderTestEnvironment } from '../lib/shared-service-safety.js';
 import { resolveTenantModuleAccess } from '../lib/tenant-entitlements.js';
 
 const AUTH_IP_RATE_LIMIT = 10;
@@ -133,7 +136,8 @@ async function sendVerificationForAddress(email: string, requestedIp: string): P
   });
   await logAudit(user.id, 'email_verification_requested', user.id, {
     provider: delivery.provider,
-    delivered: delivery.ok,
+    providerAccepted: delivery.provider === 'resend' && delivery.ok,
+    deliveryOutcome: delivery.provider === 'test' && delivery.ok ? 'test' : delivery.ok ? 'accepted' : 'not_confirmed',
     error: delivery.error ?? null,
     expiresAt: issued.expiresAt.toISOString(),
   }, requestedIp);
@@ -671,6 +675,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
   app.post('/v1/auth/forgot-password', async (request, reply) => {
     if (!enforcePlatformPublicAuthHost(request, reply)) return reply;
+    setAuthResponseHeaders(reply);
     const ip = getIp(request);
     if (!await checkRateLimit(`forgot:${ip}`, AUTH_IP_RATE_LIMIT, AUTH_RATE_WINDOW_MS)) {
       return reply.code(429).send({ error: 'Too many requests. Please try again later.', code: 'RATE_LIMITED' });
@@ -681,26 +686,47 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     if (emailErr) return reply.code(400).send({ error: emailErr, code: 'VALIDATION_ERROR' });
 
     const normalizedEmail = email.toLowerCase().trim();
-    const [user] = await db.select().from(users).where(eq(users.email, normalizedEmail)).limit(1);
-
-    if (user && user.status === 'active') {
-      const token = crypto.randomBytes(32).toString('hex');
-      const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
-
-      await db.insert(passwordResetTokens).values({
-        userId: user.id,
-        token,
-        expiresAt,
-      });
-
-      await logAudit(user.id, 'password_reset_requested', user.id, {}, request.ip);
+    // The persistence helper hashes every limiter key; this limit applies to
+    // both absent and existing addresses without revealing which.
+    if (!await checkRateLimit(`forgot:email:${normalizedEmail}`, EMAIL_VERIFICATION_RATE_LIMIT, AUTH_RATE_WINDOW_MS)) {
+      return reply.code(429).send({ error: 'Too many requests. Please try again later.', code: 'RATE_LIMITED' });
     }
 
-    return { message: 'If that email exists, a reset link has been sent.' };
+    // Existing platform mail is synchronous. Give both lookup outcomes the
+    // same bounded response floor, longer than the reset-specific timeout.
+    // Never keep a database lock open during email delivery or the padding.
+    const started = performance.now();
+    const floorMs = isOperatorOSDeterministicProviderTestEnvironment() ? 0 : PASSWORD_RESET_EMAIL_TIMEOUT_MS + 500;
+    try {
+      const issued = await issuePasswordResetForAddress(normalizedEmail);
+      if (issued) {
+        const delivery = await sendPasswordResetEmail({to:issued.email,token:issued.token,expiresAt:issued.expiresAt});
+        await db.insert(adminAuditLogs).values({ adminId: issued.userId, action: 'password_reset_requested', targetUserId: issued.userId, ipAddress: ip, details: {
+          provider: delivery.provider,
+          providerAccepted: delivery.provider === 'resend' && delivery.ok,
+          deliveryOutcome: delivery.provider === 'test' && delivery.ok ? 'test' : delivery.ok ? 'accepted' : 'not_confirmed',
+          error: delivery.error ?? null,
+          expiresAt: issued.expiresAt.toISOString(),
+        } });
+      }
+    } catch {
+      // Do not expose known-account failures, raw provider exceptions, the
+      // recipient address, or the reset capability in logs/responses.
+      request.log.warn('Password reset processing could not be confirmed');
+    } finally {
+      const remaining = floorMs - (performance.now() - started);
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+    }
+
+    return { message: 'If an eligible account exists, reset instructions may arrive shortly. If you do not receive them, try again later.' };
   });
 
   app.post('/v1/auth/reset-password', async (request, reply) => {
     if (!enforcePlatformPublicAuthHost(request, reply)) return reply;
+    setAuthResponseHeaders(reply);
+    if (!await checkRateLimit(`reset:${getIp(request)}`, AUTH_IP_RATE_LIMIT, AUTH_RATE_WINDOW_MS)) {
+      return reply.code(429).send({ error: 'Too many requests. Please try again later.', code: 'RATE_LIMITED' });
+    }
     const { token, newPassword } = request.body as any;
     if (!token || typeof token !== 'string') {
       return reply.code(400).send({ error: 'Reset token is required', code: 'VALIDATION_ERROR' });
@@ -708,23 +734,13 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     const passErr = validatePassword(newPassword);
     if (passErr) return reply.code(400).send({ error: passErr, code: 'VALIDATION_ERROR' });
 
-    const [resetToken] = await db.select().from(passwordResetTokens)
-      .where(eq(passwordResetTokens.token, token)).limit(1);
-
-    if (!resetToken || resetToken.usedAt || resetToken.expiresAt < new Date()) {
+    const userId = await consumePasswordReset(token, newPassword);
+    if (!userId) {
       return reply.code(400).send({ error: 'Invalid or expired reset token', code: 'INVALID_TOKEN' });
     }
 
-    const passwordHash = await hashPassword(newPassword);
-    await db.update(users).set({
-      passwordHash,
-      tokenVersion: sql`token_version + 1`,
-      updatedAt: new Date(),
-    }).where(eq(users.id, resetToken.userId));
-    await db.update(passwordResetTokens).set({ usedAt: new Date() }).where(eq(passwordResetTokens.id, resetToken.id));
-
-    await resetFailedLogins(resetToken.userId);
-    await logAudit(resetToken.userId, 'password_reset_completed', resetToken.userId, {}, request.ip);
+    await resetFailedLogins(userId);
+    await db.insert(adminAuditLogs).values({ adminId: userId, action: 'password_reset_completed', targetUserId: userId, ipAddress: request.ip, details: {} });
 
     return { message: 'Password reset successfully' };
   });
