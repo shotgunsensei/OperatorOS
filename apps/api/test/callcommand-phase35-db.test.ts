@@ -157,3 +157,56 @@ test('Phase 35 ingestion token is one-time-visible, replay-safe, and tenant-rout
   const leaked = await db.execute(sql`SELECT token_hash FROM callcommand_ingestion_tokens WHERE tenant_id=${ownerA.currentTenantId}`);
   assert.notEqual(String(leaked.rows[0]?.token_hash), token.json().token);
 });
+
+test('external help workspace resumes exact saved Verify state without sending, checking or leaking a challenge', async () => {
+  const {phoneFingerprint}=await import('../src/lib/callcommand.js');
+  const make=async(label:string,phone?:string,user=ownerA)=>{
+    const response=await app.inject({method:'POST',url:'/v1/modules/callcommand-ai/product/transfer-targets',headers:headers(user),
+      payload:phone?{label,kind:'external',phone}:{label,kind:'voicemail'}});
+    assert.equal(response.statusCode,201);
+    return response.json().target.id as string;
+  };
+  const pending=await make('Fixture pending','+15555550101');
+  const expired=await make('Fixture expired','+15555550102');
+  const failed=await make('Fixture failed','+15555550103');
+  const changed=await make('Fixture changed','+15555550104');
+  const verified=await make('Fixture verified','+15555550105');
+  const fresh=await make('Fixture fresh','+15555550106');
+  const internal=await make('Fixture internal');
+  const inaccessible=await make('Other organization','+15555550107',ownerB);
+  const save=async(targetId:string,phone:string,status:string,attempts:number,expiredAt:boolean)=>{
+    await db.execute(sql`INSERT INTO callcommand_transfer_verifications(tenant_id,transfer_target_id,initiated_by_user_id,provider_reference,destination_fingerprint,destination_last4,status,attempt_count,created_at,expires_at,failed_at)
+      VALUES (${ownerA.currentTenantId},${targetId},${ownerA.id},'fixture-private-provider-reference',${phoneFingerprint(phone)},${phone.slice(-4)},${status},${attempts},NOW()-INTERVAL '12 minutes',
+        NOW()+(${expiredAt?-1:8}*INTERVAL '1 minute'),CASE WHEN ${status}='failed' THEN NOW() ELSE NULL END)`);
+  };
+  await save(pending,'+15555550101','pending',2,false);
+  await save(expired,'+15555550102','pending',1,true);
+  await save(failed,'+15555550103','failed',5,false);
+  await save(changed,'+15555550199','pending',1,false);
+  await db.execute(sql`UPDATE callcommand_transfer_targets SET verified_at=NOW() WHERE tenant_id=${ownerA.currentTenantId} AND id=${verified}`);
+  const read=async(user=ownerA)=>{
+    const response=await app.inject({method:'GET',url:'/v1/modules/callcommand-ai/product/workspace',headers:headers(user)});
+    assert.equal(response.statusCode,200);
+    return response.json().targets;
+  };
+  const initial=await read(), reopened=await read();
+  assert.deepEqual(initial,reopened);
+  const row=(id:string)=>initial.find((target:Record<string,unknown>)=>target.id===id);
+  assert.equal(row(pending).verification.status,'pending');
+  assert.equal(row(pending).verification.attemptsRemaining,3);
+  assert.ok(Date.parse(row(pending).verification.expiresAt)>Date.now());
+  for(const [id,status] of [[expired,'expired'],[failed,'failed'],[changed,'destination_changed'],[verified,'verified'],[fresh,'not_started'],[internal,'not_applicable']]){
+    assert.equal(row(id).verification.status,status);
+    assert.equal(row(id).verification.expiresAt,null);
+    assert.equal(row(id).verification.attemptsRemaining,null);
+  }
+  assert.equal(row(pending).phoneMasked,'+15••••0101');
+  assert.equal(row(pending).verification.smsDeliveryConfirmed,false);
+  const safe=JSON.stringify(initial);
+  for(const privateValue of ['fixture-private-provider-reference',phoneFingerprint('+15555550101'),'+15555550101','challengeFingerprint','challengeStatus'])assert.ok(!safe.includes(privateValue));
+  assert.equal(row(inaccessible),undefined);
+  assert.ok(!(await read(ownerB)).some((target:Record<string,unknown>)=>target.id===pending));
+  const stored=await db.execute(sql`SELECT status,attempt_count FROM callcommand_transfer_verifications WHERE tenant_id=${ownerA.currentTenantId} AND transfer_target_id=${expired}`);
+  assert.equal(stored.rows[0]?.status,'pending'); // status read is not a mutation
+  assert.equal(stored.rows[0]?.attempt_count,1);
+});

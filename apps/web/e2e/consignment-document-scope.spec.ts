@@ -10,7 +10,7 @@ test('consignment document withholds a wrong archive or stock snapshot at phone 
   const origin='http://127.0.0.1:41981',tenant='synthetic-consignment-document';
   const id='selected-archive',endpoint='/api/modules/consignment/industry-operations/consignor-document-preview/'+id;
   const rows=[{id,tenantId:tenant,version:2,kind:'period_statement',status:'closed',title:'Internal fixture',
-    data:{month:'2026-11',consignorTitle:'Fixture consignor'},updatedAt:'2026-12-14T12:00:00.000Z'}];
+    data:{month:'2026-11',consignorTitle:'Fixture consignor',sourceDigest:'c'.repeat(64),periodStart:'2026-11-01',periodThrough:'2026-11-30',openingCents:0,salePayableCents:1500,recordedPaidCents:0,recordedReturnCents:0,adjustmentCents:0,closingCents:1500},updatedAt:'2026-12-14T12:00:00.000Z'}];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import {createRoot} from 'react-dom/client';
     import ConsignmentDocumentPreview from './src/components/industry/ConsignmentDocumentPreview';
@@ -38,6 +38,7 @@ test('consignment document withholds a wrong archive or stock snapshot at phone 
       statement:{month:'2026-11',periodStart:'2026-11-01',periodThrough:'2026-11-30',
         name:foreign?'Wrong archive fixture':'Fixture consignor',
         openingCents:0,salePayableCents:1500,recordedPaidCents:0,recordedReturnCents:0,adjustmentCents:0,closingCents:1500},
+      archiveProof:{verified:true,sourceDigest:'c'.repeat(64),totalSources:1},
       inventory:{asOf:'2026-12-14',knownActive:26,omitted:0,nextOffset:offset===0?25:null,
         snapshot:reply==='wrong-snapshot'?'b'.repeat(64):snapshot,
         lines:Array.from({length:offset?1:25},(_,n)=>({sku:null,stage:'On floor',askingCents:3199,

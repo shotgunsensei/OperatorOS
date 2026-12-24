@@ -427,10 +427,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/pulsedesk-desktop-linux.png",
-      "sha256": "670d38079d96b23b6030f03065a644f9fa985c0324f0d10bf244b0d3ee4ffc65",
+      "sha256": "a74f05edda60777cdfde5a2074d8d31a10819c6473e755efa974066d50bc5c22",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-24T08:32:00.000Z",
+      "reason": "GitHub run 51537246691 (d4e6ec33): both reviewers inspected exact Linux artifact expected/actual/diff PNGs; approved new PulseDesk hero art only. Screenshot size, layout, navigation and text unchanged; significant RGB differences confined to hero. Existing accessibility and screenshot thresholds retained."
     },
     {
       "moduleSlug": "pulsedesk",
@@ -447,10 +447,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/pulsedesk-mobile-linux.png",
-      "sha256": "fe38a0ef677cd5bda7493792d7f9e19d5b0c20ae1694a8d0bdfa2d9bc5836f33",
+      "sha256": "8746ae5bc9b27b857142f39f7f4f61225a909fa5a53841c428906b0ca5988ab5",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-24T08:32:00.000Z",
+      "reason": "GitHub run 51537246691 (d4e6ec33): both reviewers inspected exact Linux artifact expected/actual/diff PNGs; approved new PulseDesk hero art only. Screenshot size, layout, navigation and text unchanged; significant RGB differences confined to hero. Existing accessibility and screenshot thresholds retained."
     },
     {
       "moduleSlug": "pulsedesk",
@@ -467,10 +467,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/pulsedesk-tablet-linux.png",
-      "sha256": "e38e9c58dc27d66eb0fe9539f475b99eb373494ca8375305c6a2550c079eeceb",
+      "sha256": "369e8c20e87aca71d48e03cc2a6572813340f5d6d03567a0af324f4ac9743958",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-17T20:25:00.000Z",
-      "reason": "GitHub run 50114842734 (584318e4), reviewed app imagery and layout; cross-checked against the succeeding browser run. Existing accessibility and screenshot thresholds retained."
+      "approvedAt": "2026-12-24T08:32:00.000Z",
+      "reason": "GitHub run 51537246691 (d4e6ec33): both reviewers inspected exact Linux artifact expected/actual/diff PNGs; approved new PulseDesk hero art only. Screenshot size, layout, navigation and text unchanged; significant RGB differences confined to hero. Existing accessibility and screenshot thresholds retained."
     },
     {
       "moduleSlug": "pulsedesk",

@@ -32,7 +32,7 @@ type Draft={path:string}&(
   {kind:'assign';witness:AssignmentWitness;body:unknown}|
   {kind:'acknowledge';witness:AssignmentWitness;notes:string;body:unknown}|
   {kind:'complete';followId:string;recorderId:string;body:CompletionInput}|
-  {kind:'verify';expectedEvidenceDigest:string;body:unknown});
+  {kind:'verify';followId:string;expectedEvidenceDigest:string;body:{sourceDigest:string;evidenceDigest:string;evidenceReviewedConfirmed:true}});
 async function expectedCompletionDigest(tenantId:string,draft:Extract<Draft,{kind:'complete'}>){
   const {sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary}=draft.body;
   // Match the narrow native receipt without asking it to expose private evidence.
@@ -169,6 +169,36 @@ function Desk({tenantId}:{tenantId:string}){
       await load(view,signal);
     });
   }
+  function checkCompletion(draft:Extract<Draft,{kind:'complete'|'verify'}>){
+    if(active.current||pending.current!==draft)return;
+    void run(async signal=>{
+      const sourceDigest=draft.body.sourceDigest;
+      const evidenceDigest=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.expectedEvidenceDigest;
+      if(signal.aborted)return;
+      const params=new URLSearchParams({kind:draft.kind,sourceDigest,evidenceDigest});
+      try{
+        const receipt=await request<{followId:string;sourceDigest:string;evidenceDigest:string;status:string}>(tenantId,
+          '/'+encodeURIComponent(draft.followId)+'/completion/receipt?'+params,signal);
+        if(receipt.followId!==draft.followId||receipt.sourceDigest!==sourceDigest||receipt.evidenceDigest!==evidenceDigest||
+          (draft.kind==='verify'?receipt.status!=='internally-reviewed':!['submitted','internally-reviewed'].includes(receipt.status)))
+          throw Error('Receipt did not match exact evidence');
+      }catch(cause){
+        if(signal.aborted)return;
+        // No successful receipt means no assertion that the write did or did not happen.
+        // Hold the original draft and explicit retry; never show stale private evidence on denial.
+        setQueue(null);
+        if(cause instanceof FollowError&&[401,403].includes(cause.status)){
+          pending.current=null;setRetry(null);
+          setError('Current access is no longer available. The original receipt could not be confirmed.');return;
+        }
+        setError('The exact original completion receipt could not be confirmed. No write was repeated.');return;
+      }
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      pending.current=null;setRetry(null);setQueue(null);
+      setMessage(confirmations[draft.kind]+' Confirmed by the original signed receipt; no write repeated.');
+      await load(view,signal);
+    });
+  }
   function assign(event:FormEvent<HTMLFormElement>,action:Action){
     event.preventDefault();if(pending.current)return;
     const data=new FormData(event.currentTarget);
@@ -234,6 +264,8 @@ function Desk({tenantId}:{tenantId:string}){
     <h2 style={{margin:0}}>Signed board action follow-through</h2>
     <p>Review actions from current signed minutes. Follow-through assignments do not modify the minutes or send notices.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+    {retry&&(retry.kind==='complete'||retry.kind==='verify')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+      disabled={busy} onClick={()=>checkCompletion(retry)}>Check saved {actionLabels[retry.kind]} without resubmitting</button>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
       Retry the same {actionLabels[retry.kind]}</button>}
     <div role="group" aria-label="Board follow-through views" style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
@@ -389,7 +421,7 @@ function CompletionDesk({action,completion,locked,onSave}:{action:Action;complet
     </form>}
     {canVerify&&<form style={field} onSubmit={event=>{
       event.preventDefault();if(!review||locked||!completion.evidenceDigest)return;
-      onSave({path:path+'/verify',kind:'verify',expectedEvidenceDigest:completion.evidenceDigest,body:{
+      onSave({path:path+'/verify',kind:'verify',followId:follow.id,expectedEvidenceDigest:completion.evidenceDigest,body:{
        sourceDigest:action.sourceDigest,evidenceDigest:completion.evidenceDigest,evidenceReviewedConfirmed:true}});
     }}>
       <label><input type="checkbox" required disabled={locked} checked={review} onChange={event=>setReview(event.target.checked)}/>

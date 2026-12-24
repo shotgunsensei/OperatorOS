@@ -5,6 +5,7 @@ import {exactLinkReview,linkActionAllowed,type LinkPair,type LinkReview} from '.
 import { MySubstitutionOffers } from './ChurchSubstitutionOffer';
 import ChurchSelfAvailability from './ChurchSelfAvailability';
 import {confirmThenRefreshVolunteerResponse} from './church-volunteer-response-refresh';
+import {readVolunteerResponseReference,saveVolunteerResponseReference,clearVolunteerResponseReference,volunteerResponseReceiptPath,exactVolunteerResponseReceipt,type VolunteerResponseCommand} from './church-volunteer-response-reference';
 import {assignmentDates,assignmentMatches,exactReviewAssignment} from './church-volunteer-date-review';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
@@ -14,7 +15,7 @@ const base='/api/modules/church-ops/industry-operations/volunteer-self';
 type Assignment={coverageId:string;coverageVersion:number;serviceVersion:number;role:string;service:string;
   date:string;time:string;location:string;status:'assigned'|'confirmed'};
 type Response='accept'|'decline';
-type Pending={coverageId:string;coverageVersion:number;serviceVersion:number;response:Response;requestId:string};
+type Pending=VolunteerResponseCommand;
 class Failure extends Error { constructor(readonly status:number,message:string){super(message);} }
 async function request<T>(tenant:string,path:string,body?:unknown):Promise<T> {
   if(getActiveTenantId()!==tenant)throw new Error('Select this organization again.');
@@ -150,6 +151,7 @@ export default function ChurchVolunteerSelf() {
   const [assignmentLocation,setAssignmentLocation]=useState('');
   const [assignmentDate,setAssignmentDate]=useState('');
   const [pending,setPending]=useState<Pending|null>(null);
+  const [recovery,setRecovery]=useState<Pending|null>(null),[recoveryUnavailable,setRecoveryUnavailable]=useState(false),[notVerified,setNotVerified]=useState(false);
   const [reviewRow,setReviewRow]=useState<Assignment|null>(null);
   const reviewRef=useRef<HTMLElement>(null);
   const reviewTrigger=useRef<HTMLButtonElement|null>(null);
@@ -157,10 +159,20 @@ export default function ChurchVolunteerSelf() {
   const [brief,setBrief]=useState<ExactBrief|null>(null);
   const [briefChecked,setBriefChecked]=useState(false);
   const busy=useRef(false);
+  function restoreReference(tenant:string,resetStatus=true){
+    if(resetStatus)setNotVerified(false);
+    try{const saved=readVolunteerResponseReference(tenant);setRecovery(saved);setRecoveryUnavailable(false);return !!saved;}
+    catch{setRecovery(null);setRecoveryUnavailable(true);return true;}
+  }
+  function resolveReference(tenant:string,command:Pending){
+    try{clearVolunteerResponseReference(tenant,command);setRecovery(null);setRecoveryUnavailable(false);setNotVerified(false);return true;}
+    catch{setRecovery(command);return false;}
+  }
   useEffect(()=>{
+    const tenant=getActiveTenantId();if(tenant&&restoreReference(tenant))setScope(tenant);
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
-      setBrief(null);setAssignments(null);setScope('');setPending(null);setResult('');setError('Organization changed. Load assignments again.');
+      setBrief(null);setAssignments(null);setScope('');setPending(null);setRecovery(null);setRecoveryUnavailable(false);setNotVerified(false);setResult('');setError('Organization changed. Load assignments again.');
       setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');
     };
     window.addEventListener('storage',changed);
@@ -179,7 +191,7 @@ export default function ChurchVolunteerSelf() {
     const tenant=getActiveTenantId();
     if(!tenant)throw new Error('Sign in and select your organization first.');
     if(scope&&scope!==tenant){setResult('');setPending(null);setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');}
-    setScope(tenant);
+    setScope(tenant);if(!pending||scope!==tenant)restoreReference(tenant,scope!==tenant||!recovery);
     const result=await request<{assignments:Assignment[]}>(tenant,'');
     if(!Array.isArray(result.assignments))throw new Error('Could not verify the schedule.');
     setAssignments(result.assignments);
@@ -244,34 +256,69 @@ export default function ChurchVolunteerSelf() {
     if(!pending)return;
     const command=pending,tenant=scope;
     function clearChangedOrganization(){
-      setAssignments(null);setScope('');setPending(null);setResult('');setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');
+      setAssignments(null);setScope('');setPending(null);setRecovery(null);setRecoveryUnavailable(false);setNotVerified(false);setResult('');setAssignmentView('all');setAssignmentLocation('');setAssignmentDate('');
     }
+    // Preserve the exact attempt before the first POST. Recovery after a
+    // reload is GET-only; an unavailable local store must not send a write.
+    try{saveVolunteerResponseReference(tenant,command);setRecovery(command);setNotVerified(false);}
+    catch{setPending(null);restoreReference(tenant);setRecoveryUnavailable(true);throw new Error('The original response reference could not be preserved. No response was sent.');}
+    let localCleared=false;
     try {
       const outcome=await confirmThenRefreshVolunteerResponse(command.response,
         ()=>request<{receiptId:string;response:Response}>(tenant,'/respond',command),
         receipt=>{
           if(getActiveTenantId()!==tenant)throw new Error('Organization changed.');
-          setResult((receipt.response==='accept'?'Assignment accepted.':'Assignment declined. The role is open again.')+' Receipt: '+receipt.receiptId);
-          setPending(null);
+          setResult((receipt.response==='accept'?'Assignment accepted.':'Assignment declined. The role was released when this response was recorded.')+' Receipt: '+receipt.receiptId);
+          setPending(null);localCleared=resolveReference(tenant,command);
         },
         async()=>{if(getActiveTenantId()!==tenant)throw new Error('Organization changed.');await reload();});
       if(getActiveTenantId()!==tenant){clearChangedOrganization();setError('Organization changed. Load assignments again.');return;}
-      if(!outcome.scheduleRefreshed){
+      if(!localCleared){setError('Your response was saved, but the local reference could not be cleared. Check the original saved response before another action.');}
+      else if(!outcome.scheduleRefreshed){
         setAssignments(null);
         setError('Your response was saved. The schedule could not be refreshed. Load my assignments to check the current schedule.');
       }
     } catch(e) {
       if(getActiveTenantId()!==tenant){clearChangedOrganization();throw new Error('Organization changed. Load assignments again.');}
-      if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setAssignments(null);throw e;}
+      if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setAssignments(null);setNotVerified(true);throw e;}
       throw new Error('The response could not be confirmed. Retry this same response before taking another action.');
     }
   }
+  async function checkOriginalResponse(){
+    const command=recovery,tenant=scope;
+    if(!command||!tenant||getActiveTenantId()!==tenant)return;
+    setBrief(null);setAssignments(null);setNotVerified(false);
+    try{
+      const data=await request<unknown>(tenant,volunteerResponseReceiptPath(command));
+      const receipt=exactVolunteerResponseReceipt(data,command);
+      if(!receipt)throw new Error('The exact recorded response could not be verified.');
+      if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Load assignments again.');
+      const cleared=resolveReference(tenant,command);setPending(null);
+      setResult((receipt.response==='accept'?'Original acceptance recorded.':'Original decline recorded.')+' Receipt: '+receipt.receiptId+
+        ' · '+receipt.recordedAt+' · Historical response, not the current staffing status.');
+      try{await reload();}
+      catch{setAssignments(null);setError('The original response is verified, but the current schedule could not be refreshed. Load my assignments again.');}
+      if(!cleared)setError('The original response is verified, but its local reference could not be cleared. Check it again before another action.');
+    }catch(e){
+      if(e instanceof Failure&&[403,404,409].includes(e.status)){
+        setPending(null);setNotVerified(true);
+        throw new Error('No exact saved response could be verified for this account. Load current assignments; do not assume the original response succeeded or failed.');
+      }
+      throw e;
+    }
+  }
+  function discardLocalReference(){
+    if(!scope||getActiveTenantId()!==scope||busy.current||!window.confirm('Have you reviewed the current assignment schedule? This clears only the local response reference; it does not release, accept or change any staffing role.'))return;
+    try{clearVolunteerResponseReference(scope);setRecovery(null);setRecoveryUnavailable(false);setNotVerified(false);setPending(null);setResult('Local response reference cleared. No staffing record changed.');setError('');}
+    catch{setRecoveryUnavailable(true);setError('Could not clear the local response reference.');}
+  }
   function startReview(row:Assignment,response:Response,trigger:HTMLButtonElement){
-    if(busy.current||pending||getActiveTenantId()!==scope)return;
+    if(busy.current||pending||recovery||recoveryUnavailable||getActiveTenantId()!==scope)return;
     setResult('');setError('');setBrief(null);setBriefChecked(false);
     reviewTrigger.current=trigger;setReviewRow(row);
     setPending({coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response,requestId:crypto.randomUUID()});
   }
+  const responseLocked=!!pending||!!recovery||recoveryUnavailable;
   const locations=[...new Set((assignments??[]).map(row=>row.location).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
   const dates=assignmentDates(assignments??[]);
   const visibleAssignments=assignments?.filter(row=>assignmentMatches(row,assignmentView,assignmentLocation,assignmentDate));
@@ -298,10 +345,18 @@ export default function ChurchVolunteerSelf() {
     <h1>My Church assignments</h1>
     <p>Sign in and choose the organization where your Church Ops manager linked your account to the volunteer roster.</p>
     <button type="button" disabled={working||!!pending} onClick={()=>void run(reload)}>Load my assignments</button>
-    <ChurchSelfAvailability disabled={working||!!pending}/>
-    <MySubstitutionOffers disabled={working||!!pending}/>
+    <ChurchSelfAvailability disabled={working||responseLocked}/>
+    <MySubstitutionOffers disabled={working||responseLocked}/>
     {error&&<p role="alert">{error}</p>}
     {result&&<p role="status">{result}</p>}
+    {(recovery||recoveryUnavailable)&&<section aria-label="Original response recovery" style={{padding:12,border:'1px solid currentColor',marginBlock:8,overflowWrap:'anywhere'}}>
+      <h2>Original assignment response awaiting verification</h2>
+      <p>Only the original response reference is retained in this browser tab. Check the saved status read-only, including after a reload. No response is automatically sent again.</p>
+      {recovery&&<button type="button" style={{minHeight:44}} disabled={working} onClick={()=>void run(checkOriginalResponse)}>Check original saved response</button>}
+      {recoveryUnavailable&&<p>The local reference could not be read or preserved. Check the current schedule before clearing it.</p>}
+      {(notVerified||recoveryUnavailable)&&<button type="button" style={{minHeight:44}} disabled={working||!assignments} onClick={discardLocalReference}>Clear local response reference after checking schedule</button>}
+    </section>}
+
     {assignments?.length===0&&<p>No current assignments were found for this account.</p>}
     {assignments&&(assignments.length>1||assignmentView!=='all'||assignmentLocation||assignmentDate)&&<fieldset disabled={working||!!pending} style={{minWidth:0}}>
       <legend>Find my assignments</legend>
@@ -329,17 +384,17 @@ export default function ChurchVolunteerSelf() {
     {visibleAssignments?.map(row=><article key={row.coverageId} style={{paddingBlock:'1rem',borderBottom:'1px solid currentColor'}}>
       <h2>{row.service}: {row.role}</h2>
       <p>{row.date} at {row.time} · {row.location} · {row.status==='confirmed'?'Confirmed':'Awaiting confirmation'}</p>
-      {row.status==='assigned'&&<button type="button" disabled={working||!!pending} style={{minHeight:44}} onClick={e=>startReview(row,'accept',e.currentTarget)}>Review acceptance</button>}
-      {row.status==='confirmed'&&<button type="button" disabled={working||!!pending}
+      {row.status==='assigned'&&<button type="button" disabled={working||responseLocked} style={{minHeight:44}} onClick={e=>startReview(row,'accept',e.currentTarget)}>Review acceptance</button>}
+      {row.status==='confirmed'&&<button type="button" disabled={working||responseLocked}
         onClick={()=>void run(()=>downloadCalendar(row))}>Download service calendar file</button>}
-      {row.status==='confirmed'&&<button type="button" disabled={working||!!pending}
+      {row.status==='confirmed'&&<button type="button" disabled={working||responseLocked}
         onClick={()=>void run(()=>openBrief(row))}>Open my role brief</button>}
       {brief?.coverageId===row.coverageId&&brief.coverageVersion===row.coverageVersion&&brief.serviceVersion===row.serviceVersion&&
         row.status==='confirmed'&&<section aria-label="Current role brief">
         <ul>{brief.steps.map(step=><li key={step}>{stepLabels[step]}</li>)}</ul>
         {brief.acknowledgment?<p role="status">Role brief acknowledged. Receipt {brief.acknowledgment.id} · {brief.acknowledgment.recordedAt}</p>:<>
           <label><input type="checkbox" checked={briefChecked} disabled={working} onChange={e=>setBriefChecked(e.target.checked)}/> I reviewed these exact operational steps.</label>
-          <button type="button" disabled={working||!briefChecked||!!pending} onClick={()=>void run(()=>acknowledgeBrief(brief))}>Acknowledge current role brief</button>
+          <button type="button" disabled={working||!briefChecked||responseLocked} onClick={()=>void run(()=>acknowledgeBrief(brief))}>Acknowledge current role brief</button>
         </>}
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}

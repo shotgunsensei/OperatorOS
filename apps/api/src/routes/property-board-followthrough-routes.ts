@@ -61,6 +61,13 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
       return reply.code(result.created?201:200).send(result.entry);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/:followId/completion/receipt',write,async(request,reply)=>{
+    try{
+      const {followId}=trackPath.parse(request.params);
+      const input=z.object({kind:z.enum(['complete','verify']),sourceDigest:digest,evidenceDigest:digest}).strict().parse(request.query);
+      return await service.completionReceipt(actor(request),followId,input.kind,input.sourceDigest,input.evidenceDigest);
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:followId/completion',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params);

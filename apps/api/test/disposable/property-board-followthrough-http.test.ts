@@ -153,6 +153,15 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal(awaiting.completion.completionSummary,evidence.completionSummary);
     assert.equal(awaiting.followthrough.acknowledgment,acknowledgment.notes);
     assert.equal(awaiting.completion.status,'submitted');
+    const receiptPath=(kind:'complete'|'verify',digest=savedDigest)=>complete+'/receipt?'+new URLSearchParams({kind,sourceDigest:tracked.sourceDigest,evidenceDigest:digest});
+    const initialReceipt=await call('GET',receiptPath('complete'),reviewer);
+    assert.equal(initialReceipt.statusCode,200,initialReceipt.body);
+    assert.deepEqual(initialReceipt.json(),{followId:newId,sourceDigest:tracked.sourceDigest,status:'submitted',evidenceDigest:savedDigest,reviewedAt:null});
+    assert.equal(initialReceipt.headers['cache-control'],'no-store');
+    assert.ok(!initialReceipt.body.includes(evidence.evidenceReference)&&!initialReceipt.body.includes(evidence.completionSummary));
+    assert.equal((await call('GET',receiptPath('verify'),manager)).statusCode,409);
+    assert.equal((await call('GET',receiptPath('complete'),observer)).statusCode,404);
+    assert.equal((await call('GET',receiptPath('complete','0'.repeat(64)),reviewer)).statusCode,409);
     const assignedPath='/my-completion-reviews';
     const notAssigned=await call('GET','',observer);
     assert.equal(notAssigned.statusCode,200,notAssigned.body);
@@ -179,6 +188,7 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
       assert.deepEqual(Object.keys(inbox).sort(),['current','more']);
       assert.equal(inbox.more,false);
       assert.equal(inbox.current.length,1);
+      assert.equal((await call('GET',receiptPath('complete'),reviewer)).statusCode,200,'receipt lookup reaches original older action beyond general cap');
       assert.equal(inbox.current[0].followthrough.id,newId);
       assert.equal(inbox.current[0].revision,2);
       assert.equal(inbox.current[0].sourceDigest,tracked.sourceDigest);
@@ -211,6 +221,11 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.deepEqual(verified.map(r=>r.statusCode).sort(),[200,201],verified.map(r=>r.body).join('\n'));
     assert.deepEqual(verified[0].json(),verified[1].json());
     assert.equal(verified[0].json().status,'internally-reviewed');
+    const exactReview=await call('GET',receiptPath('verify'),manager);
+    assert.equal(exactReview.statusCode,200,exactReview.body);
+    assert.deepEqual(exactReview.json(),{followId:newId,sourceDigest:tracked.sourceDigest,...verified[0].json()});
+    assert.equal((await call('GET',receiptPath('verify'),observer)).statusCode,404);
+    assert.equal((await call('GET',receiptPath('verify'),outsider,undefined,outsider.currentTenantId)).statusCode,404);
     assert.deepEqual((await call('GET',assignedPath,manager)).json(),{current:[],more:false});
     const privateRecords=await databasePool.query<{id:string;data:{evidenceReference:string}}>(`SELECT id,data FROM module_workflow_items
       WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_board_action_completion_v1'`,[tenant,slug]);
@@ -235,6 +250,8 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal(third.statusCode,200,third.body);
     const latest=(await call('GET','',manager)).json();
     assert.equal(latest.current[0].revision,3);
+    assert.equal((await call('GET',receiptPath('verify'),manager)).statusCode,409);
+    assert.equal((await call('GET',receiptPath('complete'),reviewer)).statusCode,409);
     assert.equal(latest.current[0].followthrough,null);
     assert.ok(latest.superseded.some((record:{id:string;completionStatus:string})=>record.id===newId&&record.completionStatus==='internally-reviewed'));
     assert.ok(!JSON.stringify(latest.superseded).includes(evidence.evidenceReference));

@@ -30,3 +30,27 @@ export function transferVerificationError(value:unknown):{message:string;clearCo
     return {message:'The provider did not accept the verification request. No SMS delivery is confirmed. Check provider setup before retrying.',clearCode:true};
   return {message:'Verification could not be confirmed. Refresh this destination before trying again.',clearCode:false};
 }
+
+type TargetVerification={kind?:unknown;status?:unknown;verification?:{status?:unknown;expiresAt?:unknown;attemptsRemaining?:unknown}};
+type VerificationView={label:string;detail:string;send:boolean;check:boolean;expiresAt:number|null;good:boolean};
+/** The saved workspace is authoritative about the current challenge. Elapsed
+ * time can only make a challenge unusable, not assert delivery or approval. */
+export function transferVerificationView(value:TargetVerification,now=Date.now()):VerificationView {
+  const view=(label:string,detail:string,send=false,check=false,expiresAt:number|null=null,good=false)=>({label,detail,send,check,expiresAt,good});
+  if(value.kind!=='external'||value.status!=='active')return view('No SMS verification','Only active external phone destinations use SMS verification.');
+  const v=value.verification;
+  if(v?.status==='verified')return view('Verified','The provider previously confirmed this saved destination.',false,false,null,true);
+  if(v?.status==='pending'){
+    const expires=typeof v.expiresAt==='string'?Date.parse(v.expiresAt):NaN;
+    const attempts=v.attemptsRemaining;
+    if(!Number.isFinite(expires)||typeof attempts!=='number'||!Number.isInteger(attempts)||attempts<1||attempts>5)
+      return view('Status unconfirmed','Refresh the workspace before requesting or checking a code.');
+    if(expires<=now)return view('Code expired','The prior challenge expired. Request a new code when ready.',true);
+    return view('Code pending','Enter the code if received by '+new Date(expires).toLocaleTimeString()+'. '+attempts+' attempts remaining. SMS delivery is not confirmed. If no text arrives, wait for expiry before requesting a new code.',false,true,expires);
+  }
+  if(v?.status==='expired')return view('Code expired','The prior challenge expired. Request a new code when ready.',true);
+  if(v?.status==='failed')return view('Previous challenge failed','No successful verification is saved. If no text arrives, ask OperatorOS support to review Twilio Verify before retrying.',true);
+  if(v?.status==='destination_changed')return view('Destination changed','The prior challenge does not apply to this phone. Request a new code.',true);
+  if(v?.status==='not_started')return view('Not verified','Send a code to start verification. The number cannot receive live transfers until verified.',true);
+  return view('Status unconfirmed','Refresh the workspace before requesting or checking a code.');
+}
