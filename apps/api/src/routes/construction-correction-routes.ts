@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {commandConstructionCorrection,CorrectionError,getConstructionCorrectionFile,listConstructionStagedCorrectionFiles,listConstructionCorrections,listCorrectionTeam,stageConstructionCorrectionFile} from '../lib/industry/construction-correction-store.js';
+import {commandConstructionCorrection,CorrectionError,getConstructionCorrectionFile,listConstructionStagedCorrectionFiles,listConstructionCorrections,listCorrectionTeam,stageConstructionCorrectionFile,retryConstructionCorrectionFileScan} from '../lib/industry/construction-correction-store.js';
 
 import {getAttachmentServiceStatus} from '../lib/shared-attachments.js';
 import {configuredPrivateProofPolicy,privateProofPolicyForTenant} from '../lib/industry/construction-private-proof-policy.js';
@@ -81,6 +81,17 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
         if(err instanceof PrivateCorrectionFileInputError)return reply.code(400).send({code:'PRIVATE_FILE_INPUT_INVALID',error:err.message});
         return failure(reply,err);
       }
+    });
+    app.post(privateFile+'/:fileId/retry-scan',{onRequest,preHandler:write,bodyLimit:256},async(r,reply)=>{
+      const p=filePath.safeParse(r.params),q=proofQuery.safeParse(r.query);
+      const b=z.object({attachmentVersion:version.max(2_147_483_647)}).strict().safeParse(r.body);
+      if(!p.success||!q.success||!b.success)return bad(reply);
+      try{
+        const audience=scope(r,p.data.projectId);
+        if(!privateFilesAvailable(audience.tenantId))return unavailable(reply);
+        return reply.code(202).send(await retryConstructionCorrectionFileScan(audience,p.data.id,q.data.revision,
+          p.data.fileId,q.data.sha256,b.data.attachmentVersion));
+      }catch(err){return failure(reply,err);}
     });
     for(const mode of ['status','download'] as const){
       app.get(privateFile+'/:fileId/'+mode,{onRequest,preHandler:write},async(r,reply)=>{

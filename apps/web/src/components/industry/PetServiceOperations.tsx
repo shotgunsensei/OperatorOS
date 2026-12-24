@@ -1,5 +1,6 @@
 'use client';
 
+import {PetOwnerReportRelease} from './PetOwnerReports';
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
@@ -898,6 +899,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 </article>;
               })}
             </details>}
+            {store.canManage&&canWrite&&household&&<PetOwnerReportRelease key={tenantId+':'+household.id+':'+pet.id} tenantId={tenantId} household={household} pet={pet} visits={petHistory} ready={exportReady}/>}
             {petHistory.some(row=>row.status==='completed'&&row.data.careRecordedAt)&&<details><summary>Internal care checklist history</summary>
               {petHistory.filter(row=>row.status==='completed'&&row.data.careRecordedAt).map(row=><article key={row.id} aria-label={'Care checklist from '+s(row,'date')} style={css.day}>
                 <strong>{s(row,'date')} · {row.title} · {s(row,'staff')}</strong>

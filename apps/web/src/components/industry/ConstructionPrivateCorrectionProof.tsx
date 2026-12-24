@@ -16,6 +16,9 @@ const scanText={pending:'Uploaded privately. Waiting for the file scan. Check sc
   unavailable:'The scanner could not run. This file cannot be submitted.',
   error:'The scan could not be confirmed. This file cannot be submitted.'};
 const failure='The exact private file could not be confirmed. Retry this file or remove it from this submission.';
+const receiptText=(file:PrivateFileReceipt)=>file.scanRetryAvailable
+  ?'The scanner could not finish. This saved file is blocked. Retry its safety check without uploading again.'
+  :scanText[file.scanStatus];
 
 export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,version,disabled,api,onChoice}:{
   tenantId:string;correctionId:string;version:number;disabled:boolean;api:ScopedApi;onChoice:(v:PrivateFileChoice)=>void;
@@ -78,7 +81,7 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
       if(!inScope(ctrl))return;
       const exact=readPrivateFileReceipt(result.file,{expectedVersion:version,sha256:saved.sha256,mimeType:saved.mimeType,sizeBytes:saved.sizeBytes},saved);
       if(!exact)throw new Error(failure);
-      setReceipt(exact);setSavedFiles(undefined);setMessage(scanText[exact.scanStatus]);
+      setReceipt(exact);setSavedFiles(undefined);setMessage(receiptText(exact));
       onChoice({selected:true,clean:exact.scanStatus==='clean'?{id:exact.id,attachmentVersion:exact.attachmentVersion,sha256:exact.sha256}:undefined});
     }catch{if(inScope(ctrl))setMessage(failure);}
     finally{if(inScope(ctrl))setBusy(false);}
@@ -115,7 +118,7 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
       // Once exact metadata confirms the stored copy, release both local
       // references to its encoded bytes. Scan refresh uses the receipt only.
       retainedDraft.current=undefined;setDraft(undefined);
-      setReceipt(exact);setSavedFiles(undefined);setMessage(scanText[exact.scanStatus]);
+      setReceipt(exact);setSavedFiles(undefined);setMessage(receiptText(exact));
       onChoice({selected:true,clean:exact.scanStatus==='clean'?
         {id:exact.id,attachmentVersion:exact.attachmentVersion,sha256:exact.sha256}:undefined});
     }catch{
@@ -138,6 +141,44 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
     }
     finally{if(inScope(ctrl))setBusy(false);}
   }
+  async function retrySafetyCheck(){
+    const prior=receipt;
+    if(disabled||busy||getActiveTenantId()!==tenantId||!prior?.scanRetryAvailable)return;
+    const ctrl=start();
+    const basis={expectedVersion:version,sha256:prior.sha256,mimeType:prior.mimeType,sizeBytes:prior.sizeBytes};
+    onChoice({selected:true});setMessage('Requesting a new safety check for the exact saved file…');
+    const applyReceipt=(exact:PrivateFileReceipt)=>{
+      setReceipt(exact);setSavedFiles(undefined);setMessage(receiptText(exact));
+      onChoice({selected:true,clean:exact.scanStatus==='clean'?
+        {id:exact.id,attachmentVersion:exact.attachmentVersion,sha256:exact.sha256}:undefined});
+    };
+    try{
+      const result=await api<{file:unknown}>(privateFileStatusPath(correctionId,prior,version,'retry-scan'),
+        {method:'POST',signal:ctrl.signal,body:JSON.stringify({attachmentVersion:prior.attachmentVersion})});
+      if(!inScope(ctrl))return;
+      const exact=readPrivateFileReceipt(result.file,basis,prior);
+      if(!exact||exact.attachmentVersion!==prior.attachmentVersion+1||exact.scanStatus!=='pending'||exact.scanRetryAvailable)
+        throw new Error(failure);
+      applyReceipt(exact);
+    }catch{
+      if(!inScope(ctrl))return;
+      // A lost retry response must never cause a second POST. Recover the
+      // current exact metadata once; require authoritative newer evidence
+      // before describing a new safety check as queued or complete.
+      try{
+        const result=await api<{file:unknown}>(privateFileStatusPath(correctionId,prior,version,'status'),{signal:ctrl.signal});
+        if(!inScope(ctrl))return;
+        const exact=readPrivateFileReceipt(result.file,basis,prior);
+        if(exact){
+          applyReceipt(exact);
+          if(exact.attachmentVersion===prior.attachmentVersion)
+            setMessage('The retry could not be confirmed. Check the saved scan or retry after the safety service is restored.');
+          return;
+        }
+      }catch{/* Keep the exact receipt; no mutation was confirmed. */}
+      if(inScope(ctrl))setMessage('The safety check retry could not be confirmed. Check the saved scan before trying again.');
+    }finally{if(inScope(ctrl))setBusy(false);}
+  }
   return <section aria-label="Private repair file" style={{display:'grid',gap:space.xs,minWidth:0}}>
     <strong>Attach a private repair file (optional)</strong>
     <small>One PDF, PNG or JPEG, up to 2 MiB. You choose when to upload it. Only a file that passes the scan can be submitted.</small>
@@ -148,13 +189,14 @@ export function ConstructionPrivateCorrectionUpload({tenantId,correctionId,versi
     {message&&<p role="status">{message}</p>}
     <button type="button" style={button} disabled={disabled||busy} onClick={()=>void loadSaved()}>Find my saved private files</button>
     {savedFiles?.map(file=><div key={file.id} style={{display:'grid',gap:space.xs,minWidth:0,border:'1px solid currentColor',padding:space.xs,borderRadius:8}}>
-      <small>{file.mimeType} · {file.sizeBytes} bytes · SHA-256 {file.sha256.slice(0,12)}… · {file.scanStatus}</small>
+      <small>{file.mimeType} · {file.sizeBytes} bytes · SHA-256 {file.sha256.slice(0,12)}… · {file.scanRetryAvailable?'Scan retry available':file.scanStatus}</small>
       <button type="button" style={button} disabled={disabled||busy} onClick={()=>void restore(file)}>Use saved file {file.id.slice(-8)}</button>
     </div>)}
     {uploadAttempted&&<small>If the upload reached the server, continuing without the file does not delete the stored copy.</small>}
     <div style={{display:'flex',flexWrap:'wrap',gap:space.xs}}>
       {draft&&!receipt&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>void action(false)}>Upload selected file privately</button>}
       {receipt&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>void action(true)}>Check scan status</button>}
+      {receipt?.scanRetryAvailable&&<button type="button" style={button} disabled={disabled||busy} onClick={()=>void retrySafetyCheck()}>Retry saved file scan</button>}
       {message&&<button type="button" style={button} disabled={disabled} onClick={clear}>Continue without a file</button>}
     </div>
   </section>;
