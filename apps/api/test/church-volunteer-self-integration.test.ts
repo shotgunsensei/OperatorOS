@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { and, inArray } from 'drizzle-orm';
+import { and, inArray, eq } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -72,10 +72,37 @@ test('Linked Church volunteer account can act only on exact current own assignme
     const pair=await Promise.all([request('POST',staff,'/respond',answer),request('POST',staff,'/respond',answer)]);
     const first=check(pair[0],200),secondReceipt=check(pair[1],200);
     assert.equal(first.receiptId,secondReceipt.receiptId);
+    const receiptPath=(command:typeof answer)=>'/response-receipts/'+command.requestId+'?'+new URLSearchParams({
+      coverageId:command.coverageId,coverageVersion:String(command.coverageVersion),serviceVersion:String(command.serviceVersion),response:command.response});
+    const original=await request('GET',staff,receiptPath(answer));
+    assert.equal(original.headers['cache-control'],'no-store');
+    const readback=check(original,200);
+    assert.deepEqual({...readback,recordedAt:null},{...answer,receiptId:first.receiptId,resultingCoverageVersion:a.version+1,recordedAt:null});
+    assert.ok(Number.isFinite(Date.parse(readback.recordedAt)));
+    for(const other of [second,owner,outsider])check(await request('GET',other,receiptPath(answer)),404);
+    check(await request('GET',staff,receiptPath({...answer,response:'decline'})),409);
+    check(await request('GET',staff,receiptPath({...answer,coverageVersion:answer.coverageVersion+1})),409);
     check(await request('POST',staff,'/respond',{...answer,response:'decline'}),409);
     const decline={...answer,response:'decline',coverageVersion:a.version+1,requestId:'8ac28464-9b52-435e-8781-69a33122bfb7'};
-    check(await request('POST',staff,'/respond',decline),200);
+    const declined=check(await request('POST',staff,'/respond',decline),200);
     assert.deepEqual(check(await request('GET',staff),200).assignments,[]);
+    const savedDecline=check(await request('GET',staff,receiptPath(decline)),200);
+    assert.equal(savedDecline.receiptId,declined.receiptId);assert.equal(savedDecline.response,'decline');
+    assert.equal(savedDecline.resultingCoverageVersion,a.version+2);
+    assert.deepEqual(check(await request('GET',staff,receiptPath(answer)),200),readback);
+    // Same user rejoining cannot read or replay an old exact response. Revoke
+    // and relink may restore new work, not prior receipt authority.
+    const [membership]=await db.select({id:tenantUsers.id}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
+    assert.ok(membership);
+    await db.delete(tenantUsers).where(eq(tenantUsers.id,membership.id));
+    await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
+    check(await request('GET',staff,receiptPath(decline)),404);
+    check(await request('POST',staff,'/respond',decline),404);
+    check(await link(owner,staff,alice.id),409);
+    check(await link(owner,staff,alice.id,'revoke'),200);
+    check(await link(owner,staff,alice.id),200);
+    check(await request('GET',staff,receiptPath(decline)),404);
+    check(await request('POST',staff,'/respond',decline),404);
     const visible=check(await list(),200).records as Array<{id:string;kind:string;status:string;data:Record<string,unknown>}>;
     assert.equal(visible.find(row=>row.id===a.id)?.status,'open');
     assert.equal(visible.filter(row=>row.kind==='coverage_receipt'&&row.data.coverageId===a.id&&typeof row.data.source==='string').length,2);

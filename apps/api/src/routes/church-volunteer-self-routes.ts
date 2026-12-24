@@ -39,23 +39,50 @@ function failure(reply:FastifyReply,error:unknown) {
   throw error;
 }
 async function member(tx:Tx,actor:Actor) {
-  const [row]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(
-    eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,actor.userId),
+  const rows=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+    eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']),
+    eq(users.status,'active'),isNull(users.deletedAt),
+  )).limit(2).for('share');
+  if(rows.length!==1)throw notFound();
+  return rows[0].id;
+}
+async function linkedIdentity(tx:Tx,actor:Actor) {
+  const membershipId=await member(tx,actor);
+  const rows=await tx.select({id:items.id,data:items.data}).from(items).where(and(
+    ...scope(actor.tenantId,'volunteer_identity_link'),eq(items.status,'active'),eq(json('userId'),actor.userId),
+  )).limit(2);
+  if(rows.length!==1)return null;
+  const row=rows[0],volunteerId=String(row.data.volunteerId??'');
+  // Existing legacy links are not rewritten. New links, and all newly
+  // recorded response receipts, bind the exact current membership.
+  if(!uuid.safeParse(volunteerId).success||
+    (row.data.membershipId!==undefined&&row.data.membershipId!==membershipId))return null;
+  const [active]=await tx.select({id:items.id}).from(items).where(and(
+    ...scope(actor.tenantId,'volunteer'),eq(items.id,volunteerId),eq(items.status,'active'),
   )).limit(1);
-  if(!row)throw notFound();
+  const aliases=await tx.select({id:items.id}).from(items).where(and(
+    ...scope(actor.tenantId,'volunteer_identity_link'),eq(items.status,'active'),eq(json('volunteerId'),volunteerId),
+  )).limit(2);
+  return active&&aliases.length===1&&aliases[0].id===row.id?{volunteerId:active.id,linkId:row.id,membershipId}:null;
 }
 async function linkedRoster(tx:Tx,actor:Actor) {
-  await member(tx,actor);
-  const [row]=await tx.select({volunteerId:json('volunteerId')}).from(items).where(and(
-    ...scope(actor.tenantId,'volunteer_identity_link'),eq(items.status,'active'),eq(json('userId'),actor.userId),
-  )).limit(1);
-  if(!row)return null;
-  const [active]=await tx.select({id:items.id}).from(items).where(and(
-    ...scope(actor.tenantId,'volunteer'),eq(items.id,row.volunteerId),eq(items.status,'active'),
-  )).limit(1);
-  return active?.id??null;
+  return (await linkedIdentity(tx,actor))?.volunteerId??null;
 }
-
+type ResponseCommand=z.infer<typeof responseSchema>;
+type LinkedIdentity=NonNullable<Awaited<ReturnType<typeof linkedIdentity>>>;
+async function originalResponse(tx:Tx,actor:Actor,identity:LinkedIdentity,input:ResponseCommand){
+ const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,'volunteer_self_receipt'),
+  eq(items.createdByUserId,actor.userId),eq(items.status,'recorded'),eq(json('requestId'),input.requestId))).limit(2);
+ if(rows.length>1)throw badState('The response reference requires coordinator review.');
+ const row=rows[0];if(!row)return null;
+ // Do not transfer recorded response history across a revoked/recreated link,
+ // a new membership, another volunteer, or an unbound legacy receipt.
+ if(row.data.volunteerId!==identity.volunteerId||row.data.identityLinkId!==identity.linkId||
+    row.data.membershipId!==identity.membershipId)throw notFound();
+ if(Object.entries(input).some(([key,value])=>row.data[key]!==value))
+  throw badState('This response reference was already used. Refresh before responding.');
+ return row;
+}
 export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   await registerChurchSelfAvailabilityRoutes(app);
   await registerChurchVolunteerSubstitutionOfferRoutes(app,hasManagerAccess);
@@ -101,15 +128,15 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
             action:'church_volunteer_link_revoked',entityType:exact.itemType,entityId:exact.id,metadata:{moduleSlug:slug}});
           return {linked:false};
         }
-        await member(tx,{...actor,userId:input.userId});
+        const membershipId=await member(tx,{...actor,userId:input.userId});
         const [roster]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer'),
           eq(items.id,input.volunteerId),eq(items.status,'active'))).limit(1);
         if(!roster)throw notFound();
-        if(exact)return {linked:true};
+        if(exact){if(exact.data.membershipId!==undefined&&exact.data.membershipId!==membershipId)throw badState('The member link belongs to a previous membership. Revoke that exact link before linking again.');return {linked:true};}
         if(active.length)throw badState('This account or roster entry already has an active link. Revoke that exact link first.');
         const [linked]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,
           moduleSlug:slug,itemType:'industry_v1:volunteer_identity_link',title:'Volunteer account link',status:'active',
-          data:{userId:input.userId,volunteerId:input.volunteerId}}).returning();
+          data:{userId:input.userId,volunteerId:input.volunteerId,membershipId}}).returning();
         await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,
           action:'church_volunteer_link_created',entityType:linked.itemType,entityId:linked.id,metadata:{moduleSlug:slug}});
         return {linked:true};
@@ -301,8 +328,9 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
       if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
       const file=await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);
-        const volunteer=await linkedRoster(tx,actor);
-        if(!volunteer)throw notFound();
+        const identity=await linkedIdentity(tx,actor);
+        if(!identity)throw notFound();
+        const volunteer=identity.volunteerId;
         const [coverage]=await tx.select().from(items).where(and(...scope(actor.tenantId,'coverage'),eq(items.id,coverageId),
           eq(json('volunteerId'),volunteer),eq(items.status,'confirmed'))).limit(1);
         if(!coverage)throw notFound();
@@ -314,6 +342,8 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
           sql`(${items.data} ->> 'coverageId') = ${coverage.id}`,
           sql`(${items.data} ->> 'volunteerId') = ${volunteer}`,
           sql`(${items.data} ->> 'response') = 'accept'`,
+          sql`(${items.data} ->> 'identityLinkId') = ${identity.linkId}`,
+          sql`((${items.data} ->> 'membershipId') is null or (${items.data} ->> 'membershipId') = ${identity.membershipId})`,
           sql`(${items.data} ->> 'coverageVersion') = ${String(coverage.version-1)}`,
           sql`(${items.data} ->> 'serviceVersion') = ${String(service.version)}`,
         )).limit(1);
@@ -339,20 +369,35 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
     }catch(error){return failure(reply,error);}
   });
 
+  // Reopen a saved exact response after a lost delivery/reload. This is
+  // historical evidence, not the current staffing status; a decline may
+  // have removed the assignment from the volunteer's schedule.
+  app.get(base+'/response-receipts/:requestId',home,async(request,reply)=>{
+    try{
+      const actor=authority(request),{requestId}=z.object({requestId:uuid}).strict().parse(request.params);
+      const selection=z.object({coverageId:uuid,coverageVersion:briefVersion,serviceVersion:briefVersion,
+        response:z.enum(['accept','decline'])}).strict().parse(request.query);
+      if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const identity=await linkedIdentity(tx,actor);if(!identity)throw notFound();
+        const input={requestId,...selection},saved=await originalResponse(tx,actor,identity,input);
+        if(!saved)throw notFound();
+        return {receiptId:saved.id,...input,resultingCoverageVersion:input.coverageVersion+1,recordedAt:saved.createdAt.toISOString()};
+      });
+    }catch(error){return failure(reply,error);}
+  });
   app.post(base+'/respond',home,async(request,reply)=>{
     try {
       const actor=authority(request),input=responseSchema.parse(request.body);
+      if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);
-        const volunteer=await linkedRoster(tx,actor);
-        if(!volunteer)throw notFound();
-        const [receipt]=await tx.select().from(items).where(and(...scope(actor.tenantId,'volunteer_self_receipt'),
-          eq(items.createdByUserId,actor.userId),eq(json('requestId'),input.requestId))).limit(1);
-        if(receipt) {
-          if(receipt.data.volunteerId!==volunteer||Object.entries(input).some(([key,value])=>receipt.data[key]!==value))
-            throw badState('This response reference was already used. Refresh the assignment before responding.');
-          return {response:input.response,receiptId:receipt.id};
-        }
+        const identity=await linkedIdentity(tx,actor);
+        if(!identity)throw notFound();
+        const volunteer=identity.volunteerId;
+        const receipt=await originalResponse(tx,actor,identity,input);
+        if(receipt)return {response:input.response,receiptId:receipt.id};
         const [row]=await tx.select().from(items).where(and(...scope(actor.tenantId,'coverage'),eq(items.id,input.coverageId),
           eq(json('volunteerId'),volunteer),inArray(items.status,['assigned','confirmed']))).limit(1);
         if(!row)throw notFound();
@@ -370,11 +415,9 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
             fromStatus:row.status,toStatus:status,previous:String(row.data.assignment??''),replacement:String(data.assignment??''),
             previousVolunteerId:volunteer,replacementVolunteerId:status==='confirmed'?volunteer:null,version:row.version+1,
             source:'volunteer-self-'+input.response}});
-        const [responseLink]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer_identity_link'),
-          eq(items.status,'active'),eq(json('userId'),actor.userId),eq(json('volunteerId'),volunteer))).limit(1);
-        if(!responseLink)throw notFound();
         const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
-          itemType:'industry_v1:volunteer_self_receipt',title:'Volunteer response',status:'recorded',data:{...input,volunteerId:volunteer,identityLinkId:responseLink.id}}).returning();
+          itemType:'industry_v1:volunteer_self_receipt',title:'Volunteer response',status:'recorded',
+          data:{...input,volunteerId:volunteer,identityLinkId:identity.linkId,membershipId:identity.membershipId}}).returning();
         await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_volunteer_responded',
           entityType:row.itemType,entityId:row.id,metadata:{moduleSlug:slug,response:input.response,version:row.version+1}});
         return {response:input.response,receiptId:saved.id};
