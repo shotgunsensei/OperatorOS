@@ -44,3 +44,26 @@ test('read-only recovery permits changed verification but never changed tenant o
  assert.equal(outCallScheduleOwnerMatches(basis,{...basis,userId:'other'},'tenant'),false);
  assert.equal(outCallScheduleOwnerMatches(basis,basis,'other'),false);
 });
+
+import * as callbackTimeHelpers from '../src/components/module-shells/outcall-exact-setup.ts';
+const {callbackLocalMinute,callbackQuickMinute,callbackTimeDraft}=callbackTimeHelpers;
+test('quick callback time rounds up to a local minute and does not send a request',()=>{
+ const now=Date.parse('2026-12-24T05:04:23.000Z');
+ const quick=callbackQuickMinute(10,now);
+ assert.equal(quick.iso,'2026-12-24T05:15:00.000Z');
+ assert.equal(quick.local,callbackLocalMinute(new Date(quick.iso)));
+ assert.deepEqual(callbackTimeDraft(quick.local,quick.iso,now),{kind:'scheduled',iso:quick.iso});
+});
+test('empty means now; invalid, elapsed and over-limit custom times never become now',()=>{
+ const now=Date.parse('2026-12-24T05:04:23.000Z');
+ assert.deepEqual(callbackTimeDraft('',null,now),{kind:'immediate'});
+ for(const local of ['wrong','2026-02-31T12:00',callbackLocalMinute(new Date(now-60000)),callbackLocalMinute(new Date(now+32*86400000))]) assert.equal(callbackTimeDraft(local,null,now).kind,'invalid');
+ const valid=callbackQuickMinute(15,now); assert.deepEqual(callbackTimeDraft(valid.local,null,now),{kind:'scheduled',iso:valid.iso});
+});
+test('quick selections preserve the exact instant across a repeated local minute; changed text cannot reuse stale selection',()=>{
+ const now=Date.parse('2026-11-01T05:52:30.000Z');
+ const quick=callbackQuickMinute(10,now);
+ assert.deepEqual(callbackTimeDraft(quick.local,quick.iso,now),{kind:'scheduled',iso:quick.iso});
+ const different=callbackQuickMinute(30,now);
+ assert.equal(callbackTimeDraft(different.local,quick.iso,now).kind,'invalid');
+});

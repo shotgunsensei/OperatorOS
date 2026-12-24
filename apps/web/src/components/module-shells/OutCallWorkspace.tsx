@@ -11,7 +11,7 @@ import styles from './OutCallWorkspace.module.css';
 import { OutCallRehearsal } from './VoiceRehearsal';
 import { OutCallBusinessReminderPreview } from './OutCallBusinessReminderPreview';
 import {pendingOutCallOwnerKey,readPendingOutCall,savePendingOutCall,clearPendingOutCall,samePendingOutCall,type PendingOutCall} from './outcall-pending-session';
-import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt} from './outcall-exact-setup';
+import {normalizeOutCallPhone,maskedOutCallPhone,exactVerificationReceipt,initialCallbackProfile,validCallbackProfile,outCallScheduleScope,outCallScheduleScopeMatches,outCallScheduleOwnerMatches,exactOutCallScheduleReceipt,callbackQuickMinute,callbackTimeDraft} from './outcall-exact-setup';
 
 type Row = Record<string, any>;
 type Workspace = {
@@ -60,6 +60,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [trigger, setTrigger] = useState({ profileId: '', phrase: '', neutralReply: 'Request received.', delaySeconds: 0 });
   const [editingTriggerId, setEditingTriggerId] = useState('');
   const [runAt, setRunAt] = useState('');
+  const [quickRunAt,setQuickRunAt]=useState<string|null>(null);
   const [scheduleProfile,setScheduleProfile]=useState('');
   const initializedScheduleProfile=useRef(false);
   const latestSettings=useRef<Row|null>(null);
@@ -90,7 +91,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       if(ownerKey!==pendingOwnerKey.current){
         pendingOwnerKey.current=ownerKey;pendingSchedule.current=null;
         setScheduleUnresolved(false);setScheduleStorageBlocked(false);
-        initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');
+        initializedScheduleProfile.current=true;setScheduleProfile(initialCallbackProfile(next.profiles));setRunAt('');setQuickRunAt(null);
       }
       if(ownerKey){
         const saved=readPendingOutCall(outCallTabStorage(),ownerKey);
@@ -154,6 +155,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const providerReady = workspace.provider.ready;
   const hasProfile = workspace.profiles.length > 0;
   const scheduleProfileValid=validCallbackProfile(workspace.profiles,scheduleProfile);
+  const timeDraft=callbackTimeDraft(runAt,quickRunAt);
   const callbackScope=outCallScheduleScope(workspace.settings,getActiveTenantId());
   const originalScopeValid=!!pendingSchedule.current&&outCallScheduleScopeMatches(pendingSchedule.current.basis,workspace.settings,getActiveTenantId());
   const originalOwnerValid=!!pendingSchedule.current&&outCallScheduleOwnerMatches(pendingSchedule.current.basis,workspace.settings,getActiveTenantId());
@@ -418,16 +420,26 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             }}><Clock3 size={16}/>Check original callback</button>}
           {scheduleUnresolved&&!originalScopeValid&&<p role="status">The original verified account or mobile changed. Do not make a replacement callback request until the original is checked.</p>}
           {scheduleProfile&&!scheduleProfileValid&&<p role="status">The selected profile is no longer available. {scheduleUnresolved?'Only the same uncertain request may be retried.':'Choose another profile before requesting a call.'}</p>}
-          <label>When to call (optional)<input type="datetime-local" style={{ ...input, marginBottom: 10 }} value={runAt} onChange={event => setRunAt(event.target.value)} disabled={!canWrite || scheduleUnresolved} /></label>
+          <fieldset className={styles.timeChoices} disabled={!canWrite||scheduleUnresolved||!!busy}>
+            <legend>When to call</legend>
+            <div className={styles.quickTimes} aria-label="Quick callback time choices">
+              <button type="button" aria-pressed={!runAt} onClick={()=>{setRunAt('');setQuickRunAt(null);}}>Now</button>
+              {[5,10,15,30].map(minutes=><button key={minutes} type="button" onClick={()=>{const draft=callbackQuickMinute(minutes);setRunAt(draft.local);setQuickRunAt(draft.iso);}}>In {minutes} min</button>)}
+            </div>
+            <label>Or choose a date and time<input type="datetime-local" aria-describedby="outcall-time-preview" style={input} value={runAt} onChange={event=>{setRunAt(event.target.value);setQuickRunAt(null);}} /></label>
+            <p id="outcall-time-preview" aria-live="polite">{timeDraft.kind==='invalid'?'Choose a future time within 31 days.':timeDraft.kind==='scheduled'?`Selected: ${new Date(timeDraft.iso).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})} (your device time). No call requested yet.`:'As soon as accepted, after you press Call me now.'}</p>
+          </fieldset>
           <button data-testid="button-outcall-schedule" style={button}
-            disabled={!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
+            disabled={!canWrite||!accepted||!verified||!providerReady||scheduleStorageBlocked||(!scheduleUnresolved&&(!scheduleProfileValid||!callbackScope||timeDraft.kind==='invalid'))||(scheduleUnresolved&&!originalScopeValid)||!!busy||uncheckedCancellation!==null}
             onClick={() => run('call', async () => {
               const retry = pendingSchedule.current !== null;
               if(!retry&&(!scheduleProfileValid||!callbackScope))throw new Error('Choose the exact rescue profile and verified mobile before requesting a call.');
+              const draft=callbackTimeDraft(runAt,quickRunAt);
+              if(!retry&&draft.kind==='invalid')throw new Error('Choose a future time within 31 days. No call was requested.');
               const original=pendingSchedule.current??{basis:callbackScope!,request:{
                 profileId: scheduleProfile,
                 idempotencyKey: crypto.randomUUID(),
-                ...(runAt ? { runAt: new Date(runAt).toISOString() } : {}),
+                ...(draft.kind==='scheduled' ? { runAt: draft.iso } : {}),
               }};
               if(!outCallScheduleScopeMatches(original.basis,latestSettings.current,getActiveTenantId()))
                 throw new Error('The original verified account or mobile changed. Check the original request before proceeding.');
