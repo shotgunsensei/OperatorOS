@@ -274,8 +274,6 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
     const revokedAt=new Date(at).toISOString();
     await tx.update(items).set({status:'revoked',version:prior.row.version+1,updatedAt:new Date(at),
       data:{...prior.row.data,revokedAt,revokedBy:s.actorId}}).where(eq(items.id,prior.row.id));
-    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:releaseType,entityId:prior.row.id,
-      action:'permit_homeowner_schedule_revoked',metadata:{projectId:s.projectId}});
     return {grantId:i.grantId,state:'revoked'};
    }
    if(i.recipientId===s.actorId)throw unavailable();
@@ -292,8 +290,6 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
     status:'active',createdByUserId:s.actorId,data:{projectId:s.projectId,recipientId:i.recipientId,membershipId:i.membershipId,accessId:i.accessId,
       draftId:i.draftId,draftSha256:i.draftSha256,generation:(prior?.d.generation??0)+1,priorGrantId:i.priorGrantId,
       issuedAt:new Date(at).toISOString(),expiresAt:new Date(at+duration).toISOString()}}).returning({id:items.id});
-   await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:releaseType,entityId:g.id,
-     action:'permit_homeowner_schedule_released',metadata:{projectId:s.projectId}});
    return {grantId:g.id,state:'released'};
   });}catch(e){return failure(r,reply,e);}
  });
