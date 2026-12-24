@@ -1,0 +1,45 @@
+name: Targeted substitution phone fixture exact UUID
+on:
+  push:
+    branches: ['stage/operatoros-substitution-phone-fixture-fix']
+permissions:
+  contents: read
+jobs:
+  substitution-phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-substitution-proof-browsers
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Run only exact substitution phone spec
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-substitution-proof-browsers
+        run: bash scripts/ci/church-substitution-phone-proof.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: church-substitution-phone-proof
+          path: build/church-substitution-phone-proof/**
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Stop isolated database
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55472
