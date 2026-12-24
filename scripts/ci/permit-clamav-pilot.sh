@@ -101,6 +101,29 @@ then
     exit 1
 fi
 kill -0 "$scanner_pid"
+# Local protocol probe is independent of our client. The only responses printed
+# are classifications of two synthetic fixtures, never file contents.
+python3 - <<'PY'
+import base64,socket,struct
+samples = (
+ ('harmless-signature', b'%PDF-1.7\n%OperatorOS harmless PW08 scanner qualification marker\n'),
+ ('clean-png',base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQiFn2HwAD5AIigjVZHAAAAABJRU5ErkJggg==')),
+)
+for label,data in samples:
+    with socket.create_connection(('127.0.0.1',55456),timeout=3) as s:
+        s.sendall(b'zINSTREAM\0' + struct.pack('>I',len(data)) + data + b'\0'*4)
+        reply=b''
+        while len(reply)<1025:
+            part=s.recv(1025-len(reply))
+            if not part: break
+            reply += part
+        print(f'Local fixture protocol {label}: {reply!r}')
+        if label=='harmless-signature':
+            if not reply.startswith(b'stream: ') or not reply.endswith(b' FOUND\0'):
+                raise SystemExit('Real daemon did not return the intended synthetic signature verdict.')
+        elif reply!=b'stream: OK\0':
+            raise SystemExit('Real daemon did not return the clean synthetic PNG verdict.')
+PY
 cluster_started=1
 "${isolated[@]}" PGPASSWORD="$password" bash scripts/ci/loopback-postgres.sh start "$port" "$database"
 "${isolated[@]}" PGPASSWORD="$password" "$pg/psql" -h 127.0.0.1 -p "$port" -U postgres -d "$database" -X -v ON_ERROR_STOP=1 \
@@ -115,7 +138,7 @@ node_bin="$(command -v node)"
 log="$artifact/signed-custody.log"
 "${isolated[@]}" "DATABASE_URL=postgresql://church_fixture:$password@127.0.0.1:$port/$database" \
  PERMIT_CUSTODY_SIGNED_FIXTURE=1 PERMIT_CUSTODY_CLAMAV_FIXTURE=1 \
- "$node_bin" --import tsx --test --test-concurrency=1 --test-reporter=tap apps/web/test/pilots/permit-correction-custody-signed.test.ts 2>&1 | tee "$log"
+ "$node_bin" --import tsx --test --test-concurrency=1 --test-reporter=tap apps/web/test/pilots/permit-correction-custody-signed.test.ts 2>&1 | tee "$log" || { echo 'Actual signed fixture failed; local synthetic daemon diagnostic:' >&2; tail -n 35 "$fixture/clamd.log" >&2; exit 1; }
 for line in '# tests 1' '# pass 1' '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do grep -Fxq "$line" "$log"; done
 grep -Fq 'PW08-CLAMAV: actual daemon matched the harmless synthetic signature' "$log"
 grep -Fq 'PW08-CLAMAV: refused connection retained pending storage and exact retry job' "$log"
