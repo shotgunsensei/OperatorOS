@@ -1,0 +1,44 @@
+name: Church care exact keyring proof
+
+on:
+  push:
+    branches: ['stage/operatoros-church-care-keyring-proof']
+
+permissions:
+  contents: read
+
+jobs:
+  care-keyring:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Prove dedicated key rotation with actual signed private care
+        run: bash scripts/ci/church-care-keyring-proof.sh
+      - name: API typecheck
+        run: pnpm --dir apps/api exec tsc --noEmit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: church-care-keyring-proof
+          path: build/church-care-keyring-proof/**
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Stop dedicated disposable database
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55462
