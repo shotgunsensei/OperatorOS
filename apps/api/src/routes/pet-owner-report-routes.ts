@@ -8,6 +8,7 @@ import {authenticate} from '../lib/auth.js';
 import {resolveTenantContext,type TenantContext} from '../lib/tenant-auth.js';
 import {tenantHasModuleEntitlement,resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import {petOwnerCareAddendum} from '../lib/industry/pet-care-owner-addendum.js';
+import {registerPetOwnerPractice} from './pet-owner-practice-routes.js';
 
 const slug='pet-service-manager';
 const released='industry_v1:private_owner_report_release',acknowledged='industry_v1:private_owner_report_ack';
@@ -299,6 +300,7 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
     return {releaseId:original.row.id,reportDigest:d.reportDigest,state:'released' as const,addendumId:row.id,
       correctionDigest:approved.correctionDigest,content:approved.content,receipt};
   }
+  registerPetOwnerPractice(app,path,{manager,viewer,managerActor,viewerActor,verifyCurrentManager,lock,currentOriginal,missing,conflict,failure});
   app.get(path+'/admin/correction',manager,async(request,reply)=>{
     try{
       const actor=managerActor(request),input=exactCorrection.parse(request.query);

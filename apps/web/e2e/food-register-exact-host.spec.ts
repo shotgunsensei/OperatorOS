@@ -334,6 +334,134 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
   }finally{await Promise.all([expo.close(),counter.close()]);}
 });
 
+test('Food Truck exact-host manager-witnessed quote acceptance',async({browser,request,foodRegisterCatalog})=>{
+  void foodRegisterCatalog;
+  const enabled=process.env.OPERATOROS_FOOD_CATERING_ACCEPTANCE_ENABLED==='1';
+  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  test.setTimeout(105_000);
+  const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops',tenant=randomUUID();
+  const allowed=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
+  const password='Catering-Witness-Disposable-91!';
+  const managerEmail='catering-witness-'+randomUUID()+'@example.test',staffEmail='catering-staff-'+randomUUID()+'@example.test',otherEmail='catering-other-'+randomUUID()+'@example.test';
+  for(const [email,name] of [[managerEmail,'Synthetic Catering Manager'],[staffEmail,'Synthetic Catering Staff'],[otherEmail,'Synthetic Other Tenant']]){
+    const response=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
+      'x-forwarded-proto':'https','x-forwarded-for':'10.78.16.'+randomInt(10,230)},data:{email,password,name}});
+    expect(response.status(),await response.text()).toBe(202);
+  }
+  const pg=new Client({connectionString:database.url});await pg.connect();
+  let managerId='',otherTenant='';
+  try{
+    const actors=await pg.query<{id:string;email:string;current_tenant_id:string}>('SELECT id,email,current_tenant_id FROM users WHERE email=ANY($1)',[[managerEmail,staffEmail,otherEmail]]);
+    const manager=actors.rows.find(u=>u.email===managerEmail)!,staff=actors.rows.find(u=>u.email===staffEmail)!,other=actors.rows.find(u=>u.email===otherEmail)!;
+    managerId=manager.id;otherTenant=other.current_tenant_id;
+    await pg.query('INSERT INTO tenants(id,name,slug,type,owner_user_id) VALUES ($1,$2,$3,$4,$5)',[tenant,'Disposable Catering Workspace','catering-witness-'+tenant,'company',managerId]);
+    await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'owner'),($1,$3,'member')",[tenant,managerId,staff.id]);
+    await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=ANY($2)',[tenant,[managerId,staff.id]]);
+    for(const scope of [tenant,otherTenant])expect((await pg.query(`INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members)
+      SELECT $1,id,'enabled','admin',true FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')
+      ON CONFLICT(tenant_id,module_id) DO UPDATE SET status='enabled',source='admin',allow_all_members=true`,[scope])).rowCount).toBe(1);
+    await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
+      SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops'`,[tenant,staff.id]);
+  }finally{await pg.end();}
+  const phone=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true});
+  const desktop=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900}});
+  const staff=await browser.newContext({ignoreHTTPSErrors:true}),other=await browser.newContext({ignoreHTTPSErrors:true});
+  try{
+    const login=async(context:typeof phone,email:string)=>{
+      await context.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+      const page=await context.newPage();await page.goto(appOrigin+appPath);
+      await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+      await page.getByTestId('input-email').fill(email);await page.getByTestId('input-password').fill(password);await page.getByTestId('button-login').click();
+      await expect(page).toHaveURL(appOrigin+appPath);
+      await expect.poll(async()=>(await context.cookies(appOrigin)).some(c=>c.name==='operatoros_session')).toBe(true);
+      return page;
+    };
+    const phonePage=await login(phone,managerEmail),staffPage=await login(staff,staffEmail),otherPage=await login(other,otherEmail);
+    const root='/api/modules/food-truck-ops/register/catering';
+    const send=async(page:typeof phonePage,scope:string,path:string,method:string,data?:object)=>page.evaluate(async({scope,path,method,data})=>{
+      const response=await fetch(path,{method,credentials:'same-origin',headers:{'X-Tenant-Id':scope,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});
+      return {status:response.status,value:await response.json()};
+    },{scope,path,method,data});
+    const open=async(page:typeof phonePage)=>{
+      await page.getByRole('button',{name:'Open private catering'}).click();
+      return page.getByRole('region',{name:'Private catering desk'});
+    };
+    const desk=await open(phonePage),inquiry=desk.getByRole('form',{name:'Record catering inquiry'});
+    await inquiry.getByLabel('Internal reference').fill('SYN-WITNESS-QUOTE');
+    await inquiry.getByLabel('Service date and time (UTC)').fill('2090-01-12T15:00');
+    await inquiry.getByLabel('Headcount').fill('24');
+    await inquiry.getByRole('button',{name:'Save catering inquiry'}).click();
+    const form=desk.getByRole('form',{name:'Approve catering quote'});
+    await form.getByLabel('Prep deadline (UTC)').fill('2090-01-12T11:00');
+    await form.getByLabel('Prep item').fill('Synthetic trays');
+    await form.getByLabel('Quantity').fill('3');await form.getByLabel('Price each (cents)').fill('1234');
+    await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Approve quote and freeze prep brief'}).click();
+    await expect(desk.getByText(/Quote subtotal \$37\.02 before tax or fees/)).toBeVisible();
+    if(!enabled){await expect(desk.getByRole('region',{name:'Witnessed customer acceptance'})).toHaveCount(0);return;}
+    const query=await send(phonePage,tenant,root,'GET'),id=query.value.entries.find((entry:{reference:string})=>entry.reference==='SYN-WITNESS-QUOTE').id;
+    const approved=(await send(phonePage,tenant,root+'/'+id,'GET')).value.quote;
+    const path=root+'/'+id+'/quotes/'+approved.requestId+'/witnessed-acceptance';
+    const control=desk.getByRole('region',{name:'Witnessed customer acceptance'});
+    await control.getByRole('button',{name:'Load acceptance receipt'}).click();
+    const fields=control.getByRole('form',{name:'Record witnessed acceptance'});
+    const bad={expectedSubtotalCents:3701,expectedApprovedAt:approved.approvedAt,expectedActorId:managerId,reference:'SYN-STALE-REF',method:'in_person',witnessedExactQuote:true};
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',bad)).status).toBe(409);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,expectedActorId:randomUUID()})).status).toBe(404);
+    expect((await send(staffPage,tenant,path,'GET')).status).toBe(403);
+    expect((await send(otherPage,otherTenant,path,'GET')).status).toBe(404);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,witnessedExactQuote:false})).status).toBe(400);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',{...bad,expectedSubtotalCents:3702,recordedReceivedCents:3702})).status).toBe(400);
+    await fields.getByLabel('External acceptance reference').fill('SYN-WITNESS-REF');
+    await fields.getByLabel('How acceptance was witnessed').selectOption('in_person');
+    await fields.getByRole('checkbox').check();
+    const observed:{original?:{status:number;recorded:Record<string,unknown>;data:Record<string,unknown>;savePath:string};writes:number}={writes:0};
+    // Real server commit followed by a lost client response; only the exact read may clear the uncertainty.
+    await phonePage.route('**/witnessed-acceptance/*',async route=>{
+      if(route.request().method()!=='PUT'){await route.continue();return;}
+      observed.writes++;
+      // route.fetch uses Node DNS, outside Chromium's guarded host mapping.
+      // Repeat the intercepted body once within the signed loopback browser,
+      // then lose the original response. No external network request.
+      const data=route.request().postDataJSON(),savePath=new URL(route.request().url()).pathname;
+      try{
+        expect(new URL(route.request().url()).origin).toBe(appOrigin);
+        expect(savePath.startsWith(path+'/')).toBe(true);
+        expect(savePath.slice(path.length+1)).toMatch(/^[a-f0-9-]{36}$/);
+        const result=await send(phonePage,tenant,savePath,'PUT',data);
+        observed.original={status:result.status,recorded:result.value,data,savePath};
+      }finally{await route.abort('failed');}
+    },{times:1});
+    await fields.getByRole('button',{name:'Record witnessed acceptance'}).click();
+    await expect(control.getByRole('alert')).toBeVisible();
+    expect(observed.original?.status,JSON.stringify(observed.original?.recorded)).toBe(201);
+    const {recorded,data,savePath}=observed.original!;
+    expect(recorded).toMatchObject({reference:'SYN-WITNESS-REF',quoteId:approved.requestId,quoteSubtotalCents:3702,witnessActorId:managerId});
+    await control.getByRole('button',{name:'Check saved acceptance receipt'}).click();
+    await expect(control.getByText('Manager-witnessed acceptance recorded')).toBeVisible();
+    await expect(control.getByText(/Next: verify deposit and invoice terms separately/)).toBeVisible();
+    expect(observed.writes).toBe(1);
+    const replay=await send(phonePage,tenant,savePath,'PUT',data);expect(replay.status).toBe(200);expect(replay.value).toEqual(recorded);
+    expect((await send(phonePage,tenant,savePath,'PUT',{...data,reference:'SYN-DIFFERENT-REF'})).status).toBe(409);
+    expect((await send(phonePage,tenant,path+'/'+randomUUID(),'PUT',data)).status).toBe(409);
+    expect((await send(staffPage,tenant,savePath,'PUT',data)).status).toBe(403);
+    const desktopPage=await login(desktop,managerEmail),desk2=await open(desktopPage);
+    await desk2.getByRole('button',{name:'Load inquiries'}).click();
+    await desk2.getByRole('button',{name:'SYN-WITNESS-QUOTE · Approved quote'}).click();
+    const reopened=desk2.getByRole('region',{name:'Witnessed customer acceptance'});
+    await reopened.getByRole('button',{name:'Load acceptance receipt'}).click();
+    await expect(reopened.getByText(/SYN-WITNESS-REF/)).toBeVisible();
+    await expect(reopened.getByText(/Not a customer signature, deposit receipt, or invoice/)).toBeVisible();
+    await expect(reopened.getByRole('form',{name:'Record witnessed acceptance'})).toHaveCount(0);
+    expect(await phonePage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    const read=await send(desktopPage,tenant,path,'GET');expect(read.value.receipt).toEqual(recorded);
+    expect(read.value.recordedReceivedCents).toBeNull();expect(read.value.actualOutstandingCents).toBeNull();
+    const proof=new Client({connectionString:database.url});await proof.connect();
+    try{const rows=await proof.query('SELECT quote_id,command_id,witness_actor_id,reference FROM food_catering_witnessed_acceptances WHERE tenant_id=$1',[tenant]);
+      expect(rows.rows).toEqual([{quote_id:approved.requestId,command_id:recorded.commandId,witness_actor_id:managerId,reference:'SYN-WITNESS-REF'}]);}
+    finally{await proof.end();}
+  }finally{await Promise.all([phone.close(),desktop.close(),staff.close(),other.close()]);}
+});
+
 test('Food Truck exact-host register: Workspace to persisted close and receipt', async ({ page, request, context, browser, foodRegisterCatalog }) => {
   void foodRegisterCatalog;
   test.setTimeout(185_000);

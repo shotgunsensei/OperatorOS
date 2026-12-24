@@ -120,6 +120,7 @@ import { applyPropertyVisitProposalSchema, verifyPropertyVisitProposalSchema, ap
 import { applyPropertyReceivableReviewSchema, verifyPropertyReceivableReviewSchema } from './industry/property-receivable-review.js';
 import { ensureFoodCateringPrepHandoff, verifyFoodCateringPrepHandoff } from './industry/food-catering-prep-handoff.js';
 import { ensureFoodCateringCostPlan, verifyFoodCateringCostPlan } from './industry/food-catering-cost-plan.js';
+import { ensureFoodCateringWitnessedAcceptance, verifyFoodCateringWitnessedAcceptance } from './industry/food-catering-witnessed-acceptance.js';
 import { ensureFoodCateringDepositPlan, verifyFoodCateringDepositPlan } from './industry/food-catering-deposit-plan.js';
 import { ensureFoodStopStockCap, verifyFoodStopStockCap } from './industry/food-stop-stock-cap.js';
 import { ensureFoodCashRefundSplit, verifyFoodCashRefundSplit } from './industry/food-cash-refund-split.js';
@@ -270,6 +271,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_private_catering_line_cost_estimates: ensureFoodCateringCostPlan,
   food_private_closed_drawer_void_reviews: ensureFoodVoidReview,
   food_private_catering_deposit_plan: ensureFoodCateringDepositPlan,
+  food_catering_witnessed_acceptance: ensureFoodCateringWitnessedAcceptance,
   food_private_stop_stock_planning: ensureFoodStopStockCap,
   food_private_cash_refund_category_evidence: ensureFoodCashRefundSplit,
   hoa_private_verified_period_evidence_packets: () => applyPropertyPeriodEvidenceSchema(databasePool),
@@ -920,6 +922,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodCateringCostPlan();
   await verifyFoodVoidReview();
   await verifyFoodCateringDepositPlan();
+  await verifyFoodCateringWitnessedAcceptance();
   await verifyFoodStopStockCap();
   await verifyFoodCashRefundSplit();
   await verifyPropertyPeriodEvidenceSchema(databasePool);

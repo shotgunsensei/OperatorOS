@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import PetHouseholdEntry from './PetHouseholdEntry';
+import {PetOwnerPractice} from './PetOwnerPractice';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
@@ -216,6 +217,7 @@ export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
   {validReview&&<>
    {validReview.report&&validReview.recipient&&<><p>Recipient: {validReview.recipient.name} · {validReview.recipient.email}</p><CareReport value={validReview.report}/></>}
    {validReview.receipt&&<p>Household acknowledgment recorded: {validReview.receipt.recordedAt}.</p>}
+   {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&(['homework','progress'] as const).map(purpose=><PetOwnerPractice key={validReview.release!.id+validReview.reportDigest+purpose} tenantId={tenantId} releaseId={validReview.release!.id} reportDigest={validReview.reportDigest!} manager purpose={purpose}/>)}
    {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<CorrectionHandoff key={validReview.release.id+validReview.reportDigest} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager/>}
    <label><input type="checkbox" checked={confirmed} disabled={busy||!ready} onChange={e=>setConfirmed(e.target.checked)}/>
     {validReview.state==='available'?' I verified this account belongs to this exact household and approve sharing this exact summary.':' I confirm withdrawing access to this exact report release.'}</label>
@@ -285,6 +287,7 @@ export default function PetOwnerReports(){
     <label><input type="checkbox" disabled={busy} checked={checked===row.releaseId} onChange={e=>setChecked(e.target.checked?row.releaseId:null)}/> I read this exact visit report.</label>
     <button type="button" style={button} disabled={busy||checked!==row.releaseId} onClick={()=>void loadReport(row)}>Acknowledge report</button>
    </>}
+   {(['homework','progress'] as const).map(purpose=><PetOwnerPractice key={row.releaseId+row.reportDigest+purpose} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false} purpose={purpose}/>)}
    <CorrectionHandoff key={row.releaseId+row.reportDigest} tenantId={tenantId} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false}/>
   </article>)}
   <PetHouseholdEntry exclude="reports"/>
