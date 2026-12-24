@@ -29,6 +29,7 @@ import { useWorkspaceLayout, setWorkspaceLayout } from '@/lib/workspace-layout';
 import desktopStyles from './WorkspaceDesktop.module.css';
 import { MAX_TASKBAR_PINS, readTaskbarPins, resolveTaskbarApps, saveTaskbarPins } from '@/lib/workspace-taskbar';
 import PetHouseholdEntry from '@/components/industry/PetHouseholdEntry';
+import { ChurchVolunteerInterestEntry } from '@/components/industry/ChurchVolunteerInterest';
 import LunchBreakEntry from '@/components/LunchBreakEntry';
 import { lunchBreakGames, LUNCH_BREAK_PATH } from '../../../../../packages/modules/lunch-break.js';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
@@ -1125,6 +1126,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   return (
     <div className={desktopView ? desktopStyles.desktopPage : 'ops-page'} data-testid="page-my-apps" data-workspace-surface={desktopView ? 'desktop' : 'classic'}>
       <PetHouseholdEntry />
+      <ChurchVolunteerInterestEntry />
       {!desktopView && <LunchBreakEntry />}
       {!desktopView && <button type="button" onClick={toggleDesktopView} style={{ ...buttonStyles.secondary, marginBottom: space.lg }}>
         Workspace desktop view

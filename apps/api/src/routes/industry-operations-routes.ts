@@ -42,6 +42,7 @@ import { enforceChurchCommunicationDraft } from '../lib/industry/church-communic
 import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-attendance.js';
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
+import { registerChurchVolunteerInterestRoutes } from './church-volunteer-interest-routes.js';
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchAdultServiceDoorRoutes } from './church-adult-service-door-routes.js';
 import { registerChurchFreeEventAttendanceRoutes } from './church-free-event-attendance-routes.js';
@@ -278,6 +279,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
   await registerChurchRosterDuplicateReviewRoutes(app, hasManagerAccess);
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
+  registerChurchVolunteerInterestRoutes(app,hasManagerAccess);
   registerConstructionCloseoutRoutes(app,hasManagerAccess);
   await registerChurchFreeEventRoutes(app,hasManagerAccess);
   await registerChurchFreeEventAttendanceRoutes(app,hasManagerAccess);
