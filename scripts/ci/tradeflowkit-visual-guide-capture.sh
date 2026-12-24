@@ -18,7 +18,7 @@ head="$(git rev-parse HEAD)"
 [[ $head == "${GITHUB_SHA:-}" && "$(git rev-parse "$base^{tree}")" == "$base_tree" ]] || exit 1
 git merge-base --is-ancestor "$base" "$head"
 [[ -z $(git status --porcelain --untracked-files=no) ]] || exit 1
-diff -u <(printf '%s\n' '.github/workflows/tradeflowkit-visual-guide-capture.yml' 'scripts/ci/tradeflowkit-visual-guide-capture.sh' 'apps/web/e2e/tradeflowkit-first-outcome.spec.ts' 'apps/web/e2e/production-host-proxy.mjs' 'apps/web/src/components/module-shells/TradeFlowKitShell.module.css' 'apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx' | sort) <(git diff --name-only "$base" "$head" | sort)
+diff -u <(printf '%s\n' '.github/workflows/tradeflowkit-visual-guide-capture.yml' 'scripts/ci/tradeflowkit-visual-guide-capture.sh' 'apps/web/e2e/tradeflowkit-first-outcome.spec.ts' 'apps/web/e2e/production-host-proxy.mjs' 'apps/web/src/components/module-shells/TradeFlowKitShell.module.css' 'apps/web/src/components/module-shells/TradeFlowKitRevenueFlow.tsx' 'apps/web/src/components/module-shells/ModulePageGuide.tsx' 'apps/web/src/components/module-shells/ModulePageGuide.module.css' 'apps/web/public/media/operatoros/workflows/tradeflowkit/first-customer.webp' 'apps/web/public/media/operatoros/workflows/tradeflowkit/first-quote.webp' 'apps/web/public/media/operatoros/workflows/tradeflowkit/first-job.webp' 'apps/web/public/media/operatoros/workflows/tradeflowkit/first-payment.webp' | sort) <(git diff --name-only "$base" "$head" | sort)
 
 node_bin="$(command -v node)"
 pnpm_bin="$(command -v pnpm)"

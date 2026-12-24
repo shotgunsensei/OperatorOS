@@ -111,6 +111,31 @@ for (const [index, width] of [1440, 390].entries()) {
       // The login page first probes /auth/me without a session. Assert the
       // console contract after canonical authentication settles, not that probe.
       page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
+
+      // The real guide belongs inside the existing help disclosure and never
+      // loads its private-free synthetic image assets until requested.
+      const pageGuide = page.getByTestId('module-page-guide');
+      const pageDisclosure = pageGuide.locator(':scope > details');
+      const firstInvoiceGuide = pageGuide.getByTestId('tradeflowkit-first-invoice-guide');
+      await expect(pageDisclosure).not.toHaveAttribute('open');
+      await expect(firstInvoiceGuide.locator('img')).toHaveCount(0);
+      await pageDisclosure.locator(':scope > summary').click();
+      await expect(firstInvoiceGuide).toBeVisible();
+      await expect(firstInvoiceGuide).not.toHaveAttribute('open');
+      await firstInvoiceGuide.locator(':scope > summary').focus();
+      await page.keyboard.press('Enter');
+      await expect(firstInvoiceGuide).toHaveAttribute('open', '');
+      await expect(firstInvoiceGuide.getByText(/synthetic practice records/i)).toBeVisible();
+      const guideImages = firstInvoiceGuide.locator('img');
+      await expect(guideImages).toHaveCount(4);
+      for (const guideImage of await guideImages.all()) {
+        await guideImage.scrollIntoViewIfNeeded();
+        await expect.poll(() => guideImage.evaluate(img => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0)).toBe(true);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+      await firstInvoiceGuide.locator(':scope > summary').click();
+      await pageDisclosure.locator(':scope > summary').click();
+      await expect(pageDisclosure).not.toHaveAttribute('open');
       const customerForm = page.getByTestId('tradeflowkit-customer-create');
       const picker = customerForm.getByTestId('shared-customer-picker');
       // Measure rendered contrast against the actual picker surface, not just
@@ -149,6 +174,13 @@ for (const [index, width] of [1440, 390].entries()) {
       await document.getByLabel('Quantity', { exact: true }).fill('2');
       await document.getByLabel('Unit price dollars').fill('125.00');
       await document.getByLabel('Tax percent').fill('0');
+      const previous = document.getByRole('button', { name: 'Previous document customer' });
+      const create = document.getByRole('button', { name: 'Create quote', exact: true });
+      await expect(previous).toBeDisabled();
+      await expect(create).toBeEnabled();
+      const inactiveColor = await previous.evaluate(button => getComputedStyle(button).backgroundColor);
+      const activeColor = await create.evaluate(button => getComputedStyle(button).backgroundColor);
+      expect(inactiveColor, 'disabled pagination must not look like the active create action').not.toBe(activeColor);
       await document.screenshot({ path: testInfo.outputPath(`guide-02-quote-${width}.png`), animations: 'disabled', caret: 'hide' });
       const quote = await save<RecordId & { totalCents: number }>(page, '/quotes', () => document.getByRole('button', { name: 'Create quote', exact: true }).click(), 201);
       expect(quote.totalCents).toBe(25000);

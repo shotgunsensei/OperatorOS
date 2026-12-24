@@ -523,7 +523,7 @@
   color: var(--tfk-primary) !important;
 }
 
-.shell :global([data-testid="tradeflowkit-revenue-flow"] button:not([style*="185, 28, 28"]):not([style*="dc2626"])) {
+.shell :global([data-testid="tradeflowkit-revenue-flow"] button:not(:disabled):not([style*="185, 28, 28"]):not([style*="dc2626"])) {
   background: var(--tfk-primary) !important;
   color: white !important;
 }
