@@ -1,0 +1,57 @@
+name: Exact live v134 rollback on disposable v136
+on:
+  push:
+    branches:
+      - stage/operatoros-v136-rollback-proof
+permissions:
+  contents: read
+concurrency:
+  group: v136-rollback-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  rollback-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rollback-proof
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: old-live
+          ref: 27e12d69b280067964a80b4f7b13f3f2bc22c35c
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          package_json_file: rollback-proof/package.json
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.5
+          cache: pnpm
+          cache-dependency-path: rollback-proof/pnpm-lock.yaml
+      - name: Frozen install exact old and new checkouts
+        run: |
+          pnpm --dir old-live install --frozen-lockfile
+          pnpm --dir rollback-proof install --frozen-lockfile
+      - name: Prove same-database application rollback
+        working-directory: rollback-proof
+        run: bash scripts/ci/v136-rollback-proof.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v136-rollback-proof
+          path: rollback-proof/build/v136-rollback-proof/**
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Stop dedicated disposable database
+        if: always()
+        working-directory: rollback-proof
+        run: bash scripts/ci/loopback-postgres.sh stop 55458
