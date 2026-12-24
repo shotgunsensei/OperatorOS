@@ -23,7 +23,7 @@ jobs:
       - name: Check out exact recovery proof revision
         uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 16
           persist-credentials: false
       - name: Activate pinned package manager
         uses: pnpm/action-setup@v4
