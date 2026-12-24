@@ -5,7 +5,7 @@ umask 077
 fail(){ printf '%s\n' "Rollback proof refused: $1" >&2; exit 1; }
 oldsha=27e12d69b280067964a80b4f7b13f3f2bc22c35c
 oldtree=37e452c3ab4c2676e998563ef3f7480add0c0d9a
-newsha=d6e2aa428603063af6ccb75823f657743d2d2a
+newsha=d6e2aa428603063af6ccb75823f657743d2d2d2a
 newtree=94e8be74033a669ce52a0c50f9656920099a503b
 [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
  ${GITHUB_REF:-} == refs/heads/stage/operatoros-v136-rollback-proof &&
