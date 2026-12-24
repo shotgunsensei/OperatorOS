@@ -103,6 +103,33 @@ function camel(row: Row): Row {
     .map(([key, value]) => [key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()), value]));
 }
 
+function workspaceTransferTarget(row: Row, now: number): Row {
+  const { challenge_status, challenge_fingerprint, challenge_expires_at, challenge_attempt_count, ...target } = row;
+  // Exact saved external destination only. Never return provider references,
+  // raw phone, challenge fingerprint or verification codes.
+  let status = 'not_started';
+  let expiresAt: string | null = null;
+  let attemptsRemaining: number | null = null;
+  if (target.kind !== 'external' || target.status !== 'active' || !target.phone_e164) status = 'not_applicable';
+  else if (target.verified_at) status = 'verified';
+  else if (challenge_status) {
+    if (challenge_fingerprint !== phoneFingerprint(String(target.phone_e164))) status = 'destination_changed';
+    else if (challenge_status === 'pending') {
+      const deadline = new Date(challenge_expires_at).getTime();
+      const count = Number(challenge_attempt_count);
+      if (!Number.isFinite(deadline) || !Number.isInteger(count) || count < 0) status = 'unconfirmed';
+      else if (deadline <= now) status = 'expired';
+      else if (count >= 5) status = 'failed';
+      else { status = 'pending'; expiresAt = new Date(deadline).toISOString(); attemptsRemaining = 5-count; }
+    } else if (challenge_status === 'expired') status = 'expired';
+    else if (challenge_status === 'failed') status = 'failed';
+    else if (challenge_status === 'canceled') status = 'destination_changed';
+    else status = 'unconfirmed'; // An approval row alone is not current target verification.
+  }
+  return { ...camel(target), phoneMasked: target.phone_e164 ? maskPhone(String(target.phone_e164)) : null,
+    verification: { status, expiresAt, attemptsRemaining, smsDeliveryConfirmed: false } };
+}
+
 function fail(reply: FastifyReply, error: unknown) {
   const value = error as any;
   if (value instanceof CallCommandPhase35Error || (Number(value?.statusCode) >= 400 && Number(value?.statusCode) < 500)) {
@@ -656,7 +683,12 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     const [channels, profiles, targets, flows, rules, calls, tickets, leads, tasks, sessions, actionRuns, activityRows, usage, telephony, providers, endpoints] = await Promise.all([
       db.execute(sql`SELECT * FROM callcommand_channels WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
       db.execute(sql`SELECT * FROM callcommand_profiles WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
-      db.execute(sql`SELECT * FROM callcommand_transfer_targets WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY priority,label`),
+      db.execute(sql`SELECT t.*,v.status AS challenge_status,v.destination_fingerprint AS challenge_fingerprint,
+        v.expires_at AS challenge_expires_at,v.attempt_count AS challenge_attempt_count
+        FROM callcommand_transfer_targets t LEFT JOIN LATERAL (
+          SELECT status,destination_fingerprint,expires_at,attempt_count FROM callcommand_transfer_verifications
+          WHERE tenant_id=t.tenant_id AND transfer_target_id=t.id ORDER BY created_at DESC,id DESC LIMIT 1
+        ) v ON TRUE WHERE t.tenant_id=${tenantId} AND t.deleted_at IS NULL ORDER BY t.priority,t.label`),
       db.execute(sql`SELECT * FROM callcommand_flows WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
       db.execute(sql`SELECT * FROM callcommand_automation_rules WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY priority,id`),
       db.execute(sql`SELECT * FROM callcommand_calls WHERE tenant_id=${tenantId} ORDER BY created_at DESC LIMIT 100`),
@@ -677,7 +709,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     `);
     return {
       source: { commit: 'd49434e1d641d62cc141591c7208539a7afbf11e', contract: 'phase-35-complete-telephony-v1' },
-      channels: channels.rows.map(row => camel(row as Row)), profiles: profiles.rows.map(row => camel(row as Row)), targets: targets.rows.map(row => camel(row as Row)),
+      channels: channels.rows.map(row => camel(row as Row)), profiles: profiles.rows.map(row => camel(row as Row)), targets: targets.rows.map(row => workspaceTransferTarget(row as Row, Date.now())),
       flows: flows.rows.map(row => camel(row as Row)), rules: rules.rows.map(row => camel(row as Row)), calls: calls.rows.map(row => camel(row as Row)),
       tickets: tickets.rows.map(row => camel(row as Row)), leads: leads.rows.map(row => camel(row as Row)), tasks: tasks.rows.map(row => camel(row as Row)),
       sessions: sessions.rows.map(row => camel(row as Row)), actionRuns: actionRuns.rows.map(row => camel(row as Row)), activity: activityRows.rows.map(row => camel(row as Row)),
