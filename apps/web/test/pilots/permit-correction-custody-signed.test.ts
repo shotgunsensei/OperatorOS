@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
+import {createClamAvScanner} from '../../../api/src/lib/clamav-scanner.js';
+import {connect} from 'node:net';
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import test from 'node:test';
@@ -22,6 +24,15 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
   assert.ok(process.env.PERMIT_CUSTODY_SIGNED_FIXTURE==='1'&&process.env.NODE_ENV==='test'&&
     target.protocol==='postgresql:'&&target.hostname==='127.0.0.1'&&target.username==='church_fixture'&&
     target.pathname==='/operatoros_permit_custody_test');
+  // The ordinary fixture still uses its deterministic scanner. This separate
+  // proof invokes a genuine runner-local daemon only on the explicitly marked
+  // GitHub-hosted disposable database; no inherited scanner endpoint is allowed.
+  const realClamAv=process.env.PERMIT_CUSTODY_CLAMAV_FIXTURE==='1';
+  if(realClamAv)assert.ok(process.env.CI==='true'&&process.env.GITHUB_ACTIONS==='true'&&
+    process.env.RUNNER_ENVIRONMENT==='github-hosted'&&process.env.PARITY_DATABASE_IS_DISPOSABLE==='1'&&
+    target.port==='55455'&&process.env.APP_ENV==='test'&&process.env.OPERATOROS_DETERMINISTIC_PROVIDER_MODE==='1');
+  const realScanner=()=>createClamAvScanner({host:'127.0.0.1',port:55456,timeoutMs:5000});
+  const outageScanner=()=>createClamAvScanner({host:'127.0.0.1',port:55457,timeoutMs:1000});
   const prefix='/api/modules/permit-warranty/';
   const server=fastify({rewriteUrl:req=>req.url?.startsWith(prefix)?'/v1'+req.url.slice(4):req.url??'/'});
   let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined;
@@ -97,6 +108,112 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
     const workerPage=await phone.newPage(),managerPage=await desktop.newPage();
     const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQiFn2HwAD5AIigjVZHAAAAABJRU5ErkJggg==','base64');
     const digest=createHash('sha256').update(bytes).digest('hex');
+    if(realClamAv){
+      // Fixed local daemon and no-listener port. Never test against a supplied
+      // address. Match a harmless local synthetic ClamAV fixture signature,
+      // not a live sample or a production signature feed.
+      const unavailable=await new Promise<string>((done,reject)=>{
+        const socket=connect({host:'127.0.0.1',port:55457});
+        socket.setTimeout(1000,()=>{socket.destroy();reject(new Error('Outage endpoint did not refuse a connection'));});
+        socket.once('connect',()=>{socket.destroy();reject(new Error('Outage endpoint is listening'));});
+        socket.once('error',error=>{socket.destroy();done((error as NodeJS.ErrnoException).code??'');});
+      });
+      assert.equal(unavailable,'ECONNREFUSED');
+      const marker=Buffer.from('%PDF-1.7\n%OperatorOS harmless PW08 scanner qualification marker\n','ascii');
+      const stage=async(content:Buffer,mimeType:string)=>{
+        // A separate synthetic project keeps the real-scanner cases from
+        // changing the existing exact browser workload or its duplicate count.
+        const fixtureProject=await seed('industry_v1:project',{});
+        const fixturePermit=await seed('industry_v1:permit',{projectId:fixtureProject.id});
+        const fixtureInspection=await seed('industry_v1:inspection',{permitId:fixturePermit.id});
+        const fixtureFailure=await seed('industry_v1:inspection_attempt',{inspectionId:fixtureInspection.id,
+          outcome:'corrections_required',occurred:'2026-12-21'});
+        const fixtureEvidence=await seed('industry_v1:inspection_evidence',{inspectionId:fixtureInspection.id,
+          category:'photo_reference',reference:'Synthetic scanner proof reference',observed:'2026-12-21'},
+          'active',new Date('2026-12-21T10:30:00Z'),worker.id);
+        const record=await seed('construction_inspection_correction_v1',{projectId:fixtureProject.id,failureId:fixtureFailure.id,
+          assigneeId:worker.id,instructions:'Synthetic scanner qualification',due:'2026-12-23'},'assigned');
+        const itemUrl=origin+prefix+'projects/'+fixtureProject.id+'/inspection-corrections/'+record.id;
+        const checksum=createHash('sha256').update(content).digest('hex');
+        const response=await phone.request.post(itemUrl+'/private-files',{data:{
+          expectedVersion:record.version,requestId:randomUUID(),mimeType,sha256:checksum,contentBase64:content.toString('base64'),
+        }});
+        assert.equal(response.status(),201);
+        const file=(await response.json()).file;
+        assert.equal(file.scanStatus,'pending');
+        const statusUrl=itemUrl+'/private-files/'+file.id+'/status?revision='+record.version+'&sha256='+checksum;
+        const downloadUrl=itemUrl+'/private-files/'+file.id+'/download?revision='+record.version+'&sha256='+checksum;
+        return {record,itemUrl,file,checksum,statusUrl,downloadUrl,evidenceId:fixtureEvidence.id};
+      };
+      const scan=async(fileId:string,scanner:ReturnType<typeof realScanner>,previous:'pending'|'retry')=>{
+        // Claim exactly the named fixture's job; never run the global queue.
+        // The retry case advances only the isolated fixture clock (run_at).
+        const lease='permit-real-clamav-'+randomUUID();
+        const claimed=await db.execute(sql`UPDATE shared_jobs SET status='processing',lease_owner=${lease},
+          run_at=NOW()-interval '1 second' WHERE tenant_id=${tenantId} AND module_id=${module.id}
+          AND handler_key=${ATTACHMENT_SCAN_JOB} AND payload_json->>'attachmentId'=${fileId}
+          AND status=${previous} RETURNING *`);
+        assert.equal(claimed.rows.length,1);
+        setAttachmentScannerForTests(scanner);
+        try{await processSharedJob(claimed.rows[0]);}finally{setAttachmentScannerForTests(null);}
+        const result=await db.execute(sql`SELECT status,attempt_count,last_error_code FROM shared_jobs
+          WHERE tenant_id=${tenantId} AND id=${String(claimed.rows[0].id)}`);
+        assert.equal(result.rows.length,1);
+        return result.rows[0];
+      };
+      const deny=async(staged:Awaited<ReturnType<typeof stage>>,expectedScan:'infected'|'pending')=>{
+        const status=await phone.request.get(staged.statusUrl);
+        assert.equal(status.status(),200);
+        const receipt=(await status.json()).file;
+        assert.equal(receipt.scanStatus,expectedScan);
+        assert.equal(receipt.sha256,staged.checksum);
+        // Even the current receipt after a scanner verdict cannot be submitted.
+        const rejected=await phone.request.patch(staged.itemUrl,{data:{
+          action:'submit',expectedVersion:staged.record.version,evidenceId:staged.evidenceId,
+          privateFile:{id:receipt.id,attachmentVersion:receipt.attachmentVersion,sha256:receipt.sha256},
+        }});
+        assert.equal(rejected.status(),409);
+        const [managerDenied,workerDenied]=await Promise.all([
+          desktop.request.get(staged.downloadUrl),phone.request.get(staged.downloadUrl),
+        ]);
+        assert.equal(managerDenied.status(),404);
+        assert.equal(workerDenied.status(),404);
+        const rows=await db.execute(sql`SELECT status,version FROM module_workflow_items
+          WHERE tenant_id=${tenantId} AND id=${staged.record.id}`);
+        assert.equal(rows.rows[0]?.status,'assigned');
+        assert.equal(rows.rows[0]?.version,staged.record.version);
+      };
+      const detected=await stage(marker,'application/pdf');
+      assert.deepEqual(await scan(detected.file.id,realScanner(),'pending'),
+        {status:'completed',attempt_count:1,last_error_code:null});
+      await deny(detected,'infected');
+      console.info('PW08-CLAMAV: actual daemon matched the harmless synthetic signature; current receipt, submission and exact bytes remained blocked.');
+      const interrupted=await stage(bytes,'image/png');
+      assert.deepEqual(await scan(interrupted.file.id,outageScanner(),'pending'),
+        {status:'retry',attempt_count:1,last_error_code:'ATTACHMENT_SCANNER_UNAVAILABLE'});
+      await deny(interrupted,'pending');
+      console.info('PW08-CLAMAV: refused connection retained pending storage and exact retry job; submission and download remained blocked.');
+      assert.deepEqual(await scan(interrupted.file.id,realScanner(),'retry'),
+        {status:'completed',attempt_count:2,last_error_code:null});
+      const recovered=(await (await phone.request.get(interrupted.statusUrl)).json()).file;
+      assert.equal(recovered.id,interrupted.file.id);
+      assert.equal(recovered.scanStatus,'clean');
+      assert.equal(recovered.sha256,interrupted.checksum);
+      assert.equal(recovered.attachmentVersion,interrupted.file.attachmentVersion+1);
+      const accepted=await phone.request.patch(interrupted.itemUrl,{data:{
+        action:'submit',expectedVersion:interrupted.record.version,evidenceId:interrupted.evidenceId,
+        privateFile:{id:recovered.id,attachmentVersion:recovered.attachmentVersion,sha256:recovered.sha256},
+      }});
+      assert.equal(accepted.status(),200);
+      const submitted=(await accepted.json()).record;
+      const reopened=await desktop.request.get(interrupted.downloadUrl.replace('revision='+interrupted.record.version,'revision='+submitted.version));
+      assert.equal(reopened.status(),200);
+      assert.deepEqual(await reopened.body(),bytes);
+      const exactRows=await db.execute(sql`SELECT count(*)::int AS n FROM shared_attachments
+        WHERE tenant_id=${tenantId} AND object_id LIKE ${'correction:'+interrupted.record.id+':%'} AND sha256=${interrupted.checksum}`);
+      assert.equal(exactRows.rows[0]?.n,1);
+      console.info('PW08-CLAMAV: same original job retried against the actual daemon; clean receipt and exact authorized bytes recovered without a second upload.');
+    }
     await workerPage.goto(origin+'/worker');
     await workerPage.getByLabel('Your recorded repair reference').selectOption(evidence.id);
     await workerPage.getByLabel('Choose a private repair file').setInputFiles({name:'never-store-this.png',mimeType:'image/png',buffer:bytes});
@@ -129,7 +246,7 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
       WHERE tenant_id=${tenantId} AND module_id=${module.id} AND handler_key=${ATTACHMENT_SCAN_JOB}
         AND payload_json->>'attachmentId'=${fileId} AND status='pending' RETURNING *`);
     assert.equal(job.rows.length,1);
-    setAttachmentScannerForTests({name:'synthetic-permit-browser',configured:true,async scan(input){
+    setAttachmentScannerForTests(realClamAv?realScanner():{name:'synthetic-permit-browser',configured:true,async scan(input){
       assert.deepEqual(input,{content:bytes,detectedMimeType:'image/png',sha256:digest});return 'clean';
     }});
     try{await processSharedJob(job.rows[0]);}finally{setAttachmentScannerForTests(null);}
@@ -142,7 +259,7 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
     const [download]=await Promise.all([managerPage.waitForEvent('download'),save.click()]);
     assert.equal(download.suggestedFilename(),'inspection-proof.png');
     assert.deepEqual(await readFile((await download.path())!),bytes);
-    const uploaded=await db.execute(sql`SELECT count(*)::int AS n FROM shared_attachments WHERE tenant_id=${tenantId} AND sha256=${digest}`);
+    const uploaded=await db.execute(sql`SELECT count(*)::int AS n FROM shared_attachments WHERE tenant_id=${tenantId} AND object_id LIKE ${'correction:'+correction.id+':%'} AND sha256=${digest}`);
     assert.equal(uploaded.rows[0]?.n,1);
     await managerPage.getByText('Return submitted proof for correction',{exact:true}).click();
     await managerPage.getByLabel('Reason for returning this proof').fill('Synthetic test: repair reference needs a clearer view.');
