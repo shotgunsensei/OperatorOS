@@ -1,0 +1,36 @@
+name: Transactional reset component Chromium proof
+on:
+  push:
+    branches: [stage/operatoros-transactional-email-reset-browser-proof]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Exact focused account-quality browser tests (mock endpoints, no provider or live database)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/operatoros-reset-component-proof
+          env -i HOME="$HOME" PATH="$PATH" CI=true APP_ENV=test NODE_ENV=test PARITY_DATABASE_IS_DISPOSABLE=1 DATABASE_URL=postgresql://unused:unused@127.0.0.1:55464/operatoros_password_reset_email_test pnpm --dir apps/web exec playwright test e2e/account-quality-component.spec.ts --grep 'password recovery|forgot request|canonical reset email' --retries=0 --reporter=line 2>&1 | tee /tmp/operatoros-reset-component-proof/result.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transactional-reset-component-chromium
+          path: /tmp/operatoros-reset-component-proof/
+          if-no-files-found: ignore
+          retention-days: 3
