@@ -59,6 +59,10 @@ test('Pet household receives and acknowledges only its released completed report
 
   await page.setViewportSize({width:1440,height:900});
   await signInToExactAppRoot(page,rootUrl,emails[0],password);
+  // The same actual manager's own non-pilot organization gets no feature
+  // access, but the availability read resolves normally instead of producing 404.
+  await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES($1,$2,'enabled','admin',true) ON CONFLICT(tenant_id,module_id) DO UPDATE SET status='enabled',allow_all_members=true",[manager.home,module.id]);
+  expect(await sameOrigin(page,manager.home,reports+'/admin/availability')).toMatchObject({status:200,body:{tenantId:manager.home,enabled:false}});
   const post=async(kind:string,title:string,data:object)=>{
    const res=await sameOrigin(page,tenant,operations,'POST',{kind,title,data});expect(res.status,JSON.stringify(res.body)).toBe(201);return res.body as Row;
   };

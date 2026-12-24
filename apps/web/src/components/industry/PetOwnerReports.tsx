@@ -73,6 +73,7 @@ export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
  const runRef=useRef<AbortController|null>(null);
  const eligible=visits.filter(v=>v.tenantId===tenantId&&v.kind==='service_booking'&&v.status==='completed'&&
   v.data.petId===pet.id&&typeof v.data.ownerSummary==='string'&&v.data.ownerSummary.trim().length>0&&Object.hasOwn(labels,String(v.data.careOutcome)));
+ const hasEligible=eligible.length>0;
  const visit=eligible.find(v=>v.id===selected);
  const pair:Pair|null=visit&&uuid(recipient.trim())?{householdId:household.id,householdVersion:household.version,petId:pet.id,petVersion:pet.version,
   visitId:visit.id,visitVersion:visit.version,recipientId:recipient.trim()}:null;
@@ -81,14 +82,14 @@ export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
  const validReview=pair&&review&&samePair(pair,review)?review:null;
  useEffect(()=>{
   setEnabled(false);
-  if(!user||!ready||getActiveTenantId()!==tenantId)return;
+  if(!user||!ready||!hasEligible||getActiveTenantId()!==tenantId)return;
   const ctl=new AbortController(),identity=captureIdentity(user);
   void request(tenantId,'/admin/availability',ctl.signal).then(v=>{
    const data=v as {enabled?:boolean;tenantId?:string};
    if(!ctl.signal.aborted&&identity()&&data.enabled===true&&data.tenantId===tenantId)setEnabled(true);
   }).catch(()=>{});
   return ()=>ctl.abort();
- },[tenantId,user,ready,captureIdentity]);
+ },[tenantId,user,ready,hasEligible,captureIdentity]);
  useEffect(()=>{
   setReview(null);setConfirmed(false);setBusy(false);setMessage('');
   return ()=>{runRef.current?.abort();runRef.current=null;};

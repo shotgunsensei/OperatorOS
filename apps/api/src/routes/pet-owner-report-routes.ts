@@ -40,13 +40,13 @@ const receiptSchema=z.object({releaseId:id,reportDigest:digest,membershipId:id,r
 const releaseSchema=pair.extend({membershipId:id,accessId:id,reportDigest:digest,releasedAt:z.string().refine(timestamp)}).strict();
 type Release=z.infer<typeof releaseSchema>;
 
-function signed(request:FastifyRequest,manager:boolean){
+function signed(request:FastifyRequest,manager:boolean,pilotRequired=true){
   const r=request as FastifyRequest&{tenantContext?:TenantContext;user?:{id:string};authTokenFingerprint?:string;
     authSession?:{sessionType:string;moduleId?:string}};
   const context=r.tenantContext;
   if(!context||context.status!=='active'||context.viaPlatformRole||!context.membershipRole||
     !r.user?.id||!id.safeParse(r.user.id).success||!r.authTokenFingerprint||
-    context.tenantId!==process.env.OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID||
+    (pilotRequired&&context.tenantId!==process.env.OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID)||
     (manager?!['owner','admin','member'].includes(context.membershipRole):context.membershipRole!=='viewer')||
     (r.authSession?.sessionType!=='platform'&&(!manager||r.authSession?.sessionType!=='module'||r.authSession.moduleId!==slug)))
     throw missing();
@@ -134,8 +134,8 @@ const safeReport=(r:Preview)=>({...r,outcomeLabel:labels[r.outcome]});
 
 export function registerPetOwnerReports(app:FastifyInstance,path:string,managerGuards:preHandlerHookHandler[],
   canManage:(request:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
-  if(process.env.OPERATOROS_PET_OWNER_REPORT_PORTAL_ENABLED!=='1'||
-    !id.safeParse(process.env.OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID).success)return;
+  const enabled=process.env.OPERATOROS_PET_OWNER_REPORT_PORTAL_ENABLED==='1'&&
+    id.safeParse(process.env.OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID).success;
   const noCache=async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
   const manager={onRequest:noCache,preHandler:managerGuards,bodyLimit:4096};
   const viewer={onRequest:noCache,preHandler:[authenticate],bodyLimit:1024};
@@ -146,10 +146,16 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
     (request as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=context;
     return signed(request,false);
   }
+  // Always disclose only this actor's own feature availability. An ordinary
+  // production manager sees a disabled result, not a failed network request.
   app.get(path+'/admin/availability',manager,async(request,reply)=>{
-    try{const actor=managerActor(request);return {enabled:true,tenantId:actor.tenantId};}
-    catch(error){return failure(reply,request,error);}
+    try{
+      if(!canManage(request))throw missing();
+      const actor=signed(request,true,false);
+      return {enabled:enabled&&actor.tenantId===process.env.OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID,tenantId:actor.tenantId};
+    }catch(error){return failure(reply,request,error);}
   });
+  if(!enabled)return;
   app.get(path+'/admin',manager,async(request,reply)=>{
     try{
       const actor=managerActor(request),input=query.parse(request.query);
