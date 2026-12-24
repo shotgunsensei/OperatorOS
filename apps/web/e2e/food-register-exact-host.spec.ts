@@ -1,5 +1,5 @@
 import { expect, test as base } from '@playwright/test';
-import { randomInt, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import { Client } from 'pg';
@@ -42,10 +42,13 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
   const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops';
   const allowed=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
   const password='FoodPickup-Disposable-Only-91!';
+  // Distinct synthetic clients under the disposable exact-host guard. Keep the
+  // real production-shaped per-client login limiter enabled in the browser.
+  const expoIp='10.78.231.11',counterIp='10.78.231.12',prepIp='10.78.231.13';
   const managerEmail='food-expo-'+randomUUID()+'@example.test',cashierEmail='food-counter-'+randomUUID()+'@example.test';
   for(const [email,name] of [[managerEmail,'Synthetic Expo Manager'],[cashierEmail,'Synthetic Pickup Cashier']]){
     const response=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net',
-      'x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':'10.78.16.'+randomInt(10,230)},
+      'x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':email===managerEmail?expoIp:counterIp},
       data:{email,password,name}});
     expect(response.status(),await response.text()).toBe(202);
   }
@@ -66,8 +69,8 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     expect((await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
       SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')`,[tenant,cashierId])).rowCount).toBe(1);
   }finally{await pg.end();}
-  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900}});
-  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true});
+  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900},extraHTTPHeaders:{'x-forwarded-for':expoIp}});
+  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':counterIp}});
   try{
     type Context=typeof expo;
     const login=async(context:Context,email:string)=>{
@@ -179,7 +182,7 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     // A signed assigned prep worker loses the committed Ready response, then
     // reloads the same phone. The original receipt must be read, not posted again.
     await send(expoPage,stationRoot+'/kitchen/hot/assignment','PUT',200,{staffId:cashierId,revision:0,commandId:randomUUID()});
-    const prep=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true});
+    const prep=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':prepIp}});
     try{
       const worker=await login(prep,cashierEmail);
       await worker.getByRole('button',{name:'Open kitchen',exact:true}).click();
@@ -416,10 +419,11 @@ test('Food Truck exact-host manager-witnessed quote acceptance',async({browser,r
   const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops',tenant=randomUUID();
   const allowed=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
   const password='Catering-Witness-Disposable-91!';
+  const phoneIp='10.78.232.11',desktopIp='10.78.232.12',staffIp='10.78.232.13',otherIp='10.78.232.14';
   const managerEmail='catering-witness-'+randomUUID()+'@example.test',staffEmail='catering-staff-'+randomUUID()+'@example.test',otherEmail='catering-other-'+randomUUID()+'@example.test';
   for(const [email,name] of [[managerEmail,'Synthetic Catering Manager'],[staffEmail,'Synthetic Catering Staff'],[otherEmail,'Synthetic Other Tenant']]){
     const response=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
-      'x-forwarded-proto':'https','x-forwarded-for':'10.78.16.'+randomInt(10,230)},data:{email,password,name}});
+      'x-forwarded-proto':'https','x-forwarded-for':email===managerEmail?phoneIp:email===staffEmail?staffIp:otherIp},data:{email,password,name}});
     expect(response.status(),await response.text()).toBe(202);
   }
   const pg=new Client({connectionString:database.url});await pg.connect();
@@ -437,9 +441,9 @@ test('Food Truck exact-host manager-witnessed quote acceptance',async({browser,r
     await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
       SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops'`,[tenant,staff.id]);
   }finally{await pg.end();}
-  const phone=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true});
-  const desktop=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900}});
-  const staff=await browser.newContext({ignoreHTTPSErrors:true}),other=await browser.newContext({ignoreHTTPSErrors:true});
+  const phone=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':phoneIp}});
+  const desktop=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1366,height:900},extraHTTPHeaders:{'x-forwarded-for':desktopIp}});
+  const staff=await browser.newContext({ignoreHTTPSErrors:true,extraHTTPHeaders:{'x-forwarded-for':staffIp}}),other=await browser.newContext({ignoreHTTPSErrors:true,extraHTTPHeaders:{'x-forwarded-for':otherIp}});
   try{
     const login=async(context:typeof phone,email:string)=>{
       await context.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
@@ -547,16 +551,18 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   }
   const email = 'food-register-' + randomUUID() + '@example.test';
   const password = 'FoodRegister-Disposable-Only-91!';
+  const operatorIp='10.78.233.11',staffIp='10.78.233.12',reviewerIp='10.78.233.13';
+  await context.setExtraHTTPHeaders({'x-forwarded-for':operatorIp});
   const registered = await request.post(apiUrl + '/v1/auth/register', {
     headers: { host: 'auth.operatoros.net', 'x-forwarded-host': 'auth.operatoros.net',
-      'x-forwarded-proto': 'https', 'x-forwarded-for': '10.78.14.' + randomInt(10, 230) },
+      'x-forwarded-proto': 'https', 'x-forwarded-for': operatorIp },
     data: { email, password, name: 'Disposable Food Register Operator' },
   });
   expect(registered.status(), await registered.text()).toBe(202);
   const staffEmail='prep-'+randomUUID()+'@example.test', staffName='Disposable Prep Staff';
   const staffRegistration=await request.post(apiUrl+'/v1/auth/register',{
     headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
-      'x-forwarded-for':'10.78.15.'+randomInt(10,230)},
+      'x-forwarded-for':staffIp},
     data:{email:staffEmail,password,name:staffName},
   });
   expect(staffRegistration.status(),await staffRegistration.text()).toBe(202);
@@ -1534,7 +1540,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await editorForm.getByRole('button',{name:'Save assignment'}).click();
   await expect(editorForm.getByText('Prep staff assigned.')).toBeVisible();
 
-  const staffContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+  const staffContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},extraHTTPHeaders:{'x-forwarded-for':staffIp}});
   try{
     await staffContext.route('**/*',route=>permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
     const staffPage=await staffContext.newPage();
@@ -1919,7 +1925,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await expect(applicant.getByText('Awaiting another current manager.',{exact:true})).toBeVisible();
     await expect(applicant.getByRole('button',{name:'Approve expedite',exact:true})).toHaveCount(0);
 
-    const reviewerContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+    const reviewerContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},extraHTTPHeaders:{'x-forwarded-for':reviewerIp}});
     try{
       await reviewerContext.route('**/*',route=>permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
       const reviewer=await reviewerContext.newPage();
@@ -2062,9 +2068,11 @@ test('Food Truck exact-host paid modifier prompts a blank physical stock count',
   test.setTimeout(115_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const email='food-spot-count-'+randomUUID()+'@example.test', password='Disposable-Spot-Count-Only-53!';
+  const fixtureIp='10.78.234.11';
+  await context.setExtraHTTPHeaders({'x-forwarded-for':fixtureIp});
   const registered=await request.post(apiUrl+'/v1/auth/register',{
     headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
-      'x-forwarded-proto':'https','x-forwarded-for':'10.78.92.'+randomInt(10,230)},
+      'x-forwarded-proto':'https','x-forwarded-for':fixtureIp},
     data:{email,password,name:'Synthetic Food Truck stock supervisor'},
   });
   expect(registered.status(),await registered.text()).toBe(202);

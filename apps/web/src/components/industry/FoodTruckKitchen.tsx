@@ -250,7 +250,9 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
       writeStarted=true;
       const receipt=await api.actOnKitchenTicket(tenant,saved.station,saved.lane,saved.ticket,pendingKitchenCommand(saved));
       if(!mounted.current||getActiveTenantId()!==tenant)return;
-      const advance=newCommand&&saved.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand&&
+      // Both fresh and deliberately retried writes may advance focus; a receipt-only
+      // recovery returns earlier and never advances focus.
+      const advance=saved.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&!search&&!itemSearch&&!waitBand&&
         generation.current===actionGeneration&&canAdvance&&(document.activeElement===trigger||document.activeElement===document.body);
       confirm(saved,receipt,advance);
     }catch(e){
@@ -347,7 +349,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
     {actionError&&<p role="alert">{actionError}</p>}
     {pending&&<div style={{display:'grid',gap:8}}><p>Saved action: Ticket {pending.ticket.orderId.slice(-6).toUpperCase()} · {pending.command.action}. Do not repeat physical preparation or handoff until you check the exact saved action.</p>
       <button type="button" style={button} disabled={busy||offline||storageBlocked} onClick={()=>void checkSaved()}>Check saved ticket action</button>
-      {retryAllowed&&<button type="button" style={button} disabled={busy||!currentView||storageBlocked} onClick={()=>void act()}>Retry ticket action</button>}</div>}
+      {retryAllowed&&<button type="button" style={button} disabled={busy||!currentView||storageBlocked} onClick={event=>void act(undefined,undefined,event.currentTarget)}>Retry ticket action</button>}</div>}
     {error&&<p role="alert">{error}</p>}
     {offline?<p role="status">Prep queue paused offline. It will recheck this lane before showing ticket actions.</p>:
       !view&&!error&&<p role="status">Loading paid tickets…</p>}
