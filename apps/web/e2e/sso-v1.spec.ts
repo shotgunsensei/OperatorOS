@@ -2987,8 +2987,8 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       const created = await pg!.query<{id:string}>(`INSERT INTO ninjamation_scripts
         (tenant_id,created_by_user_id,owner_user_id,approved_by_user_id,name,description,language,category,source,risk_tier,status,current_version_number,
          approved_at,source_repository,source_path,source_commit,source_content_sha256,sync_state)
-        VALUES ($1,$2,$2,CASE WHEN $3 THEN $2 ELSE NULL END,$4,'Synthetic fixture only','powershell','Inventory',$5,'low',
-          CASE WHEN $3 THEN 'approved' ELSE 'draft' END,1,CASE WHEN $3 THEN NOW() ELSE NULL END,$6,$7,$8,$9,'active') RETURNING id`,
+        VALUES ($1,$2::varchar(36),$2::varchar(36),CASE WHEN $3::boolean THEN $2::varchar(36) ELSE NULL::varchar(36) END,$4,'Synthetic fixture only','powershell','Inventory',$5,'low',
+          CASE WHEN $3::boolean THEN 'approved' ELSE 'draft' END,1,CASE WHEN $3::boolean THEN NOW() ELSE NULL END,$6,$7,$8,$9,'active') RETURNING id`,
         [who.tenantId,who.userId,approved,title,catalog?'catalog_import':'manual',catalog?'shotgunsensei/AutomationPacks':null,
          catalog?'fixtures/'+randomUUID()+'.ps1':null,catalog?'a'.repeat(40):null,catalog?checksum:null]);
       const id = created.rows[0].id;
