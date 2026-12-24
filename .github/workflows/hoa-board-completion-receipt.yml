@@ -1,0 +1,49 @@
+name: HOA exact board completion receipt signed proof
+on:
+  push:
+    branches: [stage/operatoros-hoa-board-completion-receipt]
+permissions:
+  contents: read
+jobs:
+  signed-completion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CI: "true"
+      PARITY_DATABASE_IS_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.19.5"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-hoa-board-completion-receipt-browsers
+        run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      - name: Prove original board completion receipts under signed roles
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/operatoros-hoa-board-completion-receipt-browsers
+        run: bash scripts/ci/hoa-board-completion-receipt.sh
+      - name: API type check
+        run: pnpm --dir apps/api typecheck
+      - name: Web type check
+        run: pnpm --dir apps/web typecheck
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hoa-board-completion-receipt-proof
+          path: build/hoa-board-completion-receipt/**
+          retention-days: 7
+      - name: Stop isolated database
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55468

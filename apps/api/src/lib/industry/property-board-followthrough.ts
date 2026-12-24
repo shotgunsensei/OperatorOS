@@ -254,6 +254,22 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         return {created:false,entry:view(winner)};
       });
     },
+    // A lost response need not trigger another PUT, even for a meeting outside the queue cap.
+    // This receipt reads only the original active recorder/reviewer and current signed source.
+    completionReceipt(actor:PropertyActor,id:string,kind:'complete'|'verify',sourceDigest:string,evidenceDigest:string){
+      return managed(actor,async db=>{
+        const follow=await row(db,actor.tenantId,id);
+        if(!follow)throw missing();
+        const known=await boardCompletionRows(db,actor.tenantId,[id]);
+        const {proof}=boardCompletionState(actor.tenantId,follow,known);
+        if(!proof||(kind==='complete'?proof.recorderId:proof.reviewerId)!==actor.userId)throw missing();
+        if(follow.source_digest!==sourceDigest||proof.evidenceDigest!==evidenceDigest||
+          !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
+          !await officer(db,actor.tenantId,follow.officer_id)||!await officer(db,actor.tenantId,proof.reviewerId)||
+          (kind==='verify'&&proof.status!=='internally-reviewed'))throw conflict();
+        return {followId:id,sourceDigest,...privateReceipt(proof)};
+      });
+    },
     recordCompletion(actor:PropertyActor,id:string,input:BoardCompletionInput){
       return managed(actor,async db=>{
         const follow=await row(db,actor.tenantId,id,true);
