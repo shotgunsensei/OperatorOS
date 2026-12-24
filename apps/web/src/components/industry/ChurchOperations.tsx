@@ -16,6 +16,7 @@ import { churchTemplateDates } from './church-template-dates';
 import ChurchCampusSchedule from './ChurchCampusSchedule';
 import ChurchRosterImport from './ChurchRosterImport';
 import { ChurchRoleBrief, ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
+import { ChurchVolunteerInterestManager } from './ChurchVolunteerInterest';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import ChurchReadinessQueue,{type ChurchBlockerTarget} from './ChurchReadinessQueue';
@@ -259,6 +260,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       <section style={pane}>
         <h3>Teams & volunteers</h3>
         {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId+':volunteer-links'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
+        {canWrite&&canManage&&<ChurchVolunteerInterestManager key={tenantId+':volunteer-interest'} tenantId={tenantId} disabled={disabled||!!error}/> }
         {canWrite&&canManage&&<ChurchCommunicationDrafts key={tenantId+':communication-drafts'} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {confirmedCapacity&&<p role="status">Registration limit increased to {confirmedCapacity.capacity} ·
