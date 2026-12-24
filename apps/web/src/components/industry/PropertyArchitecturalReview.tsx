@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyResidentArcIntake from './PropertyResidentArcIntake';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/architectural-review';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
@@ -30,10 +31,10 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:u
 }
 
 /** Mount only for a current unfenced HOA manager; never in the resident/vendor entry. */
-export default function PropertyArchitecturalReview({tenantId}:{tenantId:string}){
-  return <Desk tenantId={tenantId} key={tenantId}/>;
+export default function PropertyArchitecturalReview({tenantId,residentIntake=false}:{tenantId:string;residentIntake?:boolean}){
+  return <Desk tenantId={tenantId} residentIntake={residentIntake} key={tenantId}/>;
 }
-function Desk({tenantId}:{tenantId:string}){
+function Desk({tenantId,residentIntake}:{tenantId:string;residentIntake:boolean}){
   const [options,setOptions]=useState<{units:Choice[];reviewers:Choice[]}|null>(null);
   const [queue,setQueue]=useState<Row[]>([]);
   const [details,setDetails]=useState<Details|null>(null);
@@ -121,6 +122,7 @@ function Desk({tenantId}:{tenantId:string}){
   return <section aria-label="Private architectural review" style={card}>
     <h2 style={{margin:0}}>Architectural requests</h2>
     <p>Internal committee recommendation only. No notices, permits, regulatory approval, fines or charges.</p>
+    {residentIntake&&<PropertyResidentArcIntake tenantId={tenantId} mode="manager" onForwarded={refresh}/>}
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same {retry.action}</button>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Refresh architectural queue</button>
