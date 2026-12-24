@@ -44,3 +44,7 @@ SQL
 grep -Fx '# pass 1' "$artifact/tap.txt"
 grep -Fx '# fail 0' "$artifact/tap.txt"
 grep -Fx '# skipped 0' "$artifact/tap.txt"
+
+node --import tsx --test scripts/parity/consignment-document-scope.test.mjs 2>&1 | tee "$artifact/scope-tap.txt"
+grep -Fx '# pass 2' "$artifact/scope-tap.txt"
+grep -Fx '# fail 0' "$artifact/scope-tap.txt"
