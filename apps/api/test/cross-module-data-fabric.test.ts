@@ -1696,7 +1696,7 @@ test('Script Ops catalog handoff requires active immutable reviewed bytes and re
     const id = String(script.rows[0].id);
     await db.execute(sql`INSERT INTO ninjamation_script_versions
       (tenant_id,script_id,version_number,content,content_sha256,static_analysis,created_by_user_id,safety_status)
-      VALUES (${tenantId},${id},1,${content},${digest},'{"findings":[]}'::jsonb,${owner.id},'admin_reviewed')`);
+      VALUES (${tenantId},${id},1,${content},${digest},'{"analyzerVersion":"synthetic-catalog-proof","findings":[]}'::jsonb,${owner.id},'admin_reviewed')`);
     return {id,title};
   }
   const queue = async (id:string) => {

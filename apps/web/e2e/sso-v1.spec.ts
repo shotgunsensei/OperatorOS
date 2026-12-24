@@ -2993,7 +2993,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
          catalog?'fixtures/'+randomUUID()+'.ps1':null,catalog?'a'.repeat(40):null,catalog?checksum:null]);
       const id = created.rows[0].id;
       await pg!.query(`INSERT INTO ninjamation_script_versions (tenant_id,script_id,version_number,content,content_sha256,static_analysis,created_by_user_id,safety_status)
-        VALUES($1,$2,1,$3,$4,'{"findings":[]}'::jsonb,$5,$6)`,[who.tenantId,id,source,checksum,who.userId,approved?'admin_reviewed':'review_required']);
+        VALUES($1,$2,1,$3,$4,'{"analyzerVersion":"synthetic-catalog-proof","findings":[]}'::jsonb,$5,$6)`,[who.tenantId,id,source,checksum,who.userId,approved?'admin_reviewed':'review_required']);
       return {id,title};
     }
     const ready=await fixture(identity,'Ready catalog',true,true);
