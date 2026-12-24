@@ -3030,9 +3030,20 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(receipt).toHaveAttribute('href',/^\/modules\/techdeck\/runbooks\/[a-f0-9-]{36}$/i,{timeout:60_000});
     const receiptPath=(await receipt.getAttribute('href'))!;
     const runbookId=receiptPath.split('/').at(-1)!;
+    // Existing continuity UI deliberately requires an explicit fresh read
+    // after reload, rather than rendering a cached link as a current receipt.
+    let recoveryWrites=0;
+    const trackRecoveryWrites=(req:Request)=>{
+      if(req.method()==='POST'&&new URL(req.url()).pathname.includes('/data-fabric/workflows/'))recoveryWrites++;
+    };
+    page.on('request',trackRecoveryWrites);
     await page.reload();
-    // Reload reopens a receipt, not a write or a new draft.
+    await expect(handoff.getByText('Previously submitted work is saved for this record.',{exact:false})).toBeVisible();
+    await expect(receipt).toHaveCount(0);
+    await handoff.getByRole('button',{name:'Check status',exact:true}).click();
     await expect(receipt).toHaveAttribute('href',receiptPath,{timeout:30_000});
+    page.off('request',trackRecoveryWrites);
+    expect(recoveryWrites).toBe(0);
     const docs=await pg.query<{id:string;status:string;content:string}>(`SELECT id,status,content FROM techdeck_documents WHERE tenant_id=$1 AND title=$2`,[identity.tenantId,ready.title]);
     expect(docs.rows).toEqual([{id:runbookId,status:'draft',content:expect.stringContaining(checksum)}]);
     await receipt.click();
