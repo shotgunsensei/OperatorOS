@@ -1125,7 +1125,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   return (
     <div className={desktopView ? desktopStyles.desktopPage : 'ops-page'} data-testid="page-my-apps" data-workspace-surface={desktopView ? 'desktop' : 'classic'}>
       <PetHouseholdEntry />
-      {!desktopView && <LunchBreakEntry />
+      {!desktopView && <LunchBreakEntry />}
       {!desktopView && <button type="button" onClick={toggleDesktopView} style={{ ...buttonStyles.secondary, marginBottom: space.lg }}>
         Workspace desktop view
       </button>}
