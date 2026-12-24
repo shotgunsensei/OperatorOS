@@ -51,8 +51,8 @@ function LoginGate() {
   const params = useSearchParams();
   const next = safeNext(params.get('next'));
   // Deep-link support: /login?mode=reset-password lands the user directly on
-  // ResetPasswordPage, where the reset capability is entered and submitted in
-  // the request body rather than read from the URL.
+  // ResetPasswordPage, where the optional email fragment is consumed and
+  // scrubbed, and the capability is submitted only in the request body.
   const initialMode: AuthMode = ((): AuthMode => {
     const m = params.get('mode');
     if (m === 'register' || m === 'forgot-password' || m === 'reset-password' || m === 'verify-email') return m;
@@ -63,7 +63,7 @@ function LoginGate() {
   const transactionStarted = React.useRef(false);
 
   useEffect(() => {
-    if (mode === 'verify-email' || loading || !user || transactionStarted.current) return;
+    if (mode === 'verify-email' || mode === 'reset-password' || loading || !user || transactionStarted.current) return;
     transactionStarted.current = true;
 
     const clientId = params.get('client_id');
@@ -115,7 +115,7 @@ function LoginGate() {
     else window.location.assign(next);
   }, [loading, mode, user, next, router]);
 
-  if (loading || (mode !== 'verify-email' && user && !launchError)) {
+  if (loading || (mode !== 'verify-email' && mode !== 'reset-password' && user && !launchError)) {
     return (
       <div
         style={{

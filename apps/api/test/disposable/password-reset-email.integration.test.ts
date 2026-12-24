@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {and,eq} from 'drizzle-orm';
+import {createHash} from 'node:crypto';
+import {db,databasePool} from '../../src/db.js';
+import {adminAuditLogs,passwordResetTokens,users} from '../../src/schema.js';
+import {cleanupUser,createTestUser,ensureSchemaReady} from '../_setup.js';
+
+test('disposable real database: non-enumerating reset delivery, exact fragment, hash-only persistence, concurrent single consume and safe provider rejection',{timeout:120_000},async()=>{
+  const dbUrl=new URL(process.env.DATABASE_URL??'');
+  assert.equal(dbUrl.hostname,'127.0.0.1');
+  assert.equal(dbUrl.pathname,'/operatoros_password_reset_email_test');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  await ensureSchemaReady();
+  const user=await createTestUser();
+  const Fastify=(await import('fastify')).default;
+  const cookie=(await import('@fastify/cookie')).default;
+  const {registerAuthRoutes}=await import('../../src/routes/auth-routes.js');
+  const app=Fastify();
+  const originalFetch=globalThis.fetch;
+  const prior={APP_ENV:process.env.APP_ENV,NODE_ENV:process.env.NODE_ENV,EMAIL_FROM:process.env.EMAIL_FROM,RESEND_API_KEY:process.env.RESEND_API_KEY};
+  let sends=0;
+  let rejectProvider=false;
+  let message:{to:string[];text:string;html:string}|undefined;
+  try{
+    await app.register(cookie);
+    await registerAuthRoutes(app);
+    await app.ready();
+    process.env.APP_ENV='production';process.env.NODE_ENV='production';
+    process.env.EMAIL_FROM='OperatorOS <reset@sender.example>';
+    process.env.RESEND_API_KEY='re_fixture_dummy';
+    globalThis.fetch=async(input,init)=>{
+      assert.equal(String(input),'https://api.resend.com/emails');
+      assert.equal(init?.method,'POST');assert.equal(init?.redirect,'error');
+      sends++;message=JSON.parse(String(init?.body));
+      return rejectProvider?Response.json({message:'private-fixture-error'},{status:403}):Response.json({id:'fixture-message'});
+    };
+    const request=(url:string,payload:object)=>app.inject({method:'POST',url,headers:{host:'auth.operatoros.net'},payload});
+    const forgot=(email:string)=>request('/v1/auth/forgot-password',{email});
+    const started=performance.now();
+    const [existing,absent]=await Promise.all([forgot(user.email),forgot('absent-'+user.email)]);
+    assert.ok(performance.now()-started>=5_400);
+    assert.equal(existing.statusCode,200);assert.equal(absent.statusCode,200);
+    assert.deepEqual(existing.json(),absent.json());
+    assert.equal(sends,1);
+    assert.deepEqual(message?.to,[user.email]);
+    const match=message?.text.match(/https:\/\/auth\.operatoros\.net\/login\?mode=reset-password#token=([0-9a-f]{64})/);
+    assert.ok(match);
+    const token=match[1]!;
+    assert.ok(message?.html.includes(match[0]));
+    assert.ok(!existing.body.includes(token));
+    const rows=await db.select().from(passwordResetTokens).where(eq(passwordResetTokens.userId,user.id));
+    assert.equal(rows.length,1);assert.equal(rows[0]!.token,'sha256:'+createHash('sha256').update(token).digest('hex'));
+    assert.ok(rows[0]!.expiresAt.getTime()>Date.now()+3_500_000);
+    const audit=()=>db.select().from(adminAuditLogs).where(and(eq(adminAuditLogs.targetUserId,user.id),eq(adminAuditLogs.action,'password_reset_requested')));
+    const first=await audit();
+    assert.equal(first.length,1);assert.equal(first[0]!.details?.providerAccepted,true);
+    assert.equal(first[0]!.actorEmailSnapshot,null);
+    assert.ok(!JSON.stringify(first[0]!.details).includes(token));
+    assert.ok(!JSON.stringify(first[0]!.details).includes(user.email));
+    const reset=(newPassword:string)=>request('/v1/auth/reset-password',{token,newPassword});
+    const outcomes=await Promise.all([reset('fixture-reset-password-one'),reset('fixture-reset-password-two')]);
+    assert.deepEqual(outcomes.map(x=>x.statusCode).sort(),[200,400]);
+    assert.equal((await reset('fixture-reset-password-replay')).statusCode,400);
+    const [changed]=await db.select().from(users).where(eq(users.id,user.id));
+    assert.equal(changed!.tokenVersion,user.tokenVersion+1);
+    const {verifyPassword}=await import('../../src/lib/auth.js');
+    const correct=outcomes[0]!.statusCode===200?'fixture-reset-password-one':'fixture-reset-password-two';
+    assert.ok(await verifyPassword(correct,changed!.passwordHash));
+    rejectProvider=true;
+    const rejected=await forgot(user.email);
+    assert.equal(rejected.statusCode,200);assert.deepEqual(rejected.json(),absent.json());
+    assert.equal(sends,2);
+    const failed=(await audit()).find(row=>row.details?.providerAccepted===false);
+    assert.ok(failed);assert.equal(failed.details?.error,'RESEND_HTTP_403');
+    assert.equal(failed.actorEmailSnapshot,null);assert.ok(!JSON.stringify(failed).includes('private-fixture-error'));
+  }finally{
+    globalThis.fetch=originalFetch;
+    for(const [key,value] of Object.entries(prior)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+    await app.close();
+    await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId,user.id));
+    await db.delete(adminAuditLogs).where(eq(adminAuditLogs.targetUserId,user.id));
+    await cleanupUser(user.id);
+    await databasePool.end();
+  }
+});

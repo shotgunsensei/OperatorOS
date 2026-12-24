@@ -79,6 +79,21 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     try{return await readStopLedger({...s,includeRefundCategories});}
     catch(error){return fail(request,reply,error);}
   });
+  // Export is a current read of the same reviewed stop, never a receipt
+  // replay, a bookkeeping posting or a way to download an old review.
+  app.get(root+'/review-export',guards,async(request,reply)=>{
+    const path=stop.safeParse(request.params),query=z.object({
+      basisDigest:z.string().regex(/^[a-f0-9]{64}$/),reviewId:id,
+    }).strict().safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
+    try{
+      const report=await readStopLedger({...s,includeRefundCategories});
+      if(report.state!=='reviewed'||report.basisDigest!==query.data.basisDigest||report.review?.id!==query.data.reviewId)
+        throw new RegisterStopLedgerError('REGISTER_STOP_REVIEW_CHANGED');
+      return {tenantId:s.tenant,stopId:s.stop,report};
+    }catch(error){return fail(request,reply,error);}
+  });
   app.get(root+'/item-trace',guards,async(request,reply)=>{
     const path=stop.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);

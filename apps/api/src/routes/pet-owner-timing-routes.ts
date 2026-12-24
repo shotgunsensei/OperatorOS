@@ -291,7 +291,7 @@ export function registerPetOwnerTiming(app:FastifyInstance,path:string,managerGu
   });
   app.get(path,viewer,async(request,reply)=>{
     try{
-      const actor=await viewerActor(request);z.object({}).strict().parse(request.query);
+      const actor=await viewerActor(request);const query=z.object({entry:z.literal('1').optional()}).strict().parse(request.query);
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);const who=await exactRecipient(tx,actor.tenantId,actor.userId);
         const rows=await tx.select().from(items).where(and(scope(actor.tenantId,granted),eq(items.status,'active'),
@@ -305,6 +305,7 @@ export function registerPetOwnerTiming(app:FastifyInstance,path:string,managerGu
             grants.push({grantId:row.id,expiresAt:g.expiresAt,preview,request:await requestView(tx,actor.tenantId,row,g)});
           }catch(e){if(!(e instanceof Refusal))throw e;/* absent on expiration, changed membership, or booking */}
         }
+        if(query.entry==='1')return {tenantId:actor.tenantId,recipientId:actor.userId,active:grants.length,attention:grants.filter(g=>!g.request).length,pending:grants.filter(g=>g.request?.state==='pending').length};
         return {tenantId:actor.tenantId,recipientId:actor.userId,grants};
       });
     }catch(error){return failure(reply,request,error);}
