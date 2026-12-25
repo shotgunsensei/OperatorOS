@@ -1,6 +1,6 @@
 import {expect,test,type Page} from '@playwright/test';
 import {signInToExactAppRoot} from './exact-host-sso';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {Client} from 'pg';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
 
@@ -15,7 +15,7 @@ async function sameOrigin(page:Page,tenant:string,path:string,method='GET',paylo
   return {status:res.status,body:await res.json(),cache:res.headers.get('cache-control')};
  },{tenant,path,method,payload});
 }
-test('Pet household new visit request is received and reviewed into a native draft without booking or billing',async({page,request,browser,context})=>{
+test('Pet household new request is manually booked with an exact recoverable disposition without billing',async({page,request,browser,context})=>{
  test.setTimeout(150_000);
  const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
  const tenant=process.env.OPERATOROS_PET_NEW_VISIT_PILOT_TENANT_ID;
@@ -149,15 +149,101 @@ test('Pet household new visit request is received and reviewed into a native dra
   await expect(page.getByLabel('Visit service category')).toHaveValue('training');
   await expect(page.getByLabel('Visit date',{exact:true})).toHaveValue(date);
   await expect(page.getByLabel('Local start time')).toHaveValue('09:30');
-  await page.getByRole('button',{name:'Cancel',exact:true}).first().click();
+  // Ordinary occupancy rules apply even with an exact reviewed request.
+  const blocker=await post('service_booking','Synthetic existing appointment',{petId:pet.id,serviceType:'training',packageId:null,date,startTime:'09:30',duration:45,
+    staff:'Synthetic conflict staff',location:'Office',instruction:'',followUp:''});
+  const formManager=page.getByRole('form',{name:'Book service'});
+  await formManager.getByLabel('Assigned staff member').fill('PRIVATE STAFF ASSIGNMENT');
+  await formManager.getByLabel('Service location').fill('PRIVATE STAFF LOCATION');
+  const bookData={petId:pet.id,serviceType:'training',packageId:null,date,startTime:'09:30',duration:45,staff:'PRIVATE STAFF ASSIGNMENT',
+    location:'PRIVATE STAFF LOCATION',instruction:'',followUp:''};
+  const bookCommand={...draftQuery,commandNonce:randomUUID(),confirmed:true,title:'Private training',data:bookData};
+  expect((await sameOrigin(customer,tenant,reports+'/admin/book','POST',bookCommand)).status).toBe(403);
+  expect((await sameOrigin(page,tenant,reports+'/admin/book','POST',bookCommand)).status).toBe(409);
+  expect((await read()).body.grants[0].request.booking).toBeNull();
+  expect((await sameOrigin(page,tenant,operations+'/'+blocker.id,'PATCH',{expectedVersion:blocker.version,status:'cancelled'})).status).toBe(200);
+  // The real native form submits once. The server commits, its transport
+  // response is deliberately lost, and the exact receipt GET recovers it.
+  let bookingPosts=0,submitted:object|undefined;
+  await page.route(app+reports+'/admin/book',async route=>{
+   if(route.request().method()!=='POST')return route.continue();
+   bookingPosts++;submitted=route.request().postDataJSON();
+   const r=await route.fetch({url:webUrl+reports+'/admin/book',maxRedirects:0,headers:{...await route.request().allHeaders(),
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+   expect(r.status(),await r.text()).toBe(200);await route.abort('failed');
+  });
+  await formManager.getByRole('button',{name:'Save linked appointment'}).click();
+  await expect(formManager).not.toBeVisible();
+  await page.unroute(app+reports+'/admin/book');
+  expect(bookingPosts).toBe(1);expect(submitted).toBeTruthy();
+  const disposition=(await read()).body.grants[0].request.booking;
+  expect(disposition).toMatchObject({state:'booked_as_requested',duration:45,id:expect.any(String)});
+  expect(Object.keys(disposition).sort()).toEqual(['duration','id','recordedAt','state']);
+  expect(JSON.stringify((await read()).body)).not.toContain('PRIVATE STAFF');
+  expect((await read(neighbor)).body.grants).toEqual([]);
+  expect((await sameOrigin(page,tenant,reports+'/admin/book','POST',submitted)).body.booking.id).toBe(disposition.id);
+  expect((await sameOrigin(page,tenant,reports+'/admin/book','POST',{...submitted,data:{...bookData,duration:60}})).status).toBe(409);
+  const count=await pg.query<{id:string;version:number;status:string}>("SELECT id,version,status FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:service_booking' ORDER BY status",[tenant]);
+  expect(count.rows).toHaveLength(2);const linked=count.rows.find(x=>x.status==='booked');expect(linked).toBeTruthy();
+  expect((await sameOrigin(page,tenant,reports+'/admin/draft'+query(draftQuery))).status).toBe(409);
+  await customer.reload();await customer.getByRole('button',{name:'Load my new visit authorizations'}).click();
+  await expect(customer.getByText('Appointment booked for the requested preference')).toBeVisible();
+  await expect(customer.getByText('Booking receipt: '+disposition.id)).toBeVisible();
+  expect((await sameOrigin(page,tenant,operations+'/'+linked!.id,'PATCH',{expectedVersion:linked!.version,status:'cancelled'})).status).toBe(200);
+  expect((await read()).body.grants[0].request.booking).toMatchObject({id:disposition.id,state:'cancelled'});
+  expect((await sameOrigin(page,tenant,reports+'/admin/book','POST',submitted)).body.booking.state).toBe('cancelled');
   const types=await pg.query<{item_type:string;n:number}>("SELECT item_type,count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 GROUP BY item_type",[tenant]);
-  expect(types.rows.filter(x=>x.item_type.startsWith('industry_v1:private_owner_new_visit')).map(x=>x.n).sort()).toEqual([1,1,1]);
-  expect(types.rows.some(x=> /service_booking|credit_ledger/.test(x.item_type))).toBe(false);
+  expect(types.rows.filter(x=>x.item_type.startsWith('industry_v1:private_owner_new_visit')).map(x=>x.n).sort()).toEqual([1,1,1,1]);
+  expect(types.rows.some(x=> /credit_ledger|visit_invoice/.test(x.item_type))).toBe(false);
   const generic=await sameOrigin(page,tenant,operations);expect(generic.status).toBe(200);
   expect(JSON.stringify(generic.body)).not.toContain('private_owner_new_visit');
   expect(JSON.stringify(generic.body)).not.toContain(grantId);
   const original=await pg.query('SELECT version,status FROM module_workflow_items WHERE id=ANY($1)',[[house.id,pet.id]]);
   expect(original.rows).toEqual(expect.arrayContaining([{version:house.version,status:house.status},{version:pet.version,status:pet.status}]));
+
+  // A second exact request allows a distinct manager-side command to win
+  // while this stale native draft is still open.
+  const willow=await post('pet_profile','Willow',{householdId:house.id,species:'Dog',handling:'PRIVATE OTHER PET'});
+  const secondPair={...pair,petId:willow.id,petVersion:willow.version};
+  const secondCheck=await sameOrigin(page,tenant,reports+'/admin'+query(secondPair));expect(secondCheck.body.state).toBe('available');
+  const secondGrant=(await sameOrigin(page,tenant,reports+'/admin','POST',{action:'grant',...secondPair,membershipId:secondCheck.body.recipient.membershipId,
+   accessId:secondCheck.body.recipient.accessId,sourceDigest:secondCheck.body.sourceDigest,confirmed:true})).body.grantId;
+  const secondReq=(await sameOrigin(customer,tenant,reports,'POST',{...preference,grantId:secondGrant,preferredTime:'11:30'})).body.request;
+  const secondReview=(await sameOrigin(page,tenant,reports+'/admin','POST',{action:'review',grantId:secondGrant,requestId:secondReq.id,
+    requestDigest:secondReq.digest,confirmed:true})).body.review;
+  const secondDraft={grantId:secondGrant,requestId:secondReq.id,requestDigest:secondReq.digest,reviewId:secondReview.id};
+  await page.goto(app+workspace);
+  const secondDesk=page.getByRole('region',{name:'Household new visit request desk'});
+  await secondDesk.getByRole('button',{name:'Load current new visit request queue'}).click();
+  await secondDesk.getByRole('article').filter({hasText:'Willow'}).getByRole('button',{name:'Select this exact request'}).click();
+  await secondDesk.getByRole('button',{name:'Check recipient and pet'}).click();
+  await secondDesk.getByRole('button',{name:'Open exact reviewed booking draft'}).click();
+  const conflictingForm=page.getByRole('form',{name:'Book service'});
+  await expect(conflictingForm).toBeVisible();
+  await conflictingForm.getByLabel('Assigned staff member').fill('PRIVATE DRAFT STAFF');
+  await conflictingForm.getByLabel('Service location').fill('PRIVATE DRAFT LOCATION');
+  const competitor={...secondDraft,commandNonce:randomUUID(),confirmed:true,title:'Private training',
+    data:{...bookData,petId:willow.id,startTime:'11:30',duration:60,staff:'PRIVATE WINNING STAFF',location:'PRIVATE WINNING LOCATION'}};
+  const winning=await sameOrigin(page,tenant,reports+'/admin/book','POST',competitor);expect(winning.status).toBe(200);
+  const winningDigest=createHash('sha256').update(JSON.stringify([competitor.commandNonce,competitor.title.trim(),
+    Object.entries(competitor.data).sort(([a],[b])=>a<b?-1:a>b?1:0)])).digest('hex');
+  expect((await sameOrigin(page,tenant,reports+'/admin/book-receipt'+query({...secondDraft,commandDigest:winningDigest}))).body.booking.id).toBe(winning.body.booking.id);
+  expect((await sameOrigin(page,tenant,reports+'/admin/book-receipt'+query({...secondDraft,commandDigest:'0'.repeat(64)}))).status).toBe(409);
+  let receiptReads=0;
+  await page.route(app+reports+'/admin/book-receipt?**',async route=>{receiptReads++;return route.continue();});
+  await conflictingForm.getByRole('button',{name:'Save linked appointment'}).click();
+  await expect(conflictingForm.getByRole('alert')).toContainText('The selected pet, authorization or request changed');
+  await expect(conflictingForm).toBeVisible();expect(receiptReads).toBe(0);
+  // An uncertain POST must attempt GET but not recover another command.
+  await page.route(app+reports+'/admin/book',async route=>{if(route.request().method()==='POST')return route.abort('failed');return route.continue();});
+  await conflictingForm.getByRole('button',{name:'Save linked appointment'}).click();
+  await expect(conflictingForm.getByRole('alert')).toContainText('The exact submitted booking could not be confirmed');
+  await expect(conflictingForm).toBeVisible();expect(receiptReads).toBe(1);
+  await page.unroute(app+reports+'/admin/book');await page.unroute(app+reports+'/admin/book-receipt?**');
+  const ownerSecond=(await read()).body.grants.find((g:{grantId:string})=>g.grantId===secondGrant);
+  expect(ownerSecond.request.booking).toMatchObject({id:winning.body.booking.id,state:'booked_as_requested',duration:60});
+  expect(JSON.stringify(ownerSecond)).not.toContain('PRIVATE WINNING');
+  expect((await pg.query<{n:number}>("SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:service_booking' AND data->>'petId'=$2",[tenant,willow.id])).rows[0].n).toBe(1);
   await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);
   expect((await read()).status).toBe(404);
   await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,owner.id]);

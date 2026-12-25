@@ -1,10 +1,11 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {getHomeownerStageDocumentCandidates} from '../lib/industry/construction-closeout-store.js';
+import {constructionChangeOrder,checkConstructionChangeOrderBaseline} from '../lib/industry/construction-change-order.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,resolveTenantContext,type TenantContext} from '../lib/tenant-auth.js';
 import {authenticate} from '../lib/auth.js';
 import {resolveTenantModuleAccess,tenantHasModuleEntitlement} from '../lib/tenant-entitlements.js';
@@ -278,12 +279,69 @@ async function decisionFor(tx:Tx,s:Scope,row:Row,d:ChangeRequest,g:Grant){
     p.data.decidedAt<d.submittedAt||p.data.decidedAt>=g.expiresAt)throw releaseChanged();
  return {id:receipt.id,disposition:p.data.disposition,decidedAt:p.data.decidedAt};
 }
-async function requestSummary(tx:Tx,s:Scope,grantRow:Row,g:Grant,f:PreviewFacts){
+
+const handoffType='industry_v1:private_homeowner_change_native_handoff';
+const planType='industry_v1:change_order_plan',estimateType='industry_v1:job_estimate';
+const costDelta=z.string().regex(/^(0|-?[1-9][0-9]{0,8})$/);
+const daysDelta=z.string().regex(/^(0|-?[1-9][0-9]{0,3})$/).refine(n=>Math.abs(Number(n))<=730);
+const handoffCommand=z.object({recipientId:uuid,grantId:uuid,requestId:uuid,requestDigest:digest,decisionId:uuid,commandId:uuid,
+ estimateId:uuid,estimateVersion:version,estimateDigest:digest,title:z.string().trim().min(2).max(160),
+ scope:z.string().trim().min(3).max(1000),reason:z.string().trim().min(3).max(550),
+ costDeltaCents:costDelta,scheduleDeltaDays:daysDelta,confirmed:z.literal(true)}).strict();
+const handoffStored=z.object({requestId:uuid,requestDigest:digest,decisionId:uuid,grantId:uuid,projectId:uuid,recipientId:uuid,
+ estimateId:uuid,estimateVersion:version,estimateDigest:digest,commandId:uuid,commandSalt:digest,commandDigest:digest,planId:uuid,planFingerprint:digest,recordedAt:instant}).strict();
+const nativeFingerprint=(row:Row)=>hash([row.id,row.version,row.status,row.title,row.data]);
+const estimateFingerprint=(row:Row)=>hash([row.id,row.version,row.status,row.title,row.data]);
+async function acceptedEstimate(tx:Tx,s:Scope,estimateId:string){
+ const [row]=await tx.select().from(items).where(and(base(s),eq(items.itemType,estimateType),eq(items.id,estimateId),
+  eq(items.status,'accepted'),sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+ if(!row)throw unavailable();
+ return row;
+}
+function estimateInfo(row:Row){
+ try{
+  const amount=checkConstructionChangeOrderBaseline(row,{status:'draft',data:{costDeltaCents:'0'}});
+  if(!version.safeParse(row.version).success||!z.string().trim().min(2).max(160).safeParse(row.title).success)return null;
+  return {id:row.id,version:row.version,estimateDigest:estimateFingerprint(row),title:row.title,baselineCents:amount.baselineCents};
+ }catch{return null;}
+}
+async function estimateOptions(tx:Tx,s:Scope){
+ const list=await tx.select().from(items).where(and(base(s),eq(items.itemType,estimateType),eq(items.status,'accepted'),
+  sql`${items.data}->>'projectId'=${s.projectId}`)).orderBy(desc(items.createdAt),desc(items.id)).limit(51);
+ // No silently truncated estimate choice: the ordinary estimate desk remains
+ // the authority if this project's accepted-estimate history is too large.
+ if(list.length>50)return [];
+ return list.map(estimateInfo).filter((v):v is NonNullable<typeof v>=>v!==null);
+}
+async function nativeHandoff(tx:Tx,s:Scope,row:Row,d:ChangeRequest,decision:Awaited<ReturnType<typeof decisionFor>>,g:Grant){
+ const found=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,handoffType),
+  sql`${items.data}->>'requestId'=${row.id}`)).limit(2);
+ if(!found.length)return null;
+ const [receipt]=found,p=handoffStored.safeParse(receipt.data);
+ if(found.length!==1||!p.success||receipt.deletedAt||receipt.version!==1||receipt.status!=='recorded'||receipt.createdByUserId===d.recipientId||
+    !decision||decision.disposition!=='refer_for_review'||p.data.decisionId!==decision.id||
+    p.data.requestId!==row.id||p.data.requestDigest!==requestFingerprint(row,d)||p.data.grantId!==d.grantId||
+    p.data.projectId!==d.projectId||p.data.recipientId!==d.recipientId||p.data.recordedAt<decision.decidedAt||p.data.recordedAt>=g.expiresAt)throw releaseChanged();
+ const [plan]=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),
+  eq(items.itemType,planType),eq(items.id,p.data.planId))).limit(1);
+ // A vanished or foreign native record is not evidence of a current draft.
+ if(!plan||plan.createdByUserId!==receipt.createdByUserId||plan.data.estimateId!==p.data.estimateId)throw releaseChanged();
+ let current=false;
+ if(!plan.deletedAt&&plan.version===1&&plan.status==='draft'&&nativeFingerprint(plan)===p.data.planFingerprint){
+  const estimate=await acceptedEstimate(tx,s,p.data.estimateId).catch(e=>{if(e instanceof StageError)return null;throw e;});
+  if(estimate&&estimate.version===p.data.estimateVersion&&estimateFingerprint(estimate)===p.data.estimateDigest)current=true;
+ }
+ return {receipt,data:p.data,owner:{id:receipt.id,recordedAt:p.data.recordedAt,state:current?'draft_recorded' as const:'historical' as const},plan};
+}
+
+async function requestSummary(tx:Tx,s:Scope,grantRow:Row,g:Grant,f:PreviewFacts,manager=false){
  const all=await requestRows(tx,s,grantRow,g,f),result=[];
  for(const {row,d} of all){
-  const decision=await decisionFor(tx,s,row,d,g);
+  const decision=await decisionFor(tx,s,row,d,g),handoff=await nativeHandoff(tx,s,row,d,decision,g);
   result.push({id:row.id,requestId:d.requestId,requestDigest:requestFingerprint(row,d),itemIndex:d.itemIndex,itemDigest:d.itemDigest,
-    kind:d.kind,requestedValue:d.requestedValue,submittedAt:d.submittedAt,status:decision?.disposition??'pending',decision});
+    kind:d.kind,requestedValue:d.requestedValue,submittedAt:d.submittedAt,status:decision?.disposition??'pending',decision,
+    handoff:handoff?.owner??null,...(manager&&handoff?{nativeDraftId:handoff.plan.id,
+      ...(handoff.receipt.createdByUserId===s.actorId?{recovery:{commandId:handoff.data.commandId,commandSalt:handoff.data.commandSalt,commandDigest:handoff.data.commandDigest}}:{})}:{})});
  }
  return result.sort((a,b)=>a.submittedAt.localeCompare(b.submittedAt)||a.id.localeCompare(b.id));
 }
@@ -315,7 +373,7 @@ async function reviewGrant(tx:Tx,s:Scope,recipientId:string){
    const g=prior.d;
    if(g.membershipId!==who.membershipId||g.accessId!==who.accessId||g.draftId!==facts.draftId||g.draftSha256!==facts.draftSha256)
     return {...basic,state:'stale',canRelease:false};
-   return {...base,state:'released',canRelease:false,changeOptions:itemOptions(prior.row.id,facts),changeRequests:await requestSummary(tx,s,prior.row,g,facts)};
+   return {...base,state:'released',canRelease:false,changeOptions:itemOptions(prior.row.id,facts),changeRequests:await requestSummary(tx,s,prior.row,g,facts,true),estimateOptions:await estimateOptions(tx,s)};
  }
  return {...base,state:info?(prior?.row.status==='revoked'?'revoked':'expired'):'available',canRelease:true};
 }
@@ -440,6 +498,54 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
       data:{requestId:selected.row.id,requestDigest:input.requestDigest,grantId:row.id,projectId:s.projectId,
        recipientId:input.recipientId,disposition:input.disposition,decidedAt:new Date(at).toISOString()}}).returning({id:items.id});
     return {receiptId:receipt.id,state:input.disposition};
+   });
+  }catch(e){return failure(r,reply,e);}
+ });
+
+ app.post(grantPath+'/change-requests/native-draft',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+  try{
+   const s=managerScope(r),input=handoffCommand.parse(r.body);empty.parse(r.query);
+   return await db.transaction(async tx=>{
+    await lock(tx,s);await exactManager(tx,s);
+    if(s.actorId===input.recipientId)throw unavailable();
+    const {row,d,f}=await requireCurrentGrant(tx,s,input.grantId,input.recipientId);
+    const all=await requestRows(tx,s,row,d,f),selected=all.find(v=>v.row.id===input.requestId);
+    if(!selected)throw unavailable();
+    if(requestFingerprint(selected.row,selected.d)!==input.requestDigest)throw releaseChanged();
+    const decision=await decisionFor(tx,s,selected.row,selected.d,d);
+    if(!decision||decision.disposition!=='refer_for_review'||decision.id!==input.decisionId)throw releaseChanged();
+    const prior=await nativeHandoff(tx,s,selected.row,selected.d,decision,d);
+    if(prior){
+     if(prior.receipt.createdByUserId!==s.actorId||prior.data.commandId!==input.commandId||
+        prior.data.commandDigest!==hash([prior.data.commandSalt,input])||prior.owner.state!=='draft_recorded')throw releaseChanged();
+     return {handoffId:prior.receipt.id,nativeDraftId:prior.plan.id,state:'draft_recorded'};
+    }
+    const estimate=await acceptedEstimate(tx,s,input.estimateId),choice=estimateInfo(estimate);
+    if(!choice||choice.version!==input.estimateVersion||choice.estimateDigest!==input.estimateDigest)throw releaseChanged();
+    const item=f.preview.display[selected.d.itemIndex];
+    const exactScope='Homeowner requested '+(selected.d.kind==='date_review'?'planned start date':'selection')+
+      ' review for '+item.label+': '+selected.d.requestedValue+'. Contractor-reviewed scope: '+input.scope;
+    // Delegate all native proposal parsing/price invariants to the exact
+    // existing manager-only contract. This creates only a draft; the normal
+    // mark-ready and documented written approval steps remain separate.
+    let planData:ReturnType<typeof constructionChangeOrder.parse>;
+    try{
+     planData=constructionChangeOrder.parse({estimateId:estimate.id,scope:exactScope,reason:input.reason,
+       costDeltaCents:input.costDeltaCents,scheduleDeltaDays:input.scheduleDeltaDays});
+     const next={status:constructionChangeOrder.initial,data:planData};
+     constructionChangeOrder.validateState(next);checkConstructionChangeOrderBaseline(estimate,next);
+    }catch{throw releaseChanged();}
+    const at=await clock(tx);if(at>=Date.parse(d.expiresAt))throw unavailable();
+    const [plan]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:planType,title:input.title,
+      status:constructionChangeOrder.initial,createdByUserId:s.actorId,data:planData}).returning();
+    if(!plan||plan.version!==1||plan.status!=='draft')throw releaseChanged();
+    const commandSalt=randomBytes(32).toString('hex'),commandDigest=hash([commandSalt,input]);
+    const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:handoffType,
+      title:'Private homeowner request native draft handoff',status:'recorded',createdByUserId:s.actorId,
+      data:{requestId:selected.row.id,requestDigest:input.requestDigest,decisionId:decision.id,grantId:row.id,projectId:s.projectId,
+       recipientId:input.recipientId,estimateId:estimate.id,estimateVersion:estimate.version,estimateDigest:choice.estimateDigest,
+       commandId:input.commandId,commandSalt,commandDigest,planId:plan.id,planFingerprint:nativeFingerprint(plan),recordedAt:new Date(at).toISOString()}}).returning({id:items.id});
+    return {handoffId:receipt.id,nativeDraftId:plan.id,state:'draft_recorded'};
    });
   }catch(e){return failure(r,reply,e);}
  });

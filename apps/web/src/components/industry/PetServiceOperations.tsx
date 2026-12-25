@@ -21,7 +21,7 @@ import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
 import {PetOwnerTimingDesk} from './PetOwnerTiming';
-import {PetNewVisitDesk,recheckNewVisitDraft,type NewVisitDraft} from './PetNewVisitRequest';
+import {PetNewVisitDesk,saveReviewedNewVisit,type NewVisitDraft} from './PetNewVisitRequest';
 import { PetDispatchFromVisit, PetVisitDispatch, type PetDispatchHandle } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
@@ -424,7 +424,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const currentBookingRequest=bookingRequest?.tenantId===tenantId?bookingRequest:null;
   const requestDraftContext=JSON.stringify([tenantId,user?.id,adding,bookingPetId,bookingHousehold,bookingService,bookingDate,bookingStart,currentBookingRequest]);
   const latestRequestDraft=useRef(requestDraftContext);latestRequestDraft.current=requestDraftContext;
-  const requestDraftChanged=!!currentBookingRequest&&(bookingPetId!==currentBookingRequest.petId||bookingHousehold!==currentBookingRequest.householdId||bookingService!==currentBookingRequest.serviceType||bookingDate!==currentBookingRequest.preferredDate||bookingStart!==currentBookingRequest.preferredTime);
+  const requestDraftChanged=!!currentBookingRequest&&(bookingPackage!==''||bookingPetId!==currentBookingRequest.petId||bookingHousehold!==currentBookingRequest.householdId||bookingService!==currentBookingRequest.serviceType||bookingDate!==currentBookingRequest.preferredDate||bookingStart!==currentBookingRequest.preferredTime);
   useEffect(()=>{setRequestCheckBusy(false);setRequestCheckError('');if(bookingRequest){setBookingRequest(null);setAdding(null);}return ()=>{requestCheck.current?.abort();requestCheck.current=null;};},[tenantId,user?.id]);
   const plannedEnd=plannedVisitEnd(bookingStart,Number(bookingDuration));
   function chooseBookingCategory(category:string,quickLabel?:string){
@@ -539,10 +539,19 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       const original=requestDraftContext,identity=captureIdentity(user!);const ctl=new AbortController();requestCheck.current=ctl;setRequestCheckBusy(true);setRequestCheckError('');
       const savedEntries=JSON.stringify(Array.from(f.entries()));
       try{
-        if(!await recheckNewVisitDraft(currentBookingRequest,ctl.signal)||ctl.signal.aborted||!identity()||latestRequestDraft.current!==original||getActiveTenantId()!==tenantId||JSON.stringify(Array.from(new FormData(form).entries()))!==savedEntries){
-          if(!ctl.signal.aborted&&identity()&&getActiveTenantId()===tenantId)setRequestCheckError('The exact reviewed request or this draft changed. Cancel and reload the request before booking.');return;
+        if(ctl.signal.aborted||!identity()||latestRequestDraft.current!==original||getActiveTenantId()!==tenantId||
+          JSON.stringify(Array.from(new FormData(form).entries()))!==savedEntries)return;
+        const receipt=await saveReviewedNewVisit(currentBookingRequest,title,data,ctl.signal);
+        if(ctl.signal.aborted||!identity()||latestRequestDraft.current!==original||getActiveTenantId()!==tenantId)return;
+        if(receipt.state!=='booked_as_requested'){
+          setRequestCheckError('A linked appointment already exists, but its state changed. Close this draft and reload the request.');return;
         }
+        setDay(data.date);setAgendaRange('day');setAgendaMode('ordinary');setAgendaStaff('');setAgendaPet('');setAgendaSearch('');
+        setBookingWorker('');setBookingRoom('');setBookingRequest(null);setAdding(null);store.reload();
+      }catch(error){
+        if(!ctl.signal.aborted&&identity()&&getActiveTenantId()===tenantId)setRequestCheckError(error instanceof Error?error.message:'Could not confirm the linked booking. Reload before trying another action.');
       }finally{if(requestCheck.current===ctl){requestCheck.current=null;setRequestCheckBusy(false);}}
+      return;
     }
     try {
       await store.create({kind:'service_booking',title,status:'booked',data},saved=>Boolean(saved.id)&&
@@ -670,8 +679,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         {bookingTenant!==tenantId?<p role="status" style={css.quiet}>The workspace changed. Cancel and open a new booking.</p>:bookingPetId&&!bookingPet?<p role="status" style={css.quiet}>The selected pet or household changed or is no longer active. Choose the intended active pet before saving.</p>:!filteredBookingPets.length?<p style={css.quiet}>No active pets match this search.</p>:null}
         <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} disabled={!bookingShortcutsReady} onChange={event=>chooseBookingCategory(event.target.value)}>
           <option value="">Other or unclassified</option>{Object.entries(petVisitServices).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></Field>
-        <VisitPackagePicker usable={usablePackages} bookings={bookings} adjustments={packageAdjustments} manager={store.canManage}
-          value={bookingPackage} onChange={setBookingPackage}/>
+        {currentBookingRequest?<><input type="hidden" name="packageId" value=""/><p>No package, credit or payment is attached to this requested appointment.</p></>:<VisitPackagePicker usable={usablePackages} bookings={bookings} adjustments={packageAdjustments} manager={store.canManage}
+          value={bookingPackage} onChange={setBookingPackage}/>}
         <Field label="Service"><input ref={bookingServiceInput} name="service" required minLength={2} maxLength={160} style={css.input} defaultValue={currentBookingRequest?petVisitServices[currentBookingRequest.serviceType]:''} placeholder="Private training lesson" /></Field>
         <Field label="Visit date"><input name="date" type="date" value={bookingDate} disabled={!bookingShortcutsReady} onChange={event=>chooseBookingDate(event.target.value)} required style={css.input} /></Field>
         <Field label="Local start time"><input name="start" type="time" value={bookingStart} onChange={event=>setBookingStart(event.target.value)} required style={css.input} /></Field>
@@ -701,7 +710,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       {bookingChoiceChanged&&!store.loading&&
         <p role="status">A selected worker, room or package is no longer available. Review the selection before saving.</p>}
       <div style={css.row}><button style={buttonStyles.primary} disabled={requestCheckBusy||requestDraftChanged||!ready||editingVisible||store.refreshRequired||!!store.error||
-        !bookingPet||bookingChoiceChanged}>Save appointment</button><button style={buttonStyles.secondary} type="button" onClick={() => setAdding(null)}>Cancel</button></div>
+        !bookingPet||bookingChoiceChanged}>{currentBookingRequest?'Save linked appointment':'Save appointment'}</button><button style={buttonStyles.secondary} type="button" onClick={() => setAdding(null)}>Cancel</button></div>
     </form>}
 
     <div style={css.grid}>

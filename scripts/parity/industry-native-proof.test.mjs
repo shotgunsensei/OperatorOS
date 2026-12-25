@@ -46,11 +46,11 @@ test('native acceptance uses a complete, duplicate-free split below the real sha
   assert.equal(nativeProofGroup('sealed-visit-restart').authentications,4);
   assert.deepEqual(nativeProofGroup('sealed-visit-restart').ids,['pet-care-sealed-restart','pet-booked-handoff-recovery']);
   assert.equal(nativeProofGroup('private-customer-portals').ordinal,4);
-  assert.equal(nativeProofGroup('private-customer-portals').authentications,6);
+  assert.equal(nativeProofGroup('private-customer-portals').authentications,7);
   assert.deepEqual(nativeProofGroup('private-customer-portals').ids,["consignment-private-portal","permit-private-homeowner"]);
   assert.deepEqual(nativeProofGroup('private-customer-portals').pilots,[{"enabled":"OPERATOROS_CONSIGNOR_PORTAL_ENABLED","tenant":"OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID"},{"enabled":"OPERATOROS_PW_HOMEOWNER_PORTAL_ENABLED","tenant":"OPERATOROS_PW_HOMEOWNER_PORTAL_PILOT_TENANT_ID"}]);
   assert.equal(nativeProofGroup('private-resident-volunteer').ordinal,5);
-  assert.equal(nativeProofGroup('private-resident-volunteer').authentications,6);
+  assert.equal(nativeProofGroup('private-resident-volunteer').authentications,7);
   assert.deepEqual(nativeProofGroup('private-resident-volunteer').ids,["hoa-resident-arc-intake","church-adult-interest"]);
   assert.deepEqual(nativeProofGroup('private-resident-volunteer').pilots,[{"enabled":"OPERATOROS_HOA_ARC_RESIDENT_INTAKE_ENABLED","tenant":"OPERATOROS_HOA_ARC_RESIDENT_INTAKE_PILOT_TENANT_ID"},{"enabled":"OPERATOROS_CH_VOLUNTEER_INTEREST_ENABLED","tenant":"OPERATOROS_CH_VOLUNTEER_INTEREST_PILOT_TENANT_ID"}]);
   assert.equal(nativeProofGroup('private-pet-household').ordinal,6);
@@ -96,4 +96,15 @@ test('customer pickup status only arms the existing selected disposable pickup t
   const armed=runner.indexOf('browserEnv.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED =');
   assert.ok(clear>=0 && allocated>clear && armed>allocated);
   assert.match(runner,/if \(suite === 'all' \|\| suite === 'e2e'\) \{\s+const pilotTenant = randomUUID\(\);/);
+});
+
+
+test('resident disposition only arms the guarded disposable resident proof group',()=>{
+  const runner=readFileSync(new URL('./run-browser-tests.mjs',import.meta.url),'utf8');
+  const clear=runner.indexOf('delete browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED');
+  const guard=runner.indexOf('Native proof group requires its own fresh disposable database');
+  const allocate=runner.indexOf('browserEnv[pilot.tenant] = randomUUID()');
+  const armed=runner.indexOf('browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED =');
+  assert.ok(clear>=0 && guard>clear && allocate>guard && armed>allocate);
+  assert.match(runner,/if \(nativeProof\.id === 'private-resident-volunteer'\) \{\s+browserEnv\.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED = '1';/);
 });

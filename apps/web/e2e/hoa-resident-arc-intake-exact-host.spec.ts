@@ -18,21 +18,22 @@ async function api(page:Page,tenant:string,path:string,method='GET',body?:object
  },{tenant,path,method,body});
 }
 test('Signed resident request: current-unit intake, exact manager forwarding and revocation without approval or duplicate writes',async({page,request,browser,context})=>{
- test.setTimeout(160_000);
+ test.setTimeout(240_000);
  const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
  const tenant=process.env.OPERATOROS_HOA_ARC_RESIDENT_INTAKE_PILOT_TENANT_ID;
  expect(tenant).toMatch(/^[a-f0-9-]{36}$/);if(!tenant)throw Error('Dedicated pilot tenant required');
  expect(process.env.OPERATOROS_HOA_ARC_RESIDENT_INTAKE_ENABLED).toBe('1');
- const emails=['manager','resident','neighbor'].map(n=>'hoa-arc-intake-'+n+'-'+randomUUID()+'@example.test');
+ const emails=['manager','resident','neighbor','reviewer'].map(n=>'hoa-arc-intake-'+n+'-'+randomUUID()+'@example.test');
  const password='Synthetic-Arc-Intake-108!'+randomUUID();
  const pg=new Client({connectionString:database.url});
  const residentContext=await browser.newContext({viewport:{width:390,height:844},ignoreHTTPSErrors:true,serviceWorkers:'block'});
  const neighborContext=await browser.newContext({viewport:{width:390,height:844},ignoreHTTPSErrors:true,serviceWorkers:'block'});
+ const reviewerContext=await browser.newContext({viewport:{width:1440,height:900},ignoreHTTPSErrors:true,serviceWorkers:'block'});
  let promoted:string|undefined,connected=false;
  try{
   const permitted=new Set([rootUrl,auth,app]);
-  const addresses=['10.83.85.41','10.83.85.42','10.83.85.43'];
-  for(const [i,c] of [context,residentContext,neighborContext].entries())await c.route('**/*',route=>{
+  const addresses=['10.83.85.41','10.83.85.42','10.83.85.43','10.83.85.44'];
+  for(const [i,c] of [context,residentContext,neighborContext,reviewerContext].entries())await c.route('**/*',route=>{
    const req=route.request();if(!permitted.has(new URL(req.url()).origin))return route.abort();
    return route.continue({headers:{...req.headers(),'x-forwarded-for':addresses[i]}});
   });
@@ -43,8 +44,8 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
   }
   await pg.connect();connected=true;
   const identities=await pg.query<{id:string;email:string;home:string}>('SELECT id,email,current_tenant_id AS home FROM users WHERE email=ANY($1)',[emails]);
-  expect(identities.rows).toHaveLength(3);
-  const [manager,resident,neighbor]=emails.map(email=>identities.rows.find(r=>r.email===email)!);
+  expect(identities.rows).toHaveLength(4);
+  const [manager,resident,neighbor,reviewer]=emails.map(email=>identities.rows.find(r=>r.email===email)!);
   const modules=await pg.query<{id:string;status:string}>('SELECT id,status FROM modules WHERE slug=$1 AND base_url=$2 AND archived_at IS NULL',[slug,workspace]);
   expect(modules.rows).toHaveLength(1);const mod=modules.rows[0];
   if(mod.status==='coming_soon'){
@@ -52,8 +53,8 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    promoted=result.rows[0]?.id;expect(promoted).toBe(mod.id);
   }else expect(['live','active','beta']).toContain(mod.status);
   await pg.query("INSERT INTO tenants(id,name,slug,type,owner_user_id,status) VALUES($1,'Synthetic association',$2,'company',$3,'active')",[tenant,'hoa-arc-fixture-'+tenant,manager.id]);
-  await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member'),($1,$4,'member')",[tenant,manager.id,resident.id,neighbor.id]);
-  await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=ANY($2)',[tenant,[manager.id,resident.id,neighbor.id]]);
+  await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member'),($1,$4,'member'),($1,$5,'admin')",[tenant,manager.id,resident.id,neighbor.id,reviewer.id]);
+  await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=ANY($2)',[tenant,[manager.id,resident.id,neighbor.id,reviewer.id]]);
   await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES($1,$2,'enabled','admin',true)",[tenant,mod.id]);
   await page.setViewportSize({width:1440,height:900});await signInToExactAppRoot(page,rootUrl,emails[0],password);
   async function unit(name:string){
@@ -126,6 +127,118 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
   expect((await api(rpage,tenant,arc+'/'+submittedId)).status).toBe(403);
   await desk.getByRole('button',{name:'Refresh architectural intake'}).click();
   await expect(desk.getByText(/Forwarded for internal committee review/)).toBeVisible();
+  let latestExpectedSummary=summary;
+  if(process.env.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED==='1'){
+   const disposition=base+'/'+submittedId+'/disposition';
+   const reviewerPage=await reviewerContext.newPage();await signInToExactAppRoot(reviewerPage,rootUrl,emails[3],password);
+   await reviewerPage.goto(app+workspace);
+   async function decide(revision:number,choice:'not_recommended'|'more_information',privateReason:string){
+    const assigned=await api(page,tenant,arc+'/'+submittedId+'/revisions/'+revision+'/assign','PUT',{reviewerId:reviewer.id});
+    expect(assigned.status,JSON.stringify(assigned.body)).toBe(200);
+    const reviewed=await api(reviewerPage,tenant,arc+'/'+submittedId);
+    expect(reviewed.status).toBe(200);expect(reviewed.body.current.revision).toBe(revision);
+    const decision=await api(reviewerPage,tenant,arc+'/'+submittedId+'/revisions/'+revision+'/decide','PUT',{
+     digest:reviewed.body.current.digest,internalOnlyConfirmed:true,outcome:choice,reason:privateReason});
+    expect(decision.status,JSON.stringify(decision.body)).toBe(200);return decision.body.decisionHash as string;
+   }
+   const privateReason='Synthetic PRIVATE COMMITTEE NOTES never shared to resident.';
+   const decisionHash=await decide(1,'not_recommended',privateReason);
+   expect(decisionHash).toMatch(/^[a-f0-9]{64}$/);
+   const hidden=await api(rpage,tenant,disposition);
+   expect(hidden).toMatchObject({status:200,cache:'private, no-store',body:{requestId:submittedId,manager:false,release:null,canCorrect:false,corrections:[]}});
+   expect(JSON.stringify(hidden.body)).not.toMatch(/not_recommended|PRIVATE COMMITTEE|reviewerId|decision_hash|decisionHash/);
+   expect((await api(npage,tenant,disposition)).status).toBe(404);
+   expect((await api(reviewerPage,tenant,disposition)).status).toBe(404);
+   expect((await api(rpage,tenant,disposition+'/release','PUT',{revision:1,decisionHash,confirmed:true})).status).toBe(403);
+   const management=selected.getByRole('region',{name:'Resident disposition management'});
+   await management.getByRole('button',{name:'Check current internal review'}).click();
+   await expect(management.getByText(/Current internal decision: Not recommended internally/)).toBeVisible();
+   expect((await api(page,tenant,disposition+'/release','PUT',{revision:1,decisionHash:'0'.repeat(64),confirmed:true})).status).toBe(409);
+   await management.getByRole('checkbox',{name:'Release only this exact status to the verified resident.'}).check();
+   let releaseWrites=0;
+   await page.route(app+disposition+'/release',async rt=>{
+    if(rt.request().method()!=='PUT')return rt.fallback();
+    releaseWrites++;const r=await rt.fetch({url:webUrl+disposition+'/release',maxRedirects:0,headers:{...await rt.request().allHeaders(),
+     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[0]}});
+    expect(r.status()).toBe(200);await rt.abort('failed');
+   },{times:1});
+   await management.getByRole('button',{name:'Release internal disposition'}).click();
+   await expect(management.getByText(/Exact internal disposition released/)).toBeVisible();expect(releaseWrites).toBe(1);
+   const published=await api(rpage,tenant,disposition);expect(published.status).toBe(200);
+   expect(published.body.release).toEqual({id:expect.stringMatching(/^[a-f0-9-]{36}$/),revision:1,version:1,outcome:'not_recommended'});
+   expect(JSON.stringify(published.body)).not.toMatch(/PRIVATE COMMITTEE|reviewerId|decisionHash|decisionReason|releasedBy/);
+   const review=desk.getByRole('region',{name:'Current internal architectural review'});
+   await review.getByRole('button',{name:'Check current internal review'}).click();
+   await expect(review.getByText(/Current released status: Not recommended internally/)).toBeVisible();
+   await expect(review.getByText(privateReason)).toHaveCount(0);
+   const corrected='Updated fictional porch proposal with a smaller footprint and revised placement.';
+   const reason='Reduced footprint to address the internal review.';
+   await review.getByLabel('Corrected proposed change').fill(corrected);await review.getByLabel('What changed and why').fill(reason);
+   await review.getByRole('checkbox',{name:'I deliberately request a fresh internal review of these corrected facts.'}).check();
+   let correctionWrites=0;
+   await rpage.route(app+disposition+'/correct',async rt=>{
+    if(rt.request().method()!=='PUT')return rt.fallback();
+    correctionWrites++;const r=await rt.fetch({url:webUrl+disposition+'/correct',maxRedirects:0,headers:{...await rt.request().allHeaders(),
+     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});
+    expect(r.status()).toBe(200);await rt.abort('failed');
+   },{times:1});
+   await review.getByRole('button',{name:'Submit corrected architectural request'}).click();
+   await expect(review.getByText(/Exact corrected request received/)).toBeVisible();expect(correctionWrites).toBe(1);
+   const unchanged=await api(page,tenant,arc+'/'+submittedId);expect(unchanged.body.current).toMatchObject({revision:1,summary,decisionHash,outcome:'not_recommended'});
+   const managerPreview=await api(page,tenant,disposition);
+   const correction=managerPreview.body.corrections[0];
+   expect(correction).toMatchObject({version:1,status:'received',summary:corrected,reason,canForward:true});
+   expect((await api(rpage,tenant,disposition+'/correct','PUT',{releaseId:published.body.release.id,revision:1,summary:'Changed duplicate proposal must be refused.',reason,confirmed:true})).status).toBe(409);
+   expect((await api(rpage,tenant,disposition+'/forward-correction','PUT',{releaseId:correction.releaseId,correctionId:correction.id,expectedVersion:1,digest:correction.digest,confirmed:true})).status).toBe(403);
+   await management.getByRole('button',{name:'Check current internal review'}).click();
+   await management.getByRole('button',{name:'Review exact correction'}).click();
+   const correctedReview=management.getByRole('region',{name:'Review exact corrected submission'});
+   await correctedReview.getByRole('checkbox').check();let revisedWrites=0;
+   await page.route(app+disposition+'/forward-correction',async rt=>{
+    if(rt.request().method()!=='PUT')return rt.fallback();
+    revisedWrites++;const r=await rt.fetch({url:webUrl+disposition+'/forward-correction',maxRedirects:0,headers:{...await rt.request().allHeaders(),
+     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[0]}});
+    expect(r.status()).toBe(200);await rt.abort('failed');
+   },{times:1});
+   await correctedReview.getByRole('button',{name:'Forward correction for fresh review'}).click();
+   await expect(management.getByText(/Exact correction forwarded to a new unassigned internal revision/)).toBeVisible();expect(revisedWrites).toBe(1);
+   const successor=await api(page,tenant,arc+'/'+submittedId);
+   expect(successor.body.current).toMatchObject({revision:2,summary:corrected,amendmentReason:reason,status:'unassigned',reviewerId:null,outcome:null});
+   expect(successor.body.history).toContainEqual(expect.objectContaining({revision:1,outcome:'not_recommended',decisionHash}));
+   latestExpectedSummary=corrected;
+   const superseded=await api(rpage,tenant,disposition);
+   expect(superseded.body).toMatchObject({release:null,canCorrect:false,corrections:[{id:correction.id,version:2,status:'forwarded',summary:corrected,reason}]});
+   expect(JSON.stringify(superseded.body)).not.toMatch(/PRIVATE COMMITTEE|not_recommended|decisionHash/);
+   expect((await api(page,tenant,disposition+'/forward-correction','PUT',{releaseId:correction.releaseId,correctionId:correction.id,expectedVersion:1,digest:correction.digest,confirmed:true})).status).toBe(200);
+   expect((await pg.query('SELECT revision,draft_id,summary,outcome,decision_hash FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 ORDER BY revision',[tenant,submittedId])).rows)
+    .toEqual([{revision:1,draft_id:submittedId,summary,outcome:'not_recommended',decision_hash:decisionHash},
+     {revision:2,draft_id:correction.id,summary:corrected,outcome:null,decision_hash:null}]);
+   await review.getByRole('button',{name:'Check current internal review'}).click();
+   await expect(review.getByText('No current review disposition has been released to you.')).toBeVisible();
+   await expect(review.getByText(/Forwarded to a new unassigned internal revision/)).toBeVisible();
+   // A second real decision, then an explicitly withdrawn status, withholds
+   // the still-pending resident correction and never creates a third packet.
+   const secondHash=await decide(2,'more_information','Synthetic separate PRIVATE committee request.');
+   expect((await api(page,tenant,disposition+'/release','PUT',{revision:2,decisionHash:secondHash,confirmed:true})).status).toBe(200);
+   const second=(await api(rpage,tenant,disposition)).body.release;
+   expect(second.outcome).toBe('more_information');
+   const secondSummary='Another distinct proposal with further details for the unit.';
+   expect((await api(rpage,tenant,disposition+'/correct','PUT',{releaseId:second.id,revision:2,summary:secondSummary,reason:'Additional detail requested internally.',confirmed:true})).status).toBe(200);
+   const pending=(await api(page,tenant,disposition)).body.corrections.find((x:{previousRevision:number})=>x.previousRevision===2);
+   expect(pending).toMatchObject({version:1,status:'received',canForward:true});
+   await management.getByRole('button',{name:'Check current internal review'}).click();
+   await management.getByRole('checkbox',{name:'Withdraw this exact status release.'}).check();
+   await management.getByRole('button',{name:'Withdraw disposition release'}).click();
+   await expect(management.getByText(/Exact release withdrawn/)).toBeVisible();
+   const revoked=(await api(rpage,tenant,disposition)).body;
+   expect(revoked.release).toBeNull();expect(revoked.canCorrect).toBe(false);
+   expect(revoked.corrections.find((x:{id:string})=>x.id===pending.id)).toMatchObject({status:'withheld',version:1});
+   expect((await api(page,tenant,disposition+'/release','PUT',{revision:2,decisionHash:secondHash,confirmed:true})).status).toBe(409);
+   expect((await api(page,tenant,disposition+'/forward-correction','PUT',{releaseId:pending.releaseId,correctionId:pending.id,expectedVersion:1,digest:pending.digest,confirmed:true})).status).toBe(409);
+   expect((await pg.query('SELECT count(*)::int AS n FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2',[tenant,submittedId])).rows[0].n).toBe(2);
+   expect(JSON.stringify((await api(page,tenant,ops)).body)).not.toMatch(/private_hoa_arc_resident_disposition|private_hoa_arc_resident_correction|Another distinct proposal/);
+   expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  }
   expect((await grant(first.id,resident.id,false)).status).toBe(200);
   expect((await api(rpage,tenant,base+'/'+submittedId)).status).toBe(404);
   await desk.getByRole('button',{name:'Refresh architectural intake'}).click();
@@ -133,9 +246,10 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
   expect((await grant(first.id,resident.id,true)).status).toBe(200);
   expect((await api(rpage,tenant,base+'/'+submittedId)).status).toBe(404);
   expect((await api(page,tenant,base+'/'+submittedId+'/forward','PUT',{expectedVersion:1,digest:exact.body.digest,confirmed:true})).status).toBe(404);
-  expect((await api(page,tenant,arc+'/'+submittedId)).body.current.summary).toBe(summary);
+  expect((await api(page,tenant,arc+'/'+submittedId)).body.current.summary).toBe(latestExpectedSummary);
+  if(process.env.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED==='1')expect((await api(rpage,tenant,base+'/'+submittedId+'/disposition')).status).toBe(404);
  }finally{
-  await Promise.allSettled([residentContext.close(),neighborContext.close(),(async()=>{
+  await Promise.allSettled([residentContext.close(),neighborContext.close(),reviewerContext.close(),(async()=>{
    if(connected){try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}finally{await pg.end();}}
   })()]);
  }

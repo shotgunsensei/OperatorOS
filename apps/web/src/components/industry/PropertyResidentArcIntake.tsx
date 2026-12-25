@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyArcDisposition from './PropertyArcDisposition';
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space,semantic} from '@/lib/design-tokens';
@@ -15,7 +16,7 @@ const input={minHeight:44,width:'100%',maxWidth:'100%',boxSizing:'border-box'} a
 const primary={...buttonStyles.primary,minHeight:44},secondary={...buttonStyles.secondary,minHeight:44};
 type Unit={id:string;version:number;label:string};
 type Receipt={id:string;version:1|2;status:'received'|'forwarded';unitId:string;unitVersion:number;unitLabel:string;title:string;summary:string;submittedAt:string;digest?:string;canForward?:boolean};
-type Listing={tenantId:string;units?:Unit[];requests:Receipt[];truncated:boolean};
+type Listing={tenantId:string;dispositionEnabled?:true;units?:Unit[];requests:Receipt[];truncated:boolean};
 type Pending={id:string;unitId:string;unitVersion:number;title:string;summary:string;confirmed:true};
 function receipt(v:unknown,manager:boolean):v is Receipt {
  const x=v as Receipt|null;return !!x&&Object.keys(x).length===(manager?11:9)&&uuid(x.id)&&uuid(x.unitId)&&positive(x.unitVersion)&&
@@ -24,7 +25,7 @@ function receipt(v:unknown,manager:boolean):v is Receipt {
   (manager?digest(x.digest)&&x.canForward===(x.status==='received'):x.digest===undefined&&x.canForward===undefined);
 }
 function listing(v:unknown,tenant:string,manager:boolean):v is Listing{
- const x=v as Listing|null;return !!x&&x.tenantId===tenant&&typeof x.truncated==='boolean'&&Array.isArray(x.requests)&&x.requests.length<=100&&
+ const x=v as Listing|null;return !!x&&x.tenantId===tenant&&(x.dispositionEnabled===undefined||x.dispositionEnabled===true)&&typeof x.truncated==='boolean'&&Array.isArray(x.requests)&&x.requests.length<=100&&
   x.requests.every(r=>receipt(r,manager))&&new Set(x.requests.map(r=>r.id)).size===x.requests.length&&
   (manager?x.units===undefined:Array.isArray(x.units)&&x.units.length<=100&&x.units.every(u=>uuid(u.id)&&positive(u.version)&&text(u.label,250)));
 }
@@ -138,7 +139,7 @@ function Intake({tenantId,mode,onForwarded}:{tenantId:string;mode:'resident'|'ma
    </form>:<p>No current verified unit is available for an architectural request.</p>}
    <section aria-label="My architectural request receipts" style={card}><h3 style={{margin:0}}>Your architectural requests</h3>
     {!data.requests.length&&<p>No current request receipts.</p>}
-    {data.requests.map(r=><article key={r.id} style={card}><strong>{r.title}</strong><span>{r.unitLabel} · {statusLabel(r)}</span><p>{r.summary}</p><small>Reference {r.id}</small></article>)}
+    {data.requests.map(r=><article key={r.id} style={card}><strong>{r.title}</strong><span>{r.unitLabel} · {statusLabel(r)}</span><p>{r.summary}</p><small>Reference {r.id}</small>{r.status==='forwarded'&&data.dispositionEnabled&&<PropertyArcDisposition tenantId={tenantId} requestId={r.id} manager={false}/>}</article>)}
    </section>
   </>}
   {manager&&data&&<>
@@ -149,7 +150,7 @@ function Intake({tenantId,mode,onForwarded}:{tenantId:string;mode:'resident'|'ma
     <div>{selected.unitLabel} · {statusLabel(selected)}</div><p>{selected.summary}</p><small>Reference {selected.id}</small>
     {selected.canForward&&<><label><input type="checkbox" checked={checked} disabled={busy||unconfirmed} onChange={e=>setChecked(e.target.checked)}/> I reviewed this exact resident submission and want an unassigned internal draft.</label>
      <button style={primary} disabled={busy||unconfirmed||!checked} type="button" onClick={forward}>Forward as internal draft</button></>}
-    {selected.status==='forwarded'&&<p>Open this request in the architectural review queue. It is not approved.</p>}
+    {selected.status==='forwarded'&&<><p>Open this request in the architectural review queue. It is not approved.</p>{data.dispositionEnabled&&<PropertyArcDisposition key={selected.id} tenantId={tenantId} requestId={selected.id} manager onNativeChanged={onForwarded}/>}</>}
    </section>}
   </>}
   <small style={{color:semantic.textMuted}}>Changed unit or resident access will withhold the original request. This screen stores no request details offline.</small>

@@ -5,6 +5,7 @@ import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {estimateDollarsToCents} from './field-service-reports';
 
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const digest=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -19,7 +20,12 @@ type Kind='date_review'|'selection_review';
 type Disposition='refer_for_review'|'not_proceeding';
 type Option={itemIndex:number;itemDigest:string;kinds:Kind[]};
 type RequestRow={id:string;requestId:string;requestDigest:string;itemIndex:number;itemDigest:string;kind:Kind;requestedValue:string;submittedAt:string;
- status:'pending'|Disposition;decision:{id:string;disposition:Disposition;decidedAt:string}|null};
+ status:'pending'|Disposition;decision:{id:string;disposition:Disposition;decidedAt:string}|null;
+ handoff:{id:string;recordedAt:string;state:'draft_recorded'|'historical'}|null;
+ nativeDraftId?:string;recovery?:{commandId:string;commandSalt:string;commandDigest:string}};
+type Estimate={id:string;version:number;estimateDigest:string;title:string;baselineCents:number};
+type NativeInput={estimateId:string;estimateVersion:number;estimateDigest:string;title:string;scope:string;reason:string;costDeltaCents:string;scheduleDeltaDays:string};
+type NativeCommand={recipientId:string;grantId:string;requestId:string;requestDigest:string;decisionId:string;commandId:string}&NativeInput&{confirmed:true};
 type Changes={changeOptions:Option[];changeRequests:RequestRow[]};
 type Grant={grantId:string;expiresAt:string;preview:Preview}&Changes;
 type OwnerSubmission={grantId:string;requestId:string;itemIndex:number;itemDigest:string;kind:Kind;requestedValue:string;confirmed:true};
@@ -27,7 +33,7 @@ const dispositionText={pending:'Awaiting contractor review',refer_for_review:'Re
 type Prior={id:string;version:number;expiresAt:string;draftId:string;draftSha256:string};
 type Review={tenantId:string;projectId:string;recipientId:string;state:'available'|'released'|'expired'|'revoked'|'stale';canRelease:boolean;
  grant:Prior|null;recipient?:{userId:string;membershipId:string;accessId:string;name:string;email:string};preview?:Preview;
- draftId?:string;draftSha256?:string;priorGrantId?:string|null;changeOptions?:Option[];changeRequests?:RequestRow[]};
+ draftId?:string;draftSha256?:string;priorGrantId?:string|null;changeOptions?:Option[];changeRequests?:RequestRow[];estimateOptions?:Estimate[]};
 const panel={...cardStyle,padding:12,display:'grid',gap:9,minWidth:0,overflowWrap:'anywhere'} as const;
 const field={width:'100%',minHeight:44,color:semantic.text,background:semantic.bg,border:'1px solid '+semantic.border,borderRadius:7,padding:8,boxSizing:'border-box'} as const;
 const btn={...buttonStyles.secondary,minHeight:44};
@@ -39,7 +45,7 @@ function validPreview(v:unknown):v is Preview{
   text(d.label,80)&&(d.selectionPrompt===null||text(d.selectionPrompt,80))&&day(d.plannedStart)&&day(d.plannedThrough)&&d.plannedStart<=d.plannedThrough)&&
   Array.isArray(x.documents)&&x.documents.length<=8&&x.documents.every(d=>d&&Object.keys(d).length===2&&text(d.label,80)&&d.availability==='reference_only');
 }
-function validChanges(v:unknown,preview:Preview):v is Changes{
+function validChanges(v:unknown,preview:Preview,manager=false):v is Changes{
  const x=v as Changes|null;
  if(!x||!Array.isArray(x.changeOptions)||x.changeOptions.length!==preview.display.length||
   !x.changeOptions.every((o,i)=>o&&Object.keys(o).length===3&&o.itemIndex===i&&digest(o.itemDigest)&&
@@ -47,8 +53,13 @@ function validChanges(v:unknown,preview:Preview):v is Changes{
   !Array.isArray(x.changeRequests)||x.changeRequests.length>24)return false;
  const rows=x.changeRequests;
  return rows.every(r=>{
-  if(!r||Object.keys(r).length!==10||!uuid(r.id)||!uuid(r.requestId)||!digest(r.requestDigest)||!Number.isSafeInteger(r.itemIndex)||
+  if(!r||Object.keys(r).length!==11+(manager&&r.nativeDraftId?1:0)+(manager&&r.recovery?1:0)||!uuid(r.id)||!uuid(r.requestId)||!digest(r.requestDigest)||!Number.isSafeInteger(r.itemIndex)||
     !digest(r.itemDigest)||!iso(r.submittedAt)||!['pending','refer_for_review','not_proceeding'].includes(r.status))return false;
+  if(!manager&&(r.nativeDraftId!==undefined||r.recovery!==undefined))return false;
+  if(r.handoff===null){if(r.nativeDraftId!==undefined||r.recovery!==undefined)return false;}
+  else if(!r.handoff||Object.keys(r.handoff).length!==3||r.status!=='refer_for_review'||!r.decision||!uuid(r.handoff.id)||!iso(r.handoff.recordedAt)||
+     r.handoff.recordedAt<r.decision.decidedAt||!['draft_recorded','historical'].includes(r.handoff.state)||manager&&!uuid(r.nativeDraftId))return false;
+  if(r.recovery!==undefined&&(!r.recovery||Object.keys(r.recovery).length!==3||!uuid(r.recovery.commandId)||!digest(r.recovery.commandSalt)||!digest(r.recovery.commandDigest)))return false;
   const option=x.changeOptions[r.itemIndex],item=preview.display[r.itemIndex];
   return !!option&&!!item&&option.itemDigest===r.itemDigest&&option.kinds.includes(r.kind)&&
     (r.kind==='date_review'?day(r.requestedValue)&&r.requestedValue!==item.plannedStart:proposal(r.requestedValue))&&
@@ -60,6 +71,10 @@ function validChanges(v:unknown,preview:Preview):v is Changes{
 function validGrant(v:unknown):v is Grant{
  const x=v as Grant|null;return !!x&&Object.keys(x).length===5&&uuid(x.grantId)&&iso(x.expiresAt)&&validPreview(x.preview)&&validChanges(x,x.preview);
 }
+function validEstimates(v:unknown):v is Estimate[]{
+ return Array.isArray(v)&&v.length<=50&&v.every(e=>e&&Object.keys(e).length===5&&uuid(e.id)&&Number.isSafeInteger(e.version)&&e.version>0&&
+  digest(e.estimateDigest)&&text(e.title,160)&&Number.isSafeInteger(e.baselineCents)&&e.baselineCents>=1&&e.baselineCents<=999_999_999)&&new Set(v.map(e=>e.id)).size===v.length;
+}
 function validReview(v:unknown,tenant:string,project:string,recipient:string):Review|null{
  const x=v as Review|null;
  if(!x||x.tenantId!==tenant||x.projectId!==project||x.recipientId!==recipient||!['available','released','expired','revoked','stale'].includes(x.state)||typeof x.canRelease!=='boolean')return null;
@@ -69,7 +84,7 @@ function validReview(v:unknown,tenant:string,project:string,recipient:string):Re
  if(x.state==='released'?(!g||g.version!==1||x.canRelease||g.draftId!==x.draftId||g.draftSha256!==x.draftSha256):!x.canRelease)return null;
  return x.recipient?.userId===recipient&&uuid(x.recipient.membershipId)&&uuid(x.recipient.accessId)&&text(x.recipient.name,200)&&text(x.recipient.email,320)&&
   uuid(x.draftId)&&digest(x.draftSha256)&&validPreview(x.preview)&&(x.priorGrantId===null||uuid(x.priorGrantId))&&
-  (x.state!=='released'||validChanges(x,x.preview))?x:null;
+  (x.state!=='released'||validChanges(x,x.preview,true)&&validEstimates(x.estimateOptions))?x:null;
 }
 async function readApi(tenant:string,path:string,signal:AbortSignal,body?:object){
  if(signal.aborted||getActiveTenantId()!==tenant)throw Error();
@@ -94,14 +109,59 @@ function RequestStatus({request,item}:{request:RequestRow;item:Fact}){
   <div role="status">{dispositionText[request.status]}</div>
   <small>Request {request.id} · {request.submittedAt}</small>
   {request.decision&&<small>Review receipt {request.decision.id} · {request.decision.decidedAt}. No change was authorized.</small>}
+  {request.handoff&&<small>{request.handoff.state==='draft_recorded'?'Contractor recorded an internal proposal draft.':'Previous internal draft handoff is historical; no current exact draft is confirmed.'} Receipt {request.handoff.id} · {request.handoff.recordedAt}. No price, date or contract change was authorized by this handoff.</small>}
  </div>;
 }
-function ManagerRequests({value,busy,decide}:{value:Review;busy:boolean;decide:(row:RequestRow,d:Disposition)=>void}){
+
+const money=(c:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
+function impact(value:string){
+ const raw=value.trim();const abs=estimateDollarsToCents(raw.replace(/^-/,''));
+ return raw.startsWith('-')&&abs!=='0'?'-'+abs:abs;
+}
+async function commandProof(salt:string,command:NativeCommand){
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([salt,command])));
+ return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+}
+function NativeDraftForm({request,estimates,busy,submit}:{request:RequestRow;estimates:Estimate[];busy:boolean;submit:(r:RequestRow,i:NativeInput)=>void}){
+ const [estimateId,setEstimateId]=useState(''),[cost,setCost]=useState(''),[days,setDays]=useState(''),[error,setError]=useState('');
+ const choice=estimates.find(e=>e.id===estimateId);
+ let delta:string|null=null;try{if(cost.trim())delta=impact(cost);}catch{}
+ const total=choice&&delta!==null?choice.baselineCents+Number(delta):null;
+ const valid=!!choice&&delta!==null&&total!==null&&total>=1&&total<=999_999_999&&/^(0|-?[1-9][0-9]{0,3})$/.test(days)&&Math.abs(Number(days))<=730;
+ return <section aria-label="Create linked internal change-order draft" style={panel}>
+  <h5>Native change-order draft</h5>
+  <p>Select the exact accepted same-job estimate and explicitly review both cost and schedule impact. The homeowner's request is copied into the draft scope; no job change is approved or applied.</p>
+  {!estimates.length?<p>No eligible accepted estimate is available. Record or review an accepted estimate in Job estimates first.</p>:
+   <form style={{display:'grid',gap:8}} onSubmit={e=>{
+    e.preventDefault();setError('');const f=new FormData(e.currentTarget);
+    if(!valid||!choice||delta===null||f.get('confirmed')!=='on'){setError('Choose the accepted estimate and enter exact valid impacts.');return;}
+    const title=String(f.get('title')??'').trim(),scope=String(f.get('scope')??'').trim(),reason=String(f.get('reason')??'').trim();
+    if(title.length<2||scope.length<3||reason.length<3){setError('Enter reviewed draft title, scope, and reason.');return;}
+    submit(request,{estimateId:choice.id,estimateVersion:choice.version,estimateDigest:choice.estimateDigest,title,scope,reason,costDeltaCents:delta,scheduleDeltaDays:days});
+   }}>
+    <label>Handoff accepted estimate<select style={field} value={estimateId} required disabled={busy} onChange={e=>setEstimateId(e.target.value)}>
+     <option value="">Choose exact accepted estimate</option>{estimates.map(e=><option key={e.id} value={e.id}>{e.title} · {money(e.baselineCents)} · v{e.version}</option>)}
+    </select></label>
+    <label>Linked proposal title<input name="title" style={field} minLength={2} maxLength={160} required disabled={busy}/></label>
+    <label>Contractor-reviewed scope<textarea name="scope" style={field} minLength={3} maxLength={1000} required disabled={busy}/></label>
+    <label>Internal draft reason<textarea name="reason" style={field} minLength={3} maxLength={550} required disabled={busy}/></label>
+    <label>Reviewed cost impact in USD<input style={field} inputMode="decimal" value={cost} required disabled={busy} onChange={e=>setCost(e.target.value)} placeholder="Enter 0.00 if explicitly no impact"/></label>
+    <label>Reviewed whole-day impact<input style={field} type="number" min={-730} max={730} step={1} required value={days} disabled={busy} onChange={e=>setDays(e.target.value)}/></label>
+    {valid&&choice&&total!==null&&<p>Accepted {money(choice.baselineCents)} · Proposed {money(total)} · {days} whole day(s). This is an internal comparison only.</p>}
+    {error&&<p role="alert">{error}</p>}
+    <label><input type="checkbox" name="confirmed" required disabled={busy}/> I reviewed this exact referral, estimate, scope and impacts, and authorize creating only an internal draft.</label>
+    <button type="submit" style={btn} disabled={busy||!valid}>Create linked native draft</button>
+   </form>}
+ </section>;
+}
+
+function ManagerRequests({value,busy,decide,createDraft,openNative}:{value:Review;busy:boolean;decide:(row:RequestRow,d:Disposition)=>void;
+ createDraft:(row:RequestRow,input:NativeInput)=>void;openNative?:()=>void}){
  if(value.state!=='released'||!value.preview||!value.changeRequests)return null;
  const preview=value.preview;
  return <section aria-label="Homeowner change request review" style={panel}>
   <h4>Homeowner change requests</h4>
-  <p>Review the exact proposal against this current shared edition. Referral is for separate internal estimate/change-order review only. No draft, approval, price or appointment is created here.</p>
+  <p>Review the exact proposal against this current shared edition. Referral alone does not create a draft. A separate confirmed native draft handoff requires an accepted estimate and reviewed impacts. Existing approval remains independent.</p>
   {!value.changeRequests.length&&<p>No current requests submitted.</p>}
   {value.changeRequests.map(request=><article key={request.id} style={{display:'grid',gap:8}}>
    <RequestStatus request={request} item={preview.display[request.itemIndex]}/>
@@ -115,6 +175,8 @@ function ManagerRequests({value,busy,decide}:{value:Review;busy:boolean;decide:(
     <label><input type="checkbox" name="confirmed" required disabled={busy}/> I reviewed this exact homeowner request and confirm this is not an authorization to change the job.</label>
     <button type="submit" style={btn} disabled={busy}>Record request decision</button>
    </form>}
+   {request.status==='refer_for_review'&&!request.handoff&&<NativeDraftForm request={request} estimates={value.estimateOptions??[]} busy={busy} submit={createDraft}/>}
+   {request.handoff&&<p>Linked native record: {request.nativeDraftId}. {openNative&&<button type="button" style={btn} disabled={busy} onClick={openNative}>Open change-order planning</button>}</p>}
   </article>)}
  </section>;
 }
@@ -143,7 +205,7 @@ function RequestItem({grant,option,busy,submit}:{grant:Grant;option:Option;busy:
  </div>;
 }
 
-export function HomeownerScheduleRelease({tenantId,projectId,revision,ready}:{tenantId:string;projectId:string;revision:string;ready:boolean}){
+export function HomeownerScheduleRelease({tenantId,projectId,revision,ready,openNative}:{tenantId:string;projectId:string;revision:string;ready:boolean;openNative?:()=>void}){
  const {user,captureIdentity}=useAuth();
  const [enabled,setEnabled]=useState(false),[recipient,setRecipient]=useState(''),[review,setReview]=useState<Review|null>(null);
  const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
@@ -190,6 +252,37 @@ export function HomeownerScheduleRelease({tenantId,projectId,revision,ready}:{te
   }catch{if(current())setMessage('The exact project, recipient and schedule could not be verified. No action confirmed.');}
   finally{if(running.current===ctl){running.current=null;setBusy(false);}}
  }
+
+ async function runNative(target:RequestRow,input:NativeInput){
+  if(!enabled||!ready||!user||running.current||getActiveTenantId()!==tenantId||v?.state!=='released'||!v.grant||
+     target.status!=='refer_for_review'||!target.decision||target.handoff||!v.changeRequests?.some(r=>r.id===target.id&&r.requestDigest===target.requestDigest&&r.decision?.id===target.decision?.id&&!r.handoff)||
+     !v.estimateOptions?.some(e=>e.id===input.estimateId&&e.version===input.estimateVersion&&e.estimateDigest===input.estimateDigest))return;
+  const command:NativeCommand={recipientId,grantId:v.grant.id,requestId:target.id,requestDigest:target.requestDigest,decisionId:target.decision.id,
+   commandId:crypto.randomUUID(),estimateId:input.estimateId,estimateVersion:input.estimateVersion,estimateDigest:input.estimateDigest,
+   title:input.title,scope:input.scope,reason:input.reason,costDeltaCents:input.costDeltaCents,scheduleDeltaDays:input.scheduleDeltaDays,confirmed:true};
+  const ctl=new AbortController(),identity=captureIdentity(user),original=scope;running.current=ctl;
+  setBusy(true);setMessage('');setConfirmed(false);
+  const current=()=>!ctl.signal.aborted&&identity()&&latest.current===original&&getActiveTenantId()===tenantId;
+  let refused=false;
+  try{
+   try{
+    const res=await fetch(endpoint+'/change-requests/native-draft',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:ctl.signal,
+     headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},body:JSON.stringify(command)});
+    refused=!res.ok&&[400,401,403,404,409,422].includes(res.status);
+   }catch{/* unknown committed state: exact GET only, never resend */}
+   const result=validReview(await readApi(tenantId,endpoint+'?'+new URLSearchParams({recipientId}),ctl.signal),tenantId,projectId,recipientId);
+   if(!current())return;if(!result)throw Error();
+   const found=result.changeRequests?.find(r=>r.id===target.id&&r.requestDigest===target.requestDigest&&r.decision?.id===target.decision?.id);
+   const proof=found?.recovery;
+   const verified=!refused&&result.state==='released'&&result.grant?.id===command.grantId&&found?.handoff?.state==='draft_recorded'&&
+     uuid(found.nativeDraftId)&&proof?.commandId===command.commandId&&await commandProof(proof.commandSalt,command)===proof.commandDigest;
+   if(!current())return;setReview(result);
+   setMessage(verified?'Exact linked native draft recorded. No change was authorized.':
+      refused?'Draft command refused. Review the current facts before another action.':'Native draft not confirmed. Recheck the exact authorization before trying another action.');
+  }catch{if(current()){setReview(null);setMessage('Native draft not confirmed. Recheck the exact authorization before another action.');}}
+  finally{if(running.current===ctl){running.current=null;setBusy(false);}}
+ }
+
  if(!enabled)return null;
  return <section style={panel} aria-label="Verified homeowner schedule access">
   <h3>Share exact reviewed schedule</h3>
@@ -206,7 +299,7 @@ export function HomeownerScheduleRelease({tenantId,projectId,revision,ready}:{te
    {!v.canRelease&&v.grant?.version===1&&<><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>
     I confirm withdrawing this exact authorization.</label>
     <button type="button" style={btn} disabled={!confirmed||busy||!ready} onClick={()=>void run('revoke')}>Revoke exact homeowner schedule</button></>}
-   <ManagerRequests value={v} busy={busy} decide={(row,d)=>void run('decide',row,d)}/>
+   <ManagerRequests value={v} busy={busy} decide={(row,d)=>void run('decide',row,d)} createDraft={(row,input)=>void runNative(row,input)} openNative={openNative}/>
    {v.state==='released'&&<p>Homeowner sign-in: <Link href={ownerPath}>Open private schedule page</Link>. The same link requires the verified account and selected organization; it grants no access by itself.</p>}
   </>}
   {message&&<p role="status">{message}</p>}
