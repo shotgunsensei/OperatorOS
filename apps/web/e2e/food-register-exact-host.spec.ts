@@ -42,10 +42,11 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
   const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops';
   const allowed=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
   const password='FoodPickup-Disposable-Only-91!';
+  const expoIp='10.78.231.11',counterIp='10.78.231.12',prepIp='10.78.231.13';
   const managerEmail='food-expo-'+randomUUID()+'@example.test',cashierEmail='food-counter-'+randomUUID()+'@example.test';
   for(const [email,name] of [[managerEmail,'Synthetic Expo Manager'],[cashierEmail,'Synthetic Pickup Cashier']]){
     const response=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net',
-      'x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':'10.78.16.'+randomInt(10,230)},
+      'x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':email===managerEmail?expoIp:counterIp},
       data:{email,password,name}});
     expect(response.status(),await response.text()).toBe(202);
   }
@@ -66,8 +67,8 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     expect((await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
       SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')`,[tenant,cashierId])).rowCount).toBe(1);
   }finally{await pg.end();}
-  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
-  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true});
+  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},extraHTTPHeaders:{'x-forwarded-for':expoIp}});
+  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':counterIp}});
   try{
     type Context=typeof expo;
     const login=async(context:Context,email:string)=>{
@@ -176,7 +177,81 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
       await queue.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Mark ready'}).click();
       await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
     };
-    await ready('hot');await assertBoard([]);
+    // A signed assigned prep worker loses the committed Ready response, then
+    // reloads the same phone. The original receipt must be read, not posted again.
+    await send(expoPage,stationRoot+'/kitchen/hot/assignment','PUT',200,{staffId:cashierId,revision:0,commandId:randomUUID()});
+    const prep=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},hasTouch:true,extraHTTPHeaders:{'x-forwarded-for':prepIp}});
+    try{
+      const worker=await login(prep,cashierEmail);
+      await worker.getByRole('button',{name:'Open kitchen',exact:true}).click();
+      await worker.getByLabel('Prep lane').selectOption(station+':hot');
+      const queue=worker.getByRole('region',{name:'Hot prep queue'});
+      const actionPath=stationRoot+'/kitchen/hot/tickets/'+drawer+'/'+paid+'/action';
+      const receiptPath=actionPath+'-receipt';
+      const markerKey='operatoros-food-kitchen-action-v1:'+tenant;
+      const observed:{command?:{action:string;revision:number;commandId:string;expectedActorId:string};writes:number}={writes:0};
+      // Prove a failed marker write blocks the signed mutation.
+      await worker.evaluate(k=>{
+        const original=Storage.prototype.setItem;
+        Object.defineProperty(Storage.prototype,'setItem',{configurable:true,writable:true,value:function(name:string,value:string){
+          if(name===k)throw new Error('Synthetic marker storage refusal');
+          return original.call(this,name,value);
+        }});
+        (window as unknown as {restorePrepStorage:()=>void}).restorePrepStorage=()=>{Object.defineProperty(Storage.prototype,'setItem',{configurable:true,writable:true,value:original});};
+      },markerKey);
+      const refusedWrites:string[]=[];
+      const watchRefusal=(req:import('@playwright/test').Request)=>{if(req.method()==='PUT'&&new URL(req.url()).pathname===actionPath)refusedWrites.push(req.postData()??'');};
+      worker.on('request',watchRefusal);
+      await queue.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Mark ready'}).click();
+      await expect(queue.getByRole('alert')).toContainText('Could not safely start this prep action');
+      expect(refusedWrites).toEqual([]);
+      worker.off('request',watchRefusal);
+      await worker.evaluate(()=>(window as unknown as {restorePrepStorage:()=>void}).restorePrepStorage());
+      await worker.route(appOrigin+actionPath,async route=>{
+        if(route.request().method()!=='PUT'){await route.continue();return;}
+        observed.writes++;
+        try{
+          observed.command=route.request().postDataJSON();
+          expect(observed.command).toMatchObject({action:'ready',revision:0,expectedActorId:cashierId});
+          expect(await worker.evaluate(k=>JSON.parse(sessionStorage.getItem(k)??'null'),markerKey)).toEqual({
+            tenant,station,lane:'hot',actorId:cashierId,ticket:{drawerId:drawer,orderId:paid},
+            command:{action:'ready',revision:0,commandId:observed.command!.commandId}});
+          const result=await send(worker,actionPath,'PUT',200,observed.command);
+          expect(result).toMatchObject({action:'ready',commandId:observed.command!.commandId,actorId:cashierId,revision:1});
+        }finally{await route.abort('failed');}
+      },{times:1});
+      await queue.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Mark ready'}).click();
+      await expect(queue.getByRole('alert')).toContainText('Could not confirm the ticket change');
+      const command=observed.command!;
+      expect(command).toBeTruthy();
+      const exactQuery=new URLSearchParams({action:command.action,revision:String(command.revision),commandId:command.commandId,expectedActorId:cashierId});
+      expect((await local(expoPage,receiptPath+'?'+exactQuery,'GET')).status).toBe(404);
+      const wrong=new URLSearchParams(exactQuery);wrong.set('revision','1');
+      expect((await local(worker,receiptPath+'?'+wrong,'GET')).status).toBe(409);
+      const lateWrites:string[]=[];
+      worker.on('request',req=>{if(req.method()==='PUT'&&new URL(req.url()).pathname===actionPath)lateWrites.push(req.postData()??'');});
+      await worker.reload();
+      await worker.getByRole('button',{name:'Open kitchen',exact:true}).click();
+      await expect(worker.getByLabel('Prep lane')).toHaveValue(station+':hot');
+      await expect(queue.getByText(/Saved action: Ticket/)).toBeVisible();
+      await expect(queue.getByRole('button',{name:'Ready tickets'})).toBeDisabled();
+      await expect(queue.getByRole('button',{name:'Retry ticket action'})).toHaveCount(0);
+      const confirmed=worker.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname===receiptPath);
+      await queue.getByRole('button',{name:'Check saved ticket action'}).click();
+      const response=await confirmed;expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({state:'recorded',actorId:cashierId,commandId:command.commandId,action:'ready',revision:1});
+      await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
+      expect(await worker.evaluate(k=>sessionStorage.getItem(k),markerKey)).toBeNull();
+      expect(observed.writes).toBe(1);expect(lateWrites).toEqual([]);
+      const proof=new Client({connectionString:database.url});await proof.connect();
+      try{
+        const actions=await proof.query('SELECT action,revision,actor_id,command_id FROM food_register_kitchen_actions WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane=$4',[tenant,drawer,paid,'hot']);
+        expect(actions.rows).toEqual([{action:'ready',revision:1,actor_id:cashierId,command_id:command.commandId}]);
+        expect((await proof.query('SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3',[tenant,drawer,paid])).rows).toEqual([{n:1}]);
+      }finally{await proof.end();}
+      expect(await worker.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    }finally{await prep.close();}
+    await assertBoard([]);
     await ready('cold');await assertBoard([code]);
     const cold=await focusLane('cold');
     await cold.getByRole('button',{name:'Ready tickets'}).click();
@@ -1293,9 +1368,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     const activeQueue=staffPage.getByRole('region',{name:'Cold prep queue'});
     const ticket=activeQueue.getByRole('article').filter({hasText:'Iced tea'});
     const queued=await ticket.locator('time').first().getAttribute('datetime');
-    const writes:unknown[]=[];
+    type PrepCommand={action:'ready'|'recall';revision:number;commandId:string;expectedActorId:string};
+    const writes:PrepCommand[]=[];
+    const actionPaths:string[]=[];
     const actionPattern=/\/register\/stations\/[^/]+\/kitchen\/cold\/tickets\/[^/]+\/[^/]+\/action$/;
     await staffContext.route(actionPattern,async route=>{
+      expect(route.request().method()).toBe('PUT');
+      actionPaths.push(new URL(route.request().url()).pathname);
       writes.push(route.request().postDataJSON());
       if(writes.length===1){
         // Playwright replays this request in Node, which does not inherit
@@ -1327,11 +1406,22 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await expect(nextHeading).toBeFocused();
     expect(writes).toHaveLength(0);
     await ticket.getByRole('button',{name:'Mark ready'}).click();
-    await expect(activeQueue.getByRole('alert').filter({hasText:'Retry the original action'})).toBeVisible();
-    await activeQueue.getByRole('button',{name:'Retry ticket action'}).click();
+    await expect(activeQueue.getByRole('alert').filter({hasText:'Check the saved action before retrying the original action'})).toBeVisible();
+    expect(writes).toHaveLength(1);
+    const original=writes[0];
+    expect(original).toMatchObject({action:'ready',revision:0});
+    const receiptPath=actionPaths[0]+'-receipt';
+    const [drawerId,orderId]=actionPaths[0].split('/').slice(-3,-1);
+    const confirmed=staffPage.waitForResponse(res=>res.request().method()==='GET'&&new URL(res.url()).pathname===receiptPath);
+    await activeQueue.getByRole('button',{name:'Check saved ticket action'}).click();
+    const saved=await confirmed;
+    expect(saved.status()).toBe(200);
+    expect(Object.fromEntries(new URL(saved.url()).searchParams)).toEqual({
+      action:original.action,revision:String(original.revision),commandId:original.commandId,expectedActorId:original.expectedActorId});
+    expect(await saved.json()).toMatchObject({state:'recorded',stationId,lane:'cold',drawerId,orderId,
+      actorId:original.expectedActorId,action:'ready',commandId:original.commandId,revision:1});
     await expect(activeQueue.getByText('Ticket marked ready.')).toBeVisible();
-    expect(writes).toHaveLength(2);
-    expect(writes[0]).toEqual(writes[1]);
+    expect(writes).toHaveLength(1);
     await expect(ticket).toHaveCount(0);
     await activeQueue.getByRole('button',{name:'Ready tickets'}).click();
     await expect(nextPrep).toHaveCount(0);
@@ -1343,7 +1433,10 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await activeQueue.getByRole('button',{name:'Active tickets'}).click();
     await expect(ticket).toHaveCount(1);
     await expect(ticket.locator('time').first()).toHaveAttribute('datetime',queued!);
-    expect(writes).toHaveLength(3);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toMatchObject({action:'recall',revision:1,expectedActorId:original.expectedActorId});
+    expect(writes[1].commandId).not.toBe(original.commandId);
+    expect(actionPaths).toEqual([actionPaths[0],actionPaths[0]]);
     expect(await staffPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     await editorForm.getByLabel('Assigned prep staff').selectOption('');
     await editorForm.getByRole('button',{name:'Save assignment'}).click();
@@ -1354,7 +1447,19 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     expect((await denied).status()).toBe(404);
     await expect(activeQueue.getByRole('heading',{name:/^Ticket /})).toHaveCount(0);
     await expect(staffPage.getByText('Iced tea',{exact:false})).toHaveCount(0);
-    expect(writes).toHaveLength(3);
+    // Read-only receipt recovery did not replay the ready PUT, and removal of
+    // the worker's assignment did not mutate the ticket. Confirm exact audit.
+    expect(writes).toHaveLength(2);
+    const proof=new Client({connectionString:database.url});
+    await proof.connect();
+    try{
+      const staff=await proof.query<{id:string}>('SELECT id FROM users WHERE email=$1',[staffEmail]);
+      expect(staff.rows).toEqual([{id:original.expectedActorId}]);
+      const actions=await proof.query('SELECT action,revision,actor_id,command_id FROM food_register_kitchen_actions WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane=$4 ORDER BY revision',[actor.tenant_id,drawerId,orderId,'cold']);
+      expect(actions.rows).toEqual(writes.map(command=>({action:command.action,revision:command.revision+1,actor_id:original.expectedActorId,command_id:command.commandId})));
+      const current=await proof.query('SELECT revision,ready_at FROM food_register_kitchen_tickets WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane=$4',[actor.tenant_id,drawerId,orderId,'cold']);
+      expect(current.rows).toEqual([{revision:2,ready_at:null}]);
+    }finally{await proof.end();}
   }finally{await staffContext.close();}
   if(pilotTenant) await test.step('signed pilot cash survives a lost response through the compiled same-origin gateway',async()=>{
     const drawer=randomUUID();
