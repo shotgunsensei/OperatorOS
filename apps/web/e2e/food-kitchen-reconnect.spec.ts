@@ -4,12 +4,15 @@ import {resolve} from 'node:path';
 
 test('390px prep board clears old actions offline and rechecks the exact lane before accepting a tap',async({page,context})=>{
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41994';
-  const tenant='synthetic-prep-reconnect',station='station',routePath='/api/modules/food-truck-ops/register/stations/';
-  const drawerId='drawer-old',orderId='order-old-123456',newOrder='order-new-654321';
+  const tenant='10000000-0000-4000-8000-000000000001',station='10000000-0000-4000-8000-000000000002',routePath='/api/modules/food-truck-ops/register/stations/';
+  const actorId='10000000-0000-4000-8000-000000000003',drawerId='10000000-0000-4000-8000-000000000004';
+  const orderId='10000000-0000-4000-8000-000000123456',newOrder='10000000-0000-4000-8000-000000654321';
+  const nextOrder='10000000-0000-4000-8000-000000222222',lastOrder='10000000-0000-4000-8000-000000333333',foreignOrder='10000000-0000-4000-8000-000000999999';
   let version=2,connectedAgain=false,started=0,savedReady=0;
   let finishLastRefresh!:()=>void;const lastRefresh=new Promise<void>(r=>{finishLastRefresh=r;});
   let unlock!:()=>void;const held=new Promise<void>(r=>{unlock=r;});
   const writes:unknown[]=[];
+  const reads:{orderId:string;commandId:string;action:string;revision:number;expectedActorId:string|null}[]=[];
   const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
     import Kitchen from './src/components/industry/FoodTruckKitchen';
@@ -27,15 +30,27 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
       const basis=version;
       if(connectedAgain){started++;await held;}
       if(savedReady===2)await lastRefresh;
-      return route.fulfill({json:{tickets:[{drawerId,orderId:savedReady===2?'last-prep-333333':savedReady===1?'next-prep-222222':basis===2?orderId:newOrder,queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:basis,
+      return route.fulfill({json:{tickets:[{drawerId,orderId:savedReady===2?lastOrder:savedReady===1?nextOrder:basis===2?orderId:newOrder,queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:basis,
         lines:[{name:savedReady?'Next bowl':basis===2?'Old bowl':'Fresh bowl',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]}],next:null}});
     }
-    if(url.pathname===routePath+station+'/kitchen/hot/tickets/'+drawerId+'/'+(savedReady===0?newOrder:'next-prep-222222')+'/action'){
-      const command=req.postDataJSON() as {action:string;revision:number;commandId:string};
-      writes.push(command);
-      const receipt={stationId:station,drawerId,lane:'hot',orderId:savedReady===0?newOrder:'next-prep-222222',
+    const ticketPath=routePath+station+'/kitchen/hot/tickets/'+drawerId+'/'+(savedReady===0?newOrder:nextOrder);
+    const currentOrder=savedReady===0?newOrder:nextOrder;
+    if(url.pathname===ticketPath+'/action-receipt'){
+      expect(req.method()).toBe('GET');
+      const commandId=url.searchParams.get('commandId')!,action=url.searchParams.get('action')!;
+      const revision=Number(url.searchParams.get('revision')),expectedActorId=url.searchParams.get('expectedActorId');
+      expect(commandId).toMatch(/^[0-9a-f-]{36}$/);expect(action).toBe('ready');expect(revision).toBe(version);
+      reads.push({orderId:currentOrder,commandId,action,revision,expectedActorId});
+      return route.fulfill({json:{state:'not_recorded',stationId:station,drawerId,lane:'hot',orderId:currentOrder,
+        actorId,action,commandId,revision,readyAt:null}});
+    }
+    if(url.pathname===ticketPath+'/action'){
+      expect(req.method()).toBe('PUT');
+      const command=req.postDataJSON() as {action:string;revision:number;commandId:string;expectedActorId:string};
+      expect(command.expectedActorId).toBe(actorId);writes.push(command);
+      const receipt={stationId:station,drawerId,lane:'hot',orderId:currentOrder,actorId,
         action:command.action,commandId:command.commandId,revision:command.revision+1,readyAt:'2027-06-10T12:01:00Z'};
-      if(writes.length===1)return route.fulfill({json:{...receipt,orderId:'foreign-ticket-999999'}});
+      if(writes.length===1)return route.fulfill({json:{...receipt,orderId:foreignOrder}});
       savedReady++;return route.fulfill({json:receipt});
     }
     return route.abort();
@@ -60,7 +75,7 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   const freshTicket=queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket 654321',exact:true})});
   await expect(freshTicket.getByText(/Fresh bowl/)).toBeVisible();
   await queue.getByRole('button',{name:'Mark ready'}).click();
-  await expect(queue.getByRole('alert')).toContainText('Retry the original action');
+  await expect(queue.getByRole('alert')).toContainText('Check the saved action before retrying the original action');
   await expect(queue.getByText('Ticket marked ready.')).toHaveCount(0);
   await expect(queue.getByRole('heading',{name:'Ticket 222222',exact:true})).toHaveCount(0);
   await expect(queue.getByRole('button',{name:'Mark ready'})).toBeDisabled();
@@ -70,6 +85,10 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await expect(kitchen.getByRole('button',{name:'More stations'})).toBeDisabled();
   await expect(kitchen.getByText('Finish confirming the ticket action before changing prep lanes.')).toBeVisible();
   await expect(queue.getByRole('button',{name:'Ready tickets'})).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  await expect(queue.getByRole('button',{name:'Retry ticket action',exact:true})).toHaveCount(0);
+  await queue.getByRole('button',{name:'Check saved ticket action',exact:true}).click();
+  await expect(queue.getByText('No record of this exact action.',{exact:false})).toBeVisible();
   expect(writes).toHaveLength(1);
   await queue.getByRole('button',{name:'Retry ticket action',exact:true}).click();
   await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
@@ -86,12 +105,19 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await expect(queue.getByRole('heading',{name:'Ticket 333333',exact:true})).toBeVisible();
   await expect(lanePicker).toBeFocused();
   expect(writes).toEqual([
-    {action:'ready',revision:3,commandId:expect.any(String)},
-    {action:'ready',revision:3,commandId:expect.any(String)},
-    {action:'ready',revision:3,commandId:expect.any(String)},
+    {action:'ready',revision:3,commandId:expect.any(String),expectedActorId:actorId},
+    {action:'ready',revision:3,commandId:expect.any(String),expectedActorId:actorId},
+    {action:'ready',revision:3,commandId:expect.any(String),expectedActorId:actorId},
   ]);
   expect(writes[1]).toEqual(writes[0]);
-  expect((writes[0] as {commandId:string}).commandId).not.toBe((writes[2] as {commandId:string}).commandId);
+  const firstCommand=(writes[0] as {commandId:string}).commandId,secondCommand=(writes[2] as {commandId:string}).commandId;
+  expect(firstCommand).not.toBe(secondCommand);
+  expect(reads).toEqual([
+    {orderId:newOrder,commandId:firstCommand,action:'ready',revision:3,expectedActorId:null},
+    {orderId:newOrder,commandId:firstCommand,action:'ready',revision:3,expectedActorId:actorId},
+    {orderId:newOrder,commandId:firstCommand,action:'ready',revision:3,expectedActorId:actorId},
+    {orderId:nextOrder,commandId:secondCommand,action:'ready',revision:3,expectedActorId:null},
+  ]);
 });
 
 for(const wrongReceipt of [false,true]) test(wrongReceipt?

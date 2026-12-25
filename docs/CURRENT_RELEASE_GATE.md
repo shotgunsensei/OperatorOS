@@ -1,44 +1,25 @@
 # OperatorOS active release brief
 
-## Current checkpoint: 2026-12-24, 01:33 ET
+## Current checkpoint: Dec. 24, 2026, 9:20 p.m. Eastern
 
 | State | Evidence |
 | --- | --- |
-| Live testing release | [#772](https://github.com/shotgunsensei/OperatorOS/pull/772), signed merge `27e12d69b280067964a80b4f7b13f3f2bc22c35c`, build `d6f78983e470c58938d4088b`, deployed 2026-12-23 15:42 ET; DB v134. [Public](https://operatoros.net/readyz) and [app](https://app.operatoros.net/readyz) both returned 200 with the exact identity when checked at 01:33 ET. |
-| Qualified fallback, not deployed | [#780](https://github.com/shotgunsensei/OperatorOS/pull/780), head `ffa6a58763421c9c573f248f0291f8d105471599`, signed merge `aa1963929351fc4fb68f2ac10c55530b27e24262`, tree `4a735b9ebe164fb78b61b088d0b794366f20e45b`. [Run](https://github.com/shotgunsensei/OperatorOS/actions/runs/51501083069): 14/14 required gates, 528 first-pass browser checks, 38 signed workflows, 3,432 API tests, 210 integration tests. DB v134. Replit exact staging still needs confirmation. |
-| Current cumulative draft | [#782](https://github.com/shotgunsensei/OperatorOS/pull/782), head `dac6842d4da25619a2c2175b311e3da7c3e88d9e`, tree `a92cff29f4f22f193d5b887956c30820bf384ee2`, [corrected full run](https://github.com/shotgunsensei/OperatorOS/actions/runs/51527356789) in progress. Includes TradeFlowKit/SnapProof and TorqueShed/OutCall/CallCommand/ScriptOps workflow polish, runtime isolation, and fail-fast browser gate changes; not a qualified release until complete. |
-| Rollback | `rollback/operatoros-pr772-live-2026-12-23-v134`, verified identical to live #772. |
-| Publish decision | Dec. 23 slot used once, successful. Dec. 24 slot not attempted by the release operator as of 01:33 ET; reconfirm complete provider and durable-ledger history at the release decision. Default 16:30 ET. DB v136 remains held pending separate approval. |
+| Last verified live | [#789](https://github.com/shotgunsensei/OperatorOS/pull/789), signed merge `f2ba1442a4f0cc98aed19822e0e26fcc3adf0787`, tree `e587e5472e4f3cba0b66ab15a41239e869733a03`, build `c62a6d928cd4af49026791fb`, deployed Dec. 24 23:10 UTC, database 134/134 on [public](https://operatoros.net/readyz) and [app](https://app.operatoros.net/readyz) hosts. Ten public entry points passed; live signed workflows/provider acceptance not proven. |
+| Dec. 24 paid publish | [14/14 code-only v134 gate](https://github.com/shotgunsensei/OperatorOS/actions/runs/51605276931); one publish attempted 23:00 UTC, succeeded. Dec. 24 daily slot spent. |
+| Held cumulative next release | [#794](https://github.com/shotgunsensei/OperatorOS/pull/794), exact merge `ecc3cc1b9fd75e7d26352dde56061f7948682772`, tree `781631aa1b1ceea4a01c174c62f4822f91929f05`, [14/14 pass](https://github.com/shotgunsensei/OperatorOS/actions/runs/51696486553), durable `stage/operatoros-held-794-dec24-v137`. Disposable DB v137, no production schema approval. |
+| Compatible fallback candidate | Actual FT-11 kitchen recovery from [focused v134 proof](https://github.com/shotgunsensei/OperatorOS/actions/runs/51708133043), exact topic `995eab4d9691f36bf33a05871978b54b65e0c0c3`. Product and test files only on exact live baseline; no schema or production flag/config changes. Combined qualification pending. FT-14 private customer pickup status remains held with the cumulative release. |
+| Rollback | `stage/operatoros-release-789-dec24-v134` matches live. Prior `rollback/operatoros-pr772-live-2026-12-23-v134` remains preserved. |
+| Next decision | Dec. 25 default 4:30 p.m. Eastern or the first eligible later tick; confirm exact staged identity and complete attempt history. No repeat publish, no unapproved production migration. |
 
-Update this table at a verified release or acceptance change, not every tick.
-Historical checkpoints are evidence, not active instructions. Keep exact run
-and artifact provenance, and distinguish qualified draft, staged, live and
-commercially accepted. Do not launch a duplicate gate just for documentation.
+Keep historical checkpoints as evidence rather than active instructions. Do not run a duplicate gate only for documentation.
 
 ## Active work
 
-- **CallCommand:** the owner reported that number search and verification did
-  not work in production. The suspended-account configuration was corrected
-  in the development workspace; the actual active Twilio account and
-  read-only 910-area inventory returned HTTP 200 (five available numbers).
-  The approved Verify service also returned HTTP 200. Existing configured
-  CallCommand and OutCall numbers are not owned by the active account.
-  Reconcile separate owned numbers and production deployment settings before
-  authorized end-to-end signed-in tests. No purchased number, verification
-  send, live call or production provider behavior is proven by these checks.
-- **Six industry apps:** use the [108-item ledger](INDUSTRY_COMPETITOR_ACCEPTANCE.md)
-  as scope. Prioritize end-to-end staff workflows, not new menu options. CH-16,
-  CH-17, PW-08 and HOA-19 need explicit role-bound custody/retention, giving,
-  file custody and bookkeeper-close acceptance respectively; pilots and
-  held DB v136 work are not production acceptance. Reuse isolated proofs and
-  do not undo newer integrated changes while recovering old local work.
-- **Delivery:** work on outcome-sized branches with focused tests. The
-  previous #781 run exposed an actual gateway ECONNRESET and fixture rate
-  limits; #782 corrects gateway connection isolation and ordinary fixture
-  addressing without weakening the production limiter. Run every required
-  lane for a green candidate, but stop at known failure rather than burning
-  time on retry-only passes or later visual/native tests. Do not weaken
-  mandatory checks or branch protections; distinguish scope from readiness.
+- **Database:** v135–137 remains separately held, with no approved production apply or restore rehearsal. Code-only v134 keeps the managed-migration opt-out unchanged.
+- **CallCommand / OutCall:** read-only active workspace CallCommand connector returned credential rejection; existing OutCall Verify ownership was confirmed but sender format/ownership and distinct numbers are not proven. Reconnect existing active credentials and verify distinct owned senders before approved carrier tests. Resend domain is verified in workspace; real inbox delivery is not established.
+- **Stripe / TorqueShed:** existing account, prices, webhook and exact credit catalog pin require reconciliation before commercial activation; no new subscription/number purchase or spending assumed. FieldNode hub information works, dedicated host returns 404 pending verified public attachment and TLS authority/upstream.
+- **Six industry apps:** use the [108-item ledger](INDUSTRY_COMPETITOR_ACCEPTANCE.md). Hold separate provider, legal/financial/retention and physical-device gates; do not copy later-schema features blindly onto v134. Preserve signed #794 separately and never describe a pilot as a live commercial workflow.
+- **Delivery:** exact independent module proof, sync, and one combined release gate on a frozen candidate. Preserve existing tests, tenant authority and verified evidence. Stop at concrete blockers, not duplicate microfeatures. No production activation or second paid publish.
 
 ## Publish one frozen daily test candidate
 
