@@ -555,7 +555,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
       </div>}
       {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
         {canManage&&history&&<ConstructionHomeownerScheduleStage key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
-          projectVersion={selected.version} canWrite={canWrite} milestones={history.milestones}/>}
+          projectVersion={selected.version} canWrite={canWrite} milestones={history.milestones} openNative={()=>{setTab('estimates');void reload();}}/>}
         {canManage&&<ConstructionCloseoutReadiness key={'readiness:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} projectVersion={selected.version}
           canWrite={canWrite} recordsRevision={records.map(r=>r.id+':'+r.version).join(',')}
           open={issue=>{setTab(issue.kind==='closeout'?'closeout':issue.kind==='crew_milestone'?'crew':'field');
