@@ -73,6 +73,8 @@ assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
 delete browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
 delete browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF;
 delete browserEnv.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED;
+// Never inherit the separate resident disposition pilot switch.
+delete browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED;
 // Never inherit private pilot enablement or tenant identifiers. New pilot
 // tenants are allocated only inside the corresponding guarded disposable
 // native group after exact database identity has been checked.
@@ -94,6 +96,11 @@ if (nativeProof) {
   for (const pilot of nativeProof.pilots ?? []) {
     browserEnv[pilot.enabled] = '1';
     browserEnv[pilot.tenant] = randomUUID();
+  }
+  // The exact guarded resident tenant is already allocated; enable the
+  // status/correction subpath only in this disposable native proof group.
+  if (nativeProof.id === 'private-resident-volunteer') {
+    browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED = '1';
   }
 }
 

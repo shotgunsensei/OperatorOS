@@ -39,12 +39,12 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'pet-care-sealed-restart', file: 'pet-care-recovery-exact-host.spec.ts', title: 'Pet care exact-host reloads only three sealed choices and completes only after fresh signed confirmation' }),
   Object.freeze({ id: 'pet-booked-handoff-recovery', file: 'pet-booked-handoff-exact-host.spec.ts', title: 'Pet booked handoff exact-host recovers one committed acknowledgement after the reply is lost' }),
   Object.freeze({ id: 'consignment-private-portal', file: 'consignor-portal-exact-host.spec.ts', title: 'Consignment manager releases only one exact verified archive and current stock to a signed consignor viewer' }),
-  Object.freeze({ id: 'permit-private-homeowner', file: 'permit-homeowner-schedule-exact-host.spec.ts', title: 'Signed homeowner submits and tracks exact reviewed change requests, manager decides independently, and stale or revoked scope denies access' }),
+  Object.freeze({ id: 'permit-private-homeowner', file: 'permit-homeowner-schedule-exact-host.spec.ts', title: 'Signed homeowner request becomes an exact independently reviewed native draft only after accepted-estimate handoff' }),
   Object.freeze({ id: 'hoa-resident-arc-intake', file: 'hoa-resident-arc-intake-exact-host.spec.ts', title: 'Signed resident request: current-unit intake, exact manager forwarding and revocation without approval or duplicate writes' }),
   Object.freeze({ id: 'church-adult-interest', file: 'church-volunteer-interest-exact-host.spec.ts', title: 'Adult Church interest follows exact signed consent to a coordinator-linked roster review without granting work' }),
   Object.freeze({ id: 'pet-owner-practice-progress', file: 'pet-owner-practice-progress-exact-host.spec.ts', title: 'Pet household independently receives and acknowledges approved practice and witnessed progress by exact purpose' }),
   Object.freeze({ id: 'pet-owner-waiver', file: 'pet-owner-waiver-exact-host.spec.ts', title: 'Pet household reads only the exact separately granted multi-pet waiver without signature or clearance' }),
-  Object.freeze({ id: 'pet-owner-new-visit-request', file: 'pet-new-visit-request-exact-host.spec.ts', title: 'Pet household new visit request is received and reviewed into a native draft without booking or billing' }),
+  Object.freeze({ id: 'pet-owner-new-visit-request', file: 'pet-new-visit-request-exact-host.spec.ts', title: 'Pet household new request is manually booked with an exact recoverable disposition without billing' }),
 ]);
 
 const regexEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -82,9 +82,9 @@ export const industryNativeProofGroups = Object.freeze([
     'pet-care-sealed-restart', 'pet-booked-handoff-recovery',
   ]) }),
   // New private workflows are qualified on exact isolated per-group tenants.
-  Object.freeze({ id: 'private-customer-portals', authentications: 6, ids: Object.freeze(['consignment-private-portal', 'permit-private-homeowner']),
+  Object.freeze({ id: 'private-customer-portals', authentications: 7, ids: Object.freeze(['consignment-private-portal', 'permit-private-homeowner']),
     pilots: Object.freeze([Object.freeze({ enabled: 'OPERATOROS_CONSIGNOR_PORTAL_ENABLED', tenant: 'OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID' }), Object.freeze({ enabled: 'OPERATOROS_PW_HOMEOWNER_PORTAL_ENABLED', tenant: 'OPERATOROS_PW_HOMEOWNER_PORTAL_PILOT_TENANT_ID' })]) }),
-  Object.freeze({ id: 'private-resident-volunteer', authentications: 6, ids: Object.freeze(['hoa-resident-arc-intake', 'church-adult-interest']),
+  Object.freeze({ id: 'private-resident-volunteer', authentications: 7, ids: Object.freeze(['hoa-resident-arc-intake', 'church-adult-interest']),
     pilots: Object.freeze([Object.freeze({ enabled: 'OPERATOROS_HOA_ARC_RESIDENT_INTAKE_ENABLED', tenant: 'OPERATOROS_HOA_ARC_RESIDENT_INTAKE_PILOT_TENANT_ID' }), Object.freeze({ enabled: 'OPERATOROS_CH_VOLUNTEER_INTEREST_ENABLED', tenant: 'OPERATOROS_CH_VOLUNTEER_INTEREST_PILOT_TENANT_ID' })]) }),
   Object.freeze({ id: 'private-pet-household', authentications: 7, ids: Object.freeze(['pet-owner-practice-progress', 'pet-owner-waiver']),
     pilots: Object.freeze([Object.freeze({ enabled: 'OPERATOROS_PET_OWNER_REPORT_PORTAL_ENABLED', tenant: 'OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID' }), Object.freeze({ enabled: 'OPERATOROS_PET_OWNER_WAIVER_PORTAL_ENABLED', tenant: 'OPERATOROS_PET_OWNER_WAIVER_PILOT_TENANT_ID' })]) }),
