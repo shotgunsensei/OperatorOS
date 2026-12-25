@@ -10,7 +10,7 @@ import {exactRecipient,verifyCurrentManager,Refusal} from './pet-owner-report-ro
 
 const slug='pet-service-manager';
 const grantKind='industry_v1:private_owner_new_visit_grant',requestKind='industry_v1:private_owner_new_visit_request',
- reviewKind='industry_v1:private_owner_new_visit_draft_review';
+ reviewKind='industry_v1:private_owner_new_visit_draft_review',bookingKind='industry_v1:private_owner_new_visit_booking_receipt';
 const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const wireVersion=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version);
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s);
@@ -30,6 +30,9 @@ const grantSchema=pair.extend({membershipId:id,accessId:id,sourceDigest:digest,i
 const requestSchema=preference.extend({grantId:id,recipientId:id,membershipId:id,sourceDigest:digest,requestDigest:digest,recordedAt:iso}).strict();
 const reviewSchema=z.object({grantId:id,requestId:id,requestDigest:digest,recordedAt:iso}).strict();
 const draftQuery=z.object({grantId:id,requestId:id,requestDigest:digest,reviewId:id}).strict();
+const bookingProof=draftQuery.extend({commandDigest:digest}).strict();
+const bookingCommand=draftQuery.extend({commandNonce:id,confirmed:z.literal(true),title:z.string().trim().min(2).max(160),data:z.object({petId:id, serviceType:service,packageId:z.null().optional(),date,startTime:time,duration:z.number().int().min(5).max(480),staff:z.string().min(1).max(100),location:z.string().min(1).max(140),instruction:z.string().max(600),followUp:z.literal(''),workerQualificationId:id.optional(),roomId:id.optional()}).strict()}).strict();
+const bookingReceipt=draftQuery.extend({visitId:id,commandDigest:digest,duration:z.number().int().min(5).max(480),recordedAt:iso}).strict();
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const day=86_400_000,grantLife=7*day;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -116,11 +119,34 @@ async function getReview(tx:Tx,tenant:string,grantId:string,req:{row:Item;data:R
    d.data.recordedAt<req.data.recordedAt||d.data.recordedAt>=g.expiresAt)throw conflict();
  return {id:r.id,recordedAt:d.data.recordedAt};
 }
+async function linkedBooking(tx:Tx,tenant:string,g:Grant,row:Item,req:{row:Item;data:RequestData},review:{id:string;recordedAt:string}){
+ const found=await tx.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.moduleSlug,slug),eq(items.itemType,bookingKind),
+   sql`${items.data}->>'requestId'=${req.row.id}`)).limit(2);
+ if(!found.length)return null;
+ const [receipt]=found,d=bookingReceipt.safeParse(receipt.data);
+ if(found.length!==1||receipt.deletedAt||receipt.status!=='recorded'||receipt.version!==1||receipt.createdByUserId===g.recipientId||!d.success||
+   d.data.grantId!==row.id||d.data.requestId!==req.row.id||d.data.requestDigest!==req.data.requestDigest||d.data.reviewId!==review.id||
+   d.data.recordedAt<review.recordedAt||d.data.recordedAt>=g.expiresAt)throw conflict();
+ const [visit]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:service_booking'),eq(items.id,d.data.visitId))).limit(1).for('share');
+ const exact=!!visit&&visit.data.petId===g.petId&&visit.data.serviceType===req.data.serviceType&&visit.data.date===req.data.preferredDate&&
+   visit.data.startTime===req.data.preferredTime&&visit.data.duration===d.data.duration;
+ const state=exact&&visit.status==='booked'?'booked_as_requested':exact&&visit.status==='cancelled'?'cancelled':'booking_changed';
+ return {receipt,d:d.data,view:{id:receipt.id,recordedAt:d.data.recordedAt,duration:d.data.duration,state}};
+}
+async function exactReviewed(tx:Tx,tenant:string,input:z.infer<typeof draftQuery>){
+ const [row]=await tx.select().from(items).where(and(scope(tenant,grantKind),eq(items.id,input.grantId),eq(items.status,'active'))).limit(1);
+ if(!row)throw missing();
+ const {g}=await currentGrant(tx,tenant,row);
+ const req=await getRequest(tx,tenant,row,g);
+ if(!req||req.row.id!==input.requestId||req.data.requestDigest!==input.requestDigest)throw conflict();
+ const review=await getReview(tx,tenant,row.id,req,g);if(!review||review.id!==input.reviewId)throw conflict();
+ return {row,g,req,review};
+}
 async function requestView(tx:Tx,tenant:string,row:Item,g:Grant){
  const req=await getRequest(tx,tenant,row,g);if(!req)return null;
  const review=await getReview(tx,tenant,row.id,req,g);
  return {id:req.row.id,digest:req.data.requestDigest,serviceType:req.data.serviceType,preferredDate:req.data.preferredDate,preferredTime:req.data.preferredTime,
-  recordedAt:req.data.recordedAt,state:review?'reviewed_for_draft':'pending',review};
+  recordedAt:req.data.recordedAt,state:review?'reviewed_for_draft':'pending',review,booking:review?(await linkedBooking(tx,tenant,g,row,req,review))?.view??null:null};
 }
 const grantInfo=(row:Item,g:Grant)=>({id:row.id,version:row.version,expiresAt:g.expiresAt});
 function dateWithinWindow(d:string,ms:number){
@@ -130,7 +156,8 @@ function dateWithinWindow(d:string,ms:number){
  const offset=Date.parse(d+'T00:00:00Z')-base;return offset>=-day&&offset<=60*day;
 }
 export function registerPetNewVisitRequest(app:FastifyInstance,path:string,managerGuards:preHandlerHookHandler[],
- canManage:(request:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
+ canManage:(request:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>,
+ bookNative:(tx:Tx,tenantId:string,actorId:string,title:string,data:z.infer<typeof bookingCommand>['data'])=>Promise<Item>){
  const enabled=process.env.OPERATOROS_PET_NEW_VISIT_ENABLED==='1'&&id.safeParse(process.env.OPERATOROS_PET_NEW_VISIT_PILOT_TENANT_ID).success;
  const noCache=async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
  const manager={onRequest:noCache,preHandler:managerGuards,bodyLimit:4096};
@@ -195,14 +222,50 @@ export function registerPetNewVisitRequest(app:FastifyInstance,path:string,manag
    const actor=managerActor(request),input=draftQuery.parse(request.query);
    return await db.transaction(async tx=>{
     await lock(tx,actor.tenantId);await verifyCurrentManager(tx,actor.tenantId,actor.userId);
-    const [row]=await tx.select().from(items).where(and(scope(actor.tenantId,grantKind),eq(items.id,input.grantId),eq(items.status,'active'))).limit(1);
-    if(!row)throw missing();const {g}=await currentGrant(tx,actor.tenantId,row);
-    const req=await getRequest(tx,actor.tenantId,row,g);if(!req||req.row.id!==input.requestId||req.data.requestDigest!==input.requestDigest)throw conflict();
-    const review=await getReview(tx,actor.tenantId,row.id,req,g);
-    if(!review||review.id!==input.reviewId||!dateWithinWindow(req.data.preferredDate,await now(tx)))throw conflict();
+    const {row,g,req,review}=await exactReviewed(tx,actor.tenantId,input);
+    if(!dateWithinWindow(req.data.preferredDate,await now(tx))||await linkedBooking(tx,actor.tenantId,g,row,req,review))throw conflict();
     return {tenantId:actor.tenantId,grantId:row.id,requestId:req.row.id,requestDigest:req.data.requestDigest,reviewId:review.id,
      householdId:g.householdId,householdVersion:g.householdVersion,petId:g.petId,petVersion:g.petVersion,
      serviceType:req.data.serviceType,preferredDate:req.data.preferredDate,preferredTime:req.data.preferredTime,state:'reviewed_for_draft'};
+   });
+  }catch(e){return failure(reply,request,e);}
+ });
+ app.get(path+'/admin/book-receipt',manager,async(request,reply)=>{
+  try{
+   const actor=managerActor(request),input=bookingProof.parse(request.query);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);await verifyCurrentManager(tx,actor.tenantId,actor.userId);
+    const {row,g,req,review}=await exactReviewed(tx,actor.tenantId,input);
+    const existing=await linkedBooking(tx,actor.tenantId,g,row,req,review);
+    if(existing&&(existing.receipt.createdByUserId!==actor.userId||existing.d.commandDigest!==input.commandDigest))throw conflict();
+    return {tenantId:actor.tenantId,...input,booking:existing?.view??null};
+   });
+  }catch(e){return failure(reply,request,e);}
+ });
+ app.post(path+'/admin/book',manager,async(request,reply)=>{
+  try{
+   const actor=managerActor(request),input=bookingCommand.parse(request.body);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);await verifyCurrentManager(tx,actor.tenantId,actor.userId);
+    const {row,g,req,review}=await exactReviewed(tx,actor.tenantId,input);
+    if(input.data.petId!==g.petId||input.data.serviceType!==req.data.serviceType||input.data.date!==req.data.preferredDate||
+       input.data.startTime!==req.data.preferredTime)throw conflict();
+    const commandDigest=hash([input.commandNonce,input.title,Object.entries(input.data).sort(([a],[b])=>a<b?-1:a>b?1:0)]);
+    const existing=await linkedBooking(tx,actor.tenantId,g,row,req,review);
+    if(existing){
+     if(existing.receipt.createdByUserId!==actor.userId||existing.d.commandDigest!==commandDigest)throw conflict();
+     return {booking:existing.view};
+    }
+    const ms=await now(tx);
+    if(ms>=Date.parse(g.expiresAt)||!dateWithinWindow(req.data.preferredDate,ms))throw conflict();
+    // All ordinary booking validation and activity insertion run inside this
+    // same transaction and lock. No package allocation, payment or message.
+    const visit=await bookNative(tx,actor.tenantId,actor.userId,input.title,input.data);
+    const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:bookingKind,
+     title:'Private new visit booking receipt',status:'recorded',createdByUserId:actor.userId,
+     data:{grantId:row.id,requestId:req.row.id,requestDigest:req.data.requestDigest,reviewId:review.id,visitId:visit.id,
+       commandDigest,duration:input.data.duration,recordedAt:new Date(ms).toISOString()}}).returning({id:items.id});
+    return {booking:{id:receipt.id,recordedAt:new Date(ms).toISOString(),duration:input.data.duration,state:'booked_as_requested'}};
    });
   }catch(e){return failure(reply,request,e);}
  });
