@@ -10,8 +10,8 @@ type DocSource={id:string;kind:string;sourceVersion:number;sha256:string};
 type Candidate={id:string;digest:string;entries:DocSource[]};
 type DocDisplay={label:string;availability:'reference_only'};
 type Report={current:{id:string;display:Display[];stagedAt:string;documents?:DocDisplay[]}|null;history:{id:string}[];status:string;documentCandidates?:Candidate|null};
-export function ConstructionHomeownerScheduleStage({tenantId,projectId,projectVersion,canWrite,milestones}:{
-  tenantId:string;projectId:string;projectVersion:number;canWrite:boolean;milestones:Milestone[];
+export function ConstructionHomeownerScheduleStage({tenantId,projectId,projectVersion,canWrite,milestones,openNative}:{
+  tenantId:string;projectId:string;projectVersion:number;canWrite:boolean;milestones:Milestone[];openNative?:()=>void;
 }){
   const [open,setOpen]=useState(false),[report,setReport]=useState<Report>(),[selected,setSelected]=useState<string[]>([]);
   const [selectedDocs,setSelectedDocs]=useState<string[]>([]);
@@ -99,6 +99,6 @@ export function ConstructionHomeownerScheduleStage({tenantId,projectId,projectVe
       <button type="submit" style={buttonStyles.primary} disabled={saving||!selected.length}>Stage internal preview</button>
     </form>}
     {open&&canWrite&&<HomeownerScheduleRelease tenantId={tenantId} projectId={projectId} revision={projectVersion+':'+revision+':'+(report?.history[0]?.id??'')}
-      ready={!!report&&!saving}/>}
+      ready={!!report&&!saving} openNative={openNative}/>}
   </details>;
 }

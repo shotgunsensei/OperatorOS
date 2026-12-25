@@ -1,13 +1,13 @@
 # OperatorOS active release brief
 
-## Current checkpoint: Dec. 24, 2026, 7:00 p.m. Eastern
+## Current checkpoint: Dec. 24, 2026, 7:30 p.m. Eastern
 
 | State | Evidence |
 | --- | --- |
 | Last verified live | [#789](https://github.com/shotgunsensei/OperatorOS/pull/789) signed merge `f2ba1442a4f0cc98aed19822e0e26fcc3adf0787`, tree `e587e5472e4f3cba0b66ab15a41239e869733a03`, build `c62a6d928cd4af49026791fb`, deployment Dec. 24 23:10 UTC, database v134/134 on [public](https://operatoros.net/readyz) and [app](https://app.operatoros.net/readyz) hosts. Ten public entry points passed; signed-in production and provider acceptance not yet established. |
 | Dec. 24 testing increment | [14/14 run](https://github.com/shotgunsensei/OperatorOS/actions/runs/51605276931), exact code-only v134; Replit managed database migrations disabled. Single publish invocation 23:00 UTC succeeded. Daily slot spent; no retry, preview or second publish today. |
 | Held next release | [#793](https://github.com/shotgunsensei/OperatorOS/pull/793), signed merge `d815dfdaca6d98e8ee36baad459111975ad12a75`, tree `443c9c44a16c59aa68be52dc3ec354e2bc0b32f2`, [14/14 integrated qualification](https://github.com/shotgunsensei/OperatorOS/actions/runs/51651258448), disposable v137 only. No production DB migration authorization. |
-| New focused work | Pet manual request-to-native-booking handoff `aee4485c491ad32875c5b95c4d5fb80ad3f198e0`, [corrected signed focused proof](https://github.com/shotgunsensei/OperatorOS/actions/runs/51689705742). This continuation includes only its verified product/test files, pending the combined release gate; no new schema, provider or production changes. |
+| New focused work | Pet manual request-to-native-booking `aee4485c491ad32875c5b95c4d5fb80ad3f198e0`, [signed proof](https://github.com/shotgunsensei/OperatorOS/actions/runs/51689705742); Permit homeowner-to-native change-order draft `4a6a97ec06f81028ae88702d735c5fa68fb9f835`, [signed proof](https://github.com/shotgunsensei/OperatorOS/actions/runs/51693056401); HOA resident disposition/correction `d44cee4e5568168d106ca04825f33eb640559542`, [signed proof](https://github.com/shotgunsensei/OperatorOS/actions/runs/51693146348). Only verified product/test files integrated; pending combined release gate. No new schema, provider or production changes. |
 | Rollback | `stage/operatoros-release-789-dec24-v134` matches the latest verified live tree. Earlier `rollback/operatoros-pr772-live-2026-12-23-v134` remains preserved. Verify before approved rollout; another paid publish is not automatically authorized. |
 | Next publish decision | Dec. 25 default 4:30 p.m. ET or first eligible later tick. Recheck exact staged revision, current approved DB plan, rollback and complete same-day attempts. No production DB migration approval for v135–137. |
 
