@@ -1368,9 +1368,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     const activeQueue=staffPage.getByRole('region',{name:'Cold prep queue'});
     const ticket=activeQueue.getByRole('article').filter({hasText:'Iced tea'});
     const queued=await ticket.locator('time').first().getAttribute('datetime');
-    const writes:unknown[]=[];
+    type PrepCommand={action:'ready'|'recall';revision:number;commandId:string;expectedActorId:string};
+    const writes:PrepCommand[]=[];
+    const actionPaths:string[]=[];
     const actionPattern=/\/register\/stations\/[^/]+\/kitchen\/cold\/tickets\/[^/]+\/[^/]+\/action$/;
     await staffContext.route(actionPattern,async route=>{
+      expect(route.request().method()).toBe('PUT');
+      actionPaths.push(new URL(route.request().url()).pathname);
       writes.push(route.request().postDataJSON());
       if(writes.length===1){
         // Playwright replays this request in Node, which does not inherit
@@ -1403,7 +1407,19 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     expect(writes).toHaveLength(0);
     await ticket.getByRole('button',{name:'Mark ready'}).click();
     await expect(activeQueue.getByRole('alert').filter({hasText:'Check the saved action before retrying the original action'})).toBeVisible();
+    expect(writes).toHaveLength(1);
+    const original=writes[0];
+    expect(original).toMatchObject({action:'ready',revision:0});
+    const receiptPath=actionPaths[0]+'-receipt';
+    const [drawerId,orderId]=actionPaths[0].split('/').slice(-3,-1);
+    const confirmed=staffPage.waitForResponse(res=>res.request().method()==='GET'&&new URL(res.url()).pathname===receiptPath);
     await activeQueue.getByRole('button',{name:'Check saved ticket action'}).click();
+    const saved=await confirmed;
+    expect(saved.status()).toBe(200);
+    expect(Object.fromEntries(new URL(saved.url()).searchParams)).toEqual({
+      action:original.action,revision:String(original.revision),commandId:original.commandId,expectedActorId:original.expectedActorId});
+    expect(await saved.json()).toMatchObject({state:'recorded',stationId,lane:'cold',drawerId,orderId,
+      actorId:original.expectedActorId,action:'ready',commandId:original.commandId,revision:1});
     await expect(activeQueue.getByText('Ticket marked ready.')).toBeVisible();
     expect(writes).toHaveLength(1);
     await expect(ticket).toHaveCount(0);
@@ -1418,6 +1434,9 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await expect(ticket).toHaveCount(1);
     await expect(ticket.locator('time').first()).toHaveAttribute('datetime',queued!);
     expect(writes).toHaveLength(2);
+    expect(writes[1]).toMatchObject({action:'recall',revision:1,expectedActorId:original.expectedActorId});
+    expect(writes[1].commandId).not.toBe(original.commandId);
+    expect(actionPaths).toEqual([actionPaths[0],actionPaths[0]]);
     expect(await staffPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     await editorForm.getByLabel('Assigned prep staff').selectOption('');
     await editorForm.getByRole('button',{name:'Save assignment'}).click();
@@ -1428,7 +1447,19 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     expect((await denied).status()).toBe(404);
     await expect(activeQueue.getByRole('heading',{name:/^Ticket /})).toHaveCount(0);
     await expect(staffPage.getByText('Iced tea',{exact:false})).toHaveCount(0);
-    expect(writes).toHaveLength(3);
+    // Read-only receipt recovery did not replay the ready PUT, and removal of
+    // the worker's assignment did not mutate the ticket. Confirm exact audit.
+    expect(writes).toHaveLength(2);
+    const proof=new Client({connectionString:database.url});
+    await proof.connect();
+    try{
+      const staff=await proof.query<{id:string}>('SELECT id FROM users WHERE email=$1',[staffEmail]);
+      expect(staff.rows).toEqual([{id:original.expectedActorId}]);
+      const actions=await proof.query('SELECT action,revision,actor_id,command_id FROM food_register_kitchen_actions WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane=$4 ORDER BY revision',[actor.tenant_id,drawerId,orderId,'cold']);
+      expect(actions.rows).toEqual(writes.map(command=>({action:command.action,revision:command.revision+1,actor_id:original.expectedActorId,command_id:command.commandId})));
+      const current=await proof.query('SELECT revision,ready_at FROM food_register_kitchen_tickets WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane=$4',[actor.tenant_id,drawerId,orderId,'cold']);
+      expect(current.rows).toEqual([{revision:2,ready_at:null}]);
+    }finally{await proof.end();}
   }finally{await staffContext.close();}
   if(pilotTenant) await test.step('signed pilot cash survives a lost response through the compiled same-origin gateway',async()=>{
     const drawer=randomUUID();
