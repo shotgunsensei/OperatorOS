@@ -76,6 +76,16 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
   </section>;
 }
 
+function PickupWindow({window}:{window:NonNullable<FoodKitchenTicket['pickupWindow']>}){
+  if(window.state==='unassigned')return <p style={{margin:0}}>Pickup slot released; no assigned window.</p>;
+  if(window.state==='review_required'||!('start' in window))return <p style={{margin:0}}>Pickup window needs manager verification.</p>;
+  return <div style={{display:'grid',gap:4,minWidth:0,overflowWrap:'anywhere',borderInlineStart:'3px solid '+semantic.accent,paddingInlineStart:8}}>
+    <strong>{window.state==='historical'?'Previously recorded pickup window — manager review needed.':'Recorded pickup window'}</strong>
+    <span>{window.date} · <time dateTime={window.start}>{window.localStart}</time>–<time dateTime={window.end}>{window.localEnd}</time> · {window.timezone}</span>
+    <small>Original internal allocation only; not a new booking or customer confirmation.</small>
+  </div>;
+}
+
 function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryChange,onActionBusy}:{tenant:string;active:FoodKitchenLane;canManage:boolean;
   initialMarker:KitchenActionMarker|null;storageBlocked:boolean;onRecoveryChange:(value:KitchenActionRecovery)=>void;onActionBusy:(busy:boolean)=>void}) {
   const [state,setState]=useState<FoodKitchenState>('active');
@@ -367,6 +377,7 @@ function Queue({tenant,active,canManage,initialMarker,storageBlocked,onRecoveryC
       {state==='active'&&currentView&&queueClock!==null&&<small>{prepWaitMinutes(ticket.queuedAt,queueClock)===null?'Waiting time unavailable':prepWaitMinutes(ticket.queuedAt,queueClock)+' min waiting'}</small>}
       <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
       {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}
+      {currentView&&ticket.pickupWindow&&<PickupWindow window={ticket.pickupWindow}/>}
       <ul style={{margin:0,paddingInlineStart:20}}>{ticket.lines.map((line,index)=><li key={index} style={{overflowWrap:'anywhere',marginBlockEnd:8}}>
         <strong>{line.quantity} × {line.name}</strong> · {line.variantName}
         {currentView&&!search&&matchesPrepLine(line,itemTerms)&&<small style={{display:'block',fontWeight:600,

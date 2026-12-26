@@ -3469,7 +3469,9 @@ export type FoodKitchenExpediteInput={action:FoodKitchenExpediteAction;ticketRev
 export type FoodKitchenExpediteEvent={revision:number;ticketRevision:number;action:FoodKitchenExpediteAction;actorId:string|null;reason:string;actedAt:string};
 export type FoodKitchenExpedite={eligible:boolean;canApprove:boolean;revision:number;ticketRevision:number;
   current:FoodKitchenExpediteEvent|null;audit:FoodKitchenExpediteEvent[]};
-export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;expedited?:true;lines:{
+export type FoodKitchenPickupWindow={state:'recorded'|'historical';start:string;end:string;date:string;timezone:string;localStart:string;localEnd:string}|
+  {state:'unassigned'|'review_required'};
+export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;expedited?:true;pickupWindow?:FoodKitchenPickupWindow;lines:{
   name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[];
 }[]};
 const kitchenPath=(station:string,lane:FoodRegisterPrepLane)=>'/stations/'+encodeURIComponent(station)+'/kitchen/'+lane;
