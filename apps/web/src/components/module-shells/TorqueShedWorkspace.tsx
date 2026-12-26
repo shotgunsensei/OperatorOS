@@ -1,5 +1,6 @@
 'use client';
 
+import TorqueShedCreditReadinessNotice from './TorqueShedCreditReadinessNotice';
 import CoreSuiteSection from './CoreSuiteSection';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -525,7 +526,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       {route.area === 'live' && <TorqueShedLiveBayPanel vehicles={vehicles} builds={builds} diagnostics={diagnostics} initialBayId={route.recordId} canWrite={canWriteModule} />}
       {route.kind === 'profile' && <TorqueProfilePanel key={profileScope ?? 'unavailable'} preferenceScope={profileScope} email={user?.email ?? 'Signed-in OperatorOS user'} organization={activeTenant?.name ?? 'Current organization'} garageHref={hrefFor('/garage')} journalHref={hrefFor('/journal')} />}
       {route.area === 'tools' && route.kind !== 'profile' && <TorqueShedUtilityPanel diagnostics={diagnostics} routeKind={route.kind as 'activity' | 'search' | 'exports' | 'settings'} canWrite={canWriteModule} />}
-      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} />}
+      {route.area === 'credits' && <TorqueCreditsPanel key={creditScope} creditScope={creditScope} diagnostics={diagnosticsScope === creditScope ? diagnostics : []} canWrite={canWriteModule} platformAdmin={platformAdmin} />}
 
       {route.area === 'dashboard' && (
         <section data-testid="torqueshed-dashboard" style={{ display: 'grid', gap: space.lg }}>
@@ -1373,7 +1374,7 @@ function TorqueCreditBalanceChip({ href }: { href: string }) {
   );
 }
 
-function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean; creditScope:string }) {
+function TorqueCreditsPanel({ diagnostics, canWrite, creditScope, platformAdmin }: { diagnostics: TorqueShedDiagnostic[]; canWrite: boolean; creditScope:string; platformAdmin:boolean }) {
   const searchParams = useSearchParams();
   const requestedDiagnostic = searchParams.get('diagnostic') ?? '';
   const requestedPurchase = searchParams.get('purchase') ?? '';
@@ -1645,13 +1646,8 @@ function TorqueCreditsPanel({ diagnostics, canWrite, creditScope }: { diagnostic
         {creditLoadFinished && !ledger && status?.purchaseReadiness.ready && <p role="status" style={{ color: semantic.accentWarning }}>
           The credit ledger could not load. Refresh credits and pricing before starting checkout.
         </p>}
-        {!status?.purchaseReadiness.ready && (
-          <div style={{ color: semantic.accentDanger, marginTop: space.md }} data-testid="torque-credit-purchase-readiness">
-            <strong>{status?.purchaseReadiness.userMessage ?? (creditLoadFinished ? 'Credit pricing and checkout are unavailable. Nothing will be charged.' : 'Credit purchase readiness is being checked. Nothing will be charged.')}</strong>
-            {status?.purchaseReadiness.administratorAction && <div style={{ color: semantic.textMuted }}>{status.purchaseReadiness.administratorAction}</div>}
-            {status?.purchaseReadiness.code && <details style={{ color: semantic.textMuted, marginTop: 6 }}><summary>Technical details</summary><code>{status.purchaseReadiness.code}</code></details>}
-          </div>
-        )}
+        {!status?.purchaseReadiness.ready && <TorqueShedCreditReadinessNotice readiness={status?.purchaseReadiness} finished={creditLoadFinished} platformAdmin={platformAdmin} buttonStyle={button}/>}
+
       </article>
 
       <div className="ts28-grid">
