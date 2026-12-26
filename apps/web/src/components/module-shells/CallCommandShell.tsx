@@ -4,7 +4,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import React, { useCallback, useMemo } from 'react';
-import { Activity, Grid2X2, Headphones, LifeBuoy, PhoneCall, UserRound } from 'lucide-react';
+import { Activity, Grid2X2, Headphones, LifeBuoy, Sparkles, UserRound } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import { useModuleAccessLevel } from '@/components/ModuleAccessContext';
 import { ModuleApplicationShell } from '@/components/module-application-shell';
@@ -54,7 +54,7 @@ export default function CallCommandShell({ routePath }: CallCommandShellProps) {
       { label: 'Profile', href: DEFAULT_OPERATOROS_NAVIGATION_URLS.profileUrl, icon: UserRound, testId: 'callcommand-profile' },
       { label: 'Help', href: buildOperatorOSHelpUrl({ module: 'callcommand-ai', page: route.canonicalPath }), icon: LifeBuoy, testId: 'callcommand-help' },
     ]}
-    page={{ eyebrow: route.eyebrow, title: route.title, subtitle: route.subtitle, actions: route.area === 'calls' ? null : <Link className="callcommand-action" href={hrefFor('/calls')}><PhoneCall size={15}/>Review calls</Link>, detailLabel: route.recordId }}
+    page={{ eyebrow: route.eyebrow, title: route.title, subtitle: route.subtitle, actions: route.area === 'overview' || route.area === 'health' ? <Link className="callcommand-action" href={hrefFor('/setup')}><Sparkles size={18}/>Open guided setup</Link> : null, detailLabel: route.recordId }}
     state={authLoading || tenantLoading ? 'loading' : !tenantId ? 'empty' : 'ready'}
     stateMessage={!tenantId ? 'Choose an organization in My Apps before opening its call operations.' : undefined}
     pageHeaderTestId="callcommand-module-header"
@@ -73,7 +73,7 @@ const routeCss = `
   [data-testid="callcommand-module-shell"]:before { content:""; position:fixed; inset:0; pointer-events:none; z-index:-1; background:radial-gradient(circle at 12% -5%,rgba(16,185,129,.14),transparent 31rem),radial-gradient(circle at 92% 8%,rgba(45,212,191,.08),transparent 28rem); }
   .callcommand-brand { display:flex; align-items:center; gap:10px; color:#f2fbfa; text-decoration:none; }
   .callcommand-brand span { width:36px; height:36px; display:grid; place-items:center; border:1px solid #2a5957; border-radius:10px; background:#082925; color:#5eead4; }
-  .callcommand-action { display:inline-flex; align-items:center; gap:7px; border:1px solid #2a5957; border-radius:8px; background:#0b332e; color:#d1fae5; padding:9px 12px; text-decoration:none; font-weight:800; }
+  .callcommand-action { display:inline-flex; align-items:center; gap:7px; min-height:44px; border:1px solid #2a5957; border-radius:8px; background:#0b332e; color:#d1fae5; padding:9px 12px; text-decoration:none; font-weight:800; }
   .callcommand-route-state { min-height:180px; display:flex; align-items:center; justify-content:center; gap:9px; border:1px solid #2a4a50; border-radius:10px; background:#08151d; color:#a8c4c2; }
   @media(max-width:650px){.callcommand-action{width:100%;justify-content:center}}
 `;
