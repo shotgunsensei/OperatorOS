@@ -1,6 +1,7 @@
 'use client';
 
-import {useEffect,useRef,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import ChurchBlockerWork from './ChurchBlockerWork';
 import {getActiveTenantId} from '@/lib/auth';
 import type {ChurchBlockerTarget} from './ChurchReadinessQueue';
 import { downloadFieldReport, churchAfterActionHandoff } from './field-service-reports';
@@ -9,9 +10,10 @@ import type { IndustryRecord, useIndustryRecords } from './useIndustryRecords';
 type Workflow=ReturnType<typeof useIndustryRecords>;
 type Props={
   service:IndustryRecord;records:IndustryRecord[];disabled:boolean;canWrite:boolean;canManage:boolean;target?:ChurchBlockerTarget|null;
-  create:Workflow['create'];update:Workflow['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
+  reload?:()=>void;create:Workflow['create'];update:Workflow['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
 };
-export default function ChurchReadiness({service,records,disabled,canWrite,canManage,create,update,run,target}:Props) {
+export default function ChurchReadiness({service,records,disabled,canWrite,canManage,create,update,run,target,reload}:Props) {
+  const [resolvedReceipt,setResolvedReceipt]=useState<{serviceId:string;receiptId:string}|null>(null);
   const blockers=records.filter(row=>row.kind==='service_blocker'&&row.data.serviceId===service.id);
   const panel=useRef<HTMLDetailsElement>(null),destination=useRef<HTMLHeadingElement>(null);
   const focused=useRef<ChurchBlockerTarget|null>(null);
@@ -36,11 +38,13 @@ export default function ChurchReadiness({service,records,disabled,canWrite,canMa
   }
   return <details ref={panel}>
     <summary>Readiness and after-action ({blockers.filter(row=>row.status==='open').length} open blockers)</summary>
+    {resolvedReceipt?.serviceId===service.id&&<p role="status">Native blocker resolved after independent assigned-work review. Receipt {resolvedReceipt.receiptId}.</p>}
     <p>Open blockers prevent recording the service as held. A workspace manager can sign an exception instead of marking a blocker resolved.</p>
     {blockers.map(row=><article key={row.id+'-'+row.version} aria-label={row.title}>
       <h4 ref={exact&&target?.blockerId===row.id?destination:undefined} tabIndex={-1}>{row.title}</h4><p>{String(row.data.owner)} · due <time>{String(row.data.due)}</time> · {row.status==='exception'?'Manager exception signed':row.status}</p>
       <p style={{whiteSpace:'pre-wrap'}}>{String(row.data.detail)}</p>
       {row.status!=='open'&&<p style={{whiteSpace:'pre-wrap'}}><strong>Locked decision:</strong> {String(row.data.decision)}</p>}
+      {canWrite&&<ChurchBlockerWork service={service} blocker={row} canManage={canManage} disabled={disabled} onResolved={id=>{setResolvedReceipt({serviceId:service.id,receiptId:id});reload?.();}}/>}
       {canWrite&&service.status==='planned'&&row.status==='open'&&<form onSubmit={e=>{
         e.preventDefault();
         const f=new FormData(e.currentTarget);
