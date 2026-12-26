@@ -45,10 +45,76 @@ The release is idempotent and additive. Do not run imported child migrations,
 supported destructive down migration. Rollback means restore into a new
 database and switch traffic after validation.
 
-### v134 → v136 Church pilots: current candidate (December 24, 2026)
+### v134 → v137 held candidate (December 26, 2026)
 
-**Status: not authorized for production application.** The last verified production
-release is #772 on database v134. v135 adds the encrypted private-care pilot
+**Status: disposable migration proof passed; production apply and recovery are
+not authorized or proven.** Last verified live #795 is v134 (signed merge
+`8e244878dc20a8607eae76ce5e865bfdcd4d24f4`, tree
+`3a4a26aa0e6787a467a76a20b0a86e882be876ec`). The held #807 candidate is
+`7ce6862a9ff021fb3428d05c2e167070d75dd522`, tree
+`54aea8d011f93bb0b6c6d0fb2e3de6f5ad22c196`. Keep the v134-compatible
+#805 testing candidate (signed merge
+`2c327608375b9e2c9f693e8c834fedd7b7b1a45d`) separate from migration authority.
+Revalidate actual current revisions and the production database before cutover.
+
+The exact real release CLI was exercised using two freshly created synthetic
+databases on a uniquely owned loopback PostgreSQL 16.16 Windows cluster.
+Exact source checkouts were used for both revisions; the package/lockfile and
+internal package source were identical to the already installed dependency
+checkout. Node 24.19.0 was used locally. This is local disposable evidence,
+not a claim of a hosted CI run or a production restore.
+
+- The v134 and v137 plans were read without a database and compared; all 134
+  step identifiers/kinds were an exact ordered prefix (SHA-256
+  `6f2a8f7d4be3b45a710ba1dc809dfe91834d8db79f639d323e4e85df636124fb`).
+  The only appended steps were `church_private_care_pilot`,
+  `church_giving_aggregate_ledger_pilot`, and
+  `food_catering_witnessed_acceptance`, all DDL.
+- The first fixture exposed an important limitation: after an actual v134
+  apply/verify, a deliberately incomplete synthetic subscription with a null
+  tenant_id was inserted. The v137 verifier correctly rejected the unmigrated
+  database, apply/verify passed, but the pre-existing idempotent
+  `backfillPersonalTenants` step filled that subscription's tenant_id with its
+  owner's personal tenant. All other selected rows matched. This is expected
+  historical repair behavior, not new v137 DDL, and means the root apply is
+  **not guaranteed to leave every pre-existing field byte-identical**.
+  Before any authorized cutover, count eligible null tenant_id rows in the
+  existing user-owned billing, add-on subscriptions, entitlement overrides,
+  billing events, admin audit logs and other historical backfill scopes.
+  Reconcile the intended tenant ownership and permitted aggregate changes;
+  never export customer identifiers in the release ledger.
+- The second, fully populated v134-consistent fixture included 12 selected
+  authority, membership, billing, business, catering inquiry and quote rows
+  across two tenants. v134 apply/verify succeeded, new verifier rejected the old
+  schema, v137 apply/verify and reapply/reverify succeeded. Selected full-row
+  snapshots were byte-identical before/after/reapply (SHA-256
+  `3619ddb4845be6909320c189924285456cdb97264bbe04b217b5bdcc71bb5b9b`).
+  Eight new care/giving/witness tables remained empty. Creating a policy inside
+  a rolled-back transaction verified both activation and purge default false;
+  the actual candidate runtime returned no care keyring or enabled policy,
+  had no purge-worker flag, and did not mount giving routes. No admin/demo
+  credentials, external provider activation, real people or transactions.
+- Same-database rollback **verifier** evidence: exact previous v134 verifier
+  succeeded with the migrated v137 database, an additional synthetic customer
+  row accepted after upgrade was byte-identical across that verifier, and the
+  v137 verifier passed again. Post-upgrade row SHA-256
+  `12d819f22c23c84c0b0e3faabfe1a85151975acf37c9222ad4b462293dd1af21`.
+  The exact old compiled application runtime/host smoke was not rehearsed
+  against v137; the earlier v136 hosted runtime proof below does not cover
+  v137 or current production. This is not a whole-platform restore test.
+
+The production cutover checklist below remains mandatory. Provider PITR's
+confirmed seven-day retention is a recovery option, not a restore proof or
+evidence of an independently verified whole-platform archive. Obtain separate
+owner approval of the exact release/DB operation, dated recoverable backup
+and isolated recovery/rollback evidence, retain accepted writes, and hold
+the migration if actual evidence is missing. No production data was read,
+copied, applied, restored, or changed in this rehearsal.
+
+### v134 → v136 Church pilots: previous candidate (December 24, 2026)
+
+**Status: not authorized for production application.** At that rehearsal, the verified production
+release was #772 on database v134. v135 adds the encrypted private-care pilot
 and v136 adds aggregate giving; both remain disabled by default. No real keys,
 recipients, finance grants, sends, or payment activation are part of this
 migration. Verify the actual live revision and database before the change.
