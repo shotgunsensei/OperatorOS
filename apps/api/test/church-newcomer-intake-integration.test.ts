@@ -137,7 +137,9 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     check(await api(outsider,endpoint),404);
     const reviewed=check(await api(owner,coordinator),200);assert.deepEqual(reviewed.receipt,receipt);assert.equal(Object.hasOwn(reviewed,'task'),false);
     assert.equal(JSON.stringify(reviewed).includes('Original alias'),false);
-    assert.equal(JSON.stringify(await api(assignee,endpoint)).includes('Original alias'),false);
+    const ownerRead=await api(assignee,endpoint);
+    check(ownerRead,200);
+    assert.equal(ownerRead.body.includes('Original alias'),false);
     const [retained]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,protectedRow.id));
     assert.deepEqual(retained.data,{...protectedRow.data,contact:'opted-out'});
     assert.equal(retained.status,protectedRow.status);
