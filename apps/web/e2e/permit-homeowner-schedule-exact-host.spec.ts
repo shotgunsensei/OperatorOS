@@ -390,6 +390,9 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
    const native=await pg.query("SELECT id,status,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:warranty'",[tenant]);expect(native.rows).toHaveLength(1);expect(native.rows[0]).toMatchObject({status:'reported',data:{projectId:job.id}});
    await privateDesk.getByRole('button',{name:'Reload my defect reports'}).click();await expect(privateDesk.getByText('Internal callback recorded',{exact:true})).toBeVisible();
    const projection=JSON.stringify((await sameOrigin(customer,tenant,defectPath)).body);for(const secret of [native.rows[0].id,job.id,'Private staff-facing callback note','Private verified callback contact','reportDigest','callbackId','commandDigest'])expect(projection).not.toContain(secret);
+   // Deliberate queue refresh only after the exact receipt has remained visible.
+   await defectDesk.getByRole('button',{name:'Refresh callback queue'}).click();await expect(page.getByRole('heading',{name:'Review kitchen hinge',exact:true})).toBeVisible();
+   await defectDesk.getByLabel('Verified homeowner account ID').fill(homeowner.id);await defectDesk.getByRole('button',{name:'Review recipient'}).click();await expect(defectDesk.getByText('Internal callback recorded',{exact:true})).toBeVisible();
    await defectDesk.getByRole('button',{name:'Revoke defect intake'}).click();await expect(defectDesk.getByRole('status')).toHaveText('Exact action recorded and verified.');
    await privateDesk.getByRole('button',{name:'Reload my defect reports'}).click();await expect(privateDesk).toHaveCount(0);expect((await sameOrigin(customer,tenant,defectPath)).body.grants).toEqual([]);
   }

@@ -36,7 +36,7 @@ export function HomeownerDefectIntake({tenantId,projectId,canWrite,reloadNative}
    const v=await api(tenantId,path+'?recipientId='+encodeURIComponent(recipientId),ctl.signal);
    if(!current()||v.tenantId!==tenantId||v.projectId!==projectId||v.recipientId!==recipientId||!['available','released','stale'].includes(v.state)||!validReports(v.reports,true))throw Error();
    const matched=body&&check?await check(v):false;if(!current())return;viewIdentity.current=current;validUntil.current=Date.now()+60000;setData(v);
-   if(body){setMessage(matched?'Exact action recorded and verified.':'Action not confirmed. Review the current record before another action.');if(matched&&'action' in body&&body.action==='callback')reloadNative();}
+   if(body)setMessage(matched?'Exact action recorded and verified.':'Action not confirmed. Review the current record before another action.');
   }catch{if(current()){setData(null);setMessage('The action or recipient could not be verified. Review access before retrying.');}}finally{if(active.current===ctl){active.current=null;setBusy(false);}}
  }
  function release(e:FormEvent<HTMLFormElement>){e.preventDefault();if(!data?.recipient)return;const f=new FormData(e.currentTarget),r=data,who=data.recipient;
@@ -60,7 +60,7 @@ export function HomeownerDefectIntake({tenantId,projectId,canWrite,reloadNative}
    {row.status==='pending'&&<><button style={button} disabled={!canWrite||busy} onClick={()=>triage(row,'refer_for_callback')}>Refer for internal callback</button><button style={button} disabled={!canWrite||busy} onClick={()=>triage(row,'not_proceeding')}>Record not proceeding</button></>}
    {row.status==='refer_for_callback'&&<form style={{display:'grid',gap:8}} onSubmit={e=>callback(e,row)}><p>Review the homeowner summary and enter only staff-safe details for the existing callback queue.</p>
     <label>Callback title<input name="title" required minLength={2} maxLength={160} style={field}/></label><label>Reviewed contact<input name="contact" required maxLength={120} style={field}/></label><label>Internal callback note<textarea name="note" required minLength={3} maxLength={550} style={field}/></label><label>Follow-up date<input name="due" type="date" min={row.submittedAt.slice(0,10)} required style={field}/></label><label><input type="checkbox" required/> Record this exact internal callback only; no visit or coverage decision.</label><button style={button} disabled={!canWrite||busy}>Create native callback</button></form>}
-   {row.handoff&&<p>Open the callback queue below. Recording did not authorize coverage, a visit, or payment.</p>}
+   {row.handoff&&<><p>Internal callback recorded. This did not authorize coverage, a visit, or payment.</p><button type="button" style={button} disabled={busy} onClick={reloadNative}>Refresh callback queue</button></>}
   </article>)}</>}{message&&<p role="status">{message}</p>}
  </section>;
 }
