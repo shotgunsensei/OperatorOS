@@ -61,6 +61,8 @@ const orderRefusals = {
   REGISTER_DRAWER_CLOSED: [409, 'The drawer is closed.'],
   REGISTER_MENU_CHANGED: [409, 'The active menu changed. Refresh it before starting a new ticket.'],
   REGISTER_STOP_MENU_CHANGED:[409,'The reviewed stop or service window changed. Recheck it before holding a new ticket.'],
+  REGISTER_NATIVE_CAPACITY:[409,'The manager’s native POS quantity limit is reached. Remove the unavailable quantity or review other items; no ticket or cash was posted.'],
+  REGISTER_NATIVE_CAP_SCOPE:[409,'This item requires its exact reviewed stop. Recheck the reviewed stop before holding a ticket.'],
   REGISTER_ITEM_SOLD_OUT: [409, 'A menu item sold out. Remove unavailable items before holding this ticket.'],
   REGISTER_INVALID_ORDER: [400, 'Check the items, modifiers and amounts on the ticket.'],
 } as const satisfies Record<RegisterOrderError['code'], readonly [number,string]>;
@@ -113,6 +115,7 @@ function closeFailure(request: FastifyRequest, reply: FastifyReply, error: unkno
 }
 
 const offlineRefusals = {
+  REGISTER_NATIVE_CAP_ONLINE_ONLY:[409,'A native POS stock limit is active for this station. Keep using the online register.'],
   REGISTER_OFFLINE_UNAVAILABLE: [404, 'The offline register is not available on this drawer.'],
   REGISTER_OFFLINE_DEVICE_PROOF: [403, 'Return to the browser that prepared this drawer.'],
   REGISTER_OFFLINE_MENU_CHANGED: [409, 'Refresh the register menu before preparing this drawer.'],

@@ -128,6 +128,8 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
       const [eligible]=await tx.select({id:users.id}).from(users)
         .where(and(eq(users.id,c.assigneeId),eq(users.status,'active'),isNull(users.deletedAt))).limit(1);
       if(!eligible)throw blocked('Choose an active technician for the replacement.');
+    }
+    {
       const [crew]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.itemType,'construction_crew_dispatch_v1'),
         sql`${items.status} in ('scheduled','acknowledged')`,sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
         sql`(${items.data}->>'startsAt') < ${c.endsAt} AND (${items.data}->>'endsAt') > ${c.startsAt}`)).limit(1);

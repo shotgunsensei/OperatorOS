@@ -253,7 +253,7 @@ test('390px due queue jump refreshes current scoped records before showing only 
  expect(reads).toBe(3);
 });
 
-test('390px manager reviews exact due inspections and retries the same work-order batch',async({page,context})=>{
+test('390px manager reviews exact due inspections and recovers committed batch after queue changes',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
  const ids=[randomUUID(),randomUUID(),randomUUID()].sort();
  const due='2026-02-10';
@@ -266,7 +266,7 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  const receipts=ids.slice(0,2).map((planId,i)=>({planId,unitId:plans[i].unitId,workOrderId:receiptIds[i],dueOn:due,
    sourceDigest:(i===0?'a':'b').repeat(64),initialState:'reported'}));
  const writes:unknown[]=[];
- let reviews=0,shiftGate=false;
+ let reviews=0,shiftGate=false,recoveryReads=0;
  await installBundle(context,({path,method,body,headers})=>{
    expect(headers['x-tenant-id']).toBe(tenantId);
    if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans:shiftGate?plans.map(plan=>plan.id===ids[0]?{...plan,nextDue:'2026-02-11'}:plan):plans,units}};
@@ -276,6 +276,11 @@ test('390px manager reviews exact due inspections and retries the same work-orde
      const input=body as {occurrences:{planId:string;dueOn:string}[]};
      expect(input.occurrences).toEqual(ids.slice(0,2).map(planId=>({planId,dueOn:due})));
      return {status:200,body:{canCreate:true,occurrences:input.occurrences.map((row,index)=>({...row,status:'eligible',sourceDigest:(index===0?'a':'b').repeat(64)}))}};
+   }
+   if(path==='/batches/recover'){
+     expect(method).toBe('POST');recoveryReads++;
+     expect(body).toEqual(writes[0]);
+     return {status:200,body:{requestId:(body as {requestId:string}).requestId,receipts:receipts.map(r=>({...r,workState:'reported'}))}};
    }
    if(path==='/batches'){
      expect(method).toBe('PUT');writes.push(body);
@@ -348,8 +353,11 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  await desk.getByRole('button',{name:'Create 2 internal work orders'}).click();
  await expect(desk.getByRole('alert')).toContainText('result is unconfirmed');
  await expect(desk.getByRole('checkbox',{name:/Drain/})).toBeDisabled();
- await desk.getByRole('button',{name:'Retry the same work-order batch'}).click();
- await expect(desk.getByRole('status')).toContainText('2 internal work orders recorded. None assigned or dispatched.');
+ shiftGate=true;
+ await page.getByRole('button',{name:'Refresh inspection queue'}).click();
+ await expect(desk.getByText('The source selection changed.',{exact:false})).toBeVisible();
+ await desk.getByRole('button',{name:'Check exact batch receipt'}).click();
+ await expect(desk.getByRole('status')).toContainText('2 original internal work-order receipts recovered. No new orders were created by this check.');
  await expect(desk.getByRole('button',{name:'Retry the same work-order batch'})).toHaveCount(0);
  const created=desk.getByRole('region',{name:'Recorded batch work orders'});
  await expect(created).toContainText('Gate');
@@ -362,7 +370,8 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  await expect(page.getByText('Exact renewed roof work',{exact:true}).first()).toBeVisible();
  expect(reads).toEqual(ids.slice(0,2));
  expect(reviews).toBe(2);
- expect(writes).toHaveLength(2);
+ expect(writes).toHaveLength(1);
+ expect(recoveryReads).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 

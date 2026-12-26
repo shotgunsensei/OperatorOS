@@ -73,6 +73,8 @@ assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
 delete browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
 delete browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF;
 delete browserEnv.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED;
+// Never inherit native register stock-limit activation in ordinary browser runs.
+delete browserEnv.OPERATOROS_FOOD_NATIVE_POS_STOCK_LIMITS_ENABLED;
 // Never inherit the separate resident disposition pilot switch.
 delete browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED;
 delete browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_ENABLED;
@@ -100,6 +102,9 @@ if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$
   throw new Error('Native proof group requires its own fresh disposable database');
 }
 if (nativeProof) {
+  if (nativeProof.id === 'food-native-pos-cap') {
+    browserEnv.OPERATOROS_FOOD_NATIVE_POS_STOCK_LIMITS_ENABLED = '1';
+  }
   for (const pilot of nativeProof.pilots ?? []) {
     browserEnv[pilot.enabled] = '1';
     browserEnv[pilot.tenant] = randomUUID();
@@ -217,6 +222,9 @@ try {
     ];
     if (runtimeEnv.OPERATOROS_HOA_ADVISORY_POLLS_ENABLED === '1') {
       cases.push('e2e/property-advisory-poll-exact-host.spec.ts');
+    }
+    if (runtimeEnv.OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED === '1') {
+      cases.push('e2e/hoa-preventive-batch-exact-host.spec.ts');
     }
     if (runtimeEnv.OPERATOROS_HOA_GOVERNANCE_BUDGET_ENABLED === '1') {
       cases.push('e2e/hoa-governance-budget-exact-host.spec.ts');

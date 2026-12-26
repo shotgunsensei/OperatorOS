@@ -66,6 +66,50 @@ export async function listTorqueShedCatalogMappings(environment?: TorqueShedStri
   return result.rows.map((row) => camel(row as Record<string, unknown>));
 }
 
+function matchesCatalogSnapshot(mapping: TorqueShedCatalogMapping, item: TorqueShedCreditPackage, environment: TorqueShedStripeMode): boolean {
+  return mapping.environment === environment && mapping.catalogVersion === TORQUESHED_CREDIT_CATALOG_VERSION
+    && mapping.packageKey === item.key && mapping.lookupKey === item.lookupKey && mapping.units === item.units
+    && mapping.amountMinor === item.amountMinor && mapping.currency === item.currency;
+}
+
+function validatedCatalogMapping(mapping: TorqueShedCatalogMapping, item: TorqueShedCreditPackage, environment: TorqueShedStripeMode): boolean {
+  return matchesCatalogSnapshot(mapping, item, environment) && mapping.active
+    && mapping.validationStatus === 'validated' && mapping.driftCode === null;
+}
+
+/** Read-only current-catalog evidence, shared by Platform Command and purchase readiness.
+ * Historical versions may be retained for reconciliation but never shadow a current Price.
+ * A stored "validated" marker is not sufficient when its canonical snapshot has drifted.
+ */
+export function projectTorqueShedCreditCatalog(environment: TorqueShedStripeMode | null, mappings: readonly TorqueShedCatalogMapping[]) {
+  const scoped = environment ? mappings.filter(row => row.environment === environment) : [];
+  const current = scoped.filter(row => row.catalogVersion === TORQUESHED_CREDIT_CATALOG_VERSION);
+  const packages = TORQUESHED_CREDIT_CATALOG.map(item => {
+    const matches = current.filter(row => row.packageKey === item.key);
+    const row = matches.length === 1 ? matches[0] : null;
+    const historical = scoped.some(mapping => mapping.packageKey === item.key && mapping.catalogVersion !== TORQUESHED_CREDIT_CATALOG_VERSION);
+    const ready = Boolean(environment && row && validatedCatalogMapping(row, item, environment));
+    const snapshotDrift = Boolean(environment && row && !matchesCatalogSnapshot(row, item, environment));
+    const validationStatus = matches.length > 1 || snapshotDrift ? 'drift'
+      : row ? row.validationStatus : historical ? 'stale' : 'unavailable';
+    const driftCode = ready ? null : matches.length > 1 ? 'CATALOG_MAPPING_DUPLICATE'
+      : snapshotDrift ? 'CATALOG_SNAPSHOT_MISMATCH'
+      : row ? row.driftCode ?? 'CATALOG_MAPPING_UNAVAILABLE'
+      : historical ? 'CATALOG_VERSION_MISMATCH' : 'CATALOG_MAPPING_MISSING';
+    return {
+      packageKey: item.key, name: item.name, sku: item.sku, lookupKey: item.lookupKey,
+      units: item.units, amountMinor: item.amountMinor, currency: item.currency,
+      productId: row?.stripeProductId ?? null, priceId: row?.stripePriceId ?? null,
+      active: ready, validationStatus, driftCode, validatedAt: row?.validatedAt ?? null,
+    };
+  });
+  // Do not accept extra current-version rows or ambiguous mappings either.
+  const ready = environment != null && current.length === TORQUESHED_CREDIT_CATALOG.length
+    && packages.every(item => item.active && item.validationStatus === 'validated' && item.driftCode === null);
+  const catalogState = ready ? 'validated' as const : scoped.length ? 'stale' as const : 'unavailable' as const;
+  return { catalogVersion: TORQUESHED_CREDIT_CATALOG_VERSION, stripeMode: environment ?? 'disabled', ready, catalogState, packages };
+}
+
 export async function getValidatedTorqueShedPrice(input: {
   environment: TorqueShedStripeMode;
   packageKey: string;
@@ -81,8 +125,7 @@ export async function getValidatedTorqueShedPrice(input: {
   if (!row) throw Object.assign(new Error('The selected TorqueShed Price is not validated'), { code: 'TORQUE_CATALOG_UNAVAILABLE' });
   const mapping = camel(row);
   const item = torqueShedCreditPackage(input.packageKey);
-  if (mapping.lookupKey !== item.lookupKey || mapping.units !== item.units
-    || mapping.amountMinor !== item.amountMinor || mapping.currency !== item.currency) {
+  if (!validatedCatalogMapping(mapping, item, input.environment)) {
     throw Object.assign(new Error('The selected TorqueShed Price snapshot has drifted'), { code: 'TORQUE_CATALOG_UNAVAILABLE' });
   }
   return mapping;
@@ -93,18 +136,8 @@ export async function torqueShedCatalogReadiness(
 ): Promise<{ state: 'validated' | 'stale' | 'unavailable'; version: string | null; mode: TorqueShedStripeMode }> {
   try {
     const mappings = await listTorqueShedCatalogMappings(environment);
-    const expected = new Set<string>(TORQUESHED_CREDIT_CATALOG.map((item) => item.key));
-    const current = mappings.filter((row) => row.catalogVersion === TORQUESHED_CREDIT_CATALOG_VERSION);
-    const complete = current.length === expected.size && current.every((row) => {
-      const item = TORQUESHED_CREDIT_CATALOG.find((candidate) => candidate.key === row.packageKey);
-      return expected.has(row.packageKey) && item != null && row.active
-        && row.validationStatus === 'validated' && !row.driftCode
-        && row.lookupKey === item.lookupKey && row.units === item.units
-        && row.amountMinor === item.amountMinor && row.currency === item.currency;
-    });
-    if (complete) return { state: 'validated', version: TORQUESHED_CREDIT_CATALOG_VERSION, mode: environment };
-    if (mappings.length > 0) return { state: 'stale', version: TORQUESHED_CREDIT_CATALOG_VERSION, mode: environment };
-    return { state: 'unavailable', version: TORQUESHED_CREDIT_CATALOG_VERSION, mode: environment };
+    const projection = projectTorqueShedCreditCatalog(environment, mappings);
+    return { state: projection.catalogState, version: projection.catalogVersion, mode: environment };
   } catch {
     return { state: 'unavailable', version: TORQUESHED_CREDIT_CATALOG_VERSION, mode: environment };
   }

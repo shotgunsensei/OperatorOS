@@ -1,9 +1,10 @@
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as items } from '../../schema.js';
 import type { ChurchState } from './church-scheduling-policy.js';
 import { enforceChurchOutageAgainstReservation,enforceChurchResourceOutage } from './church-resource-unavailability.js';
 import { churchResourceWindow,churchResourceWindowsOverlap } from '@operatoros/sdk/church-resource-window';
+import {churchCivilInstants} from '@operatoros/sdk/church-campus-civil';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Input={
@@ -46,7 +47,7 @@ export async function enforceChurchResourceReservation(input:Input) {
   }
 
   if(kind!=='resource_reservation')return;
-  if(current&&!canManage)throw managerRequired();
+  if((current||next.data.serviceId)&&!canManage)throw managerRequired();
   // A release or rejection is allowed even if the resource was retired.
   if(current&&next.status!=='approved')return;
   const resourceId=String(next.data.resourceId);
@@ -66,8 +67,31 @@ export async function enforceChurchResourceReservation(input:Input) {
   let nextWindow;
   try{nextWindow=churchResourceWindow(next.data,zone);}
   catch(e){throw badState(e instanceof Error?e.message:'The reservation window could not be verified.');}
+  if(next.data.serviceId){
+    const [source]=await tx.select().from(items).where(and(...scope(tenantId,'service'),eq(items.id,String(next.data.serviceId)))).limit(1);
+    if(!source)throw notFound();
+    if(source.status!=='planned'||source.version!==Number(next.data.serviceVersion)||!source.data.recurringCampusId||
+      !source.data.recurringSeriesId||!source.data.recurringVersionId||!source.data.recurringDate)
+      throw badState('The exact planned materialized service changed. Refresh the service and review a new request.');
+    if(!zone||source.data.recurringCampusId!==resource.data.campusId)
+      throw badState('Choose a room or equipment item in the selected service campus.');
+    const start=churchCivilInstants(String(source.data.date),String(source.data.time),zone);
+    const duration=Number(source.data.durationMinutes);
+    if(start.length!==1||!Number.isSafeInteger(duration)||duration<1||duration>720)
+      throw badState('The selected service needs a verified campus-local start and duration.');
+    if(nextWindow.useStart>start[0]||nextWindow.useEnd<start[0]+duration*60000)
+      throw badState('The resource use window must cover the entire selected service.');
+    // A retry cannot produce a second open request for the same exact
+    // resource/service. Terminal requests remain immutable in history.
+    const [duplicate]=await tx.select({id:items.id}).from(items).where(and(
+      ...scope(tenantId,'resource_reservation'),inArray(items.status,['requested','approved']),current?ne(items.id,current.id):undefined,
+      sql`(${items.data} ->> 'resourceId') = ${resourceId}`,sql`(${items.data} ->> 'serviceId') = ${source.id}`)).limit(1);
+    if(duplicate)throw badState('An open request or hold already links this service and resource. Refresh to review it.');
+    // A linked request is not an approval; a fresh overlap/outage check below
+    // refuses a known blocked window instead of inferring availability.
+  }
   await enforceChurchOutageAgainstReservation({tx,tenantId,resourceId,booking:nextWindow,badState});
-  if(next.status==='approved') {
+  if(next.status==='approved'||next.data.serviceId) {
     const candidates=await tx.select({data:items.data}).from(items).where(and(
       ...scope(tenantId,'resource_reservation'),eq(items.status,'approved'),current?ne(items.id,current.id):undefined,
       sql`(${items.data} ->> 'resourceId') = ${resourceId}`,

@@ -13,6 +13,7 @@ const scopes=[
  {kind:'waiver',path:'owner-waiver',href:'/app/pet-waivers',label:'Open my household waiver readings'},
  {kind:'timing',path:'owner-timing',href:'/app/pet-timing-requests',label:'Open my pet timing requests'},
  {kind:'new-visit',path:'owner-new-visit',href:'/app/pet-new-visit-requests',label:'Open my new visit requests'},
+ {kind:'class',path:'owner-class',href:'/app/pet-class-requests',label:'Open my class requests'},
 ] as const;
 type Kind=typeof scopes[number]['kind'];
 type Entry={active:number;attention:number;pending:number};
@@ -95,8 +96,8 @@ export default function PetHouseholdEntry({exclude}:{exclude?:Kind}){
   <p style={{margin:0,color:semantic.textMuted}}>Only items this organization currently shares with your signed household account appear here.</p>
   <div style={{display:'grid',gap:8,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,220px),1fr))'}}>
    {scopes.map(s=>{const entry=entries[s.kind];if(!entry)return null;return <article key={s.kind} style={{display:'grid',gap:5,minWidth:0}}>
-    <strong>{s.kind==='reports'?entry.active+' shared visit '+(entry.active===1?'report':'reports'):s.kind==='waiver'?entry.active+' shared waiver '+(entry.active===1?'reading':'readings'):entry.active+' authorized '+(s.kind==='new-visit'?(entry.active===1?'pet':'pets'):(entry.active===1?'visit':'visits'))}</strong>
-    <span>{s.kind!=='timing'&&s.kind!=='new-visit'?entry.attention+' awaiting your acknowledgment':entry.attention+' available to request · '+entry.pending+' pending staff verification'}</span>
+    <strong>{s.kind==='reports'?entry.active+' shared visit '+(entry.active===1?'report':'reports'):s.kind==='waiver'?entry.active+' shared waiver '+(entry.active===1?'reading':'readings'):entry.active+' authorized '+(s.kind==='class'?(entry.active===1?'class':'classes'):s.kind==='new-visit'?(entry.active===1?'pet':'pets'):(entry.active===1?'visit':'visits'))}</strong>
+    <span>{s.kind!=='timing'&&s.kind!=='new-visit'&&s.kind!=='class'?entry.attention+' awaiting your acknowledgment':entry.attention+' available to request · '+entry.pending+' pending staff verification'}</span>
     <Link href={s.href} prefetch={false} style={{...buttonStyles.secondary,minHeight:44,display:'flex',alignItems:'center',textDecoration:'none'}}>{s.label}</Link>
    </article>;})}
   </div>
