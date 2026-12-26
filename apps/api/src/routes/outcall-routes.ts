@@ -188,24 +188,35 @@ async function consumeRateLimit(input: {
   return Boolean(result.rows[0]);
 }
 
+async function outCallSafetyAccepted(tenantId:string,userId:string):Promise<boolean>{
+  const accepted=await db.execute(sql`
+    SELECT 1 FROM outcall_settings WHERE tenant_id=${tenantId} AND user_id=${userId}
+      AND disclaimer_accepted_at IS NOT NULL LIMIT 1
+  `);
+  return accepted.rows.length===1;
+}
+function safetyRequired(reply:FastifyReply){
+  return reply.code(409).send({error:'Accept the safety disclaimer first',code:'OUTCALL_DISCLAIMER_REQUIRED'});
+}
 async function persistVerifiedPhone(input: {
   tenantId: string;
   userId: string;
   phone: string;
   masked: string;
-}): Promise<boolean> {
+}): Promise<'verified'|'conflict'|'disclaimer'> {
   const encrypted = protect(input.phone);
   const phoneFingerprint = fingerprint(`phone:${input.phone}`);
   return db.transaction(async (tx) => {
-    // A settings row does not exist for a first verification, so lock the
-    // central user row to serialize phone changes across all of the user's
-    // tenants and avoid leaving a stale global ownership reservation.
+    // Lock the central user row to serialize phone changes across tenants.
+    // The current settings row must still carry safety acceptance; never
+    // recreate it if the user removed private data during verification.
     await tx.execute(sql`SELECT id FROM users WHERE id=${input.userId} FOR UPDATE`);
     const previous = await tx.execute(sql`
-      SELECT phone_fingerprint FROM outcall_settings
+      SELECT phone_fingerprint,disclaimer_accepted_at FROM outcall_settings
       WHERE tenant_id=${input.tenantId} AND user_id=${input.userId}
       FOR UPDATE
     `);
+    if(!previous.rows[0]?.disclaimer_accepted_at)return 'disclaimer';
     const previousFingerprint = previous.rows[0]?.phone_fingerprint
       ? String(previous.rows[0].phone_fingerprint)
       : null;
@@ -224,19 +235,11 @@ async function persistVerifiedPhone(input: {
       `);
       ownerId = existing.rows[0]?.user_id ? String(existing.rows[0].user_id) : null;
     }
-    if (ownerId !== input.userId) return false;
+    if (ownerId !== input.userId) return 'conflict';
     await tx.execute(sql`
-      INSERT INTO outcall_settings (
-        tenant_id,user_id,phone_ciphertext,phone_fingerprint,phone_masked,
-        phone_verified_at,onboarding_step
-      ) VALUES (
-        ${input.tenantId},${input.userId},${encrypted},${phoneFingerprint},
-        ${input.masked},NOW(),3
-      )
-      ON CONFLICT (tenant_id,user_id) DO UPDATE SET
-        phone_ciphertext=EXCLUDED.phone_ciphertext,phone_fingerprint=EXCLUDED.phone_fingerprint,
-        phone_masked=EXCLUDED.phone_masked,phone_verified_at=NOW(),
-        onboarding_step=GREATEST(outcall_settings.onboarding_step,3),updated_at=NOW()
+      UPDATE outcall_settings SET phone_ciphertext=${encrypted},phone_fingerprint=${phoneFingerprint},phone_masked=${input.masked},
+        phone_verified_at=NOW(),onboarding_step=GREATEST(outcall_settings.onboarding_step,3),updated_at=NOW()
+      WHERE tenant_id=${input.tenantId} AND user_id=${input.userId}
     `);
     if (previousFingerprint && previousFingerprint !== phoneFingerprint) {
       await tx.execute(sql`
@@ -248,7 +251,7 @@ async function persistVerifiedPhone(input: {
           )
       `);
     }
-    return true;
+    return 'verified';
   });
 }
 
@@ -679,6 +682,8 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
   app.post('/v1/modules/outcall/phone-verification', { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = parsePhoneVerification(request.body);
+      const { tenantId, userId } = context(request);
+      if(!await outCallSafetyAccepted(tenantId,userId))return safetyRequired(reply);
       const provider = await outCallReadyState();
       if (!provider.ready || provider.name !== 'test') {
         return reply.code(503).send({
@@ -689,9 +694,9 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
       if (input.verificationCode !== '000000') {
         return reply.code(400).send({ error: 'Verification could not be completed', code: 'OUTCALL_VERIFY_FAILED' });
       }
-      const { tenantId, userId } = context(request);
       const ownership = await persistVerifiedPhone({ tenantId, userId, ...input });
-      if (!ownership) {
+      if(ownership==='disclaimer')return safetyRequired(reply);
+      if (ownership==='conflict') {
         return reply.code(409).send({ error: 'This number is already verified to another account', code: 'OUTCALL_PHONE_OWNERSHIP_CONFLICT' });
       }
       await activity(request, 'outcall_settings', userId, 'phone.verified', 'OutCall phone ownership verified.');
@@ -705,11 +710,12 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
   app.post('/v1/modules/outcall/phone-verification/start', { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = parsePhoneVerificationStart(request.body);
+      const { tenantId, userId } = context(request);
+      if(!await outCallSafetyAccepted(tenantId,userId))return safetyRequired(reply);
       const provider = await outCallReadyState();
       if (!provider.ready || provider.name !== 'twilio') {
         return reply.code(503).send({ error: provider.reason, code: 'OUTCALL_VERIFY_NOT_READY' });
       }
-      const { tenantId, userId } = context(request);
       if (!await consumeRateLimit({ tenantId, userId, scope: 'verify-start', max: 3, windowMs: 15 * 60_000 })) {
         return reply.code(429).send({ error: 'Please wait before requesting another verification code', code: 'OUTCALL_RATE_LIMITED' });
       }
@@ -725,11 +731,12 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
   app.post('/v1/modules/outcall/phone-verification/confirm', { preHandler: writeGuards }, async (request, reply) => {
     try {
       const input = parsePhoneVerification(request.body);
+      const { tenantId, userId } = context(request);
+      if(!await outCallSafetyAccepted(tenantId,userId))return safetyRequired(reply);
       const provider = await outCallReadyState();
       if (!provider.ready || provider.name !== 'twilio') {
         return reply.code(503).send({ error: provider.reason, code: 'OUTCALL_VERIFY_NOT_READY' });
       }
-      const { tenantId, userId } = context(request);
       if (!await consumeRateLimit({ tenantId, userId, scope: 'verify-confirm', max: 8, windowMs: 15 * 60_000 })) {
         return reply.code(429).send({ error: 'Please wait before checking another verification code', code: 'OUTCALL_RATE_LIMITED' });
       }
@@ -737,7 +744,8 @@ export async function registerOutCallRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: 'Verification could not be completed', code: 'OUTCALL_VERIFY_FAILED' });
       }
       const ownership = await persistVerifiedPhone({ tenantId, userId, ...input });
-      if (!ownership) {
+      if(ownership==='disclaimer')return safetyRequired(reply);
+      if (ownership==='conflict') {
         return reply.code(409).send({ error: 'This number is already verified to another account', code: 'OUTCALL_PHONE_OWNERSHIP_CONFLICT' });
       }
       await activity(request, 'outcall_settings', userId, 'phone.verified', 'OutCall phone ownership verified.');

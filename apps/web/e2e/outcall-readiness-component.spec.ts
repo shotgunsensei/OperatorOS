@@ -296,6 +296,36 @@ test('390px verification binds to the normalized requested mobile and exact rece
   expect(trace.at(-1)).toEqual({phone:'+15551239876',code:'654321',stage:'confirm'});
 });
 
+test('390px resume an already received verification code without another SMS request or persisted secret',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mount(page,'verification',true,true,false,{accepted:false});
+  const resume=page.getByRole('button',{name:'I already have a code'});
+  await page.getByTestId('input-outcall-phone').fill('+1 (202) 555-0103');
+  await expect(resume).toBeDisabled();
+  await mount(page,'verification',true,false);
+  await page.getByTestId('input-outcall-phone').fill('+1 (202) 555-0103');
+  await expect(resume).toBeDisabled();
+  // Fresh component models reload/navigation while the customer retains their SMS.
+  await mount(page,'verification');
+  const phone=page.getByTestId('input-outcall-phone'),start=page.getByTestId('button-outcall-start-verification');
+  await phone.fill('123');await expect(resume).toBeDisabled();
+  await phone.fill('+1 (202) 555-0103');await expect(resume).toBeEnabled();
+  await resume.click();await expect(phone).toBeDisabled();
+  await expect(page.getByText(/No new SMS was requested/)).toBeVisible();
+  await expect(start).toHaveCount(0);
+  expect(await page.evaluate(()=>(window as any).verificationRequests)).toEqual([]);
+  const confirm=page.getByTestId('button-outcall-confirm-verification');
+  await expect(confirm).toBeDisabled();
+  await page.getByTestId('input-outcall-verification-code').fill('654321');
+  await confirm.click();
+  await expect(page.getByText('Phone ownership verified.')).toBeVisible();
+  expect(await page.evaluate(()=>(window as any).verificationRequests)).toEqual([{phone:'+12025550103',code:'654321',stage:'confirm'}]);
+  const stored=await page.evaluate(()=>JSON.stringify({session:Object.entries(sessionStorage),local:Object.entries(localStorage)}));
+  expect(stored).not.toMatch(/2025550103|654321/);
+  await expect(page.getByTestId('input-outcall-verification-code')).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('390px OutCall rejects a wrong schedule receipt and retains one exact retry key',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  await mount(page,'schedules');
