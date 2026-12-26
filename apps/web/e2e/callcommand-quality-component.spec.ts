@@ -53,7 +53,7 @@ test.beforeAll(async () => {
       import React from 'react';import {createRoot} from 'react-dom/client';
       import Shell from './src/components/module-shells/CallCommandShell';
       const root=createRoot(document.getElementById('root'));
-      window.renderShell=()=>root.render(React.createElement(Shell,{routePath:'/organizations'}));
+      window.renderShell=(routePath='/organizations',pathname='/modules/callcommand-ai/organizations')=>{window.fixturePathname=pathname;root.render(React.createElement(Shell,{routePath}));};
       window.renderShell();
     `},
     bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',
@@ -66,13 +66,13 @@ test.beforeAll(async () => {
       plugin.onLoad({filter:/.*/,namespace:'shell-fixture'},args=>{
         const contents=args.path==='palette'?`export const colors=${palette};`
           :args.path==='workspace'?'export default function Workspace(){return null;}'
-          :args.path==='next/navigation'?'export const usePathname=()=>"/modules/callcommand-ai/organizations";'
+          :args.path==='next/navigation'?'export const usePathname=()=>window.fixturePathname;'
           :args.path==='next/link'?`import React from 'react';export default({children,href,...props})=><a href={href} {...props}>{children}</a>;`
           :args.path==='next/dynamic'?`import React,{useState} from 'react';export default()=>function ScopedWorkspace(){const [owner]=useState(window.fixtureUser.id);return <div data-testid="workspace-initial-user">{owner}</div>;};`
           :args.path.includes('AuthProvider')?'export const useAuth=()=>({user:window.fixtureUser,loading:false});'
           :args.path.includes('TenantProvider')?'export const useTenant=()=>({activeTenant:{id:"review-tenant",name:"Example Workshop"},activeRole:"owner",loading:false});'
           :args.path.includes('ModuleAccessContext')?'export const useModuleAccessLevel=()=>"manager";'
-          :args.path.includes('module-application-shell')?`import React from 'react';export const ModuleApplicationShell=({children})=><main>{children}</main>;`
+          :args.path.includes('module-application-shell')?`import React from 'react';export const ModuleApplicationShell=({children,page,navigation})=><main><header data-testid="fixture-header">{page.actions}</header><nav>{navigation.flatMap(group=>group.items.map(item=><a key={item.id} href={item.canonicalPath}>{item.label}</a>))}</nav>{children}</main>;`
           :'export const getActiveTenantId=()=>"review-tenant";';
         return{contents,loader:'tsx'};
       });
@@ -270,4 +270,27 @@ test('unmounting during issuance cannot reveal a code or start another read',asy
   await page.evaluate(()=>(window as any).unmountFixture());await resolveIssue(page);
   await expect(page.locator('#root')).toBeEmpty();
   expect(await page.evaluate(()=>(window as any).pendingReads.length)).toBe(1);
+});
+
+test('mobile header prioritizes guided setup on both launch surfaces',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><body><div id="root"></div></body></html>'}));
+  await page.goto('http://localhost:55496/');
+  await page.evaluate(()=>(window as any).fixtureUser={id:'review-user',currentTenantId:'review-tenant',platformRole:'user'});
+  await page.addScriptTag({content:shellScript});
+  const header=page.getByTestId('fixture-header');
+  for(const prefix of ['','/modules/callcommand-ai']){
+    await page.evaluate(prefix=>(window as any).renderShell('/',prefix?prefix+'/dashboard':'/'),prefix);
+    const setup=header.getByRole('link',{name:'Open guided setup',exact:true});
+    await expect(setup).toHaveAttribute('href',prefix+'/setup');
+    expect((await setup.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await expect(header.getByRole('link',{name:'Review calls'})).toHaveCount(0);
+    await expect(page.getByRole('navigation').getByRole('link',{name:'Calls and history'})).toHaveAttribute('href',prefix+'/calls');
+    await page.evaluate(prefix=>(window as any).renderShell('/health',prefix+'/health'),prefix);
+    await expect(setup).toHaveAttribute('href',prefix+'/setup');
+    await page.evaluate(prefix=>(window as any).renderShell('/setup',prefix+'/setup'),prefix);
+    await expect(header.getByRole('link')).toHaveCount(0);
+    await page.evaluate(prefix=>(window as any).renderShell('/calls',prefix+'/calls'),prefix);
+    await expect(header.getByRole('link')).toHaveCount(0);
+  }
 });
