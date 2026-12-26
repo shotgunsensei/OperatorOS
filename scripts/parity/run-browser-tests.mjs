@@ -211,6 +211,7 @@ try {
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
       'e2e/fieldnode-management-recovery-component.spec.ts',
+      'e2e/tradeflowkit-exact-job-focus-component.spec.ts',
       'e2e/operational-search-ordering-component.spec.ts',
       'e2e/cross-module-data-fabric-phase38.spec.ts',
       'e2e/torqueshed-phase28.spec.ts',

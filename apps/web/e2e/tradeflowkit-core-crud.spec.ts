@@ -273,6 +273,9 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     await jobEditor.getByRole('button', { name: /^Save job/ }).click();
     await expect(page.getByTestId(`tradeflowkit-job-${jobId}`)).toContainText(updatedJobTitle);
 
+    // Exact job detail is now isolated; bulk and saved views live in the global Jobs workspace.
+    await page.getByRole('link', { name: 'Back to Jobs', exact: true }).click();
+    await expect(page).toHaveURL('https://tradeflowkit.operatoros.net/jobs');
     await page.getByLabel(`Select ${updatedJobTitle} for batch status`).check();
     const jobBatch = page.getByTestId('tradeflowkit-job-bulk-actions');
     await jobBatch.getByLabel('Bulk job status').selectOption('scheduled');
@@ -318,6 +321,8 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
       return result.rows[0]?.archived ?? false;
     }).toBe(true);
 
+    await page.goto(`https://tradeflowkit.operatoros.net/jobs/${jobId}`);
+    await expect(page.getByTestId(`tradeflowkit-job-${jobId}`)).toBeVisible();
     await page.getByLabel('New task title').fill(taskTitle);
     await page.getByLabel('Task priority').selectOption('normal');
     await page.getByRole('button', { name: 'Add task' }).click();
