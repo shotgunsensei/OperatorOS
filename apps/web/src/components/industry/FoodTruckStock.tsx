@@ -5,6 +5,7 @@ import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,t
   type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
 import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
 import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
+import FoodTruckExceptionRecount from './FoodTruckExceptionRecount';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px, 3vw, 18px)'} satisfies CSSProperties;
@@ -47,6 +48,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [usageView,setUsageView]=useState<'all'|'exceptions'>('all');
   const [spotCountRequest,setSpotCountRequest]=useState(0);
   const [countDraft,setCountDraft]=useState(false);
+  const [recountReceipt,setRecountReceipt]=useState('');
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
   const [pair,setPair]=useState('');
   const [published,setPublished]=useState<Awaited<ReturnType<typeof api.recipes>>|null>(null);
@@ -59,7 +61,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [formEpoch,setFormEpoch]=useState(0);
   const lock=useRef(false);
   const current=stock?.ingredients.find(i=>i.id===selected);
-  const disabled=busy||!!pending;
+  const disabled=busy||!!pending||!!recountReceipt;
   const [itemId,variantId]=pair.split(':');
   const yieldCount=/^\d{1,4}$/.test(batchYield)?Number(batchYield):0;
   const exactBatch=yieldCount>=1&&yieldCount<=1000&&draft.every(line=>line.quantity%yieldCount===0);
@@ -233,10 +235,18 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
           <strong>{usageLabels[entry.status]??'Ingredient usage could not be confirmed.'}</strong>
           {usageView==='exceptions'&&entry.status==='unsupported_modifiers'&&<button type="button" style={button}
             disabled={disabled||countDraft} onClick={openSpotCount}>Review a physical spot count</button>}
+          {usageView==='exceptions'&&['uncounted_stock','insufficient_stock'].includes(entry.status)&&<button type="button" style={button}
+            disabled={disabled||countDraft} onClick={()=>setRecountReceipt(entry.receiptId)}>Review exact ingredient recount</button>}
           <p>Receipt {entry.receiptId} · <time dateTime={entry.recordedAt}>{new Date(entry.recordedAt).toLocaleString()}</time></p>
         </li>)}</ul>}
         {usage?.nextCursor&&<button type="button" style={button} disabled={disabled}
           onClick={()=>loadUsage(usage.nextCursor??undefined)}>{usageView==='exceptions'?'Older exceptions':'Older cash usage'}</button>}
+        {recountReceipt&&<FoodTruckExceptionRecount key={tenant+':'+station+':'+recountReceipt} tenant={tenant} station={station}
+          receipt={recountReceipt} onClose={()=>setRecountReceipt('')} onRecorded={()=>{
+            // Do not paste historical count results over possibly newer stock.
+            // Clear cached balances and read the current station again.
+            setStock(null);setHistory(null);setWaste(null);loadStock();
+          }}/>}
       </section>
       {stock&&<>
         <form key={formEpoch} aria-label="New ingredient" style={panel} onSubmit={create}>

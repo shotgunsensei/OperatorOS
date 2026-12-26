@@ -8,7 +8,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema} from '../lib/industry/property-preventive-work-order.js';
+import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema,acceptedInspectionInput} from '../lib/industry/property-preventive-work-order.js';
 
 const base='/v1/modules/'+slug+'/preventive-work-orders';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -68,6 +68,26 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
   catch(error){return sendError(reply,request,error);}
  });
  const exact=base+'/:planId/occurrences/:dueOn';
+ const accepted=exact+'/accepted-inspection';
+ app.get(accepted,read,async(request,reply)=>{
+  try{empty.parse(request.query);const a=path.parse(request.params);return await service.acceptedInspectionReview(actor(request),a.planId,a.dueOn);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.put(accepted,{...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+  try{
+   empty.parse(request.query);const a=path.parse(request.params);
+   const result=await service.recordAcceptedInspection(actor(request),a.planId,a.dueOn,acceptedInspectionInput.parse(request.body));
+   return reply.code(result.created?201:200).send(result.receipt);
+  }catch(error){return sendError(reply,request,error);}
+ });
+ // Carry the exact original observation and source pins in a read-only POST,
+ // never in URL/logged query fields; no second completion or cadence advance.
+ app.post(accepted+'/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+  try{
+   empty.parse(request.query);const a=path.parse(request.params);
+   return await service.recoverAcceptedInspection(actor(request),a.planId,a.dueOn,acceptedInspectionInput.parse(request.body));
+  }catch(error){return sendError(reply,request,error);}
+ });
  app.get(exact,read,async(request,reply)=>{
   try{
    const a=path.parse(request.params),query=basis.parse(request.query);

@@ -3418,6 +3418,12 @@ export type FoodStockMovement=Omit<FoodStockMovementInput,'kind'> & {
 export type FoodSaleUsageStatus='deducted'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'|'offline_untracked'|
   'no_accepted_snapshot'|'uncounted_stock'|'insufficient_stock'|'ingredient_changed';
 export type FoodSaleUsageEntry={receiptId:string;status:FoodSaleUsageStatus;recordedAt:string};
+export type FoodExceptionRecountIngredient={ingredientId:string;name:string;unit:FoodStockUnit;requiredQuantity:number;onHand:number|null;revision:number};
+export type FoodExceptionRecountPlan={receiptId:string;state:'countable'|'unavailable';usageStatus:FoodSaleUsageStatus;ingredients:FoodExceptionRecountIngredient[]};
+export type FoodExceptionCount={ingredientId:string;unit:FoodStockUnit;revision:number;quantity:number};
+export type FoodExceptionRecountInput={confirmed:true;counts:FoodExceptionCount[]};
+export type FoodExceptionRecountRecorded={state:'recorded';receiptId:string;commandId:string;counts:(FoodExceptionCount & {movementId:string})[]};
+export type FoodExceptionRecountReceipt=FoodExceptionRecountRecorded|{state:'not_recorded';receiptId:string;commandId:string};
 export type FoodStopLedgerDrawer={id:string;stationLabel:string;closedAt:string;revision:number};
 export type FoodStopLedgerState='no_drawers'|'no_sales'|'refund_allocation_unknown'|'cash_unreconciled'|
   'drawer_variance'|'direct_costs_missing'|'needs_review'|'reviewed';
@@ -3670,6 +3676,12 @@ export const foodRegisterApi = {
     if(outcome)query.set('outcome',outcome);
     return foodRegisterFetch<{entries:FoodSaleUsageEntry[];nextCursor:string|null}>(tenant,stockPath(station)+'/sale-usage'+(query.size?'?'+query:''));
   },
+  stockExceptionRecount:(tenant:string,station:string,receipt:string,signal?:AbortSignal)=>
+    foodRegisterFetch<FoodExceptionRecountPlan>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount','GET',undefined,signal),
+  stockExceptionRecountReceipt:(tenant:string,station:string,receipt:string,command:string)=>
+    foodRegisterFetch<FoodExceptionRecountReceipt>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount/'+encodeURIComponent(command)),
+  saveStockExceptionRecount:(tenant:string,station:string,receipt:string,command:string,input:FoodExceptionRecountInput)=>
+    foodRegisterFetch<FoodExceptionRecountRecorded>(tenant,stockPath(station)+'/sale-usage/'+encodeURIComponent(receipt)+'/recount/'+encodeURIComponent(command),'PUT',input),
   stockMovements:(tenant:string,station:string,ingredient:string,after?:string)=>
     foodRegisterFetch<{movements:FoodStockMovement[];nextCursor:string|null}>(tenant,
       stockIngredient(station,ingredient)+'/movements'+registerParams(after)),

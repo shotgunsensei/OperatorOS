@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
 import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError} from '../lib/industry/food-stock-reorder.js';
 import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-shape.js';
+import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount} from '../lib/industry/food-stock-exception-recount.js';
 import {
   createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
@@ -26,6 +27,9 @@ const menu=station.extend({menuId:stockId});
 const recipe=menu.extend({recipeId:stockId});
 const page=z.object({after:stockId.optional()}).strict();
 const saleUsagePage=page.extend({outcome:z.literal('exceptions').optional()}).strict();
+const recountReceipt=station.extend({receiptId:stockId});
+const recountCommand=recountReceipt.extend({commandId:stockId});
+const recountRoute=root+'/sale-usage/:receiptId/recount';
 const forRecipe=page.extend({itemId:recipeKey,variantId:recipeKey});
 const empty=z.object({}).strict();
 
@@ -35,6 +39,7 @@ const failures={
   REGISTER_INGREDIENT_CONFLICT:[409,'This ingredient name or reference is already in use.'],
   REGISTER_STOCK_CONFLICT:[409,'This movement reference already has different details.'],
   REGISTER_STOCK_CHANGED:[409,'Stock changed. Review the latest count before recording another movement.'],
+  REGISTER_RECOUNT_UNAVAILABLE:[409,'The exact paid exception and complete ingredient mapping are required. Reopen the count from the current receipt.'],
   REGISTER_STOCK_INITIAL_COUNT_REQUIRED:[409,'Record a physical count before a delivery or waste entry.'],
   REGISTER_STOCK_TOO_LOW:[409,'Waste cannot exceed recorded stock. Do a physical count first if needed.'],
   REGISTER_COST_CONFLICT:[409,'Existing purchase evidence is immutable. Reload the saved source.'],
@@ -157,6 +162,32 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       const out=await recordReceiptCostEvidence({...scope(request,stationId),drawer:drawerId,receipt:receiptId},ingredientId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
+  });
+  const recountScope=(request:FastifyRequest,stationId:string,receiptId:string)=>{
+    if((request as FastifyRequest & {tenantContext:TenantContext}).tenantContext.viaPlatformRole)return null;
+    return {...scope(request,stationId),receipt:receiptId};
+  };
+  app.get(recountRoute,guard,async(request,reply)=>{
+    const path=recountReceipt.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=recountScope(request,path.data.stationId,path.data.receiptId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await readExceptionRecount(s);}catch(error){return fail(request,reply,error);}
+  });
+  app.get(recountRoute+'/:commandId',guard,async(request,reply)=>{
+    const path=recountCommand.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=recountScope(request,path.data.stationId,path.data.receiptId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await readExceptionRecountReceipt(s,path.data.commandId);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(recountRoute+'/:commandId',guard,async(request,reply)=>{
+    const path=recountCommand.safeParse(request.params),body=exceptionRecountInput.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=recountScope(request,path.data.stationId,path.data.receiptId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const out=await recordExceptionRecount(s,path.data.commandId,body.data);return reply.code(out.created?201:200).send(out.value);}
+    catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/sale-usage',guard,async(request,reply)=>{
     const path=station.safeParse(request.params),query=saleUsagePage.safeParse(request.query);
