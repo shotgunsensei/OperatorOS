@@ -189,7 +189,12 @@ test.describe('Phase 17 deployed production acceptance', () => {
     expect(callbackUrl.searchParams.get('state')).toBe(authorizationUrl.searchParams.get('state'));
     const response = await management;
     expect(response.status()).toBe(503);
-    expect(await response.json()).toMatchObject({ code: 'FIELDNODE_GATEWAY_UNCONFIGURED', sign_in_required: true });
+    expect(response.headers()['content-type']).toMatch(/^text\/html/u);
+    const recovery=page.getByTestId('fieldnode-management-recovery');
+    await expect(recovery).toHaveAttribute('data-error-code','FIELDNODE_GATEWAY_UNCONFIGURED');
+    await expect(recovery.getByRole('heading',{name:'Remote management is not connected yet'})).toBeVisible();
+    const json=await page.evaluate(async()=>{const result=await fetch('/manage',{headers:{Accept:'application/json'},cache:'no-store'});return {status:result.status,body:await result.json()};});
+    expect(json).toMatchObject({status:503,body:{ code:'FIELDNODE_GATEWAY_UNCONFIGURED', sign_in_required:true }});
     await assertHostOnlySession(page.context(), 'fieldnode.operatoros.net');
     await assertNoBrowserCredentialStorage(page);
     assertNoCredentialQuery(page.url());
