@@ -10,7 +10,8 @@ import {exactRecipient,verifyCurrentManager,Refusal} from './pet-owner-report-ro
 
 const slug='pet-service-manager';
 const grantKind='industry_v1:private_owner_new_visit_grant',requestKind='industry_v1:private_owner_new_visit_request',
- reviewKind='industry_v1:private_owner_new_visit_draft_review',bookingKind='industry_v1:private_owner_new_visit_booking_receipt';
+ reviewKind='industry_v1:private_owner_new_visit_draft_review',bookingKind='industry_v1:private_owner_new_visit_booking_receipt',
+ closureKind='industry_v1:private_owner_new_visit_closure_receipt';
 const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const wireVersion=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version);
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s);
@@ -21,14 +22,19 @@ const pair=z.object({householdId:id,householdVersion:version,petId:id,petVersion
 const pairQuery=pair.extend({householdVersion:wireVersion,petVersion:wireVersion}).strict();
 const preference=z.object({serviceType:service,preferredDate:date,preferredTime:time}).strict();
 const ownerCommand=preference.extend({grantId:id,confirmed:z.literal(true)}).strict();
+const declineReason=z.enum(['schedule_unavailable','service_unavailable','unable_to_accommodate']);
+const closePin=z.object({grantId:id,requestId:id,requestDigest:digest,reviewId:id.nullable(),confirmed:z.literal(true)}).strict();
 const managerCommand=z.discriminatedUnion('action',[
  pair.extend({action:z.literal('grant'),membershipId:id,accessId:id,sourceDigest:digest,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('revoke'),grantId:id,petId:id,recipientId:id,expectedVersion:version,confirmed:z.literal(true)}).strict(),
- z.object({action:z.literal('review'),grantId:id,requestId:id,requestDigest:digest,confirmed:z.literal(true)}).strict()
+ z.object({action:z.literal('review'),grantId:id,requestId:id,requestDigest:digest,confirmed:z.literal(true)}).strict(),
+ closePin.extend({action:z.literal('decline'),reason:declineReason}).strict()
 ]);
 const grantSchema=pair.extend({membershipId:id,accessId:id,sourceDigest:digest,issuedAt:iso,expiresAt:iso}).strict();
 const requestSchema=preference.extend({grantId:id,recipientId:id,membershipId:id,sourceDigest:digest,requestDigest:digest,recordedAt:iso}).strict();
 const reviewSchema=z.object({grantId:id,requestId:id,requestDigest:digest,recordedAt:iso}).strict();
+const closureSchema=closePin.omit({confirmed:true}).extend({state:z.enum(['declined','withdrawn']),reason:z.union([declineReason,z.literal('owner_withdrew')]),recordedAt:iso}).strict();
+const declineProof=z.object({grantId:id,requestId:id,requestDigest:digest,reviewId:z.union([id,z.literal('')]).transform(v=>v||null),reason:declineReason}).strict();
 const draftQuery=z.object({grantId:id,requestId:id,requestDigest:digest,reviewId:id}).strict();
 const bookingProof=draftQuery.extend({commandDigest:digest}).strict();
 const bookingCommand=draftQuery.extend({commandNonce:id,confirmed:z.literal(true),title:z.string().trim().min(2).max(160),data:z.object({petId:id, serviceType:service,packageId:z.null().optional(),date,startTime:time,duration:z.number().int().min(5).max(480),staff:z.string().min(1).max(100),location:z.string().min(1).max(140),instruction:z.string().max(600),followUp:z.literal(''),workerQualificationId:id.optional(),roomId:id.optional()}).strict()}).strict();
@@ -104,7 +110,7 @@ async function getRequest(tx:Tx,tenant:string,row:Item,g:Grant){
    sql`${items.data}->>'grantId'=${row.id}`)).limit(2);
  if(!found.length)return null;
  const [r]=found,d=requestSchema.safeParse(r.data);
- if(found.length!==1||r.deletedAt||r.status!=='pending'||r.version!==1||r.createdByUserId!==g.recipientId||!d.success||
+ if(found.length!==1||r.deletedAt||!(r.status==='pending'&&r.version===1||['declined','withdrawn'].includes(r.status)&&r.version===2)||r.createdByUserId!==g.recipientId||!d.success||
    d.data.grantId!==row.id||d.data.recipientId!==g.recipientId||d.data.membershipId!==g.membershipId||d.data.sourceDigest!==g.sourceDigest||
    d.data.requestDigest!==requestDigest(row.id,g,d.data)||d.data.recordedAt<g.issuedAt||d.data.recordedAt>=g.expiresAt)throw conflict();
  return {row:r,data:d.data};
@@ -133,20 +139,70 @@ async function linkedBooking(tx:Tx,tenant:string,g:Grant,row:Item,req:{row:Item;
  const state=exact&&visit.status==='booked'?'booked_as_requested':exact&&visit.status==='cancelled'?'cancelled':'booking_changed';
  return {receipt,d:d.data,view:{id:receipt.id,recordedAt:d.data.recordedAt,duration:d.data.duration,state}};
 }
+async function assertUnbooked(tx:Tx,tenant:string,row:Item,g:Grant,req:{row:Item;data:RequestData},review:{id:string;recordedAt:string}|null){
+ if(review){if(await linkedBooking(tx,tenant,g,row,req,review))throw conflict();return;}
+ // Even a malformed/orphan booking receipt must not be treated as proof
+ // that it is safe to close an unbooked request.
+ const found=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,tenant),eq(items.moduleSlug,slug),eq(items.itemType,bookingKind),
+  sql`${items.data}->>'requestId'=${req.row.id}`)).limit(1);
+ if(found.length)throw conflict();
+}
+// This exact request row is a rollback interlock: old readers refuse
+// any non-pending status or version other than 1. Its original request
+// data stays unchanged and a separate actor-bound receipt preserves why.
+async function getClosure(tx:Tx,tenant:string,row:Item,g:Grant,req:{row:Item;data:RequestData},review:{id:string;recordedAt:string}|null){
+ const found=await tx.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.moduleSlug,slug),eq(items.itemType,closureKind),
+  sql`${items.data}->>'requestId'=${req.row.id}`)).limit(2);
+ if(!found.length){if(req.row.status!=='pending')throw conflict();return null;}
+ const [receipt]=found,d=closureSchema.safeParse(receipt.data);
+ if(found.length!==1||receipt.deletedAt||receipt.status!=='recorded'||receipt.version!==1||!d.success||
+  d.data.state!==req.row.status||d.data.grantId!==row.id||d.data.requestId!==req.row.id||d.data.requestDigest!==req.data.requestDigest||
+  d.data.reviewId!==(review?.id??null)||d.data.recordedAt<(review?.recordedAt??req.data.recordedAt)||d.data.recordedAt>=g.expiresAt||
+  (d.data.state==='withdrawn'?(receipt.createdByUserId!==g.recipientId||d.data.reason!=='owner_withdrew'):
+   (receipt.createdByUserId===g.recipientId||d.data.reason==='owner_withdrew')))throw conflict();
+ await assertUnbooked(tx,tenant,row,g,req,review);
+ return {receipt,d:d.data,view:{id:receipt.id,reason:d.data.reason,recordedAt:d.data.recordedAt,reviewId:d.data.reviewId}};
+}
 async function exactReviewed(tx:Tx,tenant:string,input:z.infer<typeof draftQuery>){
  const [row]=await tx.select().from(items).where(and(scope(tenant,grantKind),eq(items.id,input.grantId),eq(items.status,'active'))).limit(1);
  if(!row)throw missing();
  const {g}=await currentGrant(tx,tenant,row);
  const req=await getRequest(tx,tenant,row,g);
  if(!req||req.row.id!==input.requestId||req.data.requestDigest!==input.requestDigest)throw conflict();
- const review=await getReview(tx,tenant,row.id,req,g);if(!review||review.id!==input.reviewId)throw conflict();
+ const review=await getReview(tx,tenant,row.id,req,g);if(!review||review.id!==input.reviewId||await getClosure(tx,tenant,row,g,req,review))throw conflict();
  return {row,g,req,review};
 }
 async function requestView(tx:Tx,tenant:string,row:Item,g:Grant){
  const req=await getRequest(tx,tenant,row,g);if(!req)return null;
- const review=await getReview(tx,tenant,row.id,req,g);
+ const review=await getReview(tx,tenant,row.id,req,g),closure=await getClosure(tx,tenant,row,g,req,review);
  return {id:req.row.id,digest:req.data.requestDigest,serviceType:req.data.serviceType,preferredDate:req.data.preferredDate,preferredTime:req.data.preferredTime,
-  recordedAt:req.data.recordedAt,state:review?'reviewed_for_draft':'pending',review,booking:review?(await linkedBooking(tx,tenant,g,row,req,review))?.view??null:null};
+  recordedAt:req.data.recordedAt,state:closure?closure.d.state:review?'reviewed_for_draft':'pending',review,
+  booking:!closure&&review?(await linkedBooking(tx,tenant,g,row,req,review))?.view??null:null,...(closure?{closure:closure.view}:{})};
+}
+async function closeRequest(tx:Tx,tenant:string,actor:string,input:z.infer<typeof closePin>,state:'declined'|'withdrawn',reason:z.infer<typeof closureSchema>['reason']){
+ const [row]=await tx.select().from(items).where(and(scope(tenant,grantKind),eq(items.id,input.grantId),eq(items.status,'active'))).limit(1);
+ if(!row||state==='withdrawn'&&row.data.recipientId!==actor)throw missing();
+ const {g}=await currentGrant(tx,tenant,row);
+ if(state==='withdrawn'?g.recipientId!==actor:g.recipientId===actor)throw missing();
+ const req=await getRequest(tx,tenant,row,g);
+ if(!req||req.row.id!==input.requestId||req.data.requestDigest!==input.requestDigest)throw conflict();
+ const review=await getReview(tx,tenant,row.id,req,g);
+ if(input.reviewId!==(review?.id??null))throw conflict();
+ const existing=await getClosure(tx,tenant,row,g,req,review);
+ if(existing){
+  if(existing.receipt.createdByUserId!==actor||existing.d.state!==state||existing.d.reason!==reason)throw conflict();
+  return {grantId:row.id,request:await requestView(tx,tenant,row,g)};
+ }
+ await assertUnbooked(tx,tenant,row,g,req,review);
+ const ms=await now(tx);if(ms>=Date.parse(g.expiresAt))throw conflict();
+ const recordedAt=new Date(ms).toISOString();
+ const updated=await tx.update(items).set({status:state,version:2,updatedAt:new Date(ms)})
+  .where(and(eq(items.id,req.row.id),scope(tenant,requestKind),eq(items.status,'pending'),eq(items.version,1))).returning({id:items.id});
+ if(updated.length!==1)throw conflict();
+ await tx.insert(items).values({tenantId:tenant,moduleSlug:slug,itemType:closureKind,title:'Private new visit closure receipt',
+  status:'recorded',createdByUserId:actor,data:{grantId:row.id,requestId:req.row.id,requestDigest:req.data.requestDigest,
+   reviewId:review?.id??null,state,reason,recordedAt}});
+ return {grantId:row.id,request:await requestView(tx,tenant,row,g)};
 }
 const grantInfo=(row:Item,g:Grant)=>({id:row.id,version:row.version,expiresAt:g.expiresAt});
 function dateWithinWindow(d:string,ms:number){
@@ -217,6 +273,23 @@ export function registerPetNewVisitRequest(app:FastifyInstance,path:string,manag
    });
   }catch(e){return failure(reply,request,e);}
  });
+ app.get(path+'/admin/closure-receipt',manager,async(request,reply)=>{
+  try{
+   const actor=managerActor(request),input=declineProof.parse(request.query);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);await verifyCurrentManager(tx,actor.tenantId,actor.userId);
+    const [row]=await tx.select().from(items).where(and(scope(actor.tenantId,grantKind),eq(items.id,input.grantId),eq(items.status,'active'))).limit(1);
+    if(!row)throw missing();const {g}=await currentGrant(tx,actor.tenantId,row);
+    const req=await getRequest(tx,actor.tenantId,row,g);
+    if(!req||req.row.id!==input.requestId||req.data.requestDigest!==input.requestDigest)throw conflict();
+    const review=await getReview(tx,actor.tenantId,row.id,req,g);
+    if(input.reviewId!==(review?.id??null))throw conflict();
+    const closure=await getClosure(tx,actor.tenantId,row,g,req,review);
+    if(closure&&(closure.receipt.createdByUserId!==actor.userId||closure.d.state!=='declined'||closure.d.reason!==input.reason))throw conflict();
+    return {tenantId:actor.tenantId,...input,closure:closure?.view??null};
+   });
+  }catch(e){return failure(reply,request,e);}
+ });
  app.get(path+'/admin/draft',manager,async(request,reply)=>{
   try{
    const actor=managerActor(request),input=draftQuery.parse(request.query);
@@ -282,11 +355,13 @@ export function registerPetNewVisitRequest(app:FastifyInstance,path:string,manag
      await tx.update(items).set({status:'revoked',version:row.version+1,updatedAt:new Date()}).where(eq(items.id,row.id));
      return {grantId:row.id,version:row.version+1,state:'revoked'};
     }
+    if(input.action==='decline')return closeRequest(tx,actor.tenantId,actor.userId,input,'declined',input.reason);
     if(input.action==='review'){
      const [row]=await tx.select().from(items).where(and(scope(actor.tenantId,grantKind),eq(items.id,input.grantId),eq(items.status,'active'))).limit(1);
      if(!row)throw missing();const {g}=await currentGrant(tx,actor.tenantId,row);
      const req=await getRequest(tx,actor.tenantId,row,g);if(!req||req.row.id!==input.requestId||req.data.requestDigest!==input.requestDigest)throw conflict();
      const prior=await getReview(tx,actor.tenantId,row.id,req,g);
+     if(await getClosure(tx,actor.tenantId,row,g,req,prior))throw conflict();
      if(prior)return {grantId:row.id,requestId:req.row.id,requestDigest:req.data.requestDigest,state:'reviewed_for_draft',review:prior};
      const ms=await now(tx);
      if(!dateWithinWindow(req.data.preferredDate,ms)||ms>=Date.parse(g.expiresAt))throw conflict();
@@ -325,6 +400,15 @@ export function registerPetNewVisitRequest(app:FastifyInstance,path:string,manag
     if(query.entry==='1')return {tenantId:actor.tenantId,recipientId:actor.userId,active:grants.length,
      attention:grants.filter(g=>!g.request).length,pending:grants.filter(g=>g.request?.state==='pending').length};
     return {tenantId:actor.tenantId,recipientId:actor.userId,grants};
+   });
+  }catch(e){return failure(reply,request,e);}
+ });
+ app.post(path+'/withdraw',viewer,async(request,reply)=>{
+  try{
+   const actor=await viewerActor(request),input=closePin.parse(request.body);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);await exactRecipient(tx,actor.tenantId,actor.userId);
+    return closeRequest(tx,actor.tenantId,actor.userId,input,'withdrawn','owner_withdrew');
    });
   }catch(e){return failure(reply,request,e);}
  });
