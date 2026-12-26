@@ -213,6 +213,7 @@ export function propertyBoardMinutesService(pool:Pick<Pool,'connect'>){
           const evidence=boardCompletionState(actor.tenantId,actual,completion);
           const followthrough=evidence.proof?.status==='internally-reviewed'?'internally-reviewed-completion' as const:
             evidence.proof?.status==='submitted'?'internal-completion-review-pending' as const:
+              evidence.proof?.status==='returned'?'acknowledged-not-verified-complete' as const:
             evidence.stored?'source-unverified' as const:
             actual.ack_at?'acknowledged-not-verified-complete' as const:'routed-unacknowledged' as const;
           return {...basic,followthrough,dueOn:actual.due_on,receiptId:actual.follow_id,acknowledgedAt:actual.ack_at};

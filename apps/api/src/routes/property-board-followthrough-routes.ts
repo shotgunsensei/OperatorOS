@@ -5,7 +5,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
 import {propertyBoardFollowthroughService} from '../lib/industry/property-board-followthrough.js';
-import {boardCompletionInput} from '../lib/industry/property-board-action-evidence.js';
+import {boardCompletionInput,boardReturnInput} from '../lib/industry/property-board-action-evidence.js';
 
 const base='/v1/modules/'+slug+'/board-followthrough';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -64,14 +64,23 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
   app.get(base+'/:followId/completion/receipt',write,async(request,reply)=>{
     try{
       const {followId}=trackPath.parse(request.params);
-      const input=z.object({kind:z.enum(['complete','verify']),sourceDigest:digest,evidenceDigest:digest}).strict().parse(request.query);
-      return await service.completionReceipt(actor(request),followId,input.kind,input.sourceDigest,input.evidenceDigest);
+      const input=z.discriminatedUnion('kind',[z.object({kind:z.literal('complete'),sourceDigest:digest,evidenceDigest:digest}).strict(),
+        z.object({kind:z.literal('verify'),sourceDigest:digest,evidenceDigest:digest}).strict(),
+        z.object({kind:z.literal('return'),sourceDigest:digest,evidenceDigest:digest,returnDigest:digest}).strict()]).parse(request.query);
+      return await service.completionReceipt(actor(request),followId,input.kind,input.sourceDigest,input.evidenceDigest,input.kind==='return'?input.returnDigest:undefined);
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:followId/completion',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params);
       const result=await service.recordCompletion(actor(request),followId,boardCompletionInput.parse(request.body));
+      return reply.code(result.created?201:200).send(result.receipt);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:followId/completion/return',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {followId}=trackPath.parse(request.params);
+      const result=await service.returnCompletion(actor(request),followId,boardReturnInput.parse(request.body));
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
   });
