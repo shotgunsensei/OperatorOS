@@ -1,5 +1,6 @@
 import {expect,test,type Page} from '@playwright/test';
 import {signInToExactAppRoot} from './exact-host-sso';
+import {churchInterestRouteHarness} from './church-interest-route-harness';
 import {randomUUID} from 'node:crypto';
 import {Client} from 'pg';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
@@ -27,10 +28,8 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
  let promoted:string|undefined,connected=false;
  try{
   const permitted=new Set([rootUrl,auth,app]);
-  for(const [i,c] of [context,phone,neighborCtx].entries())await c.route('**/*',route=>{
-   const req=route.request();if(!permitted.has(new URL(req.url()).origin))return route.abort();
-   return route.continue({headers:{...req.headers(),'x-forwarded-for':'10.78.67.'+String(31+i)}});
-  });
+  const [managerTraffic,volunteerTraffic,neighborTraffic]=await Promise.all([context,phone,neighborCtx].map((c,i)=>
+    churchInterestRouteHarness(c,permitted,'10.78.67.'+String(31+i))));
   for(const [i,email] of emails.entries()){
    const r=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
     'x-forwarded-proto':'https','x-forwarded-for':'10.78.68.'+String(31+i)},data:{email,password,name:'Synthetic adult interest '+i}});
@@ -77,13 +76,12 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
   await expect(own.getByRole('button',{name:'Submit adult interest'})).toBeDisabled();
   await own.getByLabel(/I consent to this organization/).check();
   let submits=0;
-  await volunteer.route(app+interest,async route=>{
-   if(route.request().method()!=='POST')return route.continue();
+  volunteerTraffic.armPost(app+interest,async(route,headers)=>{
    submits++;
-   const r=await route.fetch({url:webUrl+interest,maxRedirects:0,headers:{...await route.request().allHeaders(),
+   const r=await route.fetch({url:webUrl+interest,maxRedirects:0,headers:{...headers,
     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
    expect(r.status(),await r.text()).toBe(201);await route.abort('failed');
-  },{times:1});
+  });
   await own.getByRole('button',{name:'Submit adult interest'}).click();
   await expect(own.getByRole('status')).toContainText('Awaiting coordinator review. Receipt');
   expect(submits).toBe(1);
@@ -118,13 +116,12 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
   await expect(desk.getByRole('button',{name:'Accept exact interest for follow-up'})).toBeDisabled();
   await desk.getByRole('checkbox').check();
   let decisions=0;
-  await page.route(app+interest+'/admin',async route=>{
-   if(route.request().method()!=='POST')return route.continue();
+  managerTraffic.armPost(app+interest+'/admin',async(route,headers)=>{
    decisions++;
-   const r=await route.fetch({url:webUrl+interest+'/admin',maxRedirects:0,headers:{...await route.request().allHeaders(),
+   const r=await route.fetch({url:webUrl+interest+'/admin',maxRedirects:0,headers:{...headers,
     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
    expect(r.status(),await r.text()).toBe(200);await route.abort('failed');
-  },{times:1});
+  });
   await desk.getByRole('button',{name:'Accept exact interest for follow-up'}).click();
   await expect(desk.getByRole('status')).toContainText('Interest accepted for roster follow-up. Receipt');
   expect(decisions).toBe(1);expect(await snap()).toEqual(before);
@@ -188,8 +185,8 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
    await leaderDesk.getByLabel('Approved group member').selectOption(membership.id);await leaderDesk.getByRole('button',{name:'Review exact meeting and member'}).click();
    await expect(leaderDesk.getByText('Verified roster member: Synthetic exact roster')).toBeVisible();await leaderDesk.getByRole('checkbox').check();
    let releaseWrites=0;let exactRelease:object|undefined;
-   await other.route(app+intent+'/leader',async route=>{if(route.request().method()!=='POST')return route.fallback();releaseWrites++;exactRelease=route.request().postDataJSON();
-    const r=await route.fetch({url:webUrl+intent+'/leader',maxRedirects:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(r.status()).toBe(200);await route.abort('failed');},{times:1});
+   neighborTraffic.armPost(app+intent+'/leader',async(route,headers)=>{releaseWrites++;exactRelease=route.request().postDataJSON();
+    const r=await route.fetch({url:webUrl+intent+'/leader',maxRedirects:0,headers:{...headers,host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(r.status()).toBe(200);await route.abort('failed');});
    await leaderDesk.getByRole('button',{name:'Release meeting intent request'}).click();await expect(leaderDesk.getByRole('status')).toHaveText('Exact meeting intent request released. Nothing was sent.');expect(releaseWrites).toBe(1);
    const mine=await api(volunteer,tenant,intent+'/mine');expect(mine.cache).toBe('private, no-store');expect(mine.body.requests).toHaveLength(1);const granted=mine.body.requests[0];expect(granted.window).toEqual({date,time});
    expect((await api(other,tenant,intent+'/leader','POST',exactRelease)).body.grantId).toBe(granted.id);
@@ -200,8 +197,8 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
    const memberDesk=volunteer.getByRole('region',{name:'My adult group meeting intent'});await expect(memberDesk.getByText(new RegExp(date+' at '+time))).toBeVisible();
    await memberDesk.getByLabel('My meeting intent').selectOption('attending');await memberDesk.getByRole('checkbox').check();
    let writes=0;let exactResponse:object|undefined;
-   await volunteer.route(app+intent+'/mine',async route=>{if(route.request().method()!=='POST')return route.fallback();writes++;exactResponse=route.request().postDataJSON();
-    const r=await route.fetch({url:webUrl+intent+'/mine',maxRedirects:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(r.status()).toBe(200);await route.abort('failed');},{times:1});
+   volunteerTraffic.armPost(app+intent+'/mine',async(route,headers)=>{writes++;exactResponse=route.request().postDataJSON();
+    const r=await route.fetch({url:webUrl+intent+'/mine',maxRedirects:0,headers:{...headers,host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(r.status()).toBe(200);await route.abort('failed');});
    await memberDesk.getByRole('button',{name:'Record meeting intent'}).click();await expect(memberDesk.getByRole('status')).toHaveText('Exact meeting intent recorded. This is not attendance.');expect(writes).toBe(1);
    const first=(await api(volunteer,tenant,intent+'/mine')).body.requests[0];expect(first.response).toMatchObject({choice:'attending',revision:1,priorId:null});
    expect((await api(volunteer,tenant,intent+'/mine','POST',exactResponse)).body.response).toEqual(first.response);

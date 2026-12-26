@@ -45,6 +45,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'pet-owner-practice-progress', file: 'pet-owner-practice-progress-exact-host.spec.ts', title: 'Pet household independently receives and acknowledges approved practice and witnessed progress by exact purpose' }),
   Object.freeze({ id: 'pet-owner-waiver', file: 'pet-owner-waiver-exact-host.spec.ts', title: 'Pet household reads only the exact separately granted multi-pet waiver without signature or clearance' }),
   Object.freeze({ id: 'pet-owner-new-visit-request', file: 'pet-new-visit-request-exact-host.spec.ts', title: 'Pet household new request is manually booked with an exact recoverable disposition without billing' }),
+  Object.freeze({ id: 'food-native-pos-cap', file: 'food-native-pos-cap-exact-host.spec.ts', title: 'FT-12 native POS limit blocks concurrent final-unit admissions and consumes paid stock' }),
 ]);
 
 const regexEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -90,6 +91,8 @@ export const industryNativeProofGroups = Object.freeze([
     pilots: Object.freeze([Object.freeze({ enabled: 'OPERATOROS_PET_OWNER_REPORT_PORTAL_ENABLED', tenant: 'OPERATOROS_PET_OWNER_REPORT_PILOT_TENANT_ID' }), Object.freeze({ enabled: 'OPERATOROS_PET_OWNER_WAIVER_PORTAL_ENABLED', tenant: 'OPERATOROS_PET_OWNER_WAIVER_PILOT_TENANT_ID' })]) }),
   Object.freeze({ id: 'private-pet-new-visit', authentications: 3, ids: Object.freeze(['pet-owner-new-visit-request']),
     pilots: Object.freeze([Object.freeze({ enabled: 'OPERATOROS_PET_NEW_VISIT_ENABLED', tenant: 'OPERATOROS_PET_NEW_VISIT_PILOT_TENANT_ID' })]) }),
+  // Native POS cap activation is deliberately enabled only in a fresh synthetic group.
+  Object.freeze({ id: 'food-native-pos-cap', authentications: 3, ids: Object.freeze(['food-native-pos-cap']) }),
 ]);
 
 export function nativeProofGroup(id) {
