@@ -87,10 +87,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-mobile-linux.png",
-      "sha256": "42819252eeee7eeaeddf81247cf584c00252e57f814e874a3310d89476fb26de",
+      "sha256": "ff1d3184cbf46c728c1e6988a61edd9ec3d8c785ff88032d5cb5d614b1ca5c75",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-24T02:10:14.000Z",
-      "reason": "Reviewed exact CallCommand desktop/tablet/mobile screenshots from run 51471234194, artifact 17724416306, for intentional distinct voice, number inventory and Verify readiness. All 526 browser checks and visual snapshots passed on succeeding run 51481044777. Existing accessibility and screenshot thresholds retained; Windows baselines unchanged."
+      "approvedAt": "2026-12-26T05:20:26.000Z",
+      "reason": "Reviewed exact Linux mobile CallCommand primary CTA and downstream 4 px shift in #810 signed merge 804c2bb07a51eb694c2c92c1d2ae466761e7888a, run 51896448754 job 160449619159, playwright comparator artifact 17893756843: actual/expected/diff reviewed; synthetic Phase 21 Parity Tenant only. Existing accessibility and 0.005 screenshot threshold retained; other baselines unchanged."
     },
     {
       "moduleSlug": "callcommand-ai",
@@ -667,10 +667,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/torqueshed-desktop-linux.png",
-      "sha256": "ed6d62fe0bd4ee5cf07820d2702a5ec5f11273777d3271b5902d6ecd113b7765",
+      "sha256": "d4698038a5d8c7ddb084c2b476aac5204f9fe491f5440031d26cce327690ef2d",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-09T02:29:00.000Z",
-      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
+      "approvedAt": "2026-12-26T05:20:26.000Z",
+      "reason": "Reviewed exact Linux desktop TorqueShed editorial first-work card, relocated action, and downstream offset in #810 signed merge 804c2bb07a51eb694c2c92c1d2ae466761e7888a, run 51896448754 job 160449619159, playwright comparator artifact 17893756843: actual/expected/diff reviewed; synthetic Phase 21 Parity Tenant only. Existing accessibility and 0.005 screenshot threshold retained; other baselines unchanged."
     },
     {
       "moduleSlug": "torqueshed",
@@ -687,10 +687,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/torqueshed-mobile-linux.png",
-      "sha256": "26201beddef3c8bb6530c0132db04507ea7dfdee5a0092b780f9d0c7560755cc",
+      "sha256": "63cefe085b1aee4baccb09c58a721f1e0afe4aafd2054e525606a4e4ee50691d",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-09T02:29:00.000Z",
-      "reason": "Reviewed Linux mobile for 63bacf7 against exact hosted generic GitHub artifact 16240219516; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
+      "approvedAt": "2026-12-26T05:20:26.000Z",
+      "reason": "Reviewed exact Linux mobile TorqueShed editorial first-work card, relocated action, and downstream offset in #810 signed merge 804c2bb07a51eb694c2c92c1d2ae466761e7888a, run 51896448754 job 160449619159, playwright comparator artifact 17893756843: actual/expected/diff reviewed; synthetic Phase 21 Parity Tenant only. Existing accessibility and 0.005 screenshot threshold retained; other baselines unchanged."
     },
     {
       "moduleSlug": "torqueshed",
@@ -707,10 +707,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/torqueshed-tablet-linux.png",
-      "sha256": "8c766a94b86163ce775975a9f29f84a4f48b7c58c984560f1c831118e993b531",
+      "sha256": "a385b6ac81238e9f9c884a276c4c60484e6652612946730c27887871f2566e8a",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-09T02:29:00.000Z",
-      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
+      "approvedAt": "2026-12-26T05:20:26.000Z",
+      "reason": "Reviewed exact Linux tablet TorqueShed editorial first-work card, relocated action, and downstream offset in #810 signed merge 804c2bb07a51eb694c2c92c1d2ae466761e7888a, run 51896448754 job 160449619159, playwright comparator artifact 17893756843: actual/expected/diff reviewed; synthetic Phase 21 Parity Tenant only. Existing accessibility and 0.005 screenshot threshold retained; other baselines unchanged."
     },
     {
       "moduleSlug": "torqueshed",
