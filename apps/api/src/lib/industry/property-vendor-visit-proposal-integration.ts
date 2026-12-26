@@ -1,6 +1,7 @@
 import type {FastifyInstance} from 'fastify';
 import {databasePool} from '../../db.js';
 import {registerPropertyVendorVisitHandoffRoutes} from '../../routes/property-vendor-visit-handoff-routes.js';
+import {registerPropertyResidentVisitAvailability} from '../../routes/property-resident-visit-availability-routes.js';
 import {registerPropertyVisitProposalRoutes} from '../../routes/property-vendor-visit-proposals-routes.js';
 import {verifyPropertyVendorOfferSchema} from './property-vendor-offers.js';
 import {verifyPropertyTimeZoneSchema} from './property-time-zone.js';
@@ -27,5 +28,6 @@ export async function mountPropertyVendorVisitProposalsIfEnabled(app:FastifyInst
   catch{app.log.warn('Scoped HOA vendor visit acknowledgment unavailable: schema was not verified');}
  }
  registerPropertyVisitProposalRoutes(app,true,undefined,ackEnabled);
+ if(ackEnabled)registerPropertyResidentVisitAvailability(app);
  return 'registered' as const;
 }
