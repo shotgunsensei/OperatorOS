@@ -12,6 +12,7 @@ import {enforcePetGroupClass} from '../lib/industry/pet-group-class.js';
 
 const slug='pet-service-manager';
 const grantKind='industry_v1:private_owner_class_grant',requestKind='industry_v1:private_owner_class_request',receiptKind='industry_v1:private_owner_class_receipt';
+const attendanceKind='industry_v1:private_owner_class_attendance_release';
 const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const wireVersion=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version);
 const iso=z.string().refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s);
@@ -29,6 +30,15 @@ const receiptSchema=z.object({grantId:id,requestId:id,requestDigest:digest,decis
 const previewSchema=z.object({petName:z.string().trim().min(1).max(160),className:z.string().trim().min(1).max(100),
  date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),time:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),timeZone:z.string().min(1).max(100),
  duration:z.number().int().min(5).max(480),startsAtUtc:iso}).strict();
+const attendancePair=pair.extend({enrollmentId:id,enrollmentVersion:version}).strict();
+const attendanceQuery=attendancePair.extend({householdVersion:wireVersion,petVersion:wireVersion,classVersion:wireVersion,enrollmentVersion:wireVersion}).strict();
+const attendanceManage=z.discriminatedUnion('action',[
+ attendancePair.extend({action:z.literal('grant'),membershipId:id,accessId:id,sourceDigest:digest,confirmed:z.literal(true)}).strict(),
+ z.object({action:z.literal('revoke'),grantId:id,enrollmentId:id,recipientId:id,expectedVersion:version,confirmed:z.literal(true)}).strict(),
+]);
+const attendanceRelease=attendancePair.extend({membershipId:id,accessId:id,sourceDigest:digest,issuedAt:iso,expiresAt:iso}).strict();
+const attendancePreview=previewSchema.extend({outcome:z.enum(['attended','no_show'])}).strict();
+type AttendancePair=z.infer<typeof attendancePair>;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Item=typeof items.$inferSelect;
 type Source=z.infer<typeof pair>;type Grant=z.infer<typeof grantSchema>;type Recipient=Awaited<ReturnType<typeof exactRecipient>>;
 const grantLife=7*86400000,hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -80,6 +90,61 @@ async function currentGrant(tx:Tx,tenant:string,row:Item,who?:Recipient){
  const g=exactGrant(row),recipient=who??await exactRecipient(tx,tenant,g.recipientId);
  if(recipient.userId!==g.recipientId||recipient.membershipId!==g.membershipId||recipient.accessId!==g.accessId||Date.parse(g.expiresAt)<=await now(tx))throw missing();
  const source=await readSource(tx,tenant,g);if(source.sourceDigest!==g.sourceDigest)throw changed();return {g,preview:source.preview};
+}
+// A completed class report is independently authorized. The earlier
+// request grant ends at class start and is never used to expose attendance.
+const attendanceKeys=[...keys,'enrollmentId','enrollmentVersion'] as const;
+const sameAttendance=(a:AttendancePair,b:AttendancePair)=>attendanceKeys.every(k=>a[k]===b[k]);
+async function attendanceSource(tx:Tx,tenant:string,p:AttendancePair){
+ const fetch=async(kind:string,rowId:string,v:number,status?:string)=>
+  (await tx.select().from(items).where(and(scope(tenant,'industry_v1:'+kind),eq(items.id,rowId),eq(items.version,v),status?eq(items.status,status):undefined)).limit(1).for('share'))[0];
+ const house=await fetch('household',p.householdId,p.householdVersion,'active'),pet=await fetch('pet_profile',p.petId,p.petVersion,'active'),
+  session=await fetch('group_class',p.classId,p.classVersion,'completed'),enrollment=await fetch('class_enrollment',p.enrollmentId,p.enrollmentVersion);
+ if(!house||!pet||!session||!enrollment||pet.data.householdId!==house.id||enrollment.data.petId!==pet.id||enrollment.data.classId!==session.id||
+  typeof session.data.seriesId!=='string'||!['attended','no_show'].includes(enrollment.status))throw missing();
+ const [series]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_series'),eq(items.id,session.data.seriesId),eq(items.status,'published'))).limit(1).for('share');
+ const window=petClassAttendanceWindow(session.data);
+ if(!series||!window||window==='legacy'||window.end>await now(tx))throw changed();
+ const exact=await tx.select({id:items.id}).from(items).where(and(scope(tenant,'industry_v1:class_enrollment'),
+  sql`${items.data}->>'petId'=${pet.id} and ${items.data}->>'classId'=${session.id} and ${items.status}<>'cancelled'`)).limit(2);
+ if(exact.length!==1||exact[0].id!==enrollment.id)throw changed();
+ const preview=attendancePreview.safeParse({petName:pet.title,className:session.data.classLabel,date:session.data.date,time:session.data.startTime,
+  timeZone:session.data.timeZone,duration:session.data.duration,startsAtUtc:session.data.startsAtUtc,outcome:enrollment.status});
+ if(!preview.success)throw changed();
+ return {preview:preview.data,sourceDigest:hash([...attendanceKeys.map(k=>p[k]),series.id,series.version,preview.data])};
+}
+function exactAttendance(row:Item){
+ const parsed=attendanceRelease.safeParse(row.data);
+ if(!parsed.success||row.status!=='active'||row.version!==1||row.createdByUserId===parsed.data.recipientId||
+  Date.parse(parsed.data.expiresAt)-Date.parse(parsed.data.issuedAt)!==grantLife)throw changed();
+ return parsed.data;
+}
+async function activeAttendance(tx:Tx,tenant:string,p:AttendancePair){
+ const list=await tx.select().from(items).where(and(scope(tenant,attendanceKind),eq(items.status,'active'),or(
+  sql`${items.data}->>'recipientId'=${p.recipientId}`,sql`${items.data}->>'enrollmentId'=${p.enrollmentId}`))).limit(201);
+ if(list.length>200)throw changed();
+ const pairs=list.map(row=>({row,g:exactAttendance(row)}));
+ if(pairs.some(x=>x.g.recipientId===p.recipientId&&x.g.householdId!==p.householdId||x.g.enrollmentId===p.enrollmentId&&x.g.recipientId!==p.recipientId))throw changed();
+ const matches=pairs.filter(x=>x.g.enrollmentId===p.enrollmentId&&x.g.recipientId===p.recipientId);
+ if(matches.length>1)throw changed();
+ return matches[0]??null;
+}
+async function currentAttendance(tx:Tx,tenant:string,row:Item,who?:Recipient){
+ const g=exactAttendance(row),recipient=who??await exactRecipient(tx,tenant,g.recipientId);
+ if(recipient.userId!==g.recipientId||recipient.membershipId!==g.membershipId||recipient.accessId!==g.accessId||Date.parse(g.expiresAt)<=await now(tx))throw missing();
+ const source=await attendanceSource(tx,tenant,g);
+ if(source.sourceDigest!==g.sourceDigest||(await activeAttendance(tx,tenant,g))?.row.id!==row.id)throw changed();
+ return {g,...source};
+}
+async function attendanceReports(tx:Tx,tenant:string,who:Recipient){
+ const rows=await tx.select().from(items).where(and(scope(tenant,attendanceKind),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${who.userId}`)).limit(201);
+ if(rows.length>200)throw changed();
+ const reports=[];
+ for(const row of rows)try{
+  const {g,preview}=await currentAttendance(tx,tenant,row,who);
+  reports.push({grantId:row.id,issuedAt:g.issuedAt,expiresAt:g.expiresAt,preview});
+ }catch(e){if(!(e instanceof Refusal))throw e;}
+ return reports;
 }
 const requestDigest=(grantId:string,g:Grant)=>hash([grantId,g.recipientId,g.membershipId,g.sourceDigest]);
 async function requestFor(tx:Tx,tenant:string,row:Item,g:Grant){
@@ -140,6 +205,58 @@ export function registerPetOwnerClass(app:FastifyInstance,path:string,managerGua
    return {tenantId:c.tenantId,enabled:available};}catch(e){return failure(reply,request,e);}
  });
  if(!enabled)return;
+ app.get(path+'/attendance/admin',manager,async(request,reply)=>{
+  try{const a=managerActor(request),p=attendanceQuery.parse(request.query);return await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+   const prior=await activeAttendance(tx,a.tenantId,p);
+   const info=prior?{id:prior.row.id,version:prior.row.version,expiresAt:prior.g.expiresAt,enrollmentId:prior.g.enrollmentId,recipientId:prior.g.recipientId}:null;
+   try{const who=await exactRecipient(tx,a.tenantId,p.recipientId),source=await attendanceSource(tx,a.tenantId,p);
+    if(prior){const {g}=await currentAttendance(tx,a.tenantId,prior.row,who);if(!sameAttendance(g,p))throw changed();}
+    return {...p,tenantId:a.tenantId,state:prior?'granted':'available',grant:info,recipient:who,...source};
+   }catch(e){if(prior&&e instanceof Refusal)return {...p,tenantId:a.tenantId,state:'stale',grant:info};throw e;}
+  });}catch(e){return failure(reply,request,e);}
+ });
+ app.get(path+'/attendance/admin/revocation',manager,async(request,reply)=>{
+  try{const a=managerActor(request),p=z.object({grantId:id,enrollmentId:id,recipientId:id,expectedVersion:wireVersion}).strict().parse(request.query);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+    const [row]=await tx.select().from(items).where(and(scope(a.tenantId,attendanceKind),eq(items.id,p.grantId))).limit(1);
+    if(!row||row.status!=='revoked'||row.version!==p.expectedVersion+1||row.data.enrollmentId!==p.enrollmentId||row.data.recipientId!==p.recipientId)throw missing();
+    return {tenantId:a.tenantId,grantId:row.id,enrollmentId:p.enrollmentId,recipientId:p.recipientId,version:row.version,state:'revoked'};
+   });}catch(e){return failure(reply,request,e);}
+ });
+ app.post(path+'/attendance/admin',manager,async(request,reply)=>{
+  try{const a=managerActor(request),p=attendanceManage.parse(request.body);return await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
+   if(p.action==='revoke'){
+    const [row]=await tx.select().from(items).where(and(scope(a.tenantId,attendanceKind),eq(items.id,p.grantId))).limit(1);
+    if(!row||row.data.enrollmentId!==p.enrollmentId||row.data.recipientId!==p.recipientId)throw missing();
+    if(row.status==='revoked'&&row.version===p.expectedVersion+1)return {grantId:row.id,state:'revoked'};
+    if(row.version!==p.expectedVersion)throw changed();exactAttendance(row);
+    await tx.update(items).set({status:'revoked',version:row.version+1,updatedAt:new Date()}).where(eq(items.id,row.id));
+    await audit(tx,a.tenantId,a.userId,'pet_owner_class_attendance_revoked',attendanceKind,row.id);
+    return {grantId:row.id,state:'revoked'};
+   }
+   const who=await exactRecipient(tx,a.tenantId,p.recipientId),source=await attendanceSource(tx,a.tenantId,p);
+   if(who.membershipId!==p.membershipId||who.accessId!==p.accessId||source.sourceDigest!==p.sourceDigest||a.userId===p.recipientId)throw changed();
+   const prior=await activeAttendance(tx,a.tenantId,p);
+   if(prior){const {g}=await currentAttendance(tx,a.tenantId,prior.row,who);
+    if(!sameAttendance(g,p)||prior.row.createdByUserId!==a.userId)throw changed();
+    return {grantId:prior.row.id,state:'granted'};
+   }
+   const ms=await now(tx),data=attendanceRelease.parse({...Object.fromEntries(attendanceKeys.map(k=>[k,p[k]])),
+    membershipId:who.membershipId,accessId:who.accessId,sourceDigest:source.sourceDigest,issuedAt:new Date(ms).toISOString(),expiresAt:new Date(ms+grantLife).toISOString()});
+   const [row]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:attendanceKind,title:'Private completed class attendance release',
+    status:'active',data,createdByUserId:a.userId}).returning({id:items.id});
+   await audit(tx,a.tenantId,a.userId,'pet_owner_class_attendance_granted',attendanceKind,row.id);
+   return {grantId:row.id,state:'granted'};
+  });}catch(e){return failure(reply,request,e);}
+ });
+ app.get(path+'/attendance',viewer,async(request,reply)=>{
+  try{const a=await viewerActor(request);z.object({}).strict().parse(request.query);
+   return await db.transaction(async tx=>{await lock(tx,a.tenantId);const who=await exactRecipient(tx,a.tenantId,a.userId);
+    return {tenantId:a.tenantId,recipientId:a.userId,reports:await attendanceReports(tx,a.tenantId,who)};
+   });}catch(e){return failure(reply,request,e);}
+ });
  app.get(path+'/admin',manager,async(request,reply)=>{
   try{const a=managerActor(request),p=pairQuery.parse(request.query);return await db.transaction(async tx=>{
    await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);const prior=await activePair(tx,a.tenantId,p);
@@ -202,7 +319,10 @@ export function registerPetOwnerClass(app:FastifyInstance,path:string,managerGua
     for(const row of rows)try{const {g,preview}=await currentGrant(tx,a.tenantId,row,who),view=await requestView(tx,a.tenantId,row,g);
      if(!view||view.state==='pending')await checkEligibility(tx,a.tenantId,a.userId,g);
      grants.push({grantId:row.id,expiresAt:g.expiresAt,preview,request:view});}catch(e){if(!(e instanceof Refusal))throw e;}
-    if(q.entry)return {tenantId:a.tenantId,recipientId:a.userId,active:grants.length,attention:grants.filter(g=>!g.request).length,pending:grants.filter(g=>g.request?.state==='pending').length};
+    if(q.entry){
+     const active=grants.length+(await attendanceReports(tx,a.tenantId,who)).length;if(active>200)throw changed();
+     return {tenantId:a.tenantId,recipientId:a.userId,active,attention:grants.filter(g=>!g.request).length,pending:grants.filter(g=>g.request?.state==='pending').length};
+    }
     return {tenantId:a.tenantId,recipientId:a.userId,grants};
    });
   }catch(e){return failure(reply,request,e);}
