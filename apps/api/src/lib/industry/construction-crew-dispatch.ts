@@ -3,6 +3,7 @@ import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {constructionContract} from './construction.js';
 
 const slug='permit-warranty';
 const type='construction_crew_dispatch_v1';
@@ -524,11 +525,93 @@ async function handoffContext(tx:Tx,s:Scope,id:string){
   return {m,row,current,rows,offer,review,canOffer:current&&row.data.assigneeId===s.actorId&&!offer,
     canReview:current&&s.manager&&row.data.assigneeId!==s.actorId&&!!offer&&!review};
 }
+const nativeCompletionType='construction_crew_reviewed_milestone_completion_v1';
+export type ReviewedCrewCompletion={requestId:string;expectedVersion:number;expectedMilestoneVersion:number;
+  offerId:string;offerSha256:string;reviewId:string;reviewSha256:string;workOn:string;reference:string;note:string};
+type CompletedFact=ReviewedCrewCompletion&{projectId:string;appointmentId:string;milestoneId:string;milestoneVersion:number;actorId:string;inputSha256:string};
+type HandoffContext=Awaited<ReturnType<typeof handoffContext>>;
+const completionScope=(s:Scope,id:string)=>and(matchTenant(s),eq(items.itemType,nativeCompletionType),
+  sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${id}`);
+async function completedMilestone(tx:Tx,s:Scope,b:HandoffContext){
+  const rows=await tx.select().from(items).where(completionScope(s,b.row.id)).limit(2);
+  if(rows.length>1)throw blocked('The exact native milestone completion could not be verified.');
+  const saved=rows[0];if(!saved)return null;
+  const {payload,sha256}=saved.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload,'utf8').digest('hex')!==sha256)
+    throw blocked('The exact native milestone completion could not be verified.');
+  let fact:CompletedFact;
+  try{fact=JSON.parse(payload) as CompletedFact;}catch{throw blocked('The exact native milestone completion could not be verified.');}
+  if(!fact||saved.status!=='recorded'||saved.createdByUserId!==fact.actorId||fact.actorId===b.row.data.assigneeId||
+    fact.projectId!==s.projectId||fact.appointmentId!==b.row.id||fact.milestoneId!==b.m.id||
+    fact.milestoneVersion!==fact.expectedMilestoneVersion+1||b.m.status!=='complete'||b.m.version!==fact.milestoneVersion||
+    b.m.data.completed!==fact.workOn||b.m.data.proofRef!==fact.reference||b.m.data.completionNote!==fact.note||
+    typeof fact.requestId!=='string'||!Number.isSafeInteger(fact.expectedVersion)||!Number.isSafeInteger(fact.expectedMilestoneVersion)||
+    !calendar(fact.workOn)||typeof fact.reference!=='string'||!fact.reference.trim()||typeof fact.note!=='string'||!fact.note.trim())
+    throw blocked('The exact native milestone completion could not be verified.');
+  const {projectId:_,appointmentId:__,milestoneId:___,milestoneVersion:____,actorId:_____,inputSha256,...input}=fact;
+  if(proofDigest(input)!==inputSha256)throw blocked('The exact native milestone completion command could not be verified.');
+  const offer=b.rows.find(r=>r.id===fact.offerId&&r.sha256===fact.offerSha256);
+  const review=b.rows.find(r=>r.id===fact.reviewId&&r.sha256===fact.reviewSha256);
+  const sourceVersion=(r:VerifiedHandoff)=>r.fact.appointmentVersion===fact.expectedVersion&&r.fact.milestoneVersion===fact.expectedMilestoneVersion;
+  if(!offer||!review||offer.fact.status!=='submitted'||review.fact.status!=='ready'||!sourceVersion(offer)||!sourceVersion(review)||
+    offer.fact.actorId!==b.row.data.assigneeId||review.fact.actorId===offer.fact.actorId||
+    review.fact.offerId!==offer.id||review.fact.offerSha256!==offer.sha256||
+    offer.fact.workOn!==fact.workOn||offer.fact.reference!==fact.reference)
+    throw blocked('The original field-work evidence and independent review could not be verified.');
+  return {fact,view:{id:saved.id,sha256,requestId:fact.actorId===s.actorId?fact.requestId:null,
+    appointmentId:b.row.id,appointmentVersion:fact.expectedVersion,previousMilestoneVersion:fact.expectedMilestoneVersion,
+    offerId:fact.offerId,offerSha256:fact.offerSha256,reviewId:fact.reviewId,reviewSha256:fact.reviewSha256,
+    milestone:{id:b.m.id,version:b.m.version,status:'complete' as const,completed:fact.workOn,proofRef:fact.reference,completionNote:fact.note}}};
+}
+export async function completeReviewedCrewMilestone(s:Scope,id:string,c:ReviewedCrewCompletion){
+  if(!s.manager)throw new DispatchError(403,'An independent current manager completes reviewed field work.');
+  return db.transaction(async tx=>{
+    const b=await handoffContext(tx,s,id);
+    if(b.row.data.assigneeId===s.actorId)throw new DispatchError(403,'A different manager must complete the reviewed work.');
+    const inputSha256=proofDigest(c);
+    const prior=await completedMilestone(tx,s,b);
+    if(prior){
+      if(prior.fact.actorId!==s.actorId||prior.fact.requestId!==c.requestId||prior.fact.inputSha256!==inputSha256)
+        throw blocked('This milestone already has a recorded native completion.');
+      return {completion:prior.view,replayed:true};
+    }
+    if(!b.current||b.row.version!==c.expectedVersion||b.m.version!==c.expectedMilestoneVersion||
+      !b.offer||b.offer.id!==c.offerId||b.offer.sha256!==c.offerSha256||b.offer.fact.actorId!==b.row.data.assigneeId||
+      !b.review||b.review.fact.status!=='ready'||b.review.id!==c.reviewId||b.review.sha256!==c.reviewSha256||
+      b.review.fact.offerId!==b.offer.id||b.review.fact.offerSha256!==b.offer.sha256||b.review.fact.actorId===b.offer.fact.actorId||
+      b.offer.fact.workOn!==c.workOn||b.offer.fact.reference!==c.reference)
+      throw blocked('The exact current reviewed field work changed. Reload the original date, reference and ready review.');
+    const contract=constructionContract.crew_milestone;
+    let data:ReturnType<typeof contract.parse>;
+    try{
+      data=contract.parse({...b.m.data,completed:c.workOn,completionNote:c.note,proofRef:c.reference});
+      contract.validateState({status:'complete',data},{status:b.m.status,data:b.m.data});
+    }catch{throw blocked('The reviewed completion does not satisfy the native milestone requirements.');}
+    const [updated]=await tx.update(items).set({status:'complete',data,version:b.m.version+1,updatedAt:new Date()})
+      .where(and(matchTenant(s),eq(items.id,b.m.id),eq(items.itemType,'industry_v1:crew_milestone'),eq(items.status,'in_progress'),
+        eq(items.version,b.m.version),sql`${items.data}->>'projectId'=${s.projectId}`)).returning();
+    if(!updated)throw blocked('The exact native milestone changed while recording completion.');
+    const fact:CompletedFact={...c,projectId:s.projectId,appointmentId:id,milestoneId:updated.id,milestoneVersion:updated.version,
+      actorId:s.actorId,inputSha256};
+    const payload=JSON.stringify(fact),sha256=proofDigest(fact);
+    const [recorded]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:nativeCompletionType,
+      title:'Reviewed native crew milestone completion',status:'recorded',createdByUserId:s.actorId,
+      data:{projectId:s.projectId,appointmentId:id,payload,sha256}}).returning();
+    if(!recorded)throw blocked('The native completion could not be verified.');
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:updated.itemType,entityId:updated.id,
+      action:'permit-warranty_industry_updated',metadata:{moduleSlug:slug,from:'in_progress',status:'complete',version:updated.version}});
+    const verified=await completedMilestone(tx,s,{...b,m:updated});
+    if(!verified)throw blocked('The native milestone completion could not be verified.');
+    return {completion:verified.view,replayed:false};
+  });
+}
 export async function readCrewCompletionHandoff(s:Scope,id:string){
   return db.transaction(async tx=>{
     const b=await handoffContext(tx,s,id);
     return {appointmentId:id,appointmentVersion:b.row.version,milestoneVersion:b.m.version,current:b.current,
       canOffer:b.canOffer,canReview:b.canReview,history:b.rows.map(handoffReceipt),
+      canComplete:b.current&&s.manager&&b.row.data.assigneeId!==s.actorId&&!!b.offer&&b.review?.fact.status==='ready',
+      completion:(await completedMilestone(tx,s,b))?.view??null,
       offer:b.current&&b.offer?{...handoffReceipt(b.offer),reference:b.offer.fact.reference,workOn:b.offer.fact.workOn}:null,
       review:b.current&&b.review?handoffReceipt(b.review):null};
   });
