@@ -11,7 +11,7 @@ type Entry={planId:string;dueOn:string};
 type Reviewed=Entry&{status:string;sourceDigest:string|null};
 type Review={canCreate:boolean;occurrences:Reviewed[]};
 type Commit={requestId:string;occurrences:Array<Entry&{sourceDigest:string}>;internalOrdersConfirmed:true};
-type Receipt=PreventiveNativeOrder&Entry&{sourceDigest:string;initialState:string};
+type Receipt=PreventiveNativeOrder&Entry&{sourceDigest:string;initialState:string;workState?:string};
 type OpenReview={status:string;sourceDigest:string|null;canCreate:boolean;receipt:Omit<Receipt,'planId'>|null;workState:string|null};
 const openStates=new Set(['reported','assigned','scheduled','awaiting_acceptance','accepted']);
 const labels:Record<string,string>={eligible:'Ready for internal work order','order-already-recorded':'Work order already recorded',
@@ -29,6 +29,7 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,units,disabl
  const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState('');
  const [pending,setPending]=useState<Commit|null>(null);
+ const [receiptAbsent,setReceiptAbsent]=useState(false);
  const [find,setFind]=useState(''),[onlySelected,setOnlySelected]=useState(false);
  const [unitFilter,setUnitFilter]=useState('');
  const searchInput=useRef<HTMLInputElement>(null);
@@ -92,31 +93,52 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,units,disabl
      }
    });
  }
+ function confirmReceipt(result:{requestId:string;receipts:Receipt[]},input:Commit,recovered:boolean){
+   const picks=selected;
+   if(result?.requestId!==input.requestId||!Array.isArray(result.receipts)||result.receipts.length!==input.occurrences.length||
+      new Set(result.receipts.map(r=>r?.workOrderId)).size!==input.occurrences.length||
+      result.receipts.some((r,i)=>r?.initialState!=='reported'||!uuid.test(r.workOrderId)||!uuid.test(r.unitId)||
+        r.planId!==input.occurrences[i].planId||r.dueOn!==input.occurrences[i].dueOn||r.sourceDigest!==input.occurrences[i].sourceDigest||
+        picks.find(plan=>plan.id===r.planId)?.unitId!==r.unitId||
+        (recovered&&r.workState!=='work-order-unavailable'&&!openStates.has(r.workState??''))))throw 0;
+   setCreated(result.receipts.map(r=>({...r,assetLabel:picks.find(plan=>plan.id===r.planId)!.assetLabel})));
+   setSelected([]);setOnlySelected(false);setPending(null);setReview(null);setConfirmed(false);setReceiptAbsent(false);
+   setNotice(recovered?result.receipts.length+' original internal work-order receipts recovered. No new orders were created by this check.':
+     result.receipts.length+' internal work orders recorded. None assigned or dispatched.');
+ }
+ function recover(){
+   if(!pending)return;
+   const input=pending;
+   void run(async signal=>{
+     setReceiptAbsent(false);
+     try{
+       const result=await request<{requestId:string;receipts:Receipt[]}>('POST','/batches/recover',input,signal);
+       if(!signal.aborted)confirmReceipt(result,input,true);
+     }catch(cause){
+       if(signal.aborted)return;
+       if(statusOf(cause)===404){setReceiptAbsent(true);setNotice('No exact batch receipt was found. No work orders were created by this check.');}
+       else setError('Could not verify the exact earlier batch receipt. No new orders were requested. Check current records before taking further action.');
+     }
+   });
+ }
  function commit(){
-   if(stale.length||(pending&&!pendingMatches))return;
+   if(stale.length||(pending&&(!pendingMatches||!receiptAbsent)))return;
    if(!pending&&(!confirmed||!reviewMatches||!review?.canCreate))return;
    const same=pending;
    const input:Commit=same??{requestId:crypto.randomUUID(),internalOrdersConfirmed:true,
       occurrences:review!.occurrences.map(({planId,dueOn,sourceDigest})=>({planId,dueOn,sourceDigest:sourceDigest!}))};
    void run(async signal=>{
-     setPending(input);
+     setPending(input);setReceiptAbsent(false);
      try{
        const result=await request<{requestId:string;receipts:Receipt[]}>('PUT','/batches',input,signal);
        if(signal.aborted)return;
-       if(result?.requestId!==input.requestId||!Array.isArray(result.receipts)||result.receipts.length!==input.occurrences.length||
-         new Set(result.receipts.map(r=>r?.workOrderId)).size!==input.occurrences.length||
-         result.receipts.some((r,i)=>r?.initialState!=='reported'||!uuid.test(r.workOrderId)||!uuid.test(r.unitId)||
-           r.planId!==input.occurrences[i].planId||r.dueOn!==input.occurrences[i].dueOn||r.sourceDigest!==input.occurrences[i].sourceDigest||
-           plans.find(plan=>plan.id===r.planId)?.unitId!==r.unitId))throw 0;
-       setCreated(result.receipts.map(r=>({...r,assetLabel:plans.find(plan=>plan.id===r.planId)!.assetLabel})));
-       setSelected([]);setOnlySelected(false);setPending(null);setReview(null);setConfirmed(false);
-       setNotice(result.receipts.length+' internal work orders recorded. None assigned or dispatched.');
+       confirmReceipt(result,input,false);
      }catch(cause){
        if(signal.aborted)return;
        if([400,401,403,404,409].includes(statusOf(cause))){
          setPending(null);setReview(null);setConfirmed(false);
          setError(same?'Could not confirm the earlier batch. Check existing work-order receipts before creating new orders.':'Could not record this batch. Refresh and review the exact inspections again.');
-       }else setError('The result is unconfirmed. Retry the same batch to avoid duplicate work orders.');
+       }else setError('The result is unconfirmed. Check the exact batch receipt before retrying.');
      }
    });
  }
@@ -182,15 +204,17 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,units,disabl
      {review.canCreate&&!pending&&<div><button type="button" style={buttonStyles.primary} disabled={busy||disabled||!confirmed} onClick={commit}>
        Create {entries.length} internal work orders</button></div>}
    </section>}
-   {pending&&<button type="button" style={buttonStyles.primary} disabled={busy||disabled||!pendingMatches} onClick={commit}>Retry the same work-order batch</button>}
-   {pending&&!pendingMatches&&<p role="alert">The source selection changed. Check earlier work-order receipts before creating new orders.</p>}
+   {pending&&<button type="button" style={buttonStyles.primary} disabled={busy||disabled} onClick={recover}>Check exact batch receipt</button>}
+   {pending&&receiptAbsent&&<button type="button" style={buttonStyles.secondary} disabled={busy||disabled||!pendingMatches} onClick={commit}>Retry the same work-order batch</button>}
+   {pending&&!pendingMatches&&<p role="alert">The source selection changed. You can still check the original batch receipt, but cannot retry this changed selection.</p>}
    {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
    {created.length>0&&<section aria-label="Recorded batch work orders" style={panel}>
      <h4 style={{margin:0}}>Recorded batch work orders</h4>
      <p>Review the exact orders created in this batch. Opening an order does not assign or dispatch it.</p>
      <ul style={{paddingInlineStart:18}}>{created.map(row=><li key={row.workOrderId} style={{marginBlockEnd:8}}>
        <p>{row.assetLabel} · Inspection due {row.dueOn} UTC</p>
-       {onOpenOrder&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={disabled||busy||Boolean(pending)}
+       {row.workState==='work-order-unavailable'&&<p>Original receipt verified; current work order unavailable.</p>}
+       {onOpenOrder&&row.workState!=='work-order-unavailable'&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={disabled||busy||Boolean(pending)}
          onClick={()=>open(row)}>Open {row.assetLabel} work order</button>}
      </li>)}</ul>
    </section>}

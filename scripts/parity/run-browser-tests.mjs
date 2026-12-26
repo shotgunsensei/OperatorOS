@@ -218,6 +218,9 @@ try {
     if (runtimeEnv.OPERATOROS_HOA_ADVISORY_POLLS_ENABLED === '1') {
       cases.push('e2e/property-advisory-poll-exact-host.spec.ts');
     }
+    if (runtimeEnv.OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED === '1') {
+      cases.push('e2e/hoa-preventive-batch-exact-host.spec.ts');
+    }
     if (runtimeEnv.OPERATOROS_HOA_GOVERNANCE_BUDGET_ENABLED === '1') {
       cases.push('e2e/hoa-governance-budget-exact-host.spec.ts');
     }
