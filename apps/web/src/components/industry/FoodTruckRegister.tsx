@@ -9,7 +9,7 @@ import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, ty
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterCashResult, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
-  type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup } from '@/lib/auth';
+  type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterReviewedStop, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup } from '@/lib/auth';
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
@@ -609,6 +609,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
   const [cart,setCart]=useState<FoodDraftEntry[]>([]);
   const [draftMenuId,setDraftMenuId]=useState<string|null>(null);
+  const [stopContext,setStopContext]=useState<FoodRegisterReviewedStop|null>(null);
+  const [stopInvalid,setStopInvalid]=useState(false);
+  const stopMenuMismatch=!!stopContext&&(stopInvalid||menu?.id!==stopContext.menuId);
   const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean;pad?:HTMLButtonElement}|null>(null);
   const [search,setSearch]=useState('');
   const searchBox=useRef<HTMLInputElement>(null);
@@ -722,7 +725,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(choice)returnFromChoice(choice);
   }
   function add(item:FoodRegisterItem,line:FoodRegisterSelection) {
-    if(!menu||soldOut.has(item.id)||outdatedDraft)return false;
+    if(!menu||soldOut.has(item.id)||outdatedDraft||stopMenuMismatch)return false;
     const entry=foodDraftEntry(item,line);
     if(!entry){setFault('Review the exact item variant, modifier choices and quantity before adding it.');return false;}
     setDraftMenuId(menu.id);
@@ -755,13 +758,27 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         'The original ticket is no longer payable. Checking it did not record cash.');
     });
   }
+  async function selectReviewedStop(){
+    if(cart.length||choice||saveAttempt||operation.current||getActiveTenantId()!==tenant)return;
+    await run(async()=>{
+      const value=await api.reviewedRegisterStop(tenant,stationId);
+      if(getActiveTenantId()!==tenant||value.stationId!==stationId)throw Error('The register changed. Reopen the station.');
+      const s=value.stop;
+      if(!s){setStopInvalid(true);throw Error('No current exact reviewed stop is available. Check the manager plan or use the ordinary register deliberately.');}
+      const uuid=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+      if(!uuid(s.stopId)||!uuid(s.menuId)||!Number.isSafeInteger(s.planRevision)||s.planRevision<1||typeof s.title!=='string'||
+        !Number.isFinite(Date.parse(s.windowStart))||!Number.isFinite(Date.parse(s.windowEnd))||s.windowStart>=s.windowEnd)throw Error('Could not verify the exact reviewed stop.');
+      setStopContext(s);setStopInvalid(false);setNotice('Reviewed stop selected. New tickets are checked against its exact scheduled menu; pickup slots are still assigned separately.');
+      if(menu?.id!==s.menuId)refreshMenu();
+    });
+  }
   async function hold() {
-    if(!menu||!cart.length||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
+    if(!menu||!cart.length||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
     let attempt=saveAttempt;
     if(!attempt){
-      const order:FoodRegisterOrderInput={expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line)};
+      const order:FoodRegisterOrderInput={expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line),...(stopContext?{stopMenu:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,windowStart:stopContext.windowStart,windowEnd:stopContext.windowEnd}}:{})};
       try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order)};}
       catch{setFault('Could not price this exact ticket. Review the menu and item choices before holding it.');return;}
     }
@@ -778,7 +795,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         if(!stillHeld)setNotice('The original ticket is no longer payable. Checking it did not record cash.');
       } catch(error) {
         const reason=code(error);
-        if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT')setSaveAttempt(null);
+        if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT'||reason==='REGISTER_STOP_MENU_CHANGED')setSaveAttempt(null);
+        if(reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_MENU_CHANGED'&&stopContext)setStopInvalid(true);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_ITEM_SOLD_OUT')refreshMenu();
         throw error;
       }
@@ -1054,9 +1072,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
   const touchPicks=orderedFoodQuickPicks(menu?.definition.items.flatMap(item=>item.quickPickBadge?[{item,badge:item.quickPickBadge}]:[])??[]);
   const visibleTouchPicks=availableOnly?touchPicks.filter(({item})=>!soldOut.has(item.id)):touchPicks;
-  const quickActionLocked=busy||!!choice||!!saveAttempt||outdatedDraft||cart.length>=50;
+  const quickActionLocked=busy||!!choice||!!saveAttempt||outdatedDraft||stopMenuMismatch||cart.length>=50;
   function startItem(item:FoodRegisterItem,source:'tile'|'keyboard'|'repeat'|'pad',pad?:HTMLButtonElement){
-    if(!menu||!composing||busy||operation.current||choice||saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50)return;
+    if(!menu||!composing||busy||operation.current||choice||saveAttempt||outdatedDraft||stopMenuMismatch||soldOut.has(item.id)||cart.length>=50)return;
     const keyboard=source==='keyboard';
     if(item.variants.length===1&&item.modifierGroups.length===0&&!item.allergyNotes){
       if(!add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]}))return;
@@ -1157,6 +1175,14 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     </div>}
     {composing&&menu&&<div style={{display:'grid',gap:12}}>
       <h3 style={{margin:0}}>{menu.definition.label}</h3>
+      <section aria-label="Reviewed stop register" style={section}>
+        <h4 style={{margin:0}}>Service stop</h4>
+        {stopContext?<><p><strong>{stopContext.title}</strong> — exact reviewed plan {stopContext.planRevision}</p>
+          <p>Window {stopContext.windowStart.slice(0,16).replace('T',' ')} to {stopContext.windowEnd.slice(0,16).replace('T',' ')} UTC.</p>
+          {stopMenuMismatch&&<p role="status">The stop menu must be refreshed or rechecked before starting new tickets. Existing tickets retain their prices.</p>}
+          <button type="button" style={button} disabled={busy||!!cart.length||!!choice||!!saveAttempt} onClick={()=>{setStopContext(null);setStopInvalid(false);setNotice('Ordinary station register selected. No stop was attached to a new ticket.');}}>Use ordinary register</button></>:<p>Ordinary station register. Select the manager-reviewed current stop to bind new tickets to its exact active menu. This does not reserve a pickup slot.</p>}
+        <button type="button" style={button} disabled={busy||!!cart.length||!!choice||!!saveAttempt} onClick={()=>void selectReviewedStop()}>{stopContext?'Recheck current reviewed stop':'Use current reviewed stop'}</button>
+      </section>
       <div role="group" aria-label="Register menu view" style={row}>
         {hasQuickPicks&&<>
           <button type="button" style={quickPicksOnly?button:primary} aria-pressed={!quickPicksOnly}
@@ -1215,7 +1241,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}}
         aria-label={item.quickPickBadge?['Quick pick '+quickPickName(item.quickPickBadge),item.name,
           soldOut.has(item.id)?'Sold out':null,(item.variants.length>1?'From ':'')+usd(Math.min(...item.variants.map(v=>v.priceCents)))].filter(Boolean).join(' · '):undefined}
-        disabled={busy||!!choice||!!saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50}
+        disabled={busy||!!choice||!!saveAttempt||outdatedDraft||stopMenuMismatch||soldOut.has(item.id)||cart.length>=50}
         onClick={()=>{setQuickPickStatus('');startItem(item,'tile');}}>
         {item.quickPickBadge&&<FoodTruckQuickPick badge={item.quickPickBadge}/>}
         {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}

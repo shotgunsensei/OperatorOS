@@ -15,6 +15,7 @@ import PropertyBoardFollowthrough from './PropertyBoardFollowthrough';
 import PropertyIssueCureDesk from './PropertyIssueCureDesk';
 import PropertyArchitecturalReview from './PropertyArchitecturalReview';
 import PropertyResidentArcIntake from './PropertyResidentArcIntake';
+import {PropertyResidentAvailability} from './PropertyResidentAvailability';
 import PropertyVendorCloseout from './PropertyVendorCloseout';
 import PropertyBoardMinutes from './PropertyBoardMinutes';
 import PropertyAdvisoryPollEntry from './PropertyAdvisoryPollEntry';
@@ -556,6 +557,7 @@ function ResidentPortal({tenantId}:{tenantId:string}) {
       {mode==='vendor'&&ready.canVendorWork?<VendorWorkWithOffers tenantId={tenantId} mode="vendor"/>:
         <PropertyPrivateCases tenantId={tenantId} mode={mode==='reviewer'&&ready.canReview?'reviewer':'resident'} followups={ready.followups}/>}
       {mode==='resident'&&ready.architecturalIntake&&<PropertyResidentArcIntake tenantId={tenantId} mode="resident"/>}
+      {mode==='resident'&&<PropertyResidentAvailability tenantId={tenantId}/>}
     </>}
   </section>;
 }

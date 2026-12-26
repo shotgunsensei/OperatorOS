@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import { ChurchSmallGroupJoinReview } from './ChurchSmallGroupJoin';
+import {ChurchGroupMeetingLeader} from './ChurchGroupMeetingIntent';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
 type W=ReturnType<typeof useIndustryRecords>;
@@ -270,6 +271,7 @@ export default function ChurchSmallGroupLeader() {
     </section>}
     {view&&keys&&<section aria-label="Meeting attendance">
       <h2>{view.meeting.title} attendance</h2><p>{view.meeting.status==='closed'?'Meeting closed':'Meeting open'}</p>
+      <ChurchGroupMeetingLeader tenantId={tenant} groupId={keys.groupId} meetingId={keys.meetingId} members={view.members}/>
       <div style={{display:'grid',gap:8}}>
         <label>Find adult on this meeting roster <input type="search" value={rosterQuery} ref={attendanceSearch} maxLength={80}
           onChange={event=>setRosterQuery(event.target.value)}/></label>

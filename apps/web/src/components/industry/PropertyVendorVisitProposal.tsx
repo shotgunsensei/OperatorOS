@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {PropertyResidentAvailabilityManager} from './PropertyResidentAvailability';
 type Source={offerHash:string;holdHash:string;zoneHash:string;zone:string};
 type Receipt={id:string;zone:string;revision:number;localStart:string;localEnd:string;proposalHash:string};
 type ProposalReceipt=Receipt&Pick<Source,'offerHash'|'holdHash'|'zoneHash'>&{priorHash:string|null;internalProposalOnly:true};
@@ -92,5 +93,6 @@ function DeskBody({tenantId,jobId}:Props){
   {desk&&desk.history.length>0&&<details><summary>Proposal history</summary><ul>
    {desk.history.map(item=><li key={item.id}>Version {item.revision}: {item.localStart} to {item.localEnd} ({item.zone}){desk.acknowledgmentHistory?.some(receipt=>receipt.proposalHash===item.proposalHash)&&' · Vendor acknowledgment retained'}</li>)}
   </ul></details>}
+ <PropertyResidentAvailabilityManager tenantId={tenantId} jobId={jobId}/>
  </section>;
 }

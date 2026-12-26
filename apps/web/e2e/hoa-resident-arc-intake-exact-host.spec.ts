@@ -248,6 +248,81 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
   expect((await api(page,tenant,base+'/'+submittedId+'/forward','PUT',{expectedVersion:1,digest:exact.body.digest,confirmed:true})).status).toBe(404);
   expect((await api(page,tenant,arc+'/'+submittedId)).body.current.summary).toBe(latestExpectedSummary);
   if(process.env.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED==='1')expect((await api(rpage,tenant,base+'/'+submittedId+'/disposition')).status).toBe(404);
+  if(process.env.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_ENABLED==='1'){
+   // The earlier synthetic reviewer has finished its role-specific work. Deliberately
+   // re-scope that account as an assigned vendor in this disposable fixture only.
+   const vpage=reviewerContext.pages()[0];expect(vpage).toBeDefined();
+   await pg.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+   expect((await api(page,tenant,privateCases+'/portal-only/'+reviewer.id,'PUT',{})).status).toBe(200);
+   await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES($1,$2,$3,'user') ON CONFLICT DO NOTHING",[tenant,reviewer.id,mod.id]);
+   const apiRoot='/api/modules/'+slug,job=randomUUID(),visit=apiRoot+'/vendor-visit-proposals/'+job,availability=apiRoot+'/resident-visit-availability';
+   expect((await api(page,tenant,apiRoot+'/vendor-work/'+job,'PUT',{unitId:first.id,vendorId:reviewer.id,instructions:'PRIVATE latch instructions'})).status).toBe(201);
+   expect((await api(page,tenant,apiRoot+'/managed-unit-time-zones/'+first.id+'/declarations/'+randomUUID(),'PUT',{zone:'America/New_York',expectedPreviousHash:null,locationZoneConfirmed:true})).status).toBe(201);
+   const offerings=await api(vpage,tenant,apiRoot+'/vendor-offers/mine');expect(offerings.status,JSON.stringify(offerings.body)).toBe(200);
+   const offered=offerings.body.offers.find((o:{id:string})=>o.id===job);expect(offered).toBeDefined();
+   const ackOffer=await api(vpage,tenant,apiRoot+'/vendor-offers/'+job+'/responses/'+randomUUID(),'PUT',{revision:offered.revision,offerDigest:offered.digest,decision:'acknowledged',reason:null});expect(ackOffer.status).toBe(201);
+   expect((await api(page,tenant,apiRoot+'/vendor-visit-handoff/'+job+'/hold','PUT',{offerHash:ackOffer.body.receiptHash,internalHoldConfirmed:true})).status).toBe(201);
+   const proposedDay=new Date(Date.now()+6*86400000).toISOString().slice(0,10),localStart=proposedDay+'T09:00',localEnd=proposedDay+'T10:00';
+   const pin=(await api(page,tenant,visit)).body;expect(pin.source).toBeTruthy();
+   const propose=async(priorHash:string|null,start:string,end:string)=>api(page,tenant,visit+'/proposals/'+randomUUID(),'PUT',{offerHash:pin.source.offerHash,holdHash:pin.source.holdHash,zoneHash:pin.source.zoneHash,priorHash,localStart:start,localEnd:end,internalOnlyConfirmed:true});
+   const plan=await propose(null,localStart,localEnd);expect(plan.status).toBe(201);
+   const q=(who=resident.id)=>'?'+new URLSearchParams({jobId:job,recipientId:who});
+   const aReview=()=>api(page,tenant,availability+'/admin'+q());
+   expect((await aReview()).body.source).toBeNull(); // no vendor acknowledgment yet
+   expect((await api(vpage,tenant,visit+'/vendor-window/'+randomUUID(),'PUT',{proposalHash:plan.body.proposalHash,internalOnlyConfirmed:true})).status).toBe(201);
+   const before=await aReview();expect(before.status,JSON.stringify(before.body)).toBe(200);expect(before.body.source).toMatchObject({window:{revision:1,localStart,localEnd},unitId:first.id});expect(before.body.canRelease).toBe(true);
+   expect((await api(page,tenant,availability+'/admin'+q(neighbor.id))).body.source).toBeNull();
+   expect((await api(rpage,tenant,availability+'/mine')).body.requests).toEqual([]);
+   expect((await api(npage,tenant,availability+'/mine')).body.requests).toEqual([]);
+   const sourceRows=()=>pg.query('SELECT job_id,state,vendor_id,instructions,revoked_at FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2',[tenant,job]).then(r=>r.rows);
+   const originalWork=await sourceRows();
+   const release={action:'release',jobId:job,recipientId:resident.id,grantId:randomUUID(),sourceDigest:before.body.source.sourceDigest,priorId:null,confirmed:true};
+   expect((await api(page,tenant,availability+'/admin','POST',{...release,sourceDigest:'0'.repeat(64)})).status).toBe(409);
+   expect([403,404]).toContain((await api(rpage,tenant,availability+'/admin','POST',release)).status);
+   expect([403,404]).toContain((await api(page,manager.home,availability+'/admin','POST',release)).status);
+   await page.goto(app+workspace);const nav=page.getByRole('navigation',{name:'Property workspaces',exact:true});const more=nav.getByRole('button',{name:'More property tools',expanded:false});if(await more.isVisible())await more.click();
+   await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();await page.getByRole('button',{name:'Vendor assignment offers',exact:true}).click();
+   await page.getByRole('combobox',{name:'Open offer routing record',exact:true}).selectOption(job);
+   const releaseDesk=page.getByRole('region',{name:'Resident visit availability release'});
+   await releaseDesk.getByLabel('Verified resident account ID').fill(resident.id);await releaseDesk.getByRole('button',{name:'Review exact resident and window'}).click();
+   await expect(releaseDesk.getByText(/Verified resident:.*OWN-1/)).toBeVisible();await releaseDesk.getByRole('checkbox').check();
+   await releaseDesk.getByRole('button',{name:'Release availability request'}).click();await expect(releaseDesk.getByRole('status')).toHaveText('Exact availability request released. Nothing was booked or sent.');
+   await rpage.reload();const residentDesk=rpage.getByRole('region',{name:'My maintenance availability'});await expect(residentDesk.getByText(new RegExp(localStart))).toBeVisible();
+   const mine=await api(rpage,tenant,availability+'/mine');expect(mine.cache).toBe('private, no-store');expect(mine.body.requests).toHaveLength(1);const requestRow=mine.body.requests[0];expect(requestRow.window).toMatchObject({localStart,localEnd,zone:'America/New_York'});
+   for(const hidden of [job,first.id,reviewer.id,plan.body.proposalHash,'PRIVATE latch','offerHash','ackHash','sourceDigest','binding'])expect(JSON.stringify(mine.body)).not.toContain(hidden);
+   expect((await api(npage,tenant,availability+'/mine')).body.requests).toEqual([]);
+   const responseId=randomUUID();expect((await api(npage,tenant,availability+'/mine','POST',{grantId:requestRow.id,expectedVersion:1,responseId,choice:'available',confirmed:true})).status).toBe(404);
+   await residentDesk.getByLabel('Your availability').selectOption('different_window');await residentDesk.getByRole('checkbox').check();
+   let writes=0;let submitted:object|undefined;
+   await rpage.route(app+availability+'/mine',async rt=>{if(rt.request().method()!=='POST')return rt.fallback();writes++;submitted=rt.request().postDataJSON();
+    const up=await rt.fetch({url:webUrl+availability+'/mine',maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});expect(up.status()).toBe(200);await rt.abort('failed');
+   },{times:1});
+   await residentDesk.getByRole('button',{name:'Submit availability response'}).click();await expect(residentDesk.getByRole('status')).toHaveText('Exact availability response received. No visit was booked.');expect(writes).toBe(1);
+   const saved=(await api(rpage,tenant,availability+'/mine')).body.requests[0];expect(saved.response.choice).toBe('different_window');
+   expect((await api(rpage,tenant,availability+'/mine','POST',submitted)).body.response).toEqual(saved.response);
+   expect((await api(rpage,tenant,availability+'/mine','POST',{...submitted,choice:'available'})).status).toBe(409);
+   await releaseDesk.getByRole('button',{name:'Review exact resident and window'}).click();await expect(releaseDesk.getByText('Resident response: Need a different window')).toBeVisible();
+   await releaseDesk.getByLabel('Review disposition').selectOption('seek_new_window');await releaseDesk.getByRole('checkbox').check();
+   await releaseDesk.getByRole('button',{name:'Record availability review'}).click();await expect(releaseDesk.getByRole('status')).toHaveText('Exact availability response reviewed. No visit was booked.');
+   expect((await api(rpage,tenant,availability+'/mine')).body.requests[0].disposition).toBe('seek_new_window');
+   expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+   const revised=await propose(plan.body.proposalHash,proposedDay+'T11:00',proposedDay+'T12:00');expect(revised.status).toBe(201);
+   expect((await api(rpage,tenant,availability+'/mine')).body.requests).toEqual([]);
+   expect((await api(vpage,tenant,visit+'/vendor-window/'+randomUUID(),'PUT',{proposalHash:revised.body.proposalHash,internalOnlyConfirmed:true})).status).toBe(201);
+   const stale=(await aReview()).body;expect(stale.grant.state).toBe('stale');expect(stale.canRelease).toBe(false);
+   expect((await api(page,tenant,availability+'/admin','POST',{action:'revoke',jobId:job,recipientId:resident.id,grantId:stale.grant.id,expectedVersion:stale.grant.version,confirmed:true})).status).toBe(200);
+   const next=(await aReview()).body;expect(next.canRelease).toBe(true);const nextGrant=randomUUID();
+   expect((await api(page,tenant,availability+'/admin','POST',{...release,grantId:nextGrant,sourceDigest:next.source.sourceDigest,priorId:next.priorId})).status).toBe(200);
+   expect((await api(rpage,tenant,availability+'/mine')).body.requests[0]).toMatchObject({id:nextGrant,window:{revision:2},response:null});
+   const stored=(await pg.query<{data:object}>('SELECT data FROM module_workflow_items WHERE id=$1 AND tenant_id=$2',[nextGrant,tenant])).rows[0].data;
+   const past=Date.now()-8*86400000;await pg.query("UPDATE module_workflow_items SET data=data||jsonb_build_object('releasedAt',$1::text,'expiresAt',$2::text) WHERE id=$3 AND tenant_id=$4",[new Date(past).toISOString(),new Date(past+7*86400000).toISOString(),nextGrant,tenant]);
+   expect((await api(rpage,tenant,availability+'/mine')).body.requests).toEqual([]);await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[stored,nextGrant,tenant]);
+   expect((await grant(first.id,resident.id,false)).status).toBe(200);expect((await api(rpage,tenant,availability+'/mine')).body.requests).toEqual([]);
+   expect((await grant(first.id,resident.id,true)).status).toBe(200);expect((await api(rpage,tenant,availability+'/mine')).body.requests).toEqual([]);
+   expect(await sourceRows()).toEqual(originalWork);
+   expect(JSON.stringify((await api(page,tenant,ops)).body)).not.toMatch(/private_hoa_resident_visit_availability_v1|Private resident availability authorization/);
+   expect((await pg.query('SELECT count(*)::int AS n FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2',[tenant,job])).rows[0].n).toBe(2);
+  }
  }finally{
   await Promise.allSettled([residentContext.close(),neighborContext.close(),reviewerContext.close(),(async()=>{
    if(connected){try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}finally{await pg.end();}}

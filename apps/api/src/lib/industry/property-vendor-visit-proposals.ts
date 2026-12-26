@@ -194,6 +194,23 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
   finally{db.release();}
  }
  return {
+  /** Reuse the native work lock and exact source in a caller-owned transaction.
+   * Caller independently verifies resident/manager authority; never project this raw pin to a resident. */
+  async currentAcknowledgedVisit(db:PoolClient,actor:PropertyActor,jobId:string){
+   try{await workLock(db,actor,jobId);}catch(e){if(e instanceof PropertyCaseError&&e.code==='HOA_CASE_NOT_FOUND')return null;throw e;}
+   const pin=await source(db,actor,jobId);if(!pin)return null;
+   const plan=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
+   if(!plan||!matches(pin,plan)||plan.start_at.getTime()<=Date.now())return null;
+   const ack=await acknowledgment(db,actor.tenantId,jobId,plan.proposal_hash);
+   if(!ack||ack.vendor_key!==pin.vendor_id)return null;
+   const input={offerHash:plan.offer_hash,holdHash:plan.hold_hash,zoneHash:plan.zone_hash,priorHash:plan.prior_hash,localStart:plan.local_start,localEnd:plan.local_end};
+   const proof=createHash('sha256').update(JSON.stringify(['hoa-internal-visit-proposal-v1',actor.tenantId,jobId,plan.id,plan.revision,input,
+    pin.zone,plan.start_at.toISOString(),plan.end_at.toISOString(),plan.actor_key])).digest('hex');
+   const receipt=createHash('sha256').update(JSON.stringify(['hoa-visit-ack-v1',actor.tenantId,jobId,ack.id,plan.proposal_hash,pin.offerHash,pin.zoneHash,pin.vendor_id])).digest('hex');
+   if(proof!==plan.proposal_hash||receipt!==ack.ack_hash||plan.zone!==pin.zone)return null;
+   return {unitId:pin.unit_id,proposalHash:plan.proposal_hash,ackHash:ack.ack_hash,revision:plan.revision,
+    localStart:plan.local_start,localEnd:plan.local_end,zone:plan.zone,startAt:plan.start_at.toISOString()};
+  },
   vendorRead(actor:PropertyActor,jobId:string){
    return ownVisit(actor,jobId,async(db,pin,plan)=>{
     if(!plan)return {current:null,acknowledgment:null};

@@ -251,6 +251,109 @@ test('Pet household new request is manually booked with an exact recoverable dis
   const stale=await sameOrigin(page,tenant,reports+'/admin/draft'+query(draftQuery));expect(stale.status).toBeGreaterThanOrEqual(400);
   const revoke=await sameOrigin(page,tenant,reports+'/admin','POST',{action:'revoke',grantId,petId:pet.id,recipientId:owner.id,expectedVersion:1,confirmed:true});
   expect(revoke.body.state).toBe('revoked');
+  if(process.env.OPERATOROS_PET_OWNER_TIMING_RESULT_ENABLED==='1'){
+   const timing=operations+'/owner-timing',outcome=timing+'/admin/outcome';
+   const today=new Date().toISOString().slice(0,10),nextDate=new Date(Date.parse(date+'T00:00:00Z')+86_400_000).toISOString().slice(0,10);
+   const through=new Date(Date.parse(nextDate+'T00:00:00Z')+3*86_400_000).toISOString().slice(0,10);
+   const qualification=await post('worker_qualification',staff,{workerId:manager.id,effectiveFrom:today,validThrough:through});
+   const room=await post('pet_room','PRIVATE MANAGED ROOM',{roomLabel:'PRIVATE MANAGED ROOM',capacity:1,turnaroundMinutes:10});
+   const pack=await post('visit_package','Synthetic exact one-credit package',{petId:pet.id,credits:1,noShowPolicy:'release',serviceType:'training',validFrom:today,validThrough:through});
+   const booked=await post('service_booking','Synthetic existing appointment',{petId:pet.id,date,startTime:'14:00',duration:30,staff,location:'PRIVATE MANAGED ROOM',
+     instruction:'PRIVATE TIMING INSTRUCTIONS',followUp:'',workerQualificationId:qualification.id,roomId:room.id,packageId:pack.id,serviceType:'training'});
+   const timingPair={...pair,visitId:booked.id,visitVersion:booked.version};
+   async function grantTiming(p:typeof timingPair){
+    const checked=await sameOrigin(page,tenant,timing+'/admin'+query(p));expect(checked.status,JSON.stringify(checked.body)).toBe(200);
+    const result=await sameOrigin(page,tenant,timing+'/admin','POST',{action:'grant',...p,membershipId:checked.body.recipient.membershipId,accessId:checked.body.recipient.accessId,sourceDigest:checked.body.sourceDigest,confirmed:true});
+    expect(result.status,JSON.stringify(result.body)).toBe(200);return result.body.grantId as string;
+   }
+   async function requestedTiming(grantId:string){
+    const req=await sameOrigin(customer,tenant,timing,'POST',{grantId,preferredDate:nextDate,preferredWindow:'morning',confirmed:true});
+    expect(req.status,JSON.stringify(req.body)).toBe(200);const verification=await sameOrigin(page,tenant,timing+'/admin','POST',{action:'verify',grantId,requestId:req.body.request.id,requestDigest:req.body.request.digest,confirmed:true});
+    expect(verification.status,JSON.stringify(verification.body)).toBe(200);return {req:req.body.request,staffId:verification.body.staffIntakeId as string};
+   }
+   const timingGrant=await grantTiming(timingPair),submittedTiming=await requestedTiming(timingGrant);
+   const resultPath=outcome+query({staffIntakeId:submittedTiming.staffId});
+   expect((await sameOrigin(page,tenant,resultPath)).body).toMatchObject({linked:true,result:null,release:null});
+   expect((await sameOrigin(customer,tenant,timing+'/outcomes')).body.results).toEqual([]);
+   expect((await sameOrigin(neighbor,tenant,timing+'/outcomes')).body.results).toEqual([]);
+   const bookingSnapshot=()=>pg.query('SELECT id,status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id',[tenant,[booked.id,pack.id]]).then(r=>r.rows);
+   const before=await bookingSnapshot();
+   const bookingCount=()=>pg.query<{n:number}>("SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:service_booking'",[tenant]).then(r=>r.rows[0].n);
+   const initialCount=await bookingCount();
+   await page.goto(app+workspace);await page.getByText('Staff-recorded visit requests',{exact:true}).click();
+   const staffDesk=page.getByRole('article',{name:'Alternate timing request'}).filter({hasText:'Moss'});
+   await staffDesk.getByLabel('First candidate time').fill('09:00');await staffDesk.getByRole('button',{name:'Record slot check'}).click();
+   const candidate=staffDesk.getByRole('article',{name:'09:00 candidate'});await expect(candidate.getByText(/Recorded checks passed/)).toBeVisible();
+   await expect(candidate.getByText(/reuse the existing reserved credit/)).toBeVisible();
+   await candidate.getByRole('button',{name:'Select this timing option'}).click();
+   let moveWrites=0;let applyCommand:object|undefined;
+   await page.route(app+operations+'/'+booked.id,async route=>{if(route.request().method()!=='PATCH')return route.fallback();moveWrites++;applyCommand=route.request().postDataJSON();
+    const applied=await route.fetch({url:webUrl+operations+'/'+booked.id,maxRedirects:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+    expect(applied.status(),await applied.text()).toBe(200);await route.abort('failed');
+   },{times:1});
+   await candidate.getByRole('button',{name:'Apply internal appointment move'}).click();
+   await expect(staffDesk.getByRole('alert')).toContainText('Could not verify this exact appointment move');
+   expect(moveWrites).toBe(1);expect(applyCommand).toBeTruthy();
+   const moved=await bookingSnapshot();expect(await bookingCount()).toBe(initialCount);
+   expect(moved.find(r=>r.id===pack.id)).toEqual(before.find(r=>r.id===pack.id));
+   const oldBooking=before.find(r=>r.id===booked.id),newBooking=moved.find(r=>r.id===booked.id);
+   expect(newBooking).toMatchObject({id:booked.id,version:booked.version+1,status:'booked',data:{...oldBooking!.data,date:nextDate,startTime:'09:00'}});
+   expect((await sameOrigin(customer,tenant,timing+'/outcomes')).body.results).toEqual([]); // deliberate independent release required
+   expect((await sameOrigin(page,tenant,operations+'/'+booked.id,'PATCH',applyCommand)).status).toBe(409);
+   expect((await pg.query<{n:number}>("SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:request_slot_apply_receipt' AND data->>'visitId'=$2",[tenant,booked.id])).rows[0].n).toBe(1);
+   await page.reload();await page.getByText('Staff-recorded visit requests',{exact:true}).click();
+   const releaseDesk=page.getByRole('region',{name:'Private household timing result release'});await expect(releaseDesk).toBeVisible();
+   const review=await sameOrigin(page,tenant,resultPath);expect(review.status,JSON.stringify(review.body)).toBe(200);
+   expect(review.body.result.document).toMatchObject({petName:'Moss',originalDate:date,originalTime:'14:00',newDate:nextDate,newTime:'09:00',state:'moved'});
+   const release={staffIntakeId:submittedTiming.staffId,grantId:timingGrant,requestId:review.body.result.requestId,moveReceiptId:review.body.result.moveReceiptId,proofDigest:review.body.result.proofDigest,commandId:randomUUID(),confirmed:true};
+   expect((await sameOrigin(customer,tenant,outcome,'POST',release)).status).toBe(403);
+   expect([403,404]).toContain((await sameOrigin(page,manager.home,outcome,'POST',release)).status);
+   expect((await sameOrigin(page,tenant,outcome,'POST',{...release,proofDigest:'0'.repeat(64)})).status).toBe(409);
+   await releaseDesk.getByRole('checkbox').check();let outcomeWrites=0;let releasedCommand:object|undefined;
+   await page.route(app+outcome,async route=>{if(route.request().method()!=='POST')return route.fallback();outcomeWrites++;releasedCommand=route.request().postDataJSON();
+    const r=await route.fetch({url:webUrl+outcome,maxRedirects:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+    expect(r.status()).toBe(200);await route.abort('failed');
+   },{times:1});
+   await releaseDesk.getByRole('button',{name:'Release exact recorded move'}).click();await expect(releaseDesk.getByRole('status')).toHaveText('Exact recorded appointment move released. Nothing was sent.');expect(outcomeWrites).toBe(1);
+   const mine=await sameOrigin(customer,tenant,timing+'/outcomes');expect(mine.status).toBe(200);expect(mine.cache).toBe('private, no-store');expect(mine.body.results).toHaveLength(1);
+   const released=mine.body.results[0];expect(released.document).toEqual(review.body.result.document);
+   expect((await sameOrigin(page,tenant,outcome,'POST',releasedCommand)).body.releaseId).toBe(released.id);
+   for(const hidden of [booked.id,pack.id,room.id,qualification.id,submittedTiming.staffId,review.body.result.moveReceiptId,'PRIVATE MANAGED ROOM','PRIVATE TIMING','sourceDigest','proofDigest','workerQualificationId','packageId'])expect(JSON.stringify(mine.body)).not.toContain(hidden);
+   expect((await sameOrigin(neighbor,tenant,timing+'/outcomes')).body.results).toEqual([]);
+   expect((await sameOrigin(customer,tenant,timing+'?entry=1')).body).toMatchObject({active:1,attention:0,pending:0});
+   await customer.goto(app+'/app');await expect(customer.getByRole('link',{name:'Open my pet timing requests'})).toBeVisible();await customer.getByRole('link',{name:'Open my pet timing requests'}).click();
+   const ownerResult=customer.getByRole('region',{name:'My recorded appointment moves'});await expect(ownerResult.getByText('Recorded current booked slot: '+nextDate+' at 09:00')).toBeVisible();
+   expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+   // A competing exact source revision is withheld, not reported as a current move.
+   await pg.query('UPDATE module_workflow_items SET version=version+1 WHERE id=$1 AND tenant_id=$2',[booked.id,tenant]);expect((await sameOrigin(customer,tenant,timing+'/outcomes')).body.results).toEqual([]);
+   await pg.query('UPDATE module_workflow_items SET version=version-1 WHERE id=$1 AND tenant_id=$2',[booked.id,tenant]);expect((await sameOrigin(customer,tenant,timing+'/outcomes')).body.results).toHaveLength(1);
+   const revokeTiming={action:'revoke',grantId:timingGrant,recipientId:owner.id,visitId:booked.id,expectedVersion:1,confirmed:true};
+   expect((await sameOrigin(page,tenant,timing+'/admin','POST',revokeTiming)).body.state).toBe('revoked');
+   expect((await sameOrigin(customer,tenant,timing+'/outcomes')).body.results).toEqual([]);
+   await ownerResult.getByRole('button',{name:'Refresh recorded timing results'}).click();await expect(ownerResult).toHaveCount(0);
+   expect(await bookingSnapshot()).toEqual(moved);
+   // A separate revoked owner timing request cannot be used to move a native
+   // booking through an old manager slot check.
+   const staleBooking=await post('service_booking','Synthetic second visit',{petId:willow.id,date,startTime:'15:00',duration:30,staff,location:'PRIVATE MANAGED ROOM',
+     instruction:'',followUp:'',workerQualificationId:qualification.id,roomId:room.id,serviceType:'training'});
+   const staleGrant=await grantTiming({...timingPair,petId:willow.id,petVersion:willow.version,visitId:staleBooking.id,visitVersion:staleBooking.version});
+   const staleReq=await requestedTiming(staleGrant);
+   const reviewRow=await post('request_slot_review','Synthetic stale exact check',{requestId:staleReq.staffId,requestVersion:1,reviewIntentId:randomUUID(),firstTime:'10:00',secondTime:null});
+   expect(JSON.parse(String(reviewRow.data.results))[0].verdict).toBe('recorded_checks_passed');
+   const staleApply={expectedVersion:staleBooking.version,data:{date:nextDate,startTime:'10:00',applyRequestReviewId:reviewRow.id,applyRequestReviewVersion:reviewRow.version}};
+   await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);
+   expect((await sameOrigin(customer,tenant,timing)).status).toBe(404);
+   await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,owner.id]);
+   expect((await sameOrigin(customer,tenant,timing)).body.grants).toEqual([]);
+   expect((await sameOrigin(page,tenant,operations+'/'+staleBooking.id,'PATCH',staleApply)).status).toBe(409);
+   expect((await sameOrigin(page,tenant,timing+'/admin','POST',{...revokeTiming,grantId:staleGrant,visitId:staleBooking.id})).body.state).toBe('revoked');
+   const blocked=await sameOrigin(page,tenant,operations+'/'+staleBooking.id,'PATCH',staleApply);
+   expect(blocked.status).toBe(409);expect(JSON.stringify(blocked.body)).toContain('authorization is stale');
+   expect((await pg.query<{n:number}>("SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:request_slot_apply_receipt'",[tenant])).rows[0].n).toBe(1);
+   expect((await pg.query<{n:number}>("SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:private_owner_timing_move_result'",[tenant])).rows[0].n).toBe(1);
+   expect((await pg.query<{n:number}>("SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type IN ('industry_v1:package_adjustment','industry_v1:visit_invoice')",[tenant])).rows[0].n).toBe(0);
+   expect(JSON.stringify((await sameOrigin(page,tenant,operations)).body)).not.toContain('private_owner_timing_move_result');
+  }
  }finally{
   try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
   finally{if(connected)await pg.end();await ownerContext.close();await otherContext.close();}

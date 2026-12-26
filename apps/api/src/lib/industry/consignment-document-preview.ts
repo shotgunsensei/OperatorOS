@@ -41,7 +41,7 @@ export function consignorPreviewStock(row:{title:string;status:string;data:Data}
     askingCents:askingPriceCents};
 }
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
-export async function readConsignorDocument(tx:Tx,tenantId:string,statementId:string,version:number,offset=0,snapshot?:string){
+export async function readConsignorArchive(tx:Tx,tenantId:string,statementId:string,version:number){
       const lane=[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
       const [original]=await tx.select().from(items).where(and(...lane,eq(items.itemType,'industry_v1:period_statement'),
         eq(items.status,'closed'),eq(items.id,statementId))).limit(1);
@@ -92,16 +92,23 @@ export async function readConsignorDocument(tx:Tx,tenantId:string,statementId:st
       const verified=proveConsignmentRollForward({tenantId,consignorId:consignor.id},original.data,ledger,adjustments,prior[0],0);
       if(!verified.verified)return changed();
       const archiveProof={verified:true as const,sourceDigest:original.data.sourceDigest,totalSources:verified.totalSources};
+      return {ok:true as const,consignorId:consignor.id,consignorVersion:consignor.version,statementVersion:original.version,doc,archiveProof,today};
+}
+export async function readConsignorDocument(tx:Tx,tenantId:string,statementId:string,version:number,offset=0,snapshot?:string){
+      const archived=await readConsignorArchive(tx,tenantId,statementId,version);
+      if(!archived.ok)return archived;
+      const {consignorId,consignorVersion,statementVersion,doc,archiveProof,today}=archived;
+      const lane=[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
       const rows=await tx.select({id:items.id,title:items.title,status:items.status,version:items.version,data:items.data}).from(items)
         .where(and(...lane,eq(items.itemType,'industry_v1:stock_item'),inArray(items.status,['received','on_floor','held']),
-          sql`${items.data}->>'consignorId' = ${consignor.id}`)).orderBy(asc(items.id)).limit(max+1);
+          sql`${items.data}->>'consignorId' = ${consignorId}`)).orderBy(asc(items.id)).limit(max+1);
       if(rows.length>max)return {ok:false as const,status:409,error:'Active inventory exceeds this preview limit. No partial document was prepared.'};
       const projected=rows.map(row=>({id:row.id,v:row.version,p:consignorPreviewStock(row)}));
-      const proof=createHash('sha256').update(JSON.stringify({statementId,version:original.version,doc,archiveProof,consignorVersion:consignor.version,today,projected})).digest('hex');
+      const proof=createHash('sha256').update(JSON.stringify({statementId,version:statementVersion,doc,archiveProof,consignorVersion,today,projected})).digest('hex');
       if(snapshot!==undefined&&snapshot!==proof)
         return {ok:false as const,status:409,error:'Active inventory changed. Reload the document instead of mixing snapshots.'};
       const visible=projected.flatMap(row=>row.p?[row.p]:[]);
-      return {ok:true as const,consignorId:consignor.id,consignorVersion:consignor.version,allStockLines:visible,body:{scope:{statementId:original.id,version:original.version,offset},statement:doc,archiveProof,inventory:{asOf:today,knownActive:rows.length,
+      return {ok:true as const,consignorId,consignorVersion,allStockLines:visible,body:{scope:{statementId,version:statementVersion,offset},statement:doc,archiveProof,inventory:{asOf:today,knownActive:rows.length,
         omitted:rows.length-visible.length,lines:visible.slice(offset,offset+pageSize),nextOffset:visible.length>offset+pageSize?offset+pageSize:null,snapshot:proof}}};
 }
 export function registerConsignmentDocumentPreview(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){

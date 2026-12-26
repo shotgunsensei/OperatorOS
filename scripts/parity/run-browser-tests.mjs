@@ -19,7 +19,7 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || !['polish','business-re
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'industry-offline-cash-proof', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, industry-offline-cash-proof, business-readiness, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'industry-offline-cash-proof', 'food-reviewed-stop-register', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, industry-offline-cash-proof, food-reviewed-stop-register, business-readiness, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -75,7 +75,13 @@ delete browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF;
 delete browserEnv.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED;
 // Never inherit the separate resident disposition pilot switch.
 delete browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED;
+delete browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_ENABLED;
+delete browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_ENABLED;
+delete browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_PILOT_TENANT_ID;
+delete browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_PILOT_TENANT_ID;
 delete browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED;
+delete browserEnv.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED;
+delete browserEnv.OPERATOROS_PET_OWNER_TIMING_RESULT_ENABLED;
 // Never inherit private pilot enablement or tenant identifiers. New pilot
 // tenants are allocated only inside the corresponding guarded disposable
 // native group after exact database identity has been checked.
@@ -100,9 +106,25 @@ if (nativeProof) {
   }
   // The exact guarded resident tenant is already allocated; enable the
   // status/correction subpath only in this disposable native proof group.
-  if (nativeProof.id === 'private-customer-portals') browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED = '1';
+  if (nativeProof.id === 'private-customer-portals') {
+    browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED = '1';
+    browserEnv.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED = '1';
+  }
+  if (nativeProof.id === 'private-pet-new-visit') {
+    browserEnv.OPERATOROS_PET_OWNER_TIMING_REQUEST_ENABLED = '1';
+    browserEnv.OPERATOROS_PET_OWNER_TIMING_PILOT_TENANT_ID = browserEnv.OPERATOROS_PET_NEW_VISIT_PILOT_TENANT_ID;
+    browserEnv.OPERATOROS_PET_OWNER_TIMING_RESULT_ENABLED = '1';
+  }
   if (nativeProof.id === 'private-resident-volunteer') {
     browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_PILOT_TENANT_ID = browserEnv.OPERATOROS_HOA_ARC_RESIDENT_INTAKE_PILOT_TENANT_ID;
+    browserEnv.OPERATOROS_HOA_VENDOR_OFFERS_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_VENDOR_VISIT_ACK_ENABLED = '1';
+    browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_ENABLED = '1';
+    browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_PILOT_TENANT_ID = browserEnv.OPERATOROS_CH_VOLUNTEER_INTEREST_PILOT_TENANT_ID;
   }
 }
 
@@ -204,6 +226,12 @@ try {
       env: runtimeEnv,
     });
     exitCode = result.status;
+  }
+  if (suite === 'food-reviewed-stop-register') {
+    // Dedicated actual-clock signed manager/cashier proof. Not added to the
+    // shared login-budget groups, and never uses a deployed hostname target.
+    const result=await runCaptured(process.execPath,[playwrightCli,'test','--retries=0','e2e/food-reviewed-stop-register-exact-host.spec.ts'],{cwd:webRoot,env:runtimeEnv});
+    exitCode=result.status;
   }
   if (suite === 'industry-offline-cash-proof') {
     // Separate disposable tenant, PostgreSQL fixture and no retries. A second

@@ -7,6 +7,7 @@ import {moduleWorkflowItems as items} from '../schema.js';
 import {authenticate} from '../lib/auth.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,resolveTenantContext,type TenantContext} from '../lib/tenant-auth.js';
 import {resolveTenantModuleAccess,tenantHasModuleEntitlement} from '../lib/tenant-entitlements.js';
+import {readConsignorPayoutSource} from '../lib/industry/consignment-owner-payout-source.js';
 import {readConsignorDocument,CONSIGNOR_PREVIEW_MAX,CONSIGNOR_PREVIEW_PAGE_SIZE} from '../lib/industry/consignment-document-preview.js';
 
 const slug='consignment',kind='industry_v1:private_consignor_document_grant';
@@ -128,6 +129,7 @@ const grantInfo=(g:{row:Row;data:Stored})=>({id:g.row.id,version:g.row.version,e
 async function noDuplicateParty(tx:Tx,t:string,party:string,recipientId:string,at:number){
  const entries=await tx.select().from(items).where(and(lane(t),eq(items.status,'active'),sql`${items.data}->>'consignorId'=${party}`)).limit(51);
  if(entries.length>50||entries.some(r=>{const d=parse(r);return Date.parse(d.expiresAt)>at&&d.recipientId!==recipientId;}))throw changed();
+ await noConflictingPayoutParty(tx,t,party,recipientId,at);
 }
 async function managerReview(tx:Tx,t:string,p:z.infer<typeof query>){
  const start=p.offset??0;
@@ -168,6 +170,7 @@ function failure(reply:FastifyReply,request:FastifyRequest,e:unknown){
  request.log.error('Consignor document authorization verification unavailable');return reply.code(503).send({error:'The consignor document could not be verified. Reload before retrying.'});
 }
 export function registerConsignorPortal(app:FastifyInstance,canManage:(r:unknown)=>boolean){
+ registerConsignorPayoutPortal(app,canManage);
  const headers=async(_r:FastifyRequest,res:FastifyReply)=>{res.header('Cache-Control','private, no-store');};
  const manager={onRequest:headers,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
  const viewer={onRequest:headers,preHandler:[authenticate]};
@@ -231,5 +234,137 @@ export function registerConsignorPortal(app:FastifyInstance,canManage:(r:unknown
     }catch(e){if(e instanceof Refusal)return empty();throw e;}
    });
   }catch(e){return failure(reply,r,e);}
+ });
+}
+
+// Separate purpose: sharing a statement/stock does not authorize a payout receipt.
+const payoutKind='industry_v1:private_consignor_payout_grant';
+const payoutEndpoint=endpoint+'/payout-history';
+const payoutPilot=()=>process.env.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED==='1'&&id.safeParse(process.env.OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID).success;
+const payoutQuery=pair.extend({statementVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version)}).strict();
+const payoutSourceFields={consignorId:id,consignorVersion:version,receiptId:id,receiptDigest:digest};
+const payoutApprove=pair.extend({...payoutSourceFields,...binding,action:z.literal('release'),commandId:id,priorGrantId:id.nullable(),confirmed:z.literal(true)}).strict();
+const payoutRevoke=revoke.extend({statementId:id}).strict();
+const payoutCommand=z.discriminatedUnion('action',[payoutApprove,payoutRevoke]);
+const payoutStored=pair.extend({...payoutSourceFields,...binding,commandId:id,generation:version,priorGrantId:id.nullable(),releasedAt:clock,expiresAt:clock,
+ revokedAt:clock.optional(),revokedBy:id.optional()}).strict();
+type PayoutStored=z.infer<typeof payoutStored>;
+type PayoutSource=NonNullable<Extract<Awaited<ReturnType<typeof readConsignorPayoutSource>>,{ok:true}>['source']>;
+const payoutLane=(t:string)=>and(eq(items.tenantId,t),eq(items.moduleSlug,slug),eq(items.itemType,payoutKind));
+const payoutChanged=()=>new Refusal(409,'The exact recorded payout or recipient changed. Review before sharing.');
+function payoutGrant(row:Row):PayoutStored{
+ const d=payoutStored.parse(row.data);
+ if(row.deletedAt||!['active','revoked'].includes(row.status)||row.version!==(row.status==='active'?1:2)||Date.parse(d.expiresAt)-Date.parse(d.releasedAt)!==duration||
+   (row.status==='revoked'?(!d.revokedAt||!d.revokedBy||d.revokedAt<d.releasedAt):!!d.revokedAt||!!d.revokedBy))throw payoutChanged();
+ return d;
+}
+async function payoutLatest(tx:Tx,t:string,statementId:string){
+ const rows=await tx.select().from(items).where(and(payoutLane(t),sql`${items.data}->>'statementId'=${statementId}`)).limit(51);
+ if(rows.length>50)throw payoutChanged();
+ const all=rows.map(row=>({row,data:payoutGrant(row)})).sort((a,b)=>a.data.generation-b.data.generation);
+ if(new Set(all.map(x=>x.data.commandId)).size!==all.length||all.some((x,i)=>x.data.generation!==i+1||x.data.priorGrantId!==(i?all[i-1].row.id:null)||
+   (i>0&&x.data.releasedAt<all[i-1].data.expiresAt&&(all[i-1].row.status!=='revoked'||x.data.releasedAt<all[i-1].data.revokedAt!))))throw payoutChanged();
+ return all.at(-1)??null;
+}
+const payoutActive=(g:{row:Row;data:PayoutStored},at:number)=>g.row.status==='active'&&Date.parse(g.data.expiresAt)>at;
+const payoutSame=(a:Pick<PayoutStored,'receiptId'|'receiptDigest'|'consignorId'|'consignorVersion'>,b:PayoutSource)=>a.receiptId===b.receiptId&&a.receiptDigest===b.receiptDigest&&a.consignorId===b.consignorId&&a.consignorVersion===b.consignorVersion;
+const payoutInfo=(g:{row:Row;data:PayoutStored},u:string)=>({id:g.row.id,version:g.row.version,expiresAt:g.data.expiresAt,receiptDigest:g.data.receiptDigest,
+ commandId:g.row.createdByUserId===u?g.data.commandId:null,revokedByMe:g.data.revokedBy===u});
+// Separate permissions, but an issuer may not claim conflicting consignor/account associations.
+async function noConflictingPayoutParty(tx:Tx,t:string,party:string,u:string,at:number){
+ const rows=await tx.select().from(items).where(and(payoutLane(t),eq(items.status,'active'),sql`(${items.data}->>'consignorId'=${party} OR ${items.data}->>'recipientId'=${u})`)).limit(51);
+ if(rows.length>50||rows.some(r=>{const d=payoutGrant(r);return Date.parse(d.expiresAt)>at&&(d.recipientId!==u||d.consignorId!==party);}))throw payoutChanged();
+}
+async function noConflictingDocumentParty(tx:Tx,t:string,party:string,u:string,at:number){
+ const rows=await tx.select().from(items).where(and(lane(t),eq(items.status,'active'),sql`(${items.data}->>'consignorId'=${party} OR ${items.data}->>'recipientId'=${u})`)).limit(51);
+ if(rows.length>50||rows.some(r=>{const d=parse(r);return Date.parse(d.expiresAt)>at&&(d.recipientId!==u||d.consignorId!==party);}))throw payoutChanged();
+}
+async function payoutSource(tx:Tx,t:string,p:Pair){
+ const result=await readConsignorPayoutSource(tx,t,p.statementId,p.statementVersion);
+ if(!result.ok)throw result.status===404?missing():payoutChanged();return result.source;
+}
+function payoutActor(r:FastifyRequest,isManager:boolean,requirePilot=true){
+ const a=actor(r,isManager,false);
+ if(requirePilot&&(!payoutPilot()||a.tenantId!==process.env.OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID))throw missing();return a;
+}
+function payoutFailure(reply:FastifyReply,r:FastifyRequest,e:unknown){
+ if(e instanceof Refusal)return reply.code(e.status).send({error:e.message});
+ if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the exact payout, recipient and confirmation.'});
+ r.log.error('Private consignor payout authorization verification unavailable');return reply.code(503).send({error:'The exact recorded payout could not be verified.'});
+}
+export function registerConsignorPayoutPortal(app:FastifyInstance,canManage:(r:unknown)=>boolean){
+ const headers=async(_r:FastifyRequest,res:FastifyReply)=>{res.header('Cache-Control','private, no-store');};
+ const manager={onRequest:headers,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
+ const viewer={onRequest:headers,preHandler:[authenticate]};
+ const manage=(r:FastifyRequest,required=true)=>{if(!canManage(r))throw missing();return payoutActor(r,true,required);};
+ app.get(payoutEndpoint+'/admin/availability',manager,async(r,reply)=>{
+  try{const a=manage(r,false);z.object({}).strict().parse(r.query);return {tenantId:a.tenantId,enabled:payoutPilot()&&a.tenantId===process.env.OPERATOROS_CONSIGNOR_PORTAL_PILOT_TENANT_ID};}
+  catch(e){return payoutFailure(reply,r,e);}
+ });
+ if(!payoutPilot())return;
+ app.get(payoutEndpoint+'/admin',manager,async(r,reply)=>{
+  try{const a=manage(r),p=payoutQuery.parse(r.query);if(p.recipientId===a.userId)throw missing();return await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);await currentManager(tx,a.tenantId,a.userId);
+   const old=await payoutLatest(tx,a.tenantId,p.statementId),at=await now(tx),active=old&&payoutActive(old,at);
+   if(active&&old.data.recipientId!==p.recipientId)throw payoutChanged();
+   const grant=old&&old.data.recipientId===p.recipientId?payoutInfo(old,a.userId):null;
+   const base={tenantId:a.tenantId,...p,grant,priorGrantId:old?.row.id??null};
+   try{
+    const who=await recipient(tx,a.tenantId,p.recipientId),s=await payoutSource(tx,a.tenantId,p);
+    if(!s)return {...base,state:grant?'stale':'unavailable',canRelease:false};
+    await noConflictingPayoutParty(tx,a.tenantId,s.consignorId,p.recipientId,at);await noConflictingDocumentParty(tx,a.tenantId,s.consignorId,p.recipientId,at);
+    if(active&&(!samePair(old.data,p)||!payoutSame(old.data,s)||!sameIdentity(old.data,who)))return {...base,state:'stale',canRelease:false};
+    return {...base,state:active?'released':'available',canRelease:!active,recipient:who,...s};
+   }catch(e){if(grant&&e instanceof Refusal)return {...base,state:'stale',canRelease:false};throw e;}
+  });}catch(e){return payoutFailure(reply,r,e);}
+ });
+ app.post(payoutEndpoint+'/admin',manager,async(r,reply)=>{
+  try{const a=manage(r),i=payoutCommand.parse(r.body);z.object({}).strict().parse(r.query);if(i.recipientId===a.userId)throw missing();return await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);await currentManager(tx,a.tenantId,a.userId);
+   const old=await payoutLatest(tx,a.tenantId,i.statementId),at=await now(tx);
+   if(i.action==='revoke'){
+    if(!old||old.row.id!==i.grantId||old.data.recipientId!==i.recipientId)throw missing();
+    if(old.row.status==='revoked'&&old.row.version===i.expectedVersion+1&&old.data.revokedBy===a.userId)return {grantId:old.row.id,state:'revoked'};
+    if(old.row.status!=='active'||old.row.version!==i.expectedVersion)throw payoutChanged();
+    const iso=new Date(at).toISOString();await tx.update(items).set({status:'revoked',version:old.row.version+1,updatedAt:new Date(at),data:{...old.row.data,revokedAt:iso,revokedBy:a.userId}}).where(and(payoutLane(a.tenantId),eq(items.id,old.row.id)));
+    return {grantId:old.row.id,state:'revoked'};
+   }
+   const who=await recipient(tx,a.tenantId,i.recipientId),s=await payoutSource(tx,a.tenantId,i);
+   if(!s||!sameIdentity(i,who)||!payoutSame(i,s))throw payoutChanged();
+   await noConflictingPayoutParty(tx,a.tenantId,s.consignorId,i.recipientId,at);await noConflictingDocumentParty(tx,a.tenantId,s.consignorId,i.recipientId,at);
+   if(old&&payoutActive(old,at)){
+    if(old.row.createdByUserId===a.userId&&old.data.commandId===i.commandId&&old.data.priorGrantId===i.priorGrantId&&samePair(old.data,i)&&payoutSame(old.data,s)&&sameIdentity(old.data,who))return {grantId:old.row.id,state:'released'};
+    throw payoutChanged();
+   }
+   if((old?.row.id??null)!==i.priorGrantId||(old?.data.generation??0)>=50)throw payoutChanged();
+   const commandUsed=await tx.select({id:items.id}).from(items).where(and(payoutLane(a.tenantId),sql`${items.data}->>'commandId'=${i.commandId}`)).limit(1);
+   if(commandUsed.length)throw payoutChanged();
+   const rows=await tx.select().from(items).where(and(payoutLane(a.tenantId),sql`${items.data}->>'recipientId'=${i.recipientId}`)).limit(51);
+   if(rows.length>=50||rows.some(r=>payoutGrant(r).commandId===i.commandId)||rows.filter(r=>r.status==='active'&&Date.parse(payoutGrant(r).expiresAt)>at).length>=12)throw payoutChanged();
+   const [row]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:payoutKind,title:'Private consignor recorded payout authorization',status:'active',createdByUserId:a.userId,
+    data:{statementId:i.statementId,statementVersion:i.statementVersion,recipientId:i.recipientId,consignorId:s.consignorId,consignorVersion:s.consignorVersion,receiptId:s.receiptId,receiptDigest:s.receiptDigest,
+     membershipId:who.membershipId,accessId:who.accessId,commandId:i.commandId,generation:(old?.data.generation??0)+1,priorGrantId:i.priorGrantId,releasedAt:new Date(at).toISOString(),expiresAt:new Date(at+duration).toISOString()}}).returning({id:items.id});
+   return {grantId:row.id,state:'released'};
+  });}catch(e){return payoutFailure(reply,r,e);}
+ });
+ app.get(payoutEndpoint,viewer,async(r,reply)=>{
+  try{const c=await resolveTenantContext(r);if(!c)throw missing();(r as FastifyRequest&{tenantContext?:TenantContext}).tenantContext=c;
+   const a=payoutActor(r,false),q=z.object({entry:z.literal('1').optional()}).strict().parse(r.query);
+   return await db.transaction(async tx=>{
+    await lock(tx,a.tenantId);const who=await recipient(tx,a.tenantId,a.userId),at=await now(tx);
+    const rows=await tx.select().from(items).where(and(payoutLane(a.tenantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${a.userId}`)).limit(51);
+    if(rows.length>50)throw payoutChanged();const grants=[];
+    for(const row of rows){
+     const d=payoutGrant(row);if(Date.parse(d.expiresAt)<=at||!sameIdentity(d,who))continue;
+     try{if((await payoutLatest(tx,a.tenantId,d.statementId))?.row.id!==row.id)continue;
+      const s=await payoutSource(tx,a.tenantId,d);if(!s||!payoutSame(d,s))continue;
+      await noConflictingPayoutParty(tx,a.tenantId,s.consignorId,a.userId,at);await noConflictingDocumentParty(tx,a.tenantId,s.consignorId,a.userId,at);
+      grants.push({grantId:row.id,expiresAt:d.expiresAt,document:s.document});
+     }catch(e){if(!(e instanceof Refusal))throw e;}
+    }
+    if(grants.length>12)throw payoutChanged();return q.entry==='1'?{tenantId:a.tenantId,recipientId:a.userId,active:grants.length>0?1:0}:
+     {tenantId:a.tenantId,recipientId:a.userId,grants:grants.sort((x,y)=>y.document.recordedOn.localeCompare(x.document.recordedOn)||x.grantId.localeCompare(y.grantId))};
+   });
+  }catch(e){return payoutFailure(reply,r,e);}
  });
 }
