@@ -63,7 +63,10 @@ export function ConsignorArchiveRelease({tenant,statement}:{tenant:string;statem
    }
    const v=await api(tenant,'/admin'+q,ctrl.signal) as Review;
    if(!alive()||v.tenantId!==tenant||v.statementId!==statement.id||v.statementVersion!==statement.version||v.recipientId!==recipientId||!['available','released','stale','unavailable'].includes(v.state)||typeof v.canRelease!=='boolean'||
-    v.grant!==null&&(!uuid(v.grant.id)||![1,2].includes(v.grant.version)||!iso(v.grant.expiresAt)||!digest(v.grant.receiptDigest))||v.document&&!validDocument(v.document))throw Error();
+    v.grant!==null&&(!uuid(v.grant.id)||![1,2].includes(v.grant.version)||!iso(v.grant.expiresAt)||!digest(v.grant.receiptDigest))||
+    v.document&&(!validDocument(v.document)||v.receiptId!==statement.id||!digest(v.receiptDigest)||v.consignorId!==statement.data.consignorId||
+      Object.entries(v.document).some(([field,value])=>statement.data[field]!==value))||
+    ((v.canRelease||v.state==='released')&&!v.document))throw Error();
    setSaved({view:v,current:alive});setConfirmed(false);
    if(action==='release')setMessage(v.state==='released'&&v.grant?.commandId===commandId&&v.grant?.receiptDigest===current?.receiptDigest?'Exact archived statement access released. Nothing was sent.':'Release not confirmed. Recheck before another action.');
    if(action==='revoke')setMessage(v.grant?.id===current?.grant?.id&&v.grant?.version===2&&v.grant.revokedByMe?'Exact archived statement access revoked.':'Revocation not confirmed. Recheck before another action.');
