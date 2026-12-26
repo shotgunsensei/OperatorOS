@@ -269,7 +269,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <h3>Crew milestones</h3>
         <p>Keep an internal work plan with crew, dates, holds and proof. This does not reserve external crew calendars or dispatch notifications.</p>
         {history&&<ConstructionCrewDispatch key={'dispatch:'+tenantId+':'+selected.id} tenantId={tenantId}
-          projectId={selected.id} canWrite={canWrite} canManage={canManage} milestones={history.milestones}/>}
+          projectId={selected.id} canWrite={canWrite} canManage={canManage} milestones={history.milestones} onMilestoneCompleted={reload}/>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showWorkOrders} onClick={()=>setShowWorkOrders(value=>!value)}>
           {showWorkOrders?'Hide subcontractor work orders':'Subcontractor work orders'}
         </button>

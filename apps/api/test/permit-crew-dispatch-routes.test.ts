@@ -167,6 +167,64 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
       assert.equal(current.data.proofRef,'');
       assert.equal(expectStatus(await call(owner,'GET',handoffBase),200).appointments.find((row:{id:string})=>row.id===assigned.id).version,acknowledged.version);
       expectStatus(await call(owner,'GET','/industry-operations/'+first.id),404);
+      const closeoutPath='/projects/'+handoffJob.id+'/closeout-packets/readiness';
+      const requirement=()=>call(owner,'GET',closeoutPath).then(r=>expectStatus(r,200));
+      assert.equal((await requirement()).requirements.find((r:{id:string})=>r.id===newMilestone.id).state,'blocked');
+      const dependent=expectStatus(await add('crew_milestone','Dependent synthetic finish',
+        {projectId:handoffJob.id,crew:'Synthetic second crew',workArea:'Sample alcove',start:utcDay,due:utcDay,
+          blocker:'',completed:'',completionNote:'',proofRef:''}),201);
+      expectStatus(await call(owner,'POST',handoffBase+'/dependencies',{requestId:randomUUID(),action:'link',
+        milestoneId:dependent.id,expectedMilestoneVersion:dependent.version,previousLinkId:null,
+        predecessorId:newMilestone.id,expectedPredecessorVersion:started.version,reason:'Require actual reviewed completion first.'}),201);
+      const next=expectStatus(await call(owner,'POST',handoffBase,{requestId:randomUUID(),milestoneId:dependent.id,assigneeId:unassigned.id,
+        startsAt:new Date(Date.now()+3*3600_000).toISOString(),endsAt:new Date(Date.now()+4*3600_000).toISOString(),assignmentNote:''}),201).appointment;
+      const nextAck={action:'acknowledge',expectedVersion:next.version};
+      expectStatus(await call(unassigned,'PATCH',handoffBase+'/'+next.id,nextAck),409);
+      const completePath=handoff+'/complete';
+      const completion={requestId:randomUUID(),expectedVersion:acknowledged.version,expectedMilestoneVersion:started.version,
+        offerId:second.id,offerSha256:second.sha256,reviewId:ready.review.id,reviewSha256:ready.review.sha256,
+        workOn:utcDay,reference:'FIELD-RECORD-02',note:'Observed anchored assembly and checked the exact work reference.'};
+      expectStatus(await call(handoffStaff,'POST',completePath,completion),403);
+      // A worker granted real manager authority still cannot accept their own work.
+      await db.update(tenantUserModuleAccess).set({accessLevel:'manager'}).where(and(eq(tenantUserModuleAccess.tenantId,owner.currentTenantId),
+        eq(tenantUserModuleAccess.userId,handoffStaff.id),eq(tenantUserModuleAccess.moduleId,fixtureModule!.id)));
+      try{
+        const assignedManager=expectStatus(await call(handoffStaff,'GET',handoff),200);
+        assert.equal(assignedManager.canComplete,false);
+        assert.match(expectStatus(await call(handoffStaff,'POST',completePath,completion),403).error,/different manager/);
+      }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(and(eq(tenantUserModuleAccess.tenantId,owner.currentTenantId),
+        eq(tenantUserModuleAccess.userId,handoffStaff.id),eq(tenantUserModuleAccess.moduleId,fixtureModule!.id)));}
+      expectStatus(await call(other,'POST',completePath,completion),404);
+      expectStatus(await call(owner,'POST',completePath,{...completion,expectedMilestoneVersion:started.version-1}),409);
+      expectStatus(await call(owner,'POST',completePath,{...completion,offerId:first.id,offerSha256:first.sha256,reference:'FIELD-RECORD-01'}),409);
+      expectStatus(await call(owner,'POST',completePath,{...completion,note:''}),400);
+      expectStatus(await call(owner,'POST',completePath,{...completion,reference:'DIFFERENT-REF'}),409);
+      expectStatus(await call(owner,'POST',completePath,{...completion,reviewSha256:'0'.repeat(64)}),409);
+      const completionRace=await Promise.all([call(owner,'POST',completePath,completion),call(owner,'POST',completePath,completion)]);
+      assert.deepEqual(completionRace.map(r=>r.statusCode).sort(),[200,201],completionRace.map(r=>r.body).join(' / '));
+      const exact=completionRace[0].json().completion;
+      assert.deepEqual(completionRace[1].json().completion,exact);
+      assert.equal(exact.milestone.id,newMilestone.id);assert.equal(exact.milestone.version,started.version+1);
+      assert.equal(exact.milestone.status,'complete');
+      assert.equal(exact.milestone.completed,utcDay);assert.equal(exact.milestone.proofRef,completion.reference);
+      assert.equal(exact.milestone.completionNote,completion.note);
+      expectStatus(await call(owner,'POST',completePath,{...completion,note:'Changed evidence'}),409);
+      expectStatus(await call(owner,'POST',completePath,{...completion,requestId:randomUUID()}),409);
+      const persisted=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===newMilestone.id);
+      assert.equal(persisted.status,'complete');assert.equal(persisted.version,started.version+1);
+      assert.equal(persisted.data.completed,utcDay);assert.equal(persisted.data.proofRef,completion.reference);
+      assert.equal(persisted.data.completionNote,completion.note);
+      const recorded=expectStatus(await call(owner,'GET',handoff),200);
+      assert.equal(recorded.current,false);assert.equal(recorded.canComplete,false);
+      assert.deepEqual(recorded.completion,exact);assert.deepEqual(recorded.history,ready.history);
+      const workerHistory=expectStatus(await call(handoffStaff,'GET',handoff),200);
+      assert.equal(workerHistory.completion.requestId,null);assert.equal(workerHistory.completion.milestone.id,newMilestone.id);
+      assert.equal(expectStatus(await call(owner,'GET',handoffBase),200).appointments.find((r:{id:string})=>r.id===assigned.id).version,acknowledged.version);
+      const checked=await requirement();
+      assert.equal(checked.requirements.find((r:{id:string})=>r.id===newMilestone.id).state,'ready');
+      assert.equal(checked.packetReady,false);assert.equal(checked.externalAuthorityVerified,false);
+      assert.equal(expectStatus(await call(unassigned,'PATCH',handoffBase+'/'+next.id,nextAck),200).appointment.status,'acknowledged');
+
     }
     const time=(hour:string)=>'2026-12-17T'+hour+':00.000Z';
     const appointment={requestId:randomUUID(),milestoneId:m1.id,assigneeId:staff.id,
