@@ -100,7 +100,7 @@ HTML and hashed CSS/JS require their expected media types, bounded bytes and no
 cookie writes. Redirects, transport errors and 5xx bodies become fixed errors.
 An explicit consumer `sign_in_required: true` marker survives sanitization;
 gateway-level central expiry/outage also carries that marker, so the managed
-UI can clear private state. Ordinary bad-factor errors remain retryable.
+UI can clear private state. Ordinary bad-factor errors remain retryable. On the exact canonical `/manage` document only, a browser explicitly accepting `text/html` receives a fixed recovery page for gateway failures with the original HTTP status. Unconfigured service is identified separately from a rejected session, unavailable service or denied access; the page does not initiate sign-in automatically. Its retry is a fresh read. Raw JSON requests preserve the existing error code and `sign_in_required` marker; all assets, console/device routes, unknown hosts and consumer success responses are unchanged. The recovery page contains only fixed public OperatorOS links and no upstream or identity data.
 All gateway responses are no-store/no-referrer. Credentials and bodies are not
 logged by this component. No upstream Location or arbitrary header is forwarded.
 
