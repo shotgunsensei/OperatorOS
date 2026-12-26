@@ -348,6 +348,63 @@ test('Consignment manager releases only one exact verified archive and current s
    const denied=await own();expect([200,404]).toContain(denied.status);if(denied.status===200)expect(denied.body.grants).toEqual([]);
    expect(await payoutRows()).toEqual(nativeBefore);
   }
+  // Independent statement-history purpose, not a relaxed stock or payout grant.
+  if(process.env.OPERATOROS_CONSIGNOR_STATEMENT_HISTORY_ENABLED==='1'){
+   const historyPath=portal+'/statement-history',admin=historyPath+'/admin';
+   const correctedMonth=utc(-2,1).slice(0,7);
+   const correction=await post('period_adjustment','Documented synthetic correction',{consignorId:party.id,statementId:archive.id,saleId:sold.id,
+    adjustmentCents:275,externalDate:saleDay,reference:'PRIVATE-ARCHIVE-CORRECTION',reason:'Synthetic exact source evidence'});
+   const corrected=await post('period_statement','Corrected historical archive',{consignorId:party.id,month:correctedMonth});
+   expect(corrected.data.closingCents).toBe(6275);expect(corrected.data.adjustmentCents).toBe(275);
+   const native=()=>pg.query("SELECT id,status,version,data FROM module_workflow_items WHERE id=ANY($1) ORDER BY id",[[archive.id,corrected.id,correction.id,sold.id]]).then(r=>r.rows);
+   const original=await native();
+   const own=()=>api(customer,tenant,historyPath);
+   expect((await own()).body.grants).toEqual([]);
+   const historyReview=async(row:Row,recipientId=owner.id)=>api(page,tenant,admin+'?'+new URLSearchParams({statementId:row.id,statementVersion:String(row.version),recipientId}));
+   const oldReview=await historyReview(archive);expect(oldReview.status,JSON.stringify(oldReview.body)).toBe(200);
+   const payload=(row:Row,r:typeof oldReview.body)=>({statementId:row.id,statementVersion:row.version,recipientId:owner.id,action:'release',receiptId:r.receiptId,receiptDigest:r.receiptDigest,consignorId:r.consignorId,consignorVersion:r.consignorVersion,membershipId:r.recipient.membershipId,accessId:r.recipient.accessId,priorGrantId:r.priorGrantId,commandId:randomUUID(),confirmed:true});
+   const oldCommand=payload(archive,oldReview.body);
+   const saved=await Promise.all([api(page,tenant,admin,'POST',oldCommand),api(page,tenant,admin,'POST',oldCommand)]);
+   expect(saved.map(r=>r.status)).toEqual([200,200]);expect(saved[0].body).toEqual(saved[1].body);
+   const ready=await historyReview(corrected);expect(ready.status,JSON.stringify(ready.body)).toBe(200);expect(ready.body.document.adjustmentCents).toBe(275);
+   const exact=payload(corrected,ready.body);
+   expect((await api(page,tenant,admin,'POST',{...exact,receiptDigest:'0'.repeat(64)})).status).toBe(409);
+   expect((await api(customer,tenant,admin,'POST',exact)).status).toBe(403);
+   expect((await api(page,manager.home,admin,'POST',exact)).status).toBe(404);
+   expect((await historyReview(corrected,neighbor.id)).status).toBe(409);
+   await page.reload();await page.getByRole('button',{name:'Settlements',exact:true}).click();await page.getByLabel('Show settlements for').selectOption(party.id);
+   const correctedRow=page.getByRole('article').filter({has:page.getByText('Closed '+correctedMonth,{exact:true})});
+   const archiveDesk=correctedRow.getByRole('region',{name:'Private archived statement release'});
+   const reviewArchive=async()=>{await archiveDesk.getByLabel('Verified statement recipient account ID').fill(owner.id);await archiveDesk.getByRole('button',{name:'Review archived statement'}).click();};
+   await reviewArchive();await expect(archiveDesk.getByText('Recorded adjustments: $2.75',{exact:true})).toBeVisible();await archiveDesk.getByRole('checkbox').check();
+   let writes=0;
+   await page.route(app+admin,async route=>{if(route.request().method()!=='POST')return route.fallback();writes++;const res=await route.fetch({url:webUrl+admin,maxRedirects:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(res.status()).toBe(200);await route.abort('failed');},{times:1});
+   await archiveDesk.getByRole('button',{name:'Release exact archived statement'}).click();await expect(archiveDesk.getByRole('status')).toHaveText('Exact archived statement access released. Nothing was sent.');expect(writes).toBe(1);
+   const all=await own();expect(all.status).toBe(200);expect(all.cache).toBe('private, no-store');expect(all.body.grants).toHaveLength(2);
+   const originalGrant=all.body.grants[0];
+   const ordinaryRecords=await api(page,tenant,operations);expect(ordinaryRecords.status).toBe(200);expect(JSON.stringify(ordinaryRecords.body)).not.toContain(originalGrant.grantId);
+   expect(originalGrant.document).toMatchObject({month:correctedMonth,openingCents:6000,adjustmentCents:275,closingCents:6275});
+   for(const secret of [party.id,archive.id,corrected.id,sold.id,correction.id,'PRIVATE-ARCHIVE-CORRECTION','PRIVATE-SOLD-TAG','ACTIVE-TAG-ONE','receiptDigest','sourceDigest',emails[0]])expect(JSON.stringify(all.body)).not.toContain(secret);
+   expect((await api(other,tenant,historyPath)).body.grants).toEqual([]);
+   expect((await api(customer,tenant,portal)).body.grant).toBeNull();
+   await customer.goto(app+'/app');const archiveEntry=customer.getByRole('region',{name:'My archived statement history'});await expect(archiveEntry.getByRole('link',{name:'Open my archived statements'})).toBeVisible();
+   await archiveEntry.getByRole('link',{name:'Open my archived statements'}).click();const history=customer.getByRole('region',{name:'Shared archived statement history'});await expect(history.getByText('Balance at historical period close: $62.75',{exact:true})).toBeVisible();
+   expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+   // Active stock changes cannot invalidate a separately authorized immutable historical source.
+   await stage(added[2],'on_floor');expect((await own()).body.grants).toEqual(all.body.grants);
+   await pg.query("UPDATE module_workflow_items SET data=data||jsonb_build_object('adjustmentCents',300) WHERE id=$1 AND tenant_id=$2",[correction.id,tenant]);
+   expect((await own()).body.grants.map((g:{document:{month:string}})=>g.document.month)).toEqual([month]);
+   await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[correction.data,correction.id,tenant]);expect((await own()).body.grants).toEqual(all.body.grants);
+   const originalData=(await pg.query<{data:object}>('SELECT data FROM module_workflow_items WHERE id=$1 AND tenant_id=$2',[originalGrant.grantId,tenant])).rows[0].data;
+   const past=Date.now()-8*86400000;await pg.query("UPDATE module_workflow_items SET data=data||jsonb_build_object('releasedAt',$1::text,'expiresAt',$2::text) WHERE id=$3 AND tenant_id=$4",[new Date(past).toISOString(),new Date(past+7*86400000).toISOString(),originalGrant.grantId,tenant]);expect((await own()).body.grants).toHaveLength(1);
+   await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[originalData,originalGrant.grantId,tenant]);
+   await reviewArchive();await expect(archiveDesk.getByText(/Authorization: released/)).toBeVisible();await archiveDesk.getByRole('checkbox').check();await archiveDesk.getByRole('button',{name:'Revoke archived statement access'}).click();await expect(archiveDesk.getByRole('status')).toHaveText('Exact archived statement access revoked.');
+   expect((await own()).body.grants).toHaveLength(1);
+   await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,owner.id]);
+   const denied=await own();expect([200,404]).toContain(denied.status);if(denied.status===200)expect(denied.body.grants).toEqual([]);
+   expect(await native()).toEqual(original);
+  }
+
  }finally{
   try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
   finally{if(connected)await pg.end();await ownerContext.close();await neighborContext.close();}

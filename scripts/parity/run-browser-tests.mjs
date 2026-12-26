@@ -83,6 +83,7 @@ delete browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_PILOT_TENANT_ID;
 delete browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_PILOT_TENANT_ID;
 delete browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED;
 delete browserEnv.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED;
+delete browserEnv.OPERATOROS_CONSIGNOR_STATEMENT_HISTORY_ENABLED;
 delete browserEnv.OPERATOROS_PET_OWNER_TIMING_RESULT_ENABLED;
 // Never inherit private pilot enablement or tenant identifiers. New pilot
 // tenants are allocated only inside the corresponding guarded disposable
@@ -114,6 +115,7 @@ if (nativeProof) {
   if (nativeProof.id === 'private-customer-portals') {
     browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED = '1';
     browserEnv.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED = '1';
+    browserEnv.OPERATOROS_CONSIGNOR_STATEMENT_HISTORY_ENABLED = '1';
   }
   if (nativeProof.id === 'private-pet-new-visit') {
     browserEnv.OPERATOROS_PET_OWNER_TIMING_REQUEST_ENABLED = '1';
