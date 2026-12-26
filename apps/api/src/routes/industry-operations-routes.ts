@@ -2,6 +2,7 @@ import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
 import {registerPetNewVisitRequest} from './pet-new-visit-request-routes.js';
+import {registerPetOwnerClass} from './pet-owner-class-routes.js';
 import {registerPetVisitContacts} from './pet-visit-contact-routes.js';
 import {registerPetEligibilityRenewal} from './pet-eligibility-renewal-routes.js';
 import {registerPetClassStaffing} from './pet-class-staffing-routes.js';
@@ -352,6 +353,22 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetOwnerTiming(app,path+'/owner-timing',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetOwnerClass(app,path+'/owner-class',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,kind,input)=>{
+          try{
+            const contract=kinds[kind],data=parseRecordData(contract,input);
+            await enforce(tx,tenantId,slug,kind,contract,{status:contract.initial,data},actorId,undefined,true);
+            const [created]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,
+              itemType:typeName(kind),title:kind==='class_enrollment'?'Class reservation':'Class waitlist',
+              status:contract.initial,data}).returning();
+            await tx.insert(activityFeed).values({tenantId,userId:actorId,action:slug+'_industry_created',
+              entityType:created.itemType,entityId:created.id,metadata:{moduleSlug:slug,status:created.status,source:'owner_class_review'}});
+            return created;
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
       registerPetNewVisitRequest(app,path+'/owner-new-visit',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,title,input)=>{
           try{
