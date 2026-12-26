@@ -13,16 +13,16 @@ export default function TradeFlowKitRecordPicker(props: {
   kind: 'customers' | 'jobs'; label: string; value: string; customerId?: string;
   onChange: (id: string) => void; current: () => boolean; disabled?: boolean;
   onValidityChange?: (valid: boolean) => void;
-  historicalLabel?: string;
+  historicalLabel?: string; tenantKey?: string;
 }) {
   return <RecordPicker key={`${props.kind}:${props.customerId ?? ''}`} {...props} />;
 }
 
-function RecordPicker({ kind, label, value, customerId, onChange, current, disabled, onValidityChange, historicalLabel }: {
+function RecordPicker({ kind, label, value, customerId, onChange, current, disabled, onValidityChange, historicalLabel, tenantKey }: {
   kind: 'customers' | 'jobs'; label: string; value: string; customerId?: string;
   onChange: (id: string) => void; current: () => boolean; disabled?: boolean;
   onValidityChange?: (valid: boolean) => void;
-  historicalLabel?: string;
+  historicalLabel?: string; tenantKey?: string;
 }) {
   const id = useId();
   const [search, setSearch] = useState('');
@@ -45,19 +45,19 @@ function RecordPicker({ kind, label, value, customerId, onChange, current, disab
     setRows([]); setNextCursor(null); setError(''); setLoading(enabled);
     if (!enabled) return () => controller.abort();
     const timer = setTimeout(() => {
-      void moduleShellApi.tradeflowkit.revenuePage(kind, { q: search.trim(), cursor, customerId, limit: 25 }, controller.signal)
+      void moduleShellApi.tradeflowkit.revenuePage(kind, { q: search.trim(), cursor, customerId, limit: 25 }, controller.signal, tenantKey)
         .then(result => { if (valid()) { setRows(result.items); setNextCursor(result.nextCursor); } })
         .catch(() => { if (valid()) setError(`Unable to load ${kind}. Try again.`); })
         .finally(() => { if (valid()) setLoading(false); });
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [kind, search, cursor, customerId, current, enabled, retry]);
+  }, [kind, search, cursor, customerId, current, enabled, retry, tenantKey]);
 
   useEffect(() => {
     const controller = new AbortController();
     setSelected(null); setSelectionError('');
     if (!value || !enabled) return () => controller.abort();
-    void moduleShellApi.tradeflowkit.revenueRecord(kind, value, controller.signal).then(result => {
+    void moduleShellApi.tradeflowkit.revenueRecord(kind, value, controller.signal, tenantKey).then(result => {
       if (controller.signal.aborted || !current()) return;
       if (kind === 'jobs' && (result.item as TradeFlowKitJob).customerId !== customerId) {
         setSelectionError('The selected job is unavailable for this customer.'); return;
@@ -67,7 +67,7 @@ function RecordPicker({ kind, label, value, customerId, onChange, current, disab
       if (!controller.signal.aborted && current()) setSelectionError('The selected record is unavailable. Choose an active record or retry.');
     });
     return () => controller.abort();
-  }, [kind, value, customerId, current, enabled, retry]);
+  }, [kind, value, customerId, current, enabled, retry, tenantKey]);
 
   useEffect(() => {
     onValidityChange?.(current() && (!value ? kind === 'jobs' : selected?.id === value && !selectionError));

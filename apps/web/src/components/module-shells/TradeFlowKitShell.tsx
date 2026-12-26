@@ -86,6 +86,7 @@ interface RouteState {
   screen: TradeFlowKitScreen;
   recordId?: string;
   attachmentId?: string;
+  initialCustomerId?: string;
   intent?: 'new';
 }
 
@@ -234,7 +235,10 @@ function resolveRoute(routePath?: string): RouteState {
   const attachmentId = UUID_PATTERN.test(requestedAttachmentId) ? requestedAttachmentId : undefined;
   if (resource === 'leads') return { screen: 'leads', recordId };
   if (resource === 'customers') return { screen: 'customers', recordId };
-  if (resource === 'jobs') return { screen: 'jobs', recordId, attachmentId };
+  if (resource === 'jobs') {
+    const requestedCustomerId = new URLSearchParams(rawQuery).get('customer') ?? '';
+    return { screen: 'jobs', recordId, attachmentId, initialCustomerId: !recordId && UUID_PATTERN.test(requestedCustomerId) ? requestedCustomerId : undefined };
+  }
   if (resource === 'workflows') return { screen: 'workflows', recordId };
   if (resource === 'tasks') return { screen: 'tasks', recordId };
   if (resource === 'recurring-jobs') return { screen: 'recurring', recordId };
@@ -423,6 +427,8 @@ export default function TradeFlowKitShell({ routePath, contextualMessenger }: Tr
           screen={route.screen}
           recordId={route.recordId}
           attachmentId={route.attachmentId}
+          initialCustomerId={route.initialCustomerId}
+          actorKey={user?.id}
           intent={route.intent}
           tenantKey={adapter.tenantId}
           canWrite={canWriteModule}
@@ -439,11 +445,13 @@ function TradeFlowKitScreen({
   recordId,
   intent,
   attachmentId,
+  initialCustomerId,
+  actorKey,
   tenantKey,
   canWrite,
   canManage,
   hrefFor,
-}: RouteState & { tenantKey: string; canWrite: boolean; canManage: boolean; hrefFor: (href: string) => string }) {
+}: RouteState & { actorKey?: string; tenantKey: string; canWrite: boolean; canManage: boolean; hrefFor: (href: string) => string }) {
   if (screen === 'dashboard') {
     return <>
       <TradeFlowKitGlobalSearch tenantKey={tenantKey} hrefFor={hrefFor} />
@@ -470,7 +478,7 @@ function TradeFlowKitScreen({
     const view: TradeFlowKitRevenueView = screen;
     return <TradeFlowKitRevenueFlow tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view={view} recordId={recordId} intent={intent} routePrefix={hrefFor('')} />;
   }
-  if (screen === 'jobs') return <><TradeFlowKitOperations tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="jobs" recordId={recordId} highlightedAttachmentId={attachmentId} routePrefix={hrefFor('')} /><TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="jobs" /></>;
+  if (screen === 'jobs') return <><TradeFlowKitOperations tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="jobs" recordId={recordId} highlightedAttachmentId={attachmentId} initialCustomerId={initialCustomerId} actorKey={actorKey} routePrefix={hrefFor('')} />{!recordId&&<TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="jobs" />}</>;
   if (screen === 'workflows') return <TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="workflows" recordId={recordId} />;
   if (screen === 'tasks') return <TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="tasks" recordId={recordId} />;
   if (screen === 'recurring') return <TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="recurring" recordId={recordId} />;

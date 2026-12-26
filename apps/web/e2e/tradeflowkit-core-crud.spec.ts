@@ -80,6 +80,7 @@ async function cleanupIdentity(pg: Client, identity: Identity | null) {
       'tradeflowkit_saved_views',
       'tradeflowkit_settings',
       'tradeflowkit_sequences',
+      'shared_delivery_attempts',
       'shared_outbox_messages',
       'directory_relationships',
       'directory_sites',
@@ -138,11 +139,13 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
       page.getByTestId('button-login').click(),
     ]);
 
+    // Lead operations and the lead pipeline are separate authoritative workspaces.
+    await page.goto('https://tradeflowkit.operatoros.net/settings');
     const leadOperations = page.getByTestId('tradeflowkit-lead-operations');
     await expect(leadOperations).toContainText('Public intake disabled');
     await page.getByTestId('tradeflowkit-lead-template').selectOption('hvac');
     await expect(page.getByTestId('tradeflowkit-lead-operations-status')).toContainText('Trade playbook applied');
-    await page.getByTestId('tradeflowkit-adapter-generic-json').getByRole('button', { name: 'Validate' }).click();
+    await page.getByTestId('tradeflowkit-adapter-generic-json').getByRole('button', { name: 'Check connection' }).click();
     await expect(page.getByTestId('tradeflowkit-lead-operations-status')).toContainText('connection check passed');
     await expect.poll(async () => {
       const result = await pg.query<{ count: string }>(
@@ -152,6 +155,7 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
       return Number(result.rows[0].count);
     }).toBe(1);
 
+    await page.goto('https://tradeflowkit.operatoros.net/leads');
     const leadForm = page.getByTestId('tradeflowkit-lead-form');
     await leadForm.getByLabel('Name *').fill(leadName);
     await leadForm.getByLabel('Email').fill(leadEmail);
@@ -181,6 +185,7 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
       return Number(result.rows[0].count);
     }).toBe(1);
 
+    await page.goto('https://tradeflowkit.operatoros.net/settings');
     await page.getByTestId('tradeflowkit-followup-lead-select').selectOption(leadResult.rows[0].id);
     const followupResult = await pg.query<{ id: string }>(
       `select id from tradeflowkit_lead_followups where tenant_id = $1 and lead_id = $2 and step_number = 1`,
@@ -200,7 +205,7 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     }).toBe(1);
 
     await page.getByTestId('tradeflowkit-lead-test-email').click();
-    await expect(page.getByTestId('tradeflowkit-lead-operations-status')).toContainText('authenticated OperatorOS email');
+    await expect(page.getByTestId('tradeflowkit-lead-operations-status')).toContainText('Test email is queued to your signed-in email.');
     await expect.poll(async () => {
       const result = await pg.query<{ count: string }>(
         `select count(*)::text as count from shared_outbox_messages
@@ -210,6 +215,7 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
       return Number(result.rows[0].count);
     }).toBe(1);
 
+    await page.goto('https://tradeflowkit.operatoros.net/customers');
     const customerCreate = page.getByTestId('tradeflowkit-customer-create');
     await customerCreate.getByPlaceholder('Customer name').fill(customerName);
     await customerCreate.getByPlaceholder('Email (optional)').fill(`dispatch-${suffix}@example.com`);
@@ -235,6 +241,8 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     await customerEditor.getByRole('button', { name: /^Save customer/ }).click();
     await expect(page.getByTestId(`tradeflowkit-customer-${customerId}`)).toContainText(updatedCustomerName);
 
+    // Accounting export lives in the operations workspace, not the revenue record detail.
+    await page.goto('https://tradeflowkit.operatoros.net/analytics');
     const quickBooksDownload = page.waitForEvent('download');
     await page.getByTestId('tradeflowkit-export-quickbooks-iif').click();
     const downloaded = await quickBooksDownload;
@@ -243,8 +251,11 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     expect(downloadedPath).toBeTruthy();
     expect(await readFile(downloadedPath!, 'utf8')).toContain(`CUST\t${updatedCustomerName}`);
 
+    await page.goto(`https://tradeflowkit.operatoros.net/customers/${customerId}`);
+    await page.getByTestId(`tradeflowkit-customer-${customerId}`).getByRole('link', { name: 'New job', exact: true }).click();
+    await expect(page).toHaveURL(`https://tradeflowkit.operatoros.net/jobs?customer=${customerId}`);
     const jobCreate = page.getByTestId('tradeflowkit-job-create');
-    await jobCreate.getByRole('combobox').selectOption(customerId);
+    await expect(jobCreate.getByLabel('Job customer', { exact: true })).toHaveValue(customerId);
     await jobCreate.getByPlaceholder('Job title').fill(jobTitle);
     await jobCreate.getByRole('button', { name: 'Add job' }).click();
     await expect.poll(async () => {
@@ -261,7 +272,9 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     expect(jobResult.rows).toHaveLength(1);
     const jobId = jobResult.rows[0].id;
 
-    await page.goto(`https://tradeflowkit.operatoros.net/jobs/${jobId}`);
+    await expect(jobCreate.getByRole('link', { name: 'Open job', exact: true })).toHaveAttribute('href', new RegExp(`/jobs/${jobId}$`));
+    await jobCreate.getByRole('link', { name: 'Open job', exact: true }).click();
+    await expect(page).toHaveURL(`https://tradeflowkit.operatoros.net/jobs/${jobId}`);
     const jobRecord = page.getByTestId(`tradeflowkit-job-${jobId}`);
     await expect(jobRecord).toBeVisible();
     await jobRecord.getByRole('button', { name: 'Edit' }).click();
@@ -273,6 +286,9 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     await jobEditor.getByRole('button', { name: /^Save job/ }).click();
     await expect(page.getByTestId(`tradeflowkit-job-${jobId}`)).toContainText(updatedJobTitle);
 
+    // Exact job detail is now isolated; bulk and saved views live in the global Jobs workspace.
+    await page.getByRole('link', { name: 'Back to Jobs', exact: true }).click();
+    await expect(page).toHaveURL('https://tradeflowkit.operatoros.net/jobs');
     await page.getByLabel(`Select ${updatedJobTitle} for batch status`).check();
     const jobBatch = page.getByTestId('tradeflowkit-job-bulk-actions');
     await jobBatch.getByLabel('Bulk job status').selectOption('scheduled');
@@ -318,6 +334,8 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
       return result.rows[0]?.archived ?? false;
     }).toBe(true);
 
+    await page.goto(`https://tradeflowkit.operatoros.net/jobs/${jobId}`);
+    await expect(page.getByTestId(`tradeflowkit-job-${jobId}`)).toBeVisible();
     await page.getByLabel('New task title').fill(taskTitle);
     await page.getByLabel('Task priority').selectOption('normal');
     await page.getByRole('button', { name: 'Add task' }).click();
@@ -330,6 +348,12 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     const taskId = taskResult.rows[0].id;
 
     await page.goto(`https://tradeflowkit.operatoros.net/tasks/${taskId}`);
+    // The direct task route selects the exact task in the team queue; complete record editing lives on its parent job.
+    const teamTaskRecord = page.getByTestId(`tradeflowkit-team-task-${taskId}`);
+    await expect(teamTaskRecord).toBeVisible();
+    await expect(teamTaskRecord).toHaveAttribute('aria-current', 'true');
+    await expect(teamTaskRecord).toContainText(taskTitle);
+    await page.goto(`https://tradeflowkit.operatoros.net/jobs/${jobId}`);
     const taskRecord = page.getByTestId(`tradeflowkit-task-${taskId}`);
     await expect(taskRecord).toBeVisible();
     await taskRecord.getByRole('button', { name: 'Edit' }).click();
@@ -378,7 +402,8 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
       page.waitForURL(`https://tradeflowkit.operatoros.net/tasks/${taskId}`, { timeout: 30_000 }),
       globalSearch.getByTestId(`tradeflowkit-search-result-tasks-${taskId}`).click(),
     ]);
-    await expect(page.getByTestId(`tradeflowkit-task-${taskId}`)).toContainText(updatedTaskTitle);
+    await expect(teamTaskRecord).toContainText(updatedTaskTitle);
+    await expect(teamTaskRecord).toHaveAttribute('aria-current', 'true');
 
     await Promise.all([
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
@@ -386,8 +411,10 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     ]);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
     await page.goto(`https://tradeflowkit.operatoros.net/tasks/${taskId}`);
-    await expect(page.getByTestId(`tradeflowkit-task-${taskId}`)).toContainText(updatedTaskTitle);
+    await expect(teamTaskRecord).toContainText(updatedTaskTitle);
+    await expect(teamTaskRecord).toHaveAttribute('aria-current', 'true');
 
+    await page.goto(`https://tradeflowkit.operatoros.net/jobs/${jobId}`);
     page.once('dialog', dialog => void dialog.accept());
     await page.getByTestId(`tradeflowkit-task-${taskId}`).getByRole('button', { name: 'Archive' }).click();
     await expect(page.getByTestId(`tradeflowkit-task-${taskId}`)).toHaveCount(0);

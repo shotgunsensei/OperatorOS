@@ -10,10 +10,12 @@ import {
   type TradeFlowKitSavedView,
   type TradeFlowKitSettings,
   type TradeFlowKitTask,
+  type TradeFlowKitWorkflow,
 } from '@/lib/auth';
 import { buildTradeFlowKitWorkday } from '@/lib/core-suite-workday';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CoreSuiteSection from './CoreSuiteSection';
+import TradeFlowKitNewJob from './TradeFlowKitNewJob';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { jobAppointmentLocal, jobAppointmentUpdate, exactJobAppointmentReceipt } from './tradeflow-job-appointment';
 
@@ -82,6 +84,8 @@ export default function TradeFlowKitOperations({
   view = 'full',
   recordId,
   highlightedAttachmentId,
+  initialCustomerId,
+  actorKey,
   routePrefix = '',
 }: {
   tenantKey: string;
@@ -90,8 +94,12 @@ export default function TradeFlowKitOperations({
   view?: TradeFlowKitOperationsView;
   recordId?: string;
   highlightedAttachmentId?: string;
+  initialCustomerId?: string;
+  actorKey?: string;
   routePrefix?: string;
 }) {
+  const exactDetail = view === 'jobs' && Boolean(recordId);
+  const [jobWorkflows,setJobWorkflows]=useState<{scope:string;rows:TradeFlowKitWorkflow[];error?:string}|null>(null);
   const [data, setData] = useState(empty);
   const [dataScope, setDataScope] = useState<string | null>(null);
   const [revenue, setRevenue] = useState(emptyRevenue);
@@ -153,10 +161,10 @@ export default function TradeFlowKitOperations({
     const current = () => mounted.current && currentScope.current === scope && sequence === readSequence.current;
     if (!current()) return;
     setLoading(true); setLoadError(null); setWriteError(null); setRevenueError(null); setConflict(false);
-    setDataScope(null); setData(empty); setRevenue(emptyRevenue); setSettings(null); setSelectedJobIds(new Set());
+    setDataScope(null); setData(empty); setRevenue(emptyRevenue); setSettings(null); setSelectedJobIds(new Set()); setJobWorkflows(null);
     try {
       const operationsRead = Promise.all([
-        moduleShellApi.tradeflowkit.operations({ search: search || undefined, status: status || undefined }),
+        exactDetail ? Promise.resolve(empty) : moduleShellApi.tradeflowkit.operations({ search: search || undefined, status: status || undefined }),
         recordId ? moduleShellApi.tradeflowkit.job(recordId) as Promise<{ job: TradeFlowKitJob; tasks?: TradeFlowKitTask[] }> : Promise.resolve(null),
       ]);
       // Revenue failure must not discard successfully loaded jobs and metrics.
@@ -164,10 +172,17 @@ export default function TradeFlowKitOperations({
         ? moduleShellApi.tradeflowkit.revenue().then(value => { if (current()) setRevenue(value); })
             .catch(reason => { if (current()) setRevenueError(message(reason)); })
         : Promise.resolve();
+      // Workflow metadata is optional; a slow or unavailable template library
+      // must not block the exact job, its tasks, files, or editor.
+      if(exactDetail)void moduleShellApi.tradeflowkit.workflows().then(rows=>{
+        if(current())setJobWorkflows({scope,rows:rows.filter(row=>row.entityType==='job')});
+      }).catch(reason=>{if(current())setJobWorkflows({scope,rows:[],error:message(reason)});});
       const [operationsResult] = await Promise.allSettled([operationsRead, revenueRead]);
       if (!current()) return;
       if (operationsResult.status === 'rejected') throw operationsResult.reason;
       const [operations, exactBundle] = operationsResult.value;
+      if(exactDetail&&(!exactBundle?.job||exactBundle.job.id!==recordId||!Number.isSafeInteger(exactBundle.job.version)||exactBundle.job.version<1||
+        !Array.isArray(exactBundle.tasks)||exactBundle.tasks.some(task=>task.jobId!==recordId)))throw new Error('The requested job could not be verified. Return to Jobs or refresh this record.');
       const next = exactBundle
         ? {
             ...operations,
@@ -195,7 +210,7 @@ export default function TradeFlowKitOperations({
       } else setSettings(next.settings);
     } catch (requestError) { if (current()) setLoadError({ scope, message: message(requestError) }); }
     finally { if (current()) setLoading(false); }
-  }, [canManage, recordId, scope, search, status, view]);
+  }, [canManage, exactDetail, recordId, scope, search, status, view]);
 
   useEffect(() => { void load(); return () => { readSequence.current += 1; }; }, [load]);
 
@@ -214,9 +229,9 @@ export default function TradeFlowKitOperations({
 
   useEffect(() => {
     setSavedViews([]);
-    if (view !== 'dashboard') void loadSavedViews();
+    if (view !== 'dashboard' && !exactDetail) void loadSavedViews();
     return () => { savedViewSequence.current += 1; };
-  }, [loadSavedViews, view]);
+  }, [loadSavedViews, view, exactDetail]);
 
   const selectedJob = dataScope === scope ? data.jobs.find(job => job.id === selectedJobId) ?? null : null;
   const attachmentKey = JSON.stringify([scope, selectedJob?.id, attachmentRetry]);
@@ -423,12 +438,14 @@ export default function TradeFlowKitOperations({
   </section>;
 
   return (
-    <section id="tradeflowkit-operations" className="tfk-panel tfk-ops" data-testid="tradeflowkit-operations" data-view={view} tabIndex={-1}>
+    <section id="tradeflowkit-operations" className="tfk-panel tfk-ops" data-testid="tradeflowkit-operations" data-view={view} data-exact-job={exactDetail?"true":undefined} tabIndex={-1}>
       <style>{css}</style>
       {view !== 'dashboard' && <header className="tfk-ops-head">
-        <div><span>Field operations</span><h2>{view === 'jobs' ? 'Manage jobs and work steps' : 'Jobs, tasks, assignments, and cash position'}</h2><p>{view === 'jobs' ? 'Choose the job you want to work on, then review or add its next steps.' : 'Keep current work, team ownership, delivery status, and cash position visible in one place.'}</p></div>
-        <div className="tfk-ops-actions">{view !== 'jobs' && csvLinks}<button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button></div>
+        <div><span>Field operations</span><h2>{exactDetail ? 'Selected job and work steps' : view === 'jobs' ? 'Manage jobs and work steps' : 'Jobs, tasks, assignments, and cash position'}</h2><p>{exactDetail ? 'Manage this exact job. Return to Jobs for the full workspace.' : view === 'jobs' ? 'Choose the job you want to work on, then review or add its next steps.' : 'Keep current work, team ownership, delivery status, and cash position visible in one place.'}</p></div>
+        <div className="tfk-ops-actions">{exactDetail && <a href={`${routePrefix}/jobs`}>Back to Jobs</a>}{view !== 'jobs' && csvLinks}<button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button></div>
       </header>}
+
+      {view === 'jobs' && !exactDetail && canWrite && <TradeFlowKitNewJob key={`${tenantKey}:${actorKey ?? ''}:${initialCustomerId ?? ''}`} tenantKey={tenantKey} routePrefix={routePrefix} initialCustomerId={initialCustomerId} />}
 
       {view === 'dashboard' && (
         <>
@@ -493,7 +510,7 @@ export default function TradeFlowKitOperations({
 
       {operationError && view !== 'dashboard' && <div className={`tfk-ops-alert ${conflict ? 'conflict' : ''}`} role="alert" data-testid={conflict ? 'tradeflowkit-conflict-state' : 'tradeflowkit-operations-error'}><AlertTriangle size={17} /><span>{operationError}</span>{(readError || conflict) && <button type="button" onClick={() => void load()}>{readError ? 'Retry loading jobs' : 'Refresh latest'}</button>}</div>}
 
-      <div className="tfk-ops-toolbar">
+      {!exactDetail&&<><div className="tfk-ops-toolbar">
         <label><Search size={15} /><span className="sr-only">Search jobs</span><input ref={jobSearch} type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search jobs" maxLength={100} /></label>
         <select aria-label="Filter job status" value={status} onChange={event => setStatus(event.target.value)}>
           <option value="">All job statuses</option><option value="lead">Lead</option><option value="quoted">Quoted</option><option value="scheduled">Scheduled</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="invoiced">Invoiced</option><option value="paid">Paid</option><option value="canceled">Canceled</option>
@@ -522,6 +539,7 @@ export default function TradeFlowKitOperations({
         {selectedJobIds.size > 0 && <button type="button" className="secondary" disabled={pending} onClick={() => setSelectedJobIds(new Set())}>Clear</button>}
       </section>}
 
+      </>}
       {loading || (!jobsCurrent && !readError) ? <div className="tfk-ops-state" aria-busy="true" data-testid="tradeflowkit-operations-loading"><Loader2 className="spin" size={18} /> Loading operations…</div>
         : readError || !jobsCurrent ? null
         : data.jobs.length === 0 ? <div className="tfk-ops-state" data-testid="tradeflowkit-operations-empty"><Wrench size={20} aria-hidden="true" /><div>
@@ -531,15 +549,31 @@ export default function TradeFlowKitOperations({
               : <><strong>No jobs in this view</strong><span>Convert a lead or create a customer job in the revenue workflow.</span></>}
           </div></div>
           : <div className="tfk-ops-layout">
-            <aside aria-label="Jobs">
+            {!exactDetail&&<aside aria-label="Jobs">
               {data.jobs.map(job => <div className="tfk-job-choice" key={job.id}>
                 {canManage && <input type="checkbox" aria-label={`Select ${job.title} for batch status`} checked={selectedJobIds.has(job.id)} disabled={pending || (!selectedJobIds.has(job.id) && selectedJobIds.size >= 25)} onChange={() => toggleBulkJob(job.id)} />}
                 <JobButton job={job} active={job.id === selectedJobId} onClick={() => setSelectedJobId(job.id)} settings={settings} />
               </div>)}
-            </aside>
+            </aside>}
             <div className="tfk-task-board">
               {selectedJob && <>
                 <JobEditor key={selectedJob.id} job={selectedJob} settings={settings} pending={pending} canWrite={canWrite} activeTaskCount={tasks.length} run={run} routePrefix={routePrefix} />
+                {exactDetail&&<section className="tfk-job-work-steps" aria-label="Selected job workflow" data-testid="tradeflowkit-selected-job-workflow">
+                  <h4>Workflow stage</h4>
+                  {jobWorkflows?.scope!==scope?<p role="status">Loading workflow stages…</p>:jobWorkflows.error?<div role="status">{jobWorkflows.error} <button type="button" onClick={()=>void load()} disabled={pending}>Retry workflow stages</button></div>:
+                   jobWorkflows.rows.flatMap(workflow=>workflow.stages).length>0?
+                    <label>Workflow stage for {selectedJob.title}<select aria-label={`Workflow stage for ${selectedJob.title}`} value={selectedJob.workflowStageId??''}
+                      disabled={!canWrite||pending||!!operationError} onChange={event=>{
+                        const stage=event.target.value;
+                        if(!canWrite||pending||!stage||stage===selectedJob.workflowStageId||!jobWorkflows.rows.some(workflow=>workflow.stages.some(row=>row.id===stage)))return;
+                        void run(async()=>{const saved=await moduleShellApi.tradeflowkit.transitionJobWorkflow(selectedJob.id,stage,selectedJob.version);
+                          if(saved.id!==selectedJob.id||saved.workflowStageId!==stage||saved.version!==selectedJob.version+1)throw new Error('The stage change could not be confirmed. Refresh this exact job before retrying.');});
+                      }}><option value="">No workflow stage</option>
+                      {selectedJob.workflowStageId&&!jobWorkflows.rows.some(workflow=>workflow.stages.some(row=>row.id===selectedJob.workflowStageId))&&<option value={selectedJob.workflowStageId} disabled>Current stage unavailable</option>}
+                      {jobWorkflows.rows.flatMap(workflow=>workflow.stages.map(stage=><option key={stage.id} value={stage.id}>{workflow.name} · {stage.name}</option>))}
+                    </select></label>:<p>No job workflow stages are currently available.</p>}
+                  {!!operationError&&<button type="button" disabled={pending} onClick={()=>void load()}>Refresh exact job</button>}
+                </section>}
                 {!highlightedAttachmentId && jobWorkSteps}
                 <section className="tfk-attachments" aria-labelledby="tradeflowkit-job-attachments-title" data-testid="tradeflowkit-job-attachments">
                   <div className="tfk-attachments-head">
@@ -576,13 +610,13 @@ export default function TradeFlowKitOperations({
             </div>
           </div>}
 
-      {view === 'jobs' && !loading && !readError && dataScope === scope && (
+      {view === 'jobs' && !exactDetail && !loading && !readError && dataScope === scope && (
         <CoreSuiteSection title="Job totals and exports" testId="tradeflowkit-job-totals-and-exports" description="Review operating totals or download CSV files.">
           {operationTotals}
           <nav className="tfk-ops-actions tfk-job-export-links" aria-label="Job CSV exports">{csvLinks}</nav>
         </CoreSuiteSection>
       )}
-      {canManage && settings && <form id="tradeflowkit-operating-settings" className="tfk-settings" onSubmit={saveSettings} data-testid="tradeflowkit-operating-settings"><div><Settings2 size={18} /><div><strong>Operating defaults</strong><span>Number prefixes, tax, labor rate, terms, currency, and timezone.</span></div></div><label>Job prefix<input value={settings.jobPrefix} onChange={event => setSettings({ ...settings, jobPrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Quote prefix<input value={settings.quotePrefix} onChange={event => setSettings({ ...settings, quotePrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Invoice prefix<input value={settings.invoicePrefix} onChange={event => setSettings({ ...settings, invoicePrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Default tax %<input type="number" min="0" max="100" step="0.01" value={settings.defaultTaxRateBps / 100} onChange={event => setSettings({ ...settings, defaultTaxRateBps: Math.round(Number(event.target.value) * 100) })} /></label><label>Payment terms days<input type="number" min="0" max="365" value={settings.paymentTermsDays} onChange={event => setSettings({ ...settings, paymentTermsDays: Number(event.target.value) })} /></label><label>Timezone<input value={settings.timezone} onChange={event => setSettings({ ...settings, timezone: event.target.value })} maxLength={80} /></label><button disabled={pending}>Save defaults</button></form>}
+      {!exactDetail && canManage && settings && <form id="tradeflowkit-operating-settings" className="tfk-settings" onSubmit={saveSettings} data-testid="tradeflowkit-operating-settings"><div><Settings2 size={18} /><div><strong>Operating defaults</strong><span>Number prefixes, tax, labor rate, terms, currency, and timezone.</span></div></div><label>Job prefix<input value={settings.jobPrefix} onChange={event => setSettings({ ...settings, jobPrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Quote prefix<input value={settings.quotePrefix} onChange={event => setSettings({ ...settings, quotePrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Invoice prefix<input value={settings.invoicePrefix} onChange={event => setSettings({ ...settings, invoicePrefix: event.target.value.toUpperCase() })} maxLength={12} /></label><label>Default tax %<input type="number" min="0" max="100" step="0.01" value={settings.defaultTaxRateBps / 100} onChange={event => setSettings({ ...settings, defaultTaxRateBps: Math.round(Number(event.target.value) * 100) })} /></label><label>Payment terms days<input type="number" min="0" max="365" value={settings.paymentTermsDays} onChange={event => setSettings({ ...settings, paymentTermsDays: Number(event.target.value) })} /></label><label>Timezone<input value={settings.timezone} onChange={event => setSettings({ ...settings, timezone: event.target.value })} maxLength={80} /></label><button disabled={pending}>Save defaults</button></form>}
       {view === 'settings' && !canManage && <div className="tfk-ops-state" data-testid="tradeflowkit-settings-read-only">Operating defaults are available to workspace administrators.</div>}
     </section>
   );
@@ -758,6 +792,9 @@ const css = `
   .tfk-bulk-bar>div { display:flex; gap:8px; align-items:center; color:#0369a1; }.tfk-bulk-bar>div span { display:grid; }.tfk-bulk-bar small { color:#526b76; font-size:10px; }
   .tfk-bulk-bar button { border:0; border-radius:7px; padding:9px 11px; background:#0369a1; color:white; font-weight:800; cursor:pointer; }.tfk-bulk-bar button.secondary { background:#64748b; }.tfk-bulk-bar button:disabled { opacity:.5; cursor:not-allowed; }
   .tfk-ops-layout { display:grid; grid-template-columns:minmax(210px,280px) minmax(0,1fr); gap:12px; min-height:280px; }
+  .tfk-ops[data-exact-job="true"] .tfk-ops-layout { grid-template-columns:minmax(0,1fr); }
+  .tfk-ops[data-exact-job="true"] [aria-label="Selected job workflow"] label { display:grid;gap:5px;min-width:0; }
+  .tfk-ops[data-exact-job="true"] [aria-label="Selected job workflow"] select { max-width:100%;min-height:44px; }
   .tfk-ops-layout aside { display:grid; align-content:start; gap:6px; max-height:520px; overflow:auto; }
   .tfk-job-choice { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:6px; }.tfk-job-choice>input { width:auto; margin:0 0 0 3px; }
   .tfk-ops-layout aside button { width:100%; text-align:left; border:1px solid color-mix(in srgb, var(--tfk-primary) 14%, transparent); border-radius:7px; background:white; padding:10px; display:grid; gap:3px; cursor:pointer; color:#10231d; }

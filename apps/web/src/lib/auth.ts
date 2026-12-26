@@ -2371,13 +2371,13 @@ export const moduleShellApi = {
   tradeflowkit: {
     revenue: (): Promise<TradeFlowKitRevenueResponse> =>
       apiFetch('/modules/tradeflowkit/revenue') as Promise<TradeFlowKitRevenueResponse>,
-    revenuePage: <K extends TradeFlowKitRevenueKind>(kind: K, input: { q?: string; cursor?: string; customerId?: string; limit?: number } = {}, signal?: AbortSignal): Promise<TradeFlowKitRevenuePage<K>> => {
+    revenuePage: <K extends TradeFlowKitRevenueKind>(kind: K, input: { q?: string; cursor?: string; customerId?: string; limit?: number } = {}, signal?: AbortSignal, tenantId?: string): Promise<TradeFlowKitRevenuePage<K>> => {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(input)) if (value !== undefined && value !== '') query.set(key, String(value));
-      return apiFetch(`/modules/tradeflowkit/revenue/${kind}?${query}`, { signal }) as Promise<TradeFlowKitRevenuePage<K>>;
+      return apiFetch(`/modules/tradeflowkit/revenue/${kind}?${query}`, { signal, headers: tenantId ? { 'X-Tenant-Id': tenantId } : undefined }) as Promise<TradeFlowKitRevenuePage<K>>;
     },
-    revenueRecord: <K extends TradeFlowKitRevenueKind>(kind: K, id: string, signal?: AbortSignal): Promise<{ item: TradeFlowKitRevenueRecord<K>; related: TradeFlowKitRevenueRelated }> =>
-      apiFetch(`/modules/tradeflowkit/revenue/${kind}/${encodeURIComponent(id)}`, { signal }) as Promise<{ item: TradeFlowKitRevenueRecord<K>; related: TradeFlowKitRevenueRelated }>,
+    revenueRecord: <K extends TradeFlowKitRevenueKind>(kind: K, id: string, signal?: AbortSignal, tenantId?: string): Promise<{ item: TradeFlowKitRevenueRecord<K>; related: TradeFlowKitRevenueRelated }> =>
+      apiFetch(`/modules/tradeflowkit/revenue/${kind}/${encodeURIComponent(id)}`, { signal, headers: tenantId ? { 'X-Tenant-Id': tenantId } : undefined }) as Promise<{ item: TradeFlowKitRevenueRecord<K>; related: TradeFlowKitRevenueRelated }>,
     publicLink: (documentType: 'quotes' | 'invoices' | 'customers', id: string): Promise<{ token: string; path: string }> =>
       apiFetch(`/modules/tradeflowkit/${documentType}/${encodeURIComponent(id)}/public-link`, { method: 'POST' }) as Promise<{ token: string; path: string }>,
     search: (query: string): Promise<TradeFlowKitSearchResponse> =>
@@ -2482,8 +2482,8 @@ export const moduleShellApi = {
         headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({ invoices }),
       }) as Promise<TradeFlowKitRecordImportResult>,
-    createJob: (input: { customerId: string; title: string; priority?: string }): Promise<TradeFlowKitJob> =>
-      apiFetch('/modules/tradeflowkit/jobs', { method: 'POST', body: JSON.stringify(input) }) as Promise<TradeFlowKitJob>,
+    createJob: (input: { customerId: string; title: string; priority?: string }, key?: string, tenantId?: string): Promise<TradeFlowKitJob> =>
+      apiFetch('/modules/tradeflowkit/jobs', { method: 'POST', headers: { ...(key ? { 'Idempotency-Key': key } : {}), ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}) }, body: JSON.stringify(input) }) as Promise<TradeFlowKitJob>,
     createQuote: (input: {
       customerId: string; jobId?: string; lineItems: TradeFlowKitLineItem[]; taxRateBps?: number;
       discountCents?: number; notes?: string; expiresAt?: string;
@@ -2561,7 +2561,7 @@ export const moduleShellApi = {
       apiFetch('/modules/tradeflowkit/saved-views', { method: 'POST', body: JSON.stringify(input) }) as Promise<TradeFlowKitSavedView>,
     deleteSavedView: (id: string): Promise<{ ok: true; savedView: TradeFlowKitSavedView }> =>
       apiFetch(`/modules/tradeflowkit/saved-views/${encodeURIComponent(id)}`, { method: 'DELETE' }) as Promise<{ ok: true; savedView: TradeFlowKitSavedView }>,
-    job: (id: string) => apiFetch(`/modules/tradeflowkit/jobs/${encodeURIComponent(id)}`),
+    job: (id: string, tenantId?: string) => apiFetch(`/modules/tradeflowkit/jobs/${encodeURIComponent(id)}`, { cache: 'no-store', headers: tenantId ? { 'X-Tenant-Id': tenantId } : undefined }),
     updateJob: (id: string, input: Record<string, unknown>): Promise<TradeFlowKitJob> =>
       apiFetch(`/modules/tradeflowkit/jobs/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }) as Promise<TradeFlowKitJob>,
     archiveJob: (id: string, expectedVersion: number): Promise<{ ok: true; job: TradeFlowKitJob }> =>
