@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import { users } from '../src/schema.js';
+import { signToken } from '../src/lib/auth.js';
+import { cleanupUser, createTestUser, ensureSchemaReady } from './_setup.js';
 import { db } from '../src/db.js';
 import { ensureTorqueShedStripeCatalogTables } from '../src/lib/torqueshed-stripe-catalog-db-init.js';
 import {
@@ -9,6 +12,7 @@ import {
   getValidatedTorqueShedPrice,
   persistTorqueShedCatalogMapping,
   torqueShedCatalogReadiness,
+  type TorqueShedCatalogMapping,
 } from '../src/lib/torqueshed-credit-catalog.js';
 
 test('validated environment-specific mappings resolve and stale mapping disables readiness', async () => {
@@ -38,4 +42,91 @@ test('validated environment-specific mappings resolve and stale mapping disables
     (error: any) => error.code === 'TORQUE_CATALOG_UNAVAILABLE',
   );
   await db.execute(sql`DELETE FROM torqueshed_stripe_credit_catalog WHERE stripe_account_id='acct_catalog_db_test'`);
+});
+
+test('signed Platform Credit Catalog agrees with the exact canonical checkout mapping, not historical or drifted rows', async () => {
+  assert.equal(process.env.APP_ENV, 'test');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE, '1');
+  await ensureSchemaReady();
+  const admin = await createTestUser();
+  const member = await createTestUser();
+  await db.update(users).set({ platformRole: 'super_admin' }).where(eq(users.id, admin.id));
+  const Fastify = (await import('fastify')).default;
+  const cookie = (await import('@fastify/cookie')).default;
+  const { registerPlatformRoutes } = await import('../src/routes/platform-routes.js');
+  const app = Fastify();
+  await app.register(cookie, { secret: 'test-only-credit-catalog' });
+  await registerPlatformRoutes(app);
+  await app.ready();
+  const original = process.env.STRIPE_MODE;
+  const account = 'acct_catalog_admin_fixture';
+  const route = '/v1/platform/torqueshed/credit-catalog';
+  const bearer = (user: typeof admin) => ({ authorization: `Bearer ${signToken({
+    userId: user.id, email: user.email, role: user.role, sessionType: 'platform',
+  })}` });
+  const get = async () => {
+    const reply = await app.inject({ method: 'GET', url: route, headers: bearer(admin) });
+    assert.equal(reply.statusCode, 200, reply.body);
+    return reply.json();
+  };
+  const mapping = (item: (typeof TORQUESHED_CREDIT_CATALOG)[number], version: string = TORQUESHED_CREDIT_CATALOG_VERSION): TorqueShedCatalogMapping => ({
+    environment: 'test', packageKey: item.key, catalogVersion: version,
+    lookupKey: version === TORQUESHED_CREDIT_CATALOG_VERSION ? item.lookupKey : `historical_${item.lookupKey}`,
+    units: item.units, amountMinor: item.amountMinor, currency: item.currency,
+    stripeAccountId: account, stripeProductId: `fixture_product_${version}_${item.key}`,
+    stripePriceId: `fixture_price_${version}_${item.key}`, active: true,
+    validationStatus: 'validated', driftCode: null, validatedAt: new Date(),
+  });
+  try {
+    process.env.STRIPE_MODE = 'test';
+    await db.execute(sql`DELETE FROM torqueshed_stripe_credit_catalog WHERE stripe_account_id=${account}`);
+    assert.equal((await app.inject({ method: 'GET', url: route })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'GET', url: route, headers: bearer(member) })).statusCode, 403);
+    for (const item of TORQUESHED_CREDIT_CATALOG) await persistTorqueShedCatalogMapping(mapping(item, 'historical-credit-v0'));
+    const historical = await get();
+    assert.equal(historical.ready, false, 'historical validated rows are not the current catalog');
+    assert.equal((await torqueShedCatalogReadiness('test')).state, 'stale');
+    for (const item of historical.packages) {
+      assert.equal(item.active, false);
+      assert.equal(item.validationStatus, 'stale');
+      assert.equal(item.driftCode, 'CATALOG_VERSION_MISMATCH');
+      assert.equal(item.priceId, null, 'do not present historical prices as current');
+    }
+    await assert.rejects(getValidatedTorqueShedPrice({ environment: 'test', packageKey: 'roadside-25000' }), (error: any) => error.code === 'TORQUE_CATALOG_UNAVAILABLE');
+
+    for (const item of TORQUESHED_CREDIT_CATALOG) await persistTorqueShedCatalogMapping(mapping(item));
+    const current = await get();
+    assert.equal(current.ready, true);
+    assert.equal((await torqueShedCatalogReadiness('test')).state, 'validated');
+    for (const item of TORQUESHED_CREDIT_CATALOG) {
+      const shown = current.packages.find((row: any) => row.packageKey === item.key);
+      const checkout = await getValidatedTorqueShedPrice({ environment: 'test', packageKey: item.key });
+      assert.equal(shown.priceId, checkout.stripePriceId, 'historical row cannot shadow canonical price');
+      assert.equal(shown.validationStatus, 'validated');
+    }
+    const roadside = mapping(TORQUESHED_CREDIT_CATALOG[0]);
+    for (const defect of [
+      { lookupKey: 'incorrect_lookup' }, { units: roadside.units + 1 },
+      { amountMinor: roadside.amountMinor + 1 }, { currency: 'EUR' },
+    ]) {
+      await persistTorqueShedCatalogMapping({ ...roadside, ...defect });
+      const drift = await get();
+      assert.equal(drift.ready, false, JSON.stringify(defect));
+      assert.equal((await torqueShedCatalogReadiness('test')).state, 'stale');
+      const shown = drift.packages.find((item: any) => item.packageKey === roadside.packageKey);
+      assert.equal(shown.validationStatus, 'drift');
+      assert.equal(shown.active, false);
+      assert.equal(shown.driftCode, 'CATALOG_SNAPSHOT_MISMATCH');
+      await assert.rejects(getValidatedTorqueShedPrice({ environment: 'test', packageKey: roadside.packageKey }), (error: any) => error.code === 'TORQUE_CATALOG_UNAVAILABLE');
+      await persistTorqueShedCatalogMapping(roadside);
+    }
+    assert.equal((await get()).ready, true);
+  } finally {
+    if (original === undefined) delete process.env.STRIPE_MODE;
+    else process.env.STRIPE_MODE = original;
+    await db.execute(sql`DELETE FROM torqueshed_stripe_credit_catalog WHERE stripe_account_id=${account}`);
+    await app.close();
+    await cleanupUser(member.id);
+    await cleanupUser(admin.id);
+  }
 });
