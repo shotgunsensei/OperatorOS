@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyPreventiveAcceptedInspection from './PropertyPreventiveAcceptedInspection';
 export type PreventiveNativeOrder={workOrderId:string;unitId:string};
 type Row=PreventiveNativeOrder&{dueOn:string;sourceDigest:string;workState?:string;verifiedCorrection?:boolean};
 type Review={status:string;sourceDigest:string|null;receipt:Row|null;workState:string|null;canCreate:boolean};
@@ -11,7 +12,7 @@ const nativeStates=['reported','assigned','scheduled','awaiting_acceptance','acc
 const labels:Record<string,string>={eligible:'Exact occurrence is due','unit-unavailable':'Managed unit no longer available',
  'occurrence-changed':'The schedule moved to another occurrence','not-due':'This occurrence is not due yet',
  'internal-review-hold':'A future internal review hold is still active'};
-export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,unitId,onOpenOrder}:{tenantId:string;planId:string;dueOn:string;unitId:string|null;onOpenOrder?:(order:PreventiveNativeOrder)=>void}){
+export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,unitId,onOpenOrder,onInspectionRecorded}:{tenantId:string;planId:string;dueOn:string;unitId:string|null;onOpenOrder?:(order:PreventiveNativeOrder)=>void;onInspectionRecorded?:(nextDue:string)=>void}){
  const root='/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId);
  const suffix='/occurrences/'+encodeURIComponent(dueOn);
  const [review,setReview]=useState<Review|null>(null),[archive,setArchive]=useState<Archive|null>(null);
@@ -133,6 +134,10 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,u
   {review?.receipt&&<div><p>Current receipt: {review.receipt.workOrderId}. Native work state: {review.workState}.</p>
     {mayOpen(review.workState)&&<button type="button" disabled={busy||archiveBusy} onClick={()=>void openExact(review.receipt!)}>Open linked work order</button>}
   </div>}
+  {unitId&&review?.status==='eligible'&&review.workState==='accepted'&&review.receipt&&review.sourceDigest===review.receipt.sourceDigest&&
+    <PropertyPreventiveAcceptedInspection key={planId+':'+dueOn+':'+review.receipt.workOrderId+':'+review.sourceDigest}
+      tenantId={tenantId} planId={planId} unitId={unitId} dueOn={dueOn} workOrderId={review.receipt.workOrderId}
+      sourceDigest={review.receipt.sourceDigest} onRecorded={onInspectionRecorded}/>}
   {archive&&<details><summary>Work order receipt history</summary>
    {onOpenOrder&&<form aria-label="Find archived preventive work order" onSubmit={findArchived}>
     <label>Original due date (UTC) <input type="date" value={archiveDate} required onChange={e=>{
