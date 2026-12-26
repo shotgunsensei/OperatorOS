@@ -5,7 +5,7 @@ import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetClassStaffing} from './PetClassStaffing';
 import {PetClassReadiness} from './PetClassReadiness';
-import {PetOwnerClassDesk} from './PetOwnerClass';
+import {PetOwnerClassDesk,PetAttendanceReleaseDesk} from './PetOwnerClass';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -214,6 +214,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
           {store.canManage&&canWrite&&tenantId&&session.status==='open'&&session.data.seriesId&&
             <PetOwnerClassDesk key={tenantId+':owner-class:'+session.id+':'+session.version}
               tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
+          {store.canManage&&canWrite&&tenantId&&session.status==='completed'&&session.data.seriesId&&<PetAttendanceReleaseDesk key={tenantId+':owner-attendance:'+session.id+':'+session.version} tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetClassStaffing key={tenantId+':'+session.id+':'+session.version}
             tenantId={tenantId} session={session} qualified={qualified} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&tenantId&&session.status==='open'&&<PetClassReadiness key={tenantId+session.id+session.version+roster.map(row=>row.id+':'+row.version).sort().join(',')}
