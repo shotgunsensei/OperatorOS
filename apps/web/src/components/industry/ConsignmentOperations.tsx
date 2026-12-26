@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 
 import { getActiveTenantId } from '@/lib/auth';
 import ConsignmentCashChangePreview from './ConsignmentCashChangePreview';
 import {ConsignorPayoutRelease} from './ConsignorPayoutPortal';
+import {ConsignorArchiveRelease} from './ConsignorArchivePortal';
 import {ConsignorRelease} from './ConsignorPortal';
 import {cashReviewExpiry} from './consignment-cash-change-preview';
 import {changeTenderDraft,emptyTenderDraft,reviewedTenderTotal,type CheckoutTenderDraft} from './consignment-quick-tender-total';
@@ -903,7 +904,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <strong>Closed {String(r.data.month)}</strong>
           <div>{periodLines(r).map(line=><div key={line}>{line}</div>)}</div>
           <button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={()=>downloadClosedPeriod(r)}>Download closed statement</button>
-          {ops.canManage&&!ops.refreshRequired&&!ops.working&&<><ConsignorRelease tenant={tenantId} statement={r}/><ConsignorPayoutRelease tenant={tenantId} statement={r}/></> }
+          {ops.canManage&&!ops.refreshRequired&&!ops.working&&<><ConsignorRelease tenant={tenantId} statement={r}/><ConsignorPayoutRelease tenant={tenantId} statement={r}/><ConsignorArchiveRelease tenant={tenantId} statement={r}/></> }
         </article>)}
       </section>}
       <div style={grid}>
