@@ -16,10 +16,10 @@ export interface AudienceLane {
   intro: string;
   benefits: readonly { title: string; copy: string }[];
   steps: readonly { title: string; copy: string }[];
-  companions: readonly { slug: string; name: string; copy: string }[];
+  companions: readonly { slug: string; name: string; copy: string; v2Copy?: string }[];
   connectionNote: string;
   example: { title: string; problem: string; actions: readonly string[]; result: string };
-  faq: readonly { question: string; answer: string }[];
+  faq: readonly { question: string; answer: string; v2Answer?: string }[];
 }
 
 export const AUDIENCE_LANES: readonly AudienceLane[] = [
@@ -56,7 +56,7 @@ export const AUDIENCE_LANES: readonly AudienceLane[] = [
     },
     faq: [
       { question: 'Will I have to enter the same customer again?', answer: 'Save the customer in your organization’s shared directory, then select that record in TradeFlowKit, BrandForge OS, or SnapProofOS when you have access. Linked customer details stay current. Existing separate records need review before linking, and historical reports keep their approved details.' },
-      { question: 'Can I start with the tools for my trade?', answer: 'Yes. Start with TradeFlowKit and choose the eligible companion that helps your team most. You can review current pricing and additional tools before purchasing.' },
+      { question: 'Can I start with the tools for my trade?', answer: 'Yes. Start with TradeFlowKit and choose the eligible companion that helps your team most. You can review current pricing and additional tools before purchasing.', v2Answer: 'Review the TradeFlowKit workflow and current OperatorOS plans and availability before choosing tools for your team. New-plan checkout is not open to the public.' },
       { question: 'Is QuickBooks already connected?', answer: 'No. Accounting exports are available. Direct QuickBooks Online sync is planned and is not included as a live connection today.' },
     ],
   },
@@ -82,7 +82,7 @@ export const AUDIENCE_LANES: readonly AudienceLane[] = [
     ],
     companions: [
       { slug: 'ninjamation', name: 'Script Ops', copy: 'Review, version, and download reusable scripts. Approved work can become a TechDeck procedure; it does not run on endpoints automatically.' },
-      { slug: 'faultlinelab', name: 'FaultlineLab', copy: 'Practice troubleshooting and prepare reviewed training drafts from resolved work. Included with every OperatorOS account.' },
+      { slug: 'faultlinelab', name: 'FaultlineLab', copy: 'Practice troubleshooting and prepare reviewed training drafts from resolved work. Included with every OperatorOS account.', v2Copy: 'Practice troubleshooting and prepare reviewed training drafts from resolved work.' },
     ],
     connectionNote: 'TechDeck records service work and system information. It does not execute scripts, discover networks, or monitor endpoints. Semantic search is disabled in the reviewed release. Direct Microsoft 365 and Google mailbox or calendar sync is still planned.',
     example: {
@@ -94,7 +94,7 @@ export const AUDIENCE_LANES: readonly AudienceLane[] = [
     faq: [
       { question: 'Is TechDeck for MSPs or internal IT?', answer: 'Both. MSPs can organize client service work, while internal teams can use the same ticket, equipment, and documentation workflows for their organization.' },
       { question: 'Does Script Ops run commands on client devices?', answer: 'No. The current workflow prepares, reviews, versions, and downloads scripts. The handoff to TechDeck creates a draft procedure, not an unattended endpoint action.' },
-      { question: 'Do teammates share one password?', answer: 'No. Each person has an OperatorOS account. Organization membership, roles, and purchased application access determine what they can use.' },
+      { question: 'Do teammates share one password?', answer: 'No. Each person has an OperatorOS account. Organization membership, roles, and purchased application access determine what they can use.', v2Answer: 'No. Each person has an OperatorOS account. Organization membership, roles, and granted application access determine what they can use.' },
     ],
   },
   {
@@ -135,6 +135,14 @@ export const AUDIENCE_LANES: readonly AudienceLane[] = [
     ],
   },
 ];
+
+export function audienceFaqs(lane: AudienceLane, v2Pricing: boolean): readonly { question: string; answer: string }[] {
+  return lane.faq.map(({ question, answer, v2Answer }) => ({ question, answer: v2Pricing ? v2Answer ?? answer : answer }));
+}
+
+export function lanePricingLabel(lane: AudienceLane, v2Pricing: boolean) {
+  return v2Pricing ? 'Review OperatorOS plans' : `Review ${lane.product} pricing`;
+}
 
 export const lanePath = (lane: AudienceLane) => `/for/${lane.slug}` as const;
 export const lanePricingPath = (lane: AudienceLane) => `/pricing?product=${lane.productKey}#build-stack`;
