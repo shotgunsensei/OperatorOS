@@ -1,6 +1,5 @@
 'use client';
 import {useEffect,useRef,useState,useCallback} from 'react';
-import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 const base='/api/modules/church-ops/industry-operations/small-group-meeting-intent';
@@ -12,7 +11,7 @@ type Choice='attending'|'not_attending';
 const choices={attending:'Intend to attend',not_attending:'Do not intend to attend'};
 type Window={date:string;time:string};type Receipt={id:string;revision:number;choice:Choice;priorId:string|null;recordedAt:string};
 type Intent={id:string;version:number;window:Window;expiresAt:string;purpose:'Adult small group meeting';response:Receipt|null;canRespond:boolean};
-type Desk={tenantId:string;groupId:string;meetingId:string;memberId:string;source:{sourceDigest:string;window:Window;rosterName:string}|null;priorId:string|null;canRelease:boolean;
+type Desk={tenantId:string;actorId:string;groupId:string;meetingId:string;memberId:string;source:{sourceDigest:string;window:Window;rosterName:string}|null;priorId:string|null;canRelease:boolean;
  grant:{id:string;version:number;state:'current'|'stale'|'revoked';exactByMe:boolean;revokedByMe:boolean;response:Receipt|null}|null};
 const validWindow=(w:Window)=>!!w&&/^20\d{2}-\d{2}-\d{2}$/.test(w.date)&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(w.time);
 const validReceipt=(r:Receipt|null)=>r===null||!!r&&uuid(r.id)&&Number.isSafeInteger(r.revision)&&r.revision>0&&r.revision<=10&&Object.hasOwn(choices,r.choice)&&Number.isFinite(Date.parse(r.recordedAt));
@@ -27,17 +26,19 @@ export function ChurchGroupMeetingLeader({tenantId,groupId,meetingId,members}:{t
  return <Leader key={tenantId+'/'+groupId+'/'+meetingId} tenantId={tenantId} groupId={groupId} meetingId={meetingId} members={members}/>;
 }
 function Leader({tenantId,groupId,meetingId,members}:{tenantId:string;groupId:string;meetingId:string;members:{id:string;name:string}[]}){
- const {user,captureIdentity}=useAuth();const [enabled,setEnabled]=useState(false),[member,setMember]=useState(''),[desk,setDesk]=useState<Desk|null>(null),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ // These original scoped routes are intentionally outside AuthProvider. Bind
+ // the UI to identity confirmed by the signed, tenant-scoped server response.
+ const identity=useRef<string|null>(null);const [enabled,setEnabled]=useState(false),[member,setMember]=useState(''),[desk,setDesk]=useState<Desk|null>(null),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const running=useRef<AbortController|null>(null);const clear=useCallback(()=>{running.current?.abort();running.current=null;setDesk(null);setChecked(false);setBusy(false);setMessage('');},[]);
- useEffect(()=>{clear();setEnabled(false);if(!user)return;const c=new AbortController(),identity=captureIdentity(user);
-  void api(tenantId,'/leader/availability?'+new URLSearchParams({groupId}),c.signal).then(v=>{if(!c.signal.aborted&&identity()&&v.enabled===true)setEnabled(true);}).catch(()=>{});
-  const hide=()=>{if(document.visibilityState!=='visible'||!navigator.onLine)clear();};document.addEventListener('visibilitychange',hide);window.addEventListener('offline',hide);window.addEventListener('storage',clear);
-  return()=>{c.abort();clear();document.removeEventListener('visibilitychange',hide);window.removeEventListener('offline',hide);window.removeEventListener('storage',clear);};
- },[tenantId,groupId,user,captureIdentity,clear]);
+ useEffect(()=>{clear();setEnabled(false);identity.current=null;const c=new AbortController();
+  void api(tenantId,'/leader/availability?'+new URLSearchParams({groupId}),c.signal).then(v=>{if(!c.signal.aborted&&v.enabled===true&&v.tenantId===tenantId&&v.groupId===groupId&&uuid(v.actorId)){identity.current=v.actorId;setEnabled(true);}}).catch(()=>{});
+  const hide=()=>{if(document.visibilityState!=='visible'||!navigator.onLine)clear();};const reset=()=>{c.abort();identity.current=null;clear();setEnabled(false);};document.addEventListener('visibilitychange',hide);window.addEventListener('offline',hide);window.addEventListener('storage',reset);
+  return()=>{c.abort();identity.current=null;clear();document.removeEventListener('visibilitychange',hide);window.removeEventListener('offline',hide);window.removeEventListener('storage',reset);};
+ },[tenantId,groupId,clear]);
  async function run(action:'load'|'release'|'revoke'){
-  if(!user||running.current||!uuid(member)||document.visibilityState!=='visible'||!navigator.onLine)return;
-  const c=new AbortController(),identity=captureIdentity(user);running.current=c;setBusy(true);setMessage('');
-  const ok=()=>!c.signal.aborted&&identity()&&getActiveTenantId()===tenantId&&document.visibilityState==='visible'&&navigator.onLine;
+  const actor=identity.current;if(!actor||running.current||!uuid(member)||document.visibilityState!=='visible'||!navigator.onLine)return;
+  const c=new AbortController();running.current=c;setBusy(true);setMessage('');
+  const ok=()=>!c.signal.aborted&&identity.current===actor&&getActiveTenantId()===tenantId&&document.visibilityState==='visible'&&navigator.onLine;
   const pair={groupId,meetingId,memberId:member};const query='?'+new URLSearchParams(pair);let made:string|undefined;
   try{
    if(action!=='load'){
@@ -46,7 +47,7 @@ function Leader({tenantId,groupId,meetingId,members}:{tenantId:string;groupId:st
      action==='revoke'&&desk.grant&&desk.grant.state!=='revoked'?{...pair,action,grantId:desk.grant.id,expectedVersion:desk.grant.version,confirmed:true}:null;
     if(!payload)throw Error();try{await api(tenantId,'/leader',c.signal,payload);}catch{/* exact GET recovery only */}
    }
-   const v:Desk=await api(tenantId,'/leader'+query,c.signal);if(!ok()||v.tenantId!==tenantId||v.groupId!==groupId||v.meetingId!==meetingId||v.memberId!==member||v.source&&!validWindow(v.source.window)||v.grant&&(!uuid(v.grant.id)||!validReceipt(v.grant.response)))throw Error();
+   const v:Desk=await api(tenantId,'/leader'+query,c.signal);if(!ok()||v.tenantId!==tenantId||v.actorId!==actor||v.groupId!==groupId||v.meetingId!==meetingId||v.memberId!==member||v.source&&!validWindow(v.source.window)||v.grant&&(!uuid(v.grant.id)||!validReceipt(v.grant.response)))throw Error();
    setDesk(v);setChecked(false);
    if(action==='release')setMessage(v.grant?.id===made&&v.grant?.exactByMe&&v.grant?.state==='current'&&v.source?.sourceDigest===desk?.source?.sourceDigest?'Exact meeting intent request released. Nothing was sent.':'Release not confirmed. Recheck before another action.');
    if(action==='revoke')setMessage(v.grant?.id===desk?.grant?.id&&v.grant?.state==='revoked'&&v.grant?.revokedByMe?'Exact meeting intent access revoked.':'Revocation not confirmed.');
@@ -63,19 +64,19 @@ function Leader({tenantId,groupId,meetingId,members}:{tenantId:string;groupId:st
   </>}{message&&<p role="status">{message}</p>}</section>;
 }
 export function ChurchGroupMeetingMember({tenantId}:{tenantId:string}){
- const {user,captureIdentity}=useAuth();const [data,setData]=useState<Intent[]|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[selection,setSelection]=useState<Record<string,Choice>>({}),[checked,setChecked]=useState<Record<string,boolean>>({});
- const running=useRef<AbortController|null>(null);const clear=useCallback(()=>{running.current?.abort();running.current=null;setData(null);setBusy(false);setMessage('');setSelection({});setChecked({});},[]);
+ const identity=useRef<string|null>(null);const [data,setData]=useState<Intent[]|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[selection,setSelection]=useState<Record<string,Choice>>({}),[checked,setChecked]=useState<Record<string,boolean>>({});
+ const running=useRef<AbortController|null>(null);const clear=useCallback(()=>{running.current?.abort();running.current=null;identity.current=null;setData(null);setBusy(false);setMessage('');setSelection({});setChecked({});},[]);
  const run=useCallback(async(answer?:{request:Intent;choice:Choice})=>{
-  if(!user||running.current||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!navigator.onLine)return;
-  const c=new AbortController(),identity=captureIdentity(user);running.current=c;if(answer)setBusy(true);
-  const ok=()=>!c.signal.aborted&&identity()&&getActiveTenantId()===tenantId&&document.visibilityState==='visible'&&navigator.onLine;
+  const actor=identity.current;if(answer&&!actor||running.current||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!navigator.onLine)return;
+  const c=new AbortController();running.current=c;if(answer)setBusy(true);
+  const ok=()=>!c.signal.aborted&&identity.current===actor&&getActiveTenantId()===tenantId&&document.visibilityState==='visible'&&navigator.onLine;
   let ref:string|undefined;try{
    if(answer){ref=crypto.randomUUID();try{await api(tenantId,'/mine',c.signal,{grantId:answer.request.id,expectedVersion:answer.request.version,responseId:ref,priorResponseId:answer.request.response?.id??null,choice:answer.choice,confirmed:true});}catch{/* exact GET recovery, no resend */}}
-   const v=await api(tenantId,'/mine',c.signal);if(!ok()||v.tenantId!==tenantId||v.recipientId!==user.id||!Array.isArray(v.requests)||v.requests.length>40||!v.requests.every(validIntent))throw Error();
-   setData(v.requests);if(answer){setChecked({});const found=v.requests.find((x:Intent)=>x.id===answer.request.id&&x.response?.id===ref&&x.response?.choice===answer.choice&&x.response?.revision===(answer.request.response?.revision??0)+1);
+   const v=await api(tenantId,'/mine',c.signal);if(!ok()||v.tenantId!==tenantId||!uuid(v.recipientId)||actor&&v.recipientId!==actor||!Array.isArray(v.requests)||v.requests.length>40||!v.requests.every(validIntent))throw Error();
+   identity.current=v.recipientId;setData(v.requests);if(answer){setChecked({});const found=v.requests.find((x:Intent)=>x.id===answer.request.id&&x.response?.id===ref&&x.response?.choice===answer.choice&&x.response?.revision===(answer.request.response?.revision??0)+1);
     setMessage(found?'Exact meeting intent recorded. This is not attendance.':'Intent not confirmed. Recheck before another response.');}
   }catch{if(ok())setData(null);}finally{if(running.current===c){running.current=null;setBusy(false);}}
- },[tenantId,user,captureIdentity]);
+ },[tenantId]);
  useEffect(()=>{clear();void run();const change=()=>{if(document.visibilityState!=='visible'||!navigator.onLine)clear();else void run();};const timer=setInterval(()=>void run(),10000);
   document.addEventListener('visibilitychange',change);window.addEventListener('offline',change);window.addEventListener('online',change);window.addEventListener('storage',clear);
   return()=>{clearInterval(timer);clear();document.removeEventListener('visibilitychange',change);window.removeEventListener('offline',change);window.removeEventListener('online',change);window.removeEventListener('storage',clear);};
