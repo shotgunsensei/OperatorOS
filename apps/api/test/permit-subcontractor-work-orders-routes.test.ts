@@ -185,11 +185,66 @@ test('signed subcontractor work orders bind current same-job crew assignment and
     assert.equal(preserved.data.receiptId,asked.data.receiptId);
     assert.equal(preserved.data.responseNote,clarification.note);
     assert.equal(preserved.data.successorId,successor.id);
+    // A returned direction is an explicit capacity/scope response, not clarification or acknowledgment.
+    const returnedOrder=expectStatus(await call(owner,'POST',path,{...initial,requestId:randomUUID(),
+      title:'Synthetic work order worker cannot accept'}),201).workOrder;
+    const returnPath=path+'/'+returnedOrder.id+'/respond';
+    const returnInput={requestId:randomUUID(),expectedVersion:returnedOrder.version,decision:'unable_to_accept',
+      note:'No available equipment for the requested work.'};
+    expectStatus(await call(other,'POST',returnPath,returnInput),404);
+    expectStatus(await call(unassigned,'POST',returnPath,returnInput),404);
+    expectStatus(await call(staff,'POST',returnPath,{...returnInput,note:''}),409);
+    expectStatus(await call(staff,'POST',returnPath,{...returnInput,expectedVersion:returnedOrder.version+1}),409);
+    const returnRace=await Promise.all([call(staff,'POST',returnPath,returnInput),call(staff,'POST',returnPath,returnInput)]);
+    assert.ok(returnRace.every(r=>r.statusCode===200),returnRace.map(r=>r.body).join(' / '));
+    const returned=returnRace[0].json().workOrder;
+    assert.equal(returned.status,'unable_to_accept');assert.equal(returned.version,returnedOrder.version+1);
+    assert.equal(returned.data.receiptId,returnRace[1].json().workOrder.data.receiptId);
+    assert.equal(returned.data.responseNote,returnInput.note);assert.equal(returned.data.respondedBy,staff.id);
+    assert.equal(returned.canRespond,false);
+    expectStatus(await call(staff,'POST',returnPath,{...returnInput,requestId:randomUUID(),decision:'acknowledged'}),409);
+    const managerReturn=expectStatus(await call(owner,'GET',path),200).orders.find((r:{id:string})=>r.id===returned.id);
+    assert.equal(managerReturn.canReplace,true);assert.equal(managerReturn.canResolveClarification,false);
+    assert.equal(managerReturn.canWithdraw,true);
+    const returnReplacement={...initial,requestId:randomUUID(),dispatchId:second.visit.id,expectedVersion:returned.version,
+      reason:'Reviewed capacity return; assign a different current worker.',scope:'Check approved revised scope.'};
+    const replaceReturned=path+'/'+returned.id+'/replace';
+    expectStatus(await call(staff,'POST',replaceReturned,returnReplacement),403);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'manager'}).where(and(eq(tenantUserModuleAccess.tenantId,owner.currentTenantId),
+      eq(tenantUserModuleAccess.userId,staff.id),eq(tenantUserModuleAccess.moduleId,fixtureModule!.id)));
+    try{
+      const assignedManager=expectStatus(await call(staff,'GET',path),200);
+      assert.ok(assignedManager.eligible.some((r:{id:string})=>r.id===second.visit.id));
+      assert.equal(assignedManager.orders.find((r:{id:string})=>r.id===returned.id).canReplace,false);
+      expectStatus(await call(staff,'POST',replaceReturned,returnReplacement),403);
+    }finally{
+      await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(and(eq(tenantUserModuleAccess.tenantId,owner.currentTenantId),
+        eq(tenantUserModuleAccess.userId,staff.id),eq(tenantUserModuleAccess.moduleId,fixtureModule!.id)));
+    }
+    expectStatus(await call(owner,'POST',replaceReturned,{...returnReplacement,dispatchId:first.visit.id}),409);
+    expectStatus(await call(owner,'POST',replaceReturned,{...returnReplacement,dispatchId:wrong.visit.id}),404);
+    expectStatus(await call(owner,'POST',replaceReturned,{...returnReplacement,expectedVersion:returned.version-1}),409);
+    const reissued=expectStatus(await call(owner,'POST',replaceReturned,returnReplacement),201).workOrder;
+    assert.equal(reissued.status,'issued');assert.equal(reissued.data.previousId,returned.id);
+    assert.equal(reissued.data.assigneeId,unassigned.id);assert.equal(reissued.data.receiptId,undefined);
+    assert.equal(expectStatus(await call(owner,'POST',replaceReturned,returnReplacement),200).workOrder.id,reissued.id);
+    expectStatus(await call(staff,'POST',path+'/'+reissued.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:reissued.version}),404);
+    assert.ok(!expectStatus(await call(staff,'GET',path),200).orders.some((r:{id:string})=>r.id===reissued.id));
+    assert.equal(expectStatus(await call(unassigned,'POST',path+'/'+reissued.id+'/respond',
+      {...ack,requestId:randomUUID(),expectedVersion:reissued.version}),200).workOrder.status,'acknowledged');
+    const returnHistory=expectStatus(await call(owner,'GET',path),200).orders.find((r:{id:string})=>r.id===returned.id);
+    assert.equal(returnHistory.status,'superseded');assert.equal(returnHistory.data.receiptId,returned.data.receiptId);
+    assert.equal(returnHistory.data.response,'unable_to_accept');assert.equal(returnHistory.data.responseNote,returnInput.note);
+    const [savedReturn]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),
+      eq(moduleWorkflowItems.id,returned.data.receiptId))).limit(1);
+    assert.equal(savedReturn.data.decision,'unable_to_accept');assert.equal(savedReturn.data.editionSha256,returnedOrder.data.editionSha256);
+    // Both current dispatches remain unchanged; returning/reissuing a direction is not a schedule change.
+    for(const original of [first,second])assert.deepEqual(expectStatus(await call(owner,'GET',original.path),200).appointments.find((r:{id:string})=>r.id===original.visit.id),original.visit);
     expectStatus(await call(owner,'PATCH',first.path+'/'+first.visit.id,{action:'cancel',expectedVersion:1,reason:'Synthetic reassignment'}),200);
     assert.deepEqual(expectStatus(await call(staff,'GET',path),200).orders,[]);
     expectStatus(await call(staff,'POST',respond,ack),404);
     const after=expectStatus(await call(owner,'GET',path),200);
-    assert.equal(after.orders.length,3);
+    assert.equal(after.orders.length,5);
     assert.ok(!after.eligible.some((x:{id:string})=>x.id===first.visit.id));
     assert.equal(after.orders.find((x:{id:string})=>x.id===issued.id).data.receiptId,acknowledged.data.receiptId);
     const [receipt]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),

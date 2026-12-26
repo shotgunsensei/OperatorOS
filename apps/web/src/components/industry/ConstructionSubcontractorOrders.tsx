@@ -10,7 +10,7 @@ type Binding={id:string;assigneeId:string;name:string;title:string;crew:string;w
 type Queue={orders:Order[];eligible:Binding[]};
 const deck={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
-const status:Record<string,string>={issued:'Issued internally',acknowledged:'Acknowledged',clarification_requested:'Clarification requested',superseded:'Superseded',withdrawn:'Withdrawn internally'};
+const status:Record<string,string>={issued:'Issued internally',acknowledged:'Acknowledged',clarification_requested:'Clarification requested',unable_to_accept:'Unable to accept',superseded:'Superseded',withdrawn:'Withdrawn internally'};
 const withdrawalReasons={scope_incorrect:'Scope was incorrect',superseded_direction:'Direction is obsolete',
   work_not_required:'Work is not required',unsafe_instruction:'Instructions should not be followed'} as const;
 const val=(f:FormData,key:string)=>String(f.get(key)??'').trim();
@@ -107,6 +107,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     const target=event.currentTarget,f=new FormData(target),dispatchId=val(f,'dispatch');
     const bindings=queue?.eligible.filter(row=>row.id===dispatchId)??[],binding=bindings[0];
     if(!canWrite||!canManage||busy.current||bindings.length!==1||!key(binding.assigneeId)||
+      (prior?.status==='unable_to_accept'&&binding.assigneeId===prior.data.assigneeId)||
       (prior&&(!positiveVersion(prior.data.edition)||!key(prior.data.chainId))))return;
     const direction={dispatchId,title:val(f,'title'),trade:val(f,'trade'),workRole:val(f,'role'),scope:val(f,'scope'),due:val(f,'due')};
     const {title,...fields}=direction;
@@ -128,9 +129,10 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     event.preventDefault();
     if(!canWrite||!row.canRespond||busy.current)return;
     const target=event.currentTarget,f=new FormData(target),decision=val(f,'decision'),note=val(f,'note');
-    if(decision!=='acknowledged'&&decision!=='clarification_requested')return;
+    if(decision!=='acknowledged'&&decision!=='clarification_requested'&&decision!=='unable_to_accept')return;
+    if(decision==='unable_to_accept'&&!note){setMessage('');setError('Explain why you are unable to accept these directions.');return;}
     void post('/'+row.id+'/respond',{expectedVersion:row.version,decision,note},
-      'Response recorded for this exact work-order edition.',target,result=>{
+      decision==='unable_to_accept'?'Work order returned to the manager. Your appointment was not changed.':'Response recorded for this exact work-order edition.',target,result=>{
         const saved=(result as {workOrder?:Order}|null)?.workOrder,facts=saved?.data;
         return !!facts&&saved.id===row.id&&saved.version===row.version+1&&saved.status===decision&&saved.canRespond===false&&
           facts.projectId===projectId&&facts.dispatchId===row.data.dispatchId&&typeof facts.dispatchId==='string'&&
@@ -192,10 +194,13 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       });
   }
   function orderForm(prior?:Order){
+    const returned=prior?.status==='unable_to_accept';
+    const choices=(queue?.eligible??[]).filter(a=>!returned||a.assigneeId!==prior?.data.assigneeId);
+    const defaultAssignment=returned?'':choices.some(a=>a.id===prior?.data.dispatchId)?String(prior?.data.dispatchId):'';
     return <form style={formStyle} onSubmit={e=>issue(e,prior)}>
-      <label>Current named job assignment <select name="dispatch" required defaultValue={String(prior?.data.dispatchId??'')}>
+      <label>Current named job assignment <select name="dispatch" required defaultValue={defaultAssignment}>
         <option value="" disabled>Select existing job assignment</option>
-        {queue?.eligible.map(a=><option key={a.id} value={a.id}>{a.name} · {a.title} · {a.workArea}</option>)}</select></label>
+        {choices.map(a=><option key={a.id} value={a.id}>{a.name} · {a.title} · {a.workArea}</option>)}</select></label>
       <label>Internal work-order title <input name="title" required minLength={2} maxLength={160} defaultValue={prior?.title}/></label>
       <label>Subcontractor or trade label <input name="trade" required maxLength={120} defaultValue={String(prior?.data.trade??'')}/></label>
       <label>Assigned work role <input name="role" required maxLength={120} defaultValue={String(prior?.data.workRole??'')}/></label>
@@ -262,8 +267,10 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       {o.data.supersededReason&&<small>Replacement reason: {String(o.data.supersededReason)}</small>}
       {canWrite&&o.canRespond&&<form style={formStyle} onSubmit={e=>response(e,o)}>
         <label>Response to this exact edition <select name="decision">
-          <option value="acknowledged">Acknowledge scope</option><option value="clarification_requested">Request clarification</option></select></label>
+          <option value="acknowledged">Acknowledge scope</option><option value="clarification_requested">Request clarification</option>
+          <option value="unable_to_accept">Unable to accept — return directions</option></select></label>
         <label>Notes for the manager <textarea name="note" maxLength={750}/></label>
+        <small>Explain why when returning these directions. Returning them is not a cancellation of your appointment or a contractual decision.</small>
         <button type="submit" disabled={working} style={buttonStyles.secondary}>Record written response</button>
       </form>}
       {canManage&&o.status==='withdrawn'&&o.data.withdrawalReceiptId&&<p>
@@ -281,7 +288,12 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
           <button type="submit" style={buttonStyles.secondary} disabled={working}>Record internal withdrawal</button>
         </form>
       </details>}
-      {canWrite&&o.canReplace&&!!queue?.eligible.length&&<details><summary>Replace scope or assignment separately</summary>{o.canResolveClarification&&
+      {o.status==='unable_to_accept'&&<p>The worker returned this direction for manager review. It is not acknowledged. The original appointment is unchanged.</p>}
+      {canWrite&&o.canReplace&&o.status==='unable_to_accept'&&
+        ((queue?.eligible??[]).some(a=>a.assigneeId!==o.data.assigneeId)?<details><summary>Reissue to another current worker</summary>
+          <p>Review the recorded return and deliberately choose a different currently assigned worker. A new edition requires their written response.</p>{orderForm(o)}</details>:
+          <p>No different current assigned worker is available in this job for reissue. Review the native crew assignments, or withdraw this direction separately.</p>)}
+      {canWrite&&o.canReplace&&o.status!=='unable_to_accept'&&!!queue?.eligible.length&&<details><summary>Replace scope or assignment separately</summary>{o.canResolveClarification&&
           <p>This is not an answer to the worker’s question. Use the clarification action to answer and require reacknowledgment from the same worker.</p>}{orderForm(o)}</details>}
     </article>)}
   </section>;
