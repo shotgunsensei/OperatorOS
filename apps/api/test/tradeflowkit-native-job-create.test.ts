@@ -1,0 +1,125 @@
+process.env.SESSION_SECRET ||= 'operatoros-tradeflowkit-native-job-create-test-v1';
+
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { and, eq, sql } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import {
+  tenantModules, tenantUserModuleAccess, tenantUsers, tradeflowkitJobs,
+} from '../src/schema.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
+
+let app: any;
+let ownerA: any;
+let ownerB: any;
+let viewer: any;
+let moduleRow: any;
+let signToken: typeof import('../src/lib/auth.js').signToken;
+
+function headers(user: any, tenantId: string) {
+  return {
+    authorization: `Bearer ${signToken({
+      userId: user.id, email: user.email, role: user.role,
+      tokenVersion: user.tokenVersion, sessionType: 'platform',
+    })}`,
+    'x-tenant-id': tenantId,
+  };
+}
+
+async function createApp(tradeflowOnly = false) {
+  const Fastify = (await import('fastify')).default;
+  const cookie = (await import('@fastify/cookie')).default;
+  const instance = Fastify();
+  await instance.register(cookie);
+  if (tradeflowOnly) {
+    const { registerTradeFlowKitRoutes } = await import('../src/routes/tradeflowkit-routes.js');
+    await registerTradeFlowKitRoutes(instance);
+  } else {
+    const { registerModuleShellRoutes } = await import('../src/routes/module-shell-routes.js');
+    await registerModuleShellRoutes(instance);
+  }
+  await instance.ready();
+  return instance;
+}
+
+async function createCustomer(user: any, tenantId: string, name: string) {
+  const response = await app.inject({
+    method: 'POST', url: '/v1/modules/tradeflowkit/customers', headers: headers(user, tenantId),
+    payload: { name, email: `${name.toLowerCase().replaceAll(' ', '-')}@example.com` },
+  });
+  assert.equal(response.statusCode, 201, response.body);
+  return response.json();
+}
+
+before(async () => {
+  await ensureSchemaReady();
+  ({ signToken } = await import('../src/lib/auth.js'));
+  ownerA = await createTestUser(); ownerB = await createTestUser(); viewer = await createTestUser();
+  moduleRow = await createTestModule('tradeflowkit');
+  await db.insert(tenantUsers).values([{ tenantId: ownerA.currentTenantId, userId: viewer.id, role: 'viewer' }, { tenantId: ownerA.currentTenantId, userId: ownerB.id, role: 'member' }]);
+  await db.insert(tenantModules).values([
+    { tenantId: ownerA.currentTenantId, moduleId: moduleRow.id, status: 'enabled', source: 'admin', allowAllMembers: true },
+    { tenantId: ownerB.currentTenantId, moduleId: moduleRow.id, status: 'enabled', source: 'admin', allowAllMembers: true },
+  ]);
+  await db.insert(tenantUserModuleAccess).values({
+    tenantId: ownerA.currentTenantId, userId: viewer.id, moduleId: moduleRow.id, accessLevel: 'viewer',
+  });
+  app = await createApp();
+});
+
+after(async () => {
+  if (app) await app.close();
+  if (moduleRow) {
+    try { await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.moduleId, moduleRow.id)); } catch {}
+    try { await db.delete(tenantModules).where(eq(tenantModules.moduleId, moduleRow.id)); } catch {}
+  }
+  for (const user of [viewer, ownerA, ownerB]) if (user) await cleanupUser(user.id);
+  if (moduleRow) await cleanupModule(moduleRow.id);
+});
+
+test('native customer job creation is exact, actor-bound, replay safe and tenant scoped', async () => {
+  const tenant = ownerA.currentTenantId;
+  const customer = await createCustomer(ownerA, tenant, 'Native Direct Customer');
+  const path = '/v1/modules/tradeflowkit/jobs';
+  const key = 'native-job-test-0001';
+  const input = { customerId: customer.id, title: 'Direct service job', priority: 'normal' };
+  const submit = (actor: any, scope: string, payload = input, requestKey: string | null = key) => app.inject({
+    method: 'POST', url: path, headers: { ...headers(actor, scope), ...(requestKey ? { 'idempotency-key': requestKey } : {}) }, payload,
+  });
+  const viewerDenied = await submit(viewer, tenant);
+  assert.equal(viewerDenied.statusCode, 403, viewerDenied.body);
+  const outsider = await submit(ownerB, ownerB.currentTenantId);
+  assert.equal(outsider.statusCode, 404, outsider.body);
+  const [created, concurrent] = await Promise.all([submit(ownerA, tenant), submit(ownerA, tenant)]);
+  assert.equal(created.statusCode, 201, created.body);
+  assert.equal(concurrent.statusCode, 201, concurrent.body);
+  const job = created.json();
+  assert.equal(concurrent.json().id, job.id);
+  assert.equal(job.customerId, customer.id);
+  assert.equal(job.title, input.title);
+  assert.equal(job.version, 1);
+  assert.ok(Number.isSafeInteger(job.number) && job.number > 0);
+  const replay = await submit(ownerA, tenant);
+  assert.equal(replay.statusCode, 201, replay.body);
+  assert.equal(replay.json().id, job.id);
+  const altered = await submit(ownerA, tenant, { ...input, title: 'Different title' });
+  assert.equal(altered.statusCode, 409, altered.body);
+  assert.equal(altered.json().code, 'IDEMPOTENCY_KEY_REUSE');
+  const actorConflict = await submit(ownerB, tenant);
+  assert.equal(actorConflict.statusCode, 409, actorConflict.body);
+  assert.equal(actorConflict.json().code, 'IDEMPOTENCY_KEY_REUSE');
+  const read = await app.inject({ method: 'GET', url: `${path}/${job.id}`, headers: headers(ownerA, tenant) });
+  assert.equal(read.statusCode, 200, read.body);
+  assert.equal(read.json().job.customerId, customer.id);
+  assert.equal(read.json().job.id, job.id);
+  assert.equal(read.json().job.title, input.title);
+  const foreignRead = await app.inject({ method: 'GET', url: `${path}/${job.id}`, headers: headers(ownerB, ownerB.currentTenantId) });
+  assert.equal(foreignRead.statusCode, 404, foreignRead.body);
+  const rows = await db.select({ id: tradeflowkitJobs.id }).from(tradeflowkitJobs).where(and(eq(tradeflowkitJobs.tenantId, tenant), eq(tradeflowkitJobs.customerId, customer.id)));
+  assert.deepEqual(rows.map(row => row.id), [job.id]);
+  const audit = await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${job.id} and action='created'`);
+  assert.equal(audit.rows[0].count, 1);
+  const noKey = await submit(ownerA, tenant, { ...input, title: 'Legacy direct caller' }, null);
+  assert.equal(noKey.statusCode, 201, noKey.body);
+  assert.notEqual(noKey.json().id, job.id);
+});

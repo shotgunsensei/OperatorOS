@@ -638,6 +638,7 @@ function CustomerRow({ customer, selected, pending, canManage, run, onSelect, ro
     </div>
     <div style={{ display: 'flex', gap: 7, alignItems: 'center', flexWrap: 'wrap' }}>
       <a href={`${routePrefix}/customers/${customer.id}`} onClick={event => event.stopPropagation()} style={{ color: c.blue, fontSize: 12 }}>Open customer</a>
+      {canManage && !pending && <a href={`${routePrefix}/jobs?customer=${encodeURIComponent(customer.id)}`} onClick={event => event.stopPropagation()} style={{ color: c.blue, minHeight: 44, display: 'inline-flex', alignItems: 'center', fontWeight: 800 }}>New job</a>}
       {canManage && <Action disabled={pending} label="Create secure customer link" Icon={Link2} tone={c.blue} onClick={onPublicLink} />}
       {canManage && <Action disabled={pending} label="Edit" Icon={Pencil} tone={c.gold} onClick={() => { onSelect(); setEditing(true); }} />}
       {canManage && <Action disabled={pending} label="Archive" Icon={Archive} tone={c.red} onClick={() => {
