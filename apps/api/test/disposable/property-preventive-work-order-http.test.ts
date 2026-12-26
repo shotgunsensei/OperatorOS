@@ -192,6 +192,9 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal((await batch('PUT',invalid)).statusCode,409);
     assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,planIds])).rowCount,0);
     assert.equal((await databasePool.query("SELECT 1 FROM activity_feed WHERE tenant_id=$1 AND entity_type='industry_v1:maintenance'",[tenant])).rowCount,1);
+    const recover=(payload:Record<string,unknown>,who=manager,target=tenant)=>api.inject({method:'POST',url:batchPath+'/recover',headers:signed(who,target),payload});
+    assert.equal((await recover(input)).statusCode,404);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,planIds])).rowCount,0);
     const committed=await Promise.all([batch('PUT',input),batch('PUT',{...input,occurrences:[...input.occurrences].reverse()})]);
     assert.deepEqual(committed.map(r=>r.statusCode).sort(),[200,201],committed.map(r=>r.body).join(' '));
     assert.deepEqual(committed[0].json(),committed[1].json());
@@ -211,6 +214,16 @@ test('signed preventive action creates one ordinary internal work order with exa
       assert.equal(result.receipt.unitId,row.unitId);
       assert.equal(result.receipt.sourceDigest,row.sourceDigest);
     }
+    const recovered=await recover(input);
+    assert.equal(recovered.statusCode,200,recovered.body);
+    assert.equal(recovered.headers['cache-control'],'no-store');
+    assert.deepEqual(recovered.json(),{requestId:input.requestId,receipts:committed[0].json().receipts.map((r:object)=>({...r,workState:'reported'}))});
+    assert.equal((await recover(invalid)).statusCode,409);
+    assert.equal((await recover(input,reviewer)).statusCode,409);
+    assert.equal((await recover(input,vendor)).statusCode,403);
+    assert.equal((await recover(input,outsider,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await recover({...input,requestId:randomUUID()})).statusCode,404);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,planIds])).rowCount,2);
     const witness=await databasePool.query<{id:string}>("SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_preventive_order_batch_v1' AND data->>'requestId'=$2",[tenant,input.requestId]);
     assert.equal(witness.rows.length,1);
     const refreshedBoard=await api.inject({method:'GET',url:nativePath,headers:signed(manager)});
@@ -229,7 +242,14 @@ test('signed preventive action creates one ordinary internal work order with exa
     const laterPlans=await databasePool.query<{next_due:string}>('SELECT next_due::text FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,planIds]);
     assert.equal(laterPlans.rows.length,3);
     assert.ok(laterPlans.rows.every(p=>p.next_due===due));
+    // A completed inspection advances its queue; original batch evidence stays exact.
+    const batchCompletion=await call('PUT','/'+bound[0].planId+'/completions/'+due,manager,{observation:'Actual fixture scheduled inspection recorded.'});
+    assert.equal(batchCompletion.statusCode,201,batchCompletion.body);
+    assert.deepEqual((await recover(input)).json(),recovered.json());
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE id=$1 AND tenant_id=$2',[unit.id,tenant]);
+    const retiredBatch=await recover(input);
+    assert.equal(retiredBatch.statusCode,200,retiredBatch.body);
+    assert.deepEqual(retiredBatch.json().receipts,recovered.json().receipts.map((r:object)=>({...r,workState:'work-order-unavailable'})));
     const unlinked=await compare('GET',manager);
     assert.equal(unlinked.json().workState,'work-order-unavailable');
     assert.deepEqual(unlinked.json().receipt,receipt);

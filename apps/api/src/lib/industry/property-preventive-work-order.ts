@@ -131,6 +131,18 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
  async function lockIndustry(db:Query,actor:PropertyActor){
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['industry-v1:'+actor.tenantId+':'+propertyModuleSlug]);
  }
+ async function batchWitness(db:Query,actor:PropertyActor,requestId:string,sorted:PinnedOccurrence[]){
+    const digest=hash(['hoa-preventive-order-batch-v1',actor.tenantId,actor.userId,requestId,
+      sorted.map(row=>[row.planId,row.dueOn,row.sourceDigest])]);
+    const stored=await db.query<{actor:string;digest:string;workKeys:unknown}>(`
+      SELECT created_by_user_id AS actor, data->>'digest' AS digest,data->'workKeys' AS "workKeys"
+      FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3
+        AND data->>'requestId'=$4 AND status='recorded' AND deleted_at IS NULL LIMIT 2 FOR SHARE
+    `,[actor.tenantId,propertyModuleSlug,privateBatchKind,requestId]);
+    const prior=stored.rows[0];
+    if(stored.rows.length>1||(prior&&(prior.actor!==actor.userId||prior.digest!==digest)))throw conflict();
+    return {digest,prior};
+ }
  return {
   origin(actor:PropertyActor,workOrderId:string,expectedVersion:number){
    return managed(actor,async db=>{
@@ -214,19 +226,35 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     return {occurrences:reviewed,canCreate:reviewed.every(row=>row.sourceDigest!==null)};
    });
   },
+  recoverBatch(actor:PropertyActor,requestId:string,occurrences:PinnedOccurrence[]){
+   return managed(actor,async db=>{
+    // Serialize with native creation, but never create or change any records here.
+    await lockIndustry(db,actor);
+    const sorted=ordered(occurrences);
+    const {prior}=await batchWitness(db,actor,requestId,sorted);
+    if(!prior)throw missing();
+    const keys=prior.workKeys;
+    if(!Array.isArray(keys)||keys.length!==sorted.length||new Set(keys).size!==keys.length)throw conflict();
+    const receipts=[];
+    for(const [index,row] of sorted.entries()){
+      const v=await inspect(db,actor,row.planId,row.dueOn).catch(error=>{
+        if(error instanceof PropertyCaseError && error.code==='HOA_CASE_NOT_FOUND')throw conflict();
+        throw error;
+      });
+      if(!v.prior||v.prior.source_digest!==row.sourceDigest||v.prior.work_key!==keys[index])throw conflict();
+      // An original receipt may survive the unit or work being retired. The
+      // current work state is a separate witness, not an implied open action.
+      const current=v.status==='occurrence-changed'||(v.status==='eligible'&&v.digest===row.sourceDigest);
+      receipts.push({planId:row.planId,...view(v.prior),workState:current?v.work?.status??'work-order-unavailable':'work-order-unavailable'});
+    }
+    return {requestId,receipts};
+   });
+  },
   createBatch(actor:PropertyActor,requestId:string,occurrences:PinnedOccurrence[]){
    return managed(actor,async db=>{
     await lockIndustry(db,actor);
     const sorted=ordered(occurrences);
-    const digest=hash(['hoa-preventive-order-batch-v1',actor.tenantId,actor.userId,requestId,
-      sorted.map(row=>[row.planId,row.dueOn,row.sourceDigest])]);
-    const stored=await db.query<{actor:string;digest:string;workKeys:unknown}>(`
-      SELECT created_by_user_id AS actor, data->>'digest' AS digest,data->'workKeys' AS "workKeys"
-      FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3
-        AND data->>'requestId'=$4 AND status='recorded' AND deleted_at IS NULL LIMIT 2 FOR SHARE
-    `,[actor.tenantId,propertyModuleSlug,privateBatchKind,requestId]);
-    const prior=stored.rows[0];
-    if(stored.rows.length>1||(prior&&(prior.actor!==actor.userId||prior.digest!==digest)))throw conflict();
+    const {digest,prior}=await batchWitness(db,actor,requestId,sorted);
     const checked=[];
     for(const row of sorted)checked.push({row,v:await inspect(db,actor,row.planId,row.dueOn)});
     if(prior){
