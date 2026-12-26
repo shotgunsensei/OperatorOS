@@ -214,7 +214,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         }
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
-    {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId}/>}
+    {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       open={d=>{setProjectId(d.projectId);setSelectedPermit('');setPacketPermit('');setTab(d.kind==='warranty'?'warranty':'field');
