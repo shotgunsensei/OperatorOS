@@ -1,4 +1,4 @@
-import {expect,test,type Page} from '@playwright/test';
+import {expect,test} from '@playwright/test';
 import {randomInt,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
@@ -25,7 +25,7 @@ test.use({ignoreHTTPSErrors:true,serviceWorkers:'block',acceptDownloads:true,act
 
 test('HOA exact-host manager recovers committed preventive batch after changed schedule',async({page,context,request})=>{
   test.setTimeout(65_000);
-  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const allowed=new Set([rootUrl,app,auth]);
   // Only network containment: allowed requests and responses are not mocked.
   await context.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
@@ -87,7 +87,7 @@ test('HOA exact-host manager recovers committed preventive batch after changed s
     let writes=0,readbacks=0;
     await page.route('**'+batch,async route=>{
       expect(route.request().method()).toBe('PUT');writes++;
-      const actual=await route.fetch();expect(actual.status()).toBe(201);
+      const actual=await route.fetch({url:webUrl+batch,maxRedirects:0,maxRetries:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(actual.status()).toBe(201);
       await route.abort('failed'); // the local native commit happened, but the browser never receives its response
     });
     await page.route('**'+batch+'/recover',async route=>{readbacks++;expect(route.request().method()).toBe('POST');await route.continue();});
