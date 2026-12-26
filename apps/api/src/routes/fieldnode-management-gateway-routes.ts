@@ -3,6 +3,7 @@ import type {} from '@fastify/websocket';
 import { fieldNodeManagementPath, type FieldNodeManagementPath } from '../../../../packages/modules/fieldnode-management-paths.js';
 import type { FieldNodeIdentityResponse } from '../../../../packages/sdk/src/fieldnode-identity.js';
 import { runtimeTrustsProxy } from '../lib/proxy-trust.js';
+import { FIELDNODE_RECOVERY_CSP, fieldNodeAcceptsRecoveryHtml, fieldNodeRecoveryHtml } from '../lib/fieldnode-management-recovery.js';
 import {
   FieldNodeGatewayError, fieldNodeBoundedHttps, fieldNodeGatewayConfig, fieldNodeGatewayCookies,
   fieldNodeResponseCookies, isCurrentFieldNodeIdentity,
@@ -36,7 +37,7 @@ function json(response: FieldNodeTransportResponse, limit: number): unknown {
     return parsed;
   } catch { throw new FieldNodeGatewayError(502, 'FIELDNODE_UPSTREAM_INVALID'); }
 }
-function publicRequestAllowed(request: FastifyRequest, config: FieldNodeGatewayConfig, trustProxy: boolean) {
+function publicRequestAllowed(request: FastifyRequest, config: Pick<FieldNodeGatewayConfig,'publicOrigin'>, trustProxy: boolean) {
   const rawHost = trustProxy ? request.headers['x-forwarded-host'] ?? request.headers.host : request.headers.host;
   if (typeof rawHost !== 'string' || rawHost.includes(',') || /[\s\\/#?@]/u.test(rawHost)) return false;
   const origin = request.headers.origin;
@@ -152,11 +153,22 @@ export async function registerFieldNodeManagementGatewayRoutes(
       reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache').header('Referrer-Policy', 'no-referrer').header('X-Content-Type-Options', 'nosniff');
       if (!fieldNodeManagementPath(request.method, `/manage${request.url.slice(prefix.length)}`, request.headers.upgrade?.toLowerCase() === 'websocket')) throw new FieldNodeGatewayError(404, 'FIELDNODE_GATEWAY_ROUTE_NOT_REGISTERED');
     });
-    scope.setErrorHandler((error, _request, reply) => {
+    scope.setErrorHandler((error, request, reply) => {
       reply.removeHeader('Set-Cookie');
       const value = error && typeof error === 'object' && 'statusCode' in error ? error.statusCode : undefined;
       const statusCode = error instanceof FieldNodeGatewayError ? error.statusCode : typeof value === 'number' && value >= 400 && value < 500 ? value : 503;
       const code = error instanceof FieldNodeGatewayError ? error.code : statusCode < 500 ? 'FIELDNODE_REQUEST_INVALID' : 'FIELDNODE_UPSTREAM_UNAVAILABLE';
+      // Only the exact registered management document on its canonical host
+      // negotiates HTML. JSON fetches, assets, device paths and unknown hosts
+      // retain their existing response contract and status.
+      if (['GET','HEAD'].includes(request.method) && [prefix,`${prefix}/`].includes(request.url)
+        && publicRequestAllowed(request,{publicOrigin:'https://fieldnode.operatoros.net'},dependencies.trustProxy)) {
+        reply.header('Vary','Accept');
+        if (fieldNodeAcceptsRecoveryHtml(request.headers.accept)) {
+          return reply.code(statusCode).header('Content-Security-Policy',FIELDNODE_RECOVERY_CSP)
+            .header('X-Frame-Options','DENY').type('text/html; charset=utf-8').send(request.method==='HEAD'?'':fieldNodeRecoveryHtml(statusCode,code));
+        }
+      }
       return reply.code(statusCode).send({ error: 'FieldNode management request could not be completed', code,
         ...(error instanceof FieldNodeGatewayError && error.signInRequired ? { sign_in_required: true } : {}),
       });
