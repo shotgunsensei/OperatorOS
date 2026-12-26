@@ -576,8 +576,27 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
         const recovery=modulePage.getByTestId('fieldnode-management-recovery');
         await expect(recovery).toHaveAttribute('data-error-code','FIELDNODE_GATEWAY_UNCONFIGURED');
         await expect(recovery.getByRole('heading',{name:'Remote management is not connected yet'})).toBeVisible();
-        const json=await modulePage.evaluate(async()=>{const result=await fetch('/manage',{headers:{Accept:'application/json'},cache:'no-store'});return {status:result.status,body:await result.json()};});
-        expect(json).toMatchObject({status:503,body:{code:'FIELDNODE_GATEWAY_UNCONFIGURED',sign_in_required:true}});
+        // The recovery document intentionally denies fetch via CSP. Use a sibling
+        // Chromium navigation in the same signed context so the local exact-host
+        // resolver (rather than Node DNS) owns the canonical request.
+        const manageUrl = 'https://fieldnode.operatoros.net/manage';
+        const probe = await context.newPage();
+        try {
+          await probe.route('**/*', async route => {
+            const request = route.request();
+            if (request.url() !== manageUrl || !request.isNavigationRequest() || request.method() !== 'GET' || request.redirectedFrom()) return route.abort();
+            await route.continue({ headers: { ...request.headers(), accept: 'application/json', 'cache-control': 'no-store' } });
+          });
+          const raw = await probe.goto(manageUrl);
+          expect(raw).not.toBeNull();
+          expect(raw!.url()).toBe(manageUrl);
+          expect(raw!.request().redirectedFrom()).toBeNull();
+          expect(raw!.status()).toBe(503);
+          expect(raw!.headers()['content-type']).toMatch(/^application\/json/u);
+          expect(await raw!.json()).toMatchObject({ code: 'FIELDNODE_GATEWAY_UNCONFIGURED', sign_in_required: true });
+        } finally {
+          await probe.close();
+        }
       }
       await modulePage.waitForLoadState('networkidle', { timeout: 10_000 });
       collection.stop();
