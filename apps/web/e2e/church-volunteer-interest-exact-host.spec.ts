@@ -155,6 +155,93 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
   expect((await api(volunteer,tenant,interest+'/withdraw','POST',{requestId:id2,expectedVersion:1,confirmed:true})).status).toBe(404);
   const count=await pg.query<{n:number}>('SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type=$2',[tenant,kind]);
   expect(count.rows[0].n).toBe(2);
+  if(process.env.OPERATOROS_CH_GROUP_MEETING_INTENT_ENABLED==='1'){
+   const joins=operations+'/small-group-joins',groups=operations+'/small-groups',intent=operations+'/small-group-meeting-intent';
+   // Independently re-establish an exact current member link after the prior CH-02
+   // withdrawal exercise; never use interest consent as group authority.
+   expect((await api(page,tenant,operations+'/volunteer-self/link','POST',{action:'link',userId:adult.id,volunteerId:roster.body.id})).status).toBe(200);
+   const group=await api(page,tenant,operations,'POST',{kind:'church_small_group',title:'Synthetic adult fellowship',data:{leaderUserId:neighbor.id,joinRequests:'on'}});
+   expect(group.status,JSON.stringify(group.body)).toBe(201);
+   const requested=await api(volunteer,tenant,joins+'/apply','POST',{groupId:group.body.id,groupVersion:group.body.version,adultAttested:true});
+   expect(requested.status).toBe(200);const approvalId=requested.body.requestId;
+   const pending=await api(other,tenant,joins+'/'+group.body.id+'/leader');expect(pending.body.requests[0]).toMatchObject({id:approvalId,rosterId:roster.body.id,canApprove:true});
+   expect((await api(other,tenant,joins+'/action','POST',{action:'approve',requestId:approvalId,expectedVersion:requested.body.version,expectedRosterId:roster.body.id,expectedGroupVersion:group.body.version})).status).toBe(200);
+   const rosterRelease=await api(other,tenant,groups+'/'+group.body.id+'/roster-release');expect(rosterRelease.body.eligible).toHaveLength(1);const membership=rosterRelease.body.eligible[0];
+   const date=new Date(Date.now()+6*86400000).toISOString().slice(0,10),time='09:30';
+   const newMeeting=async(title:string)=>api(page,tenant,operations,'POST',{kind:'church_group_meeting',title,data:{groupId:group.body.id,date,time}});
+   const meeting=await newMeeting('PRIVATE manager meeting label');expect(meeting.status).toBe(201);
+   const another=await newMeeting('PRIVATE successor meeting label');expect(another.status).toBe(201);
+   const pair={groupId:group.body.id,meetingId:meeting.body.id,memberId:membership.id},q='?'+new URLSearchParams(pair);
+   const review=()=>api(other,tenant,intent+'/leader'+q);
+   const proof=await review();expect(proof.status,JSON.stringify(proof.body)).toBe(200);expect(proof.body).toMatchObject({canRelease:true,source:{window:{date,time},rosterName:'Synthetic exact roster'}});
+   expect((await api(page,tenant,intent+'/leader'+q)).status).toBe(404);expect((await api(volunteer,tenant,intent+'/leader'+q)).status).toBe(404);
+   expect((await api(other,tenant,operations)).status).toBe(403); // scoped leader not module manager
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toEqual([]);
+   const release={...pair,action:'release',grantId:randomUUID(),sourceDigest:proof.body.source.sourceDigest,priorId:null,confirmed:true};
+   expect((await api(other,tenant,intent+'/leader','POST',{...release,sourceDigest:'0'.repeat(64)})).status).toBe(409);
+   expect([403,404]).toContain((await api(other,neighbor.home,intent+'/leader','POST',release)).status);
+   await other.setViewportSize({width:1440,height:900});await other.goto(app+'/church-small-groups');
+   await other.getByRole('button',{name:'Load my groups',exact:true}).click();await other.getByRole('button',{name:'Synthetic adult fellowship',exact:true}).click();
+   await other.getByRole('button',{name:/PRIVATE manager meeting label/}).click();
+   const leaderDesk=other.getByRole('region',{name:'Adult group meeting intent release'});
+   await leaderDesk.getByLabel('Approved group member').selectOption(membership.id);await leaderDesk.getByRole('button',{name:'Review exact meeting and member'}).click();
+   await expect(leaderDesk.getByText('Verified roster member: Synthetic exact roster')).toBeVisible();await leaderDesk.getByRole('checkbox').check();
+   let releaseWrites=0;let exactRelease:object|undefined;
+   await other.route(app+intent+'/leader',async route=>{if(route.request().method()!=='POST')return route.fallback();releaseWrites++;exactRelease=route.request().postDataJSON();
+    const r=await route.fetch({url:webUrl+intent+'/leader',maxRedirects:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(r.status()).toBe(200);await route.abort('failed');},{times:1});
+   await leaderDesk.getByRole('button',{name:'Release meeting intent request'}).click();await expect(leaderDesk.getByRole('status')).toHaveText('Exact meeting intent request released. Nothing was sent.');expect(releaseWrites).toBe(1);
+   const mine=await api(volunteer,tenant,intent+'/mine');expect(mine.cache).toBe('private, no-store');expect(mine.body.requests).toHaveLength(1);const granted=mine.body.requests[0];expect(granted.window).toEqual({date,time});
+   expect((await api(other,tenant,intent+'/leader','POST',exactRelease)).body.grantId).toBe(granted.id);
+   for(const hidden of [group.body.id,meeting.body.id,membership.id,roster.body.id,neighbor.id,'PRIVATE manager','Private roster note','sourceDigest','leaderId','memberId','approval'])expect(JSON.stringify(mine.body)).not.toContain(hidden);
+   expect((await api(other,tenant,intent+'/mine')).body.requests).toEqual([]);
+   expect((await api(other,tenant,intent+'/mine','POST',{grantId:granted.id,expectedVersion:1,responseId:randomUUID(),priorResponseId:null,choice:'attending',confirmed:true})).status).toBe(404);
+   await volunteer.goto(app+'/church-small-groups/join');await volunteer.getByRole('button',{name:'Load groups accepting requests'}).click();
+   const memberDesk=volunteer.getByRole('region',{name:'My adult group meeting intent'});await expect(memberDesk.getByText(new RegExp(date+' at '+time))).toBeVisible();
+   await memberDesk.getByLabel('My meeting intent').selectOption('attending');await memberDesk.getByRole('checkbox').check();
+   let writes=0;let exactResponse:object|undefined;
+   await volunteer.route(app+intent+'/mine',async route=>{if(route.request().method()!=='POST')return route.fallback();writes++;exactResponse=route.request().postDataJSON();
+    const r=await route.fetch({url:webUrl+intent+'/mine',maxRedirects:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(r.status()).toBe(200);await route.abort('failed');},{times:1});
+   await memberDesk.getByRole('button',{name:'Record meeting intent'}).click();await expect(memberDesk.getByRole('status')).toHaveText('Exact meeting intent recorded. This is not attendance.');expect(writes).toBe(1);
+   const first=(await api(volunteer,tenant,intent+'/mine')).body.requests[0];expect(first.response).toMatchObject({choice:'attending',revision:1,priorId:null});
+   expect((await api(volunteer,tenant,intent+'/mine','POST',exactResponse)).body.response).toEqual(first.response);
+   await memberDesk.getByLabel('My meeting intent').selectOption('not_attending');await memberDesk.getByRole('checkbox').check();await memberDesk.getByRole('button',{name:'Record meeting intent'}).click();
+   await expect(memberDesk.getByText('Current intent revision 2: Do not intend to attend')).toBeVisible();
+   const latest=(await api(volunteer,tenant,intent+'/mine')).body.requests[0];expect(latest.response).toMatchObject({choice:'not_attending',revision:2,priorId:first.response.id});
+   expect((await api(volunteer,tenant,intent+'/mine','POST',exactResponse)).status).toBe(409); // obsolete response cannot claim current intent
+   await leaderDesk.getByRole('button',{name:'Review exact meeting and member'}).click();await expect(leaderDesk.getByText('Current intent revision 2: Do not intend to attend')).toBeVisible();
+   expect(await volunteer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+   expect((await api(other,tenant,groups+'/'+pair.groupId+'/'+pair.meetingId)).body.history).toEqual([]);
+   const rowBefore=(await pg.query<{data:object}>('SELECT data FROM module_workflow_items WHERE id=$1 AND tenant_id=$2',[granted.id,tenant])).rows[0].data;
+   expect(rowBefore).toMatchObject({responses:[first.response,latest.response]});
+   const past=Date.now()-8*86400000;await pg.query("UPDATE module_workflow_items SET data=data||jsonb_build_object('releasedAt',$1::text,'expiresAt',$2::text) WHERE id=$3 AND tenant_id=$4",[new Date(past).toISOString(),new Date(past+7*86400000).toISOString(),granted.id,tenant]);
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toEqual([]);await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[rowBefore,granted.id,tenant]);
+   await leaderDesk.getByRole('checkbox').check();await leaderDesk.getByRole('button',{name:'Revoke meeting intent access'}).click();await expect(leaderDesk.getByRole('status')).toHaveText('Exact meeting intent access revoked.');
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toEqual([]);
+   const rerun=(await review()).body;const again={...release,grantId:randomUUID(),priorId:rerun.priorId,sourceDigest:rerun.source.sourceDigest};
+   expect((await api(other,tenant,intent+'/leader','POST',again)).status).toBe(200);expect((await api(volunteer,tenant,intent+'/mine')).body.requests[0]).toMatchObject({id:again.grantId,response:null});
+   expect((await api(other,tenant,groups+'/record','POST',{action:'close',groupId:pair.groupId,meetingId:pair.meetingId,meetingVersion:meeting.body.version,requestId:randomUUID()})).status).toBe(200);
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toEqual([]);
+   expect((await review()).body.grant.state).toBe('stale');
+   const nextPair={...pair,meetingId:another.body.id},next=(await api(other,tenant,intent+'/leader?'+new URLSearchParams(nextPair))).body;
+   expect((await api(other,tenant,intent+'/leader','POST',{...release,...nextPair,grantId:randomUUID(),priorId:null,sourceDigest:next.source.sourceDigest})).status).toBe(200);
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toHaveLength(1);
+   // Revoking/recreating the exact manager-verified link never revives the old authorization.
+   expect((await api(page,tenant,operations+'/volunteer-self/link','POST',{action:'revoke',userId:adult.id,volunteerId:roster.body.id})).status).toBe(200);
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toEqual([]);
+   expect((await api(page,tenant,operations+'/volunteer-self/link','POST',{action:'link',userId:adult.id,volunteerId:roster.body.id})).status).toBe(200);
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toEqual([]);
+   const stale=(await api(other,tenant,intent+'/leader?'+new URLSearchParams(nextPair))).body;
+   expect((await api(other,tenant,intent+'/leader','POST',{...nextPair,action:'revoke',grantId:stale.grant.id,expectedVersion:stale.grant.version,confirmed:true})).status).toBe(200);
+   const reissue=(await api(other,tenant,intent+'/leader?'+new URLSearchParams(nextPair))).body;
+   expect((await api(other,tenant,intent+'/leader','POST',{...release,...nextPair,grantId:randomUUID(),priorId:reissue.priorId,sourceDigest:reissue.source.sourceDigest})).status).toBe(200);
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toHaveLength(1);
+   const leave=(await api(volunteer,tenant,groups+'/self-roster-release/'+approvalId)).body.basis;
+   expect((await api(volunteer,tenant,groups+'/self-roster-release','POST',{...leave,requestId:randomUUID(),reason:'member-request',confirmed:true})).status).toBe(200);
+   expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toEqual([]);
+   expect((await pg.query('SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type=\'industry_v1:church_group_attendance\'',[tenant])).rows[0].n).toBe(0);
+   expect(JSON.stringify((await api(page,tenant,operations)).body)).not.toContain('private_church_group_meeting_intent');
+   expect((await pg.query('SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type=$2',[tenant,kind])).rows[0].n).toBe(2);
+  }
  }finally{
   try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
   finally{if(connected)await pg.end();await phone.close();await neighborCtx.close();}
