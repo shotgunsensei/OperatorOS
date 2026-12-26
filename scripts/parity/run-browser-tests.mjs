@@ -270,6 +270,7 @@ try {
       'e2e/pet-migration-review-component.spec.ts',
       'e2e/pet-invoice-evidence-sources.spec.ts',
       'e2e/pet-class-readiness-lifetime.spec.ts',
+      'e2e/pet-owner-class-attendance.spec.ts',
       'e2e/permit-deadline-assignment-receipt.spec.ts',
       'e2e/property-period-evidence-desk.spec.ts',
       'e2e/property-board-close-bundle.spec.ts',
