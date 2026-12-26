@@ -362,6 +362,37 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   expect(released.status).toBe(200);
   expect((await read()).body.grants[0].preview.display[0].label).toBe('Current lighting schedule');
   expect((await read()).body.grants[0].changeRequests).toEqual([]);
+  // PW-14: the existing schedule grant does not authorize defect reporting.
+  // Use the same exact-host identities and database to avoid another login budget.
+  if(process.env.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED==='1'){
+   const defectPath='/api/modules/'+slug+'/homeowner-defects',managerPath=base+'/homeowner-defect-intake';
+   expect((await sameOrigin(customer,tenant,defectPath)).body.grants).toEqual([]);
+   await page.goto(app+workspace);await page.getByRole('combobox',{name:/^Current project/}).selectOption(job.id);
+   await page.getByRole('button',{name:'Warranty callbacks',exact:true}).click();
+   const defectDesk=page.getByRole('region',{name:'Private homeowner defect intake'});
+   await expect(defectDesk).toBeVisible();await defectDesk.getByLabel('Verified homeowner account ID').fill(homeowner.id);
+   await defectDesk.getByRole('button',{name:'Review recipient'}).click();await expect(defectDesk.getByText(/Verified account:/)).toBeVisible();
+   await defectDesk.getByLabel('Homeowner-safe job label').fill('Kitchen fittings');await defectDesk.getByRole('checkbox').check();
+   await defectDesk.getByRole('button',{name:'Release defect intake'}).click();await expect(defectDesk.getByRole('status')).toHaveText('Exact action recorded and verified.');
+   await customer.goto(app+ownerPath);const privateDesk=customer.getByRole('region',{name:'My defect reports'});await expect(privateDesk).toBeVisible();
+   await expect(privateDesk.getByText('Kitchen fittings',{exact:true})).toBeVisible();expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+   await privateDesk.getByLabel('Describe the defect').fill('Cabinet hinge loose');await privateDesk.getByRole('checkbox').check();
+   let writes=0;
+   await customer.route(app+defectPath,async rt=>{if(rt.request().method()!=='POST')return rt.fallback();writes++;const res=await rt.fetch({url:webUrl+defectPath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(res.status()).toBe(200);await rt.abort('failed');},{times:1});
+   await privateDesk.getByRole('button',{name:'Submit defect report'}).click();await expect(privateDesk.getByRole('status')).toContainText('Exact report recorded');expect(writes).toBe(1);
+   expect((await sameOrigin(neighbor,tenant,defectPath)).body.grants).toEqual([]);
+   await defectDesk.getByRole('button',{name:'Review recipient'}).click();await expect(defectDesk.getByText('Cabinet hinge loose',{exact:true})).toBeVisible();
+   await defectDesk.getByRole('button',{name:'Refer for internal callback'}).click();await expect(defectDesk.getByText('Referred for callback review',{exact:true})).toBeVisible();
+   const before=await pg.query("SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:warranty'",[tenant]);expect(before.rows).toEqual([]);
+   await defectDesk.getByLabel('Callback title').fill('Review kitchen hinge');await defectDesk.getByLabel('Reviewed contact').fill('Private verified callback contact');await defectDesk.getByLabel('Internal callback note').fill('Private staff-facing callback note');await defectDesk.getByLabel('Follow-up date').fill(day(1));await defectDesk.getByRole('checkbox').check();
+   let callbacks=0;await page.route(app+managerPath,async rt=>{if(rt.request().method()!=='POST')return rt.fallback();callbacks++;const res=await rt.fetch({url:webUrl+managerPath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(res.status()).toBe(200);await rt.abort('failed');},{times:1});
+   await defectDesk.getByRole('button',{name:'Create native callback'}).click();await expect(defectDesk.getByRole('status')).toHaveText('Exact action recorded and verified.');expect(callbacks).toBe(1);
+   const native=await pg.query("SELECT id,status,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:warranty'",[tenant]);expect(native.rows).toHaveLength(1);expect(native.rows[0]).toMatchObject({status:'reported',data:{projectId:job.id}});
+   await privateDesk.getByRole('button',{name:'Reload my defect reports'}).click();await expect(privateDesk.getByText('Internal callback recorded',{exact:true})).toBeVisible();
+   const projection=JSON.stringify((await sameOrigin(customer,tenant,defectPath)).body);for(const secret of [native.rows[0].id,job.id,'Private staff-facing callback note','Private verified callback contact','reportDigest','callbackId','commandDigest'])expect(projection).not.toContain(secret);
+   await defectDesk.getByRole('button',{name:'Revoke defect intake'}).click();await expect(defectDesk.getByRole('status')).toHaveText('Exact action recorded and verified.');
+   await privateDesk.getByRole('button',{name:'Reload my defect reports'}).click();await expect(privateDesk).toHaveCount(0);expect((await sameOrigin(customer,tenant,defectPath)).body.grants).toEqual([]);
+  }
   // Deleting/rejoining the same viewer must not inherit prior authorization.
   await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,homeowner.id]);
   await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,homeowner.id]);

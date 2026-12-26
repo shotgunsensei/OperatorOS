@@ -5,6 +5,7 @@ import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {HomeownerDefectPortal} from './HomeownerDefectIntake';
 import {estimateDollarsToCents} from './field-service-reports';
 
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -351,6 +352,7 @@ export default function HomeownerSchedulePortal(){
    <p>Authorization expires: {g.expiresAt}</p><section aria-label="Request a change" style={{display:'grid',gap:10}}><h3>Request review</h3>
     <p>Ask the contractor to review one planned date or selection. Submitting never changes your schedule, prices or contract.</p>
     {g.changeOptions.map(o=><RequestItem key={o.itemDigest} grant={g} option={o} busy={busy} submit={v=>void reload(v)}/>)}</section></article>)}
+  <HomeownerDefectPortal tenantId={tenant} activeRole={activeRole}/>
   <Link href="/app">Return to OperatorOS</Link>
  </main>;
 }

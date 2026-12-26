@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {getHomeownerStageDocumentCandidates} from '../lib/industry/construction-closeout-store.js';
+import {constructionContract} from '../lib/industry/construction.js';
 import {constructionChangeOrder,checkConstructionChangeOrderBaseline} from '../lib/industry/construction-change-order.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,resolveTenantContext,type TenantContext} from '../lib/tenant-auth.js';
 import {authenticate} from '../lib/auth.js';
@@ -550,4 +551,179 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
   }catch(e){return failure(r,reply,e);}
  });
 
+}
+
+// PW-14 is a separate purpose-bound pilot. A schedule grant never grants defect intake.
+const defectGrantType='industry_v1:private_homeowner_defect_grant';
+const defectType='industry_v1:private_homeowner_defect_report';
+const defectReviewType='industry_v1:private_homeowner_defect_review';
+const defectHandoffType='industry_v1:private_homeowner_defect_handoff';
+const defectManagerPath='/v1/modules/'+slug+'/projects/:projectId/homeowner-defect-intake';
+const defectOwnerPath='/v1/modules/'+slug+'/homeowner-defects';
+const defectText=z.string().trim().min(3).max(550);
+const defectGrantSchema=z.object({projectId:uuid,projectVersion:version,recipientId:uuid,membershipId:uuid,accessId:uuid,label,
+ commandId:uuid,generation:version,priorGrantId:uuid.nullable(),issuedAt:instant,expiresAt:instant,revokedAt:instant.optional(),revokedBy:uuid.optional()}).strict();
+const defectRelease=z.object({action:z.literal('release'),recipientId:uuid,membershipId:uuid,accessId:uuid,expectedProjectVersion:version,
+ label,commandId:uuid,priorGrantId:uuid.nullable(),confirmed:z.literal(true)}).strict();
+const defectRevoke=z.object({action:z.literal('revoke'),grantId:uuid,recipientId:uuid,expectedVersion:version,confirmed:z.literal(true)}).strict();
+const defectInput=z.object({grantId:uuid,commandId:uuid,summary:defectText,confirmed:z.literal(true)}).strict();
+const defectReportSchema=defectInput.omit({confirmed:true}).extend({projectId:uuid,recipientId:uuid,submittedAt:instant}).strict();
+const defectTriage=z.object({action:z.literal('triage'),grantId:uuid,recipientId:uuid,reportId:uuid,reportDigest:digest,commandId:uuid,
+ disposition:z.enum(['refer_for_callback','not_proceeding']),confirmed:z.literal(true)}).strict();
+const defectCallback=z.object({action:z.literal('callback'),grantId:uuid,recipientId:uuid,reportId:uuid,reportDigest:digest,reviewId:uuid,commandId:uuid,
+ title:z.string().trim().min(2).max(160),contact:z.string().trim().min(1).max(120),note:defectText,due:z.string().refine(day),confirmed:z.literal(true)}).strict();
+const defectManagerCommand=z.discriminatedUnion('action',[defectRelease,defectRevoke,defectTriage,defectCallback]);
+const defectReviewSchema=defectTriage.omit({action:true,confirmed:true}).extend({projectId:uuid,recordedAt:instant}).strict();
+const defectHandoffSchema=defectCallback.omit({action:true,confirmed:true,title:true,contact:true,note:true,due:true}).extend({projectId:uuid,
+ callbackId:uuid,callbackFingerprint:digest,commandSalt:digest,commandDigest:digest,recordedAt:instant}).strict();
+type DefectGrant=z.infer<typeof defectGrantSchema>;
+function defectGrant(row:Row):DefectGrant{
+ const g=defectGrantSchema.parse(row.data);
+ if(row.deletedAt||row.version!==(row.status==='active'?1:2)||!['active','revoked'].includes(row.status)||
+  Date.parse(g.expiresAt)-Date.parse(g.issuedAt)!==duration||
+  (row.status==='revoked'?(!g.revokedAt||!g.revokedBy||g.revokedAt<g.issuedAt):!!g.revokedAt||!!g.revokedBy))throw releaseChanged();
+ return g;
+}
+async function defectHistory(tx:Tx,s:Scope){
+ const rows=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,defectGrantType),
+  sql`${items.data}->>'projectId'=${s.projectId}`)).limit(51);
+ if(rows.length>50)throw releaseChanged();
+ const all=rows.map(row=>({row,g:defectGrant(row)})).sort((a,b)=>a.g.generation-b.g.generation);
+ if(new Set(all.map(x=>x.g.commandId)).size!==all.length||all.some((x,i)=>x.g.generation!==i+1||x.g.priorGrantId!==(i?all[i-1].row.id:null)||(i>0&&x.g.issuedAt<all[i-1].g.expiresAt&&
+   (all[i-1].row.status!=='revoked'||x.g.issuedAt<all[i-1].g.revokedAt!))))throw releaseChanged();
+ return all.at(-1)??null;
+}
+async function activeDefect(tx:Tx,s:Scope,grantId:string,recipientId:string){
+ const current=await defectHistory(tx,s),at=await clock(tx);
+ if(!current||current.row.id!==grantId||current.row.status!=='active'||current.g.recipientId!==recipientId||
+  Date.parse(current.g.expiresAt)<=at)throw unavailable();
+ const who=await exactRecipient(tx,s.tenantId,recipientId),project=await job(tx,s);
+ if(who.membershipId!==current.g.membershipId||who.accessId!==current.g.accessId||project.version!==current.g.projectVersion)throw unavailable();
+ return {...current,at};
+}
+async function defectReports(tx:Tx,s:Scope,grantRow:Row,g:DefectGrant,manager=false){
+ const rows=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,defectType),
+  sql`${items.data}->>'grantId'=${grantRow.id}`)).limit(13);
+ if(rows.length>12)throw releaseChanged();
+ const result=[];
+ for(const row of rows){
+  const d=defectReportSchema.parse(row.data),reportDigest=hash([row.id,d]);
+  if(row.deletedAt||row.version!==1||row.status!=='submitted'||row.createdByUserId!==g.recipientId||d.grantId!==grantRow.id||
+   d.projectId!==s.projectId||d.recipientId!==g.recipientId||d.submittedAt<g.issuedAt||d.submittedAt>=g.expiresAt)throw releaseChanged();
+  const find=async(type:string)=>{
+   const found=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,type),
+     sql`${items.data}->>'reportId'=${row.id}`)).limit(2);
+   if(found.length>1)throw releaseChanged();return found[0];
+  };
+  const review=await find(defectReviewType),r=review?defectReviewSchema.parse(review.data):null;
+  const handoff=await find(defectHandoffType),h=handoff?defectHandoffSchema.parse(handoff.data):null;
+  const exact=(x:Row,v:{grantId:string;projectId:string;recipientId:string;reportId:string;reportDigest:string;recordedAt:string})=>
+   !x.deletedAt&&x.version===1&&x.status==='recorded'&&x.createdByUserId!==g.recipientId&&v.grantId===grantRow.id&&v.projectId===s.projectId&&
+   v.recipientId===g.recipientId&&v.reportId===row.id&&v.reportDigest===reportDigest&&v.recordedAt>=d.submittedAt&&v.recordedAt<g.expiresAt;
+  if(review&&r&&!exact(review,r))throw releaseChanged();
+  let current=false;
+  if(handoff&&h){
+   if(!exact(handoff,h)||!review||!r||r.disposition!=='refer_for_callback'||h.reviewId!==review.id||h.recordedAt<r.recordedAt)throw releaseChanged();
+   const [native]=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),
+    eq(items.itemType,'industry_v1:warranty'),eq(items.id,h.callbackId))).limit(1);
+   if(!native||native.createdByUserId!==handoff.createdByUserId||native.data.projectId!==s.projectId)throw releaseChanged();
+   current=!native.deletedAt&&native.version===1&&native.status==='reported'&&nativeFingerprint(native)===h.callbackFingerprint;
+  }
+  result.push({id:row.id,commandId:d.commandId,summary:d.summary,submittedAt:d.submittedAt,
+   status:h?(current?'callback_recorded':'historical_callback'):(r?.disposition??'pending'),
+   ...(manager?{reportDigest,review:r&&review?{id:review.id,disposition:r.disposition,
+    ...(review.createdByUserId===s.actorId?{commandId:r.commandId}:{})}:null,
+    handoff:h&&handoff?{callbackId:h.callbackId,...(handoff.createdByUserId===s.actorId?{commandId:h.commandId,commandSalt:h.commandSalt,commandDigest:h.commandDigest}:{})}:null}:{})});
+ }
+ if(new Set(result.map(x=>x.commandId)).size!==result.length)throw releaseChanged();
+ return result.sort((a,b)=>a.submittedAt.localeCompare(b.submittedAt)||a.id.localeCompare(b.id));
+}
+export function registerConstructionHomeownerDefects(app:FastifyInstance,manager:(r:unknown)=>boolean){
+ const enabled=process.env.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED==='1'&&uuid.safeParse(pilot).success;
+ const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+ const fail=(reply:FastifyReply,e:unknown)=>reply.code(e instanceof StageError?e.status:e instanceof z.ZodError?400:503)
+  .send({error:'The exact homeowner defect intake could not be verified. Reload and review before continuing.'});
+ const scopeFor=(r:FastifyRequest,requirePilot=true)=>{if(!manager(r))throw unavailable();return {...actor(r,true,requirePilot),...path.parse(r.params)};};
+ app.get(defectManagerPath+'/availability',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+  try{const s=scopeFor(r,false);empty.parse(r.query);return {enabled:enabled&&s.tenantId===pilot,tenantId:s.tenantId,projectId:s.projectId};}catch(e){return fail(reply,e);}
+ });
+ if(!enabled)return;
+ app.get(defectManagerPath,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+  try{const s=scopeFor(r),q=recipientQuery.parse(r.query);return await db.transaction(async tx=>{
+   await lock(tx,s);await exactManager(tx,s);const project=await job(tx,s),prior=await defectHistory(tx,s),at=await clock(tx);
+   if(prior?.row.status==='active'&&Date.parse(prior.g.expiresAt)>at&&prior.g.recipientId!==q.recipientId)throw releaseChanged();
+   const grant=prior?.g.recipientId===q.recipientId?{id:prior.row.id,version:prior.row.version,label:prior.g.label,expiresAt:prior.g.expiresAt,
+    commandId:prior.row.createdByUserId===s.actorId?prior.g.commandId:null,revokedByMe:prior.g.revokedBy===s.actorId}:null;
+   const basic={tenantId:s.tenantId,projectId:s.projectId,projectVersion:project.version,recipientId:q.recipientId,grant,priorGrantId:prior?.row.id??null};
+   const active=prior?.row.status==='active'&&Date.parse(prior.g.expiresAt)>at;
+   if(active&&prior&&grant){
+    try{await activeDefect(tx,s,prior.row.id,q.recipientId);return {...basic,state:'released',reports:await defectReports(tx,s,prior.row,prior.g,true)};}
+    catch(e){if(e instanceof StageError)return {...basic,state:'stale',reports:[]};throw e;}
+   }
+   try{return {...basic,state:'available',recipient:await exactRecipient(tx,s.tenantId,q.recipientId),reports:[]};}
+   catch(e){if(grant&&e instanceof StageError)return {...basic,state:'stale',reports:[]};throw e;}
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(defectManagerPath,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+  try{const s=scopeFor(r),i=defectManagerCommand.parse(r.body);empty.parse(r.query);return await db.transaction(async tx=>{
+   await lock(tx,s);await exactManager(tx,s);const project=await job(tx,s),prior=await defectHistory(tx,s),at=await clock(tx);
+   if(i.action==='revoke'){
+    if(!prior||prior.row.id!==i.grantId||prior.g.recipientId!==i.recipientId||prior.row.status!=='active'||prior.row.version!==i.expectedVersion)throw releaseChanged();
+    await tx.update(items).set({status:'revoked',version:2,updatedAt:new Date(at),data:{...prior.row.data,revokedAt:new Date(at).toISOString(),revokedBy:s.actorId}}).where(eq(items.id,prior.row.id));
+    return {state:'revoked'};
+   }
+   if(i.action==='release'){
+    const who=await exactRecipient(tx,s.tenantId,i.recipientId);
+    if(i.recipientId===s.actorId||who.membershipId!==i.membershipId||who.accessId!==i.accessId||project.version!==i.expectedProjectVersion||
+     (prior?.row.id??null)!==i.priorGrantId||prior?.row.status==='active'&&Date.parse(prior.g.expiresAt)>at)throw releaseChanged();
+    const [count]=await tx.select({n:sql<number>`count(*)::int`,duplicates:sql<number>`count(*) filter(where ${items.data}->>'commandId'=${i.commandId})::int`}).from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),
+     eq(items.itemType,defectGrantType),sql`${items.data}->>'projectId'=${s.projectId}`));if(count.n>=50||count.duplicates)throw releaseChanged();
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectGrantType,title:'Private homeowner defect authorization',status:'active',createdByUserId:s.actorId,
+     data:{projectId:s.projectId,projectVersion:project.version,recipientId:i.recipientId,membershipId:i.membershipId,accessId:i.accessId,label:i.label,commandId:i.commandId,
+      generation:(prior?.g.generation??0)+1,priorGrantId:i.priorGrantId,issuedAt:new Date(at).toISOString(),expiresAt:new Date(at+duration).toISOString()}}).returning({id:items.id});return {grantId:saved.id,state:'released'};
+   }
+   const {row,g}=await activeDefect(tx,s,i.grantId,i.recipientId);
+   const report=(await defectReports(tx,s,row,g,true)).find(x=>x.id===i.reportId);
+   if(!report||report.reportDigest!==i.reportDigest||report.handoff)throw releaseChanged();
+   const common={grantId:i.grantId,recipientId:i.recipientId,projectId:s.projectId,reportId:i.reportId,reportDigest:i.reportDigest,commandId:i.commandId,recordedAt:new Date(at).toISOString()};
+   if(i.action==='triage'){
+    if(report.review)throw releaseChanged();
+    await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectReviewType,title:'Private homeowner defect triage',status:'recorded',createdByUserId:s.actorId,
+     data:{...common,disposition:i.disposition}});return {state:i.disposition};
+   }
+   if(report.review?.id!==i.reviewId||report.review.disposition!=='refer_for_callback')throw releaseChanged();
+   const contract=constructionContract.warranty,data=contract.parse({projectId:s.projectId,reported:report.submittedAt.slice(0,10),due:i.due,contact:i.contact,note:i.note,resolution:''});
+   try{contract.validateState({status:contract.initial,data});}catch{throw releaseChanged();}
+   const [native]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:warranty',title:i.title,status:contract.initial,createdByUserId:s.actorId,data}).returning();
+   const commandSalt=randomBytes(32).toString('hex'),commandDigest=hash([commandSalt,i]);
+   await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:defectHandoffType,title:'Private homeowner defect callback handoff',status:'recorded',createdByUserId:s.actorId,
+    data:{...common,reviewId:i.reviewId,callbackId:native.id,callbackFingerprint:nativeFingerprint(native),commandSalt,commandDigest}});
+   await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:native.itemType,entityId:native.id,
+    action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:native.status}});
+   return {state:'callback_recorded',callbackId:native.id};
+  });}catch(e){return fail(reply,e);}
+ });
+ for(const method of ['GET','POST'] as const)app.route({method,url:defectOwnerPath,onRequest:noStore,preHandler:[authenticate],...(method==='POST'?{bodyLimit:2048}:{}),handler:async(r,reply)=>{
+  try{empty.parse(r.query);const a=await viewerScope(r),i=method==='POST'?defectInput.parse(r.body):null;
+   return await db.transaction(async tx=>{
+    await lock(tx,{...a,projectId:''});await exactRecipient(tx,a.tenantId,a.actorId);
+    const rows=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,defectGrantType),
+     eq(items.status,'active'),isNull(items.deletedAt),sql`${items.data}->>'recipientId'=${a.actorId}`,i?eq(items.id,i.grantId):undefined)).limit(201);
+    if(rows.length>200)throw releaseChanged();
+    const grants=[];
+    for(const row of rows){
+     const scope={...a,projectId:defectGrant(row).projectId};
+     try{const {g,at}=await activeDefect(tx,scope,row.id,a.actorId),reports=await defectReports(tx,scope,row,g);
+      if(i){
+       if(row.id!==i.grantId||reports.length>=12||reports.some(x=>x.commandId===i.commandId))throw releaseChanged();
+       const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:defectType,title:'Private homeowner defect report',status:'submitted',createdByUserId:a.actorId,
+        data:{grantId:i.grantId,commandId:i.commandId,summary:i.summary,projectId:scope.projectId,recipientId:a.actorId,submittedAt:new Date(at).toISOString()}}).returning({id:items.id});return {state:'recorded',reportId:saved.id};
+      }
+      grants.push({grantId:row.id,label:g.label,expiresAt:g.expiresAt,reports});
+     }catch(e){if(i||!(e instanceof StageError))throw e;}
+    }
+    if(i)throw unavailable();return {tenantId:a.tenantId,recipientId:a.actorId,grants};
+   });
+  }catch(e){return fail(reply,e);}
+ }});
 }

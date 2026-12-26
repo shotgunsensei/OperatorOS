@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import {randomUUID,createHash} from 'node:crypto';
+import test from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import {db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems as items,tenantModules,tenantUsers,tenantUserModuleAccess} from '../src/schema.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+
+test('PW-14 signed defect release, exact private report and reviewed native callback',async()=>{
+ await ensureSchemaReady();
+ const fastify=(await import('fastify')).default,cookie=(await import('@fastify/cookie')).default,{signToken}=await import('../src/lib/auth.js');
+ const app=fastify(),actors:Awaited<ReturnType<typeof createTestUser>>[]=[],slug='permit-warranty';
+ const base='/v1/modules/'+slug,ownerPath='/homeowner-defects';
+ let module:Awaited<ReturnType<typeof createTestModule>>|undefined;
+ try{
+  for(let i=0;i<4;i++)actors.push(await createTestUser());
+  const [manager,viewer,neighbor,foreign]=actors,tenant=manager.currentTenantId;
+  process.env.OPERATOROS_PW_HOMEOWNER_PORTAL_PILOT_TENANT_ID=tenant;process.env.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED='1';
+  process.env.OPERATOROS_PW_HOMEOWNER_PORTAL_ENABLED='1';
+  module=await createTestModule(slug);
+  await db.insert(tenantModules).values([manager,foreign].map(u=>({tenantId:u.currentTenantId,moduleId:module!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true})));
+  await db.insert(tenantUsers).values([viewer,neighbor].map(u=>({tenantId:tenant,userId:u.id,role:'viewer' as const})));
+  await db.insert(tenantUserModuleAccess).values([viewer,neighbor].map(u=>({tenantId:tenant,userId:u.id,moduleId:module!.id,accessLevel:'none' as const})));
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');await app.register(cookie);await registerIndustryOperationsRoutes(app);await app.ready();
+  const request=(u:typeof manager,method:'GET'|'POST'|'PATCH',url:string,payload?:object,org=tenant)=>app.inject({method,url:base+url,payload,headers:{authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),'x-tenant-id':org}});
+  const ok=async(p:ReturnType<typeof request>,code=200)=>{const r=await p;assert.equal(r.statusCode,code,r.body);return r.json();};
+  const date=new Date().toISOString().slice(0,10),project=await ok(request(manager,'POST','/industry-operations',{kind:'project',title:'PRIVATE JOB',data:{site:'PRIVATE STREET',owner:'PRIVATE OWNER',targetDate:date}}),201);
+  const second=await ok(request(manager,'POST','/industry-operations',{kind:'project',title:'Neighbor job',data:{site:'PRIVATE NEIGHBOR',owner:'Other',targetDate:date}}),201);
+  const route='/projects/'+project.id+'/homeowner-defect-intake',otherRoute='/projects/'+second.id+'/homeowner-defect-intake',review=()=>request(manager,'GET',route+'?recipientId='+viewer.id);
+  assert.deepEqual((await ok(request(viewer,'GET',ownerPath))).grants,[]);
+  const v=await ok(review());assert.equal(v.state,'available');
+  const release={action:'release',recipientId:viewer.id,membershipId:v.recipient.membershipId,accessId:v.recipient.accessId,expectedProjectVersion:project.version,label:'Kitchen repair',commandId:randomUUID(),priorGrantId:null,confirmed:true};
+  assert.equal((await request(manager,'POST',route,{...release,accessId:randomUUID()})).statusCode,409);
+  assert.ok([403,404].includes((await request(viewer,'POST',route,release)).statusCode));
+  assert.ok([403,404].includes((await request(foreign,'POST',route,release,foreign.currentTenantId)).statusCode));
+  await ok(request(manager,'POST',route,release));const current=await ok(review());assert.equal(current.grant.commandId,release.commandId);
+  assert.equal((await request(manager,'POST',route,release)).statusCode,409);
+  const grants=(await ok(request(viewer,'GET',ownerPath))).grants;assert.equal(grants.length,1);assert.equal(grants[0].label,'Kitchen repair');
+  assert.deepEqual((await ok(request(viewer,'GET','/homeowner-schedules'))).grants,[]);
+  const input={grantId:grants[0].grantId,commandId:randomUUID(),summary:'Loose cabinet door',confirmed:true};
+  assert.equal((await request(neighbor,'POST',ownerPath,input)).statusCode,404);
+  await ok(request(viewer,'POST',ownerPath,input));assert.equal((await request(viewer,'POST',ownerPath,input)).statusCode,409);
+  const ownerRead=await request(viewer,'GET',ownerPath);assert.equal(ownerRead.headers['cache-control'],'private, no-store');const submitted=ownerRead.json().grants[0].reports[0];assert.deepEqual(Object.keys(submitted).sort(),['commandId','id','status','submittedAt','summary']);assert.equal(submitted.commandId,input.commandId);
+  const nativeCount=async()=> (await db.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.itemType,'industry_v1:warranty'))));assert.equal((await nativeCount()).length,0);
+  const managerReport=(await ok(review())).reports[0];const triage={action:'triage',grantId:input.grantId,recipientId:viewer.id,reportId:submitted.id,reportDigest:managerReport.reportDigest,commandId:randomUUID(),disposition:'refer_for_callback',confirmed:true};
+  assert.equal((await request(manager,'POST',route,{...triage,reportDigest:'0'.repeat(64)})).statusCode,409);assert.equal((await request(manager,'POST',otherRoute,triage)).statusCode,404);
+  await ok(request(manager,'POST',route,triage));const reviewed=(await ok(review())).reports[0];assert.equal(reviewed.review.commandId,triage.commandId);assert.equal((await nativeCount()).length,0);
+  const callback={action:'callback',grantId:input.grantId,recipientId:viewer.id,reportId:submitted.id,reportDigest:managerReport.reportDigest,reviewId:reviewed.review.id,commandId:randomUUID(),title:'Reviewed callback',contact:'Reviewed private contact',note:'PRIVATE STAFF NOTE',due:date,confirmed:true};
+  assert.equal((await request(manager,'POST',route,{...callback,reviewId:randomUUID()})).statusCode,409);
+  assert.equal((await request(manager,'POST',route,{...callback,due:'2000-01-01'})).statusCode,409);
+  const races=await Promise.all([request(manager,'POST',route,callback),request(manager,'POST',route,{...callback,commandId:randomUUID(),note:'Different reviewed note'})]);assert.deepEqual(races.map(x=>x.statusCode).sort(),[200,409]);
+  const receipt=(await ok(review())).reports[0],native=await nativeCount();assert.equal(native.length,1);assert.equal(native[0].data.projectId,project.id);assert.equal(receipt.handoff.callbackId,native[0].id);
+  if(races[0].statusCode===200)assert.equal(receipt.handoff.commandDigest,createHash('sha256').update(JSON.stringify([receipt.handoff.commandSalt,callback])).digest('hex'));
+  assert.equal((await request(manager,'POST',route,callback)).statusCode,409);
+  const safe=await request(viewer,'GET',ownerPath);assert.equal(safe.json().grants[0].reports[0].status,'callback_recorded');assert.equal(safe.body.includes(native[0].id),false);assert.doesNotMatch(safe.body,/PRIVATE|Reviewed private contact|reportDigest|callbackId|commandDigest/);assert.deepEqual((await ok(request(neighbor,'GET',ownerPath))).grants,[]);
+  const generic=await ok(request(manager,'GET','/industry-operations'));assert.equal(generic.records.filter((r:{kind:string})=>r.kind==='warranty').length,1);assert.doesNotMatch(JSON.stringify(generic),/Loose cabinet door|private_homeowner_defect/);
+  await ok(request(manager,'POST',route,{action:'revoke',grantId:input.grantId,recipientId:viewer.id,expectedVersion:1,confirmed:true}));assert.deepEqual((await ok(request(viewer,'GET',ownerPath))).grants,[]);assert.equal((await request(viewer,'POST',ownerPath,input)).statusCode,404);
+  const renewed=await ok(review());assert.equal(renewed.grant.revokedByMe,true);await ok(request(manager,'POST',route,{...release,commandId:randomUUID(),priorGrantId:renewed.priorGrantId}));assert.equal((await ok(request(viewer,'GET',ownerPath))).grants[0].reports.length,0);
+  const expiring=await ok(request(manager,'POST',otherRoute,{...release,commandId:randomUUID(),label:'Second job',expectedProjectVersion:second.version}));
+  const [expiredGrant]=await db.select().from(items).where(eq(items.id,expiring.grantId));
+  const now=Date.now();await db.update(items).set({data:{...expiredGrant.data,issuedAt:new Date(now-8*86400000).toISOString(),expiresAt:new Date(now-86400000).toISOString()}}).where(eq(items.id,expiring.grantId));
+  assert.equal((await ok(request(viewer,'GET',ownerPath))).grants.some((g:{grantId:string})=>g.grantId===expiring.grantId),false);
+  assert.equal((await request(viewer,'POST',ownerPath,{...input,grantId:expiring.grantId,commandId:randomUUID()})).statusCode,404);
+  const off=fastify();delete process.env.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED;await off.register(cookie);await registerIndustryOperationsRoutes(off);await off.ready();
+  assert.equal(off.hasRoute({method:'GET',url:base+ownerPath}),false);await off.close();
+  await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,viewer.id)));
+  assert.ok([403,404].includes((await request(viewer,'GET',ownerPath)).statusCode));
+ }finally{
+  await app.close();const ids=actors.map(u=>u.currentTenantId);if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(items).where(inArray(items.tenantId,ids));await db.delete(tenantUserModuleAccess).where(inArray(tenantUserModuleAccess.tenantId,ids));await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));}
+  for(const user of [...actors].reverse())await cleanupUser(user.id);if(module)await cleanupModule(module.id);
+ }
+});
