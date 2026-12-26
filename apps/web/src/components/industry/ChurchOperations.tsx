@@ -451,7 +451,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
           }}>Use as starting point</button>}
           <ChurchReadiness service={selected} records={records} canWrite={canWrite} canManage={canManage}
-            disabled={disabled||!!error} create={create} update={update} run={handle}
+            disabled={disabled||!!error} create={create} update={update} run={handle} reload={reload}
             target={canManage&&blockerJump?.tenantId===tenantId&&blockerJump.serviceId===selected.id?blockerJump:null}/>
           {canWrite&&canManage&&<ChurchAdultAttendance key={selected.id} service={selected} records={records}
             disabled={disabled||!!error} create={create} run={handle}/>}
