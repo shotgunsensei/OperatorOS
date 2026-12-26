@@ -303,6 +303,7 @@ try {
       'e2e/consignment-pickup-tag.spec.ts',
       'e2e/consignment-drawer-recount.spec.ts',
       'e2e/consignment-drawer-denominations.spec.ts',
+      'e2e/consignment-period-journal-component.spec.ts',
       'e2e/consignment-cycle-count-bin-phone.spec.ts',
       'e2e/consignment-markdown-batch.spec.ts',
       'e2e/consignment-store-credit.spec.ts',
