@@ -572,7 +572,12 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
           .getByRole('link', { name: 'Manage my FieldNodes', exact: true }).click();
         const response = await managementResponse;
         expect(response.status()).toBe(503);
-        expect(await response.json()).toMatchObject({ code: 'FIELDNODE_GATEWAY_UNCONFIGURED' });
+        expect(response.headers()['content-type']).toMatch(/^text\/html/u);
+        const recovery=modulePage.getByTestId('fieldnode-management-recovery');
+        await expect(recovery).toHaveAttribute('data-error-code','FIELDNODE_GATEWAY_UNCONFIGURED');
+        await expect(recovery.getByRole('heading',{name:'Remote management is not connected yet'})).toBeVisible();
+        const json=await modulePage.evaluate(async()=>{const result=await fetch('/manage',{headers:{Accept:'application/json'},cache:'no-store'});return {status:result.status,body:await result.json()};});
+        expect(json).toMatchObject({status:503,body:{code:'FIELDNODE_GATEWAY_UNCONFIGURED',sign_in_required:true}});
       }
       await modulePage.waitForLoadState('networkidle', { timeout: 10_000 });
       collection.stop();

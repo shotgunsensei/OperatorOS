@@ -480,3 +480,52 @@ test('nonproduction module-prefixed API maps to the same central gateway, never 
   }));
   assert.equal(new URL(result.headers.get('x-middleware-rewrite')!).pathname, '/api/modules/fieldnode/manage/api/auth/operatoros/consume');
 });
+
+test('public authenticated HTML gateway failure provides honest next steps without changing JSON contract', async t => {
+  const f=await fixture(t,{configured:false});
+  const management='/v1/modules/fieldnode/manage';
+  const headers={host:'fieldnode.operatoros.net',cookie:cookie,accept:'text/html,application/xhtml+xml,*/*;q=0.8'};
+  const unavailable=await f.app.inject({method:'GET',url:management,headers});
+  assert.equal(unavailable.statusCode,503);
+  assert.match(String(unavailable.headers['content-type']),/^text\/html/);
+  assert.match(unavailable.body,/Remote management is not connected yet/);
+  assert.match(unavailable.body,/FIELDNODE_GATEWAY_UNCONFIGURED/);
+  assert.match(unavailable.body,/local console/);
+  assert.match(unavailable.body,/https:\/\/app\.operatoros\.net\//);
+  assert.doesNotMatch(unavailable.body,/reauth=1|<script|example\.invalid|synthetic-current-module-session/);
+  assert.equal(unavailable.headers['cache-control'],'no-store');
+  assert.equal(unavailable.headers['set-cookie'],undefined);
+  assert.equal(unavailable.headers.location,undefined);
+  const api=await f.app.inject({method:'GET',url:management,headers:{...headers,accept:'application/json'}});
+  assert.equal(api.statusCode,503);assert.deepEqual(api.json(),{error:'FieldNode management request could not be completed',code:'FIELDNODE_GATEWAY_UNCONFIGURED',sign_in_required:true});
+  const sibling=await f.app.inject({method:'GET',url:management,headers:{...headers,host:'app.operatoros.net'}});
+  assert.equal(sibling.statusCode,503);assert.equal(sibling.json().code,'FIELDNODE_GATEWAY_UNCONFIGURED');
+  const asset=await f.app.inject({method:'GET',url:management+'/assets/index-BWuDwhpj.js',headers});
+  assert.equal(asset.statusCode,503);assert.equal(asset.json().code,'FIELDNODE_GATEWAY_UNCONFIGURED');
+  assert.equal(f.calls.length,0);
+});
+
+test('browser management recovery distinguishes rejected session, denied access, outage and healthy document; non-document contracts remain unchanged',async t=>{
+  const management='/v1/modules/fieldnode/manage';
+  const headers={host:'fieldnode.operatoros.net',cookie:cookie,accept:'text/html,application/xhtml+xml,*/*;q=0.8'};
+  for(const [options,status,code,title] of [
+    [{identityResponse:response({private_trace:'hidden'},401)},401,'FIELDNODE_IDENTITY_REJECTED','Your FieldNode session needs attention'],
+    [{identityResponse:response({private_trace:'hidden'},403)},403,'FIELDNODE_IDENTITY_REJECTED','Management access is unavailable'],
+    [{identityResponse:response({private_trace:'hidden'},503)},503,'FIELDNODE_IDENTITY_REJECTED','FieldNode management is temporarily unavailable'],
+    [{upstreamResponse:response({private_trace:'hidden',sign_in_required:true},503)},502,'FIELDNODE_UPSTREAM_INVALID','FieldNode management is temporarily unavailable'],
+  ] as const){
+    const f=await fixture(t,options),result=await f.app.inject({method:'GET',url:management,headers});
+    assert.equal(result.statusCode,status);assert.match(result.body,new RegExp(title));assert.match(result.body,new RegExp(code));
+    assert.equal(result.body.includes('reauth=1'),status===401);assert.doesNotMatch(result.body,/private_trace|<script|hidden|example\.invalid/);
+    assert.equal(result.headers['set-cookie'],undefined);assert.equal(result.headers.location,undefined);assert.equal(result.headers['referrer-policy'],'no-referrer');
+    assert.match(String(result.headers['content-security-policy']),/default-src 'none'/);
+  }
+  const f=await fixture(t,{configured:false,trustProxy:true});
+  for(const accept of ['application/json','text/html;q=0,application/json','*/*']){
+    const result=await f.app.inject({method:'GET',url:management,headers:{...headers,accept}});assert.equal(result.json().sign_in_required,true);
+  }
+  const badHost=await f.app.inject({method:'GET',url:management,headers:{...headers,'x-forwarded-host':'attacker.invalid'}});assert.equal(badHost.json().code,'FIELDNODE_GATEWAY_UNCONFIGURED');
+  const head=await f.app.inject({method:'HEAD',url:management,headers});assert.equal(head.statusCode,503);assert.equal(head.body,'');assert.match(String(head.headers['content-type']),/^text\/html/);
+  const healthy=await fixture(t,{upstreamResponse:{statusCode:200,contentType:'text/html; charset=utf-8',body:'<!doctype html><h1>Exact synthetic consumer</h1>',setCookies:[]}});
+  const actual=await healthy.app.inject({method:'GET',url:management,headers});assert.equal(actual.statusCode,200);assert.equal(actual.body,'<!doctype html><h1>Exact synthetic consumer</h1>');
+});
