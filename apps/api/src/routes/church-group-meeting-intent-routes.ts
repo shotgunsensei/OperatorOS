@@ -105,11 +105,11 @@ const fail=(r:FastifyRequest,reply:FastifyReply,e:unknown)=>{
 export function registerChurchGroupMeetingIntent(app:FastifyInstance){
  if(process.env.OPERATOROS_CH_GROUP_MEETING_INTENT_ENABLED!=='1'||!id.safeParse(process.env.OPERATOROS_CH_GROUP_MEETING_INTENT_PILOT_TENANT_ID).success)return;
  const opts={onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');},preHandler:[requireTenantMember,async(r:FastifyRequest,reply:FastifyReply)=>{try{const s=actor(r);if(!await tenantHasModuleEntitlement(s.tenant,slug))throw missing();}catch(e){return fail(r,reply,e);}}],bodyLimit:4096};
- app.get(base+'/leader/availability',opts,async(r,reply)=>{try{const s=actor(r),{groupId}=z.object({groupId:id}).strict().parse(r.query);return await tx(s,async db=>{await leader(db,s,groupId);return {enabled:true};});}catch(e){return fail(r,reply,e);}});
+ app.get(base+'/leader/availability',opts,async(r,reply)=>{try{const s=actor(r),{groupId}=z.object({groupId:id}).strict().parse(r.query);return await tx(s,async db=>{await leader(db,s,groupId);return {enabled:true,tenantId:s.tenant,actorId:s.user,groupId};});}catch(e){return fail(r,reply,e);}});
  app.get(base+'/leader',opts,async(r,reply)=>{try{const s=actor(r),p=pair.parse(r.query);return await tx(s,async db=>{
   await leader(db,s,p.groupId);const proof=await source(db,s.tenant,p),old=await latest(db,s.tenant,p);
   const valid=!!old&&active(old.row,old.data)&&same(old.data,proof);
-  return {tenantId:s.tenant,...p,source:proof?{sourceDigest:proof.sourceDigest,window:proof.window,rosterName:proof.rosterName}:null,priorId:old?.row.id??null,
+  return {tenantId:s.tenant,actorId:s.user,...p,source:proof?{sourceDigest:proof.sourceDigest,window:proof.window,rosterName:proof.rosterName}:null,priorId:old?.row.id??null,
     canRelease:!!proof&&(!old||!active(old.row,old.data)),grant:old?{id:old.row.id,version:old.row.version,state:old.row.status==='revoked'?'revoked':valid?'current':'stale',
       exactByMe:old.row.created_by_user_id===s.user,revokedByMe:old.data.revokedBy===s.user,response:valid?old.data.responses.at(-1)??null:null}:null};
  });}catch(e){return fail(r,reply,e);}});
