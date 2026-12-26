@@ -90,7 +90,7 @@ export async function scheduleCrew(s:Scope,c:Appointment,replacing?:Replacement)
       throw blocked('This appointment changed. Reload before replacing it.');
     if(replacing?.expectedMilestoneVersion!==undefined&&Date.parse(c.startsAt)<Date.now())
       throw blocked('Choose a future successor visit.');
-    if(replacing?.expectedMilestoneVersion!==undefined){
+    {
       const [warranty]=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.itemType,'construction_warranty_service_v1'),
         sql`${items.status} in ('assigned','arrived','proof_submitted')`,sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
         sql`(${items.data}->>'startsAt') < ${c.endsAt} AND (${items.data}->>'endsAt') > ${c.startsAt}`)).limit(1);
@@ -209,6 +209,66 @@ export async function readCrewAgenda(tenantId:string,date:string){
       status:row.status,startsAt:row.startsAt,endsAt:row.endsAt});
   }
   return {date,appointments,unverified};
+}
+type WeekRow=PreflightRow&{milestoneId:string|null;workerId:string|null;workerName:string|null};
+/** Bounded internal cross-job planning; never reserves time or infers availability. */
+export async function readCrewWeek(tenantId:string,actorId:string,date:string){
+  const start=date+'T00:00:00.000Z',end=new Date(Date.parse(start)+7*86_400_000).toISOString();
+  return db.transaction(async tx=>{
+    await lock(tx,{tenantId,actorId,projectId:'',manager:true});
+    const result=await tx.execute<WeekRow>(sql`
+      SELECT assignment.id,assignment.version,assignment.status,job.id AS "projectId",job.title AS "projectTitle",
+        CASE WHEN work.id IS NULL THEN NULL WHEN assignment.item_type='construction_warranty_service_v1' THEN 'Warranty service visit' ELSE work.title END AS "workTitle",
+        CASE WHEN assignment.item_type=${type} THEN 'crew' ELSE 'warranty_service' END AS kind,
+        work.id AS "milestoneId",worker.id AS "workerId",worker.name AS "workerName",
+        assignment.data->>'startsAt' AS "startsAt",assignment.data->>'endsAt' AS "endsAt"
+      FROM module_workflow_items assignment
+      LEFT JOIN module_workflow_items job ON job.id::text=assignment.data->>'projectId' AND job.tenant_id=assignment.tenant_id
+        AND job.module_slug=assignment.module_slug AND job.item_type='industry_v1:project' AND job.deleted_at IS NULL
+      LEFT JOIN module_workflow_items work ON work.tenant_id=assignment.tenant_id AND work.module_slug=assignment.module_slug
+        AND work.deleted_at IS NULL AND work.data->>'projectId'=job.id::text AND
+        ((assignment.item_type=${type} AND work.id::text=assignment.data->>'milestoneId' AND work.item_type='industry_v1:crew_milestone')
+          OR (assignment.item_type='construction_warranty_service_v1' AND work.id::text=assignment.data->>'claimId' AND work.item_type='industry_v1:warranty'))
+      LEFT JOIN users worker ON worker.id=assignment.data->>'assigneeId' AND worker.status='active'
+        AND worker.deleted_at IS NULL AND worker.platform_role='user' AND EXISTS (
+          SELECT 1 FROM tenant_users membership WHERE membership.user_id=worker.id AND membership.tenant_id=assignment.tenant_id
+          AND membership.role IN ('owner','admin','member'))
+      WHERE assignment.tenant_id=${tenantId} AND assignment.module_slug=${slug} AND assignment.deleted_at IS NULL
+        AND ((assignment.item_type=${type} AND assignment.status IN ('scheduled','acknowledged','field_blocked')) OR
+          (assignment.item_type='construction_warranty_service_v1' AND assignment.status IN ('assigned','arrived','proof_submitted')))
+        AND ((assignment.data->>'startsAt'<${end} AND assignment.data->>'endsAt'>${start})
+          OR assignment.data->>'startsAt' IS NULL OR assignment.data->>'endsAt' IS NULL
+          OR length(assignment.data->>'startsAt')<>24 OR length(assignment.data->>'endsAt')<>24)
+      ORDER BY assignment.data->>'startsAt',assignment.id LIMIT 201`);
+    if(result.rows.length>200)throw blocked('This week exceeds the recorded assignment review limit. Use the daily agenda instead.');
+    let unverified=0;
+    const rows=[];
+    const graphs=new Map<string,Awaited<ReturnType<typeof dependencyGraph>>>();
+    for(const r of result.rows){
+      if(!r.projectId||!r.projectTitle?.trim()||!r.workTitle?.trim()||!r.milestoneId||
+        !actualInstant(r.startsAt)||!actualInstant(r.endsAt)||r.startsAt>=r.endsAt||r.startsAt>=end||r.endsAt<=start){
+        unverified++;continue;
+      }
+      let prerequisite='not_applicable',milestone=null;
+      if(r.kind==='crew'){
+        const scope={tenantId,actorId,projectId:r.projectId,manager:true};
+        const source=await nativeMilestone(tx,scope,r.milestoneId);
+        if(!source){unverified++;continue;}
+        const {crew,workArea,start:plannedStart,due}=source.data;
+        milestone={id:source.id,title:source.title,version:source.version,status:source.status,data:{
+          crew:typeof crew==='string'?crew:null,workArea:typeof workArea==='string'?workArea:null,
+          start:typeof plannedStart==='string'?plannedStart:null,due:typeof due==='string'?due:null}};
+        try{
+          let graph=graphs.get(r.projectId);
+          if(!graph){graph=await dependencyGraph(tx,scope);graphs.set(r.projectId,graph);}
+          prerequisite=graph.current.has(source.id)?(await configuredReadiness(tx,scope,source.id,graph)).ready?'recorded_complete':'recorded_incomplete':'none_recorded';
+        }catch(e){if(!(e instanceof DispatchError))throw e;prerequisite='unverified';}
+      }
+      rows.push({id:r.id,version:r.version,projectId:r.projectId,projectTitle:r.projectTitle,workTitle:r.workTitle,kind:r.kind,status:r.status,
+        startsAt:r.startsAt,endsAt:r.endsAt,worker:{id:r.workerId,name:r.workerName?.trim()||null},prerequisite,milestone});
+    }
+    return {start,end,rows,unverified};
+  });
 }
 /** Reads only the same worker's exact internally recorded assignments; never reserves a window or verifies authority visits. */
 export async function previewCrewWindow(s:Scope,c:Preflight){
