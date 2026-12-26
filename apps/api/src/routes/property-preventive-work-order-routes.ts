@@ -89,6 +89,15 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
    return await service.reviewBatch(actor(request),reviewInput.parse(request.body).occurrences);
   }catch(error){return sendError(reply,request,error);}
  });
+ // POST carries the complete original pinned payload without putting private
+ // occurrence digests in URLs. This operation is read-only, not a retry.
+ app.post(base+'/batches/recover',{...read,bodyLimit:4096},async(request,reply)=>{
+  try{
+   empty.parse(request.query);
+   const input=batchInput.parse(request.body);
+   return await service.recoverBatch(actor(request),input.requestId,input.occurrences);
+  }catch(error){return sendError(reply,request,error);}
+ });
  app.put(base+'/batches',{...read,bodyLimit:4096,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
   try{
    empty.parse(request.query);
