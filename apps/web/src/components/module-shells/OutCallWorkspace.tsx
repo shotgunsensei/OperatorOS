@@ -54,6 +54,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const [phone, setPhone] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
   const [verificationPhone,setVerificationPhone]=useState<string|null>(null);
+  const [verificationOrigin,setVerificationOrigin]=useState<'requested'|'existing'|null>(null);
   const canonicalPhone=normalizeOutCallPhone(phone);
   const [profile, setProfile] = useState({ name: '', message: '' });
   const [editingProfileId, setEditingProfileId] = useState('');
@@ -159,10 +160,19 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   const callbackScope=outCallScheduleScope(workspace.settings,getActiveTenantId());
   const originalScopeValid=!!pendingSchedule.current&&outCallScheduleScopeMatches(pendingSchedule.current.basis,workspace.settings,getActiveTenantId());
   const originalOwnerValid=!!pendingSchedule.current&&outCallScheduleOwnerMatches(pendingSchedule.current.basis,workspace.settings,getActiveTenantId());
-  const canVerify=canWrite&&accepted&&providerReady&&!busy&&!!canonicalPhone;
+  const canVerify=canWrite&&accepted&&providerReady&&
+    (workspace.provider.name==='twilio'||workspace.provider.name==='test')&&
+    workspace.settings?.tenantId===getActiveTenantId()&&!busy&&!!canonicalPhone;
   function resetVerification(){
     if(busy)return;
-    setVerificationPhone(null);setVerificationCode('');setError('');setNotice('');
+    setVerificationPhone(null);setVerificationOrigin(null);setVerificationCode('');setError('');setNotice('');
+  }
+  function resumeVerification(){
+    if(!canVerify||workspace?.provider.name!=='twilio'||!canonicalPhone)return;
+    // The user brings the code and phone into this view explicitly. Do not
+    // persist either, call the provider, imply delivery, or send another SMS.
+    setVerificationPhone(canonicalPhone);setVerificationOrigin('existing');
+    setVerificationCode('');setError('');setNotice('');
   }
   const completedChecks = [accepted, verified, hasProfile, providerReady].filter(Boolean).length;
   const prepareProfile = { href: hrefFor('/contacts'), label: 'Prepare a private profile' };
@@ -306,24 +316,31 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
                   Verify phone
                 </button>
               ) : !verificationPhone ? (
-                <button data-testid="button-outcall-start-verification" style={button} disabled={!canVerify}
-                  onClick={() => {if(!canonicalPhone)return;void run('phone-start',async()=>{
-                    const result=await moduleShellApi.outcall.startPhoneVerification(canonicalPhone);
-                    if(!exactVerificationReceipt(canonicalPhone,result,'started'))throw new Error('The verification request could not be confirmed. No delivery is confirmed.');
-                    setVerificationPhone(canonicalPhone);setVerificationCode('');
-                  },'Verification requested. SMS delivery is not confirmed.');}}>
-                  Send verification code
-                </button>
+                <div style={{display:'grid',gap:10,marginTop:10}}>
+                  <button type="button" data-testid="button-outcall-start-verification" style={{...button,minHeight:44}} disabled={!canVerify}
+                    onClick={() => {if(!canonicalPhone||!canVerify||workspace.provider.name!=='twilio')return;void run('phone-start',async()=>{
+                      const result=await moduleShellApi.outcall.startPhoneVerification(canonicalPhone);
+                      if(!exactVerificationReceipt(canonicalPhone,result,'started'))throw new Error('The verification request could not be confirmed. No delivery is confirmed.');
+                      setVerificationPhone(canonicalPhone);setVerificationOrigin('requested');setVerificationCode('');
+                    },'Verification requested. SMS delivery is not confirmed.');}}>
+                    Send verification code
+                  </button>
+                  <button type="button" data-testid="button-outcall-resume-verification"
+                    style={{...button,minHeight:44,background:semantic.bg,color:semantic.text,border:`1px solid ${semantic.border}`}}
+                    disabled={!canVerify||workspace.provider.name!=='twilio'} onClick={resumeVerification}>I already have a code</button>
+                  <small style={{color:semantic.textMuted}}>Returning after a refresh or an unconfirmed send? Enter the same mobile number and use the code you received instead of requesting another.</small>
+                </div>
               ) : (
                 <div style={{display:'grid',gap:10,marginTop:10}}>
-                  <p>Verification requested for {maskedOutCallPhone(verificationPhone)}. Enter the code you receive.</p>
+                  <p>{verificationOrigin==='existing'?<>Enter the code you already received for {maskedOutCallPhone(verificationPhone)}. No new SMS was requested.</>:
+                    <>Verification requested for {maskedOutCallPhone(verificationPhone)}. Enter the code you receive.</>}</p>
                   <label>Verification code<input data-testid="input-outcall-verification-code" inputMode="numeric" autoComplete="one-time-code" style={input} value={verificationCode} onChange={e=>setVerificationCode(e.target.value)} disabled={!canWrite||!!busy} maxLength={10}/></label>
                   <button data-testid="button-outcall-confirm-verification" style={button}
                     disabled={!canVerify||workspace.provider.name!=='twilio'||canonicalPhone!==verificationPhone||!/^\d{4,10}$/.test(verificationCode)}
                     onClick={()=>{if(!verificationPhone||canonicalPhone!==verificationPhone)return;void run('phone-confirm',async()=>{
                       const result=await moduleShellApi.outcall.confirmPhoneVerification(verificationPhone,verificationCode);
                       if(!exactVerificationReceipt(verificationPhone,result,'verified'))throw new Error('Phone ownership verification could not be confirmed.');
-                      setVerificationCode('');setVerificationPhone(null);
+                      setVerificationCode('');setVerificationPhone(null);setVerificationOrigin(null);setPhone('');
                     },'Phone ownership verified.');}}>Confirm</button>
                   <button type="button" style={button} disabled={!canWrite||!!busy} onClick={resetVerification}>Change number or request again</button>
                 </div>
