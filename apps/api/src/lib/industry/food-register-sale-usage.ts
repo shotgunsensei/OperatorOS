@@ -7,7 +7,7 @@ const maximum=999_999_999;
 const ingredientRequirement=z.object({
   ingredientId:z.string().uuid(),unit:z.enum(['g','mL','each']),quantity:z.number().int().min(1).max(maximum),
 }).strict();
-const fixedRequirements=z.array(ingredientRequirement).max(1250)
+export const fixedRequirements=z.array(ingredientRequirement).max(1250)
   .refine(rows=>new Set(rows.map(row=>row.ingredientId)).size===rows.length);
 const coverageValues=z.enum(['covered','missing_recipe','unsupported_modifiers','quantity_limit']);
 type Coverage=z.infer<typeof coverageValues>;

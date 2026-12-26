@@ -832,6 +832,63 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT','/drawers/'+usageDrawer+'/receipts/'+usedReceipt+'/cash-refunds/'+randomUUID(),manager,
       {amountCents:1,reason:'Refund has no stock effect'}),201);
     assert.deepEqual(check(await call('GET',supply+'/movements',manager),200).movements,usedMovements);
+    const recountPath=usageList+'/'+dryReceipt+'/recount', commandId=randomUUID(), recountWrite=recountPath+'/'+commandId;
+    const recountPlan=check(await call('GET',recountPath,manager),200);
+    assert.deepEqual(recountPlan,{receiptId:dryReceipt,state:'countable',usageStatus:'insufficient_stock',ingredients:[
+      {ingredientId:companionId,name:'Recipe liquid',unit:'mL',requiredQuantity:150,onHand:800,revision:2},
+      {ingredientId:foreignId,name:'Other station beans',unit:'g',requiredQuantity:900,onHand:800,revision:2},
+    ]});
+    check(await call('GET',recountPath,cashier),403);
+    check(await call('GET',recountPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',recountPath.replace(usageStock,stock),manager),404);
+    assert.equal(check(await call('GET',usageList+'/'+usedReceipt+'/recount',manager),200).state,'unavailable');
+    const recountInput={confirmed:true,counts:[
+      {ingredientId:companionId,unit:'mL',revision:2,quantity:0},
+      {ingredientId:foreignId,unit:'g',revision:2,quantity:625},
+    ]};
+    assert.deepEqual(check(await call('GET',recountWrite,manager),200),{state:'not_recorded',receiptId:dryReceipt,commandId});
+    check(await call('PUT',recountWrite,cashier,recountInput),403);
+    check(await call('PUT',recountWrite,outsider,recountInput,outsider.currentTenantId),404);
+    check(await call('PUT',recountWrite,manager,{...recountInput,confirmed:false}),400);
+    check(await call('PUT',move(companion),manager,{kind:'count',quantity:1,revision:2,reason:'Physical recount for paid stock exception '+dryReceipt}),400);
+    check(await call('PUT',recountWrite,manager,{...recountInput,counts:[recountInput.counts[0]]}),409);
+    const staleRecount=check(await call('PUT',recountWrite,manager,{...recountInput,
+      counts:[recountInput.counts[0],{...recountInput.counts[1],revision:1}]}),409);
+    assert.equal(staleRecount.code,'REGISTER_STOCK_CHANGED');
+    assert.deepEqual(check(await call('GET',recountPath,manager),200),recountPlan);
+    // Missing one frozen ingredient is not a valid count basis, even if the remaining ingredient is measurable.
+    const dryRequirements=await db.execute(sql`SELECT requirements FROM food_register_sale_recipe_snapshots
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND order_id=${dry.split('/').at(-1)}`);
+    const originalRequirements=dryRequirements.rows[0].requirements;
+    await db.execute(sql`UPDATE food_register_sale_recipe_snapshots SET requirements=${JSON.stringify([{ingredientId:foreignId,unit:'g',quantity:900}])}::jsonb
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND order_id=${dry.split('/').at(-1)}`);
+    try{
+      assert.equal(check(await call('GET',recountPath,manager),200).state,'unavailable');
+      check(await call('PUT',recountWrite,manager,recountInput),409);
+    }finally{await db.execute(sql`UPDATE food_register_sale_recipe_snapshots SET requirements=${JSON.stringify(originalRequirements)}::jsonb
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND order_id=${dry.split('/').at(-1)}`);}
+    const beforeRecountPosting=await db.execute(sql`SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${usageDrawer}`);
+    const batchRace=await Promise.all([call('PUT',recountWrite,manager,recountInput),call('PUT',recountWrite,manager,recountInput)]);
+    assert.deepEqual(batchRace.map(x=>x.statusCode).sort(),[200,201]);
+    const recordedRecount=batchRace[0].json();
+    assert.deepEqual(batchRace[1].json(),recordedRecount);
+    assert.deepEqual(recordedRecount,{state:'recorded',receiptId:dryReceipt,commandId,
+      counts:recountInput.counts.map((row,index)=>({...row,revision:row.revision+1,movementId:recordedRecount.counts[index].movementId}))});
+    assert.ok(recordedRecount.counts.every((row:{movementId:string})=>/^[0-9a-f-]{36}$/.test(row.movementId)));
+    assert.deepEqual(check(await call('GET',recountWrite,manager),200),recordedRecount);
+    assert.deepEqual(check(await call('GET',companion+'/movements',manager),200).movements[0].onHand,0);
+    assert.deepEqual(check(await call('GET',supply+'/movements',manager),200).movements[0].onHand,625);
+    assert.equal(check(await call('GET',supply+'/movements',manager),200).movements[0].id,recordedRecount.counts[1].movementId);
+    check(await call('PUT',recountWrite,manager,{...recountInput,counts:[recountInput.counts[0],{...recountInput.counts[1],quantity:626}]}),409);
+    check(await call('PUT',move(companion),manager,{kind:'receive',quantity:10,revision:3,reason:'Later actual delivery'}),201);
+    assert.deepEqual(check(await call('PUT',recountWrite,manager,recountInput),200),recordedRecount);
+    assert.deepEqual(check(await call('GET',recountWrite,manager),200),recordedRecount);
+    assert.equal(check(await call('GET',companion+'/movements',manager),200).movements[0].onHand,10);
+    assert.equal(check(await call('GET',usageList,manager),200).entries.find((e:{receiptId:string})=>e.receiptId===dryReceipt).status,'insufficient_stock');
+    assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_sale_stock_components
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND receipt_id=${dryReceipt}`)).rows,[{n:0}]);
+    assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_cash_postings
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer}`)).rows,beforeRecountPosting.rows);
     check(await call('GET',usageList,cashier),403);
     check(await call('GET',usageList,outsider,undefined,outsider.currentTenantId),404);
     const receipts = '/drawers/'+d+'/receipts';
