@@ -23,8 +23,8 @@ const review=z.object({expectedVersion:z.literal(1),digest,confirmed:z.literal(t
 const empty=z.object({}).strict();
 type Source=z.output<typeof stored>;
 type Row={id:string;created_by_user_id:string;status:string;version:number;data:unknown;created_at:Date};
-type Scope={tenant:string;actor:string;portal:boolean;manager:boolean;level:string};
-type Binding={unitId:string;unitVersion:number;membershipId:string;grantEpoch:string;principalEpoch:string;moduleGrantKey:string;label:string};
+export type Scope={tenant:string;actor:string;portal:boolean;manager:boolean;level:string};
+export type Binding={unitId:string;unitVersion:number;membershipId:string;grantEpoch:string;principalEpoch:string;moduleGrantKey:string;label:string};
 const notFound=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
@@ -70,7 +70,7 @@ async function moduleBinding(db:PoolClient,tenant:string,actor:string,role:strin
  if(!grants.rows.length&&!enabled.rows[0].allow&&!['owner','admin'].includes(role))return null;
  return createHash('sha256').update(JSON.stringify([enabled.rows[0],grants.rows[0]??null])).digest('hex');
 }
-async function manager(db:PoolClient,s:Scope){
+export async function manager(db:PoolClient,s:Scope){
  if(!s.manager||s.portal)throw noManager();
  const m=await currentMembership(db,s.tenant,s.actor);
  if(!m||m.role==='viewer'||!(await moduleBinding(db,s.tenant,s.actor,m.role))||await isPropertyPortalOnly(db,s.tenant,s.actor))throw noManager();
@@ -80,7 +80,7 @@ async function manager(db:PoolClient,s:Scope){
   if(r.rows.length!==1)throw noManager();
  }
 }
-async function resident(db:PoolClient,tenant:string,actor:string,unitId?:string):Promise<Binding[]>{
+export async function resident(db:PoolClient,tenant:string,actor:string,unitId?:string):Promise<Binding[]>{
  const membership=await currentMembership(db,tenant,actor);
  if(!membership||membership.role!=='member')return [];
  const p=await db.query<{epoch:string}>(`SELECT extract(epoch from limited_at)::text AS epoch FROM hoa_case_portal_principals
