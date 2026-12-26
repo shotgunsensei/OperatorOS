@@ -237,7 +237,8 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
    expect((await api(other,tenant,intent+'/leader','POST',{...release,...nextPair,grantId:randomUUID(),priorId:reissue.priorId,sourceDigest:reissue.source.sourceDigest})).status).toBe(200);
    expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toHaveLength(1);
    const leave=(await api(volunteer,tenant,groups+'/self-roster-release/'+approvalId)).body.basis;
-   expect((await api(volunteer,tenant,groups+'/self-roster-release','POST',{...leave,requestId:randomUUID(),reason:'member-request',confirmed:true})).status).toBe(200);
+   const withdrawn=await api(volunteer,tenant,groups+'/self-roster-release','POST',{...leave,requestId:randomUUID(),reason:'member-request',confirmed:true});
+   expect(withdrawn.status).toBe(201);expect(withdrawn.body.receipt.memberId).toBe(membership.id);
    expect((await api(volunteer,tenant,intent+'/mine')).body.requests).toEqual([]);
    expect((await pg.query('SELECT count(*)::int n FROM module_workflow_items WHERE tenant_id=$1 AND item_type=\'industry_v1:church_group_attendance\'',[tenant])).rows[0].n).toBe(0);
    expect(JSON.stringify((await api(page,tenant,operations)).body)).not.toContain('private_church_group_meeting_intent');
