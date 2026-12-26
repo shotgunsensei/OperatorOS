@@ -38,6 +38,7 @@ const titleOf = (status: string) => status.replaceAll('_', ' ').replace(/^./, c 
 const formatEstimate = (cents: number) => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const value = (data: FormData, key: string) => String(data.get(key) ?? '');
 type Data = Record<string, string | number | boolean | null>;
+import { HomeownerDefectIntake } from './HomeownerDefectIntake';
 import { ConstructionHomeownerScheduleStage } from './ConstructionHomeownerScheduleStage';
 
 type Tab = 'field' | 'closeout' | 'warranty' | 'estimates' | 'crew';
@@ -587,6 +588,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </div>
       </section>}
       {tab === 'warranty' && <section style={panel} key={selected.id + '-warranty'}>
+        {canManage&&<HomeownerDefectIntake key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} reloadNative={()=>void reload()}/>}
         {canManage&&<ConstructionWarrantyDuplicates key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           canWrite={canWrite} sourceRevision={claims.map(c=>c.id+':'+c.version).sort().join(',')}/> }
         {canManage&&<ConstructionEquipmentWarranty key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }
