@@ -19,7 +19,7 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || !['polish','business-re
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'industry-offline-cash-proof', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, industry-offline-cash-proof, business-readiness, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'industry-offline-cash-proof', 'food-reviewed-stop-register', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, industry-offline-cash-proof, food-reviewed-stop-register, business-readiness, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -204,6 +204,12 @@ try {
       env: runtimeEnv,
     });
     exitCode = result.status;
+  }
+  if (suite === 'food-reviewed-stop-register') {
+    // Dedicated actual-clock signed manager/cashier proof. Not added to the
+    // shared login-budget groups, and never uses a deployed hostname target.
+    const result=await runCaptured(process.execPath,[playwrightCli,'test','--retries=0','e2e/food-reviewed-stop-register-exact-host.spec.ts'],{cwd:webRoot,env:runtimeEnv});
+    exitCode=result.status;
   }
   if (suite === 'industry-offline-cash-proof') {
     // Separate disposable tenant, PostgreSQL fixture and no retries. A second

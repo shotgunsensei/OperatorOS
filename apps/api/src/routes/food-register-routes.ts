@@ -60,6 +60,7 @@ const orderRefusals = {
   REGISTER_ORDER_CONFLICT: [409, 'This ticket reference already has different details.'],
   REGISTER_DRAWER_CLOSED: [409, 'The drawer is closed.'],
   REGISTER_MENU_CHANGED: [409, 'The active menu changed. Refresh it before starting a new ticket.'],
+  REGISTER_STOP_MENU_CHANGED:[409,'The reviewed stop or service window changed. Recheck it before holding a new ticket.'],
   REGISTER_ITEM_SOLD_OUT: [409, 'A menu item sold out. Remove unavailable items before holding this ticket.'],
   REGISTER_INVALID_ORDER: [400, 'Check the items, modifiers and amounts on the ticket.'],
 } as const satisfies Record<RegisterOrderError['code'], readonly [number,string]>;
