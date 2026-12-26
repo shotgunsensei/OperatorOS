@@ -16,10 +16,11 @@ const relationCard={...wrap,display:'grid',alignContent:'start',gap:space.xs,min
 
 type RecordView={id:string;meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string|null;dueOn:string;directive:string;
   acknowledgment:string|null;acknowledgedAt:string|null;completionStatus?:CompletionStatus};
-type CompletionStatus='none'|'submitted'|'internally-reviewed'|'unavailable';
+type CompletionStatus='none'|'submitted'|'returned'|'internally-reviewed'|'unavailable';
 type Officer={id:string;name:string};
 type Completion={status:CompletionStatus;canSubmit:boolean;canVerify:boolean;acknowledgmentDigest?:string;
-  reviewerChoices?:Officer[];evidenceReference?:string;completionSummary?:string;evidenceDigest?:string};
+  reviewerChoices?:Officer[];evidenceReference?:string;completionSummary?:string;evidenceDigest?:string;
+  returnReason?:string;returnDigest?:string;correctionCount?:number;returnLimitReached?:boolean};
 type DueTiming='overdue'|'due'|'upcoming';
 type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;topic:string;decision:string;sourceOwnerId:string;sourceDueOn:string;
   sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion};
@@ -27,17 +28,23 @@ type Queue={current:Action[];superseded:RecordView[];officers:Officer[];more?:bo
 type DeskView='actions'|'assigned-reviews';
 type AssignmentWitness=Pick<RecordView,'id'|'meetingId'|'revision'|'itemId'|'sourceDigest'|'officerId'|'dueOn'|'directive'>;
 type CompletionInput={sourceDigest:string;acknowledgmentDigest:string;reviewerId:string;evidenceReference:string;
-  completionSummary:string;workPerformedConfirmed:true};
+  completionSummary:string;workPerformedConfirmed:true;supersedesReturnDigest?:string};
 type Draft={path:string}&(
   {kind:'assign';witness:AssignmentWitness;body:unknown}|
   {kind:'acknowledge';witness:AssignmentWitness;notes:string;body:unknown}|
   {kind:'complete';followId:string;recorderId:string;body:CompletionInput}|
-  {kind:'verify';followId:string;expectedEvidenceDigest:string;body:{sourceDigest:string;evidenceDigest:string;evidenceReviewedConfirmed:true}});
+  {kind:'verify';followId:string;expectedEvidenceDigest:string;body:{sourceDigest:string;evidenceDigest:string;evidenceReviewedConfirmed:true}}|
+  {kind:'return';followId:string;body:{sourceDigest:string;evidenceDigest:string;reason:string;evidenceReturnConfirmed:true}});
 async function expectedCompletionDigest(tenantId:string,draft:Extract<Draft,{kind:'complete'}>){
   const {sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary}=draft.body;
   // Match the narrow native receipt without asking it to expose private evidence.
   const input=JSON.stringify(['hoa-board-completion-evidence-v1',tenantId,draft.followId,sourceDigest,acknowledgmentDigest,
     draft.recorderId,reviewerId.toLowerCase(),evidenceReference.trim(),completionSummary.trim()]);
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+}
+async function expectedReturnDigest(tenantId:string,draft:Extract<Draft,{kind:'return'}>){
+  const input=JSON.stringify(['hoa-board-completion-return-v1',tenantId,draft.followId,draft.body.evidenceDigest,draft.body.reason.trim()]);
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input));
   return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
 }
@@ -48,12 +55,14 @@ function sameAssignment(receipt:RecordView|null,witness:AssignmentWitness){
 }
 const trackedCompletion:Record<CompletionStatus,string>={
  none:'Completion not recorded',submitted:'Completion evidence submitted; independent review pending.',
+ returned:'Completion evidence returned; correction required.',
  'internally-reviewed':'Completion evidence independently reviewed for internal tracking.',
  unavailable:'Completion evidence could not be verified.',
 };
-const actionLabels:Record<Draft['kind'],string>={assign:'assignment',acknowledge:'acknowledgment',complete:'completion evidence',verify:'completion review'};
+const actionLabels:Record<Draft['kind'],string>={assign:'assignment',acknowledge:'acknowledgment',complete:'completion evidence',verify:'completion review',return:'evidence return'};
 const confirmations:Record<Draft['kind'],string>={assign:'Follow-through officer and due date recorded.',acknowledge:'Officer acknowledgment recorded.',
- complete:'Completion evidence recorded for independent review.',verify:'Independent internal review recorded.'};
+ complete:'Completion evidence recorded for independent review.',verify:'Independent internal review recorded.',
+ return:'Evidence returned to the assigned officer for correction.'};
 const timing={overdue:'Overdue',due:'Due today',upcoming:'Upcoming'};
 const dateStatus=(action:Action)=>action.dueTiming??(action.timing==='acknowledged'?null:action.timing);
 const lookupText=(value:string)=>value.normalize('NFKC').trim().toLowerCase();
@@ -61,16 +70,16 @@ const acknowledged=(action:Action)=>Boolean(action.followthrough?.acknowledgedAt
 const dateLabel=(action:Action)=>{const status=dateStatus(action);return status?timing[status]:'Date status unavailable';};
 const stageLabels={
   unassigned:'Needs follow-through assignment',unacknowledged:'Acknowledgment pending',
-  evidence:'Needs completion evidence',submitted:'Awaiting independent review',
+  evidence:'Needs completion evidence',submitted:'Awaiting independent review',returned:'Correction required',
   'internally-reviewed':'Completion reviewed internally',unavailable:'Evidence unavailable',
 } as const;
 type Stage=keyof typeof stageLabels;
 function stageOf(action:Action):Stage{
   if(!action.followthrough)return 'unassigned';
   const status=action.completion?.status;
-  if(!acknowledged(action))return status==='submitted'||status==='internally-reviewed'?'unavailable':'unacknowledged';
+  if(!acknowledged(action))return status==='submitted'||status==='returned'||status==='internally-reviewed'?'unavailable':'unacknowledged';
   if(status==='none')return 'evidence';
-  return status==='submitted'||status==='internally-reviewed'?status:'unavailable';
+  return status==='submitted'||status==='returned'||status==='internally-reviewed'?status:'unavailable';
 }
 const messages:Record<number,string>={400:'Check the officer, date and follow-up notes.',401:'Sign in again.',403:'Current HOA manager access is required.',
   404:'This signed action or assignment is not available.',409:'The signed decision or assignment changed. Reload current signed actions before trying again.'};
@@ -135,26 +144,28 @@ function Desk({tenantId}:{tenantId:string}){
     setQueue(null);setSearch('');setView(next);refresh(next);
   }
   function save(draft:Draft){
-    if(draft.kind==='complete'&&!globalThis.crypto?.subtle){
+    if((draft.kind==='complete'||draft.kind==='return')&&!globalThis.crypto?.subtle){
       setError('A secure connection is required to confirm completion evidence. Nothing was submitted.');return;
     }
     pending.current=draft;
     void run(async signal=>{
       try{
-        const expected=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):null;
+        const expected=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.kind==='return'?await expectedReturnDigest(tenantId,draft):null;
         if(signal.aborted)return;
-        const response=await request<RecordView&{evidenceDigest?:string;status?:CompletionStatus}>(tenantId,draft.path,signal,draft.body);
+        const response=await request<RecordView&{evidenceDigest?:string;status?:CompletionStatus;returnDigest?:string;returnedAt?:string}>(tenantId,draft.path,signal,draft.body);
         if(draft.kind==='assign'||draft.kind==='acknowledge'){
           if(!sameAssignment(response,draft.witness)||
             (draft.kind==='acknowledge'&&(response.acknowledgment!==draft.notes||
               typeof response.acknowledgedAt!=='string'||!Number.isFinite(Date.parse(response.acknowledgedAt)))))
             throw Error('Unconfirmed follow-through receipt');
         }
-        if(draft.kind==='complete'||draft.kind==='verify'){
+        if(draft.kind==='complete'||draft.kind==='verify'||draft.kind==='return'){
           if(typeof response.evidenceDigest!=='string'||!/^[a-f0-9]{64}$/.test(response.evidenceDigest)||
             (draft.kind==='verify'&&(response.evidenceDigest!==draft.expectedEvidenceDigest||response.status!=='internally-reviewed'))||
             (draft.kind==='complete'&&(response.evidenceDigest!==expected||
-              (response.status!=='submitted'&&response.status!=='internally-reviewed'))))throw Error('Unconfirmed completion evidence');
+              (response.status!=='submitted'&&response.status!=='returned'&&response.status!=='internally-reviewed')))||
+            (draft.kind==='return'&&(response.evidenceDigest!==draft.body.evidenceDigest||response.status!=='returned'||
+              response.returnDigest!==expected||typeof response.returnedAt!=='string'||!Number.isFinite(Date.parse(response.returnedAt)))))throw Error('Unconfirmed completion evidence');
         }
       }catch(cause){
         if(!signal.aborted){
@@ -169,18 +180,21 @@ function Desk({tenantId}:{tenantId:string}){
       await load(view,signal);
     });
   }
-  function checkCompletion(draft:Extract<Draft,{kind:'complete'|'verify'}>){
+  function checkCompletion(draft:Extract<Draft,{kind:'complete'|'verify'|'return'}>){
     if(active.current||pending.current!==draft)return;
     void run(async signal=>{
       const sourceDigest=draft.body.sourceDigest;
-      const evidenceDigest=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.expectedEvidenceDigest;
+      const evidenceDigest=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.kind==='return'?draft.body.evidenceDigest:draft.expectedEvidenceDigest;
+      const returnDigest=draft.kind==='return'?await expectedReturnDigest(tenantId,draft):undefined;
       if(signal.aborted)return;
-      const params=new URLSearchParams({kind:draft.kind,sourceDigest,evidenceDigest});
+      const params=new URLSearchParams({kind:draft.kind,sourceDigest,evidenceDigest,...(returnDigest?{returnDigest}:{})});
       try{
-        const receipt=await request<{followId:string;sourceDigest:string;evidenceDigest:string;status:string}>(tenantId,
+        const receipt=await request<{followId:string;sourceDigest:string;evidenceDigest:string;status:string;returnDigest?:string;returnedAt?:string}>(tenantId,
           '/'+encodeURIComponent(draft.followId)+'/completion/receipt?'+params,signal);
         if(receipt.followId!==draft.followId||receipt.sourceDigest!==sourceDigest||receipt.evidenceDigest!==evidenceDigest||
-          (draft.kind==='verify'?receipt.status!=='internally-reviewed':!['submitted','internally-reviewed'].includes(receipt.status)))
+          (draft.kind==='verify'?receipt.status!=='internally-reviewed':draft.kind==='return'?
+            receipt.status!=='returned'||receipt.returnDigest!==returnDigest||typeof receipt.returnedAt!=='string'||!Number.isFinite(Date.parse(receipt.returnedAt)):
+            !['submitted','returned','internally-reviewed'].includes(receipt.status)))
           throw Error('Receipt did not match exact evidence');
       }catch(cause){
         if(signal.aborted)return;
@@ -264,7 +278,7 @@ function Desk({tenantId}:{tenantId:string}){
     <h2 style={{margin:0}}>Signed board action follow-through</h2>
     <p>Review actions from current signed minutes. Follow-through assignments do not modify the minutes or send notices.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
-    {retry&&(retry.kind==='complete'||retry.kind==='verify')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
+    {retry&&(retry.kind==='complete'||retry.kind==='verify'||retry.kind==='return')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
       disabled={busy} onClick={()=>checkCompletion(retry)}>Check saved {actionLabels[retry.kind]} without resubmitting</button>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
       Retry the same {actionLabels[retry.kind]}</button>}
@@ -391,15 +405,20 @@ function AssignmentForm({action,officers,locked,onAssign}:{action:Action;officer
 function CompletionDesk({action,completion,locked,onSave}:{action:Action;completion:Completion;locked:boolean;onSave:(draft:Draft)=>void}){
   const [attest,setAttest]=useState(false);
   const [review,setReview]=useState(false);
+  const [returnConfirmed,setReturnConfirmed]=useState(false);
   const follow=action.followthrough;
   if(!follow)return null;
   const path='/'+encodeURIComponent(follow.id)+'/completion';
-  const canSubmit=completion.canSubmit&&Boolean(follow.officerId&&completion.acknowledgmentDigest&&completion.reviewerChoices?.length);
+  const returned=completion.status==='returned';
+  const canSubmit=completion.canSubmit&&Boolean(follow.officerId&&completion.acknowledgmentDigest&&completion.reviewerChoices?.length&&(!returned||completion.returnDigest));
   const canVerify=completion.canVerify&&Boolean(completion.evidenceDigest);
   return <section aria-label="Internal completion evidence" style={card}>
     <p style={{margin:0}}>{trackedCompletion[completion.status]??trackedCompletion.unavailable}</p>
     {!!completion.evidenceReference&&<p style={wrap}>Evidence reference: {completion.evidenceReference}</p>}
     {!!completion.completionSummary&&<p style={wrap}>Recorded work: {completion.completionSummary}</p>}
+    {returned&&completion.returnReason&&<p style={wrap}>Correction required: {completion.returnReason}</p>}
+    {!!completion.correctionCount&&<p>Prior returned evidence retained: {completion.correctionCount}</p>}
+    {completion.returnLimitReached&&<p>Correction limit reached. Resolve through a separately reviewed signed board action; this evidence remains unverified until independently accepted.</p>}
     {canSubmit&&<form style={field} onSubmit={event=>{
       event.preventDefault();
       if(!attest||locked||!follow.officerId||!completion.acknowledgmentDigest)return;
@@ -407,9 +426,10 @@ function CompletionDesk({action,completion,locked,onSave}:{action:Action;complet
       onSave({path,kind:'complete',followId:follow.id,recorderId:follow.officerId,
        body:{sourceDigest:action.sourceDigest,acknowledgmentDigest:completion.acknowledgmentDigest,
        reviewerId:String(fields.get('reviewOfficer')??''),evidenceReference:String(fields.get('evidenceRef')??'').trim(),
-       completionSummary:String(fields.get('workSummary')??'').trim(),workPerformedConfirmed:true}});
+       completionSummary:String(fields.get('workSummary')??'').trim(),workPerformedConfirmed:true,
+       ...(returned&&completion.returnDigest?{supersedesReturnDigest:completion.returnDigest}:{})}});
     }}>
-      <label style={field}>Independent reviewing officer<select name="reviewOfficer" required defaultValue="" disabled={locked}>
+      <label style={field}>Independent reviewing officer<select name="reviewOfficer" required defaultValue={returned?completion.reviewerChoices?.[0]?.id??'':''} disabled={locked}>
         <option value="">Select a different eligible officer</option>
         {completion.reviewerChoices?.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
       </select></label>
@@ -417,7 +437,7 @@ function CompletionDesk({action,completion,locked,onSave}:{action:Action;complet
       <label style={field}>Actual work recorded<textarea name="workSummary" required minLength={8} maxLength={500} rows={3} disabled={locked}/></label>
       <label><input type="checkbox" required disabled={locked} checked={attest} onChange={event=>setAttest(event.target.checked)}/>
         {' '}I performed the signed follow-through and recorded the evidence above.</label>
-      <button style={buttonStyles.primary} disabled={locked||!attest}>Record completion for review</button>
+      <button style={buttonStyles.primary} disabled={locked||!attest}>{returned?'Submit corrected completion for review':'Record completion for review'}</button>
     </form>}
     {canVerify&&<form style={field} onSubmit={event=>{
       event.preventDefault();if(!review||locked||!completion.evidenceDigest)return;
@@ -428,5 +448,20 @@ function CompletionDesk({action,completion,locked,onSave}:{action:Action;complet
         {' '}I independently checked the exact evidence above.</label>
       <button style={buttonStyles.primary} disabled={locked||!review}>Verify internal completion evidence</button>
     </form>}
+    {canVerify&&!completion.returnLimitReached&&<details style={{minWidth:0}}>
+      <summary style={{minHeight:44,alignContent:'center'}}>Return insufficient evidence</summary>
+      <form style={field} onSubmit={event=>{
+        event.preventDefault();if(!returnConfirmed||locked||!completion.evidenceDigest)return;
+        const fields=new FormData(event.currentTarget);
+        onSave({path:path+'/return',kind:'return',followId:follow.id,body:{sourceDigest:action.sourceDigest,
+          evidenceDigest:completion.evidenceDigest,reason:String(fields.get('returnReason')??'').trim(),evidenceReturnConfirmed:true}});
+      }}>
+        <label style={field}>Correction reason<textarea name="returnReason" required minLength={8} maxLength={500} rows={3} disabled={locked}/></label>
+        <label><input type="checkbox" required disabled={locked} checked={returnConfirmed} onChange={event=>setReturnConfirmed(event.target.checked)}/>
+          {' '}I am returning the exact evidence for correction.</label>
+        <p>The signed action and original submission stay intact and open. No notice is sent.</p>
+        <button style={buttonStyles.secondary} disabled={locked||!returnConfirmed}>Return evidence for correction</button>
+      </form>
+    </details>}
   </section>;
 }
