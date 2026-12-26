@@ -470,7 +470,7 @@ function TradeFlowKitScreen({
     const view: TradeFlowKitRevenueView = screen;
     return <TradeFlowKitRevenueFlow tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view={view} recordId={recordId} intent={intent} routePrefix={hrefFor('')} />;
   }
-  if (screen === 'jobs') return <><TradeFlowKitOperations tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="jobs" recordId={recordId} highlightedAttachmentId={attachmentId} routePrefix={hrefFor('')} /><TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="jobs" /></>;
+  if (screen === 'jobs') return <><TradeFlowKitOperations tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="jobs" recordId={recordId} highlightedAttachmentId={attachmentId} routePrefix={hrefFor('')} />{!recordId&&<TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="jobs" />}</>;
   if (screen === 'workflows') return <TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="workflows" recordId={recordId} />;
   if (screen === 'tasks') return <TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="tasks" recordId={recordId} />;
   if (screen === 'recurring') return <TradeFlowKitWorkManagement tenantKey={tenantKey} canWrite={canWrite} canManage={canManage} view="recurring" recordId={recordId} />;
