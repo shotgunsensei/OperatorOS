@@ -24,10 +24,11 @@ export const registerCostEvidenceInput=z.object({
   netCents:z.number().int().min(0).max(max),netQuantity:z.number().int().min(1).max(max),
 }).strict();
 type CostInput=z.infer<typeof registerCostEvidenceInput>;
+export const exceptionRecountReasonPrefix='Physical recount for paid stock exception ';
 export const stockMovementInput=z.object({
   kind:z.enum(['count','receive','waste']),quantity:z.number().int().min(0).max(max),
   revision:z.number().int().min(0).max(2_147_483_646),reason:bounded(200),
-}).strict().refine(command=>command.kind==='count'||command.quantity>0);
+}).strict().refine(command=>(command.kind==='count'||command.quantity>0)&&!command.reason.startsWith(exceptionRecountReasonPrefix));
 export const recipeInput=z.object({
   baseRecipeId:stockId.nullable(),itemId:recipeKey,variantId:recipeKey,
   batchYield:z.number().int().min(1).max(1000).default(1),
@@ -46,7 +47,7 @@ type Recipe=Omit<RecipeInput,'ingredients'> & {id:string;menuId:string;revision:
   publishedAt:Date|string;ingredients:Array<RecipeInput['ingredients'][number] & Pick<IngredientInput,'name'|'unit'>>};
 
 type Refusal='REGISTER_STOCK_NOT_FOUND'|'REGISTER_STOCK_MANAGER_REQUIRED'|'REGISTER_INGREDIENT_CONFLICT'|
-  'REGISTER_STOCK_CONFLICT'|'REGISTER_STOCK_CHANGED'|'REGISTER_STOCK_INITIAL_COUNT_REQUIRED'|'REGISTER_STOCK_TOO_LOW'|
+  'REGISTER_STOCK_CONFLICT'|'REGISTER_STOCK_CHANGED'|'REGISTER_STOCK_INITIAL_COUNT_REQUIRED'|'REGISTER_STOCK_TOO_LOW'|'REGISTER_RECOUNT_UNAVAILABLE'|
   'REGISTER_COST_CONFLICT'|'REGISTER_COST_SOURCE_MISMATCH'|'REGISTER_STOCK_LIMIT'|'REGISTER_RECIPE_MENU_CHANGED'|'REGISTER_RECIPE_CONFLICT'|'REGISTER_RECIPE_CHANGED';
 export class RegisterStockError extends Error {
   constructor(readonly code:Refusal){super(code);}
