@@ -3,7 +3,7 @@ import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 import {boardAcknowledgmentDigest,boardCompletionKey,boardCompletionKind,boardCompletionRows,boardCompletionState,boardEvidenceDigest,
- type BoardCompletionInput} from './property-board-action-evidence.js';
+ boardReturnDigest,maxBoardCompletionReturns,type BoardCompletionInput,type BoardReturnInput,type BoardReturnedProof} from './property-board-action-evidence.js';
 
 type Query=Pick<PoolClient,'query'>;
 type BoardItem={id:string;topic:string;decision:string;action:{ownerId:string;description:string;dueOn:string}|null};
@@ -124,8 +124,9 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     const selected=current?.items.find(item=>item.id===r.item_id);
     return Boolean(current&&selected&&current.revision===r.source_revision&&origin(current,selected)?.sourceDigest===r.source_digest);
   }
-  const privateReceipt=(proof:{status:string;evidenceDigest:string;reviewedAt?:string})=>({
+  const privateReceipt=(proof:{status:string;evidenceDigest:string;reviewedAt?:string;returnedAt?:string;returnDigest?:string})=>({
     status:proof.status,evidenceDigest:proof.evidenceDigest,reviewedAt:proof.reviewedAt??null,
+    ...(proof.status==='returned'?{returnedAt:proof.returnedAt,returnDigest:proof.returnDigest}:{}),
   });
   return{
     queue(actor:PropertyActor){
@@ -178,15 +179,19 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           const acknowledgmentDigest=boardAcknowledgmentDigest(follow);
           if(!acknowledgmentDigest)return action;
           const {stored,proof}=boardCompletionState(actor.tenantId,follow,snapshots);
-          const reviewerChoices=owners.rows.filter(person=>person.id!==actor.userId);
-          const canSubmit=!stored&&follow.officer_id===actor.userId&&roles.has(actor.userId)&&reviewerChoices.length>0;
+          const returned=proof?.status==='returned';
+          const reviewerChoices=owners.rows.filter(person=>person.id!==actor.userId&&(!returned||person.id===proof.reviewerId));
+          const canSubmit=(!stored||returned)&&follow.officer_id===actor.userId&&roles.has(actor.userId)&&reviewerChoices.length>0;
           const canVerify=Boolean(proof?.status==='submitted'&&proof.reviewerId===actor.userId&&roles.has(actor.userId)&&
             follow.officer_id&&roles.has(follow.officer_id));
           const maySeeProof=proof&&roles.has(actor.userId)&&(proof.recorderId===actor.userId||proof.reviewerId===actor.userId);
           return {...action,completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
             ...(canSubmit?{acknowledgmentDigest,reviewerChoices}:{}),
             ...(maySeeProof&&proof?{evidenceReference:proof.evidenceReference,completionSummary:proof.completionSummary,
-              evidenceDigest:proof.evidenceDigest}:{}),
+              evidenceDigest:proof.evidenceDigest,
+              ...(proof.status==='returned'?{returnReason:proof.returnReason,returnDigest:proof.returnDigest}:{}),
+              ...(proof.previousReturns?.length?{correctionCount:proof.previousReturns.length}:{}),
+              ...(proof.previousReturns?.length===maxBoardCompletionReturns?{returnLimitReached:true}:{})}:{}),
           }};
         }),superseded,officers:owners.rows};
       });
@@ -228,7 +233,9 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           const dueTiming=row.due_on<row.today?'overdue':row.due_on===row.today?'due':'upcoming';
           return [{...source,followthrough:view(row),canAcknowledge:false,timing:'acknowledged',dueTiming,
             completion:{status:'submitted',canSubmit:false,canVerify:true,evidenceReference:proof.evidenceReference,
-              completionSummary:proof.completionSummary,evidenceDigest:proof.evidenceDigest}}];
+              completionSummary:proof.completionSummary,evidenceDigest:proof.evidenceDigest,
+              ...(proof.previousReturns?.length?{correctionCount:proof.previousReturns.length}:{}),
+              ...(proof.previousReturns?.length===maxBoardCompletionReturns?{returnLimitReached:true}:{})}}];
         });
         return {current,more:assigned.rows.length>limit};
       });
@@ -256,9 +263,10 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     },
     // A lost response need not trigger another PUT, even for a meeting outside the queue cap.
     // This receipt reads only the original active recorder/reviewer and current signed source.
-    completionReceipt(actor:PropertyActor,id:string,kind:'complete'|'verify',sourceDigest:string,evidenceDigest:string){
+    completionReceipt(actor:PropertyActor,id:string,kind:'complete'|'verify'|'return',sourceDigest:string,evidenceDigest:string,returnDigest?:string){
       return managed(actor,async db=>{
-        const follow=await row(db,actor.tenantId,id);
+        // Serialize this exact read against return, correction and review; do not write.
+        const follow=await row(db,actor.tenantId,id,true);
         if(!follow)throw missing();
         const known=await boardCompletionRows(db,actor.tenantId,[id]);
         const {proof}=boardCompletionState(actor.tenantId,follow,known);
@@ -266,7 +274,8 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         if(follow.source_digest!==sourceDigest||proof.evidenceDigest!==evidenceDigest||
           !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
           !await officer(db,actor.tenantId,follow.officer_id)||!await officer(db,actor.tenantId,proof.reviewerId)||
-          (kind==='verify'&&proof.status!=='internally-reviewed'))throw conflict();
+          (kind==='verify'&&proof.status!=='internally-reviewed')||
+          (kind==='return'&&(proof.status!=='returned'||proof.returnDigest!==returnDigest)))throw conflict();
         return {followId:id,sourceDigest,...privateReceipt(proof)};
       });
     },
@@ -279,17 +288,65 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,input.reviewerId))throw conflict();
         const known=await boardCompletionRows(db,actor.tenantId,[id]);
         const prior=boardCompletionState(actor.tenantId,follow,known);
-        const {sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary}=input;
-        const snapshot={followId:id,recorderId:actor.userId,sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary};
+        const {sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary,supersedesReturnDigest}=input;
+        const snapshot={followId:id,recorderId:actor.userId,sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary,
+          ...(supersedesReturnDigest?{supersedesReturnDigest}:{})};
         const evidenceDigest=boardEvidenceDigest(actor.tenantId,snapshot);
         if(prior.stored){
-          if(prior.proof?.evidenceDigest!==evidenceDigest)throw conflict();
-          return {created:false,receipt:privateReceipt(prior.proof)};
+          const proof=prior.proof;
+          if(!proof)throw conflict();
+          if(proof.evidenceDigest===evidenceDigest&&proof.supersedesReturnDigest===supersedesReturnDigest)
+            return {created:false,receipt:privateReceipt(proof)};
+          if(proof.status!=='returned'||!supersedesReturnDigest||supersedesReturnDigest!==proof.returnDigest||
+            proof.reviewerId!==reviewerId||proof.evidenceDigest===evidenceDigest||
+            proof.previousReturns?.some(p=>p.evidenceDigest===evidenceDigest))throw conflict();
+          const previous:BoardReturnedProof={followId:proof.followId,recorderId:proof.recorderId,sourceDigest:proof.sourceDigest,
+            acknowledgmentDigest:proof.acknowledgmentDigest,reviewerId:proof.reviewerId,evidenceReference:proof.evidenceReference,
+            completionSummary:proof.completionSummary,evidenceDigest:proof.evidenceDigest,returnedAt:proof.returnedAt!,
+            returnReason:proof.returnReason!,returnDigest:proof.returnDigest,
+            ...(proof.supersedesReturnDigest?{supersedesReturnDigest:proof.supersedesReturnDigest}:{})};
+          const previousReturns=[...(proof.previousReturns??[]),previous];
+          if(previousReturns.length>maxBoardCompletionReturns)throw conflict();
+          const changed=await db.query(`UPDATE module_workflow_items SET status='submitted',data=$5::jsonb,updated_at=now(),version=version+1
+            WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL
+              AND status='returned' AND data->>'returnDigest'=$4 RETURNING id`,
+            [boardCompletionKey(actor.tenantId,id),actor.tenantId,boardCompletionKind,supersedesReturnDigest,
+              JSON.stringify({...snapshot,evidenceDigest,previousReturns})]);
+          if(!changed.rows[0])throw conflict();
+          return {created:true,receipt:privateReceipt({status:'submitted',evidenceDigest})};
         }
+        if(supersedesReturnDigest)throw conflict();
         await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
           VALUES ($1,$2,$3,'hoa-property-management',$4,'Private board action completion evidence','submitted',$5::jsonb)`,
           [boardCompletionKey(actor.tenantId,id),actor.tenantId,actor.userId,boardCompletionKind,JSON.stringify({...snapshot,evidenceDigest})]);
         return {created:true,receipt:privateReceipt({status:'submitted',evidenceDigest})};
+      });
+    },
+    returnCompletion(actor:PropertyActor,id:string,input:BoardReturnInput){
+      return managed(actor,async db=>{
+        const follow=await row(db,actor.tenantId,id,true);
+        if(!follow)throw missing();
+        const {stored,proof}=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[id]));
+        if(!stored)throw missing();
+        if(!proof)throw conflict();
+        if(proof.reviewerId!==actor.userId)throw missing();
+        if(follow.source_digest!==input.sourceDigest||proof.evidenceDigest!==input.evidenceDigest||
+          !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
+          !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw conflict();
+        const returnDigest=boardReturnDigest(actor.tenantId,id,input.evidenceDigest,input.reason);
+        if(proof.status==='returned'){
+          if(proof.returnDigest!==returnDigest)throw conflict();
+          return {created:false,receipt:privateReceipt(proof)};
+        }
+        if(proof.status!=='submitted'||(proof.previousReturns?.length??0)>=maxBoardCompletionReturns)throw conflict();
+        const saved=await db.query<{returned_at:string}>(`
+          UPDATE module_workflow_items SET status='returned',data=data||jsonb_build_object('returnedAt',now(),'returnReason',$5::text,'returnDigest',$6::text),
+            updated_at=now(),version=version+1
+          WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL
+            AND status='submitted' AND data->>'evidenceDigest'=$4 RETURNING data->>'returnedAt' AS returned_at
+        `,[boardCompletionKey(actor.tenantId,id),actor.tenantId,boardCompletionKind,input.evidenceDigest,input.reason,returnDigest]);
+        if(!saved.rows[0])throw conflict();
+        return {created:true,receipt:privateReceipt({status:'returned',evidenceDigest:input.evidenceDigest,returnedAt:saved.rows[0].returned_at,returnDigest})};
       });
     },
     verifyCompletion(actor:PropertyActor,id:string,sourceDigest:string,evidenceDigest:string){
@@ -305,6 +362,7 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
           !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw conflict();
         if(proof.status==='internally-reviewed')return {created:false,receipt:privateReceipt(proof)};
+        if(proof.status!=='submitted')throw conflict();
         const saved=await db.query<{reviewed_at:string}>(`
           UPDATE module_workflow_items SET status='internally-reviewed',data=data||jsonb_build_object('reviewedAt',now()),
             updated_at=now(),version=version+1

@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import { databasePool, db } from '../../db.js';
 import {isKitchenExpedited,kitchenExpediteJoin} from './food-kitchen-expedite.js';
+import {kitchenPickupWindowJoin,projectKitchenPickupWindow} from './food-kitchen-pickup-window.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
 
 export type PrepLane = 'hot' | 'cold';
@@ -72,7 +73,7 @@ export async function readKitchenLanes(s:KitchenScope, after?:string) {
 }
 
 export async function readKitchenQueue(s:KitchenScope, station:string, lane:PrepLane, state:KitchenQueueState, after?:{drawerId:string;orderId:string}) {
-  const result=await db.execute<PrepTicket & {orderId:string|null;cursorOk:boolean;expedited:boolean|null}>(sql`
+  const result=await db.execute<PrepTicket & {orderId:string|null;cursorOk:boolean;expedited:boolean|null;pickupEvidence:unknown}>(sql`
     WITH allowed AS (
       SELECT st.tenant_id,st.id FROM food_register_stations st
       JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actorId}
@@ -88,17 +89,24 @@ export async function readKitchenQueue(s:KitchenScope, station:string, lane:Prep
     ), anchor AS (
       SELECT priority_position,queued_at,drawer_id,order_id FROM eligible
       WHERE drawer_id=${after?.drawerId??null} AND order_id=${after?.orderId??null}
+    ), page AS (
+      SELECT q.*,(NOT ${Boolean(after)} OR EXISTS (SELECT 1 FROM anchor)) AS "cursorOk"
+      FROM allowed st LEFT JOIN eligible q ON q.tenant_id=st.tenant_id AND q.station_id=st.id
+        AND (NOT ${Boolean(after)} OR (q.priority_position,q.queued_at,q.drawer_id,q.order_id) >
+          (SELECT a.priority_position,a.queued_at,a.drawer_id,a.order_id FROM anchor a))
+      ORDER BY q.priority_position,q.queued_at,q.drawer_id,q.order_id LIMIT 26
     )
     SELECT q.order_id AS "orderId",q.drawer_id AS "drawerId",q.queued_at AS "queuedAt",q.lines,q.ready_at AS "readyAt",q.revision,
-      (q.priority_position=0) AS expedited,(NOT ${Boolean(after)} OR EXISTS (SELECT 1 FROM anchor)) AS "cursorOk"
-    FROM allowed st LEFT JOIN eligible q ON q.tenant_id=st.tenant_id AND q.station_id=st.id
-      AND (NOT ${Boolean(after)} OR (q.priority_position,q.queued_at,q.drawer_id,q.order_id) >
-        (SELECT a.priority_position,a.queued_at,a.drawer_id,a.order_id FROM anchor a))
-    ORDER BY q.priority_position,q.queued_at,q.drawer_id,q.order_id LIMIT 26`);
+      (q.priority_position=0) AS expedited,q."cursorOk",handoff.evidence AS "pickupEvidence"
+    FROM page q
+    ${kitchenPickupWindowJoin}
+    ORDER BY q.priority_position,q.queued_at,q.drawer_id,q.order_id`);
   if (!result.rows[0]?.cursorOk) throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
-  const tickets=result.rows.filter(row=>row.orderId!==null).slice(0,25).map(({orderId,drawerId,queuedAt,lines,readyAt,revision,expedited})=>
-    ({orderId,drawerId,queuedAt:new Date(queuedAt).toISOString(),lines,readyAt:readyAt?new Date(readyAt).toISOString():null,
-      revision,...(expedited?{expedited:true as const}:{})}));
+  const tickets=result.rows.filter(row=>row.orderId!==null).slice(0,25).map(({orderId,drawerId,queuedAt,lines,readyAt,revision,expedited,pickupEvidence})=>{
+    const pickupWindow=projectKitchenPickupWindow(pickupEvidence);
+    return {orderId,drawerId,queuedAt:new Date(queuedAt).toISOString(),lines,readyAt:readyAt?new Date(readyAt).toISOString():null,
+      revision,...(expedited?{expedited:true as const}:{}),...(pickupWindow?{pickupWindow}:{})};
+  });
   const last=tickets.at(-1);
   return {tickets,next:result.rows.length>25 && last ? {drawerId:last.drawerId,orderId:last.orderId}:null};
 }

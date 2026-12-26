@@ -2048,10 +2048,39 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(allocationHeld.tickets.find((ticket:{orderId:string})=>ticket.orderId===orderIds[2]).allocation.localStart,'17:15');
     const paymentAfterSlot=check(await call('GET',allocationOrders+orderIds[2],cashier),200);
     assert.ok(paymentAfterSlot.remainingCents>0);
+    const allocationHot=allocationSpot+'/kitchen/hot', allocationCold=allocationSpot+'/kitchen/cold';
+    check(await call('PUT',allocationHot+'/assignment',manager,staff(cashier.id,0)),200);
+    check(await call('PUT',allocationCold+'/assignment',manager,staff(coworker.id,0)),200);
+    const prepTicket=async(path:string,worker:User,id:string,state?:'ready')=>check(await call('GET',path+(state?'?state='+state:''),worker),200)
+      .tickets.find((ticket:{orderId:string})=>ticket.orderId===id);
+    const partialHandoff=check(await call('POST',allocationOrders+orderIds[2]+'/cash',cashier,
+      {operationId:'part-pay-after-private-slot',expectedVersion:1,receivedCents:100}),200);
+    assert.equal(partialHandoff.receiptId,null);
+    assert.equal(await prepTicket(allocationHot,cashier,orderIds[2]),undefined);
     check(await call('POST',allocationOrders+orderIds[2]+'/cash',cashier,
-      {operationId:'pay-after-private-slot',expectedVersion:1,receivedCents:paymentAfterSlot.remainingCents}),200);
-    check(await call('PUT',assign(orderIds[2]),cashier,{action:'release',revision:1,orderVersion:2}),409);
-    assert.equal(check(await call('PUT',stockClaim(orderIds[2]),cashier,{action:'claim',capId,orderVersion:2,allocationRevision:1}),409).code,'STOP_STOCK_TENDER');
+      {operationId:'pay-after-private-slot',expectedVersion:2,receivedCents:partialHandoff.remainingCents}),200);
+    const assignedWindow={state:'recorded',start:allocationDate+'T17:15:00.000Z',end:allocationDate+'T17:30:00.000Z',
+      date:allocationDate,timezone:'UTC',localStart:'17:15',localEnd:'17:30'};
+    const handoffTicket=await prepTicket(allocationHot,cashier,orderIds[2]);
+    assert.deepEqual(handoffTicket.pickupWindow,assignedWindow);
+    assert.deepEqual((await prepTicket(allocationCold,coworker,orderIds[2])).pickupWindow,assignedWindow);
+    assert.equal(handoffTicket.lines[0].name,'Taco combo');
+    assert.ok(!JSON.stringify(handoffTicket).includes(allocationStop));
+    assert.ok(!JSON.stringify(handoffTicket).includes('Collect at side window'));
+    check(await call('GET',allocationHot,coworker),404);
+    check(await call('GET',allocationHot,outsider,undefined,outsider.currentTenantId),404);
+    // An inconsistent historical order version must never silently become a confirmed prep window.
+    await db.execute(sql`UPDATE food_pickup_allocations SET order_version=2 WHERE tenant_id=${t}
+      AND drawer_id=${allocationDrawer} AND order_id=${orderIds[2]} AND revision=1`);
+    try{assert.deepEqual((await prepTicket(allocationHot,cashier,orderIds[2])).pickupWindow,{state:'review_required'});}
+    finally{await db.execute(sql`UPDATE food_pickup_allocations SET order_version=1 WHERE tenant_id=${t}
+      AND drawer_id=${allocationDrawer} AND order_id=${orderIds[2]} AND revision=1`);}
+    const handoffAction=allocationHot+'/tickets/'+allocationDrawer+'/'+orderIds[2]+'/action';
+    check(await call('PUT',handoffAction,cashier,{action:'ready',revision:0,commandId:randomUUID()}),200);
+    assert.equal(await prepTicket(allocationHot,cashier,orderIds[2]),undefined);
+    assert.deepEqual((await prepTicket(allocationHot,cashier,orderIds[2],'ready')).pickupWindow,assignedWindow);
+    check(await call('PUT',assign(orderIds[2]),cashier,{action:'release',revision:1,orderVersion:3}),409);
+    assert.equal(check(await call('PUT',stockClaim(orderIds[2]),cashier,{action:'claim',capId,orderVersion:3,allocationRevision:1}),409).code,'STOP_STOCK_TENDER');
     assert.equal(check(await call('PUT',assign(orderIds[3]),cashier,takeSlot),409).code,'PICKUP_ALLOCATION_FULL');
     const neededSlotRelease=remainingClaim.event?.orderId===orderIds[won];
     if(neededSlotRelease){
@@ -2095,6 +2124,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(pausedEvidence.outstanding.total,'1');
     assert.deepEqual(check(await call('GET',allocationPlan+'/stock-plans',cashier),200).current,[]);
     check(await call('PUT',stockClaim(orderIds[3]),cashier,{action:'claim',capId,orderVersion:1,allocationRevision:1}),409);
+    assert.deepEqual((await prepTicket(allocationHot,cashier,orderIds[2],'ready')).pickupWindow,{...assignedWindow,state:'historical'});
+    for(const id of [orderIds[won],stroll]){
+      const awaiting=check(await call('GET',allocationOrders+id,cashier),200);
+      check(await call('POST',allocationOrders+id+'/cash',cashier,{operationId:'no-window-'+id,expectedVersion:1,receivedCents:awaiting.remainingCents}),200);
+    }
+    assert.deepEqual((await prepTicket(allocationHot,cashier,orderIds[won])).pickupWindow,{state:'unassigned'});
+    assert.equal((await prepTicket(allocationHot,cashier,stroll)).pickupWindow,undefined);
 
     const stopId=randomUUID(), refundStopId=randomUUID(), otherStopId=randomUUID(), actualsId=randomUUID();
     const stopLedger='/stop-ledgers/'+stopId, refundLedger='/stop-ledgers/'+refundStopId;

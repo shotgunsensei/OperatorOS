@@ -83,6 +83,7 @@ delete browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_PILOT_TENANT_ID;
 delete browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_PILOT_TENANT_ID;
 delete browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED;
 delete browserEnv.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED;
+delete browserEnv.OPERATOROS_CONSIGNOR_STATEMENT_HISTORY_ENABLED;
 delete browserEnv.OPERATOROS_PET_OWNER_TIMING_RESULT_ENABLED;
 // Never inherit private pilot enablement or tenant identifiers. New pilot
 // tenants are allocated only inside the corresponding guarded disposable
@@ -114,6 +115,7 @@ if (nativeProof) {
   if (nativeProof.id === 'private-customer-portals') {
     browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED = '1';
     browserEnv.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED = '1';
+    browserEnv.OPERATOROS_CONSIGNOR_STATEMENT_HISTORY_ENABLED = '1';
   }
   if (nativeProof.id === 'private-pet-new-visit') {
     browserEnv.OPERATOROS_PET_OWNER_TIMING_REQUEST_ENABLED = '1';
@@ -314,7 +316,9 @@ try {
       'e2e/church-campus-schedule.spec.ts',
       'e2e/church-cross-campus-duration.spec.ts',
       'e2e/permit-crew-daily-agenda.spec.ts',
+      'e2e/permit-work-order-return.spec.ts',
       'e2e/church-newcomer-intake.spec.ts',
+      'e2e/church-newcomer-optout.spec.ts',
       'e2e/church-adult-service-door.spec.ts',
       'e2e/church-staffing-closeout-followup.spec.ts',
       'e2e/church-staffing-followup-return.spec.ts',
@@ -344,6 +348,7 @@ try {
       'e2e/pet-room-over-capacity.spec.ts',
       'e2e/pet-room-reschedule-compare.spec.ts',
       'e2e/pet-booking-exact-receipt.spec.ts',
+      'e2e/pet-new-visit-closure.spec.ts',
       'e2e/pet-visit-contact-visibility.spec.ts',
       'e2e/pet-eligibility-exact-window.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
