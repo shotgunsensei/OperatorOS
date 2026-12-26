@@ -1986,7 +1986,8 @@ function TorqueShedCreditCatalog() {
   const [err, setErr] = useState<any>(null);
   const load = () => {
     setErr(null);
-    return apiCall('/platform/torqueshed/credit-catalog').then(setData).catch(setErr);
+    setData(null); // Never leave an older green reading visible after a failed refresh.
+    return apiCall('/platform/torqueshed/credit-catalog', { cache: 'no-store' }).then(setData).catch(setErr);
   };
   useEffect(() => { load(); }, []);
   if (err && !data) return <ErrorBlock err={err} onRetry={load} />;
@@ -1996,12 +1997,33 @@ function TorqueShedCreditCatalog() {
       <ErrorBlock err={err} />
       <div style={{ marginBottom: 12, padding: 12, background: colors.bgSecondary, border: `1px solid ${data.ready ? colors.accentGreen : colors.accentYellow}`, borderRadius: 6 }}>
         <strong>TorqueShed durable credit catalog</strong>{' '}
-        <Pill tone={data.ready ? 'green' : 'yellow'}>{data.ready ? 'validated' : 'purchases disabled'}</Pill>{' '}
+        <Pill tone={data.ready ? 'green' : 'yellow'}>{data.ready ? 'catalog mappings validated' : 'catalog mappings not validated'}</Pill>{' '}
         <Pill tone={data.stripeMode === 'live' ? 'green' : 'yellow'}>{data.stripeMode}</Pill>
         <div style={{ marginTop: 6, color: colors.textMuted, fontSize: 12 }}>
           {data.catalogVersion}. Object IDs are safe operational identifiers; no Stripe secrets are exposed here.
         </div>
       </div>
+      <Card style={{ marginBottom: 12 }}>
+        <section aria-label="TorqueShed checkout readiness" data-testid="platform-torque-checkout-readiness">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <strong>Credit checkout</strong>
+            <Btn type="button" style={{ minHeight: 44 }} onClick={load}>Refresh checkout readiness</Btn>
+          </div>
+          <p><Pill tone={data.purchaseReadiness?.ready === true ? 'green' : 'yellow'}>{data.purchaseReadiness?.ready === true ? 'Checkout ready' : 'Checkout closed or unavailable'}</Pill>{' '}
+            {data.purchaseReadiness?.providerMode && <Pill tone="muted">{data.purchaseReadiness.providerMode} mode</Pill>}</p>
+          <p>{data.purchaseReadiness?.userMessage ?? 'Checkout readiness could not be confirmed. Keep purchases disabled and refresh.'}</p>
+          {(data.purchaseReadiness?.checks ?? []).filter((check: any) => !check.ready).length > 0 && <>
+            <p>Resolve these server checks before approving checkout. Validated catalog mappings alone do not open checkout.</p>
+            <ul style={{ paddingLeft: 20, overflowWrap: 'anywhere' }}>
+              {data.purchaseReadiness.checks.filter((check: any) => !check.ready && check.key !== 'feature').concat(data.purchaseReadiness.checks.filter((check: any) => !check.ready && check.key === 'feature')).map((check: any) => <li key={check.key} style={{ marginBottom: 8 }}>
+                <strong>{check.key === 'feature' ? 'Purchase switch (last)' : check.key === 'stripe' ? 'Stripe connection' : check.key === 'returnRoute' ? 'Return route' : check.key}</strong>{': '}{check.administratorAction}<br/><code>{check.code}</code>
+                {check.key === 'catalog' && ['test','live'].includes(data.stripeMode) && <p style={{ margin: '6px 0' }}>After confirming the approved account and mode, the existing catalog dry-run inspects without creating prices: <code>corepack pnpm stripe:provision:torqueshed -- --mode {data.stripeMode} --dry-run</code>. Provisioning or recording changes requires separate approval.</p>}
+              </li>)}
+            </ul>
+          </>}
+          <small>Read-only status. This page does not create Stripe prices, change the release pin, enable purchases or charge anyone.</small>
+        </section>
+      </Card>
       <Card style={{ padding: 0, overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, minWidth: 980 }}>
           <thead><tr style={{ background: colors.bgHover, color: colors.textMuted }}>

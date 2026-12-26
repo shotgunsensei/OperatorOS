@@ -279,6 +279,7 @@ try {
       'e2e/operational-search-ordering-component.spec.ts',
       'e2e/cross-module-data-fabric-phase38.spec.ts',
       'e2e/torqueshed-phase28.spec.ts',
+      'e2e/torqueshed-credit-readiness-component.spec.ts',
       'e2e/ninja-pool-hall-phase30.spec.ts',
       'e2e/brandforgeos-phase31.spec.ts',
       'e2e/phase39-accessibility-performance.spec.ts',

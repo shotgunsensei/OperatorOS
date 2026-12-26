@@ -109,6 +109,16 @@ const OUTCOMES: Record<string, Omit<TorqueCreditPurchaseReadiness, 'ready' | 'pr
   },
 };
 
+/** Operational next steps for the existing checks, without exposing secrets or changing readiness. */
+export function describeTorqueCreditReadinessChecks(readiness: TorqueCreditPurchaseReadiness) {
+  return readiness.checks.map(check => ({
+    ...check,
+    administratorAction: check.ready ? 'No action required.' : check.key === 'release'
+      ? 'Compare the reviewed deployed commit with TORQUESHED_CREDIT_PURCHASES_EXPECTED_RELEASE_COMMIT; verify the exact release before enabling purchases.'
+      : OUTCOMES[check.code]?.administratorAction ?? 'Review the server readiness check.',
+  }));
+}
+
 function webhookReady(env: NodeJS.ProcessEnv, deterministic: boolean): boolean {
   if (deterministic) return true;
   try {
