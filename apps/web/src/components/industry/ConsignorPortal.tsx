@@ -6,6 +6,7 @@ import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {ConsignorPayoutEntry,ConsignorPayoutHistory} from './ConsignorPayoutPortal';
 import type {IndustryRecord} from './useIndustryRecords';
 
 const endpoint='/api/modules/consignment/industry-operations/consignor-portal';
@@ -225,11 +226,11 @@ function useCurrentPortal(mode:'entry'|'document'){
  },switchShop:(id:string)=>{setSaved(null);setRequested(null);setChecked(false);void switchTenant(id);}};
 }
 export function ConsignorPortalEntry(){
- const portal=useCurrentPortal('entry');if(portal.shown!==true)return null;
- return <section aria-label="My consignor documents" style={panel}>
+ const portal=useCurrentPortal('entry');
+ return <>{portal.shown===true&&<section aria-label="My consignor documents" style={panel}>
   <h2 style={{margin:0,fontSize:18}}>My consignor documents</h2><p style={{margin:0}}>One current document is explicitly shared with this signed account.</p>
   <Link href={url} prefetch={false} style={secondary}>Open my consignor statement and stock</Link>
- </section>;
+ </section>}<ConsignorPayoutEntry/></>;
 }
 export default function ConsignorPortal(){
  const portal=useCurrentPortal('document'),grant=portal.shown&&portal.shown!==true?portal.shown:null;
@@ -247,6 +248,7 @@ export default function ConsignorPortal(){
    </div><p>Authorization expires: {grant.expiresAt}</p>
   </article>}
   <p style={{color:semantic.textMuted}}>This page refreshes current access while visible, clears on disconnection or organization change, and does not store the document offline.</p>
+  <ConsignorPayoutHistory/>
   <Link href="/app">Return to OperatorOS</Link>
  </main>;
 }
