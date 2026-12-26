@@ -114,7 +114,17 @@ test('purchase selection rejects changed price, missing consent, and unconfigure
 });
 test('included number selection survives reload, exact replay, and cross-tenant access attempts', async () => {
   const chosen=await post('/setup/orders',selection('+19105550601',0,'setup-first-test')); assert.equal(chosen.statusCode,201,chosen.body); firstOrder=chosen.json().orderId;
-  assert.equal((await getOrder()).phone,'+19105550601');
+  const original=await getOrder();assert.equal(original.phone,'+19105550601');
+  assert.equal(original.providerOrderExists,false);assert.equal(original.selectionExpired,false);
+  await db.execute(sql`UPDATE callcommand_setup_orders SET expires_at=NOW()-interval '1 minute' WHERE tenant_id=${owner.currentTenantId} AND id=${firstOrder}`);
+  const expired=await getOrder();assert.equal(expired.id,firstOrder);assert.equal(expired.selectionExpired,true);assert.equal(expired.providerOrderExists,false);
+  const lookup=await app.inject({method:'GET',url:`${base}/setup/orders/by-key?key=setup-first-test`,headers:headers()});
+  assert.equal(lookup.statusCode,200);assert.equal(lookup.json().order.selectionExpired,true);assert.equal(lookup.json().order.providerOrderExists,false);
+  const expiry=await post(`/setup/orders/${firstOrder}/continue`);assert.equal(expiry.statusCode,409);assert.equal(expiry.json().code,'CALLCOMMAND_SETUP_EXPIRED');
+  assert.equal((await getOrder()).providerOrderExists,false);
+  // Restore the original synthetic fixture's deadline; the next case separately
+  // exercises the exact same native selection through the mock provider.
+  await db.execute(sql`UPDATE callcommand_setup_orders SET expires_at=${new Date(original.expiresAt)} WHERE tenant_id=${owner.currentTenantId} AND id=${firstOrder}`);
   assert.equal((await post('/setup/orders',selection('+19105550601',0,'setup-first-test'))).json().orderId,firstOrder);
   assert.equal((await post('/setup/orders',selection('+19105550602',0,'setup-first-test'))).statusCode,409);
   assert.equal((await post(`/setup/orders/${firstOrder}/continue`,{},other)).statusCode,403);
@@ -122,6 +132,7 @@ test('included number selection survives reload, exact replay, and cross-tenant 
 test('included number acquires once and separates phone readiness from AI activation', async () => {
   const response = await post(`/setup/orders/${firstOrder}/continue`); assert.equal(response.statusCode,200,response.body); assert.equal(response.json().state,'ready'); firstChannel=response.json().channelId;
   assert.equal((await post(`/setup/orders/${firstOrder}/continue`)).json().channelId,firstChannel); assert.equal(checkoutCount,0);
+  assert.equal((await getOrder()).providerOrderExists,true);
   const runtime=(await db.execute(sql`SELECT realtime_enabled FROM callcommand_tenant_runtime_settings WHERE tenant_id=${owner.currentTenantId}`)).rows[0] as Row|undefined;
   assert.notEqual(runtime?.realtime_enabled,true);
   const channel=(await db.execute(sql`SELECT status,activated_at FROM callcommand_channels WHERE tenant_id=${owner.currentTenantId} AND id=${firstChannel}`)).rows[0] as Row;

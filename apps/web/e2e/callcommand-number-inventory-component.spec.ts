@@ -198,7 +198,7 @@ test('390px guided setup retries only the selected order and gates activation on
     if(url.pathname===root+'/numbers/search'&&req.method()==='POST')return route.fulfill({json:{numbers:[{phoneE164:phone,isoCountry:'US',numberType:'local',capabilities:{voice:true}}]}});
     if(url.pathname===root+'/setup/orders'&&req.method()==='POST'){
       const choice=req.postDataJSON();requests.push(choice);
-      order={id,tenantId:tenant,phone,profileId,flowId,monthlyAmountCents:0,idempotencyKey:choice.idempotencyKey,status:'selected',channelId:null};
+      order={id,tenantId:tenant,phone,profileId,flowId,monthlyAmountCents:0,idempotencyKey:choice.idempotencyKey,status:'selected',channelId:null,expiresAt:'2026-12-26T05:00:00.000Z',selectionExpired:false,providerOrderExists:false};
       return route.fulfill({json:{orderId:id}});
     }
     if(url.pathname===root+'/setup/orders/'+id+'/continue'&&req.method()==='POST'){
@@ -206,7 +206,7 @@ test('390px guided setup retries only the selected order and gates activation on
     }
     if(url.pathname===root+'/workspace'&&req.method()==='GET'){
       const actualPhone=connection==='wrong-phone'?'+19105550102':phone;
-      return route.fulfill({json:{pricing:prices,provider:{runtimeCredentialAvailable:parentReady},providerAccounts:[],readiness:{realtimeConfigured:true},runtime:{realtimeEnabled},numbers:order?.channelId?[{
+      return route.fulfill({json:{pricing:prices,provider:{runtimeCredentialAvailable:parentReady,runtimeCredentialSource:parentReady?'connector':null},providerAccounts:[],readiness:{realtimeConfigured:true},runtime:{realtimeEnabled},numbers:order?.channelId?[{
         id:channelId,dialNumber:actualPhone,profileId,activeFlowId:flowId,status:'active',lifecycleState:'ACTIVE',
         providerReady:true,profileReady:true,workflowReady:connection!=='missing-workflow',providerNumberStatus:'active',providerVerifiedAt:'2026-12-22T12:00:00Z',
         healthStatus:'healthy',healthCheckedAt:'2026-12-22T12:00:00Z',routingMode:'general',billingStatus:'included',acquisitionMode:'platform_provisioned',numberType:'local'
@@ -251,6 +251,21 @@ test('390px guided setup retries only the selected order and gates activation on
   await expect(wizard.getByRole('button',{name:'Continue saved setup'})).toBeDisabled();
   parentReady=true;
   await wizard.getByRole('button',{name:'Check progress'}).click();
+  await expect(wizard.getByRole('button',{name:'Continue saved setup'})).toBeEnabled();
+  await expect(wizard.getByTestId('callcommand-setup-deadline').locator('time')).toHaveAttribute('datetime','2026-12-26T05:00:00.000Z');
+  await expect(wizard.getByTestId('callcommand-setup-credential-source')).toContainText('Replit connector');
+  await expect(wizard.getByTestId('callcommand-setup-provider-order')).toContainText('No carrier-order record');
+  // The authoritative saved read, not the browser clock, reports expiry.
+  order={...order,selectionExpired:true};
+  await wizard.getByRole('button',{name:'Check progress'}).click();
+  await expect(wizard.getByTestId('callcommand-setup-next-action')).toHaveAttribute('data-state','expired');
+  await expect(wizard.getByRole('button',{name:'Continue saved setup'})).toBeDisabled();
+  expect(continues).toBe(0);
+  // A recorded provider order must remain available for exact recovery, not be
+  // treated as an unpurchased expired selection or a confirmed active number.
+  order={...order,providerOrderExists:true};
+  await wizard.getByRole('button',{name:'Check progress'}).click();
+  await expect(wizard.getByTestId('callcommand-setup-provider-order')).toContainText('Carrier-order record exists');
   await expect(wizard.getByRole('button',{name:'Continue saved setup'})).toBeEnabled();
   expect(continues).toBe(0);
   await wizard.getByRole('button',{name:'Continue saved setup'}).click();

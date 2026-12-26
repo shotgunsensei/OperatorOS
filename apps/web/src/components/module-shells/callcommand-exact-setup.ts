@@ -81,6 +81,14 @@ export function setupParentConnectionUnavailable(commercial:Row|null|undefined):
   &&!commercial.providerAccounts.some((account:Row)=>account?.provider==='twilio'&&!['disabled','revoked'].includes(account.status));
 }
 
+// The database's clock and exact setup-key carrier record control expiry. A
+// retained carrier-order record is not ownership, but can still require recovery
+// after the original selection deadline. Never treat it as a fresh purchase.
+export function setupSelectionDeadlineBlocked(order:Row|null|undefined):boolean{
+ return !!order&&!order.channelId&&order.providerOrderExists!==true&&
+  (order.lastErrorCode==='CALLCOMMAND_SETUP_EXPIRED'||(order.providerOrderExists===false&&order.selectionExpired===true));
+}
+
 type CommercialNumberSearch={country:string;numberType:string;areaCode?:string;locality?:string;region?:string;postalCode?:string;contains?:string};
 function commercialSearchScope(search:CommercialNumberSearch,tenant:string|null){
  if(!tenant||search.country!=='US'||!['local','toll_free'].includes(search.numberType))return null;
@@ -169,6 +177,7 @@ export function setupNextAction(state:{order:Row|null;readiness:ReturnType<typeo
  if(readiness==='unverified')return hint('refresh','Refresh the current connection','Use Check progress or Retry workspace connection before trusting phone readiness. Your original setup remains saved.');
  if(!canAdmin)return hint('admin','Ask your organization administrator','You can review the saved setup, but an administrator needs to make changes.');
  if(setupNeedsProviderReview(order))return hint('ownership','Confirm existing number ownership','Check provider ownership for the saved number. Do not choose or purchase another number while ownership is uncertain.');
+ if(setupSelectionDeadlineBlocked(order))return hint('expired','Saved number selection expired','The original selection deadline passed before setup could continue. Check progress before deliberately reviewing a new selection. No replacement was purchased by this check.');
  if(readiness==='unconfigured')return hint('voice','Voice service needs support attention','Contact OperatorOS support to finish the voice connection. Your business and number selection remain saved.');
  if(parentUnavailable&&order&&!order.channelId)return hint('parent','Twilio parent connection needs support attention','Your original number selection is saved. Contact OperatorOS support, then use Check progress. Number search and the voice model may be available even before the parent connection is configured.');
  if(!order)return hint('review','Review your saved setup','Use Check progress before making a new number selection.');

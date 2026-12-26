@@ -1080,7 +1080,8 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
     reply.header('Cache-Control','private, no-store');
     const orders = await db.execute(sql`
       SELECT s.id,s.tenant_id,s.phone_e164,s.number_type,s.profile_id,s.flow_id,s.channel_id,s.status,
-        s.monthly_amount_cents,s.idempotency_key,s.expires_at,
+        s.monthly_amount_cents,s.idempotency_key,s.expires_at,s.expires_at <= NOW() AS selection_expired,
+        EXISTS (SELECT 1 FROM callcommand_number_orders po WHERE po.tenant_id=s.tenant_id AND po.idempotency_key='setup:' || s.id::text) AS provider_order_exists,
         CASE WHEN s.channel_id IS NULL AND o.provisioning_state='RECONCILIATION_REQUIRED'
           THEN 'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED' ELSE s.last_error_code END AS last_error_code
       FROM callcommand_setup_orders s
@@ -1103,7 +1104,8 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
       if(!key)throw new CallCommandCommercialError('The setup request key is invalid.','CALLCOMMAND_SETUP_KEY_INVALID',422);
       const rows=await db.execute(sql`
         SELECT s.id,s.tenant_id,s.phone_e164,s.number_type,s.profile_id,s.flow_id,s.channel_id,s.status,
-          s.monthly_amount_cents,s.idempotency_key,s.expires_at,
+          s.monthly_amount_cents,s.idempotency_key,s.expires_at,s.expires_at <= NOW() AS selection_expired,
+          EXISTS (SELECT 1 FROM callcommand_number_orders po WHERE po.tenant_id=s.tenant_id AND po.idempotency_key='setup:' || s.id::text) AS provider_order_exists,
           CASE WHEN s.channel_id IS NULL AND o.provisioning_state='RECONCILIATION_REQUIRED'
             THEN 'CALLCOMMAND_NUMBER_RECONCILIATION_REQUIRED' ELSE s.last_error_code END AS last_error_code
         FROM callcommand_setup_orders s
