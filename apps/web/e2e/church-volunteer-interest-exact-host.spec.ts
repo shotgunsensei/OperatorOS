@@ -168,9 +168,9 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
    expect((await api(other,tenant,joins+'/action','POST',{action:'approve',requestId:approvalId,expectedVersion:requested.body.version,expectedRosterId:roster.body.id,expectedGroupVersion:group.body.version})).status).toBe(200);
    const rosterRelease=await api(other,tenant,groups+'/'+group.body.id+'/roster-release');expect(rosterRelease.body.eligible).toHaveLength(1);const membership=rosterRelease.body.eligible[0];
    const date=new Date(Date.now()+6*86400000).toISOString().slice(0,10),time='09:30';
-   const newMeeting=async(title:string)=>api(page,tenant,operations,'POST',{kind:'church_group_meeting',title,data:{groupId:group.body.id,date,time}});
+   const newMeeting=async(title:string,start=time)=>api(page,tenant,operations,'POST',{kind:'church_group_meeting',title,data:{groupId:group.body.id,date,time:start}});
    const meeting=await newMeeting('PRIVATE manager meeting label');expect(meeting.status).toBe(201);
-   const another=await newMeeting('PRIVATE successor meeting label');expect(another.status).toBe(201);
+   const another=await newMeeting('PRIVATE successor meeting label','11:30');expect(another.status).toBe(201);
    const pair={groupId:group.body.id,meetingId:meeting.body.id,memberId:membership.id},q='?'+new URLSearchParams(pair);
    const review=()=>api(other,tenant,intent+'/leader'+q);
    const proof=await review();expect(proof.status,JSON.stringify(proof.body)).toBe(200);expect(proof.body).toMatchObject({canRelease:true,source:{window:{date,time},rosterName:'Synthetic exact roster'}});
