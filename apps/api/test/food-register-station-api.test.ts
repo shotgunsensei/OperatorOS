@@ -1905,6 +1905,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM food_pickup_menu_reviews WHERE tenant_id=${t}
         AND stop_id IN(${newStops[0]},${newStops[1]})`)).rows[0]?.n,1);
     })();
+    // A future manager-reviewed stop never switches a register early.
+    const futureStop=await call('GET',spot+'/reviewed-stop',cashier);
+    assert.equal(futureStop.statusCode,200,futureStop.body);assert.equal(futureStop.headers['cache-control'],'private, no-store');
+    assert.deepEqual(futureStop.json(),{stationId:capacityStation,stop:null});
+    assert.equal((await call('GET',spot+'/reviewed-stop',coworker)).statusCode,404);
+    assert.equal((await call('GET',spot+'/reviewed-stop',outsider,undefined,outsider.currentTenantId)).statusCode,404);
     const assignedMenu=check(await call('GET',menuReviewPath,cashier),200);
     assert.equal(assignedMenu.status,'reviewed');
     assert.equal(assignedMenu.menu.id,capacityFitMenu);

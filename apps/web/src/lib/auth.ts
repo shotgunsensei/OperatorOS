@@ -3334,8 +3334,10 @@ export interface FoodRegisterMenu {
   id:string; effectiveAt:string; definition:FoodRegisterMenuDefinition; availability:FoodRegisterItemAvailability[];
 }
 export interface FoodRegisterSelection { itemId: string; variantId: string; quantity: number; modifierIds: string[] }
+export type FoodRegisterStopBinding={stopId:string;planRevision:number;windowStart:string;windowEnd:string};
+export type FoodRegisterReviewedStop=FoodRegisterStopBinding&{title:string;menuId:string};
 export interface FoodRegisterOrderInput {
-  expectedMenuId: string; channel: 'walk-up' | 'pickup'; note: string; tipCents: number; lines: FoodRegisterSelection[];
+  expectedMenuId: string; stopMenu?:FoodRegisterStopBinding; channel: 'walk-up' | 'pickup'; note: string; tipCents: number; lines: FoodRegisterSelection[];
 }
 export interface FoodRegisterQuote {
   totalCents: number; taxCents: number; tipCents: number; discountCents?:number; compLineIndex?:number;
@@ -3343,7 +3345,7 @@ export interface FoodRegisterQuote {
     modifiers?: { name: string; cents: number }[] }[];
 }
 export interface FoodRegisterOrder {
-  id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null;
+  id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null; stopMenu?:FoodRegisterStopBinding;
 }
 export interface FoodRegisterCashCommand { operationId: string; expectedVersion: number; receivedCents: number }
 export type FoodRegisterDiscountCandidate={orderId:string;version:number;subtotalCents:number;taxCents:number;totalCents:number;limitCents:number;
@@ -3697,6 +3699,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<{cashiers:{id:string;name:string}[];nextCursor:string|null}>(tenant,'/stations/cashiers'+registerParams(after),'GET',undefined,signal),
   createStation:(tenant:string,id:string,label:string,cashierId:string)=>
     foodRegisterFetch<{id:string;label:string;cashierId:string}>(tenant,'/stations/'+encodeURIComponent(id),'PUT',{label,cashierId}),
+  reviewedRegisterStop:(tenant:string,station:string,signal?:AbortSignal)=>
+    foodRegisterFetch<{stationId:string;stop:FoodRegisterReviewedStop|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/reviewed-stop','GET',undefined,signal),
   menu: (tenant: string, station: string, signal?: AbortSignal) =>
     foodRegisterFetch<FoodRegisterMenu>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/active','GET',undefined,signal),
   setAvailability:(tenant:string,station:string,item:string,command:FoodRegisterAvailabilityCommand)=>

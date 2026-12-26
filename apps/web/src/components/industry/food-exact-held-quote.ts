@@ -16,6 +16,8 @@ export function exactHeldQuote(value:unknown,attempt:HeldAttempt,station:string,
     row.menuId!==attempt.order.expectedMenuId||row.channel!==attempt.order.channel||row.note!==attempt.order.note.trim()||
     typeof row.version!=='number'||!Number.isSafeInteger(row.version)||row.version<1||!money(row.remainingCents)||
     (row.voidedAt!==null&&(typeof row.voidedAt!=='string'||!Number.isFinite(Date.parse(row.voidedAt)))))return false;
+  const expectedStop=attempt.order.stopMenu,actualStop=obj(row.stopMenu);
+  if(expectedStop?(!actualStop||Object.keys(actualStop).length!==4||!same(actualStop,expectedStop,['stopId','planRevision','windowStart','windowEnd'])):row.stopMenu!==undefined)return false;
   const quote=obj(row.quote);
   if(!quote||!Array.isArray(quote.lines)||quote.lines.length!==expected.lines.length||
     quote.subtotalCents!==expected.subtotalCents||quote.taxBasisPoints!==expected.taxBasisPoints||

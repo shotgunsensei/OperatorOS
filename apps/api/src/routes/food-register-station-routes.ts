@@ -4,6 +4,7 @@ import {
   createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
 } from '../lib/industry/food-register-stations.js';
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers } from '../lib/industry/food-register-menu.js';
+import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import { changeKitchenTicket, readKitchenActionReceipt } from '../lib/industry/food-register-kitchen-actions.js';
@@ -264,6 +265,13 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       return await setRegisterAvailability(tenantContext.tenantId,user.id,path.data.stationId,path.data.itemId,body.data,
         tenantModuleAccessLevel==='manager');
     } catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/reviewed-stop',read,async(request,reply)=>{
+    const path=stationPath.safeParse(request.params);
+    if(!path.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);reply.header('Cache-Control','private, no-store');
+    try{return {stationId:path.data.stationId,stop:await readCurrentRegisterStop({tenant:tenantContext.tenantId,actor:user.id,station:path.data.stationId})};}
+    catch(error){if(error instanceof PickupMenuError)return reply.code(404).send({code:'REGISTER_STATION_NOT_FOUND',error:'This register station is not available.'});return errorResponse(request,reply,error);}
   });
   app.get(root + '/:stationId/menus/active', read, async (request, reply) => {
     const path = stationPath.safeParse(request.params);
