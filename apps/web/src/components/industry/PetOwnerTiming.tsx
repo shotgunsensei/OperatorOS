@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import PetHouseholdEntry from './PetHouseholdEntry';
+import {PetTimingOutcomeOwner} from './PetOwnerTimingOutcome';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
@@ -242,6 +243,7 @@ export default function PetOwnerTimingPortal(){
    {grant.request?<RequestSummary value={grant.request}/>:<TimingForm grant={grant} busy={busy}
     submit={(g,d,w)=>void load({grantId:g.grantId,preferredDate:d,preferredWindow:w})}/>}
   </article>)}
+  {user&&tenantId&&activeRole==='viewer'&&<PetTimingOutcomeOwner key={tenantId+'/'+user.id} tenantId={tenantId}/>}
   <PetHouseholdEntry exclude="timing"/>
   <Link href="/app">Return to OperatorOS</Link>
  </main>;
