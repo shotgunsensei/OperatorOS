@@ -10,10 +10,10 @@ import { readPricingSelection, type PricingSelectionQuery } from '@/lib/pricing-
 import { getPublicBillingCatalog } from '@/lib/pricing-catalog-server';
 import { campaignQuery, type PublicQuery } from '@/lib/campaign-query';
 
-const v2Pricing = () => process.env.OPERATOROS_V2_PRICING === '1';
+import { isV2PublicPricing } from '@/lib/public-pricing-mode';
 
 export async function generateMetadata(): Promise<Metadata> {
-  if (v2Pricing()) return buildPublicMetadata({
+  if (isV2PublicPricing()) return buildPublicMetadata({
     title: 'OperatorOS v2 Pricing', description: 'Solo and tenant plans cover included OperatorOS apps. Independently sold tools are separate.', path: '/pricing',
   });
   return buildPublicMetadata({
@@ -41,7 +41,7 @@ const pricingFaqJsonLd = {
  * Public pricing and stack configurator.
  */
 export default async function MarketingPricingPage({ searchParams }: { searchParams: Promise<PricingSelectionQuery & PublicQuery> }) {
-  if (v2Pricing()) return <MarketingLayout testId="page-marketing-pricing"><V2PricingSection /></MarketingLayout>;
+  if (isV2PublicPricing()) return <MarketingLayout testId="page-marketing-pricing"><V2PricingSection /></MarketingLayout>;
   const [query, catalog] = await Promise.all([searchParams, getPublicBillingCatalog()]);
   const selection = readPricingSelection(query);
   return (

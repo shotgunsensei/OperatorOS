@@ -1,4 +1,5 @@
 import { getV2PlanQuote, V2_PLAN_KEYS } from '@operatoros/sdk';
+import { V2_PUBLIC_CHECKOUT_NOTICE, V2_PUBLIC_PLAN_SCOPE } from '@/lib/public-pricing-mode';
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 
@@ -8,7 +9,7 @@ export default function V2PricingSection() {
     <header style={{ marginBottom: 28 }}>
       <p>OperatorOS v2</p>
       <h1 id="operatoros-v2-price-heading">Included OperatorOS apps. Pick the seats you need.</h1>
-      <p>Solo is for one user. Tenant seats include the organization owner. Independently sold tools are not included.</p>
+      <p>{V2_PUBLIC_PLAN_SCOPE}</p>
     </header>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 225px), 1fr))', gap: 16 }}>
       {V2_PLAN_KEYS.map(key => {
@@ -25,6 +26,6 @@ export default function V2PricingSection() {
     </div>
     <h2>VIP support for annual tenants</h2>
     <p>Priority consideration for feature requests, priority email onboarding, and a next-business-day initial response. Support hours are 9 a.m.–5 p.m. Eastern, Monday–Friday, excluding observed U.S. federal holidays. An initial response is not a resolution guarantee.</p>
-    <p role="status">New-plan checkout is not open to the public.</p>
+    <p role="status">{V2_PUBLIC_CHECKOUT_NOTICE}</p>
   </section>;
 }

@@ -374,7 +374,52 @@ export async function registerTenantMessengerRoutes(app: FastifyInstance) {
     async (socket, request) => {
       const { tenantId, userId } = context(request);
       const connectionId = crypto.randomUUID();
-      const presence = await touchTenantMessengerPresence({ tenantId, userId, connectionId });
+      let closed = false;
+      let presenceRegistered = false;
+      let presenceWork: Promise<unknown> = Promise.resolve();
+      let heartbeat: NodeJS.Timeout | undefined;
+      let heartbeatRunning = false;
+
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeat) clearInterval(heartbeat);
+        removeSocket(tenantId, userId, socket);
+        // The transport may close before its first database write finishes,
+        // or while a heartbeat is extending the lease. Remove the connection
+        // after that in-flight work settles so it cannot recreate the lease.
+        void presenceWork.catch(() => undefined).then(async () => {
+          if (!presenceRegistered) return;
+          const changed = await disconnectTenantMessengerPresence({ tenantId, userId, connectionId });
+          if (changed) {
+            const lastSeenAt = new Date().toISOString();
+            sendToTenant(tenantId, { type: 'presence.updated', userId, presence: 'offline', lastSeenAt });
+            publishRealtime({ type: 'presence.updated', tenantId, userId, presence: 'offline', lastSeenAt });
+          }
+        }).catch(() => {
+          app.log.warn({ code: 'MESSENGER_PRESENCE_DISCONNECT_FAILED' }, 'tenant_messenger_presence_disconnect_failed');
+        });
+      };
+      socket.once('close', finish);
+
+      const initialPresence = Promise.resolve().then(async () => {
+        if (closed || socket.readyState !== 1) return null;
+        const presence = await touchTenantMessengerPresence({ tenantId, userId, connectionId });
+        presenceRegistered = true;
+        return presence;
+      });
+      presenceWork = initialPresence;
+      const presence = await initialPresence.catch(() => {
+        if (!closed) socket.close(1011, 'Presence initialization failed');
+        return null;
+      });
+      if (!presence || closed || socket.readyState !== 1) {
+        // Also cover a transport which is already closing before its event
+        // reaches the handler. finish is idempotent.
+        finish();
+        return;
+      }
+
       addSocket(tenantId, userId, socket);
       sendToTenant(tenantId, { type: 'presence.updated', ...presence });
       publishRealtime({ type: 'presence.updated', tenantId, ...presence });
@@ -382,18 +427,26 @@ export async function registerTenantMessengerRoutes(app: FastifyInstance) {
 
       let windowStarted = Date.now();
       let received = 0;
-      const heartbeat = setInterval(() => {
-        void db.execute(sql`
-          SELECT 1 FROM tenant_users WHERE tenant_id=${tenantId} AND user_id=${userId} LIMIT 1
-        `).then(result => {
+      heartbeat = setInterval(() => {
+        if (closed || heartbeatRunning) return;
+        heartbeatRunning = true;
+        const work = Promise.resolve().then(async () => {
+          if (closed) return;
+          const result = await db.execute(sql`
+            SELECT 1 FROM tenant_users WHERE tenant_id=${tenantId} AND user_id=${userId} LIMIT 1
+          `);
+          if (closed) return;
           if (result.rows.length === 0) {
             socket.close(4403, 'Tenant membership ended');
             return;
           }
-          return touchTenantMessengerPresence({ tenantId, userId, connectionId }).then(() => {
-            safeSend(socket, { type: 'messenger.heartbeat', at: new Date().toISOString() });
-          });
-        }).catch(() => socket.close(1011, 'Presence heartbeat failed'));
+          await touchTenantMessengerPresence({ tenantId, userId, connectionId });
+          if (!closed) safeSend(socket, { type: 'messenger.heartbeat', at: new Date().toISOString() });
+        });
+        presenceWork = work;
+        void work.catch(() => {
+          if (!closed) socket.close(1011, 'Presence heartbeat failed');
+        }).finally(() => { heartbeatRunning = false; });
       }, 25_000);
       heartbeat.unref();
 
@@ -409,17 +462,7 @@ export async function registerTenantMessengerRoutes(app: FastifyInstance) {
         } catch { socket.close(4400, 'Invalid message'); }
       });
 
-      socket.on('close', () => {
-        clearInterval(heartbeat);
-        removeSocket(tenantId, userId, socket);
-        void disconnectTenantMessengerPresence({ tenantId, userId, connectionId }).then(changed => {
-          if (changed) {
-            const lastSeenAt = new Date().toISOString();
-            sendToTenant(tenantId, { type: 'presence.updated', userId, presence: 'offline', lastSeenAt });
-            publishRealtime({ type: 'presence.updated', tenantId, userId, presence: 'offline', lastSeenAt });
-          }
-        }).catch(() => undefined);
-      });
+
     },
   );
 }
