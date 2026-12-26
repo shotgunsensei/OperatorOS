@@ -225,6 +225,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const [query,setQuery]=useState('');
   const searchInput=useRef<HTMLInputElement>(null);
   const [requestResource,setRequestResource]=useState('');
+  const [serviceLink,setServiceLink]=useState<{id:string;version:number}|null>(null);
   const [draftDate,setDraftDate]=useState<string|null>(null);
   const [showResourceForm,setShowResourceForm]=useState(false);
   const [showOutageForm,setShowOutageForm]=useState(false);
@@ -236,6 +237,12 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   const resources=records.filter(record=>record.kind==='church_resource').sort((a,b)=>a.title.localeCompare(b.title));
   const available=resources.filter(record=>record.status==='active');
   const campuses=records.filter(record=>record.kind==='church_campus'&&record.status==='active');
+  const materialized=records.filter(record=>record.tenantId===tenantId&&record.kind==='service'&&record.status==='planned'&&
+    record.data.recurringCampusId&&record.data.recurringSeriesId&&record.data.recurringVersionId&&record.data.recurringDate&&
+    Number(record.data.durationMinutes)>0&&campuses.some(c=>c.id===record.data.recurringCampusId));
+  const linkedService=serviceLink&&materialized.find(record=>record.id===serviceLink.id&&record.version===serviceLink.version);
+  const requestChoices=serviceLink?(linkedService?available.filter(r=>r.data.campusId===linkedService.data.recurringCampusId):[]):available;
+  const validLink=!serviceLink||(canManage&&!!linkedService&&requestChoices.some(record=>record.id===requestResource));
   const resourceClock=available.find(record=>record.id===requestResource)?.data.campusTimeZone;
   const setupDate=draftDate??date;
   const nextDate=churchReservationNextDate(setupDate);
@@ -300,14 +307,14 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   function propose(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form=event.currentTarget, fields=new FormData(form);
-    if(!setupDate)return;
+    if(!setupDate||!validLink)return;
     const dates=Object.fromEntries(['useDate','useEndDate','resetDate'].flatMap(key=>{
       const value=fields.get(key);
       return typeof value==='string'&&value?[[key,value]]:[];
     }));
     void run(()=>create({kind:'resource_reservation',status:'requested',title:String(fields.get('title')),
       data:{resourceId:String(fields.get('resourceId')),date:setupDate,setupStart:String(fields.get('setupStart')),
-        useStart:String(fields.get('useStart')),useEnd:String(fields.get('useEnd')),resetEnd:String(fields.get('resetEnd')),...dates}}),()=>{form.reset();setRequestResource('');setDraftDate(null);revealRequest(setupDate);});
+        useStart:String(fields.get('useStart')),useEnd:String(fields.get('useEnd')),resetEnd:String(fields.get('resetEnd')),...dates,...(serviceLink?{serviceId:serviceLink.id,serviceVersion:String(serviceLink.version)}:{})}}),()=>{form.reset();setRequestResource('');setServiceLink(null);setDraftDate(null);revealRequest(setupDate);});
   }
   function recordOutage(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -391,6 +398,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
           return <li key={record.id} hidden={!!stage&&record.status!==stage} style={{marginBlock:space.md}}>
             <strong ref={focusThis?activeReservation:undefined} tabIndex={focusThis?-1:undefined}>{record.title}</strong> · {resource?optionName(resource):'Resource no longer listed'} · {statusLabel[record.status]??record.status}
             <p>Booking window: {val(record,'date')} {val(record,'setupStart')} to {val(record,'resetDate')||val(record,'date')} {val(record,'resetEnd')} · In use: {val(record,'useDate')||val(record,'date')} {val(record,'useStart')} to {val(record,'useEndDate')||val(record,'date')} {val(record,'useEnd')} {resource?.data.campusTimeZone?' · '+String(resource.data.campusTimeZone):''}</p>
+            {record.data.serviceId&&<p>Linked service: {records.find(s=>s.kind==='service'&&s.tenantId===tenantId&&s.id===record.data.serviceId)?.title??'Service not currently loaded'} · recorded version {String(record.data.serviceVersion)} · {String(record.data.serviceId)}. {records.some(s=>s.kind==='service'&&s.tenantId===tenantId&&s.id===record.data.serviceId&&s.version===Number(record.data.serviceVersion)&&s.status==='planned')?'Same reviewed service version.':'Current service differs or is unavailable; link retained in history.'}</p>}
             {affected.length>0&&<p>{record.status==='approved'
               ?'Approved booking intersects an outage. It stays approved until a manager explicitly changes it.'
               :'This booking window intersects an outage; approval is blocked.'}</p>}
@@ -432,15 +440,24 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
     {canWrite&&available.length>0&&<form aria-label="Request a resource" style={{...pane,...grid}} onSubmit={propose}
       onChange={event=>{
         const target=event.target;
-        if(draftDate===null&&(target instanceof HTMLInputElement||target instanceof HTMLSelectElement)&&target.name!=='requestSetupDate')
+        if(draftDate===null&&(target instanceof HTMLInputElement||target instanceof HTMLSelectElement)&&target.name!=='requestSetupDate'&&target.name!=='serviceOccurrence')
           setDraftDate(date);
       }}>
       <h3>Request a resource</h3>
       <p>Requesting does not book it. A manager must approve the selected date and times.</p>
+      {canManage&&<label>Link to materialized service (optional) <select name="serviceOccurrence" value={serviceLink?serviceLink.id+':'+serviceLink.version:''}
+        onChange={event=>{const picked=materialized.find(record=>record.id+':'+record.version===event.target.value);
+          setServiceLink(picked?{id:picked.id,version:picked.version}:null);setRequestResource('');if(picked)setDraftDate(val(picked,'date'));}}>
+        <option value="">Standalone reservation</option>
+        {serviceLink&&!linkedService&&<option value={serviceLink.id+':'+serviceLink.version}>Previous service review is stale</option>}
+        {materialized.map(record=><option key={record.id} value={record.id+':'+record.version}>{record.title} · {val(record,'date')} {val(record,'time')} · {campuses.find(c=>c.id===record.data.recurringCampusId)?.title}</option>)}
+      </select></label>}
+      {serviceLink&&!linkedService&&<p role="status">The exact service version is no longer loaded. Select the current service again before requesting.</p>}
+      {linkedService&&<p>Selected service version {linkedService.version}: {linkedService.title} · {val(linkedService,'date')} {val(linkedService,'time')} · {val(linkedService,'durationMinutes')} minutes. Choose a same-campus resource and a use window covering the full service. The server checks overlap and outages; the request alone does not reserve it.</p>}
       <label>Booking title <input name="title" required minLength={2} maxLength={160} /></label>
       <label>Room or equipment <select name="resourceId" required value={requestResource} onChange={event=>setRequestResource(event.target.value)}>
         <option value="">Choose active resource</option>
-        {available.map(record=><option key={record.id} value={record.id}>{optionName(record)}</option>)}
+        {requestChoices.map(record=><option key={record.id} value={record.id}>{optionName(record)}</option>)}
       </select></label>
       <label>Request setup date <input name="requestSetupDate" type="date" required value={setupDate} disabled={disabled}
         onChange={event=>setDraftDate(event.target.value)}/></label>
@@ -457,7 +474,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
         <label>Use ends date (optional) <input type="date" name="useEndDate" min={setupDate||undefined} max={nextDate}/></label>
         <label>Reset ends date (optional) <input type="date" name="resetDate" min={setupDate||undefined} max={nextDate}/></label>
       </div>}
-      <button type="submit" style={buttonStyles.primary} disabled={disabled||!setupDate}>Send reservation for review</button>
+      <button type="submit" style={buttonStyles.primary} disabled={disabled||!setupDate||!validLink}>Send reservation for review</button>
     </form>}
     <section aria-label="Resource inventory" style={pane}>
       <h3>Resource inventory</h3>

@@ -132,10 +132,12 @@ const churchResource=(input:unknown)=>{
 };
 const optionalReservationDate:Field={...day,required:false,check:value=>!value||!!day.check?.(value)};
 const reservationFields=record({resourceId:id,date:day,setupStart:reservationTime,useStart:reservationTime,
-  useEnd:reservationTime,resetEnd:reservationTime,useDate:optionalReservationDate,useEndDate:optionalReservationDate,resetDate:optionalReservationDate});
+  useEnd:reservationTime,resetEnd:reservationTime,useDate:optionalReservationDate,useEndDate:optionalReservationDate,resetDate:optionalReservationDate,serviceId:optionalId,serviceVersion:{...recordVersion,required:false,check:value=>!value||!!recordVersion.check?.(value)}});
 const churchReservation=(input:unknown)=>{
   if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
-  const data=reservationFields({useDate:'',useEndDate:'',resetDate:'',...input});
+  const data=reservationFields({useDate:'',useEndDate:'',resetDate:'',serviceId:'',serviceVersion:'',...input});
+  if(!!data.serviceId!==!!data.serviceVersion)throw new Error('INDUSTRY_FIELDS_INVALID');
+  if(!data.serviceId){delete data.serviceId;delete data.serviceVersion;}
   for(const key of ['useDate','useEndDate','resetDate'])if(!data[key]||data[key]===data.date)delete data[key];
   return data;
 };
@@ -352,8 +354,8 @@ export const churchContract = {
         throw new Error('Enter an ordered setup, use and reset window. A legacy request must stay on the same day.');
       if(current&&!['requested','approved'].includes(current.status))
         throw new Error('This reservation is closed.');
-      if(current&&Object.keys(next.data).some(key=>next.data[key]!==current.data[key]))
-        throw new Error('The requested resource or window cannot be changed. Submit a new request.');
+      if(current&&[...new Set([...Object.keys(next.data),...Object.keys(current.data)])].some(key=>next.data[key]!==current.data[key]))
+        throw new Error('The requested resource, service link or window cannot be changed. Submit a new request.');
       if(current&&next.status===current.status)throw new Error('Choose a different reservation stage to save a decision.');
     },
   },
