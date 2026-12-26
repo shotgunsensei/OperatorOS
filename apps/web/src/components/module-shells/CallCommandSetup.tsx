@@ -5,7 +5,7 @@ import { CheckCircle2, Circle, Loader2, PhoneCall, Sparkles } from 'lucide-react
 import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import styles from './CallCommandSetup.module.css';
 import { CallCommandRehearsal } from './VoiceRehearsal';
-import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,setupParentConnectionUnavailable,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,setupNextAction,type SetupSelection} from './callcommand-exact-setup';
+import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,setupParentConnectionUnavailable,setupSelectionDeadlineBlocked,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,setupNextAction,type SetupSelection} from './callcommand-exact-setup';
 
 type Row = Record<string, any>;
 const api = moduleShellApi.callcommand;
@@ -88,11 +88,16 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const voiceReady=readiness==='ready';
   const parentUnavailable=setupParentConnectionUnavailable(commercial);
   const canConnectNumber=voiceReady&&!parentUnavailable;
+  const deadlineBlocked=setupSelectionDeadlineBlocked(order);
+  const selectionDeadline=typeof order?.expiresAt==='string'&&Number.isFinite(Date.parse(order.expiresAt))?new Date(order.expiresAt).toISOString():null;
+  const credentialSource=readinessRefreshFailed?'Source unverified':commercial?.provider?.runtimeCredentialSource==='connector'?'Replit connector':commercial?.provider?.runtimeCredentialSource==='env'?'Deployment environment':'Source unverified';
+  const credentialState=readinessRefreshFailed?'Unverified':commercial?.provider?.runtimeCredentialAvailable===true?'Configured (not a live carrier check)':commercial?.provider?.runtimeCredentialAvailable===false?'Not configured':'Unverified';
   const quote = canConnectNumber && selected && amount !== null && inventoryTenant.current === getActiveTenantId() && selectionKey.current
     ? JSON.stringify([inventoryTenant.current, selectionKey.current, selected.phoneE164, profileId, flowId, amount]) : null;
   const accepted = quote !== null && approvedQuote === quote;
   useEffect(()=>{if(!canConnectNumber)setApprovedQuote(null);},[canConnectNumber]);
   useEffect(()=>{if(parentUnavailable)setReadOnlyRecovered(true);},[parentUnavailable]);
+  useEffect(()=>{if(deadlineBlocked)setReadOnlyRecovered(true);},[deadlineBlocked]);
   const channel = (commercial?.numbers as Row[] || []).find(n => n.id === order?.channelId);
   const runtime = commercial?.runtime || {};
   const facts=setupActivationFacts(order,channel,voiceReady);
@@ -156,6 +161,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     const tenant=tenantForSetup();
     if(!canConnectNumber)throw new Error('The connection needs support attention. Your original selection is saved. Check progress before continuing.');
     if(!exactSetupOrder(basis,tenant))throw new Error('Review the exact saved setup before continuing.');
+    if(setupSelectionDeadlineBlocked(basis))throw new Error('The saved number selection expired. Check progress before reviewing another selection.');
     const result=await api.setupContinue(basis.id,tenant) as Row;
     if(tenantForSetup()!==tenant)throw new Error('Organization changed. Reopen setup.');
     const next=(await api.setupStatus(tenant) as Row)?.order;
@@ -173,14 +179,14 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   },[acceptOrder,canConnectNumber,refresh,tenantForSetup]);
 
   useEffect(() => {
-    if (!canAdmin || !canConnectNumber || !loaded || !order || readOnlyRecovered || !['selected','awaiting_payment','provisioning'].includes(order.status) || setupNeedsProviderReview(order) || error || pollCount >= 30) return;
+    if (!canAdmin || !canConnectNumber || deadlineBlocked || !loaded || !order || readOnlyRecovered || !['selected','awaiting_payment','provisioning'].includes(order.status) || setupNeedsProviderReview(order) || error || pollCount >= 30) return;
     const timer = setTimeout(() => {
       if (lock.current) return;
       lock.current = true;
       void continueOrder(order).catch(e => setError(message(e))).finally(() => { lock.current = false; setPollCount(n => n + 1); });
     }, 4000);
     return () => clearTimeout(timer);
-  }, [canAdmin, canConnectNumber, loaded, order, error, pollCount, continueOrder, readOnlyRecovered]);
+  }, [canAdmin, canConnectNumber, deadlineBlocked, loaded, order, error, pollCount, continueOrder, readOnlyRecovered]);
 
   async function saveReceptionist() {
     const tenant=tenantForSetup();
@@ -347,6 +353,11 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
     </section> : <section className={styles.panel}>
       <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>3. {live ? 'Answering enabled' : 'Start answering calls'}</h3>
       {order && <p className={styles.price}><strong>{order.phone}</strong><br/><span className={styles.muted}>{Number(order.monthlyAmountCents) === 0 ? 'Included local number' : `${money(Number(order.monthlyAmountCents))} / month through OperatorOS`}</span></p>}
+      {order&&!order.channelId&&<div className={styles.notice}>
+        <p data-testid="callcommand-setup-deadline">Selection deadline: {selectionDeadline?<time dateTime={selectionDeadline}>{new Date(selectionDeadline).toLocaleString('en-US',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'})} UTC</time>:'Unverified'}{order.selectionExpired===true?' (passed)':order.selectionExpired===false?' (open at last check)':''}.</p>
+        <p data-testid="callcommand-setup-provider-order">{order.providerOrderExists===true?'Carrier-order record exists; ownership is not confirmed by this fact.':order.providerOrderExists===false?'No carrier-order record at last check.':'Carrier-order record status unverified.'} Check progress for current status.</p>
+        {canAdmin&&<p data-testid="callcommand-setup-credential-source">Parent voice credentials: {credentialState}. {credentialSource}.</p>}
+      </div>}
       <div className={styles.nextAction} data-testid="callcommand-setup-next-action" data-state={nextAction.kind} aria-live="polite">
         <Sparkles size={24} aria-hidden="true"/>
         <div><span className={styles.eyebrow}>Your next step</span><h4>{nextAction.title}</h4><p>{nextAction.description}</p></div>
@@ -377,7 +388,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
         {facts.canRepair && !canActivate && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Checking the phone connection', async () => { const tenant=tenantForSetup();if(!channel||!exactSetupOrder(order,tenant)||!facts.canRepair)return;const result=await api.commercialRepairNumber(channel.id,tenant) as Row;const next=(await api.setupStatus(tenant) as Row)?.order;if(getActiveTenantId()!==tenant||!order||!exactRepairedSetup(order,result,next,tenant))throw new Error('The exact repaired connection could not be verified. Check progress before retrying.');acceptOrder(next);await refresh();setNotice(result.readyForActivation===true?'Phone routing is verified. Turn on your receptionist when you are ready.':'The phone connection still needs attention. Your saved number remains here.'); })}>Check and repair connection</button>}
         {live && channel?.dialNumber && <a className={styles.button} href={`tel:${channel.dialNumber}`}><PhoneCall size={18}/>Call your receptionist</a>}
         {order&&!order.channelId&&!setupNeedsProviderReview(order)&&['selected','awaiting_payment','provisioning'].includes(order.status)&&
-          <button className={styles.button} disabled={!canAdmin||!!busy||!canConnectNumber} onClick={()=>void run('Continuing saved setup',async()=>{
+          <button className={styles.button} disabled={!canAdmin||!!busy||!canConnectNumber||deadlineBlocked} onClick={()=>void run('Continuing saved setup',async()=>{
             setReadOnlyRecovered(false);setPollCount(0);await continueOrder(order);
           })}>Continue saved setup</button>}
         <button className={styles.secondary} disabled={!!busy || !canAdmin} onClick={() => void run('Checking setup', async () => { if(order)await loadOrder(order);await refreshReadiness(); })}>{busy ? <Loader2 size={18}/> : null}Check progress</button>
