@@ -304,6 +304,50 @@ test('Consignment manager releases only one exact verified archive and current s
   expect(overflow.status).toBe(409);expect(overflow.body.document).toBeUndefined();
   const legacyPreview=await api(page,tenant,operations+'/consignor-document-preview/'+archive.id+'?version='+archive.version);
   expect(legacyPreview.status).toBe(409);expect(legacyPreview.body.inventory).toBeUndefined();
+  // CS-15: record a synthetic native batch outside this portal; release its
+  // exact receipt only, independently of even the now-over-cap stock snapshot.
+  if(process.env.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED==='1'){
+   const payoutPath=portal+'/payout-history',admin=payoutPath+'/admin',paidOn=new Date().toISOString().slice(0,10);
+   const worksheet=await post('payout_worksheet','Synthetic original worksheet',{consignorId:party.id,statementId:archive.id});
+   const payout=await post('recorded_batch_payout','Synthetic external record',{worksheetId:worksheet.id,externalPayoutRef:'PRIVATE-BATCH-REF-CS15',externalPaidOn:paidOn,recordedPayoutCents:6000,externalMethod:'external_transfer'});
+   const payoutRows=()=>pg.query("SELECT id,status,version,data FROM module_workflow_items WHERE id=ANY($1) ORDER BY id",[[archive.id,sold.id,worksheet.id,payout.id]]).then(r=>r.rows);
+   const nativeBefore=await payoutRows();
+   const own=()=>api(customer,tenant,payoutPath);expect((await own()).body.grants).toEqual([]);
+   const payoutReview=()=>api(page,tenant,admin+'?'+new URLSearchParams(Object.entries(pair).map(([k,v])=>[k,String(v)])));
+   const pReview=await payoutReview();expect(pReview.status,JSON.stringify(pReview.body)).toBe(200);expect(pReview.body).toMatchObject({state:'available',canRelease:true,receiptId:payout.id,document:{month,recordedOn:paidOn,recordedCents:6000,status:'recorded_external'}});
+   const pRelease={...pair,action:'release',receiptId:payout.id,receiptDigest:pReview.body.receiptDigest,consignorId:pReview.body.consignorId,consignorVersion:pReview.body.consignorVersion,membershipId:pReview.body.recipient.membershipId,accessId:pReview.body.recipient.accessId,priorGrantId:null,commandId:randomUUID(),confirmed:true};
+   expect((await api(page,tenant,admin,'POST',{...pRelease,receiptDigest:'0'.repeat(64)})).status).toBe(409);
+   expect((await api(customer,tenant,admin,'POST',pRelease)).status).toBe(403);
+   expect((await api(page,manager.home,admin,'POST',pRelease)).status).toBe(404);
+   const otherRecipient=await api(page,tenant,admin+'?'+new URLSearchParams(Object.entries({...pair,recipientId:neighbor.id}).map(([k,v])=>[k,String(v)])));expect(otherRecipient.status).toBe(409);
+   await page.reload();await page.getByRole('button',{name:'Settlements',exact:true}).click();await page.getByLabel('Show settlements for').selectOption(party.id);
+   const payoutDesk=page.getByRole('region',{name:'Private recorded payout release'});
+   const reviewPayout=async()=>{await payoutDesk.getByLabel('Verified payout recipient account ID').fill(owner.id);await payoutDesk.getByRole('button',{name:'Review recorded payout'}).click();};
+   await reviewPayout();await expect(payoutDesk.getByText('Recorded amount: $60.00',{exact:true})).toBeVisible();await payoutDesk.getByRole('checkbox').check();
+   let releaseWrites=0;let exactCommand:object|undefined;
+   await page.route(app+admin,async route=>{if(route.request().method()!=='POST')return route.fallback();releaseWrites++;exactCommand=route.request().postDataJSON();const res=await route.fetch({url:webUrl+admin,maxRedirects:0,headers:{...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});expect(res.status()).toBe(200);await route.abort('failed');},{times:1});
+   await payoutDesk.getByRole('button',{name:'Release exact recorded payout'}).click();await expect(payoutDesk.getByRole('status')).toHaveText('Exact recorded payout access released. Nothing was sent.');expect(releaseWrites).toBe(1);
+   const firstPayout=await own();expect(firstPayout.status).toBe(200);expect(firstPayout.cache).toBe('private, no-store');expect(firstPayout.body.grants).toHaveLength(1);
+   const grant=firstPayout.body.grants[0];expect(grant.document).toEqual({month,recordedOn:paidOn,recordedCents:6000,status:'recorded_external'});expect(Object.keys(grant).sort()).toEqual(['document','expiresAt','grantId']);
+   for(const secret of [party.id,archive.id,sold.id,payout.id,worksheet.id,'PRIVATE-SOLD-TAG','PRIVATE-BATCH-REF-CS15','external_transfer','closingCents','receiptDigest','worksheetLines',emails[0]])expect(JSON.stringify(firstPayout.body)).not.toContain(secret);
+   expect((await api(other,tenant,payoutPath)).body.grants).toEqual([]);expect((await api(page,tenant,admin,'POST',exactCommand)).body.grantId).toBe(grant.grantId);
+   await customer.goto(app+'/app');const payoutEntry=customer.getByRole('region',{name:'My recorded payout history'});await expect(payoutEntry.getByRole('link',{name:'Open my recorded payouts'})).toBeVisible();
+   await payoutEntry.getByRole('link',{name:'Open my recorded payouts'}).click();const history=customer.getByRole('region',{name:'Shared recorded payout history'});await expect(history.getByText('Recorded amount: $60.00',{exact:true})).toBeVisible();
+   expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);expect(await customer.getByRole('article',{name:'Shared consignor document'}).count()).toBe(0);
+   // Current receipt or retained settled item changes withhold this historical projection.
+   await pg.query("UPDATE module_workflow_items SET data=data||jsonb_build_object('recordedPayoutCents',6100) WHERE id=$1 AND tenant_id=$2",[payout.id,tenant]);expect((await own()).body.grants).toEqual([]);
+   await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[payout.data,payout.id,tenant]);expect((await own()).body.grants).toHaveLength(1);
+   const originalGrant=(await pg.query<{data:object}>('SELECT data FROM module_workflow_items WHERE id=$1 AND tenant_id=$2',[grant.grantId,tenant])).rows[0].data;
+   const past=Date.now()-8*86400000;await pg.query("UPDATE module_workflow_items SET data=data||jsonb_build_object('releasedAt',$1::text,'expiresAt',$2::text) WHERE id=$3 AND tenant_id=$4",[new Date(past).toISOString(),new Date(past+7*86400000).toISOString(),grant.grantId,tenant]);expect((await own()).body.grants).toEqual([]);
+   await pg.query('UPDATE module_workflow_items SET data=$1 WHERE id=$2 AND tenant_id=$3',[originalGrant,grant.grantId,tenant]);
+   await reviewPayout();await expect(payoutDesk.getByText(/Authorization: released/)).toBeVisible();await payoutDesk.getByRole('checkbox').check();await payoutDesk.getByRole('button',{name:'Revoke recorded payout access'}).click();await expect(payoutDesk.getByRole('status')).toHaveText('Exact recorded payout access revoked.');
+   expect((await own()).body.grants).toEqual([]);await expect(history).toHaveCount(0,{timeout:20_000});
+   const next=(await payoutReview()).body;const again=await api(page,tenant,admin,'POST',{...pRelease,receiptDigest:next.receiptDigest,priorGrantId:next.priorGrantId,commandId:randomUUID()});expect(again.status).toBe(200);expect(again.body.grantId).not.toBe(grant.grantId);
+   expect((await own()).body.grants).toHaveLength(1);
+   await pg.query('DELETE FROM tenant_users WHERE tenant_id=$1 AND user_id=$2',[tenant,owner.id]);await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES($1,$2,'viewer')",[tenant,owner.id]);
+   const denied=await own();expect([200,404]).toContain(denied.status);if(denied.status===200)expect(denied.body.grants).toEqual([]);
+   expect(await payoutRows()).toEqual(nativeBefore);
+  }
  }finally{
   try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
   finally{if(connected)await pg.end();await ownerContext.close();await neighborContext.close();}
