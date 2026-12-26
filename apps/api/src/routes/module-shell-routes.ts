@@ -1513,14 +1513,35 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
     try { input = parseJobCreate(request.body); } catch (err) { if (revenueValidation(reply, err)) return; throw err; }
     const ctx = (request as any).tenantContext;
     const user = (request as any).user;
-    const [customer] = await db.select({ id: tradeflowkitCustomers.id }).from(tradeflowkitCustomers).where(and(
-      eq(tradeflowkitCustomers.id, input.customerId), eq(tradeflowkitCustomers.tenantId, ctx.tenantId), isNull(tradeflowkitCustomers.deletedAt),
-    )).limit(1);
-    if (!customer) return reply.code(404).send({ error: 'Customer not found', code: 'CUSTOMER_NOT_FOUND' });
+    const hasKey = request.headers['idempotency-key'] !== undefined;
+    const key = tradeFlowKitImportIdempotencyKey(request);
+    if (hasKey && !key) return reply.code(400).send({ error: 'Invalid Idempotency-Key', code: 'IDEMPOTENCY_KEY_INVALID' });
     if (input.scheduledStart && input.scheduledEnd && input.scheduledEnd <= input.scheduledStart) {
       return reply.code(400).send({ error: 'Scheduled end must follow start', code: 'SCHEDULE_INVALID' });
     }
-    const job = await db.transaction(async (tx) => {
+    const [moduleRow] = key ? await db.select({ id: modules.id }).from(modules).where(eq(modules.slug, 'tradeflowkit')).limit(1) : [];
+    if (key && !moduleRow) return reply.code(503).send({ error: 'TradeFlowKit module registry is unavailable', code: 'TRADEFLOWKIT_MODULE_UNAVAILABLE' });
+    const outcome = await db.transaction(async (tx) => {
+      // Serialize against customer archival: the active customer check and creation must agree.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`tradeflowkit:customer:${ctx.tenantId}:${input.customerId}`}))`);
+      const [customer] = await tx.select({ id: tradeflowkitCustomers.id }).from(tradeflowkitCustomers).where(and(
+        eq(tradeflowkitCustomers.id, input.customerId), eq(tradeflowkitCustomers.tenantId, ctx.tenantId), isNull(tradeflowkitCustomers.deletedAt),
+      )).limit(1);
+      if (!customer) return { kind: 'not_found' as const };
+      const claim = key && moduleRow ? await beginIdempotentOperation({
+        tenantId: ctx.tenantId, moduleId: moduleRow.id, scope: 'tradeflowkit-native-job-create', idempotencyKey: key,
+        request: { actorUserId: user.id, ...input, scheduledStart: input.scheduledStart?.toISOString() ?? null, scheduledEnd: input.scheduledEnd?.toISOString() ?? null },
+      }, tx) : null;
+      if (claim?.state === 'conflict' || claim?.state === 'in_progress') return { kind: claim.state };
+      if (claim?.state === 'replay') {
+        const receipt = claim.responseJson as { jobId?: unknown } | null;
+        if (typeof receipt?.jobId !== 'string' || claim.responseStatus !== 201) return { kind: 'receipt_unavailable' as const };
+        const [existing] = await tx.select().from(tradeflowkitJobs).where(and(
+          eq(tradeflowkitJobs.tenantId, ctx.tenantId), eq(tradeflowkitJobs.id, receipt.jobId),
+          eq(tradeflowkitJobs.customerId, input.customerId), eq(tradeflowkitJobs.createdByUserId, user.id), isNull(tradeflowkitJobs.deletedAt),
+        )).limit(1);
+        return existing ? { kind: 'created' as const, job: existing } : { kind: 'receipt_unavailable' as const };
+      }
       const number = await allocateTradeFlowKitNumber(tx, ctx.tenantId, 'job');
       const [created] = await tx.insert(tradeflowkitJobs).values({
         ...input, number, tenantId: ctx.tenantId, createdByUserId: user.id,
@@ -1530,9 +1551,18 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
         entityType: 'tradeflowkit_job', entityId: created.id,
         metadata: { customerId: created.customerId, status: created.status, number },
       });
-      return created;
+      if (claim?.state === 'acquired') await completeIdempotentOperation({
+        tenantId: ctx.tenantId, id: claim.id, leaseExpiresAt: claim.leaseExpiresAt, responseStatus: 201,
+        responseJson: { jobId: created.id },
+      }, tx);
+      return { kind: 'created' as const, job: created };
     });
-    return reply.code(201).send(job);
+    if (outcome.kind === 'not_found') return reply.code(404).send({ error: 'Customer not found', code: 'CUSTOMER_NOT_FOUND' });
+    if (outcome.kind === 'conflict') return reply.code(409).send({ error: 'Idempotency-Key was already used by a different request', code: 'IDEMPOTENCY_KEY_REUSE' });
+    if (outcome.kind === 'in_progress') return reply.code(409).send({ error: 'Job creation is already in progress', code: 'IDEMPOTENCY_IN_PROGRESS' });
+    if (outcome.kind === 'receipt_unavailable') return reply.code(409).send({ error: 'The previous job cannot be reopened. Review Jobs before creating another.', code: 'JOB_RECEIPT_UNAVAILABLE' });
+    if (outcome.kind !== 'created') throw new Error('Unexpected native job creation result');
+    return reply.code(201).send(outcome.job);
   });
 
   app.post('/v1/modules/tradeflowkit/quotes', { preHandler: [...tradeflowkitWriteGuards] }, async (request, reply) => {

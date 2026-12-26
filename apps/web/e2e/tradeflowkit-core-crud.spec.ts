@@ -80,6 +80,7 @@ async function cleanupIdentity(pg: Client, identity: Identity | null) {
       'tradeflowkit_saved_views',
       'tradeflowkit_settings',
       'tradeflowkit_sequences',
+      'shared_delivery_attempts',
       'shared_outbox_messages',
       'directory_relationships',
       'directory_sites',
@@ -250,9 +251,11 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     expect(downloadedPath).toBeTruthy();
     expect(await readFile(downloadedPath!, 'utf8')).toContain(`CUST\t${updatedCustomerName}`);
 
-    await page.goto('https://tradeflowkit.operatoros.net/customers');
+    await page.goto(`https://tradeflowkit.operatoros.net/customers/${customerId}`);
+    await page.getByTestId(`tradeflowkit-customer-${customerId}`).getByRole('link', { name: 'New job', exact: true }).click();
+    await expect(page).toHaveURL(`https://tradeflowkit.operatoros.net/jobs?customer=${customerId}`);
     const jobCreate = page.getByTestId('tradeflowkit-job-create');
-    await jobCreate.getByLabel('Job customer', { exact: true }).selectOption(customerId);
+    await expect(jobCreate.getByLabel('Job customer', { exact: true })).toHaveValue(customerId);
     await jobCreate.getByPlaceholder('Job title').fill(jobTitle);
     await jobCreate.getByRole('button', { name: 'Add job' }).click();
     await expect.poll(async () => {
@@ -269,7 +272,9 @@ test('TradeFlowKit customer to job to task CRUD persists across exact-host deep 
     expect(jobResult.rows).toHaveLength(1);
     const jobId = jobResult.rows[0].id;
 
-    await page.goto(`https://tradeflowkit.operatoros.net/jobs/${jobId}`);
+    await expect(jobCreate.getByRole('link', { name: 'Open job', exact: true })).toHaveAttribute('href', new RegExp(`/jobs/${jobId}$`));
+    await jobCreate.getByRole('link', { name: 'Open job', exact: true }).click();
+    await expect(page).toHaveURL(`https://tradeflowkit.operatoros.net/jobs/${jobId}`);
     const jobRecord = page.getByTestId(`tradeflowkit-job-${jobId}`);
     await expect(jobRecord).toBeVisible();
     await jobRecord.getByRole('button', { name: 'Edit' }).click();
