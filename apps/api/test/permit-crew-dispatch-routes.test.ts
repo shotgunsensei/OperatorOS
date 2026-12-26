@@ -218,11 +218,21 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
     expectStatus(await call(owner,'PATCH','/industry-operations/'+winning.id,{title:'Overwrite dispatch receipt',expectedVersion:3}),404);
     const warranty=expectStatus(await add('warranty','Synthetic callback',{projectId:jobB.id,reported:'2026-12-10',due:'2026-12-20',
       contact:'Private callback contact',note:'Private warranty note',resolution:''}),201);
-    const visit=expectStatus(await call(owner,'POST','/projects/'+jobB.id+'/warranty/'+warranty.id+'/service-dispatch',{
-      requestId:randomUUID(),assigneeId:staff.id,startsAt:time('14:00'),endsAt:time('16:00'),workNote:'Private synthetic visit work notes',
-    }),201).visit;
+    const warrantyPath='/projects/'+jobB.id+'/warranty/'+warranty.id+'/service-dispatch';
+    const conflictingVisit={requestId:randomUUID(),assigneeId:staff.id,startsAt:time('14:00'),endsAt:time('16:00'),
+      workNote:'Private synthetic visit work notes'};
+    const denied=expectStatus(await call(owner,'POST',warrantyPath,conflictingVisit),409);
+    assert.match(denied.error,/already has a scheduled crew assignment/);
+    // The rejected command did not create a visit. A valid adjacent window
+    // retains the same worker and cross-job source; a wider proposed crew
+    // window can still overlap both independently without seeding a conflict.
+    const adjacentVisit={...conflictingVisit,requestId:randomUUID(),startsAt:time('15:00')};
+    const visit=expectStatus(await call(owner,'POST',warrantyPath,adjacentVisit),201).visit;
+    assert.equal(visit.data.startsAt,replacement.data.endsAt);
+    assert.equal(visit.data.assigneeId,staff.id);
+    assert.equal(expectStatus(await call(owner,'POST',warrantyPath,adjacentVisit),200).visit.id,visit.id);
     const c='/projects/'+jobA.id+'/crew-dispatch/preflight';
-    const preflight={milestoneId:m3.id,assigneeId:staff.id,startsAt:time('14:00'),endsAt:time('14:30')};
+    const preflight={milestoneId:m3.id,assigneeId:staff.id,startsAt:time('14:00'),endsAt:time('15:30')};
     const got=await call(owner,'POST',c,preflight);
     assert.equal(got.headers['cache-control'],'private, no-store');
     const report=expectStatus(got,200);
