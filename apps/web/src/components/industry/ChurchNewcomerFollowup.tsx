@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect,useId,useRef,useState,type FormEvent } from 'react';
+import { useAuth } from '@/components/AuthProvider';
 import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
@@ -30,11 +31,76 @@ async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
   if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
-export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,update,run,receiptId,onReassigned}:{
-  tenantId:string;records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
-  receiptId?:string;onReassigned:(id:string)=>void;
+type OptOutReceipt={id:string;intakeId:string;requestId:string;fromVersion:number;resultVersion:number;actorRole:'coordinator'|'assigned-owner';recordedAt:string};
+type OptOutResult={receipt:OptOutReceipt;currentVersion:number;task?:Task};
+type OptOutCommand={requestId:string;expectedVersion:number;explicitRequestConfirmed:true};
+const isId=(v:unknown)=>typeof v==='string'&&/^[a-f0-9-]{36}$/i.test(v);
+function exactReceipt(result:OptOutResult,id:string,command?:OptOutCommand,manager=false){
+ const r=result?.receipt;
+ if(!r||!isId(r.id)||!isId(r.requestId)||r.intakeId!==id||!Number.isInteger(r.fromVersion)||r.resultVersion!==r.fromVersion+1||
+  !Number.isInteger(result.currentVersion)||result.currentVersion<r.resultVersion||!['coordinator','assigned-owner'].includes(r.actorRole)||
+  !Number.isFinite(Date.parse(r.recordedAt))||(command&&(r.requestId!==command.requestId||r.fromVersion!==command.expectedVersion||
+   r.actorRole!==(manager?'coordinator':'assigned-owner'))))throw Error();
+ return result;
+}
+async function optoutApi(tenant:string,id:string,manager:boolean,signal:AbortSignal,command?:OptOutCommand,requestId?:string){
+ if(signal.aborted||getActiveTenantId()!==tenant)throw Error();
+ const path=(manager?'/coordinator':'')+'/'+id+'/opt-out'+(requestId?'?requestId='+encodeURIComponent(requestId):'');
+ const response=await fetch(base+path,{method:command?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
+  headers:{'X-Tenant-Id':tenant,...(command?{'Content-Type':'application/json'}:{})},...(command?{body:JSON.stringify(command)}:{})});
+ if(!response.ok||!response.headers.get('cache-control')?.includes('no-store')||signal.aborted||getActiveTenantId()!==tenant)throw Error();
+ return await response.json() as OptOutResult;
+}
+function NewcomerOptOutAction({tenantId,id,version,contact,manager,disabled,onDone}:{tenantId:string;id:string;version:number;contact:string;manager:boolean;disabled:boolean;onDone:(result:OptOutResult)=>void}){
+ const {user,captureIdentity}=useAuth(),running=useRef<AbortController|null>(null);
+ const [command,setCommand]=useState<OptOutCommand|null>(null),[checked,setChecked]=useState(false);
+ const [busy,setBusy]=useState(false),[sent,setSent]=useState(false),[message,setMessage]=useState(''),[result,setResult]=useState<OptOutResult|null>(null);
+ useEffect(()=>{
+  const clear=()=>{running.current?.abort();running.current=null;setCommand(null);setChecked(false);setBusy(false);setSent(false);setMessage('');setResult(null);};
+  clear();const hidden=()=>{if(document.visibilityState!=='visible')clear();};
+  window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
+  return()=>{running.current?.abort();running.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};
+ },[tenantId,id,user]);
+ if(!user||!isId(id))return null;
+ async function perform(write:boolean,review:OptOutCommand|null){
+  if(disabled||running.current||!navigator.onLine||getActiveTenantId()!==tenantId||!user)return;
+  if(write&&(!review||sent||!checked||review.expectedVersion!==version||contact!=='not-recorded'))return;
+  const c=new AbortController(),identity=captureIdentity(user),current=()=>identity()&&!c.signal.aborted&&getActiveTenantId()===tenantId&&document.visibilityState==='visible';
+  running.current=c;setBusy(true);setMessage('');
+  try{
+   if(write&&review){setSent(true);
+    // One explicit write; never retry it automatically. Even a successful
+    // response is checked against the exact stored evidence with a fresh GET.
+    try{await optoutApi(tenantId,id,manager,c.signal,review);}catch{/* verify by exact read */}
+   }
+   const value=exactReceipt(await optoutApi(tenantId,id,manager,c.signal,undefined,review?.requestId),id,review??undefined,manager);
+   if(current()){setResult(value);setCommand(null);setChecked(false);
+    if(review)onDone(value);
+    setMessage('Exact permanent opt-out recorded. No contact or message authorized.');
+   }
+  }catch{
+   if(current())setMessage(review?'Exact receipt not verified. Check the recorded opt-out before another action.':'No scoped opt-out receipt could be verified. Existing suppression is unchanged.');
+  }finally{if(running.current===c){running.current=null;setBusy(false);}}
+ }
+ return <div aria-label="Explicit newcomer opt-out" role="group" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+  {contact==='not-recorded'&&!command&&!result&&<button type="button" disabled={disabled||busy} onClick={()=>{setSent(false);setChecked(false);setMessage('');setCommand({requestId:crypto.randomUUID(),expectedVersion:version,explicitRequestConfirmed:true});}}>Review explicit opt-out</button>}
+  {command&&<>
+   <p>This records only a permanent do-not-contact preference. It preserves the internal task, dates, and prior history. No outreach is authorized.</p>
+   {!sent&&<><label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> This exact person explicitly requested no contact.</label>
+    <button type="button" disabled={disabled||busy||!checked||command.expectedVersion!==version} onClick={()=>void perform(true,command)}>Record permanent opt-out</button></>}
+   {sent&&<button type="button" disabled={disabled||busy} onClick={()=>void perform(false,command)}>Check recorded opt-out receipt</button>}
+   <button type="button" disabled={busy} onClick={()=>{setCommand(null);setMessage('');setChecked(false);}}>Close opt-out review</button>
+  </>}
+  {contact==='opted-out'&&!command&&!result&&<button type="button" disabled={disabled||busy} onClick={()=>void perform(false,null)}>Review recorded opt-out receipt</button>}
+  {message&&<p role="status">{message}</p>}
+  {result&&<p>Receipt {result.receipt.id} · {result.receipt.actorRole==='assigned-owner'?'Assigned staff member':'Coordinator'} · {result.receipt.recordedAt}</p>}
+ </div>;
+}
+export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,run,receiptId,onReassigned,onOptOut}:{
+  tenantId:string;records:IndustryRecord[];disabled:boolean;create:W['create'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
+  receiptId?:string;onReassigned:(id:string)=>void;onOptOut:(id:string)=>void;
 }){
-  const [confirm,setConfirm]=useState('');
+  const [optoutReceipt,setOptoutReceipt]=useState('');
   const [transfer,setTransfer]=useState<{id:string;version:number;prior:string;next:string;name:string;requestId:string}|null>(null);
   const [email,setEmail]=useState('');
   const [owner,setOwner]=useState<{id:string;name:string}|null>(null);
@@ -63,6 +129,7 @@ export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,upda
   }
   return <details>
     <summary>Newcomer internal intake</summary>
+    {optoutReceipt&&<p role="status">Exact permanent opt-out recorded. Receipt {optoutReceipt}. Nothing was sent.</p>}
     {receiptId&&<p role="status">Internal owner reassigned. Receipt {receiptId}. Nothing was sent.</p>}
     <p>Adult internal review only. Use a random VC- reference rather than a name, birth date, address, phone number, family details or contact information. No outreach permission or messages are created.</p>
     <Link href="/church-newcomer-followups">My newcomer follow-ups</Link>
@@ -112,8 +179,8 @@ export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,upda
         <button type="submit" disabled={disabled||checking||owner?.id!==transfer.next||row.version!==transfer.version}>Confirm internal owner transfer</button>
         <button type="button" disabled={disabled} onClick={()=>setTransfer(null)}>Keep existing owner</button>
       </form>}
-      {row.data.contact!=='opted-out'&&<button type="button" disabled={disabled} onClick={()=>setConfirm(row.id)}>Review explicit opt-out</button>}
-      {confirm===row.id&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{data:{contact:'opted-out'}}),()=>setConfirm(''))}>Record permanent opt-out</button>}
+      <NewcomerOptOutAction tenantId={tenantId} id={row.id} version={row.version} contact={String(row.data.contact)} manager disabled={disabled||!!transfer}
+        onDone={result=>{setOptoutReceipt(result.receipt.id);onOptOut(result.receipt.id);}}/>
     </article>)}
   </details>;
 }
@@ -202,6 +269,15 @@ export default function ChurchNewcomerOwner(){
       <h2>{row.reference}{row.alias?' · '+row.alias:''}</h2>
       <p>Intake {row.visitDate} · Due {row.due} · {row.status}</p>
       <p>{row.contact==='opted-out'?'Explicit opt-out: do not contact.':'No outreach permission recorded.'}</p>
+      <NewcomerOptOutAction tenantId={tenant} id={row.id} version={row.version} contact={row.contact} manager={false} disabled={working||!!review}
+        onDone={result=>{
+          const saved=result.task;
+          if(!saved||saved.id!==row.id||saved.reference!==row.reference||saved.visitDate!==row.visitDate||saved.due!==row.due||
+            saved.contact!=='opted-out'||saved.alias!==null||saved.version!==result.currentVersion||!['assigned','acknowledged','completed'].includes(saved.status)){
+            setRows(null);setError('Opt-out receipt exists but the current task could not be verified. Reload follow-ups.');return;
+          }
+          setRows(previous=>previous?.map(task=>task.id===saved.id?saved:task)??null);
+        }}/>
       {row.status!=='completed'&&<button type="button" disabled={working||!!review} onClick={()=>{setRecovery(null);setMessage('');setReview({
         row,action:row.status==='assigned'?'acknowledge':'complete',
       });}}>{row.status==='assigned'?'Review task acknowledgement':'Review internal task completion'}</button>}
