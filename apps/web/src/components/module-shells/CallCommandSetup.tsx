@@ -5,7 +5,7 @@ import { CheckCircle2, Circle, Loader2, PhoneCall, Sparkles } from 'lucide-react
 import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import styles from './CallCommandSetup.module.css';
 import { CallCommandRehearsal } from './VoiceRehearsal';
-import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,setupNextAction,type SetupSelection} from './callcommand-exact-setup';
+import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,setupParentConnectionUnavailable,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,setupNextAction,type SetupSelection} from './callcommand-exact-setup';
 
 type Row = Record<string, any>;
 const api = moduleShellApi.callcommand;
@@ -86,10 +86,13 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       ? (existingLocal < prices.includedLocalNumbers ? 0 : prices.additionalLocalMonthlyCents) : null);
   const readiness=readinessRefreshFailed?'unverified':voiceReadiness(commercial);
   const voiceReady=readiness==='ready';
-  const quote = voiceReady && selected && amount !== null && inventoryTenant.current === getActiveTenantId() && selectionKey.current
+  const parentUnavailable=setupParentConnectionUnavailable(commercial);
+  const canConnectNumber=voiceReady&&!parentUnavailable;
+  const quote = canConnectNumber && selected && amount !== null && inventoryTenant.current === getActiveTenantId() && selectionKey.current
     ? JSON.stringify([inventoryTenant.current, selectionKey.current, selected.phoneE164, profileId, flowId, amount]) : null;
   const accepted = quote !== null && approvedQuote === quote;
-  useEffect(()=>{if(!voiceReady)setApprovedQuote(null);},[voiceReady]);
+  useEffect(()=>{if(!canConnectNumber)setApprovedQuote(null);},[canConnectNumber]);
+  useEffect(()=>{if(parentUnavailable)setReadOnlyRecovered(true);},[parentUnavailable]);
   const channel = (commercial?.numbers as Row[] || []).find(n => n.id === order?.channelId);
   const runtime = commercial?.runtime || {};
   const facts=setupActivationFacts(order,channel,voiceReady);
@@ -98,7 +101,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const live=canActivate&&channel?.status==='active'&&runtime.realtimeEnabled===true;
   const callVerified=live&&(product.calls as Row[] || []).some(call=>call.channelId===order?.channelId&&call.provider==='twilio'
     &&call.realtimeStatus==='completed'&&call.status==='completed');
-  const nextAction=setupNextAction({order,readiness,canAdmin,canActivate,live,callVerified,checkoutAvailable:!!checkoutUrl,canRepair:facts.canRepair,exactChannel:facts.exactChannel,billingReady});
+  const nextAction=setupNextAction({order,readiness,parentUnavailable,canAdmin,canActivate,live,callVerified,checkoutAvailable:!!checkoutUrl,canRepair:facts.canRepair,exactChannel:facts.exactChannel,billingReady});
   const setupChecks=[
     [facts.profileReady, 'Exact business receptionist'], [facts.workflowReady, 'Exact answering workflow'],
     [facts.exactChannel, 'Matching phone number'], [facts.providerReady, 'Provider verification'], [facts.routingReady, 'Number routing and health'],
@@ -151,6 +154,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
 
   const continueOrder=useCallback(async (basis:Row)=>{
     const tenant=tenantForSetup();
+    if(!canConnectNumber)throw new Error('The connection needs support attention. Your original selection is saved. Check progress before continuing.');
     if(!exactSetupOrder(basis,tenant))throw new Error('Review the exact saved setup before continuing.');
     const result=await api.setupContinue(basis.id,tenant) as Row;
     if(tenantForSetup()!==tenant)throw new Error('Organization changed. Reopen setup.');
@@ -166,17 +170,17 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       :result.state==='attention'?'Your number is saved. Its phone connection needs attention before activation.'
       :'Number selection confirmed. Review the connection and answering readiness below.');
     return result;
-  },[acceptOrder,refresh,tenantForSetup]);
+  },[acceptOrder,canConnectNumber,refresh,tenantForSetup]);
 
   useEffect(() => {
-    if (!canAdmin || !loaded || !order || readOnlyRecovered || !['selected','awaiting_payment','provisioning'].includes(order.status) || setupNeedsProviderReview(order) || error || pollCount >= 30) return;
+    if (!canAdmin || !canConnectNumber || !loaded || !order || readOnlyRecovered || !['selected','awaiting_payment','provisioning'].includes(order.status) || setupNeedsProviderReview(order) || error || pollCount >= 30) return;
     const timer = setTimeout(() => {
       if (lock.current) return;
       lock.current = true;
       void continueOrder(order).catch(e => setError(message(e))).finally(() => { lock.current = false; setPollCount(n => n + 1); });
     }, 4000);
     return () => clearTimeout(timer);
-  }, [canAdmin, loaded, order, error, pollCount, continueOrder, readOnlyRecovered]);
+  }, [canAdmin, canConnectNumber, loaded, order, error, pollCount, continueOrder, readOnlyRecovered]);
 
   async function saveReceptionist() {
     const tenant=tenantForSetup();
@@ -226,7 +230,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   }
   async function buyNumber() {
     const tenant=tenantForSetup();
-    if(!voiceReady||!actorCurrent())return;
+    if(!canConnectNumber||!actorCurrent())return;
     const storageKey=selectionStorageKey(tenant);
     let choice=pendingSelection;
     if(!choice){
@@ -322,6 +326,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       <div className={styles.price}><strong>{amount === null ? 'Pricing unavailable' : amount === 0 ? 'Your first local number is included' : `${money(amount)} / month`}</strong><p className={styles.muted}>Additional local numbers: {prices ? money(prices.additionalLocalMonthlyCents) : 'unavailable'}/month each. Toll-free numbers: {prices ? money(prices.tollFreeMonthlyCents) : 'unavailable'}/month each. Your CallCommand subscription and call usage are separate.</p></div>
       {!voiceReady&&<div className={styles.notice}><p>{readiness==='unconfigured'?'The voice service is not configured. OperatorOS support must finish voice setup before you can connect a number.':'Voice service readiness has not been verified. Check readiness before connecting a number.'} You can still search numbers; your saved receptionist stays here.</p>
         <button type="button" className={styles.secondary} disabled={!canAdmin||!!busy} onClick={()=>void run('Checking readiness',refreshReadiness)}>Refresh voice readiness and pricing</button></div>}
+      {voiceReady&&parentUnavailable&&<div className={styles.notice}><p>Twilio parent connection needs support attention. You can still search numbers; OperatorOS support must finish the parent connection before you connect a number.</p><button type="button" className={styles.secondary} disabled={!canAdmin||!!busy} onClick={()=>void run('Checking readiness',refreshReadiness)}>Refresh connection readiness and pricing</button></div>}
       <form className={`${styles.search} ${styles.actions}`} noValidate onSubmit={e => { e.preventDefault(); void submitNumberSearch(search); }}>
         <label className={styles.field}>Number type<select value={search.numberType} disabled={!!busy || !!pendingSelection} onChange={e => editSearch({ ...search, numberType: e.target.value === 'toll_free' ? 'toll_free' : 'local' })}><option value="local">US local number</option><option value="toll_free">US toll-free number</option></select></label>
         <label className={styles.field}>Preferred area code<input ref={areaCodeInput} inputMode="numeric" maxLength={3} aria-invalid={error === areaCodeError || undefined} aria-describedby={error === areaCodeError ? "callcommand-area-code-error" : undefined} value={search.areaCode} disabled={!!busy || !!pendingSelection || search.numberType === 'toll_free'} placeholder="e.g. 910" onChange={e => editSearch({ ...search, areaCode: e.target.value.replace(/\D/g, '').slice(0,3) })}/></label>
@@ -334,10 +339,10 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
       <ul className={styles.numbers}>{numbers.map(n => <li key={n.phoneE164} className={`${styles.number} ${selected?.phoneE164 === n.phoneE164 ? styles.selected : ''}`}><div><strong>{n.phoneE164}</strong><span className={styles.muted}>{[n.locality,n.region].filter(Boolean).join(', ') || 'US business number'}</span></div><button className={styles.secondary} disabled={!!busy || !!pendingSelection} aria-pressed={selected?.phoneE164 === n.phoneE164} onClick={() => { setSelected(n); setApprovedQuote(null); selectionKey.current = `setup:${crypto.randomUUID()}`; }}>{selected?.phoneE164 === n.phoneE164 ? 'Selected' : 'Choose this number'}</button></li>)}</ul>
       {pendingSelection&&<div className={styles.notice}><p>The original selection of {pendingSelection.phone} ({pendingSelection.monthlyAmountCents===0?'included number':money(pendingSelection.monthlyAmountCents)+' / month'}) is unconfirmed. Check the saved selection without purchasing anything, or retry only that exact reviewed choice.</p>
         <div className={styles.actions}><button type="button" className={styles.secondary} disabled={!canAdmin||!!busy} onClick={()=>void run('Reading original selection',checkOriginalSelection)}>Check original selection</button>
-        <button type="button" className={styles.secondary} disabled={!canAdmin||!!busy||!voiceReady||!actorCurrent()} onClick={()=>void run('Retrying original selection',buyNumber)}>Retry exact selection</button></div></div>}
+        <button type="button" className={styles.secondary} disabled={!canAdmin||!!busy||!canConnectNumber||!actorCurrent()} onClick={()=>void run('Retrying original selection',buyNumber)}>Retry exact selection</button></div></div>}
       {selected && !actorCurrent() && <p role="alert">Sign in again before connecting this number. Nothing was purchased.</p>}
       {selected && amount === null && <p className={styles.notice}>Current number pricing is unavailable. Refresh the setup before approving a number. Nothing was purchased.</p>}
-      {selected && amount !== null && <><label className={styles.check}><input type="checkbox" checked={accepted} disabled={!canAdmin || !!busy || !!pendingSelection || !voiceReady || quote === null} onChange={e => setApprovedQuote(e.target.checked ? quote : null)}/><span>I approve {amount === 0 ? 'the included number' : `${money(amount)} per month for this number`} through OperatorOS billing. Any existing CallCommand subscription and call-usage charges remain separate. Availability is confirmed when the number is connected.</span></label><div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !!pendingSelection || !voiceReady || !accepted || !actorCurrent()} onClick={() => void run('Connecting your number', buyNumber)}>{busy || (amount === 0 ? 'Connect my included number' : 'Continue to secure billing')}</button></div></>}
+      {selected && amount !== null && <><label className={styles.check}><input type="checkbox" checked={accepted} disabled={!canAdmin || !!busy || !!pendingSelection || !canConnectNumber || quote === null} onChange={e => setApprovedQuote(e.target.checked ? quote : null)}/><span>I approve {amount === 0 ? 'the included number' : `${money(amount)} per month for this number`} through OperatorOS billing. Any existing CallCommand subscription and call-usage charges remain separate. Availability is confirmed when the number is connected.</span></label><div className={styles.actions}><button className={styles.button} disabled={!canAdmin || !!busy || !!pendingSelection || !canConnectNumber || !accepted || !actorCurrent()} onClick={() => void run('Connecting your number', buyNumber)}>{busy || (amount === 0 ? 'Connect my included number' : 'Continue to secure billing')}</button></div></>}
       <div className={styles.actions}><button className={styles.secondary} onClick={() => { clearInventory(); setStep(1); }} disabled={!!busy || !!pendingSelection}>Back to your business</button></div>
     </section> : <section className={styles.panel}>
       <h3 ref={stepHeading} tabIndex={-1} className={styles.stepHeading}>3. {live ? 'Answering enabled' : 'Start answering calls'}</h3>
@@ -372,7 +377,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
         {facts.canRepair && !canActivate && <button className={styles.secondary} disabled={!canAdmin || !!busy} onClick={() => void run('Checking the phone connection', async () => { const tenant=tenantForSetup();if(!channel||!exactSetupOrder(order,tenant)||!facts.canRepair)return;const result=await api.commercialRepairNumber(channel.id,tenant) as Row;const next=(await api.setupStatus(tenant) as Row)?.order;if(getActiveTenantId()!==tenant||!order||!exactRepairedSetup(order,result,next,tenant))throw new Error('The exact repaired connection could not be verified. Check progress before retrying.');acceptOrder(next);await refresh();setNotice(result.readyForActivation===true?'Phone routing is verified. Turn on your receptionist when you are ready.':'The phone connection still needs attention. Your saved number remains here.'); })}>Check and repair connection</button>}
         {live && channel?.dialNumber && <a className={styles.button} href={`tel:${channel.dialNumber}`}><PhoneCall size={18}/>Call your receptionist</a>}
         {order&&!order.channelId&&!setupNeedsProviderReview(order)&&['selected','awaiting_payment','provisioning'].includes(order.status)&&
-          <button className={styles.button} disabled={!canAdmin||!!busy||!voiceReady} onClick={()=>void run('Continuing saved setup',async()=>{
+          <button className={styles.button} disabled={!canAdmin||!!busy||!canConnectNumber} onClick={()=>void run('Continuing saved setup',async()=>{
             setReadOnlyRecovered(false);setPollCount(0);await continueOrder(order);
           })}>Continue saved setup</button>}
         <button className={styles.secondary} disabled={!!busy || !canAdmin} onClick={() => void run('Checking setup', async () => { if(order)await loadOrder(order);await refreshReadiness(); })}>{busy ? <Loader2 size={18}/> : null}Check progress</button>

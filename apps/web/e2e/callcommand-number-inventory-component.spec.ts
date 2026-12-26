@@ -10,10 +10,12 @@ test('390px guided number search separates provider errors, no matches, and a ve
     import Setup from './src/components/module-shells/CallCommandSetup';
     localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
     const app=createRoot(document.getElementById('root')!);
-    let voice=true,price=1;const render=(includedLocalNumbers)=>{price=includedLocalNumbers;app.render(<Setup actorId="fixture-actor" product={{profiles:[],flows:[],calls:[]}}
-      commercial={{numbers:[],readiness:{realtimeConfigured:voice},pricing:{managedNumbers:{includedLocalNumbers,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}}}}
+    let voice=true,price=1,parent=true,accounts=[];const render=(includedLocalNumbers)=>{price=includedLocalNumbers;app.render(<Setup actorId="fixture-actor" product={{profiles:[],flows:[],calls:[]}}
+      commercial={{numbers:[],provider:{runtimeCredentialAvailable:parent},providerAccounts:accounts,readiness:{realtimeConfigured:voice},pricing:{managedNumbers:{includedLocalNumbers,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}}}}
       canAdmin={true} refresh={async()=>{}} hrefFor={(x)=>x}/>);};
     window.addEventListener('voice-fixture',event=>{voice=event.detail;render(price);});
+    window.addEventListener('parent-fixture',event=>{parent=event.detail;render(price);});
+    window.addEventListener('accounts-fixture',event=>{accounts=event.detail;render(price);});
     window.addEventListener('pricing-fixture',event=>render(event.detail));
     render(1);
   `},bundle:true,write:false,outfile:'guide-number.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
@@ -138,6 +140,15 @@ test('390px guided number search separates provider errors, no matches, and a ve
   await expect(wizard.getByText('I approve $5.00 per month',{exact:false})).toBeVisible();
   await approval.check();
   await expect(checkout).toBeEnabled();
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('parent-fixture',{detail:false})));
+  await expect(approval).not.toBeChecked();await expect(approval).toBeDisabled();await expect(checkout).toBeDisabled();
+  await expect(wizard.getByText('Twilio parent connection needs support attention',{exact:false})).toBeVisible();
+  // The parent isn't needed if an existing tenant provider account is selected by the server.
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('accounts-fixture',{detail:[{provider:'twilio',status:'active',credentialReady:true}]})));
+  await expect(approval).toBeEnabled();await expect(approval).not.toBeChecked();
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('parent-fixture',{detail:true})));
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('accounts-fixture',{detail:[]})));
+  await approval.check();
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('voice-fixture',{detail:false})));
   await expect(approval).not.toBeChecked();await expect(approval).toBeDisabled();await expect(checkout).toBeDisabled();
   await expect(wizard.getByText('The voice service is not configured.',{exact:false})).toBeVisible();
@@ -164,7 +175,7 @@ test('390px guided setup retries only the selected order and gates activation on
   const prices={managedNumbers:{includedLocalNumbers:1,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}};
   const requests:any[]=[],activations:unknown[]=[];let continues=0,lookupReads=0,order:any=null;
   await page.clock.install();
-  let connection:'missing-workflow'|'wrong-phone'|'ready'='missing-workflow',realtimeEnabled=false;
+  let connection:'missing-workflow'|'wrong-phone'|'ready'='missing-workflow',realtimeEnabled=false,parentReady=true;
   const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';import Setup from './src/components/module-shells/CallCommandSetup';
     import {moduleShellApi} from './src/lib/auth';
@@ -195,7 +206,7 @@ test('390px guided setup retries only the selected order and gates activation on
     }
     if(url.pathname===root+'/workspace'&&req.method()==='GET'){
       const actualPhone=connection==='wrong-phone'?'+19105550102':phone;
-      return route.fulfill({json:{pricing:prices,readiness:{realtimeConfigured:true},runtime:{realtimeEnabled},numbers:order?.channelId?[{
+      return route.fulfill({json:{pricing:prices,provider:{runtimeCredentialAvailable:parentReady},providerAccounts:[],readiness:{realtimeConfigured:true},runtime:{realtimeEnabled},numbers:order?.channelId?[{
         id:channelId,dialNumber:actualPhone,profileId,activeFlowId:flowId,status:'active',lifecycleState:'ACTIVE',
         providerReady:true,profileReady:true,workflowReady:connection!=='missing-workflow',providerNumberStatus:'active',providerVerifiedAt:'2026-12-22T12:00:00Z',
         healthStatus:'healthy',healthCheckedAt:'2026-12-22T12:00:00Z',routingMode:'general',billingStatus:'included',acquisitionMode:'platform_provisioned',numberType:'local'
@@ -221,6 +232,7 @@ test('390px guided setup retries only the selected order and gates activation on
   const durable=await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)!),storageKey);
   expect(durable).toMatchObject({actor:'fixture-actor',tenant,phone,idempotencyKey:requests[0].idempotencyKey,monthlyAmountCents:0});
   await page.reload();await page.addScriptTag({content:code.outputFiles[0].text});
+  parentReady=false;
   await expect(wizard.getByText('Review the original number selection.',{exact:false})).toBeVisible();
   expect(requests).toHaveLength(1);expect(continues).toBe(0);
   await expect(wizard.getByLabel('Preferred area code')).toBeDisabled();
@@ -234,6 +246,12 @@ test('390px guided setup retries only the selected order and gates activation on
   expect(requests).toHaveLength(1);expect(lookupReads).toBe(3);expect(continues).toBe(0);
   expect(await page.evaluate(key=>sessionStorage.getItem(key),storageKey)).toBeNull();
   await wizard.getByRole('button',{name:'Check progress'}).click();
+  expect(continues).toBe(0);
+  await expect(wizard.getByTestId('callcommand-setup-next-action')).toHaveAttribute('data-state','parent');
+  await expect(wizard.getByRole('button',{name:'Continue saved setup'})).toBeDisabled();
+  parentReady=true;
+  await wizard.getByRole('button',{name:'Check progress'}).click();
+  await expect(wizard.getByRole('button',{name:'Continue saved setup'})).toBeEnabled();
   expect(continues).toBe(0);
   await wizard.getByRole('button',{name:'Continue saved setup'}).click();
   await expect.poll(()=>continues).toBe(1);
