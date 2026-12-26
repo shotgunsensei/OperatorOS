@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import {recordNativePosAdmissions,NativePosCapError} from './food-native-pos-cap.js';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import {readCurrentRegisterStopInTransaction,PickupMenuError} from './food-pickup-menu.js';
@@ -32,7 +33,7 @@ type Order = {
   channel: Input['channel']; note: string; stopMenu?:Input['stopMenu']|null; voidedAt: string | Date | null;
 };
 type Refusal = 'REGISTER_DRAWER_OFFLINE_PENDING' | 'REGISTER_ORDER_NOT_FOUND' | 'REGISTER_ORDER_CONFLICT' | 'REGISTER_DRAWER_CLOSED' |
-  'REGISTER_MENU_CHANGED' | 'REGISTER_STOP_MENU_CHANGED' | 'REGISTER_INVALID_ORDER' | 'REGISTER_ITEM_SOLD_OUT';
+  'REGISTER_MENU_CHANGED' | 'REGISTER_STOP_MENU_CHANGED' | 'REGISTER_INVALID_ORDER' | 'REGISTER_ITEM_SOLD_OUT' | 'REGISTER_NATIVE_CAPACITY' | 'REGISTER_NATIVE_CAP_SCOPE';
 
 export class RegisterOrderError extends Error {
   constructor(readonly code: Refusal) { super(code); }
@@ -106,12 +107,14 @@ export async function createRegisterOrder(scope: Scope, order: string, input: In
       WHERE state.sold_out LIMIT 1`);
     if (unavailable.rows.length) throw new RegisterOrderError('REGISTER_ITEM_SOLD_OUT');
     const inserted = await tx.execute<Order>(sql`INSERT INTO food_register_orders AS o
-      (tenant_id,drawer_id,id,station_id,menu_id,create_request,total_cents,remaining_cents,quote)
+      (tenant_id,drawer_id,id,station_id,menu_id,create_request,total_cents,remaining_cents,quote,created_at,updated_at)
       SELECT ${scope.tenant},${scope.drawer},${order},${drawer.stationId},${menu.id},${command}::jsonb,
-        ${quote.totalCents},${quote.totalCents},${JSON.stringify(quote)}::jsonb
+        ${quote.totalCents},${quote.totalCents},${JSON.stringify(quote)}::jsonb,statement_timestamp(),statement_timestamp()
       WHERE ${input.stopMenu?sql`${input.stopMenu.windowStart}::timestamptz<=statement_timestamp() AND ${input.stopMenu.windowEnd}::timestamptz>statement_timestamp()`:sql`true`}
       ON CONFLICT (tenant_id,drawer_id,id) DO NOTHING RETURNING ${columns}`);
     if (!inserted.rows[0]) throw new RegisterOrderError(input.stopMenu?'REGISTER_STOP_MENU_CHANGED':'REGISTER_ORDER_CONFLICT');
+    try{await recordNativePosAdmissions(tx,{tenant:scope.tenant,drawer:scope.drawer,station:drawer.stationId,menu:menu.id,order,stopMenu:input.stopMenu,lines:input.lines});}
+    catch(e){if(e instanceof NativePosCapError&&(e.code==='REGISTER_NATIVE_CAPACITY'||e.code==='REGISTER_NATIVE_CAP_SCOPE'))throw new RegisterOrderError(e.code);throw e;}
     await pinRegisterSaleRecipe(tx,{tenant:scope.tenant,drawer:scope.drawer,station:drawer.stationId,menu:menu.id,order},input.lines);
     return { created: true, value: serialize(inserted.rows[0]) };
   });

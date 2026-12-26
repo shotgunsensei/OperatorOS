@@ -3519,7 +3519,10 @@ export type FoodPickupCapacity={stockPlanningAvailable?:true;status:'closed'|'un
   plan:{revision:number;stopVersion:number;date:string;timezone:string;paused:boolean;slots:FoodPickupCapacitySlot[];reviewedAt:string}|null};
 export type FoodPickupMenuReview={status:'plan_unavailable'|'awaiting_review'|'ambiguous_time'|'ended'|'review_window_closed'|'schedule_changed'|'no_single_menu'|'overlapping_review'|'reviewed'|'candidate';
   planRevision:number;menu:{id:string;effectiveAt:string;items:{name:string;variants:string[]}[]}|null;
-  windowStart?:string;windowEnd?:string;reviewedAt?:string|null};
+  windowStart?:string;windowEnd?:string;reviewedAt?:string|null;nativePosStockLimitsAvailable?:boolean};
+export type FoodNativePosCapInput={menuId:string;planRevision:number;itemId:string;quantity:number;windowStart:string;windowEnd:string;confirmNativeEnforcement:true};
+export type FoodNativePosCap=Omit<FoodNativePosCapInput,'confirmNativeEnforcement'>&{id:string;stopId:string;stationId:string};
+export type FoodNativePosCapDesk={menuId:string;planRevision:number;windowStart:string;windowEnd:string;stopId:string;stationId:string;activationEnabled:boolean;items:{id:string;name:string}[];caps:FoodNativePosCap[]};
 export type FoodPickupAllocationAction={revision:number;orderVersion:number}&
   ({action:'allocate';planRevision:number;slotStart:string}|{action:'release'});
 export type FoodPickupAllocation={revision:number;planRevision:number;action:'allocate'|'release';localStart:string;
@@ -3615,6 +3618,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPickupMenuReview>(tenant,pickupCapacityPath(stop,station)+'/menu-review','GET',undefined,signal),
   confirmStopPickupMenu:(tenant:string,stop:string,station:string,command:string,input:{planRevision:number;menuId:string;reviewed:true})=>
     foodRegisterFetch<{planRevision:number;menuId:string}>(tenant,pickupCapacityPath(stop,station)+'/menu-review/'+encodeURIComponent(command),'PUT',input),
+  nativePosCaps:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>foodRegisterFetch<FoodNativePosCapDesk>(tenant,pickupCapacityPath(stop,station)+'/native-stock-limits','GET',undefined,signal),
+  activateNativePosCap:(tenant:string,stop:string,station:string,id:string,input:FoodNativePosCapInput)=>foodRegisterFetch<FoodNativePosCap>(tenant,pickupCapacityPath(stop,station)+'/native-stock-limits/'+encodeURIComponent(id),'PUT',input),
   stopStockReplan:(tenant:string,stop:string,station:string,cap:string,signal?:AbortSignal)=>
     foodRegisterFetch<import('./food-stock-stop-desk').StopStockReplan>(tenant,pickupCapacityPath(stop,station)+
       '/stock-plans/'+encodeURIComponent(cap)+'/replan-readiness','GET',undefined,signal),

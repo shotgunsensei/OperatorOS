@@ -795,8 +795,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         if(!stillHeld)setNotice('The original ticket is no longer payable. Checking it did not record cash.');
       } catch(error) {
         const reason=code(error);
-        if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT'||reason==='REGISTER_STOP_MENU_CHANGED')setSaveAttempt(null);
-        if(reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_MENU_CHANGED'&&stopContext)setStopInvalid(true);
+        if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT'||reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_NATIVE_CAPACITY'||reason==='REGISTER_NATIVE_CAP_SCOPE')setSaveAttempt(null);
+        if(reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_NATIVE_CAP_SCOPE'&&stopContext||reason==='REGISTER_MENU_CHANGED'&&stopContext)setStopInvalid(true);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_ITEM_SOLD_OUT')refreshMenu();
         throw error;
       }
