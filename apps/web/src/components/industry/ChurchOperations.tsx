@@ -271,8 +271,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId+':small-groups'} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
-          create={create} update={update} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
-          onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}}/>}
+          create={create} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
+          onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}} onOptOut={reload}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId+':roster-duplicates'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
         <ChurchRosterImport key={tenantId+':roster-import'} tenantId={tenantId} canManage={canWrite && canManage}
