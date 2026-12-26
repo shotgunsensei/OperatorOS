@@ -2,6 +2,7 @@
 
 import { useEffect,useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import {ChurchGroupMeetingMember} from './ChurchGroupMeetingIntent';
 
 const base='/api/modules/church-ops/industry-operations/small-group-joins';
 type Group={id:string;title:string;version:number};
@@ -120,6 +121,7 @@ export default function ChurchSmallGroupJoin() {
       })}>Confirm leaving group</button>
       <button type="button" disabled={working} onClick={()=>setLeave(null)}>Keep my membership</button>
     </section>}
+    {tenant&&<ChurchGroupMeetingMember key={tenant} tenantId={tenant}/>}
     {view&&<section aria-label="My group requests">
       <h2>My group requests</h2>
       {view.requests.map(row=><article key={row.id} aria-label={row.title+' request'}>
