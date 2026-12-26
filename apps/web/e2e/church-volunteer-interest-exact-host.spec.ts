@@ -184,6 +184,7 @@ test('Adult Church interest follows exact signed consent to a coordinator-linked
    await other.getByRole('button',{name:'Load my groups',exact:true}).click();await other.getByRole('button',{name:'Synthetic adult fellowship',exact:true}).click();
    await other.getByRole('button',{name:/PRIVATE manager meeting label/}).click();
    const leaderDesk=other.getByRole('region',{name:'Adult group meeting intent release'});
+   await expect(leaderDesk).toBeVisible();
    await leaderDesk.getByLabel('Approved group member').selectOption(membership.id);await leaderDesk.getByRole('button',{name:'Review exact meeting and member'}).click();
    await expect(leaderDesk.getByText('Verified roster member: Synthetic exact roster')).toBeVisible();await leaderDesk.getByRole('checkbox').check();
    let releaseWrites=0;let exactRelease:object|undefined;
