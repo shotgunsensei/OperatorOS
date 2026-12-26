@@ -77,6 +77,52 @@ async function establishExactHostSession(page: Page,retry: number) {
 
 test.describe('Phase 28 TorqueShed premium web/API visual contract',()=>{
   test.setTimeout(300_000);
+  test('editorial garage first action stays useful above the fold on desktop and phone',async({page},testInfo)=>{
+    if(exactHost)await establishExactHostSession(page,testInfo.retry);else await establishParitySession(page.request);
+    await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'});
+    const root=exactHost?WEB:WEB+'/modules/torqueshed';
+    const overview=root+(exactHost?'/':'/dashboard');
+    const card=page.getByTestId('torqueshed-garage-action');
+    const image=card.locator('img');
+    for(const viewport of [viewports[0],viewports[2]]){
+      await page.setViewportSize({width:viewport.width,height:viewport.height});
+      await page.goto(overview,{waitUntil:'networkidle'});
+      const action=card.getByRole('link',{name:'Add vehicle'});
+      await expect(action).toBeVisible();
+      await expect(action).toHaveAttribute('href',exactHost?'/garage/vehicles/new':'/modules/torqueshed/garage/vehicles/new');
+      expect(await image.evaluate(async(node:HTMLImageElement)=>{
+        await node.decode();
+        return node.naturalWidth>0 && new URL(node.currentSrc).origin===location.origin;
+      })).toBe(true);
+      const actionBox=await action.boundingBox(),cardBox=await card.boundingBox(),artBox=await image.boundingBox();
+      expect(actionBox && actionBox.y+actionBox.height<=viewport.height).toBe(true);
+      expect(cardBox && cardBox.height<=230).toBe(true);
+      expect(artBox && artBox.width>=65 && artBox.height>=100).toBe(true);
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+      await page.screenshot({path:testInfo.outputPath('garage-first-action-'+viewport.name+'.png'),animations:'disabled'});
+    }
+    // Exercise the actual first-work route by keyboard and save a synthetic vehicle.
+    const addVehicle=card.getByRole('link',{name:'Add vehicle'});
+    await addVehicle.focus();
+    await expect(addVehicle).toBeFocused();
+    await addVehicle.press('Enter');
+    const form=page.getByTestId('torqueshed-garage').locator('form');
+    await expect(form.getByRole('heading',{name:'Add vehicle'})).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await form.getByLabel('Year').fill('1967');
+    await form.getByLabel('Make',{exact:true}).fill('Ford');
+    await form.getByLabel('Model',{exact:true}).fill('Mustang');
+    await form.getByRole('button',{name:'Save vehicle'}).click();
+    await expect(page.getByRole('status').filter({hasText:'Vehicle saved'})).toBeVisible();
+    await page.goto(overview,{waitUntil:'networkidle'});
+    const diagnostic=card.getByRole('link',{name:'Start diagnostic'});
+    await expect(diagnostic).toBeVisible();
+    await diagnostic.focus();
+    await diagnostic.press('Enter');
+    await expect(page.getByTestId('torqueshed-diagnostics')).toBeVisible();
+    await expect(page.getByTestId('torqueshed-route-header').getByRole('heading',{name:'New diagnostic'})).toBeVisible();
+    await expect(card).toHaveCount(0);
+  });
   test('garage, journal, diagnostics, live bay, marketplace and tools are real responsive surfaces',async({page},testInfo)=>{
     if(exactHost)await establishExactHostSession(page,testInfo.retry);else await establishParitySession(page.request);
     await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'});

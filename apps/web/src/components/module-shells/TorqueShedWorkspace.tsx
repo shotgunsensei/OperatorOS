@@ -5,6 +5,7 @@ import CoreSuiteSection from './CoreSuiteSection';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import dynamic from 'next/dynamic';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -375,6 +376,16 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       <Link href={hrefFor('/diagnostics/new')} style={{ ...button, textDecoration: 'none' }}><Plus size={16} /> New diagnostic</Link>
     ) : null;
 
+  // Keep one real next action on the overview, including populated and read-only garages.
+  // Do not infer an empty garage while records are still loading or partially unavailable.
+  const needsVehicle = canWriteModule && !loading && !error && vehicles.length === 0;
+  const needsDiagnostic = canWriteModule && !loading && !error && vehicles.length > 0 && diagnostics.length === 0;
+  const garageAction = needsVehicle
+    ? { title: 'Start with the vehicle', description: 'Add its year, make, and model once to connect service history, reminders, and diagnostics.', href: '/garage/vehicles/new', label: 'Add vehicle', Icon: Plus }
+    : needsDiagnostic
+      ? { title: 'Ready to diagnose a concern?', description: 'Record the concern, codes, tests, evidence, and final fix.', href: '/diagnostics/new', label: 'Start diagnostic', Icon: Activity }
+      : { title: 'Back to the garage', description: 'Open your vehicles to review service history, builds, reminders, and diagnostics.', href: '/garage', label: 'Open garage', Icon: Car };
+
   return (
     <ModuleApplicationShell
       moduleId="torqueshed"
@@ -397,6 +408,22 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
       ]}
       topActions={route.area === 'credits' ? undefined : <TorqueCreditBalanceChip key={creditScope} href={hrefFor('/billing/credits')} />}
       page={{ eyebrow: route.eyebrow, title: route.title, subtitle: route.subtitle, actions: pageAction, detailLabel: route.recordId }}
+      primaryContent={route.area === 'dashboard' && (
+        <article className="ts28-garage-action" data-testid="torqueshed-garage-action" aria-labelledby="torqueshed-garage-action-title">
+          <div className="ts28-garage-action-copy">
+            <span className="ts28-kicker">From the workbench</span>
+            <h2 id="torqueshed-garage-action-title">{garageAction.title}</h2>
+            <p>{garageAction.description}</p>
+            <Link href={hrefFor(garageAction.href)} style={{ ...button, textDecoration: 'none' }}>
+              <garageAction.Icon size={16} aria-hidden="true" />
+              {garageAction.label}
+            </Link>
+          </div>
+          <div className="ts28-garage-action-art" aria-hidden="true">
+            <Image src="/app-brand/torqueshed-garage-detail-hero.webp" alt="" width={736} height={414} unoptimized priority />
+          </div>
+        </article>
+      )}
       pageHeaderTestId="torqueshed-route-header"
       onRetry={() => void load()}
       mobileNavigation="drawer"
@@ -414,6 +441,14 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
         .ts28-hero:after { content:""; width:260px; height:260px; position:absolute; right:-120px; border:34px solid rgba(245,158,11,.08); border-radius:50%; }
         .ts28-hero h2 { margin:4px 0; font-size:clamp(24px,4vw,42px); text-transform:uppercase; font-style:italic; }
         .ts28-hero p,.ts28-muted { color:#a8a29e; line-height:1.55; margin:4px 0; }
+        .ts28-garage-action { display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,32%);background:#141719;border:1px solid #8a5b16;border-radius:12px;overflow:hidden;min-width:0;margin-bottom:14px; }
+        .ts28-garage-action-copy { min-width:0;padding:16px 18px;overflow-wrap:anywhere; }
+        .ts28-garage-action-copy h2 { margin:5px 0;font-size:clamp(18px,2.1vw,26px);font-weight:900;font-style:italic;letter-spacing:-.025em; }
+        .ts28-garage-action-copy p { margin:0 0 12px;color:#d6d3d1;font-size:13px;line-height:1.4;max-width:49ch; }
+        .ts28-garage-action-copy a:focus-visible { outline:3px solid #fcd34d;outline-offset:3px; }
+        .ts28-garage-action-art { position:relative;min-width:0;overflow:hidden;border-left:1px solid #8a5b16; }
+        .ts28-garage-action-art img { position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:65% center; }
+        @media (max-width:560px) { .ts28-garage-action { grid-template-columns:minmax(0,1fr) minmax(72px,24%); } .ts28-garage-action-copy { padding:12px; } .ts28-garage-action-copy p { font-size:12px; } .ts28-garage-action-art img { object-position:68% center; } }
         .ts28-kicker { color:#fbbf24; text-transform:uppercase; letter-spacing:.16em; font-size:11px; font-weight:900; }
         .ts28-form { display:grid; gap:12px; margin-top:16px; }
         .ts28-form h3,.ts28-live-title,.ts28-chat>header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0; }
@@ -494,22 +529,6 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
 
       {route.area === 'dashboard' && (
         <section data-testid="torqueshed-dashboard" style={{ display: 'grid', gap: space.lg }}>
-          {canWriteModule && (vehicles.length === 0 || diagnostics.length === 0) && (
-            <article style={{ ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.lg, flexWrap: 'wrap', borderColor: '#f59e0b66', background: '#f59e0b0b' }}>
-              <div>
-                <h2 style={{ margin: 0, color: semantic.text, fontSize: 18 }}>{vehicles.length === 0 ? 'Start with the vehicle' : 'Ready to diagnose a concern?'}</h2>
-                <p style={{ margin: '6px 0 0', color: semantic.textMuted, lineHeight: 1.5 }}>
-                  {vehicles.length === 0
-                    ? 'Add the year, make, and model once. Then service history, reminders, and diagnostics stay connected to that vehicle.'
-                    : 'Open a diagnostic session to record the customer concern, codes, tests, evidence, and final fix.'}
-                </p>
-              </div>
-              <Link href={hrefFor(vehicles.length === 0 ? '/garage/vehicles/new' : '/diagnostics/new')} style={{ ...button, textDecoration: 'none' }}>
-                {vehicles.length === 0 ? <Plus size={16} /> : <Activity size={16} />}
-                {vehicles.length === 0 ? 'Add vehicle' : 'Start diagnostic'}
-              </Link>
-            </article>
-          )}
           <CoreSuiteSection title="Garage totals" description="Vehicle history, diagnostic activity, reminders, and recorded costs.">
 <div
             style={{
@@ -560,7 +579,7 @@ export default function TorqueShedWorkspace({ routePath }: { baseUrl?: string; r
                 </button>
               ))}
               {diagnostics.length === 0 && (
-                <p style={{ color: semantic.textMuted }}>No diagnostic sessions yet. Use Start diagnostic above when a vehicle has been added.</p>
+                <p style={{ color: semantic.textMuted }}>No diagnostic sessions yet. Open Diagnostics to review sessions or start one when you have permission and a vehicle.</p>
               )}
             </article>
             <article style={cardStyle}>
