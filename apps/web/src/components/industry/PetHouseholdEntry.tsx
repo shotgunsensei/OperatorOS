@@ -13,7 +13,7 @@ const scopes=[
  {kind:'waiver',path:'owner-waiver',href:'/app/pet-waivers',label:'Open my household waiver readings'},
  {kind:'timing',path:'owner-timing',href:'/app/pet-timing-requests',label:'Open my pet timing requests'},
  {kind:'new-visit',path:'owner-new-visit',href:'/app/pet-new-visit-requests',label:'Open my new visit requests'},
- {kind:'class',path:'owner-class',href:'/app/pet-class-requests',label:'Open my class requests'},
+ {kind:'class',path:'owner-class',href:'/app/pet-class-requests',label:'Open my class requests and reports'},
 ] as const;
 type Kind=typeof scopes[number]['kind'];
 type Entry={active:number;attention:number;pending:number};
