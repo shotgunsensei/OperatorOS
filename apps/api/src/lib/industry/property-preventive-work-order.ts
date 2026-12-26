@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
+import {z} from 'zod';
 import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 import {propertyContract} from './property.js';
@@ -10,6 +11,18 @@ type Occurrence={planId:string;dueOn:string};
 type PinnedOccurrence=Occurrence&{sourceDigest:string};
 type Completion={completed_at:Date;completed_by:string|null;observation:string};
 type Correction={sourceDigest:string;correctionDue:string};
+const acceptedDigest=z.string().regex(/^[a-f0-9]{64}$/);
+const acceptedId=z.string().uuid().transform(id=>id.toLowerCase());
+const acceptedDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{const d=new Date(value+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===value;});
+export const acceptedInspectionInput=z.object({workOrderId:acceptedId,workVersion:z.number().int().min(1).max(2147483647),
+ sourceDigest:acceptedDigest,workDigest:acceptedDigest,observation:z.string().trim().min(8).max(1500),
+ inspectionPerformedConfirmed:z.literal(true)}).strict();
+type AcceptedInspectionInput=z.infer<typeof acceptedInspectionInput>;
+const privateAcceptedKind='private_hoa_preventive_accepted_inspection_v1';
+const acceptedMarker=z.object({planId:acceptedId,dueOn:acceptedDay,unitId:acceptedId,workOrderId:acceptedId,
+ workVersion:z.number().int().positive(),sourceDigest:acceptedDigest,workDigest:acceptedDigest,observationDigest:acceptedDigest,
+ completedAt:z.string().datetime(),nextDue:acceptedDay,recordedBy:acceptedId,submittedBy:acceptedId,acceptedBy:acceptedId}).strict();
+type AcceptedMarker=z.infer<typeof acceptedMarker>;
 const privateBatchKind='private_hoa_preventive_order_batch_v1';
 function ordered<T extends Occurrence>(occurrences:T[]){
  if(occurrences.length<2||occurrences.length>8||new Set(occurrences.map(row=>row.planId)).size!==occurrences.length)throw conflict();
@@ -19,6 +32,14 @@ const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const hash=(values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
+const observationSeal=(observation:string)=>hash(['hoa-preventive-accepted-inspection-observation-v1',observation]);
+const acceptedKey=(tenantId:string,planId:string,dueOn:string)=>{
+ const key=hash(['hoa-preventive-accepted-inspection-storage-v1',tenantId,planId,dueOn]);
+ return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+};
+const completionView=(r:AcceptedMarker)=>({planId:r.planId,dueOn:r.dueOn,unitId:r.unitId,workOrderId:r.workOrderId,
+ workVersion:r.workVersion,sourceDigest:r.sourceDigest,workDigest:r.workDigest,observationDigest:r.observationDigest,
+ completedAt:r.completedAt,nextDue:r.nextDue});
 const correctiveDigest=(completedSource:string,dueDate:string)=>
  hash(['hoa-preventive-corrective-work-v1',completedSource,dueDate,'standard','reported']);
 const fields='due_on::text,unit_key,source_digest,work_key,recorded_at';
@@ -143,7 +164,114 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     if(stored.rows.length>1||(prior&&(prior.actor!==actor.userId||prior.digest!==digest)))throw conflict();
     return {digest,prior};
  }
+ // The existing native accepted work has a durable transition audit. Never
+ // trust a free-text assignee as identity, a corrective receipt, or a later
+ // re-written accepted version. The accepting manager must differ from the
+ // authenticated submitting actor; so must the manager recording inspection.
+ async function acceptedBasis(db:Query,actor:PropertyActor,planId:string,dueOn:string,v:Awaited<ReturnType<typeof inspect>>){
+  if(!v.plan.unit_id||!v.prior||v.prior.unit_key!==v.plan.unit_id||v.prior.source_digest!==v.digest||
+    !['eligible','occurrence-changed'].includes(v.status)||dueOn>v.plan.today)return null;
+  const row=(await db.query<{id:string;title:string;version:number;status:string;data:unknown}>(`
+    SELECT w.id,w.title,w.version,w.status,w.data FROM hoa_preventive_work_order_receipts r
+    JOIN module_workflow_items w ON w.id=r.work_id AND w.id=r.work_key AND w.tenant_id=r.tenant_id
+      AND w.module_slug=$4 AND w.item_type='industry_v1:maintenance' AND w.deleted_at IS NULL
+      AND w.data->>'unitId'=r.unit_key
+    WHERE r.tenant_id=$1 AND r.plan_id=$2 AND r.due_on=$3::date FOR SHARE OF r,w
+  `,[actor.tenantId,planId,dueOn,propertyModuleSlug])).rows[0];
+  if(!row||row.status!=='accepted'||row.id!==v.prior.work_key||row.version<3)return null;
+  let data:ReturnType<typeof propertyContract.maintenance.parse>;
+  try{
+   data=propertyContract.maintenance.parse(row.data);propertyContract.maintenance.validateState({status:'accepted',data});
+  }catch{return null;}
+  if(data.unitId!==v.plan.unit_id||data.priority!=='planned'||data.category!=='other'||data.dueDate!==dueOn||
+    row.title!=='Preventive inspection work order'||data.description!=='Internal preventive inspection follow-up. Manager can verify the exact occurrence in the preventive schedule.'||
+    typeof data.resolution!=='string'||typeof data.reviewNote!=='string')return null;
+  const history=(await db.query<{user_id:string|null;version:string;from_state:string;to_state:string}>(`
+    SELECT user_id,metadata->>'version' AS version,metadata->>'from' AS from_state,metadata->>'status' AS to_state
+    FROM activity_feed WHERE tenant_id=$1 AND entity_id=$2 AND action=$3 AND entity_type='industry_v1:maintenance'
+      AND metadata->>'moduleSlug'=$4 AND metadata->>'version'=ANY($5::text[]) FOR SHARE
+  `,[actor.tenantId,row.id,propertyModuleSlug+'_industry_updated',propertyModuleSlug,[String(row.version-1),String(row.version)]])).rows;
+  const submitted=history.find(e=>e.version===String(row.version-1)&&e.from_state==='scheduled'&&e.to_state==='awaiting_acceptance');
+  const accepted=history.find(e=>e.version===String(row.version)&&e.from_state==='awaiting_acceptance'&&e.to_state==='accepted');
+  if(history.length!==2||!submitted?.user_id||!accepted?.user_id||submitted.user_id===accepted.user_id||submitted.user_id===actor.userId)return null;
+  const workDigest=hash(['hoa-preventive-accepted-inspection-source-v1',actor.tenantId,planId,dueOn,v.plan.unit_id,row.id,row.version,v.digest,
+    row.title,data.unitId,data.category,data.priority,data.description,data.dueDate,data.assignee,data.scheduledDate,data.resolution,data.reviewNote,
+    submitted.user_id,accepted.user_id]);
+  return {planId,dueOn,unitId:v.plan.unit_id,workOrderId:row.id,workVersion:row.version,sourceDigest:v.digest,workDigest,
+    resolution:data.resolution,reviewNote:data.reviewNote,submittedBy:submitted.user_id,acceptedBy:accepted.user_id};
+ }
+ async function linkedCompletion(db:Query,actor:PropertyActor,planId:string,dueOn:string){
+  const r=await db.query<{created_by_user_id:string|null;data:unknown}>(`SELECT created_by_user_id,data FROM module_workflow_items
+    WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 AND status='recorded' AND deleted_at IS NULL FOR SHARE`,
+    [actor.tenantId,acceptedKey(actor.tenantId,planId,dueOn),propertyModuleSlug,privateAcceptedKind]);
+  if(!r.rows.length)return null;
+  const parsed=acceptedMarker.safeParse(r.rows[0].data);
+  if(!parsed.success||parsed.data.recordedBy!==r.rows[0].created_by_user_id||parsed.data.planId!==planId||parsed.data.dueOn!==dueOn)throw conflict();
+  return parsed.data;
+ }
+ function matchesAccepted(basis:NonNullable<Awaited<ReturnType<typeof acceptedBasis>>>,input:AcceptedInspectionInput){
+  return basis.workOrderId===input.workOrderId&&basis.workVersion===input.workVersion&&basis.sourceDigest===input.sourceDigest&&basis.workDigest===input.workDigest;
+ }
+ async function restoreAcceptedInspection(db:Query,actor:PropertyActor,planId:string,dueOn:string,input:AcceptedInspectionInput,
+   v:Awaited<ReturnType<typeof inspect>>,basis:NonNullable<Awaited<ReturnType<typeof acceptedBasis>>>,marker:AcceptedMarker){
+  if(marker.recordedBy!==actor.userId||!matchesAccepted(basis,input)||marker.workOrderId!==basis.workOrderId||marker.workVersion!==basis.workVersion||
+    marker.sourceDigest!==basis.sourceDigest||marker.workDigest!==basis.workDigest||marker.unitId!==basis.unitId||marker.submittedBy!==basis.submittedBy||
+    marker.acceptedBy!==basis.acceptedBy||marker.observationDigest!==observationSeal(input.observation)||v.plan.next_due<marker.nextDue||v.plan.next_due<=dueOn)throw conflict();
+  const old=(await db.query<Completion>(`SELECT completed_at,completed_by,observation FROM hoa_preventive_completions
+    WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date FOR SHARE`,[actor.tenantId,planId,dueOn])).rows[0];
+  const next=new Date(Date.parse(dueOn+'T00:00:00Z')+v.plan.interval_days*86400000).toISOString().slice(0,10);
+  if(!old||old.completed_by!==actor.userId||old.completed_at.toISOString()!==marker.completedAt||observationSeal(old.observation)!==marker.observationDigest||next!==marker.nextDue)throw conflict();
+  return completionView(marker);
+ }
  return {
+  acceptedInspectionReview(actor:PropertyActor,planId:string,dueOn:string){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const v=await inspect(db,actor,planId,dueOn);
+    if(v.status!=='eligible'||await linkedCompletion(db,actor,planId,dueOn))return {status:'unavailable',basis:null};
+    const prior=await db.query(`SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,planId,dueOn]);
+    if(prior.rowCount)return {status:'unavailable',basis:null};
+    const basis=await acceptedBasis(db,actor,planId,dueOn,v);
+    if(!basis)return {status:'unavailable',basis:null};
+    return {status:'reviewable',basis:{planId:basis.planId,dueOn:basis.dueOn,unitId:basis.unitId,workOrderId:basis.workOrderId,
+      workVersion:basis.workVersion,sourceDigest:basis.sourceDigest,workDigest:basis.workDigest,resolution:basis.resolution,reviewNote:basis.reviewNote,
+      nextDueIfRecorded:new Date(Date.parse(dueOn+'T00:00:00Z')+v.plan.interval_days*86400000).toISOString().slice(0,10)}};
+   });
+  },
+  recordAcceptedInspection(actor:PropertyActor,planId:string,dueOn:string,input:AcceptedInspectionInput){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const v=await inspect(db,actor,planId,dueOn),basis=await acceptedBasis(db,actor,planId,dueOn,v);
+    if(!basis||!matchesAccepted(basis,input))throw conflict();
+    const marker=await linkedCompletion(db,actor,planId,dueOn);
+    if(marker)return {created:false,receipt:await restoreAcceptedInspection(db,actor,planId,dueOn,input,v,basis,marker)};
+    if(v.status!=='eligible')throw conflict();
+    // Ordinary native completion and this explicit linked completion serialize on
+    // the exact plan lock. An already completed inspection cannot be adopted.
+    const prior=await db.query(`SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date`,[actor.tenantId,planId,dueOn]);
+    if(prior.rowCount)throw conflict();
+    const wrote=(await db.query<{completed_at:Date}>(`INSERT INTO hoa_preventive_completions(tenant_id,plan_id,due_on,completed_by,observation)
+      VALUES($1,$2,$3::date,$4,$5) RETURNING completed_at`,[actor.tenantId,planId,dueOn,actor.userId,input.observation])).rows[0];
+    const advanced=(await db.query<{next_due:string}>(`UPDATE hoa_preventive_plans SET next_due=next_due+interval_days
+      WHERE tenant_id=$1 AND plan_id=$2 AND next_due=$3::date RETURNING next_due::text`,[actor.tenantId,planId,dueOn])).rows[0];
+    if(!wrote||!advanced)throw conflict();
+    const saved:AcceptedMarker={planId,dueOn,unitId:basis.unitId,workOrderId:basis.workOrderId,workVersion:basis.workVersion,sourceDigest:basis.sourceDigest,
+      workDigest:basis.workDigest,observationDigest:observationSeal(input.observation),completedAt:wrote.completed_at.toISOString(),
+      nextDue:advanced.next_due,recordedBy:actor.userId,submittedBy:basis.submittedBy,acceptedBy:basis.acceptedBy};
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,$4,$5,'Private linked performed preventive inspection','recorded',$6::jsonb)`,
+      [acceptedKey(actor.tenantId,planId,dueOn),actor.tenantId,actor.userId,propertyModuleSlug,privateAcceptedKind,JSON.stringify(saved)]);
+    return {created:true,receipt:completionView(saved)};
+   });
+  },
+  recoverAcceptedInspection(actor:PropertyActor,planId:string,dueOn:string,input:AcceptedInspectionInput){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const v=await inspect(db,actor,planId,dueOn),basis=await acceptedBasis(db,actor,planId,dueOn,v),marker=await linkedCompletion(db,actor,planId,dueOn);
+    if(!basis||!marker)throw conflict();
+    return restoreAcceptedInspection(db,actor,planId,dueOn,input,v,basis,marker);
+   });
+  },
   origin(actor:PropertyActor,workOrderId:string,expectedVersion:number){
    return managed(actor,async db=>{
     const found=await db.query<{workOrderId:string;workVersion:number;unitId:string;planId:string;dueOn:string;sourceDigest:string;workState:string}>(`

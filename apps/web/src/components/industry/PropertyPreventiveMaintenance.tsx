@@ -145,6 +145,13 @@ function Desk({tenantId,onOpenOrder}:Props){
     const data=new FormData(event.currentTarget);
     save({kind:'complete',id:plan.id,dueOn:plan.nextDue,observation:String(data.get('observation')??'')});
   }
+  function linkedInspectionRecorded(nextDue:string){
+    setOrderPlan(null);setHistory(null);setCorrection(null);setQueue(null);setNotice('Inspection recorded from accepted work. Next due '+nextDue+'.');
+    void run(async signal=>{
+      setNotice('Inspection recorded from accepted work. Next due '+nextDue+'.');
+      const data=await request<Queue>(tenantId,'',signal);if(!signal.aborted)setQueue(data);
+    });
+  }
   function showHistory(id:string){
     setCorrection(null);setHistory(null);
     void run(async signal=>{
@@ -241,7 +248,7 @@ function Desk({tenantId,onOpenOrder}:Props){
       {queue?.workOrderPilotAvailable===true&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={orderPlan===plan.id}
           onClick={()=>setOrderPlan(orderPlan===plan.id?null:plan.id)}>Review internal work order</button>
-        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} unitId={plan.unitId} onOpenOrder={onOpenOrder}/>}
+        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} unitId={plan.unitId} onOpenOrder={onOpenOrder} onInspectionRecorded={linkedInspectionRecorded}/>}
       </div>}
       {exceptionsEnabled&&plan.timing!=='blocked'&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={exceptionPlan===plan.id}
