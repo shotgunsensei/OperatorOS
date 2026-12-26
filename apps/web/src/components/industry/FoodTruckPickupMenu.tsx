@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId,type FoodPickupMenuReview} from '@/lib/auth';
 import type {PickupMenuBoard} from '@/lib/food-pickup-menu-board';
+import FoodTruckNativePosCap from './FoodTruckNativePosCap';
 import FoodTruckPickupMenuPreview from './FoodTruckPickupMenuPreview';
 import {matchesStopMenuCommand,matchesStopMenuReadback} from './food-stop-menu-confirmation';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
@@ -100,6 +101,9 @@ export default function FoodTruckPickupMenu({tenant,stop,station,revision,canMan
       {report.windowStart&&report.windowEnd&&<p>Reviewed window: {utc(report.windowStart)} to {utc(report.windowEnd)}</p>}
       <ul>{report.menu.items.map((item,index)=><li key={index}>{item.name}{item.variants.length?' · '+item.variants.join(', '):''}</li>)}</ul>
     </>}
+    {canManage&&report?.status==='reviewed'&&report.nativePosStockLimitsAvailable&&report.menu&&report.windowStart&&report.windowEnd&&<FoodTruckNativePosCap
+      key={tenant+':'+station+':'+stop+':'+revision+':'+report.menu.id} tenant={tenant} stop={stop} station={station} revision={revision}
+      menuId={report.menu.id} windowStart={report.windowStart} windowEnd={report.windowEnd}/>}
     <FoodTruckPickupMenuPreview key={tenant+':'+station+':'+stop+':'+revision} tenant={tenant} station={station} stop={stop}/>
     <section aria-label="Current and reviewed service menus" style={panel}>
       <button type="button" style={button} disabled={busy||!!pending} onClick={()=>void run(loadBoard)}>
