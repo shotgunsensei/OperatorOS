@@ -40,8 +40,8 @@ function exactTime(value:string){
 
 
 export type CrewFocus={id:string;version:number;milestoneId:string;assigneeId:string;startsAt:string;endsAt:string;status:string};
-export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones,focus}:{
-  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];focus?:CrewFocus;
+export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones,focus,onMilestoneCompleted}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];focus?:CrewFocus;onMilestoneCompleted?:()=>void;
 }){
   const [appointments,setAppointments]=useState<Appointment[]>();
   const [agendaDate,setAgendaDate]=useState('');
@@ -237,10 +237,10 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         {r.dependencyBlocked&&<p>Staff confirmation is waiting for recorded predecessor completion.</p>}
         {r.data.fieldBlockedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
           {' · '}{stamp(r.data.fieldBlockedAt)}</p>}
-        {canWrite&&m&&m.status==='in_progress'&&r.status==='acknowledged'&&(canManage||r.canReportBlocker)&&
+        {canWrite&&m&&['in_progress','complete'].includes(m.status)&&r.status==='acknowledged'&&(canManage||r.canReportBlocker)&&
           <ConstructionCrewCompletionHandoff key={tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
             tenantId={tenantId} path={base+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'}
-            appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={m.version} disabled={working}/>}
+            appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={m.version} milestoneId={m.id} disabled={working} onCompleted={onMilestoneCompleted}/>}
         {canWrite&&m&&r.canReportBlocker&&<details><summary>Report a field blocker</summary>
           <form style={stack} onSubmit={e=>{
             e.preventDefault();const target=e.currentTarget,f=new FormData(target);
