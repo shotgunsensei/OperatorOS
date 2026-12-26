@@ -2,14 +2,19 @@ import React from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
-import { lanePricingPath, type AudienceLane } from '@/lib/audience-lanes';
+import { lanePricingLabel, lanePricingPath, type AudienceLane } from '@/lib/audience-lanes';
 import { withCampaign } from '@/lib/campaign-query';
 import type { BillingCatalog } from '@/lib/pricing-catalog';
+import { V2_PUBLIC_CHECKOUT_NOTICE, V2_PUBLIC_PLAN_SCOPE } from '@/lib/public-pricing-mode';
 import LandingPricing from './LandingPricing';
 import styles from './AudiencePages.module.css';
 
-export default function AudienceDetail({ lane, catalog, campaign = '' }: { lane: AudienceLane; catalog: BillingCatalog | null; campaign?: string }) {
+export default function AudienceDetail({ lane, catalog, campaign = '', v2Pricing, faqs }: {
+  lane: AudienceLane; catalog: BillingCatalog | null; campaign?: string; v2Pricing: boolean;
+  faqs: readonly { question: string; answer: string }[];
+}) {
   const pricingPath = withCampaign(lanePricingPath(lane), campaign);
+  const pricingLabel = lanePricingLabel(lane, v2Pricing);
   return (
     <div className={styles.root} style={{ '--lane-accent': lane.accent } as React.CSSProperties} data-lane={lane.productKey} data-testid={`audience-page-${lane.slug}`}>
       <section className={`${styles.container} ${styles.detailHero}`}>
@@ -19,17 +24,22 @@ export default function AudienceDetail({ lane, catalog, campaign = '' }: { lane:
           <h1>{lane.headline.split('\n').map(line => <span key={line}>{line}</span>)}</h1>
           <p className={styles.lead}>{lane.intro}</p>
           <div className={styles.actions}>
-            <Link href={pricingPath} className={styles.primaryButton} data-testid="lane-pricing-cta">Review {lane.product} pricing <ArrowRight size={18} aria-hidden="true" /></Link>
+            <Link href={pricingPath} className={styles.primaryButton} data-testid="lane-pricing-cta">{pricingLabel} <ArrowRight size={18} aria-hidden="true" /></Link>
           </div>
           <p className={styles.detailFit}>{lane.examples}</p>
-          <p className={styles.purchaseNote}>One monthly flagship for your organization. Five seats and one eligible companion included.</p>
+          <p className={styles.purchaseNote}>{v2Pricing ? 'Review current OperatorOS plans and availability.' : 'One monthly flagship for your organization. Five seats and one eligible companion included.'}</p>
         </div>
         <div className={styles.detailVisual}>
           <Image src={lane.image} alt={lane.imageAlt} fill priority sizes="(max-width: 800px) 100vw, 42vw" className={styles.detailImage} />
           <div className={styles.visualCaption}><span>POWERED BY OPERATOROS</span><strong>{lane.product}</strong><p>{lane.cardTitle}</p></div>
         </div>
       </section>
-      <section className={styles.container}><LandingPricing productKey={lane.productKey} product={lane.product} initialCatalog={catalog} /></section>
+      <section className={styles.container}>{v2Pricing ? (
+        <aside className={styles.pricePanel} aria-label="OperatorOS plans and availability" data-testid="lane-price-panel">
+          <div><p className={styles.eyebrow}>OPERATOROS V2</p><p className={styles.price}>Current plans and availability</p></div>
+          <div><p>{V2_PUBLIC_PLAN_SCOPE}</p><p role="status">{V2_PUBLIC_CHECKOUT_NOTICE}</p></div>
+        </aside>
+      ) : <LandingPricing productKey={lane.productKey} product={lane.product} initialCatalog={catalog} />}</section>
       <section className={`${styles.container} ${styles.benefits}`} aria-label={`What ${lane.product} helps you do`}>
         {lane.benefits.map((benefit, index) => <article key={benefit.title}><span className={styles.stepNumber}>0{index + 1}</span><h2>{benefit.title}</h2><p>{benefit.copy}</p></article>)}
       </section>
@@ -46,17 +56,17 @@ export default function AudienceDetail({ lane, catalog, campaign = '' }: { lane:
         <div><ol>{lane.example.actions.map(action => <li key={action}>{action}</li>)}</ol><p className={styles.scenarioResult}>{lane.example.result}</p></div>
       </section>
       <section className={`${styles.container} ${styles.companions}`} aria-labelledby="companion-heading">
-        <p className={styles.eyebrow}>ROOM TO SUPPORT YOUR WORK</p><h2 id="companion-heading">Keep {lane.product} at the center.</h2><p>Your Stack includes one eligible companion. Review the available choices in pricing; free account apps do not use that selection.</p>
-        <div className={styles.companionGrid}>{lane.companions.map(companion => <article key={companion.slug}><h3>{companion.name}</h3><p>{companion.copy}</p></article>)}</div>
+        <p className={styles.eyebrow}>ROOM TO SUPPORT YOUR WORK</p><h2 id="companion-heading">Keep {lane.product} at the center.</h2><p>{v2Pricing ? 'Explore related tools and review current plans and availability before choosing applications.' : 'Your Stack includes one eligible companion. Review the available choices in pricing; free account apps do not use that selection.'}</p>
+        <div className={styles.companionGrid}>{lane.companions.map(companion => <article key={companion.slug}><h3>{companion.name}</h3><p>{v2Pricing ? companion.v2Copy ?? companion.copy : companion.copy}</p></article>)}</div>
         <aside className={styles.connectionNote}><Check size={20} aria-hidden="true" /><div><h3>Know what is ready before you connect</h3><p>{lane.connectionNote}</p></div></aside>
       </section>
       <section className={`${styles.container} ${styles.faq}`} aria-labelledby="lane-faq">
         <h2 id="lane-faq">A few things worth knowing.</h2>
-        {lane.faq.map(faq => <details key={faq.question}><summary>{faq.question}<span aria-hidden="true">+</span></summary><p>{faq.answer}</p></details>)}
+        {faqs.map(faq => <details key={faq.question}><summary>{faq.question}<span aria-hidden="true">+</span></summary><p>{faq.answer}</p></details>)}
       </section>
       <section className={`${styles.container} ${styles.detailClose}`}>
-        <p className={styles.eyebrow}>YOUR NEXT STEP</p><h2>Start with {lane.product}.</h2><p>Review monthly pricing, choose your companion, and continue through OperatorOS.</p>
-        <Link href={pricingPath} className={styles.primaryButton}>Review {lane.product} pricing <ArrowRight size={18} aria-hidden="true" /></Link>
+        <p className={styles.eyebrow}>YOUR NEXT STEP</p><h2>Start with {lane.product}.</h2><p>{v2Pricing ? 'Review current OperatorOS plans and availability.' : 'Review monthly pricing, choose your companion, and continue through OperatorOS.'}</p>
+        <Link href={pricingPath} className={styles.primaryButton}>{pricingLabel} <ArrowRight size={18} aria-hidden="true" /></Link>
       </section>
     </div>
   );

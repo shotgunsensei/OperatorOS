@@ -3,12 +3,13 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import MarketingLayout from '@/components/marketing/MarketingLayout';
 import AudienceDetail from '@/components/marketing/AudienceDetail';
-import { AUDIENCE_LANES, findAudienceLane, lanePath } from '@/lib/audience-lanes';
+import { AUDIENCE_LANES, audienceFaqs, findAudienceLane, lanePath, lanePricingLabel } from '@/lib/audience-lanes';
 import { buildPublicMetadata, serializeJsonLd } from '@/lib/seo';
 import { getPublicBillingCatalog } from '@/lib/pricing-catalog-server';
 import { campaignQuery, withCampaign, type PublicQuery } from '@/lib/campaign-query';
 import { lanePricingPath } from '@/lib/audience-lanes';
 import { pricingAccountPath, readPricingSelection } from '@/lib/pricing-selection';
+import { isV2PublicPricing } from '@/lib/public-pricing-mode';
 
 type Props = { params: Promise<{ audience: string }>; searchParams: Promise<PublicQuery> };
 export const dynamicParams = false;
@@ -23,11 +24,13 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function AudiencePage({ params, searchParams }: Props) {
   const lane = findAudienceLane((await params).audience);
   if (!lane) notFound();
-  const [query, catalog] = await Promise.all([searchParams, getPublicBillingCatalog()]);
+  const v2Pricing = isV2PublicPricing();
+  const [query, catalog] = await Promise.all([searchParams, v2Pricing ? Promise.resolve(null) : getPublicBillingCatalog()]);
   const campaign = campaignQuery(query);
-  const faq = { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: lane.faq.map(item => ({ '@type': 'Question', name: item.question, acceptedAnswer: { '@type': 'Answer', text: item.answer } })) };
+  const faqs = audienceFaqs(lane, v2Pricing);
+  const faq = { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: faqs.map(item => ({ '@type': 'Question', name: item.question, acceptedAnswer: { '@type': 'Answer', text: item.answer } })) };
   return <MarketingLayout testId={`page-marketing-${lane.slug}`} conversion={{
-    label: `Review ${lane.product} pricing`, pricingPath: withCampaign(lanePricingPath(lane), campaign),
+    label: lanePricingLabel(lane, v2Pricing), pricingPath: withCampaign(lanePricingPath(lane), campaign),
     signInPath: pricingAccountPath(readPricingSelection({product: lane.productKey}), 'login', campaign),
-  }}><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(faq) }} /><AudienceDetail lane={lane} catalog={catalog} campaign={campaign} /></MarketingLayout>;
+  }}><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(faq) }} /><AudienceDetail lane={lane} catalog={catalog} campaign={campaign} v2Pricing={v2Pricing} faqs={faqs} /></MarketingLayout>;
 }
