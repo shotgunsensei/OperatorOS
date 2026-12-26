@@ -1,6 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {activateNativePosCap,readNativePosCaps,nativePosCapInput,nativePosCapsEnabled,NativePosCapError} from '../lib/industry/food-native-pos-cap.js';
 import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation} from '../lib/industry/food-pickup-allocation.js';
 import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readUpcomingStopMenus,upcomingStopMenuWindow} from '../lib/industry/food-upcoming-stop-menus.js';
@@ -49,6 +50,18 @@ const allocationErrors={
 } as const satisfies Record<PickupAllocationError['code'],readonly [number,string]>;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PICKUP_PLAN_INVALID',error:'Check the station, date, named time zone, time windows and slot limits.'});
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof NativePosCapError){
+    const messages:Record<NativePosCapError['code'],string>={
+      NATIVE_POS_CAP_CONFLICT:'A different native POS limit or command already covers this item and window.',
+      NATIVE_POS_CAP_SCOPE:'Use the exact current reviewed menu and service window.',
+      NATIVE_POS_CAP_PRIOR_ORDERS:'Earlier held tickets or sales need review before enabling this limit.',
+      NATIVE_POS_CAP_OFFLINE:'Reconcile all existing offline grants before enabling this limit.',
+      NATIVE_POS_CAP_DISABLED:'New native POS limits are not enabled.',
+      REGISTER_NATIVE_CAP_SCOPE:'Use the exact reviewed stop.',
+      REGISTER_NATIVE_CAPACITY:'The native POS limit is reached.',
+    };
+    return reply.code(error.code==='NATIVE_POS_CAP_DISABLED'?403:409).send({code:error.code,error:messages[error.code]});
+  }
   if(error instanceof StopStockCapError){
     const map={STOP_STOCK_NOT_FOUND:[404,'The private stock plan or assigned held ticket is unavailable.'],STOP_STOCK_STALE:[409,'Stop, count, held ticket or allocation changed.'],
       STOP_STOCK_CONFLICT:[409,'This review or operation already belongs to different evidence.'],STOP_STOCK_TENDER:[409,'A tendered ticket cannot change a planning claim.'],
@@ -110,6 +123,21 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
       catch(e){return fail(request,reply,e);}
     });
   }
+  app.get(root+'/native-stock-limits',read,async(request,reply)=>{
+    const p=path.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required.'});
+    try{return await readNativePosCaps(s);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/native-stock-limits/:commandId',write,async(request,reply)=>{
+    const p=command.safeParse(request.params),b=nativePosCapInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required.'});
+    try{const r=await activateNativePosCap(s,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}
+    catch(e){return fail(request,reply,e);}
+  });
   app.get(root+'/allocations',write,async(request,reply)=>{
     const p=path.safeParse(request.params);
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
@@ -157,7 +185,7 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=scope(request,p.data.stopId,p.data.stationId);
     if(!s)return fail(request,reply,new PickupMenuError('PICKUP_MENU_NOT_FOUND'));
-    try{return await readPickupMenu(s);}catch(e){return fail(request,reply,e);}
+    try{const r=await readPickupMenu(s);return nativePosCapsEnabled()?{...r,nativePosStockLimitsAvailable:true}:r;}catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/menu-review/:commandId',write,async(request,reply)=>{
     const p=command.safeParse(request.params),body=pickupMenuReview.safeParse(request.body);
