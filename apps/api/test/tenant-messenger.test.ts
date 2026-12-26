@@ -369,9 +369,12 @@ test('P53-REALTIME-001: tenant sockets publish presence and saved incoming messa
   await assert.rejects(app.injectWS(socketPath, { headers: bearer(foreign) }), /Unexpected server response: 404/);
 
   const ownerSocket = await openSocket(socketPath, bearer(owner, true));
-  const memberSocket = await openSocket(socketPath, bearer(member, true));
+  let memberSocket: SocketHarness | undefined;
   try {
+    // The transport upgrade precedes presence registration. The receiver must
+    // be application-ready before starting the sender whose event it expects.
     assert.equal((await ownerSocket.next('messenger.connected')).tenantId, owner.currentTenantId);
+    memberSocket = await openSocket(socketPath, bearer(member, true));
     assert.equal((await memberSocket.next('messenger.connected')).userId, member.id);
 
     let memberOnline = await ownerSocket.next('presence.updated');
@@ -399,7 +402,7 @@ test('P53-REALTIME-001: tenant sockets publish presence and saved incoming messa
     }
     assert.equal(memberOffline.userId, member.id);
   } finally {
-    memberSocket.ws.close();
+    memberSocket?.ws.close();
     ownerSocket.ws.close();
   }
 });
@@ -453,4 +456,66 @@ test('P53-PRESENCE-001: presence is tenant-scoped and expires to offline on disc
   assert.equal(await disconnectTenantMessengerPresence({ tenantId: owner.currentTenantId!, userId: member.id, connectionId: secondConnectionId }), true);
   const offline = await app.inject({ method: 'GET', url: '/v1/messenger/members', headers: bearer(owner) });
   assert.equal(offline.json().members.find((item: any) => item.id === member.id).presence, 'offline');
+});
+
+// Block the initial presence upsert at the database, then close the actual
+// transport before releasing it. A handshake is not messenger readiness.
+test('P53-LIFECYCLE-001: disconnect during initial presence registration does not leave a live connection', { timeout: 15_000 }, async () => {
+  const tenantId = foreign.currentTenantId!;
+  const seed = uniqueId('connection');
+  await touchTenantMessengerPresence({ tenantId, userId: foreign.id, connectionId: seed });
+  assert.equal(await disconnectTenantMessengerPresence({ tenantId, userId: foreign.id, connectionId: seed }), true);
+  const socketPath = `/v1/tenants/${tenantId}/messenger/socket`;
+  let connection: SocketHarness | undefined;
+  const waitFor = async (predicate: () => Promise<boolean>, error: string) => {
+    const deadline = Date.now() + 4_000;
+    while (Date.now() < deadline) {
+      if (await predicate()) return;
+      await new Promise<void>(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail(error);
+  };
+
+  try {
+    await db.transaction(async tx => {
+      await tx.execute(sql`
+        SELECT user_id FROM tenant_messenger_presence
+        WHERE tenant_id=${tenantId} AND user_id=${foreign.id} FOR UPDATE
+      `);
+      const existing = new Set<WebSocket>(app.websocketServer.clients);
+      connection = await openSocket(socketPath, bearer(foreign));
+      const added = [...app.websocketServer.clients as Set<WebSocket>].filter(socket => !existing.has(socket));
+      assert.equal(added.length, 1, 'one authorized server socket is upgraded');
+      const serverSocket = added[0]!;
+      await waitFor(async () => {
+        const waiting = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND pid<>pg_backend_pid()
+            AND wait_event_type='Lock' AND query LIKE '%INSERT INTO tenant_messenger_presence (%'
+        `);
+        return waiting.rows.length > 0;
+      }, 'initial presence registration never reached its blocked PostgreSQL write');
+      const serverClosed = new Promise<void>(resolve => serverSocket.once('close', () => resolve()));
+      connection.ws.terminate();
+      await serverClosed;
+      assert.equal(serverSocket.readyState, 3, 'server transport actually closed before registration can commit');
+    });
+    // The already-queued upsert must have a chance to acquire and release the
+    // row lock before looking at the resulting durable connection.
+    await db.execute(sql`
+      SELECT user_id FROM tenant_messenger_presence
+      WHERE tenant_id=${tenantId} AND user_id=${foreign.id} FOR UPDATE
+    `);
+    await waitFor(async () => {
+      const rows = await db.execute(sql`
+        SELECT status,
+          (SELECT count(*)::int FROM tenant_messenger_presence_connections
+           WHERE tenant_id=${tenantId} AND user_id=${foreign.id}) AS connections
+        FROM tenant_messenger_presence WHERE tenant_id=${tenantId} AND user_id=${foreign.id}
+      `);
+      return rows.rows[0]?.status === 'offline' && rows.rows[0]?.connections === 0;
+    }, 'closed socket left a durable live connection after initial registration');
+  } finally {
+    connection?.ws.terminate();
+  }
 });
