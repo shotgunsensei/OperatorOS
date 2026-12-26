@@ -15,6 +15,7 @@ import {
 import { buildTradeFlowKitWorkday } from '@/lib/core-suite-workday';
 import CoreSuiteWorkdayBrief from './CoreSuiteWorkdayBrief';
 import CoreSuiteSection from './CoreSuiteSection';
+import TradeFlowKitNewJob from './TradeFlowKitNewJob';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import { jobAppointmentLocal, jobAppointmentUpdate, exactJobAppointmentReceipt } from './tradeflow-job-appointment';
 
@@ -83,6 +84,8 @@ export default function TradeFlowKitOperations({
   view = 'full',
   recordId,
   highlightedAttachmentId,
+  initialCustomerId,
+  actorKey,
   routePrefix = '',
 }: {
   tenantKey: string;
@@ -91,6 +94,8 @@ export default function TradeFlowKitOperations({
   view?: TradeFlowKitOperationsView;
   recordId?: string;
   highlightedAttachmentId?: string;
+  initialCustomerId?: string;
+  actorKey?: string;
   routePrefix?: string;
 }) {
   const exactDetail = view === 'jobs' && Boolean(recordId);
@@ -439,6 +444,8 @@ export default function TradeFlowKitOperations({
         <div><span>Field operations</span><h2>{exactDetail ? 'Selected job and work steps' : view === 'jobs' ? 'Manage jobs and work steps' : 'Jobs, tasks, assignments, and cash position'}</h2><p>{exactDetail ? 'Manage this exact job. Return to Jobs for the full workspace.' : view === 'jobs' ? 'Choose the job you want to work on, then review or add its next steps.' : 'Keep current work, team ownership, delivery status, and cash position visible in one place.'}</p></div>
         <div className="tfk-ops-actions">{exactDetail && <a href={`${routePrefix}/jobs`}>Back to Jobs</a>}{view !== 'jobs' && csvLinks}<button type="button" onClick={() => void load()} disabled={loading || pending}><RefreshCw size={15} /> Refresh</button></div>
       </header>}
+
+      {view === 'jobs' && !exactDetail && canWrite && <TradeFlowKitNewJob key={`${tenantKey}:${actorKey ?? ''}:${initialCustomerId ?? ''}`} tenantKey={tenantKey} routePrefix={routePrefix} initialCustomerId={initialCustomerId} />}
 
       {view === 'dashboard' && (
         <>
