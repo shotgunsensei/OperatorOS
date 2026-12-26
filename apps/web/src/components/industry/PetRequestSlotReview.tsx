@@ -2,6 +2,7 @@
 
 import {useState,type FormEvent,type CSSProperties} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {PetTimingOutcomeDesk} from './PetOwnerTimingOutcome';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 type Store=ReturnType<typeof useIndustryRecords>;
 const paths={
@@ -212,6 +213,7 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
     </div>}
     {appliedHistory.map(row=><p key={row.id} role="status">Internal move recorded: {row.data.originalDate} at {row.data.originalTime}
       {' → '}{row.data.newDate} at {row.data.newTime}. The original request and timing review are retained.</p>)}
+    {canWrite&&appliedHistory.length>0&&<PetTimingOutcomeDesk tenantId={request.tenantId} staffIntakeId={request.id} receiptKey={appliedHistory.map(r=>r.id).join(',')}/>}
     {latest.slice(0,2).map(({row})=><div key={row.id} aria-label="Latest recorded slot check">
       <p>Prior check saved {String(row.data.checkedAt)} · exact booking version {row.data.visitVersion}. Recheck before acting.</p>
       {results(row.data.results).map(item=><article key={item.time} style={css.panel} aria-label={item.time+' candidate'}>

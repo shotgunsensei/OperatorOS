@@ -1,6 +1,7 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {enforceOwnerTimingMove} from './pet-owner-timing-outcome.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Item=typeof items.$inferSelect;
@@ -57,6 +58,7 @@ export async function enforcePetSlotApply({tx,tenantId,next,current,manager,acto
       Array.isArray(row.blocked)&&row.blocked.length===0&&Array.isArray(row.unknown)&&row.unknown.length===0))
     throw badState('Only a previously checked option with no recorded blocks can be applied.');
   if(current.data.date===data.date&&current.data.startTime===data.startTime)throw badState('The appointment already has that date and time.');
+  await enforceOwnerTimingMove(tx,tenantId,request,actorId,badState);
   // This writes only the manager receipt. The existing parent PATCH still
   // runs all normal booked→booked guards and performs the single CAS update.
   // The receipt is rolled back if any later check or the update fails.
