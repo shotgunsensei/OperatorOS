@@ -158,15 +158,16 @@ function formBody(request: FastifyRequest): Record<string, string> {
   return Object.fromEntries(Object.entries(raw).filter(([, value]) => typeof value === 'string').map(([key, value]) => [key, String(value)]));
 }
 
-async function signedTwilio(request: FastifyRequest): Promise<Record<string, string>> {
+async function signedTwilio(request: FastifyRequest, exactCallId?: string, requireManagedCallAuthority=false): Promise<Record<string, string>> {
   const value = formBody(request);
   const signature = request.headers['x-twilio-signature'] as string | undefined;
-  const callId = String((request.query as Row | undefined)?.call_id ?? '') || null;
+  const callId = exactCallId ?? (String((request.query as Row | undefined)?.call_id ?? '') || null);
   if (!(await verifyCallCommandTwilioSignature({
     url: canonicalWebhookUrl(request),
     params: value,
     signature,
     callId,
+    requireManagedCallAuthority,
   }))) {
     throw new CallCommandPhase35Error('Twilio signature verification failed', 'CALLCOMMAND_SIGNATURE_INVALID', 403);
   }
@@ -184,8 +185,8 @@ async function loadCall(tenantId: string, callId: string, executor: Executor = d
 }
 
 async function loadProviderCall(sid: string, callId?: string | null): Promise<Row | null> {
-  const result = await db.execute(sql`SELECT * FROM callcommand_calls WHERE provider='twilio' AND provider_call_sid=${sid} AND (${callId ?? null}::text IS NULL OR id=${callId ?? null}) LIMIT 1`);
-  return (result.rows[0] as Row | undefined) ?? null;
+  const result = await db.execute(sql`SELECT * FROM callcommand_calls WHERE provider='twilio' AND provider_call_sid=${sid} AND (${callId ?? null}::text IS NULL OR id=${callId ?? null}) LIMIT 2`);
+  return result.rows.length === 1 ? result.rows[0] as Row : null;
 }
 
 async function recordIngestion(input: { tenantId: string; source: string; eventId: string; payloadHash: string; callId?: string | null; status?: string }, executor: Executor = db) {
@@ -367,12 +368,13 @@ export async function buildRealtimeSipForCall(configuration: Row, call: Row, pro
     internalCallId:String(call.id),providerCallSid,routeSecret:String(process.env.CALLCOMMAND_SIP_ROUTE_SECRET),
   });
   const statusCallbackUrl = new URL(
-    `/v1/modules/callcommand-ai/twilio/voice/status?call_id=${encodeURIComponent(String(call.id))}`,
+    `/v1/modules/callcommand-ai/twilio/voice/status?call_id=${encodeURIComponent(String(call.id))}&sip_leg=1`,
     publicOrigin.origin,
   ).toString();
   return buildOpenAiSipDialTwiml({
     openAiProjectId:String(process.env.OPENAI_PROJECT_ID),callId:String(call.id),routeToken,
     timeoutSeconds:30,statusCallbackUrl,allowedWebhookOrigins:[publicOrigin.origin],
+    dialActionUrl:new URL(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${encodeURIComponent(String(call.id))}&sip_result=1`,publicOrigin.origin).toString(),
     ...(configuration.msp_unverified_intake_verified === true ? {timeLimitSeconds:Number(configuration.msp_unverified_time_limit_seconds??300)} : {}),
     referUrl:new URL(`/v1/modules/callcommand-ai/twilio/voice/refer?call_id=${encodeURIComponent(String(call.id))}`,publicOrigin.origin).toString(),
   });
@@ -1601,7 +1603,71 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
 
   app.post('/v1/modules/callcommand-ai/twilio/voice/status', async (request, reply) => {
     try {
-      const value = await signedTwilio(request); const sid=parseTwilioCallSid(value.CallSid); const call=await loadProviderCall(sid,String((request.query as Row)?.call_id ?? '')); if(!call) throw new CallCommandPhase35Error('Call not found','CALLCOMMAND_CALL_NOT_FOUND',404);
+      const query = (request.query ?? {}) as Row;
+      const raw = formBody(request);
+      // Number provisioning configures the parent status URI without call_id.
+      // Resolve the unique stored carrier SID first, then verify the signature
+      // against that exact call's tenant credential, not the supplied To field.
+      const parentWithoutQuery = !query.call_id && !query.sip_result && !query.sip_leg && !raw.ParentCallSid;
+      const storedParent = parentWithoutQuery && /^CA[A-Za-z0-9]{20,62}$/.test(raw.CallSid ?? '')
+        ? await loadProviderCall(raw.CallSid) : null;
+      const value = await signedTwilio(request,storedParent ? String(storedParent.id) : undefined,true);
+      if (parentWithoutQuery && !storedParent) throw new CallCommandPhase35Error('Call not found','CALLCOMMAND_CALL_NOT_FOUND',404);
+      const sipResult = query.sip_result === '1';
+      // SIP child CallSid is not the original inbound CallSid. Keep its
+      // independent sequence, duration and price out of parent reconciliation.
+      const sipLeg = query.sip_leg === '1' || (!sipResult && Boolean(value.ParentCallSid));
+      if (sipResult || sipLeg) {
+        if (!query.call_id || (sipResult && sipLeg)) throw new CallCommandPhase35Error('SIP call scope is invalid','CALLCOMMAND_SIP_SCOPE_INVALID',400);
+        const parentSid = parseTwilioCallSid(sipResult ? value.CallSid : value.ParentCallSid);
+        const childSid = sipResult && !value.DialCallSid ? null : parseTwilioCallSid(sipResult ? value.DialCallSid : value.CallSid);
+        if (childSid === parentSid) throw new CallCommandPhase35Error('SIP child cannot be its parent','CALLCOMMAND_SIP_SCOPE_INVALID',400);
+        const call = await loadProviderCall(parentSid,String(query.call_id));
+        if (!call || call.direction !== 'inbound' || call.realtime_status === 'disabled') throw new CallCommandPhase35Error('SIP call not found','CALLCOMMAND_CALL_NOT_FOUND',404);
+        const outcome = String(sipResult ? value.DialCallStatus : value.CallStatus);
+        const failed = ['failed','busy','no-answer','canceled'].includes(outcome);
+        if (!(failed || outcome === 'completed' || (!sipResult && ['queued','initiated','ringing','in-progress','answered'].includes(outcome)))) {
+          throw new CallCommandPhase35Error('SIP outcome is invalid','CALLCOMMAND_SIP_OUTCOME_INVALID',400);
+        }
+        const responseCode = /^[1-6][0-9]{2}$/.test(String(value.SipResponseCode ?? value.DialSipResponseCode ?? ''))
+          ? String(value.SipResponseCode ?? value.DialSipResponseCode) : null;
+        const carrierErrorCode = /^[0-9]{3,6}$/.test(String(value.ErrorCode ?? '')) ? String(value.ErrorCode) : null;
+        const hash = providerPayloadHash(value);
+        const sequence = /^[0-9]{1,12}$/.test(value.SequenceNumber ?? '') ? value.SequenceNumber : hash.slice(0,16);
+        const eventId = sipResult ? `${parentSid}:sip-result` : `${childSid}:sip-leg:${sequence}`;
+        const recorded = await db.transaction(async tx => {
+          const current = (await tx.execute(sql`SELECT * FROM callcommand_calls WHERE tenant_id=${call.tenant_id} AND id=${call.id} FOR UPDATE`)).rows[0] as Row;
+          const receipt = await recordIngestion({tenantId:String(call.tenant_id),source:sipResult?'twilio_sip_result':'twilio_sip_leg',eventId,payloadHash:hash,callId:String(call.id)},tx);
+          const aiConnected = Boolean(current.realtime_connected_at);
+          const failedBeforeConnection = !aiConnected && (failed || (sipResult && outcome === 'completed'));
+          if (!receipt.duplicate) {
+            await tx.execute(sql`
+              INSERT INTO callcommand_events(tenant_id,call_id,event_type,safe_payload)
+              VALUES (${call.tenant_id},${call.id},${sipResult?'provider.twilio.sip_result':'provider.twilio.sip_leg'},
+                ${JSON.stringify({outcome,sipResponseCode:responseCode,carrierErrorCode,aiConnectionConfirmed:aiConnected})}::jsonb)
+            `);
+            if (failedBeforeConnection) {
+              const code = failed ? `CALLCOMMAND_SIP_${outcome.replace('-','_').toUpperCase()}` : 'CALLCOMMAND_SIP_AI_UNCONFIRMED';
+              await tx.execute(sql`
+                UPDATE callcommand_calls SET realtime_status='failed',
+                  realtime_error_code=COALESCE(realtime_error_code,${code}),
+                  error_code=COALESCE(error_code,${code}),realtime_last_event_at=NOW(),
+                  status='failed',
+                  updated_at=NOW()
+                WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND realtime_connected_at IS NULL
+              `);
+            }
+            if (failedBeforeConnection) {
+              await tx.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=COALESCE(ended_at,NOW()),sequence=sequence+1,updated_at=NOW() WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+            }
+          }
+          return {duplicate:receipt.duplicate,failedBeforeConnection};
+        });
+        if (recorded.failedBeforeConnection) await releaseCallCommandLane({tenantId:String(call.tenant_id),callId:String(call.id),reason:'realtime_sip_dial_ended'});
+        if (!sipResult) return {ok:true,duplicate:recorded.duplicate};
+        return sendTwiml(reply,`<?xml version="1.0" encoding="UTF-8"?><Response>${failed || recorded.failedBeforeConnection ? '<Say>The automated assistant could not connect. Please try again later.</Say>' : ''}<Hangup/></Response>`);
+      }
+      const sid=parseTwilioCallSid(value.CallSid); const call=storedParent ?? await loadProviderCall(sid,String(query.call_id ?? '')); if(!call) throw new CallCommandPhase35Error('Call not found','CALLCOMMAND_CALL_NOT_FOUND',404);
       const rawStatus=String(value.CallStatus ?? '');
       const terminal=['completed','failed','busy','no-answer','canceled'].includes(rawStatus);
       const state=terminal ? (rawStatus==='completed'?'completed':'failed') : rawStatus==='in-progress'?'connected':'ringing';
@@ -1640,7 +1706,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
             aiInputMinorPerMillion:realtimeRates.input,aiOutputMinorPerMillion:realtimeRates.output,
           },
         });
-        await db.execute(sql`UPDATE callcommand_live_sessions SET state=${state},sequence=sequence+1,updated_at=${endedAt},ended_at=COALESCE(ended_at,${endedAt}) WHERE tenant_id=${call.tenant_id} AND call_id=${call.id}`);
+        await db.execute(sql`UPDATE callcommand_calls SET status='failed' WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND realtime_status='failed' AND realtime_connected_at IS NULL AND EXISTS (SELECT 1 FROM callcommand_events e WHERE e.tenant_id=callcommand_calls.tenant_id AND e.call_id=callcommand_calls.id AND e.event_type IN ('provider.twilio.sip_result','provider.twilio.sip_leg') AND (e.safe_payload->>'outcome' IN ('failed','busy','no-answer','canceled') OR e.event_type='provider.twilio.sip_result'))`);
+        await db.execute(sql`UPDATE callcommand_live_sessions SET state=CASE WHEN EXISTS (SELECT 1 FROM callcommand_calls c WHERE c.tenant_id=${call.tenant_id} AND c.id=${call.id} AND c.realtime_status='failed' AND c.realtime_connected_at IS NULL AND c.status='failed') THEN 'failed' ELSE ${state} END,sequence=sequence+1,updated_at=${endedAt},ended_at=COALESCE(ended_at,${endedAt}) WHERE tenant_id=${call.tenant_id} AND call_id=${call.id}`);
         if (call.openai_realtime_call_id) {
           const {finalizeCallCommandRealtimeNotifications} = await import('./callcommand-realtime-routes.js');
           await finalizeCallCommandRealtimeNotifications(String(call.id));
@@ -1653,6 +1720,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           answered_at=CASE WHEN ${rawStatus}='in-progress' THEN COALESCE(answered_at,NOW()) ELSE answered_at END,
           updated_at=NOW()
         WHERE tenant_id=${call.tenant_id} AND id=${call.id} AND provider_sequence<=${sequence}
+          AND terminal_reconciled_at IS NULL AND NOT (status='failed' AND realtime_status='failed' AND realtime_connected_at IS NULL)
         RETURNING id
       `);
       if(!updated.rows[0])throw new CallCommandPhase35Error('Provider event sequence is stale','CALLCOMMAND_PROVIDER_EVENT_STALE',409);
