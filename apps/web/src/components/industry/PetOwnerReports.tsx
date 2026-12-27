@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import {PetOwnerPractice} from './PetOwnerPractice';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
@@ -139,6 +140,7 @@ export function PetOwnerReportRelease({tenantId,household,pet,visits,ready}:{
   <button type="button" style={button} disabled={busy||!pair||!ready} onClick={()=>void run('review')}>Check recipient and report</button>
   {validReview&&<>
    {validReview.report&&validReview.recipient&&<><p>Recipient: {validReview.recipient.name} · {validReview.recipient.email}</p><CareReport value={validReview.report}/></>}
+   {validReview.state==='released'&&validReview.release&&validReview.reportDigest&&ready&&!busy&&<PetOwnerPractice key={validReview.release.id+validReview.reportDigest+'homework'} tenantId={tenantId} releaseId={validReview.release.id} reportDigest={validReview.reportDigest} manager purpose="homework"/>}
    {validReview.receipt&&<p>Household acknowledgment recorded: {validReview.receipt.recordedAt}.</p>}
    <label><input type="checkbox" checked={confirmed} disabled={busy||!ready} onChange={e=>setConfirmed(e.target.checked)}/>
     {validReview.state==='available'?' I verified this account belongs to this exact household and approve sharing this exact summary.':' I confirm withdrawing access to this exact report release.'}</label>
@@ -204,6 +206,7 @@ export default function PetOwnerReports(){
   {shown?.length===0&&<p>No current reports are available for this account.</p>}
   {shown?.map(row=><article key={row.releaseId} style={panel} aria-label={'Report for '+row.report.petName+' on '+row.report.date}>
    <CareReport value={row.report}/>
+   <PetOwnerPractice key={row.releaseId+row.reportDigest+'homework'} tenantId={tenantId!} releaseId={row.releaseId} reportDigest={row.reportDigest} manager={false} purpose="homework"/>
    {row.receipt?<p role="status">Review acknowledged on {row.receipt.recordedAt}.</p>:<>
     <label><input type="checkbox" disabled={busy} checked={checked===row.releaseId} onChange={e=>setChecked(e.target.checked?row.releaseId:null)}/> I read this exact visit report.</label>
     <button type="button" style={button} disabled={busy||checked!==row.releaseId} onClick={()=>void loadReport(row)}>Acknowledge report</button>
