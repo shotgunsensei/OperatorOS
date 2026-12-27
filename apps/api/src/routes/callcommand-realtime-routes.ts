@@ -1592,16 +1592,30 @@ export async function registerCallCommandRealtimeRoutes(app: FastifyInstance) {
       // or mutate another accepted call when a replay/ownership conflict occurs.
       const failure=error as {code?:string;statusCode?:number;providerStatus?:number};
       const code=String(failure.code ?? '');
-      const reasons=new Set(['CALLCOMMAND_REALTIME_CONFIGURATION_INACTIVE','CALLCOMMAND_REALTIME_POLICY_UNSATISFIED',
-        'CALLCOMMAND_REALTIME_CAPACITY_UNAVAILABLE','CALLCOMMAND_REALTIME_CUSTODIAN_MISSING','CALLCOMMAND_REALTIME_OWNER_EXPIRED',
-        'CALLCOMMAND_REALTIME_CALL_CONFLICT','CALLCOMMAND_REALTIME_WEBHOOK_CONFLICT','CALLCOMMAND_REALTIME_ACCEPT_FAILED']);
+      const durableReasons=new Set(['CALLCOMMAND_REALTIME_CONFIGURATION_INACTIVE','CALLCOMMAND_REALTIME_POLICY_UNSATISFIED',
+        'CALLCOMMAND_REALTIME_CAPACITY_UNAVAILABLE','CALLCOMMAND_REALTIME_CUSTODIAN_MISSING','CALLCOMMAND_REALTIME_ACCEPT_FAILED']);
+      const reasons=new Set([...durableReasons,'CALLCOMMAND_REALTIME_OWNER_EXPIRED',
+        'CALLCOMMAND_REALTIME_CALL_CONFLICT','CALLCOMMAND_REALTIME_WEBHOOK_CONFLICT']);
       if (verifiedRejectionContext && failure.statusCode===409 && reasons.has(code)) {
         const context=verifiedRejectionContext;
         const providerStatus=typeof failure.providerStatus==='number' && Number.isInteger(failure.providerStatus)
           && failure.providerStatus>=400 && failure.providerStatus<=599 ? failure.providerStatus : null;
         request.log.warn({callId:context.callId,code,providerStatus},'CallCommand signed Realtime incoming rejected');
+        // An expired owner, conflicting replay, or other stale claimant has
+        // no authority even to add a durable timeline event to the live call.
+        if (!durableReasons.has(code)) return safeFailure(reply,error);
         try {
           await db.transaction(async tx=>{
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-capacity:${context.tenantId}`},0))`);
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-realtime:${context.callId}`},0))`);
+            const bound=(await tx.execute(sql`SELECT provider_event_id,payload_sha256,status FROM callcommand_ingestion_events
+              WHERE tenant_id=${context.tenantId} AND source='openai_realtime' AND call_id=${context.callId}
+              ORDER BY received_at,id LIMIT 1 FOR UPDATE`)).rows[0];
+            // A prior accepted/processing owner must never be mislabeled
+            // by a late preclaim rejection. A durable postclaim provider
+            // refusal is valid only for its exact declined receipt.
+            if (bound && (bound.provider_event_id!==context.eventId || bound.payload_sha256!==context.payloadHash
+              || bound.status!=='accept_declined')) return;
             const receipt=await tx.execute(sql`
               INSERT INTO callcommand_ingestion_events(tenant_id,source,provider_event_id,payload_sha256,call_id,status,error_code,processed_at)
               VALUES (${context.tenantId},'openai_realtime_rejected',${context.eventId},${context.payloadHash},${context.callId},'failed',${code},NOW())
