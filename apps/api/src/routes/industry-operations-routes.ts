@@ -90,6 +90,7 @@ import { registerConsignmentTagPrintBatch } from '../lib/industry/consignment-ta
 import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
+import {registerConsignmentPickupBatch} from '../lib/industry/consignment-pickup-batch.js';
 import {registerConsignmentIntakeFloorBatch} from '../lib/industry/consignment-intake-floor-batch.js';
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
@@ -298,6 +299,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
+  registerConsignmentPickupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCheckoutRecovery(app);
   registerConsignmentTagReprint(app,hasManagerAccess);

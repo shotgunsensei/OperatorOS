@@ -312,6 +312,7 @@ try {
       'e2e/consignment-stock-page-recovery.spec.ts',
       'e2e/consignment-return-quarantine.spec.ts',
       'e2e/consignment-pickup-tag.spec.ts',
+      'e2e/consignment-pickup-batch.spec.ts',
       'e2e/consignment-drawer-recount.spec.ts',
       'e2e/consignment-drawer-denominations.spec.ts',
       'e2e/consignment-period-journal-component.spec.ts',
