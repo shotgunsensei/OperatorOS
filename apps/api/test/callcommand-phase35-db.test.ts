@@ -212,7 +212,7 @@ test('external help workspace resumes exact saved Verify state without sending, 
 });
 
 
-test('customer live inbound history filters before limit and retains failed and unfinished provider records',async()=>{
+test('customer live inbound and outbound history filters before limit and retains failed and unfinished provider records',async()=>{
  const base='/v1/modules/callcommand-ai/product';const tenantId=ownerA.currentTenantId;
  const profile=await app.inject({method:'POST',url:base+'/profiles',headers:headers(ownerA),payload:{name:'History fixture',mode:'receptionist',productMode:'general',greeting:'Synthetic history fixture greeting.',intakeSchema:[],escalationRules:[]}});assert.equal(profile.statusCode,201,profile.body);
  const pid=profile.json().profile.id;
@@ -228,10 +228,12 @@ test('customer live inbound history filters before limit and retains failed and 
  await db.execute(sql`INSERT INTO callcommand_tickets(tenant_id,call_id,title) VALUES (${tenantId},${sim},'Hidden practice work'),(${tenantId},${failed},'Saved live follow-up')`);
  const native=await app.inject({method:'GET',url:base+'/workspace',headers:headers(ownerA)});assert.equal(native.statusCode,200,native.body);assert.equal(native.json().calls.length,100);assert.ok(!native.json().calls.some((r:any)=>r.id===failed));
  const result=await app.inject({method:'GET',url:base+'/workspace?history=live',headers:headers(ownerA)});assert.equal(result.statusCode,200,result.body);const data=result.json();
- const scoped=data.calls.filter((r:any)=>r.channelId===cid);assert.deepEqual(new Set(scoped.map((r:any)=>r.id)),new Set([failed,unfinished]));assert.equal(scoped.find((r:any)=>r.id===failed).status,'failed');assert.equal(scoped.find((r:any)=>r.id===unfinished).status,'in_progress');assert.ok(data.tickets.some((r:any)=>r.callId===failed));assert.ok(!data.tickets.some((r:any)=>r.callId===sim));
- for(const call of [sim,outbound,missingSid])assert.equal((await app.inject({method:'GET',url:base+'/calls/'+call+'?history=live',headers:headers(ownerA)})).statusCode,404);
+ const scoped=data.calls.filter((r:any)=>r.channelId===cid);assert.deepEqual(new Set(scoped.map((r:any)=>r.id)),new Set([failed,unfinished,outbound]));assert.equal(scoped.find((r:any)=>r.id===failed).status,'failed');assert.equal(scoped.find((r:any)=>r.id===unfinished).status,'in_progress');assert.ok(data.tickets.some((r:any)=>r.callId===failed));assert.ok(!data.tickets.some((r:any)=>r.callId===sim));
+ assert.equal(scoped.find((r:any)=>r.id===outbound).direction,'outbound');
+ for(const call of [sim,missingSid])assert.equal((await app.inject({method:'GET',url:base+'/calls/'+call+'?history=live',headers:headers(ownerA)})).statusCode,404);
  assert.equal((await app.inject({method:'GET',url:base+'/calls/'+sim,headers:headers(ownerA)})).statusCode,200);
  assert.equal((await app.inject({method:'GET',url:base+'/calls/'+failed+'?history=live',headers:headers(ownerA)})).statusCode,200);
+ assert.equal((await app.inject({method:'GET',url:base+'/calls/'+outbound+'?history=live',headers:headers(ownerA)})).statusCode,200);
  assert.equal((await app.inject({method:'GET',url:base+'/calls/'+failed+'?history=live',headers:headers(ownerB)})).statusCode,404);
  const foreign=await app.inject({method:'GET',url:base+'/workspace?history=live',headers:headers(ownerB)});assert.equal(foreign.statusCode,200);assert.equal(foreign.json().calls.length,0);
  assert.equal((await app.inject({method:'GET',url:base+'/workspace?history=live'})).statusCode,401);
