@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import {and,eq,sql,inArray} from 'drizzle-orm';
+import {db,databasePool} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess,modules} from '../src/schema.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+import {signToken} from '../src/lib/auth.js';
+import {registerCallCommandTicketRoutingRoutes} from '../src/routes/callcommand-ticket-routing-routes.js';
+import {registerCallCommandPhase35Routes} from '../src/routes/callcommand-phase35-routes.js';
+import {createOutboundWebhookEndpoint,processOutboundWebhook} from '../src/lib/shared-outbound-webhooks.js';
+
+test('signed preferred published workflow route and reviewed external ticket queue retain tenant/source/destination and never send',async()=>{
+ await ensureSchemaReady();const app=Fastify(),people=await Promise.all([createTestUser(),createTestUser(),createTestUser()]);const [owner,staff,foreign]=people,tenant=owner.currentTenantId;
+ const created:string[]=[];const module=async(slug:string)=>{const [found]=await db.select().from(modules).where(eq(modules.slug,slug));if(found)return found;const x=await createTestModule(slug);created.push(x.id);return x;};
+ const cc=await module('callcommand-ai'),td=await module('techdeck');
+ try{
+  await db.insert(tenantModules).values([{tenantId:tenant,moduleId:cc.id,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:foreign.currentTenantId,moduleId:cc.id,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:tenant,moduleId:td.id,status:'enabled',source:'admin',allowAllMembers:true}]);
+  await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:staff.id,moduleId:cc.id,accessLevel:'user'});
+  await app.register(cookie);await registerCallCommandPhase35Routes(app);registerCallCommandTicketRoutingRoutes(app);await app.ready();
+  const base='/v1/modules/callcommand-ai/product',route='/ticket-routing';
+  const call=(method:'GET'|'POST'|'PUT',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
+  const profile=(await call('POST','/profiles',201,{name:'Synthetic ticket receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',intakeSchema:[],escalationRules:[]})).profile.id;
+  const channel=(await call('POST','/channels',201,{name:'Synthetic ticket line',phone:'+15550007731',profileId:profile,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
+  const flowId=String((await db.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,product_mode,status,active_version) VALUES (${tenant},${owner.id},'Synthetic published flow','general','active',1) RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES (${tenant},${flowId},1,'{}'::jsonb)`);
+  const makeCall=async(key:string,provider='twilio')=>String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,analyzed_at,flow_id,flow_version,summary,transcript,priority) VALUES (${tenant},${channel},${profile},${'a'.repeat(64)},'***1234','+15550001234','inbound','support',${provider},${'CA'+key.repeat(32)},'completed',${'ticket-fixture-'+key},NOW(),${flowId},1,'Synthetic original private summary','Never export original transcript','high') RETURNING id`)).rows[0].id);
+  const live=await makeCall('1'),webhookCall=await makeCall('2'),unchangedWebhookCall=await makeCall('4'),sim=await makeCall('3','simulator');const f=route+'/flows/'+flowId+'/1',c=route+'/calls/'+live;
+  const config=(expectedRevision:number,destination:string,email:string|null=null,endpointId:string|null=null,endpointVersion:number|null=null)=>({expectedRevision,destination,email,endpointId,endpointVersion});
+  await call('GET',f,403,undefined,staff);await call('GET',f,404,undefined,foreign,foreign.currentTenantId);await call('GET',route+'/flows/'+flowId+'/2',404);
+  assert.equal((await call('GET',f,200)).configuration.destination,'none');await call('PUT',f,403,config(0,'techdeck'),staff);
+  assert.equal((await call('PUT',f,200,config(0,'techdeck'))).configuration.destination,'techdeck');assert.equal((await call('GET',c,200,undefined,staff)).destination,'techdeck');
+  await call('PUT',f,409,config(0,'email','intake@example.invalid'));await call('PUT',f,200,config(1,'email','intake@example.invalid'));
+  const selected=await call('GET',c,200);assert.equal(selected.destination,'email');assert.equal(selected.canExternalReview,true);assert.equal((await call('GET',c,200,undefined,staff)).canExternalReview,false);await call('GET',route+'/calls/'+sim,404);await call('GET',c,404,undefined,foreign,foreign.currentTenantId);
+  let data={text:'Redacted synthetic ticket request',sourceVersion:selected.sourceVersion};const count=async()=>Number((await db.execute(sql`SELECT count(*)::int n FROM shared_outbox_messages WHERE tenant_id=${tenant}`)).rows[0].n);
+  const before=await count();let p=await call('POST',c+'/preview',200,data);assert.equal(await count(),before);assert.equal(p.delivery.destination,'intake@example.invalid');assert.ok(!JSON.stringify(p).includes('original private summary'));assert.ok(!JSON.stringify(p).includes('Never export'));await call('POST',c+'/preview',403,data,staff);
+  await call('POST',c+'/queue',409,{...data,text:'Different redacted request',previewDigest:p.previewDigest,confirmed:true});await call('POST',c+'/queue',400,{...data,previewDigest:p.previewDigest,confirmed:false});assert.equal(await count(),before);
+  await db.execute(sql`UPDATE callcommand_calls SET updated_at=updated_at+interval '1 second' WHERE tenant_id=${tenant} AND id=${live}`);
+  await call('POST',c+'/queue',409,{...data,previewDigest:p.previewDigest,confirmed:true});assert.equal(await count(),before);
+  data={...data,sourceVersion:(await call('GET',c,200)).sourceVersion};p=await call('POST',c+'/preview',200,data);
+  const input={...data,previewDigest:p.previewDigest,confirmed:true};const saved=await call('POST',c+'/queue',201,input);assert.equal(saved.outcome,'queued');assert.equal(await count(),before+1);assert.deepEqual(await call('POST',c+'/queue',200,input),saved);assert.deepEqual(await call('GET',c+'/receipt',200),saved);await call('GET',c+'/receipt',403,undefined,staff);await call('POST',c+'/queue',409,{...input,text:'Another request'});
+  const out=(await db.execute(sql`SELECT subject,body,status FROM shared_outbox_messages WHERE tenant_id=${tenant} AND id=${saved.deliveryId}`)).rows[0];assert.equal(out.status,'pending');assert.equal(out.body,p.delivery.body);assert.equal(out.subject,p.delivery.subject);
+  const ep=await createOutboundWebhookEndpoint({tenantId:tenant,moduleId:cc.id,actorUserId:owner.id,name:'Synthetic API',endpointUrl:'https://example.invalid/tickets',signingSecret:'synthetic-only-ticket-endpoint-secret',eventTypes:['callcommand.ticket.requested.v1']});
+  const endpointId=String(ep.id);await call('PUT',f,200,config(2,'webhook',null,endpointId,1));const wc=route+'/calls/'+webhookCall,wsource=await call('GET',wc,200),wdata={text:'Redacted synthetic API ticket',sourceVersion:wsource.sourceVersion};const wp=await call('POST',wc+'/preview',200,wdata);
+  const wr=await call('POST',wc+'/queue',201,{...wdata,previewDigest:wp.previewDigest,confirmed:true});const delivery=(await db.execute(sql`SELECT * FROM shared_webhook_deliveries WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`)).rows[0];assert.deepEqual(delivery.payload_json,wp.delivery.payload);assert.equal(delivery.status,'pending');assert.match(String(delivery.correlation_id),/^cc-ticket:v1:[a-f0-9]{64}$/);
+  const stable=route+'/calls/'+unchangedWebhookCall,stableData={text:'Redacted intact API request',sourceVersion:(await call('GET',stable,200)).sourceVersion},stablePreview=await call('POST',stable+'/preview',200,stableData),stableReceipt=await call('POST',stable+'/queue',201,{...stableData,previewDigest:stablePreview.previewDigest,confirmed:true});
+  await db.execute(sql`UPDATE shared_webhook_deliveries SET status='processing',lease_owner='synthetic-worker' WHERE tenant_id=${tenant} AND id=${stableReceipt.deliveryId}`);
+  const stableRow=(await db.execute(sql`SELECT * FROM shared_webhook_deliveries WHERE tenant_id=${tenant} AND id=${stableReceipt.deliveryId}`)).rows[0];assert.deepEqual(await processOutboundWebhook(stableRow,db,{APP_ENV:'test',NODE_ENV:'test'}),{status:'recorded',resultState:'recorded_not_delivered',externalDelivery:false});
+  // A changed destination after queue never reaches even deterministic transport.
+  await db.execute(sql`UPDATE shared_webhook_endpoints SET version=version+1 WHERE tenant_id=${tenant} AND id=${endpointId}`);
+  await db.execute(sql`UPDATE shared_webhook_deliveries SET status='processing',lease_owner='synthetic-worker' WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`);
+  const processed=await processOutboundWebhook({...delivery,status:'processing',lease_owner:'synthetic-worker'},db,{APP_ENV:'test',NODE_ENV:'test'});assert.equal(processed.status,'dead_letter');assert.equal(processed.externalDelivery,false);
+  assert.equal((await db.execute(sql`SELECT last_error_code FROM shared_webhook_deliveries WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`)).rows[0].last_error_code,'WEBHOOK_TICKET_ENDPOINT_CHANGED');
+ }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_calls','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
+});

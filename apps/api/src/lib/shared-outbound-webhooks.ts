@@ -147,13 +147,20 @@ export async function processOutboundWebhook(
 ): Promise<OutboundWebhookProcessingResult> {
   try {
     const endpointResult = await executor.execute(sql`
-      SELECT endpoint_url, secret_reference_id, enabled FROM shared_webhook_endpoints
+      SELECT endpoint_url, secret_reference_id, enabled, version, event_types_json FROM shared_webhook_endpoints
       WHERE tenant_id = ${String(row.tenant_id)} AND module_id = ${String(row.module_id)}
         AND id = ${String(row.endpoint_id)} AND archived_at IS NULL LIMIT 1
     `);
     const endpoint = endpointResult.rows[0] as any;
     if (!endpoint?.enabled) throw Object.assign(new Error('Webhook endpoint is disabled'), { code: 'WEBHOOK_ENDPOINT_DISABLED' });
     const url = validateOutboundWebhookUrl(String(endpoint.endpoint_url));
+    // Human-reviewed CallCommand ticket requests must retain the exact endpoint
+    // confirmed at preview. Other existing webhook events are unchanged.
+    if(row.event_type==='callcommand.ticket.requested.v1'){
+      const pin=`cc-ticket:v${endpoint.version}:${createHash('sha256').update(url.toString()).digest('hex')}`;
+      if(row.correlation_id!==pin||!Array.isArray(endpoint.event_types_json)||!endpoint.event_types_json.includes(row.event_type))
+        throw Object.assign(new Error('Reviewed ticket endpoint changed'),{code:'WEBHOOK_TICKET_ENDPOINT_CHANGED'});
+    }
     if (isOperatorOSDeterministicProviderTestEnvironment(env)) {
       await recordAttempt(row, { adapterName: 'deterministic-test', externalDelivery: false, resultState: 'recorded_not_delivered' }, executor);
       await executor.execute(sql`
