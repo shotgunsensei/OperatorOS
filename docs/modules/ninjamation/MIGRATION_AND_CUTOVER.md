@@ -62,3 +62,34 @@ The database release is additive. Before an approved apply, follow
 validates it, and switches traffic; it never performs an in-place destructive
 down migration. The quarantined snapshot and legacy `module_automations` rows
 remain evidence and are not activated.
+
+## Platform-reviewed library and previous runbook receipt
+
+The separate first-party adoption lane does not activate the source snapshot or
+ordinary catalog-sync drafts. `apps/api/src/lib/ninjamation-reviewed-catalog.ts`
+currently exports an intentionally empty immutable release manifest. To populate
+it, the repository owner must identify an exact selected first-party script at
+the pinned AutomationPacks catalog commit and provide a recorded human review
+reference, reviewer and time, redistribution approval, and verified Apache-2.0
+license for those exact bytes. The release entry must match its path, Git blob,
+SHA-256, low-risk read-only intent and zero deterministic findings. A static
+analysis pass alone is not human approval. No Xodus/customer script, secret,
+unauthorized export or inferred license is eligible. Existing workspace
+adoption is tenant-admin initiated; ordinary synced drafts are never silently
+promoted. The empty manifest means there are currently no such ready first-party
+editions to adopt, not that all scripts have been approved or that the source
+repository is empty.
+
+For an already approved, active immutable tenant script, the Script Ops detail
+now offers a separate read-only **Find existing TechDeck package** action. It
+requires current access to both applications, existing fabric run visibility and
+the original native destination document/revision/evidence role gates. The exact
+current version and checksum must match one stored completed fabric run and its
+original non-executing runbook + checksum evidence links. The original immutable
+revision and evidence witness are checked against the current approved script
+bytes. If the source changed, is retired, the destination was archived/restricted,
+or the saved evidence is unclear, the action withholds the links. It never
+creates another run, writes a record, downloads a script or executes anything.
+Opening the canonical links is still subject to TechDeck's own current access
+checks. This is recovery of an existing documentation package, not approval of
+its latest edited content or live endpoint operation.

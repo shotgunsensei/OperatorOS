@@ -2,6 +2,7 @@
 
 import CoreSuiteSection from './CoreSuiteSection';
 import {ScriptOpsReviewedCatalog} from './ScriptOpsReviewedCatalog';
+import {ScriptOpsRunbookReceipt} from './ScriptOpsRunbookReceipt';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -1256,6 +1257,7 @@ export default function NinjamationShell({
                         </div>
                         {reviewedScriptIdentity(detail.script) && (
                           <div style={{ marginTop: 16 }}>
+                            <ScriptOpsRunbookReceipt key={detail.script.id+":"+detail.script.currentVersionNumber} edition={reviewedScriptIdentity(detail.script)!}/>
                             <OutcomeWorkflowAction
                               workflowKey="ninjamation.script_to_techdeck"
                               aggregateId={detail.script.id}
