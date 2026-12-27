@@ -1,3 +1,5 @@
+import { CALLCOMMAND_PROVIDER_CALLBACK_PATHS, CALLCOMMAND_PROVIDER_HOST_PATTERN, CALLCOMMAND_PROVIDER_FORWARDED_HOST_PATTERN, CALLCOMMAND_PROVIDER_INTERNAL_HOST_PATTERN } from '../../packages/modules/callcommand-provider-callbacks.mjs';
+
 /** @type {import('next').NextConfig} */
 const isMobileBuild = process.env.MOBILE_BUILD === '1';
 const isDev = process.env.NODE_ENV !== 'production';
@@ -144,6 +146,17 @@ const nextConfig = {
             '/manage/nodes/:nodeId([0-9a-fA-F-]{36})/console',
             '/manage/nodes/:nodeId([0-9a-fA-F-]{36})/api/v1/:path*',
           ].map(source => ({ source, has: [{ type: 'header', key: 'host', value: FIELDNODE_MANAGEMENT_HOST }], destination: `${apiUrl}/v1/modules/fieldnode${source}` })),
+          // Existing carrier callback URLs use /v1, not the browser /api alias.
+          // Exact fixed paths and hosts only; no captured parameters or query
+          // mutation. Middleware accepts POST only, Fastify verifies signatures.
+          ...CALLCOMMAND_PROVIDER_CALLBACK_PATHS.flatMap(source => [
+            { source, has: [{ type: 'header', key: 'host', value: CALLCOMMAND_PROVIDER_HOST_PATTERN }],
+              missing: [{ type: 'header', key: 'x-forwarded-host' }], destination: `${apiUrl}${source}` },
+            ...[CALLCOMMAND_PROVIDER_HOST_PATTERN, CALLCOMMAND_PROVIDER_INTERNAL_HOST_PATTERN].map(hostValue => ({
+              source, has: [{ type: 'header', key: 'host', value: hostValue }, { type: 'header', key: 'x-forwarded-host', value: CALLCOMMAND_PROVIDER_FORWARDED_HOST_PATTERN }],
+              destination: `${apiUrl}${source}`,
+            })),
+          ]),
           // Keep the public FieldNode root inside this Next request. An
           // absolute middleware rewrite can be treated as an upstream proxy
           // behind TLS termination, re-entering the private module gate.

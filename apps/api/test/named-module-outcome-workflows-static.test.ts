@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reviewedScriptIdentity } from '../../web/src/lib/scriptops-reviewed-download.ts';
+import { isLiveProviderCall } from '../../web/src/components/module-shells/callcommand-live-history.ts';
 import { buildBrandSvgConcept } from '../../web/src/components/module-shells/BrandSvgConceptExporter.tsx';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -43,8 +44,20 @@ test('outcome handoffs preview, confirm, recover the accepted run, and return sa
 test('CallCommand simulations cannot create production connected-workflow records', () => {
   const callCommand = read('apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx');
 
-  assert.match(callCommand, /handoffReady = Boolean\(callId && completed && analyzed && canWrite && !simulated\)/);
-  assert.match(callCommand, /Simulation results stay in CallCommand and cannot create production follow-up records/);
+  assert.match(callCommand, /handoffReady = Boolean\(callId && completed && analyzed && canWrite && realCall\)/);
+  assert.match(callCommand, /Complete and analyze a verified live call/);
+  assert.match(callCommand, /const realCall = isLiveProviderCall\(call\)/);
+  // Commercial history includes verified real inbound and consent-gated native
+  // outbound calls, while MSP linkage is deliberately inbound-only.
+  const incoming = {provider:'twilio',direction:'inbound',providerCallSid:'CA-synthetic'};
+  assert.equal(isLiveProviderCall(incoming), true);
+  assert.equal(isLiveProviderCall({...incoming,direction:'outbound'}), true);
+  for (const invalid of [null, {...incoming, provider:'simulation'}, {...incoming,direction:'simulation'},
+    {...incoming,providerCallSid:null}, {...incoming,providerCallSid:'  '}, {...incoming,providerCallSid:123}])
+    assert.equal(Boolean(isLiveProviderCall(invalid)), false);
+  const msp = read('apps/api/src/routes/callcommand-msp-routes.ts');
+  assert.match(msp, /c\.provider='twilio' AND c\.direction='inbound' AND NULLIF\(btrim\(c\.provider_call_sid\),''\) IS NOT NULL AND x\.provider_call_id=c\.provider_call_sid/);
+  assert.doesNotMatch(callCommand, /productSimulate|button-callcommand-place-test-call/);
   assert.match(callCommand, /operationsOnlyApproved: true/);
   assert.match(callCommand, /contains no patient or clinical data/);
 });

@@ -2658,7 +2658,7 @@ export const moduleShellApi = {
   },
   callcommand: {
     workspace: () => apiFetch('/modules/callcommand-ai/workspace'),
-    productWorkspace: () => apiFetch('/modules/callcommand-ai/product/workspace'),
+    productWorkspace: () => apiFetch('/modules/callcommand-ai/product/workspace?history=live'),
     commercialWorkspace: () => apiFetch('/modules/callcommand-ai/product/commercial/workspace'),
     setupStatus: (tenantId?: string) => apiFetch('/modules/callcommand-ai/product/commercial/setup', {cache:'no-store', ...(tenantId ? { headers: { 'X-Tenant-Id': tenantId } } : {}) }),
     setupLookup: (key: string, tenantId: string) => apiFetch(`/modules/callcommand-ai/product/commercial/setup/orders/by-key?key=${encodeURIComponent(key)}`, {cache:'no-store', headers: { 'X-Tenant-Id': tenantId }}),
@@ -2695,7 +2695,7 @@ export const moduleShellApi = {
       apiFetch(`/modules/callcommand-ai/product/commercial/channels/${encodeURIComponent(channelId)}/alert-rule`, { method: 'PUT', body: JSON.stringify(input) }),
     commercialLaneCheckout: (input: Record<string, unknown>) =>
       apiFetch('/modules/callcommand-ai/product/commercial/lane-checkout', { method: 'POST', body: JSON.stringify(input) }),
-    mspWorkspace: () => apiFetch('/modules/callcommand-ai/product/msp/workspace'),
+    mspWorkspace: () => apiFetch('/modules/callcommand-ai/product/msp/workspace?history=live'),
     mspUpdateSettings: (input: Record<string, unknown>) =>
       apiFetch('/modules/callcommand-ai/product/msp/settings', { method: 'PATCH', body: JSON.stringify(input) }),
     mspConfigureOrganization: (input: Record<string, unknown>) =>
@@ -2724,7 +2724,7 @@ export const moduleShellApi = {
       apiFetch('/modules/callcommand-ai/product/msp/policy/evaluate', { method: 'POST', body: JSON.stringify(input) }),
     mspSimulateIntake: (input: Record<string, unknown>) =>
       apiFetch('/modules/callcommand-ai/product/msp/simulate/intake', { method: 'POST', body: JSON.stringify(input) }),
-    productCall: (id: string) => apiFetch(`/modules/callcommand-ai/product/calls/${encodeURIComponent(id)}`),
+    productCall: (id: string) => apiFetch(`/modules/callcommand-ai/product/calls/${encodeURIComponent(id)}?history=live`),
     productCreateChannel: (input: Record<string, unknown>) =>
       apiFetch('/modules/callcommand-ai/product/channels', { method: 'POST', body: JSON.stringify(input) }),
     productUpdateChannel: (id: string, input: Record<string, unknown>) =>
@@ -2972,6 +2972,8 @@ export const moduleShellApi = {
         method: 'POST',
       }),
     productWorkspace: () => apiFetch('/modules/ninjamation/product/workspace'),
+    reviewedCatalog: (tenantId:string) => apiFetch('/modules/ninjamation/product/reviewed-catalog',{cache:'no-store',headers:{'X-Tenant-Id':tenantId}}),
+    adoptReviewedCatalog: (tenantId:string,manifestDigest:string) => apiFetch('/modules/ninjamation/product/reviewed-catalog/adopt',{method:'POST',body:JSON.stringify({manifestDigest,confirmed:true}),headers:{'X-Tenant-Id':tenantId}}),
     productScripts: (query: Record<string, string | number | boolean | null | undefined> = {}) => {
       const params = new URLSearchParams();
       for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null && value !== '') params.set(key, String(value));

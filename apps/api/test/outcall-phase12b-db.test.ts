@@ -156,6 +156,86 @@ test('OutCall enforces OperatorOS auth, entitlement, write access, and trusted t
   assert.equal(override.json().code, 'OUTCALL_SERVER_FIELD');
 });
 
+test('OutCall existing code verification checks exact safety acceptance before any provider operation',async()=>{
+  const base='/v1/modules/outcall/phone-verification';
+  const phone='+12025550103',code='654321';
+  const requests:{url:string;form:URLSearchParams}[]=[];
+  const originalFetch=globalThis.fetch;
+  const changes:Record<string,string|undefined>={OUTCALL_TEST_ADAPTER:undefined,OUTCALL_LIVE_PROVIDER:'enabled',
+    OUTCALL_RESOURCE_POLICY_JSON:JSON.stringify(SYNTHETIC_OUTCALL_POLICY),OPERATOROS_DETERMINISTIC_PROVIDER_MODE:undefined};
+  const prior=Object.fromEntries(Object.keys(changes).map(key=>[key,process.env[key]]));
+  const send=(user:typeof ownerA,path:string,payload:object)=>app.inject({method:'POST',url:path,headers:headers(user,user.currentTenantId),payload});
+  const effects=async(user:typeof ownerA)=>(await db.execute(sql`
+    SELECT (SELECT count(*) FROM outcall_resource_reservations WHERE tenant_id=${user.currentTenantId} AND user_id=${user.id})::int reservations,
+      (SELECT COALESCE(SUM(request_count),0) FROM outcall_rate_limits WHERE tenant_id=${user.currentTenantId} AND user_id=${user.id})::int rate
+  `)).rows[0];
+  // This deterministic test intercepts every provider fetch before enabling
+  // synthetic readiness. No real network, carrier operation, or purchase.
+  globalThis.fetch=(async(input,init)=>{
+    const url=String(input),form=new URLSearchParams(String(init?.body??''));
+    assert.match(url,/^https:\/\/verify\.twilio\.com\/v2\/Services\/VA[a-zA-Z0-9]+\/(Verifications|VerificationCheck)$/);
+    requests.push({url,form});
+    if(form.get('To')==='+12025550104'){
+      await db.execute(sql`DELETE FROM outcall_settings WHERE tenant_id=${ownerB.currentTenantId} AND user_id=${ownerB.id}`);
+    }
+    return new Response(JSON.stringify(url.endsWith('/VerificationCheck')?{status:'approved',valid:true}:{status:'pending'}),
+      {status:200,headers:{'content-type':'application/json'}});
+  }) as typeof fetch;
+  try{
+    for(const [key,value] of Object.entries(changes)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+    await resourceFixture.approve();
+    const {outCallReadyState}=await import('../src/lib/outcall-provider.js');
+    assert.deepEqual(await outCallReadyState(),{name:'twilio',configured:true,ready:true,reason:null});
+    const before=await effects(ownerA);
+    for(const [path,payload] of [[base+'/start',{phone}],[base+'/confirm',{phone,verificationCode:code}]] as const){
+      const denied=await send(ownerA,path,payload);
+      assert.equal(denied.statusCode,409,denied.body);assert.equal(denied.json().code,'OUTCALL_DISCLAIMER_REQUIRED');
+    }
+    assert.deepEqual(await effects(ownerA),before);assert.equal(requests.length,0);
+    process.env.OUTCALL_TEST_ADAPTER='enabled';
+    const compatibilityDenied=await send(ownerA,base,{phone,verificationCode:'000000'});
+    assert.equal(compatibilityDenied.statusCode,409,compatibilityDenied.body);
+    assert.equal(compatibilityDenied.json().code,'OUTCALL_DISCLAIMER_REQUIRED');
+    delete process.env.OUTCALL_TEST_ADAPTER;
+    assert.equal((await send(ownerA,'/v1/modules/outcall/onboarding/accept-safety',{accepted:true})).statusCode,200);
+    const foreign=await send(ownerB,base+'/confirm',{phone,verificationCode:code});
+    assert.equal(foreign.statusCode,409,foreign.body);assert.equal(foreign.json().code,'OUTCALL_DISCLAIMER_REQUIRED');
+    assert.equal(requests.length,0);
+    // A second write-enabled member of the same organization has no personal
+    // acceptance. Do not let the organization's owner's receipt authorize them.
+    await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,viewer.id));
+    try{
+      for(const [path,payload] of [[base+'/start',{phone}],[base+'/confirm',{phone,verificationCode:code}]] as const){
+        const sameTenant=await app.inject({method:'POST',url:path,headers:headers(viewer,ownerA.currentTenantId),payload});
+        assert.equal(sameTenant.statusCode,409,sameTenant.body);
+        assert.equal(sameTenant.json().code,'OUTCALL_DISCLAIMER_REQUIRED');
+      }
+    }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(eq(tenantUserModuleAccess.userId,viewer.id));}
+    assert.equal(requests.length,0);
+    const resumed=await send(ownerA,base+'/confirm',{phone,verificationCode:code});
+    assert.equal(resumed.statusCode,200,resumed.body);
+    assert.deepEqual(resumed.json(),{verified:true,phoneMasked:'+12••••0103'});
+    assert.equal(requests.length,1);assert.match(requests[0].url,/VerificationCheck$/);
+    assert.equal(requests[0].form.get('To'),phone);assert.equal(requests[0].form.get('Code'),code);
+    const workspace=await app.inject({method:'GET',url:'/v1/modules/outcall/workspace',headers:headers(ownerA,ownerA.currentTenantId)});
+    assert.equal(workspace.statusCode,200,workspace.body);assert.equal(workspace.json().settings.phoneMasked,'+12••••0103');
+    assert.ok(workspace.json().settings.phoneVerifiedAt);
+    assert.ok(!workspace.body.includes(phone)&&!workspace.body.includes(code));
+    // If acceptance disappears while the independently verified provider reply
+    // is in flight, the local ownership write must not recreate deleted settings.
+    assert.equal((await send(ownerB,'/v1/modules/outcall/onboarding/accept-safety',{accepted:true})).statusCode,200);
+    const withdrawn=await send(ownerB,base+'/confirm',{phone:'+12025550104',verificationCode:code});
+    assert.equal(withdrawn.statusCode,409,withdrawn.body);assert.equal(withdrawn.json().code,'OUTCALL_DISCLAIMER_REQUIRED');
+    const after=await db.execute(sql`SELECT (SELECT count(*) FROM outcall_settings WHERE tenant_id=${ownerB.currentTenantId} AND user_id=${ownerB.id})::int settings,
+      (SELECT count(*) FROM outcall_phone_owners WHERE user_id=${ownerB.id})::int owners`);
+    assert.deepEqual(after.rows[0],{settings:0,owners:0});assert.equal(requests.length,2);
+    assert.ok(requests.every(row=>row.url.endsWith('/VerificationCheck')));
+  }finally{
+    globalThis.fetch=originalFetch;
+    for(const [key,value] of Object.entries(prior)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+  }
+});
+
 test('OutCall persists encrypted onboarding, profile and private trigger without returning secrets', async () => {
   const accepted = await app.inject({
     method: 'POST', url: '/v1/modules/outcall/onboarding/accept-safety',
