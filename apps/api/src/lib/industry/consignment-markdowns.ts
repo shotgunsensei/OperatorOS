@@ -8,7 +8,7 @@ type Failure=(message:string)=>Error;
 type Data=Record<string,string|number|boolean|null>;
 type Scope={tenantId:string;actorId:string};
 const moduleSlug='consignment',stockType='industry_v1:stock_item',planType='industry_v1:markdown_plan',eventType='industry_v1:markdown_application',withdrawalType='industry_v1:markdown_withdrawal';
-const batchType='industry_v1:markdown_batch_plan';
+const batchType='industry_v1:markdown_batch_plan',batchApplicationType='industry_v1:markdown_batch_application';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const isId=(v:unknown):v is string=>typeof v==='string'&&uuid.test(v);
 const count=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=1&&v<=max;
@@ -97,6 +97,27 @@ export function parseConsignmentMarkdownApply(raw:unknown):Data {
   if(!isId(row.planId)||row.reviewed!==true)throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
   return {planId:row.planId};
 }
+/** An explicit review pins the exact original scheduled batch, not newly calculated prices. */
+export function parseConsignmentMarkdownBatchApply(raw:unknown):Data{
+  const input=required(raw,['batchId','expectedBatchVersion','requestId','effectiveOn','reference','expectedLines','expectedPlanIds','reviewed']);
+  if(!isId(input.batchId)||input.expectedBatchVersion!==1||!isId(input.requestId)||input.reviewed!==true||!validDay(input.effectiveOn)||
+    typeof input.reference!=='string'||!(/^[A-Z0-9][A-Z0-9_.:-]{2,63}$/).test(input.reference)||typeof input.expectedLines!=='string'||input.expectedLines.length>2000||
+    typeof input.expectedPlanIds!=='string'||input.expectedPlanIds.length>400)throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  let lineData:unknown,planIds:unknown;
+  try{lineData=JSON.parse(input.expectedLines);planIds=JSON.parse(input.expectedPlanIds);}catch{throw new Error('CONSIGNMENT_MARKDOWN_INVALID');}
+  if(!Array.isArray(lineData)||lineData.length<2||lineData.length>8||!Array.isArray(planIds)||planIds.length!==lineData.length||
+    !planIds.every(isId)||new Set(planIds).size!==planIds.length)throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  const lines=lineData.map(line=>{
+    const v=required(line,['stockId','expectedVersion','oldCents','newCents']);
+    if(!isId(v.stockId)||!count(v.expectedVersion,2147483646)||!count(v.oldCents,99_999_999)||!count(v.newCents,99_999_999)||v.newCents>=v.oldCents)
+      throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+    return {stockId:v.stockId,expectedVersion:v.expectedVersion,oldCents:v.oldCents,newCents:v.newCents};
+  });
+  if(new Set(lines.map(l=>l.stockId)).size!==lines.length||JSON.stringify(lines)!==input.expectedLines||JSON.stringify(planIds)!==input.expectedPlanIds)
+    throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  const {reviewed:_,...rest}=input;return rest as Data;
+}
+
 export function parseConsignmentMarkdownWithdrawal(raw:unknown):Data {
   const row=required(raw,['planId','stockId','expectedVersion','oldCents','newCents','effectiveOn','reference','reason','reviewed']);
   if(!isId(row.planId)||!isId(row.stockId)||!count(row.expectedVersion,2147483647)||!count(row.oldCents,99_999_999)||
@@ -194,6 +215,62 @@ export async function applyConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope,da
   }).returning();
   await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_markdown_applied',entityType:eventType,
     entityId:record.id,metadata:{moduleSlug,planId,stockId,oldCents:plan.data.oldCents,newCents}});
+  return {record,replay:false};
+}
+/** Under the existing tenant/module lock. A thrown line rolls back every item and audit. */
+export async function applyConsignmentMarkdownBatch(tx:Tx,s:Scope,data:Data,badState:Failure,notFound:()=>Error){
+  const filters=lane(s.tenantId),batchId=String(data.batchId);
+  const [batch]=await tx.select().from(items).where(and(...filters,eq(items.itemType,batchType),eq(items.id,batchId))).limit(1);
+  if(!batch)throw notFound();
+  if(batch.status!=='scheduled'||batch.version!==data.expectedBatchVersion||batch.data.lines!==data.expectedLines||
+    batch.data.planIds!==data.expectedPlanIds||batch.data.reference!==data.reference||batch.data.effectiveOn!==data.effectiveOn)
+    throw badState('The original scheduled batch does not match the reviewed plan. No batch prices were changed.');
+  const lines=JSON.parse(String(data.expectedLines)) as MarkdownBatchLine[];
+  const planIds=JSON.parse(String(data.expectedPlanIds)) as string[];
+  const plans=await tx.select().from(items).where(and(...filters,eq(items.itemType,planType),inArray(items.id,planIds)));
+  if(plans.length!==planIds.length||!planIds.every((id,i)=>{
+    const plan=plans.find(p=>p.id===id),line=lines[i];
+    return !!plan&&plan.status==='scheduled'&&plan.version===1&&plan.createdByUserId===batch.createdByUserId&&
+      Object.entries(line).every(([key,value])=>plan.data[key]===value)&&plan.data.effectiveOn===batch.data.effectiveOn&&
+      plan.data.reference===String(batch.data.reference)+'/'+(i+1)&&plan.data.reason===batch.data.reason;
+  }))throw badState('The exact original plans could not be verified. No batch prices were changed.');
+  const prior=await tx.select().from(items).where(and(...filters,eq(items.itemType,batchApplicationType),or(
+    sql`${items.data}->>'batchId'=${batchId}`,sql`${items.data}->>'requestId'=${data.requestId}`,
+  ))).limit(2);
+  if(prior.length){
+    const saved=prior[0];
+    if(prior.length!==1||saved.createdByUserId!==s.actorId||saved.status!=='applied'||saved.version!==1||!validDay(saved.data.appliedOn)||String(saved.data.appliedOn)<String(data.effectiveOn)||!Object.entries(data).every(([key,value])=>saved.data[key]===value))
+      throw badState('This batch or request already has different application evidence. Open its original receipt.');
+    let applicationIds:unknown;
+    try{applicationIds=JSON.parse(String(saved.data.applicationIds));}catch{throw badState('The original batch application receipt is incomplete.');}
+    if(!Array.isArray(applicationIds)||applicationIds.length!==lines.length||!applicationIds.every(isId)||new Set(applicationIds).size!==applicationIds.length)
+      throw badState('The original batch application receipt is incomplete.');
+    const events=await tx.select().from(items).where(and(...filters,eq(items.itemType,eventType),inArray(items.id,applicationIds)));
+    if(events.length!==lines.length||!applicationIds.every((id,i)=>{
+      const e=events.find(row=>row.id===id),l=lines[i];
+      return !!e&&e.status==='applied'&&e.version===1&&e.createdByUserId===s.actorId&&e.data.planId===planIds[i]&&e.data.stockId===l.stockId&&
+        e.data.oldCents===l.oldCents&&e.data.newCents===l.newCents&&e.data.priorVersion===l.expectedVersion&&e.data.newVersion===Number(l.expectedVersion)+1&&
+        e.data.reference===String(batch.data.reference)+'/'+(i+1)&&e.data.appliedOn===saved.data.appliedOn;
+    }))throw badState('The original batch application evidence could not be verified.');
+    return {record:saved,replay:true};
+  }
+  const appliedOn=day(new Date());
+  if(appliedOn<String(data.effectiveOn))throw badState('The original markdown batch is not due yet (UTC).');
+  const stocks=await tx.select().from(items).where(and(...filters,eq(items.itemType,stockType),inArray(items.id,lines.map(l=>String(l.stockId)))));
+  if(stocks.length!==lines.length||!lines.every((line,i)=>{
+    const stock=stocks.find(r=>r.id===line.stockId),plan=plans.find(r=>r.id===planIds[i]);
+    return !!stock&&!!plan&&typeof plan.data.sku==='string'&&stock.data.sku===plan.data.sku&&markdownStockStillExact(plan.data,stock);
+  }))throw badState('An original floor tag, price or version changed. No batch prices were changed.');
+  const applicationIds:string[]=[];
+  for(const id of planIds){
+    const applied=await applyConsignmentMarkdown(tx,s,{planId:id},badState,()=>badState('A selected item is unavailable. No batch prices were changed.'));
+    if(applied.replay||applied.record.data.appliedOn!==appliedOn)throw badState('A plan was already applied or the UTC date changed. No batch prices were changed.');
+    applicationIds.push(applied.record.id);
+  }
+  const [record]=await tx.insert(items).values({tenantId:s.tenantId,createdByUserId:s.actorId,moduleSlug,itemType:batchApplicationType,
+    status:'applied',title:'Applied due markdown batch',data:{...data,appliedOn,applicationIds:JSON.stringify(applicationIds)}}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,action:'consignment_markdown_batch_applied',entityType:batchApplicationType,
+    entityId:record.id,metadata:{moduleSlug,batchId,appliedOn,planCount:planIds.length}});
   return {record,replay:false};
 }
 /** Ends one unapplied plan without modifying the plan, stock, or financial records. */

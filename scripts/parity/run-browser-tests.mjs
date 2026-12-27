@@ -247,6 +247,7 @@ try {
       'e2e/consignment-drawer-denominations.spec.ts',
       'e2e/consignment-cycle-count-bin-phone.spec.ts',
       'e2e/consignment-markdown-batch.spec.ts',
+      'e2e/consignment-due-markdown-batch.spec.ts',
       'e2e/consignment-store-credit.spec.ts',
       'e2e/consignment-document-scope.spec.ts',
       'e2e/consignment-stock-cohort-drill.spec.ts',
