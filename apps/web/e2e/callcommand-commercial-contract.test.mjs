@@ -77,7 +77,7 @@ test('commercial activation is provider-honest and makes workflow/call detail re
   assert.match(commercial, /Channel alert settings saved without rebuilding the assigned workflow/);
   assert.match(commercial, /commercial_channel_alerts:/);
   assert.match(commercial, /productCall\(selectedCallId\)/);
-  assert.match(commercial, /Simulation · no external call/);
+  assert.match(commercial, /Live provider call/); assert.doesNotMatch(commercial, /productSimulate/);
   assert.match(commercial, /providerReady && numberVerified && routingVerified/);
   assert.match(commercial, /activationChannelId: activeChannel\.id/);
   assert.match(commercial, /selectedCommercialNumber\?\.providerNumberStatus === 'active'/);

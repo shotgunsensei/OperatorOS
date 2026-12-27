@@ -210,3 +210,32 @@ test('external help workspace resumes exact saved Verify state without sending, 
   assert.equal(stored.rows[0]?.status,'pending'); // status read is not a mutation
   assert.equal(stored.rows[0]?.attempt_count,1);
 });
+
+
+test('customer live inbound and outbound history filters before limit and retains failed and unfinished provider records',async()=>{
+ const base='/v1/modules/callcommand-ai/product';const tenantId=ownerA.currentTenantId;
+ const profile=await app.inject({method:'POST',url:base+'/profiles',headers:headers(ownerA),payload:{name:'History fixture',mode:'receptionist',productMode:'general',greeting:'Synthetic history fixture greeting.',intakeSchema:[],escalationRules:[]}});assert.equal(profile.statusCode,201,profile.body);
+ const pid=profile.json().profile.id;
+ const channel=await app.inject({method:'POST',url:base+'/channels',headers:headers(ownerA),payload:{name:'History line',phone:'+15550003536',profileId:pid,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}}});assert.equal(channel.statusCode,201,channel.body);
+ const cid=channel.json().channel.id;
+ const insert=async(provider:string,direction:string,sid:string|null,status:string,key:string)=>String((await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key,created_at)
+ VALUES (${tenantId},${cid},${pid},${'a'.repeat(64)},'***1234','+15550001234',${direction},'support',${provider},${sid},${status},${key},NOW()-interval '2 days') RETURNING id`)).rows[0].id);
+ const failed=await insert('twilio','inbound','CA'+'1'.repeat(32),'failed','history-failed');const unfinished=await insert('twilio','inbound','CA'+'2'.repeat(32),'in_progress','history-in-progress');
+ const outbound=await insert('twilio','outbound','CA'+'3'.repeat(32),'completed','history-outbound');const missingSid=await insert('twilio','inbound',null,'queued','history-no-sid');
+ await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,status,idempotency_key)
+ SELECT ${tenantId},${cid},${pid},${'a'.repeat(64)},'***1234','+15550001234','inbound','support','simulator','completed','history-simulation-'||n FROM generate_series(1,105) n`);
+ const latest=await db.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${tenantId} AND idempotency_key='history-simulation-1'`);const sim=String(latest.rows[0].id);
+ await db.execute(sql`INSERT INTO callcommand_tickets(tenant_id,call_id,title) VALUES (${tenantId},${sim},'Hidden practice work'),(${tenantId},${failed},'Saved live follow-up')`);
+ const native=await app.inject({method:'GET',url:base+'/workspace',headers:headers(ownerA)});assert.equal(native.statusCode,200,native.body);assert.equal(native.json().calls.length,100);assert.ok(!native.json().calls.some((r:any)=>r.id===failed));
+ const result=await app.inject({method:'GET',url:base+'/workspace?history=live',headers:headers(ownerA)});assert.equal(result.statusCode,200,result.body);const data=result.json();
+ const scoped=data.calls.filter((r:any)=>r.channelId===cid);assert.deepEqual(new Set(scoped.map((r:any)=>r.id)),new Set([failed,unfinished,outbound]));assert.equal(scoped.find((r:any)=>r.id===failed).status,'failed');assert.equal(scoped.find((r:any)=>r.id===unfinished).status,'in_progress');assert.ok(data.tickets.some((r:any)=>r.callId===failed));assert.ok(!data.tickets.some((r:any)=>r.callId===sim));
+ assert.equal(scoped.find((r:any)=>r.id===outbound).direction,'outbound');
+ for(const call of [sim,missingSid])assert.equal((await app.inject({method:'GET',url:base+'/calls/'+call+'?history=live',headers:headers(ownerA)})).statusCode,404);
+ assert.equal((await app.inject({method:'GET',url:base+'/calls/'+sim,headers:headers(ownerA)})).statusCode,200);
+ assert.equal((await app.inject({method:'GET',url:base+'/calls/'+failed+'?history=live',headers:headers(ownerA)})).statusCode,200);
+ assert.equal((await app.inject({method:'GET',url:base+'/calls/'+outbound+'?history=live',headers:headers(ownerA)})).statusCode,200);
+ assert.equal((await app.inject({method:'GET',url:base+'/calls/'+failed+'?history=live',headers:headers(ownerB)})).statusCode,404);
+ const foreign=await app.inject({method:'GET',url:base+'/workspace?history=live',headers:headers(ownerB)});assert.equal(foreign.statusCode,200);assert.equal(foreign.json().calls.length,0);
+ assert.equal((await app.inject({method:'GET',url:base+'/workspace?history=live'})).statusCode,401);
+ const unchanged=await db.execute(sql`SELECT count(*)::int AS n FROM callcommand_calls WHERE tenant_id=${tenantId} AND channel_id=${cid} AND provider='simulator'`);assert.equal(unchanged.rows[0].n,105);
+});
