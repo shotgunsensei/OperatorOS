@@ -5,6 +5,7 @@ import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,t
   type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
 import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
 import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
+import FoodTruckPrepIngredientPlan from './FoodTruckPrepIngredientPlan';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px, 3vw, 18px)'} satisfies CSSProperties;
@@ -238,6 +239,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
         {usage?.nextCursor&&<button type="button" style={button} disabled={disabled}
           onClick={()=>loadUsage(usage.nextCursor??undefined)}>{usageView==='exceptions'?'Older exceptions':'Older cash usage'}</button>}
       </section>
+      <FoodTruckPrepIngredientPlan tenant={tenant} station={station} disabled={disabled}/>
       {stock&&<>
         <form key={formEpoch} aria-label="New ingredient" style={panel} onSubmit={create}>
           <label>Ingredient name<input style={field} name="name" required maxLength={80} disabled={disabled}/></label>
