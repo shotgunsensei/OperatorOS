@@ -97,7 +97,7 @@ import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
 import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
-import {registerPropertyInternalMaintenance,assertNoActiveInternalMaintenance} from './property-internal-maintenance-routes.js';
+import {registerPropertyInternalMaintenance,assertNoActiveInternalMaintenance,registerNativeVendorCloseout} from './property-internal-maintenance-routes.js';
 import { propertyContract,propertyReviewRequiresManager } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
 import {enforcePetRoomCapacity} from '../lib/industry/pet-room-capacity.js';
@@ -326,7 +326,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
-    if(slug==='hoa-property-management')registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);
+    if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
