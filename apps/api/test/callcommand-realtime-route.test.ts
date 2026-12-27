@@ -14,6 +14,7 @@ import {
   finalizeCallCommandRealtimeNotifications,
   registerCallCommandRealtimeRoutes,
 } from '../src/routes/callcommand-realtime-routes.js';
+import { OpenAiRealtimeSipAdapter } from '../src/lib/callcommand-realtime.js';
 import type {
   RealtimeAcceptInput,
   RealtimeSidebandCallbacks,
@@ -60,6 +61,8 @@ const rejected: Array<{ openAiCallId: string; statusCode: number }> = [];
 const hungUp: string[] = [];
 const transferFailures = new Set<string>();
 const acceptFailures = new Set<string>();
+const providerDiagnosticRequestId=`req_${'b'.repeat(32)}`;
+const operatorLogs:Row[]=[];
 const referred: string[] = [];
 const sidebandOpenFailures = new Set<string>();
 const greeted: string[] = [];
@@ -348,7 +351,18 @@ before(async () => {
     },
     async accept(callId: string, input: RealtimeAcceptInput) {
       accepted.push({ openAiCallId: callId, input });
-      if(acceptFailures.has(callId)) throw Object.assign(new Error('Synthetic provider refusal'),{code:'CALLCOMMAND_REALTIME_ACCEPT_FAILED',statusCode:409,providerStatus:400});
+      if(acceptFailures.has(callId)) {
+        // The actual adapter parses only this controlled synthetic response.
+        const diagnosticAdapter=new OpenAiRealtimeSipAdapter({env:{
+          OPENAI_API_KEY:'sk-SYNTHETIC-NO-EXTERNAL-PROVIDER-REQUEST',OPENAI_PROJECT_ID:'proj_synthetic_realtime_12345',
+          OPENAI_WEBHOOK_SECRET:'whsec_synthetic_callcommand_123456',CALLCOMMAND_SIP_ROUTE_SECRET:'synthetic-route-secret-12345678901234567890',
+          CALLCOMMAND_REALTIME_MODEL:'gpt-realtime-2.1-mini',
+        },fetch:async()=>new Response(JSON.stringify({error:{type:'invalid_request_error',code:'model_not_found',
+          message:'PRIVATE-SYNTHETIC-BODY',param:'PRIVATE-SYNTHETIC-PARAM'}}),{status:400,
+          headers:{'content-type':'application/json','x-request-id':providerDiagnosticRequestId}}),
+          webhookClientFactory:()=>({webhooks:{unwrap:async()=>({})}})});
+        return diagnosticAdapter.accept(callId,input);
+      }
       return { ok: true as const, action: 'accept' as const, openAiCallId: callId };
     },
     async reject(callId: string, statusCode: 480 | 486 | 603) {
@@ -386,7 +400,7 @@ before(async () => {
   };
   __setCallCommandRealtimeAdapterFactoryForTests(() => fakeAdapter);
 
-  app = Fastify();
+  app = Fastify({logger:{level:'warn',stream:{write(line:string){operatorLogs.push(JSON.parse(line) as Row);}}}});
   app.removeContentTypeParser('application/json');
   app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request: FastifyRequest, body: string | Buffer, done: (error: Error | null, result?: unknown) => void) => {
     (request as typeof request & { rawBody?: Buffer }).rawBody = body as Buffer;
@@ -876,6 +890,16 @@ test('signed correlated OpenAI accept refusal records only safe provider status 
     const audit=(await db.execute(sql`SELECT safe_payload FROM callcommand_events WHERE tenant_id=${owner.currentTenantId} AND call_id=${id} AND event_type='provider.openai_realtime.incoming_rejected'`)).rows;
     assert.equal(audit.length,1);
     assert.deepEqual(audit[0].safe_payload,{code:'CALLCOMMAND_REALTIME_ACCEPT_FAILED',providerStatus:400});
+    const operator=operatorLogs.filter(entry=>entry.callId===id && entry.msg==='CallCommand signed Realtime incoming rejected');
+    assert.equal(operator.length,1);
+    assert.deepEqual({providerRequestId:operator[0].providerRequestId,providerErrorType:operator[0].providerErrorType,
+      providerErrorCode:operator[0].providerErrorCode,providerStatus:operator[0].providerStatus},
+      {providerRequestId:providerDiagnosticRequestId,providerErrorType:'invalid_request_error',providerErrorCode:'model_not_found',providerStatus:400});
+    for(const privateText of [providerDiagnosticRequestId,'model_not_found','PRIVATE-SYNTHETIC-BODY','PRIVATE-SYNTHETIC-PARAM']) {
+      assert.doesNotMatch(failure.body,new RegExp(privateText));
+      assert.doesNotMatch(JSON.stringify(audit),new RegExp(privateText));
+    }
+    assert.doesNotMatch(JSON.stringify(operator),/PRIVATE-SYNTHETIC-BODY|PRIVATE-SYNTHETIC-PARAM/);
     const replay=await injectSigned(event);
     assert.equal(replay.statusCode,200);
     assert.equal(replay.json().duplicate,true);

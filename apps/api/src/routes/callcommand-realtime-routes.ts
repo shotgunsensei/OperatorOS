@@ -33,6 +33,7 @@ import {
   type RealtimeToolInvocation,
   type VerifiedOpenAiIncomingCall,
   inspectCallCommandRealtimeReadiness,
+  getCallCommandOperatorProviderDiagnostic,
 } from '../lib/callcommand-realtime.js';
 import {
   hasCallCommandRealtimeSideband,
@@ -1596,11 +1597,18 @@ export async function registerCallCommandRealtimeRoutes(app: FastifyInstance) {
         'CALLCOMMAND_REALTIME_CAPACITY_UNAVAILABLE','CALLCOMMAND_REALTIME_CUSTODIAN_MISSING','CALLCOMMAND_REALTIME_ACCEPT_FAILED']);
       const reasons=new Set([...durableReasons,'CALLCOMMAND_REALTIME_OWNER_EXPIRED',
         'CALLCOMMAND_REALTIME_CALL_CONFLICT','CALLCOMMAND_REALTIME_WEBHOOK_CONFLICT']);
+      const upstream=code==='CALLCOMMAND_REALTIME_ACCEPT_FAILED' ? getCallCommandOperatorProviderDiagnostic(error) : null;
+      // This context is available to platform operators in server logs only.
+      // The existing public error and tenant timeline remain unchanged.
+      const operatorFields=upstream ? {providerRequestId:upstream.requestId,providerErrorType:upstream.errorType,providerErrorCode:upstream.errorCode} : {};
+      if(verifiedRejectionContext && upstream && failure.statusCode!==409) {
+        request.log.warn({callId:verifiedRejectionContext.callId,code,providerStatus:failure.providerStatus,...operatorFields},'CallCommand signed Realtime accept outcome unconfirmed');
+      }
       if (verifiedRejectionContext && failure.statusCode===409 && reasons.has(code)) {
         const context=verifiedRejectionContext;
         const providerStatus=typeof failure.providerStatus==='number' && Number.isInteger(failure.providerStatus)
           && failure.providerStatus>=400 && failure.providerStatus<=599 ? failure.providerStatus : null;
-        request.log.warn({callId:context.callId,code,providerStatus},'CallCommand signed Realtime incoming rejected');
+        request.log.warn({callId:context.callId,code,providerStatus,...operatorFields},'CallCommand signed Realtime incoming rejected');
         // An expired owner, conflicting replay, or other stale claimant has
         // no authority even to add a durable timeline event to the live call.
         if (!durableReasons.has(code)) return safeFailure(reply,error);
