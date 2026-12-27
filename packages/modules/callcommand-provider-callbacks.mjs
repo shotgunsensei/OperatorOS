@@ -25,7 +25,15 @@ export const CALLCOMMAND_PROVIDER_CALLBACK_PATHS = Object.freeze([
 export const CALLCOMMAND_PROVIDER_HOST_PATTERN = CALLCOMMAND_PROVIDER_CALLBACK_HOST
   .replace(/[a-z]/g, letter => `[${letter}${letter.toUpperCase()}]`).replace(/\./g, '\\.') + '(?::443)?';
 export const CALLCOMMAND_PROVIDER_FORWARDED_HOST_PATTERN = `${CALLCOMMAND_PROVIDER_HOST_PATTERN}(?:\\s*,.*)?`;
-export function isCallCommandProviderCallback(host, pathname) {
-  return typeof host === 'string' && new RegExp(`^${CALLCOMMAND_PROVIDER_HOST_PATTERN}$`).test(host.trim())
-    && CALLCOMMAND_PROVIDER_CALLBACK_PATHS.includes(pathname);
+export const CALLCOMMAND_PROVIDER_INTERNAL_HOST_PATTERN = '(?:[lL][oO][cC][aA][lL][hH][oO][sS][tT]|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]{1,5})?';
+const canonicalHost = new RegExp(`^${CALLCOMMAND_PROVIDER_HOST_PATTERN}$`);
+const internalHost = new RegExp(`^${CALLCOMMAND_PROVIDER_INTERNAL_HOST_PATTERN}$`);
+export function isCallCommandProviderCallback(host, forwardedHost, pathname) {
+  if (!CALLCOMMAND_PROVIDER_CALLBACK_PATHS.includes(pathname) || typeof host !== 'string') return false;
+  const raw = host.trim();
+  const forwarded = typeof forwardedHost === 'string' ? forwardedHost.split(',')[0]?.trim() : null;
+  // A conflicting public Host cannot be overridden by a client-supplied
+  // forwarded header. The only alternate transport host is loopback.
+  return (canonicalHost.test(raw) && (forwarded === null || canonicalHost.test(forwarded)))
+    || (internalHost.test(raw) && forwarded !== null && canonicalHost.test(forwarded));
 }

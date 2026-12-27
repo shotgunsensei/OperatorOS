@@ -27,4 +27,6 @@ test('only exact signed provider paths reach the canonical CallCommand ingress w
   }
   const foreign=await middleware(new NextRequest(`https://techdeck.operatoros.net${incoming}`,{method:'POST',headers:{host:'techdeck.operatoros.net'}}));
   assert.equal(foreign.status,307);
+  const spoofed=await middleware(new NextRequest(`https://techdeck.operatoros.net${incoming}`,{method:'POST',headers:{host:'techdeck.operatoros.net','x-forwarded-host':host}}));
+  assert.equal(spoofed.status,307);
 });

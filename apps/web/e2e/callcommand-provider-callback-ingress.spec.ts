@@ -24,7 +24,7 @@ function localRequest(hostname:string,path:string,method:string,form:Record<stri
 
 test('exact canonical provider callbacks reach actual signature verification and return TwiML, without widening SSO bypass',async()=>{
   const {database}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
-  const user=randomUUID(),tenant=randomUUID(),secret=randomUUID(),account=randomUUID(),channel=randomUUID();
+  const user=randomUUID(),tenant=randomUUID(),secret=randomUUID(),account=randomUUID(),channel=randomUUID(),profile=randomUUID();
   const accountSid=`AC${randomBytes(16).toString('hex')}`,token=randomBytes(24).toString('hex');
   const inputKey=String(process.env.SHARED_SECRET_ENCRYPTION_KEY??'');
   const key=/^[0-9a-f]{64}$/i.test(inputKey)?Buffer.from(inputKey,'hex'):Buffer.from(inputKey,'base64');
@@ -67,8 +67,30 @@ test('exact canonical provider callbacks reach actual signature verification and
       expect(privateResponse.status,`${hostname}${path}`).toBe(307);expect(new URL(privateResponse.location).hostname).toBe('auth.operatoros.net');
     }
     const existing=await db.query('SELECT count(*)::int count FROM callcommand_calls WHERE tenant_id=$1',[tenant]);expect(existing.rows[0].count).toBe(0);
+    // Prove an actual native admitted call can return its configured greeting
+    // and an exact continuation without any real SIP, recording or provider
+    // activity. Production-artifact mode intentionally disables external AI.
+    const moduleId=(await db.query("SELECT id FROM modules WHERE slug='callcommand-ai' AND status='live'")).rows[0]?.id;
+    expect(moduleId).toBeTruthy();
+    await db.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES($1,$2,'enabled','admin',TRUE)",[tenant,moduleId]);
+    await db.query(`INSERT INTO callcommand_profiles(id,tenant_id,created_by_user_id,name,mode,greeting,status,product_mode,recording_policy,transcription_policy)
+      VALUES($1,$2,$3,'Synthetic ingress receptionist','receptionist','Synthetic ingress greeting','active','general','disabled','disabled')`,[profile,tenant,user]);
+    await db.query(`UPDATE callcommand_channels SET status='active',profile_id=$1,live_behavior='ai_receptionist',
+      business_hours='{"always":true}'::jsonb,recording_enabled=FALSE,require_recording_consent=FALSE WHERE id=$2`,[profile,channel]);
+    const activeForm={...form,CallSid:`CA${randomBytes(16).toString('hex')}`};
+    const active=await localRequest(host,paths[0],'POST',activeForm,sign(paths[0],activeForm));
+    expect(active.status,active.body).toBe(200);expect(active.type).toMatch(/^text\/xml/);expect(active.location).toBe('');
+    expect(active.body).toContain('Synthetic ingress greeting');expect(active.body).toContain('<Gather input="speech"');
+    expect(active.body).not.toMatch(/<Sip|<Dial|<Record/);
+    const call=await db.query('SELECT id,channel_id,recording_status FROM callcommand_calls WHERE tenant_id=$1 AND provider_call_sid=$2',[tenant,activeForm.CallSid]);
+    expect(call.rowCount).toBe(1);expect(call.rows[0].channel_id).toBe(channel);expect(call.rows[0].recording_status).toBe('disabled');
+    expect(active.body).toContain(`/v1/modules/callcommand-ai/twilio/voice/gather?call_id=${call.rows[0].id}`);
+    const lane=await db.query("SELECT count(*)::int count FROM callcommand_lane_leases WHERE tenant_id=$1 AND call_id=$2 AND status='active'",[tenant,call.rows[0].id]);
+    expect(lane.rows[0].count).toBe(1);
   } finally {
-    if(seeded){await db.query('DELETE FROM callcommand_channels WHERE id=$1',[channel]);await db.query('DELETE FROM callcommand_telephony_accounts WHERE id=$1',[account]);await db.query('DELETE FROM shared_secret_references WHERE id=$1',[secret]);await db.query('DELETE FROM tenants WHERE id=$1',[tenant]);await db.query('DELETE FROM users WHERE id=$1',[user]);}
+    if(seeded){await db.query('UPDATE callcommand_calls SET capacity_lease_id=NULL WHERE tenant_id=$1',[tenant]);
+      for(const table of ['callcommand_ingestion_events','callcommand_live_sessions','callcommand_lane_leases','callcommand_events','callcommand_calls','tenant_modules']) await db.query(`DELETE FROM ${table} WHERE tenant_id=$1`,[tenant]);
+      await db.query('DELETE FROM callcommand_channels WHERE id=$1',[channel]);await db.query('DELETE FROM callcommand_profiles WHERE id=$1',[profile]);await db.query('DELETE FROM callcommand_telephony_accounts WHERE id=$1',[account]);await db.query('DELETE FROM shared_secret_references WHERE id=$1',[secret]);await db.query('DELETE FROM tenants WHERE id=$1',[tenant]);await db.query('DELETE FROM users WHERE id=$1',[user]);}
     else await db.query('ROLLBACK');
     await db.end();
   }
