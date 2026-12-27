@@ -4,6 +4,7 @@ import {useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 import {petVisitServices} from './PetPackageWallet';
+import {PetSeriesCancellation} from './PetSeriesCancellation';
 
 type Store=ReturnType<typeof useIndustryRecords>;
 type Row=IndustryRecord;
@@ -28,6 +29,7 @@ export function PetPrivateVisitSeries({store,canWrite,ready}:{store:Store;canWri
   const [expanded,setExpanded]=useState(false);
   const [review,setReview]=useState('');
   const [service,setService]=useState('training');
+  const [notice,setNotice]=useState<{tenantId:string;seriesId:string;receiptId:string;count:number}|null>(null);
   if(!store.canManage)return null;
   const all=store.records;
   const pets=all.filter(row=>row.kind==='pet_profile'),people=all.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
@@ -53,6 +55,7 @@ export function PetPrivateVisitSeries({store,canWrite,ready}:{store:Store;canWri
   }
   return <section aria-label="Weekly private visit planner" style={css.panel}>
     <h2>Weekly private visits</h2>
+    {notice&&series.some(r=>r.tenantId===notice.tenantId&&r.id===notice.seriesId)&&<p role="status">{notice.count} exact future visits cancelled. Receipt: {notice.receiptId}</p>}
     <p>Review 2–12 fixed local dates with one qualified worker and a managed room. Review does not reserve anything. Confirmation checks every slot, buffer and optional package credit together. Edit a booked occurrence from the agenda without changing the others.</p>
     {!canDraft&&canWrite&&<p>Add a pet, a qualified worker and an active room to start a private series.</p>}
     {canDraft&&<button type="button" style={buttonStyles.secondary} disabled={!ready}
@@ -88,6 +91,10 @@ export function PetPrivateVisitSeries({store,canWrite,ready}:{store:Store;canWri
           {review===row.id?'Hide dates':'Review private dates'}</button>
         {review===row.id&&<>
           <ol>{plan.map(item=><li key={item.date}><time dateTime={item.startsAtUtc}>{item.date} at {row.data.startTime}</time></li>)}</ol>
+          {canWrite&&row.status==='published'&&<PetSeriesCancellation key={row.tenantId+':'+row.id+':'+row.version} row={row}
+           dates={plan.map(item=>item.date)} ready={ready&&!store.refreshRequired&&!store.working} onRecorded={receipt=>{
+            setNotice({tenantId:row.tenantId,seriesId:row.id,receiptId:receipt.id,count:receipt.visits.length});store.reload();
+           }}/>}
           {canWrite&&row.status==='draft'&&<div>
             <button type="button" style={buttonStyles.primary} disabled={!ready||plan.length!==row.data.sessions}
               onClick={()=>void confirm(row)}>Confirm all private visits</button>{' '}
