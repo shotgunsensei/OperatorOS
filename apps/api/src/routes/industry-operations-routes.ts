@@ -47,6 +47,7 @@ import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchAdultServiceDoorRoutes } from './church-adult-service-door-routes.js';
 import { registerChurchFreeEventAttendanceRoutes } from './church-free-event-attendance-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
+import { registerChurchGroupAvailability } from './church-group-availability-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
 import {registerChurchResourceTurnoverRoutes} from './church-resource-turnover-routes.js';
@@ -288,6 +289,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchFreeEventAttendanceRoutes(app,hasManagerAccess);
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
+  registerChurchGroupAvailability(app);
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCheckoutRecovery(app);
