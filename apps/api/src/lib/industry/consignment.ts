@@ -460,10 +460,12 @@ export const consignmentContract = {
     initial:'closed',managerOnly:true,transitions:{closed:[]},
     parent:{kind:'consignor',field:'consignorId'},
     parse(raw:unknown):Data{
-      const data=strict(raw,['consignorId','month']);
+      const reviewed=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'reviewDigest');
+      const data=strict(raw,reviewed?['consignorId','month','reviewDigest']:['consignorId','month']);
       const month=textField(data.month,7);
       consignmentPeriod(month);
-      return {consignorId:textField(data.consignorId,36),month};
+      if(reviewed&&(typeof data.reviewDigest!=='string'||! /^[a-f0-9]{64}$/.test(data.reviewDigest)))throw new Error('CONSIGNMENT_FIELDS_INVALID');
+      return {consignorId:textField(data.consignorId,36),month,...(reviewed?{reviewDigest:data.reviewDigest}:{})};
     },
     validateState(_next:Stage,current?:Stage){
       if(current)throw new Error('Closed periods cannot be rewritten.');
