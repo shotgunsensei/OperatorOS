@@ -12,7 +12,7 @@ type Review={expectedVersion:number;expectedPreviousSha256:string|null;reconcili
   entries:Array<{id:string;kind:string;title:string;rowVersion:number;reference?:string;outcome?:string;recordedSigner?:string;fileContent?:'no_original_file'|'not_applicable'}>;
   coverage?:{verifiedInternalEntries:number;referenceOnlyEntries:number;originalFilesIncluded:number;externalSignaturesVerified:boolean};};
 type InternalReceipt={id:string;digest:string;version:number;reviewedAt:string};
-type Handoff={state:'current'|'legacy'|'superseded'|'blocked'|'changed';version:number;attestedAt:string;digest:string;reviewReceipt?:InternalReceipt|null;canRecordInternalReview?:boolean;
+type Handoff={state:'current'|'legacy'|'superseded'|'blocked'|'changed';version:number;attestedAt:string;digest:string;reviewReceipt?:InternalReceipt|null;canRecordInternalReview?:boolean;privateBundleAvailable?:boolean;
   summary:{requirements:{kind:string;count:number}[];internalRecordCount:number;originalFilesIncluded:0;externalSignaturesVerified:false;deliveryRecorded:false}|null};
 const holdReason={legacy:'This packet uses a legacy format.',superseded:'A newer packet superseded this version.',
   blocked:'Current requirements are not ready.',changed:'The job evidence changed after attestation.'};
@@ -50,6 +50,34 @@ async function saveManifest(packet:Packet & {manifest:string},expected:Packet,st
   const url=URL.createObjectURL(new Blob([packet.manifest],{type:'application/json;charset=utf-8'}));
   const a=document.createElement('a');a.href=url;a.download='attested-closeout-v'+packet.serial+'.json';
   document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+async function saveVerifiedZip(tenantId:string,projectId:string,packet:Packet,stillSelected:()=>boolean){
+  const current=()=>stillSelected()&&getActiveTenantId()===tenantId;
+  if(!current())throw new Error('Your organization changed. Reopen the job.');
+  const url='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/closeout-packets/'+encodeURIComponent(packet.id)+'/zip?digest='+encodeURIComponent(packet.digest);
+  const response=await fetch(url,{credentials:'include',cache:'no-store',headers:{'X-Tenant-Id':tenantId}});
+  if(!current())throw new Error('Your organization changed. Reopen the job.');
+  if(!response.ok){
+    const data=await response.json().catch(()=>null);
+    throw new RequestFailure(response.status,typeof data?.error==='string'?data.error:'The complete internal ZIP is unavailable.');
+  }
+  const expected=response.headers.get('x-closeout-zip-sha256');
+  const length=Number(response.headers.get('content-length'));
+  const limit=10*1024*1024+128*1024;
+  if(response.headers.get('content-type')!=='application/zip'||response.headers.get('x-closeout-packet-digest')!==packet.digest||
+    !expected||!(/^[a-f0-9]{64}$/).test(expected)||!Number.isSafeInteger(length)||length<22||length>limit)
+    throw new Error('The internal ZIP reply could not be verified.');
+  const bytes=await response.arrayBuffer();
+  if(bytes.byteLength!==length||new DataView(bytes).getUint32(0,true)!==0x04034b50)
+    throw new Error('The internal ZIP reply could not be verified.');
+  const hash=await crypto.subtle.digest('SHA-256',bytes);
+  const hex=[...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('');
+  if(hex!==expected)throw new Error('The internal ZIP did not match its fingerprint.');
+  if(!current())throw new Error('Your organization changed. Reopen the job.');
+  const download=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));
+  const a=document.createElement('a');a.href=download;a.download='internal-closeout-v'+packet.serial+'.zip';
+  document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(download),1000);
 }
 
 export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
@@ -185,6 +213,13 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
           <ul>{handoff.summary.requirements.map(r=><li key={r.kind}>{handoffLabels[r.kind]}: {r.count}</li>)}</ul>
           <p>No original files, external signatures or delivery confirmation. Internal review only.</p>
           {handoff.reviewReceipt&&<p>Independent internal review · {stamp(handoff.reviewReceipt.reviewedAt)} · Receipt {handoff.reviewReceipt.id}</p>}
+          {handoff.privateBundleAvailable&&handoff.reviewReceipt&&canAttest&&<div>
+            <p>Internal ZIP: available only when every referenced file has exact retained clean correction evidence. No external signature or delivery approval is implied.</p>
+            <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(async()=>{
+              await saveVerifiedZip(tenantId,projectId,packet,()=>visible.current===scopeKey);
+              if(visible.current===scopeKey)setStatus('Verified internal ZIP downloaded.');
+            })}>Download verified internal ZIP v{packet.serial}</button>
+          </div>}
           {!handoff.reviewReceipt&&handoff.canRecordInternalReview&&canAttest&&<form onSubmit={e=>confirmHandoff(e,packet)}>
             <label><input name="internalReview" value="yes" type="checkbox" required/> I checked this exact current packet for internal handoff. This does not record delivery or approval.</label>
             <button type="submit" disabled={working} style={buttonStyles.secondary}>Record independent internal review</button>
