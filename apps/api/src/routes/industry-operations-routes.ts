@@ -2,6 +2,7 @@ import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
 import {registerPetNewVisitRequest} from './pet-new-visit-request-routes.js';
+import {registerPetSeriesCancellation} from './pet-series-cancellation-routes.js';
 import {registerPetOwnerClass} from './pet-owner-class-routes.js';
 import {registerPetVisitContacts} from './pet-visit-contact-routes.js';
 import {registerPetEligibilityRenewal} from './pet-eligibility-renewal-routes.js';
@@ -368,6 +369,23 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await tx.insert(activityFeed).values({tenantId,userId:actorId,action:slug+'_industry_created',
               entityType:created.itemType,entityId:created.id,metadata:{moduleSlug:slug,status:created.status,source:'owner_class_review'}});
             return created;
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
+      registerPetSeriesCancellation(app,path+'/series-cancellation',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{
+          try{
+            const contract=kinds.service_booking;
+            if(current.status!=='booked'||current.data.packageId!==null||!contract.transitions[current.status]?.includes('cancelled'))
+              throw badState('Only a current uncredited booked occurrence can be cancelled in this batch.');
+            const data=parseRecordData(contract,current.data);
+            await enforce(tx,tenantId,slug,'service_booking',contract,{status:'cancelled',data},actorId,current,true);
+            // The batch changes only native status/version. If a native guard
+            // would alter another field, require a separate ordinary edit.
+            const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
+            if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This occurrence requires an independent ordinary cancellation.');
           }catch(error){
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
