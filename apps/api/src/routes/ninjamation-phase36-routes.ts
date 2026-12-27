@@ -2,6 +2,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { COMPANION_MODULE_PRICE_CENTS } from '@operatoros/sdk';
 import { db } from '../db.js';
+import {registerNinjamationReviewedCatalogRoutes} from './ninjamation-reviewed-catalog-routes.js';
+import {resolveReviewedCatalog,reviewedPlatformCatalog} from '../lib/ninjamation-reviewed-catalog.js';
 import {reviewedDownloadCheck} from '../lib/ninjamation-reviewed-download.js';
 import {
   requireTenantAdmin,
@@ -147,7 +149,8 @@ registerSharedJobHandler(SYNC_HANDLER, async (context) => {
   });
 });
 
-export async function registerNinjamationPhase36Routes(app: FastifyInstance) {
+export async function registerNinjamationPhase36Routes(app: FastifyInstance,reviewedEntries:readonly unknown[]=reviewedPlatformCatalog) {
+  registerNinjamationReviewedCatalogRoutes(app,reviewedEntries);
   app.get('/v1/public/ninjamation/product', async () => ({
     product: 'Script Ops',
     positioning: 'Reviewed automation scripts and AI-assisted drafts without unsafe web-process execution.',
@@ -196,7 +199,7 @@ export async function registerNinjamationPhase36Routes(app: FastifyInstance) {
       syncRuns: sync.rows.map((row) => camel(row as Row, false)), recentScripts: recent.rows.map((row) => camel(row as Row, false)),
       access, usage, aiDraftingProvider: getSharedAiProviderAdapter().status, planUsage: camel((counter.rows[0] ?? { generation_count: 0, download_count: 0 }) as Row),
       execution: { supported: false, webApiProcess: false, runnerGatewayRequired: true, reasonCode: 'NINJAMATION_LIBRARY_ONLY' },
-      catalog: { repository: NINJAMATION_REPOSITORY, branch: NINJAMATION_REPOSITORY_BRANCH, pinnedCommit: NINJAMATION_PHASE36_CATALOG_COMMIT },
+      catalog: { repository: NINJAMATION_REPOSITORY, branch: NINJAMATION_REPOSITORY_BRANCH, pinnedCommit: NINJAMATION_PHASE36_CATALOG_COMMIT, reviewedCount:resolveReviewedCatalog(reviewedEntries).length },
     };
   });
 

@@ -2972,6 +2972,8 @@ export const moduleShellApi = {
         method: 'POST',
       }),
     productWorkspace: () => apiFetch('/modules/ninjamation/product/workspace'),
+    reviewedCatalog: (tenantId:string) => apiFetch('/modules/ninjamation/product/reviewed-catalog',{cache:'no-store',headers:{'X-Tenant-Id':tenantId}}),
+    adoptReviewedCatalog: (tenantId:string,manifestDigest:string) => apiFetch('/modules/ninjamation/product/reviewed-catalog/adopt',{method:'POST',body:JSON.stringify({manifestDigest,confirmed:true}),headers:{'X-Tenant-Id':tenantId}}),
     productScripts: (query: Record<string, string | number | boolean | null | undefined> = {}) => {
       const params = new URLSearchParams();
       for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
