@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity, AlertOctagon, AlertTriangle, Building2, CheckCircle2, ClipboardCheck,
   FileKey2, Fingerprint, Headset, KeyRound, Link2, Loader2, Network, Phone,
-  PlugZap, RefreshCw, ScrollText, ShieldCheck, Siren, UserRoundCheck, Wrench,
+  PlugZap, RefreshCw, ScrollText, ShieldCheck, Siren, UserRoundCheck,
 } from 'lucide-react';
 import { moduleShellApi } from '@/lib/auth';
 import { cardStyle, fontSize, radius, semantic, space } from '@/lib/design-tokens';
@@ -101,7 +101,6 @@ export default function CallCommandMspWorkspace({ view, canWrite, canManage }: {
   const [contact, setContact] = useState({ organizationId: '', contactId: '', bmsContactExternalId: '' });
   const [link, setLink] = useState({ organizationId: '', contactId: '' });
   const [integration, setIntegration] = useState({ providerType: 'BMS', label: 'Kaseya BMS', mode: 'DISABLED', organizationId: '', schemaDocument: '' });
-  const [simulation, setSimulation] = useState({ organizationId: '', contactId: '', description: 'The user cannot print to the office printer and needs technician assistance.' });
 
   const refresh = useCallback(async () => {
     const generation = lifetime.current;
@@ -184,7 +183,7 @@ export default function CallCommandMspWorkspace({ view, canWrite, canManage }: {
 
     {error && <div role="alert" style={{ ...panel, color: '#fda4af', borderColor: 'rgba(251,113,133,.5)', marginBottom: space.md }}><AlertTriangle size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>{error}</div>}
     {notice && <div role="status" style={{ ...panel, color: '#6ee7b7', borderColor: 'rgba(52,211,153,.45)', marginBottom: space.md }}><CheckCircle2 size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>{notice}</div>}
-    {!canWrite && <div role="status" data-testid="callcommand-read-only" style={{ ...panel, color: '#cbd5e1', marginBottom: space.md }}>You can review call operations, but this access level cannot run tests or change configuration.</div>}
+    {!canWrite && <div role="status" data-testid="callcommand-read-only" style={{ ...panel, color: '#cbd5e1', marginBottom: space.md }}>You can review call operations, but this access level cannot change configuration.</div>}
     {canWrite && !canManage && ['organizations', 'providers', 'settings'].includes(view) && <div role="status" data-testid="callcommand-manager-required" style={{ ...panel, color: '#fde68a', borderColor: 'rgba(251,191,36,.4)', marginBottom: space.md }}>An organization owner or administrator manages customer mappings, trusted lines, connected services, and safety settings.</div>}
     {canManage && revealedSupportLink && <div role="status" style={{ ...panel, borderColor: 'rgba(251,191,36,.55)', marginBottom: space.md }}>
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}><FileKey2 color="#fbbf24"/><div style={{ flex: 1 }}><strong>SupportLink ID — display once</strong><div style={{ fontFamily: 'ui-monospace,monospace', fontSize: 25, letterSpacing: 4, marginTop: 5 }}>{revealedSupportLink}</div><small style={{ color: semantic.textMuted }}>Deliver it using an approved channel. It cannot be recovered from this screen; rotate it if lost.</small></div><button style={quietButton} onClick={() => setRevealedSupportLink('')}>I recorded it</button></div>
@@ -271,19 +270,11 @@ export default function CallCommandMspWorkspace({ view, canWrite, canManage }: {
         <div style={{display:'grid',gap:7}}>{data?.phases.map(item=><div key={item.phase} style={{display:'flex',gap:8,alignItems:'center',padding:9,borderRadius:8,background:'#07151c'}}><strong style={{minWidth:58}}>Phase {item.phase}</strong><span style={{flex:1,fontSize:12,color:semantic.textMuted}}>{item.label}</span><Badge tone={item.status==='ACTIVE_LOCAL'?'good':'warn'}>{item.status}</Badge></div>)}</div>
         <div style={{marginTop:12,padding:11,border:'1px solid rgba(251,113,133,.25)',borderRadius:9,color:'#fecdd3',fontSize:12}}><AlertOctagon size={14} style={{verticalAlign:-2,marginRight:6}}/>Arbitrary commands, server actions, endpoint-security changes, BitLocker operations, local-admin creation, and privileged/shared/service/break-glass/unknown-account resets are prohibited.</div>
       </section>
-      <section style={panel}>
-        <SectionHeading icon={<Wrench/>} title="Intake test lab" subtitle="Create a local test case and review how it would be classified, recorded, and queued. The test never claims that an outside business system received it."/>
-        {canWrite ? <div style={{display:'grid',gap:9}}>
-          <Label title="Organization"><select style={field} value={simulation.organizationId} onChange={event=>setSimulation({...simulation,organizationId:event.target.value,contactId:''})}><option value="">Choose organization</option>{data?.organizations.filter(item=>item.profileId).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></Label>
-          <Label title="Mapped contact"><select style={field} value={simulation.contactId} onChange={event=>setSimulation({...simulation,contactId:event.target.value})}><option value="">Choose contact</option>{data?.contacts.filter(item=>item.organizationId===simulation.organizationId).map(item=><option key={item.contactId} value={item.contactId}>{item.firstName} {item.lastName}</option>)}</select></Label>
-          <Label title="Issue description" hint="Use no password, passcode, customer secret, or regulated data."><textarea style={{...field,minHeight:92}} value={simulation.description} onChange={event=>setSimulation({...simulation,description:event.target.value})}/></Label>
-          <button style={primaryButton} disabled={!!busy||!simulation.organizationId||!simulation.contactId||simulation.description.trim().length<5} onClick={()=>void run('simulate-msp',()=>moduleShellApi.callcommand.mspSimulateIntake(simulation),'The intake test created a local case and checked whether the connected business system is ready.')}><Wrench size={15}/>Run intake test</button>
-        </div> : <div style={{ color: semantic.textMuted, fontSize: 13 }}>Ask a CallCommand user, manager, or organization administrator to run an intake test.</div>}
-      </section>
+
     </div>}
 
     {view === 'compliance' && <section id="callcommand-msp-audit" style={{...panel,marginBottom:space.lg}}>
-      <SectionHeading icon={<ScrollText/>} title="Protected call activity history" subtitle="Each change is kept in order with tamper-evident checks. Sensitive internal links and connection credentials are never returned to this screen." badge={<Badge>{data?.audit.length ?? 0} recent events</Badge>}/>
+      <SectionHeading icon={<ScrollText/>} title="Protected call activity history" subtitle="Recorded changes, including historical internal test evidence, are kept in order with tamper-evident checks. Sensitive internal links and connection credentials are never returned to this screen." badge={<Badge>{data?.audit.length ?? 0} recent events</Badge>}/>
       <div role="region" aria-label="CallCommand audit events" tabIndex={0} style={{overflowX:'auto'}}><table style={{width:'100%',borderCollapse:'collapse',fontSize:12,minWidth:720}}><thead><tr>{['Time','Event','Actor','Outcome','Order','Integrity check'].map(item=><th key={item} style={{textAlign:'left',padding:8,color:semantic.textMuted,borderBottom:'1px solid rgba(94,234,212,.2)'}}>{item}</th>)}</tr></thead><tbody>{data?.audit.slice(0,40).map(item=><tr key={item.id}><td style={{padding:8,borderBottom:'1px solid rgba(94,234,212,.08)',whiteSpace:'nowrap'}}>{new Date(item.createdAt).toLocaleString()}</td><td style={{padding:8,borderBottom:'1px solid rgba(94,234,212,.08)'}}>{item.eventType}</td><td style={{padding:8,borderBottom:'1px solid rgba(94,234,212,.08)'}}>{item.actorType}</td><td style={{padding:8,borderBottom:'1px solid rgba(94,234,212,.08)'}}>{item.outcome}</td><td style={{padding:8,borderBottom:'1px solid rgba(94,234,212,.08)'}}>{item.sequence}</td><td style={{padding:8,borderBottom:'1px solid rgba(94,234,212,.08)'}}><details><summary style={{cursor:'pointer'}}>Technical details</summary><code>{String(item.eventHash).slice(0,16)}…</code></details></td></tr>)}</tbody></table></div>
     </section>}
 
