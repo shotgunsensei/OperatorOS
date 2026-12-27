@@ -2,6 +2,7 @@ import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
 import {registerPetNewVisitRequest} from './pet-new-visit-request-routes.js';
+import {registerPetClassCloseout} from './pet-class-closeout-routes.js';
 import {registerPetSeriesCancellation} from './pet-series-cancellation-routes.js';
 import {registerPetOwnerClass} from './pet-owner-class-routes.js';
 import {registerPetVisitContacts} from './pet-visit-contact-routes.js';
@@ -53,6 +54,7 @@ import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import {registerChurchGroupMeetingIntent} from './church-group-meeting-intent-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
+import {registerChurchResourceTurnoverRoutes} from './church-resource-turnover-routes.js';
 import {registerChurchBlockerWorkRoutes} from './church-blocker-work-routes.js';
 import { registerChurchNewcomerFollowupRoutes } from './church-newcomer-followup-routes.js';
 import { enforceChurchNewcomerIntake } from '../lib/industry/church-newcomer-intake.js';
@@ -324,6 +326,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchStaffingCloseoutRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app,hasManagerAccess);
   registerChurchBlockerWorkRoutes(app,hasManagerAccess);
+  registerChurchResourceTurnoverRoutes(app,hasManagerAccess);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
@@ -386,6 +389,23 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             // would alter another field, require a separate ordinary edit.
             const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
             if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This occurrence requires an independent ordinary cancellation.');
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
+      registerPetClassCloseout(app,path+'/class-closeout',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current,status)=>{
+          try{
+            const kind=current.itemType==='industry_v1:class_enrollment'?'class_enrollment':current.itemType==='industry_v1:group_class'?'group_class':null;
+            if(!kind||!(kind==='class_enrollment'?['attended','no_show']:['completed']).includes(status))
+              throw badState('Only explicit native attendance and completion are supported.');
+            const contract=kinds[kind];
+            if(!contract.transitions[current.status]?.includes(status))throw badState('The native class stage changed.');
+            const data=parseRecordData(contract,current.data);
+            await enforce(tx,tenantId,slug,kind,contract,{status,data},actorId,current,true);
+            const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
+            if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('The native record needs individual review.');
           }catch(error){
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;

@@ -9,8 +9,10 @@ import {churchCivilInstants} from '@operatoros/sdk/church-campus-civil';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Input={
   tx:Tx;tenantId:string;slug:string;kind:string;next:ChurchState;current?:(ChurchState & {id:string});
-  canManage:boolean;badState:(message:string)=>Error;notFound:()=>Error;managerRequired:()=>Error;
+  turnoverCompletion?:true;canManage:boolean;badState:(message:string)=>Error;notFound:()=>Error;managerRequired:()=>Error;
 };
+export const resourceTurnoverKind='church_resource_turnover';
+export const activeResourceTurnoverStatuses=['assigned','checked-out','reset-reported'];
 const scope=(tenantId:string,kind:string)=>[
   eq(items.tenantId,tenantId),eq(items.moduleSlug,'church-ops'),
   eq(items.itemType,'industry_v1:'+kind),isNull(items.deletedAt),
@@ -48,6 +50,14 @@ export async function enforceChurchResourceReservation(input:Input) {
 
   if(kind!=='resource_reservation')return;
   if((current||next.data.serviceId)&&!canManage)throw managerRequired();
+  // A recorded handoff cannot be bypassed by ordinary completion. Native
+  // cancellation/replacement/reschedule remain available for emergencies;
+  // they invalidate the exact handoff without asserting physical return.
+  if(current&&next.status==='completed'&&!input.turnoverCompletion){
+    const active=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,resourceTurnoverKind),
+      inArray(items.status,activeResourceTurnoverStatuses),sql`(${items.data}->>'reservationId')=${current.id}`)).limit(1);
+    if(active.length)throw badState('An exact resource turnover is active. Record observed return and review it, withdraw an unused assignment, or use the existing explicit emergency cancellation.');
+  }
   // A release or rejection is allowed even if the resource was retired.
   if(current&&next.status!=='approved')return;
   const resourceId=String(next.data.resourceId);

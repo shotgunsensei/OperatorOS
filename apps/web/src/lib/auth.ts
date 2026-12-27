@@ -3398,6 +3398,10 @@ export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
 }
 
 export type FoodStockUnit='g'|'mL'|'each';
+export type FoodPrepPlanLine={itemId:string;variantId:string;quantity:number};
+export type FoodPrepIngredientPlan={stationId:string;menuId:string;observedAt:string;status:'coverage_unknown'|'balance_unknown'|'recorded_balances';
+  lines:(FoodPrepPlanLine & {name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'})[];
+  ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;required:number;onHand:number|null;revision:number|null;shortage:number|null}[]};
 export type FoodPurchaseCostEvidence={commandId:string;unit:FoodStockUnit;purchaseDate:string;sourceRef:string;netCents:number;netQuantity:number};
 export type FoodPurchaseCostEstimate={status:'untracked'|'missing_evidence'|'complete';estimatedCents:string|null;reason?:string;
   components:{ingredientId:string;name:string;unit:FoodStockUnit;quantity:number;estimatedCents:string|null;
@@ -3690,6 +3694,8 @@ export const foodRegisterApi = {
       stockIngredient(station,ingredient)+'/movements'+registerParams(after)),
   saveStockMovement:(tenant:string,station:string,ingredient:string,id:string,command:FoodStockMovementInput)=>
     foodRegisterFetch<FoodStockMovement>(tenant,stockIngredient(station,ingredient)+'/movements/'+encodeURIComponent(id),'PUT',command),
+  prepIngredientPlan:(tenant:string,station:string,menu:string,lines:FoodPrepPlanLine[],signal?:AbortSignal)=>
+    foodRegisterFetch<FoodPrepIngredientPlan>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/prep-plan','POST',{lines},signal),
   recipes:(tenant:string,station:string,menu:string,itemId:string,variantId:string,after?:string)=>
     foodRegisterFetch<{recipes:FoodRecipe[];nextCursor:string|null}>(tenant,
       stockRecipes(station,menu)+'?'+new URLSearchParams({itemId,variantId,...(after?{after}:{})})),

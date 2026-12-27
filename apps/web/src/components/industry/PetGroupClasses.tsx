@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import {PetClassCloseout} from './PetClassCloseout';
 import {PetClassStaffing} from './PetClassStaffing';
 import {PetClassReadiness} from './PetClassReadiness';
 import {PetOwnerClassDesk,PetAttendanceReleaseDesk} from './PetOwnerClass';
@@ -211,6 +212,8 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             }}>{petName?'Review elapsed offer for '+petName:'Review elapsed offer due '+at}{sameName?' (offer '+(index+1)+')':''}</button>;
         })}
         {selected===session.id&&<>
+          {store.canManage&&canWrite&&tenantId&&session.data.seriesId&&['open','completed'].includes(session.status)&&
+            <PetClassCloseout key={tenantId+':class-closeout:'+session.id+':'+session.version} row={session} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
           {store.canManage&&canWrite&&tenantId&&session.status==='open'&&session.data.seriesId&&
             <PetOwnerClassDesk key={tenantId+':owner-class:'+session.id+':'+session.version}
               tenantId={tenantId} session={session} records={store.records} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
