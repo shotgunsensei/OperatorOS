@@ -6,6 +6,7 @@ import FoodTruckCateringWitnessedAcceptance from './FoodTruckCateringWitnessedAc
 import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
 import FoodTruckCateringCostPlan from './FoodTruckCateringCostPlan';
 import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
+import FoodTruckCateringQuoteDocument from './FoodTruckCateringQuoteDocument';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:10,padding:'clamp(10px,3vw,20px)',minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -85,7 +86,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
   }
   return <section aria-label="Private catering desk" style={panel}>
     <h2>Private catering desk</h2>
-    <p>Plan with an internal reference, not a customer name. Quotes and prep briefs stay in this workspace. A manager may separately record a witnessed acceptance where enabled; this does not book the job, contact anyone, invoice, or move money.</p>
+    <p>Plan with an internal reference, not a customer name. Approved quotes can be exported explicitly by a manager; prep briefs stay private in this workspace. A manager may separately record a witnessed acceptance where enabled; this does not book the job, contact anyone, invoice, or move money.</p>
     {error&&<p role="alert">{error}</p>}
     {pending&&<div><p role="status">The result is unconfirmed. Retry the original action before starting another.</p>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original catering action</button></div>}
@@ -120,6 +121,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       </form>}
       {selected.quote&&<section aria-label="Approved catering quote">
         <h4>Approved catering quote</h4>
+        <FoodTruckCateringQuoteDocument key={JSON.stringify([selected.inquiry,selected.quote])} tenant={tenant} source={selected} disabled={disabled}/>
         {selected.costPlanAvailable&&<FoodTruckCateringCostPlan key={'cost-'+selected.quote.requestId} tenant={tenant} inquiry={selected.inquiry.id} quote={selected.quote.requestId}/>}
         {selected.depositPlanAvailable&&<FoodTruckCateringDepositPlan key={'deposit-'+selected.quote.requestId} tenant={tenant}
           inquiry={selected.inquiry.id} quote={selected.quote.requestId} subtotal={selected.quote.subtotalCents}/>}
