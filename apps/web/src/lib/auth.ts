@@ -3586,7 +3586,7 @@ export const foodRegisterApi = {
   reviewCateringDepositPlan:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDepositInput)=>
     foodRegisterFetch<FoodCateringDepositRevision>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')+'/'+encodeURIComponent(command),'PUT',input),
   cateringInquiries:(tenant:string,after?:string)=>foodRegisterFetch<{entries:(FoodCateringInquiry&{approved:boolean})[];nextCursor:string|null}>(tenant,'/catering'+registerParams(after)),
-  cateringInquiry:(tenant:string,id:string)=>foodRegisterFetch<FoodCateringCase>(tenant,cateringPath(id)),
+  cateringInquiry:(tenant:string,id:string,signal?:AbortSignal)=>foodRegisterFetch<FoodCateringCase>(tenant,cateringPath(id),'GET',undefined,signal),
   createCateringInquiry:(tenant:string,id:string,input:FoodCateringInquiryInput)=>foodRegisterFetch<FoodCateringInquiry>(tenant,cateringPath(id),'PUT',input),
   approveCateringQuote:(tenant:string,id:string,input:FoodCateringApproval)=>foodRegisterFetch<NonNullable<FoodCateringCase['quote']>>(tenant,cateringPath(id)+'/approval','PUT',input),
   pickupAllocations:(tenant:string,stop:string,station:string)=>
