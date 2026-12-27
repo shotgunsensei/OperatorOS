@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { ConstructionSubcontractorOrders } from './ConstructionSubcontractorOrders';
 import { EquipmentExpiryWorkbench } from './EquipmentExpiryWorkbench';
 import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
+import { ConstructionCallbackTriage } from './ConstructionCallbackTriage';
 import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
@@ -611,6 +612,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <p>{claims.filter(item => item.status !== 'resolved').length} open callbacks. Record a follow-up, then capture the fix without losing the job relationship.</p>
         <div style={grid}>
           {claims.map(item => <article key={item.id}>
+            {canManage&&<ConstructionCallbackTriage key={'triage:'+tenantId+':'+item.id+':'+item.version} tenantId={tenantId}
+              projectId={selected.id} claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             {canManage&&<ConstructionWarrantyEvidenceReview key={'evidence:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id}
               claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>

@@ -278,6 +278,7 @@ try {
       'e2e/church-blocker-work.spec.ts',
       'e2e/hoa-internal-maintenance.spec.ts',
       'e2e/permit-warranty-callback-resolution-exact-host.spec.ts',
+      'e2e/permit-callback-triage.spec.ts',
       'e2e/property-preventive-work-order.spec.ts',
       'e2e/property-preventive-maintenance.spec.ts',
       'e2e/property-bank-reference-preview.spec.ts',
