@@ -104,6 +104,7 @@ import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
 import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
+import {registerPropertyInternalMaintenance,assertNoActiveInternalMaintenance} from './property-internal-maintenance-routes.js';
 import { propertyContract,propertyReviewRequiresManager } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
 import {enforcePetRoomCapacity} from '../lib/industry/pet-room-capacity.js';
@@ -335,6 +336,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
+    if(slug==='hoa-property-management')registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);
     if (slug === 'pet-service-manager') {
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
@@ -874,6 +876,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }
           const conflict = () => new IndustryError(409, 'INDUSTRY_VERSION_CONFLICT', 'Someone changed this record. Reload before retrying.');
           if (current.version !== input.expectedVersion) throw conflict();
+          if(slug==='hoa-property-management'&&kind==='maintenance')await assertNoActiveInternalMaintenance(tx,tenantId,current.id,badState);
           if(slug==='hoa-property-management'&&propertyReviewRequiresManager(kind,current.status)&&!hasManagerAccess(request))
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can decide or revise maintenance acceptance.');
           if(slug==='hoa-property-management'&&kind==='maintenance'&&current.status==='accepted'&&input.title!==undefined&&input.title!==current.title)
