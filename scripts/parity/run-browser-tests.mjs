@@ -355,6 +355,7 @@ try {
       'e2e/food-catering-prep-lane.spec.ts',
       'e2e/church-free-event-attendance-correction.spec.ts',
       'e2e/permit-equipment-warranty-date-review-mobile.spec.ts',
+      'e2e/permit-equipment-expiry-workbench.spec.ts',
       'e2e/permit-inspection-corrections-mobile.spec.ts',
       'e2e/permit-punch-walkthrough-mobile.spec.ts',
       'e2e/property-issue-cure-desk.spec.ts',
