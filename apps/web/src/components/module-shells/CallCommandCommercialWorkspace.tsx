@@ -1,6 +1,6 @@
 'use client';
 
-import {isLiveInboundCall} from './callcommand-live-history';
+import {isLiveProviderCall} from './callcommand-live-history';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -154,7 +154,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     setProduct(value);
     const generalChannels = value.channels.filter(isGeneralProduct);
     const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
-    const generalCalls = value.calls.filter(item => isLiveInboundCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+    const generalCalls = value.calls.filter(item => isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
     setFlow(current => ({
       ...current,
       channelId: generalChannelIds.has(current.channelId) ? current.channelId : generalChannels[0]?.id || '',
@@ -176,13 +176,13 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   useEffect(() => {
     if (!selectedCallId || !product) { setCallDetail(null); setCallDetailLoading(false); return; }
     const generalChannelIds = new Set(product.channels.filter(isGeneralProduct).map(item => String(item.id)));
-    const selected = product.calls.find(item => String(item.id) === selectedCallId && isLiveInboundCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+    const selected = product.calls.find(item => String(item.id) === selectedCallId && isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
     if (!selected && selectedCallId!==recordId) { setCallDetail(null); setCallDetailLoading(false); return; }
     let active = true;
     setCallDetail(null);
     setCallDetailLoading(true);
     moduleShellApi.callcommand.productCall(selectedCallId)
-      .then(value => { if(active){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveInboundCall(result.call)&&generalChannelIds.has(String(result.call?.channelId??'')))setCallDetail(result);else setCallDetail(null);}})
+      .then(value => { if(active){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveProviderCall(result.call)&&generalChannelIds.has(String(result.call?.channelId??'')))setCallDetail(result);else setCallDetail(null);}})
       .catch(caught => { if (active) { setCallDetail(null); setError(errorMessage(caught, 'This call record could not be loaded.')); } })
       .finally(() => { if (active) setCallDetailLoading(false); });
     return () => { active = false; };
@@ -235,7 +235,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const generalProfiles = (product?.profiles ?? []).filter(isGeneralProduct);
   const generalFlows = (product?.flows ?? []).filter(isGeneralProduct);
   const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
-  const generalCalls = (product?.calls ?? []).filter(item => isLiveInboundCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+  const generalCalls = (product?.calls ?? []).filter(item => isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
   const generalCallIds = new Set(generalCalls.map(item => String(item.id)));
   const commercialProduct = product ? {
     ...product,
@@ -847,13 +847,13 @@ function ReadinessPanel({ readiness, goLiveReady, canAdmin, busy, onGoLive }: { 
 
 function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, calls, query, setQuery, selectedCallId, setSelectedCallId, detail, detailLoading, canWrite, busy }: { historyVerified:boolean;hasLiveCalls:boolean;recordId?:string;onRefresh:()=>void; calls: Row[]; query: string; setQuery: (value: string) => void; selectedCallId: string; setSelectedCallId: (value: string) => void; detail: Row | null; detailLoading: boolean; canWrite: boolean; busy: string }) {
   const call = detail?.call as Row | undefined;
-  const realCall = isLiveInboundCall(call);
+  const realCall = isLiveProviderCall(call);
   const callId = String(call?.id ?? '');
   const completed = String(call?.status ?? '').toLowerCase() === 'completed';
   const analyzed = Boolean(call?.analyzedAt);
   const handoffReady = Boolean(callId && completed && analyzed && canWrite && realCall);
   const handoffDisabledReason = !realCall
-    ? 'Complete and analyze a verified live inbound call to use these connected workflows.'
+    ? 'Complete and analyze a verified live call to use these connected workflows.'
     : !canWrite
       ? 'You need edit access to create follow-up records from this call.'
       : !completed
@@ -868,7 +868,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
   return (
     <div id="callcommand-calls" style={{ display: 'grid', gap: space.lg }}>
       <section style={panel}>
-        <Heading icon={<PhoneCall/>} title="Call history" subtitle="Review inbound calls recorded by your phone service and their actual outcomes."/>
+        <Heading icon={<PhoneCall/>} title="Call history" subtitle="Review inbound and outbound calls recorded by your phone service and their actual outcomes."/>
         <button type="button" style={{...quiet,minHeight:44}} disabled={!!busy} onClick={onRefresh}><RefreshCw size={15}/>Refresh call history</button>
         <Field label="Search calls">
           <input style={field} type="search" value={query} placeholder="Caller, status, or summary" onChange={event => setQuery(event.target.value)}/>
@@ -878,7 +878,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
             <button key={item.id} data-call-id={item.id} aria-pressed={selectedCallId === item.id} style={{ ...quiet, textAlign: 'left', background: selectedCallId === item.id ? 'rgba(16,185,129,.16)' : '#102630' }} onClick={() => setSelectedCallId(item.id)}>
               <span style={{ flex: 1 }}>
                 <strong>{item.subjectName ?? item.phoneMasked ?? 'Caller'}</strong>
-                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live inbound call · {friendlyCallStatus(item.status)}{item.summary ? ` · ${item.summary}` : ''}</small>
+                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live provider call · {friendlyCallStatus(item.status)}{item.summary ? ` · ${item.summary}` : ''}</small>
               </span>
               <Badge tone={item.status === 'completed' ? 'good' : 'neutral'}>{friendlyCallStatus(item.status)}</Badge>
             </button>
@@ -895,7 +895,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
             icon={<FileText/>}
             title={call.subjectName ?? call.phoneMasked ?? 'Call detail'}
             subtitle="Review what the caller needed, what happened during the conversation, and the follow-up work your team can start now."
-            action={<Badge tone="good">Live inbound call</Badge>}
+            action={<Badge tone="good">Live provider call</Badge>}
           />
           <p style={{ color: semantic.textMuted }}>{call.summary ?? 'No summary is available.'}</p>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 8, marginBottom: 14 }}>

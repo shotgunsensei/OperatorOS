@@ -680,10 +680,10 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
 export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
   app.get(`${base}/workspace`, { preHandler: reads }, async request => {
     const tenantId = tenant(request); const modId = await moduleId();
-    // Customer history must filter native provider-backed inbound records before
+    // Customer history must filter native provider-backed inbound and outbound records before
     // the bounded list, not hide simulations after they displace real calls.
     const liveHistory=(request.query as {history?:string})?.history==='live';
-    const liveCall=sql`provider='twilio' AND direction='inbound' AND NULLIF(btrim(provider_call_sid),'') IS NOT NULL`;
+    const liveCall=sql`provider='twilio' AND direction IN ('inbound','outbound') AND NULLIF(btrim(provider_call_sid),'') IS NOT NULL`;
     const callScope=liveHistory?sql`AND ${liveCall}`:sql``;
     const linkedScope=liveHistory?sql`AND (call_id IS NULL OR call_id IN (SELECT id FROM callcommand_calls WHERE tenant_id=${tenantId} AND ${liveCall}))`:sql``;
     const [channels, profiles, targets, flows, rules, calls, tickets, leads, tasks, sessions, actionRuns, activityRows, usage, telephony, providers, endpoints] = await Promise.all([
@@ -938,7 +938,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     try {
       const call = await loadCall(tenant(request), id(request));
       if((request.query as {history?:string})?.history==='live'&&
-        (call.provider!=='twilio'||call.direction!=='inbound'||typeof call.provider_call_sid!=='string'||!call.provider_call_sid.trim()))
+        (call.provider!=='twilio'||!['inbound','outbound'].includes(String(call.direction))||typeof call.provider_call_sid!=='string'||!call.provider_call_sid.trim()))
         return reply.code(404).send({error:'Live call not found.',code:'CALLCOMMAND_CALL_NOT_FOUND'});
       const [events,traces,actions,reports] = await Promise.all([
         db.execute(sql`SELECT * FROM callcommand_events WHERE tenant_id=${tenant(request)} AND call_id=${call.id} ORDER BY created_at,id`),
