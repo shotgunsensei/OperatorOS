@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import test from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import {db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems as items,tenantModules,tenantUserModuleAccess,tenantUsers} from '../src/schema.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+type Actor=Awaited<ReturnType<typeof createTestUser>>;
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations',work=base+'/blocker-work';
+test('Signed staff execution stays separate from independent manager native blocker resolution and held service',async()=>{
+ await ensureSchemaReady();process.env.SESSION_SECRET||='church-blocker-disposable-only';
+ const {signToken}=await import('../src/lib/auth.js'),{registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+ const app=(await import('fastify')).default(),actors:Actor[]=[];
+ const actor=async()=>{const u=await createTestUser();actors.push(u);return u;};let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
+ try{
+  const manager=await actor(),staff=await actor(),reviewer=await actor(),other=await actor(),foreign=await actor();
+  const tenant=manager.currentTenantId,mod=fixture=await createTestModule(slug);
+  await db.insert(tenantUsers).values([staff,reviewer,other].map(u=>({tenantId:tenant,userId:u.id,role:'member' as const})));
+  await db.insert(tenantModules).values([tenant,foreign.currentTenantId].map(tenantId=>({tenantId,moduleId:mod.id,source:'admin' as const,allowAllMembers:true,status:'enabled' as const})));
+  await db.insert(tenantUserModuleAccess).values([staff,reviewer,other].map(u=>({tenantId:tenant,userId:u.id,moduleId:mod.id,accessLevel:u===reviewer?'manager' as const:'user' as const})));
+  await app.register((await import('@fastify/cookie')).default);await registerIndustryOperationsRoutes(app);await app.ready();
+  const call=(user:Actor,method:'GET'|'POST'|'PATCH',url:string,payload?:object)=>app.inject({method,url,headers:{
+   authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+   'x-tenant-id':user===foreign?foreign.currentTenantId:tenant},...(payload?{payload}:{})});
+  const check=(r:{statusCode:number;body:string;json():any},s:number)=>{assert.equal(r.statusCode,s,r.body);return r.json();};
+  const create=async(kind:string,title:string,data:object)=>check(await call(manager,'POST',base,{kind,title,data}),201);
+  const service=await create('service','Synthetic Sunday',{date:'2027-12-05',time:'09:00',location:'Main',handoff:''});
+  const evidence={serviceId:service.id,owner:'AV',due:'2027-12-04',detail:'Verify fictional equipment setup',decision:''};
+  const blocker=await create('service_blocker','Fictional power check',evidence);
+  const source={serviceId:service.id,serviceVersion:service.version,blockerVersion:blocker.version};
+  const url=work+'/'+blocker.id,query=(p=source)=>'?'+new URLSearchParams(Object.entries(p).map(([k,v]):[string,string]=>[k,String(v)]));
+  const view=(u:Actor,p=source)=>call(u,'GET',url+query(p));
+  const lookup=async(u:Actor)=>check(await call(manager,'POST',work+'/owner-lookup',{email:u.email}),200);
+  const owner=await lookup(staff),assign={...source,action:'assign',requestId:randomUUID(),confirmed:true,ownerUserId:owner.id,ownerMembershipId:owner.membershipId};
+  check(await call(staff,'POST',url,assign),404);check(await call(foreign,'POST',url,assign),404);
+  check(await call(manager,'POST',url,{...assign,ownerMembershipId:randomUUID()}),404);
+  check(await call(manager,'POST',url,{...assign,blockerVersion:blocker.version+1}),404);
+  const race=await Promise.all([call(manager,'POST',url,assign),call(manager,'POST',url,{...assign,requestId:randomUUID()})]);
+  assert.deepEqual(race.map(r=>r.statusCode).sort(),[201,409]);
+  const assigned=race.find(r=>r.statusCode===201)!.json().receipt,taskId=assigned.taskId;
+  const win={...assign,requestId:assigned.requestId};
+  assert.deepEqual(check(await call(manager,'POST',url,win),200).receipt,assigned);
+  assert.deepEqual(check(await call(manager,'GET',url+'/receipt/'+assigned.requestId),200).receipt,assigned);
+  check(await call(other,'GET',url+'/receipt/'+assigned.requestId),404);
+  const mine=check(await view(staff),200);assert.equal(mine.task.id,taskId);assert.equal(mine.task.canWork,true);assert.equal(mine.task.canReview,false);
+  assert.equal(check(await view(other),200).task,null);check(await view(foreign),404);
+  const generic=(u:Actor,status:string)=>call(u,'PATCH',base+'/'+blocker.id,{status,expectedVersion:blocker.version,data:{...evidence,decision:'Bypass attempt'}});
+  const hold=()=>call(manager,'PATCH',base+'/'+service.id,{status:'completed',expectedVersion:service.version});
+  check(await generic(staff,'resolved'),409);check(await generic(manager,'resolved'),409);check(await generic(manager,'exception'),409);check(await hold(),409);
+  const command=(action:string,taskVersion:number,requestId=randomUUID())=>({...source,action,taskId,taskVersion,requestId,confirmed:true});
+  check(await call(other,'POST',url,command('acknowledge',1)),404);
+  check(await call(staff,'POST',url,command('submit',1)),409);
+  const ack=check(await call(staff,'POST',url,command('acknowledge',1)),201).receipt;
+  assert.equal(ack.taskVersion,2);
+  const submitCommand=command('submit',2),submitted=check(await call(staff,'POST',url,submitCommand),201).receipt;
+  assert.equal(submitted.taskStatus,'submitted');assert.equal(submitted.nativeBlockerVersion,blocker.version);
+  assert.deepEqual(check(await call(staff,'GET',url+'/receipt/'+submitted.requestId),200).receipt,submitted);
+  check(await hold(),409);check(await generic(staff,'resolved'),409);
+  check(await call(staff,'POST',url,command('resolve',3)),404);
+  check(await call(reviewer,'POST',url,command('resolve',2)),409);
+  const reviewed=check(await view(reviewer),200);assert.equal(reviewed.task.canReview,true);
+  const returned=check(await call(reviewer,'POST',url,command('return',3)),201).receipt;assert.equal(returned.taskStatus,'acknowledged');
+  check(await hold(),409);
+  const second=check(await call(staff,'POST',url,command('submit',4)),201).receipt;
+  const [storedBlocker]=await db.select().from(items).where(eq(items.id,blocker.id));
+  assert.equal(storedBlocker.status,'open');assert.equal(storedBlocker.version,blocker.version);assert.deepEqual(storedBlocker.data,evidence);
+  // Revoked actual module access fails before any read or write.
+  await db.update(tenantUserModuleAccess).set({accessLevel:'none'}).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,staff.id),eq(tenantUserModuleAccess.moduleId,mod.id)));
+  check(await view(staff),403);check(await call(reviewer,'POST',url,command('resolve',5)),404);
+  await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,staff.id),eq(tenantUserModuleAccess.moduleId,mod.id)));
+  const resolveCommand=command('resolve',5),resolved=check(await call(reviewer,'POST',url,resolveCommand),201).receipt;
+  assert.equal(resolved.taskStatus,'resolved');assert.equal(resolved.nativeBlockerVersion,blocker.version+1);
+  assert.deepEqual(check(await call(reviewer,'GET',url+'/receipt/'+resolved.requestId),200).receipt,resolved);
+  assert.deepEqual(check(await call(reviewer,'POST',url,resolveCommand),200).receipt,resolved);
+  const [native]=await db.select().from(items).where(eq(items.id,blocker.id));assert.equal(native.status,'resolved');assert.equal(native.version,blocker.version+1);
+  assert.deepEqual(native.data,{...evidence,decision:'Assigned staff reported operational work complete; independently reviewed by coordinator.'});
+  const events=await db.select().from(items).where(and(eq(items.tenantId,tenant),eq(items.itemType,'industry_v1:church_blocker_work_receipt')));
+  assert.deepEqual(events.map(r=>r.data.action).sort(),['assign','acknowledge','submit','return','submit','resolve'].sort());
+  assert.ok(events.some(r=>r.id===submitted.id));assert.ok(events.some(r=>r.id===second.id));
+  const genericRecords=check(await call(manager,'GET',base),200).records;
+  assert.equal(genericRecords.some((r:any)=>r.id===taskId||events.some(e=>e.id===r.id)),false);
+  check(await hold(),200);
+  // Second case: manager acting as staff can execute, but must not review self.
+  const next=await create('service','Next synthetic Sunday',{date:'2027-12-12',time:'09:00',location:'Main',handoff:''});
+  const b2=await create('service_blocker','Synthetic setup check',{...evidence,serviceId:next.id}),u2=work+'/'+b2.id;
+  const p2={serviceId:next.id,serviceVersion:next.version,blockerVersion:b2.version};
+  const verified=await lookup(reviewer);
+  const a2=check(await call(manager,'POST',u2,{...p2,action:'assign',requestId:randomUUID(),confirmed:true,ownerUserId:verified.id,ownerMembershipId:verified.membershipId}),201).receipt;
+  const c2=(action:string,taskVersion:number)=>({...p2,action,taskId:a2.taskId,taskVersion,requestId:randomUUID(),confirmed:true});
+  check(await call(reviewer,'POST',u2,c2('acknowledge',1)),201);
+  const submittedByReviewer=check(await call(reviewer,'POST',u2,c2('submit',2)),201).receipt;
+  check(await call(reviewer,'POST',u2,c2('resolve',3)),409);
+  await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,reviewer.id)));
+  check(await call(reviewer,'GET',u2+'/receipt/'+submittedByReviewer.requestId),404);
+  await db.insert(tenantUsers).values({tenantId:tenant,userId:reviewer.id,role:'member'});
+  check(await call(reviewer,'GET',u2+'/receipt/'+submittedByReviewer.requestId),404);
+  check(await call(manager,'POST',u2,c2('resolve',3)),404);
+  check(await call(manager,'POST',u2,c2('withdraw',3)),201);
+  const b2native=check(await call(manager,'PATCH',base+'/'+b2.id,{status:'exception',expectedVersion:b2.version,data:{...b2.data,decision:'Independent manager exception'}}),200);
+  assert.equal(b2native.status,'exception');
+ }finally{
+  await app.close();const ids=actors.map(a=>a.currentTenantId);
+  if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(items).where(inArray(items.tenantId,ids));
+   if(fixture){await db.delete(tenantUserModuleAccess).where(and(inArray(tenantUserModuleAccess.tenantId,ids),eq(tenantUserModuleAccess.moduleId,fixture.id)));await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,fixture.id)));}}
+  for(const a of actors.reverse())await cleanupUser(a.id);if(fixture)await cleanupModule(fixture.id);
+ }
+});

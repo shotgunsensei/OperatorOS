@@ -20,6 +20,7 @@ const command=z.discriminatedUnion('action',[
   base.extend({action:z.literal('plan'),reviewOn:day}).strict(),
   base.extend({action:z.literal('reviewed'),planId:id}).strict(),
 ]);
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenantId:string;projectId:string;editionId:string;actorId:string};
 type Row=typeof items.$inferSelect;
 type Input=z.infer<typeof command>;
@@ -49,9 +50,11 @@ function verifyRows(rows:Row[],bindings:z.infer<typeof binding>,scope:Scope){
   return {plan:plans[0],checked:checks[0]};
 }
 
+const lock=(tx:Tx,tenantId:string)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenantId+':'+slug},0))`);
 async function followup(s:Scope,body?:Input){
-  return db.transaction(async tx=>{
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+  return db.transaction(async tx=>{await lock(tx,s.tenantId);return followupInTransaction(tx,s,body);});
+}
+async function followupInTransaction(tx:Tx,s:Scope,body?:Input){
     const local=and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
     const [job]=await tx.select({id:items.id}).from(items).where(and(local,eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
     if(!job)return unseen();
@@ -111,6 +114,67 @@ async function followup(s:Scope,body?:Input){
       action:body.action==='plan'?'permit_equipment_expiry_followup_planned':'permit_equipment_expiry_followup_checked',
       metadata:{projectId:s.projectId,editionId:s.editionId}});
     return {status:201,body:{receipt:publicReceipt(saved),replayed:false}};
+}
+
+const workbenchPath='/v1/modules/permit-warranty/equipment-warranty-expiry-workbench';
+const cursorQuery=z.union([empty,z.object({afterDue:day,afterId:id}).strict()]);
+type Cursor={afterDue:string;afterId:string};
+type Candidate={editionId:string;projectId:string;jobTitle:string;assetTag:string;equipment:string;due:string};
+type WorkRow=Candidate&{state:'planned'|'unplanned';endsOn:string;editionSha256:string;sourceSha256:string};
+const workbenchValue=z.object({state:z.enum(['unplanned','planned']),editionSha256:sha,sourceSha256:sha,endsOn:day,
+  canPlan:z.boolean(),canComplete:z.boolean(),plan:z.object({reviewOn:day}).nullable()});
+/** Read only actionable current editions using the same exact current check as the per-asset action. */
+async function expiryWorkbench(tenantId:string,actorId:string,cursor?:Cursor){
+  return db.transaction(async tx=>{
+    await lock(tx,tenantId);
+    const today=new Date().toISOString().slice(0,10);
+    const through=new Date(Date.parse(today+'T00:00:00Z')+30*86400_000).toISOString().slice(0,10);
+    // Bound candidate heads and revalidate native edition, turnover and plan before exposing labels.
+    const {rows:candidates}=await tx.execute<Candidate>(sql`
+      WITH candidates AS (
+        SELECT e.id::text AS "editionId",j.id::text AS "projectId",j.title AS "jobTitle",
+          e.data->>'assetTag' AS "assetTag",e.data->>'equipment' AS equipment,
+          COALESCE(p.data->>'reviewOn',e.data->>'endsOn') AS due
+        FROM module_workflow_items e
+        JOIN module_workflow_items j ON j.id::text=e.data->>'projectId' AND j.tenant_id=e.tenant_id AND j.module_slug=e.module_slug
+          AND j.item_type='industry_v1:project' AND j.deleted_at IS NULL
+        LEFT JOIN LATERAL (
+          SELECT fp.id,fp.data,fp.created_by_user_id FROM module_workflow_items fp
+          WHERE fp.tenant_id=e.tenant_id AND fp.module_slug=e.module_slug AND fp.item_type=${type}
+            AND fp.deleted_at IS NULL AND fp.status='plan' AND fp.data->>'projectId'=j.id::text AND fp.data->>'editionId'=e.id::text
+          ORDER BY fp.id LIMIT 1
+        ) p ON true
+        WHERE e.tenant_id=${tenantId} AND e.module_slug=${slug} AND e.item_type=${constructionEquipmentWarrantyEditionType} AND e.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM module_workflow_items successor WHERE successor.tenant_id=e.tenant_id AND successor.module_slug=e.module_slug
+            AND successor.item_type=e.item_type AND successor.deleted_at IS NULL AND successor.data->>'projectId'=j.id::text AND successor.data->>'previousId'=e.id::text)
+          AND ((p.id IS NULL AND e.data->>'endsOn' BETWEEN ${today} AND ${through})
+            OR (p.created_by_user_id=${actorId} AND NOT EXISTS (
+              SELECT 1 FROM module_workflow_items reviewed WHERE reviewed.tenant_id=e.tenant_id AND reviewed.module_slug=e.module_slug
+                AND reviewed.item_type=${type} AND reviewed.deleted_at IS NULL AND reviewed.status='reviewed'
+                AND reviewed.data->>'editionId'=e.id::text AND reviewed.data->>'projectId'=j.id::text)))
+      )
+      SELECT * FROM candidates WHERE due ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        AND (${cursor?.afterDue??null}::text IS NULL OR (due,"editionId")>(${cursor?.afterDue??null}::text,${cursor?.afterId??null}::text))
+      ORDER BY due,"editionId" LIMIT 21`);
+    const scanned=candidates.slice(0,20),rows:WorkRow[]=[];
+    let withheld=0;
+    for(const candidate of scanned){
+      try{
+        const result=await followupInTransaction(tx,{tenantId,actorId,projectId:candidate.projectId,editionId:candidate.editionId});
+        const parsed=workbenchValue.safeParse(result.body);
+        if(result.status!==200||!parsed.success){withheld++;continue;}
+        const value=parsed.data;
+        if(!((value.state==='unplanned'&&value.canPlan&&candidate.due===value.endsOn)||
+            (value.state==='planned'&&value.canComplete&&candidate.due===value.plan?.reviewOn))){withheld++;continue;}
+        if(!day.safeParse(candidate.due).success||typeof candidate.assetTag!=='string'||typeof candidate.equipment!=='string'){withheld++;continue;}
+        rows.push({...candidate,state:value.state,endsOn:value.endsOn,editionSha256:value.editionSha256,sourceSha256:value.sourceSha256});
+      }catch(error){
+        if(error instanceof Refusal||error instanceof ConstructionCloseoutError){withheld++;continue;}
+        throw error;
+      }
+    }
+    const last=scanned.at(-1);
+    return {today,rows,withheld,next:candidates.length>20&&last?{due:last.due,id:last.editionId}:null};
   });
 }
 
@@ -126,6 +190,15 @@ export function registerConstructionEquipmentExpiryFollowupRoutes(app:FastifyIns
       if(e instanceof ConstructionCloseoutError)return e.code==='PROJECT_NOT_FOUND'?unseen():quiet(409,e.message);
       throw e;}
   };
+  app.get(workbenchPath,{preHandler:read},async(r,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    if(!manager(r)){const denied=unseen();return reply.code(denied.status).send(denied.body);}
+    const query=cursorQuery.safeParse(r.query);
+    if(!query.success){const denied=quiet(400,'Check the date-check page cursor.');return reply.code(denied.status).send(denied.body);}
+    const {tenantContext:{tenantId},user:{id:actorId}}=r as FastifyRequest&{tenantContext:{tenantId:string};user:{id:string}};
+    try{return reply.send(await expiryWorkbench(tenantId,actorId,'afterDue' in query.data?query.data as Cursor:undefined));}
+    catch{return reply.code(409).send({code:'PERMIT_WARRANTY_EXPIRY_WORKBENCH_UNAVAILABLE',error:'Current date checks could not be verified. Refresh or reopen individual job records.'});}
+  });
   app.get(path,{preHandler:read},async(r,reply)=>{reply.header('Cache-Control','private, no-store');
     const result=await handle(r);return reply.code(result.status).send(result.body);});
   app.post(path,{preHandler:write,bodyLimit:2048},async(r,reply)=>{reply.header('Cache-Control','private, no-store');

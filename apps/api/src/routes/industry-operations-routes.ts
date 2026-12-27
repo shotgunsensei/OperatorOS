@@ -50,6 +50,7 @@ import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
 import {registerChurchResourceTurnoverRoutes} from './church-resource-turnover-routes.js';
+import {registerChurchBlockerWorkRoutes} from './church-blocker-work-routes.js';
 import { registerChurchNewcomerFollowupRoutes } from './church-newcomer-followup-routes.js';
 import { enforceChurchNewcomerIntake } from '../lib/industry/church-newcomer-intake.js';
 import { archiveChurchConcludedService,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
@@ -81,6 +82,7 @@ import { registerConsignmentTagPrintBatch } from '../lib/industry/consignment-ta
 import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
+import {registerConsignmentIntakeFloorBatch} from '../lib/industry/consignment-intake-floor-batch.js';
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
@@ -95,7 +97,7 @@ import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
 import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
-import {registerPropertyInternalMaintenance,assertNoActiveInternalMaintenance} from './property-internal-maintenance-routes.js';
+import {registerPropertyInternalMaintenance,assertNoActiveInternalMaintenance,registerNativeVendorCloseout} from './property-internal-maintenance-routes.js';
 import { propertyContract,propertyReviewRequiresManager } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
 import {enforcePetRoomCapacity} from '../lib/industry/pet-room-capacity.js';
@@ -287,6 +289,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
+  registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCheckoutRecovery(app);
   registerConsignmentTagReprint(app,hasManagerAccess);
   registerConsignmentTagPrintBatch(app,hasManagerAccess);
@@ -316,13 +319,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchStaffingCloseoutRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app,hasManagerAccess);
   registerChurchResourceTurnoverRoutes(app,hasManagerAccess);
+  registerChurchBlockerWorkRoutes(app,hasManagerAccess);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
-    if(slug==='hoa-property-management')registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);
+    if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));

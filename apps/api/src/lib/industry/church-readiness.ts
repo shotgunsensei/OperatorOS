@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as items } from '../../schema.js';
 import type { ChurchState } from './church-scheduling-policy.js';
@@ -6,8 +6,10 @@ import type { ChurchState } from './church-scheduling-policy.js';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Input={
   tx:Tx;tenantId:string;slug:string;kind:string;next:ChurchState;current?:(ChurchState & {id:string});
-  canManage:boolean;badState:(message:string)=>Error;notFound:()=>Error;managerRequired:()=>Error;
+  scopedResolution?:true;canManage:boolean;badState:(message:string)=>Error;notFound:()=>Error;managerRequired:()=>Error;
 };
+export const blockerTaskKind='church_blocker_work';
+export const activeBlockerTaskStatuses=['assigned','acknowledged','submitted'];
 const scope=(tenantId:string,kind:string)=>[
   eq(items.tenantId,tenantId),eq(items.moduleSlug,'church-ops'),
   eq(items.itemType,'industry_v1:'+kind),isNull(items.deletedAt),
@@ -27,6 +29,11 @@ export async function enforceChurchReadiness(input:Input) {
   }
   if(kind!=='service_blocker'&&kind!=='service_after_action')return;
   if(kind==='service_blocker'&&next.status==='exception'&&!canManage)throw managerRequired();
+  if(kind==='service_blocker'&&current&&!input.scopedResolution){
+    const open=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,blockerTaskKind),
+      inArray(items.status,activeBlockerTaskStatuses),sql`(${items.data}->>'blockerId')=${current.id}`)).limit(1);
+    if(open.length)throw badState('An exact assigned readiness task is active. Review or withdraw that task before changing the blocker.');
+  }
   const [parent]=await tx.select({status:items.status}).from(items).where(and(
     ...scope(tenantId,'service'),eq(items.id,String(next.data.serviceId)),
   )).limit(1);

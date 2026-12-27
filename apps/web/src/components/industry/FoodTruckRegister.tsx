@@ -623,6 +623,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [cashTip,setCashTip]=useState('');
   const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(null);
   const [recovery,setRecovery]=useState<Recovery>(()=>loadCash(tenant,drawer.id));
+  const [retryCashReference,setRetryCashReference]=useState<string|null>(null);
   const [voidRecovery,setVoidRecovery]=useState<VoidRecovery>(()=>loadVoidRecovery(tenant,stationId,drawer.id));
   const voidBlocked=!!voidRecovery.marker||voidRecovery.unreadable;
   const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
@@ -867,7 +868,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     }
     setCashValue('');
   }
-  async function recover(pending:PendingCash) {
+  async function postOriginalCash(pending:PendingCash,initial:boolean) {
     const cannotVerify='Could not verify this exact cash result. Do not take the cash again.';
     if(getActiveTenantId()!==tenant)throw new Error(cannotVerify);
     let result:Awaited<ReturnType<typeof api.cash>>;
@@ -878,19 +879,37 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       // These explicit app refusals occur only after checking for a committed
       // replay, so this reference cannot have posted any cash. Transport or
       // receipt-read failures still retain the stored original command.
-      if(refusal==='REGISTER_VERSION_CONFLICT'||refusal==='REGISTER_DISCOUNT_REQUIRES_FULL_TENDER'){
+      if(initial&&(refusal==='REGISTER_VERSION_CONFLICT'||refusal==='REGISTER_DISCOUNT_REQUIRES_FULL_TENDER')){
         sessionStorage.removeItem(cashStorage(tenant,drawer.id));
         setRecovery({command:null,unreadable:false});setCashValue('');
         if(refusal==='REGISTER_VERSION_CONFLICT')await refreshHeldOrder(pending.orderId);
       }
       throw error;
     }
-    if(getActiveTenantId()!==tenant||!exactCashResult(result,pending,drawer.id))throw new Error(cannotVerify);
+    await acceptCashResult(result,pending,!initial,false);
+  }
+  async function acceptCashResult(result:FoodRegisterCashResult,pending:PendingCash,readback:boolean,checked=true){
+    const cannotVerify='Could not verify this exact cash result. Do not take the cash again.';
+    const samePending=()=>{
+      const stored=loadCash(tenant,drawer.id);
+      return getActiveTenantId()===tenant&&!stored.unreadable&&JSON.stringify(stored.command)===JSON.stringify(pending);
+    };
+    if(!samePending()||!exactCashResult(result,pending,drawer.id))throw new Error(cannotVerify);
     if(result.receiptId) {
       const saved=await api.receipt(tenant,drawer.id,result.receiptId);
-      if(getActiveTenantId()!==tenant||!exactCashReceipt(saved,result,pending,stationId,drawer.id))throw new Error(cannotVerify);
+      if(!samePending()||!exactCashReceipt(saved,result,pending,stationId,drawer.id))throw new Error(cannotVerify);
       setReceipt(saved);
       setTicket(null);setOrders(value=>value.filter(o=>o.id!==pending.orderId));
+    } else if(readback) {
+      // The original installment is immutable; never open the next tender from
+      // its old amount if the ticket changed meanwhile.
+      const current=await api.order(tenant,drawer.id,pending.orderId);
+      if(!samePending()||current.id!==pending.orderId||current.drawerId!==drawer.id||current.stationId!==stationId||
+         current.voidedAt||current.version!==result.version||current.remainingCents!==result.remainingCents||
+         (pending.totalCents!==undefined&&current.quote.totalCents!==pending.totalCents))
+        throw Error('Original installment is recorded, but the ticket no longer matches. Keep this reference and ask a manager to review; do not take cash again.');
+      setOrders(value=>value.map(order=>order.id===current.id?current:order));
+      setTicket(current);
     } else {
       const current=(order:FoodRegisterOrder)=>order.id===pending.orderId&&order.version<=result.version
         ?{...order,version:result.version,remainingCents:result.remainingCents}:order;
@@ -902,7 +921,32 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     }
     setChange(result.changeCents);setCashValue('');
     sessionStorage.removeItem(cashStorage(tenant,drawer.id));
-    setRecovery({command:null,unreadable:false});
+    setRecovery({command:null,unreadable:false});setRetryCashReference(null);
+    if(readback)setNotice(checked?'Original cash result verified. No additional cash was posted by the check.':'Original cash posting confirmed.');
+  }
+  async function checkOriginalCash(pending:PendingCash,retry=false){
+    const cannotVerify='Could not verify this exact cash result. Do not take the cash again.';
+    setRetryCashReference(null);setNotice('');
+    const stored=loadCash(tenant,drawer.id);
+    if(getActiveTenantId()!==tenant||stored.unreadable||JSON.stringify(stored.command)!==JSON.stringify(pending))
+      throw Error(cannotVerify);
+    const found=await api.cashReadback(tenant,drawer.id,pending.orderId,pending.command.operationId);
+    const after=loadCash(tenant,drawer.id);
+    if(getActiveTenantId()!==tenant||after.unreadable||JSON.stringify(after.command)!==JSON.stringify(pending)||
+       !found||found.stationId!==stationId||found.drawerId!==drawer.id||found.orderId!==pending.orderId||
+       found.operationId!==pending.command.operationId)throw Error(cannotVerify);
+    if(found.state==='recorded'){await acceptCashResult(found.result,pending,true);return;}
+    if(found.state!=='absent'||found.drawerOpen!==true||found.voided!==false||
+       found.version!==pending.command.expectedVersion||!cashInteger(found.remainingCents)||found.remainingCents<1||
+       pending.balanceCents===undefined||found.remainingCents!==pending.balanceCents||
+       typeof found.discounted!=='boolean'||found.discounted&&pending.command.receivedCents<found.remainingCents)
+      throw Error('Original cash is not confirmed and the ticket basis changed. Keep this reference and ask a manager to review; do not take cash again.');
+    if(retry){
+      await postOriginalCash(pending,false);
+      return;
+    }
+    setRetryCashReference(pending.command.operationId);
+    setNotice('No matching posting is recorded at this check. Only retry the saved amount if you already received this exact cash. Do not take it again.');
   }
   async function record(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -918,8 +962,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       // Store only the cash command, not credentials, notes or receipt data.
       // Never send a new charge if a refresh would lose its retry reference.
       sessionStorage.setItem(cashStorage(tenant,drawer.id),JSON.stringify(pending));
-      setRecovery({command:pending,unreadable:false});
-      await recover(pending);
+      const saved=loadCash(tenant,drawer.id);
+      if(saved.unreadable||JSON.stringify(saved.command)!==JSON.stringify(pending))throw Error('Could not preserve the original cash command. No cash posting was sent.');
+      setRecovery({command:pending,unreadable:false});setRetryCashReference(null);
+      await postOriginalCash(pending,true);
     });
   }
   async function move(e:FormEvent<HTMLFormElement>) {
@@ -1116,7 +1162,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     {recovery.unreadable&&<p role="alert">This tab cannot verify its last cash command. Do not take another payment; check this drawer’s original receipts.</p>}
     {recovery.command&&<div>
       <p role="status">Cash result unconfirmed. Do not take the cash again.</p>
-      <button style={primary} disabled={busy} onClick={()=>void run(()=>recover(recovery.command!))}>Recover cash result</button>
+      <button type="button" style={primary} disabled={busy} onClick={()=>void run(()=>checkOriginalCash(recovery.command!))}>Check original cash result</button>
+      {retryCashReference===recovery.command.command.operationId&&<button type="button" style={button} disabled={busy}
+        onClick={()=>void run(()=>checkOriginalCash(recovery.command!,true))}>Retry original cash posting {usd(recovery.command.command.receivedCents)}</button>}
     </div>}
     {voidRecovery.unreadable&&<p role="alert">This tab cannot verify its original void command. Ask a manager to review this drawer before taking cash or closing.</p>}
     {voidRecovery.marker&&<section aria-label="Original unpaid void recovery" style={section}>
