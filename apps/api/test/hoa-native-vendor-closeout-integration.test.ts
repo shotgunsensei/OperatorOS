@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import test from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import {databasePool,db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems as items,tenantModules,tenantUserModuleAccess,tenantUsers} from '../src/schema.js';
+import {applyPropertyVendorWorkSchema} from '../src/lib/industry/property-vendor-work.js';
+import {applyPropertyCasesSchema} from '../src/lib/industry/property-cases-db.js';
+import {applyPropertyPreventiveSchema} from '../src/lib/industry/property-preventive.js';
+import {applyPropertyPreventiveExceptionsSchema} from '../src/lib/industry/property-preventive-exceptions.js';
+import {applyPropertyPreventiveWorkOrderSchema} from '../src/lib/industry/property-preventive-work-order.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+type Actor=Awaited<ReturnType<typeof createTestUser>>;
+const slug='hoa-property-management',root='/v1/modules/'+slug,base=root+'/industry-operations',internal=base+'/internal-maintenance';
+test('Signed manager links exact accepted vendor evidence and independent native closeout on DB134',async()=>{
+ await ensureSchemaReady();
+ await applyPropertyCasesSchema(databasePool);await applyPropertyVendorWorkSchema(databasePool);await applyPropertyPreventiveSchema(databasePool);
+ await applyPropertyPreventiveExceptionsSchema(databasePool);await applyPropertyPreventiveWorkOrderSchema(databasePool);
+ process.env.SESSION_SECRET||='hoa-internal-staff-disposable-only';
+ const {signToken}=await import('../src/lib/auth.js'),{registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+ const {registerPropertyVendorWorkRoutes}=await import('../src/routes/property-vendor-work-routes.js');
+ const {registerPropertyCaseRoutes}=await import('../src/routes/property-case-routes.js'),{registerPropertyPreventiveRoutes}=await import('../src/routes/property-preventive-routes.js');
+ const {mountPropertyPreventiveWorkOrderIfEnabled}=await import('../src/routes/property-preventive-work-order-routes.js');
+ const app=(await import('fastify')).default(),actors:Actor[]=[];
+ const actor=async()=>{const u=await createTestUser();actors.push(u);return u;};let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
+ try{
+  const manager=await actor(),staff=await actor(),reviewer=await actor(),other=await actor(),portal=await actor(),foreign=await actor();
+  const tenant=manager.currentTenantId,mod=fixture=await createTestModule(slug);
+  await db.insert(tenantUsers).values([staff,reviewer,other,portal].map(u=>({tenantId:tenant,userId:u.id,role:'member' as const})));
+  await db.insert(tenantModules).values([tenant,foreign.currentTenantId].map(tenantId=>({tenantId,moduleId:mod.id,source:'admin' as const,allowAllMembers:true,status:'enabled' as const})));
+  await db.insert(tenantUserModuleAccess).values([staff,reviewer,other,portal].map(u=>({tenantId:tenant,userId:u.id,moduleId:mod.id,accessLevel:u===reviewer?'manager' as const:'user' as const})));
+  await app.register((await import('@fastify/cookie')).default);registerPropertyCaseRoutes(app);registerPropertyVendorWorkRoutes(app);registerPropertyPreventiveRoutes(app);
+  await registerIndustryOperationsRoutes(app);
+  assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED:'1'}),'registered');
+  await app.ready();
+  const call=(user:Actor,method:'GET'|'POST'|'PATCH'|'PUT',url:string,payload?:object)=>app.inject({method,url,headers:{
+   authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+   'x-tenant-id':user===foreign?foreign.currentTenantId:tenant},...(payload?{payload}:{})});
+  const check=(r:{statusCode:number;body:string;json():any},s:number)=>{assert.equal(r.statusCode,s,r.body);return r.json();};
+  const create=async(kind:string,title:string,data:object)=>check(await call(manager,'POST',base,{kind,title,data}),201);
+  const patch=(user:Actor,row:any,status:string,data?:object)=>call(user,'PATCH',base+'/'+row.id,{status,expectedVersion:row.version,...(data?{data}:{})});
+  const unit=await create('unit','Synthetic unit',{propertyName:'Synthetic association',unitCode:'UNIT-01'});
+  check(await call(manager,'PUT',root+'/private-cases/portal-only/'+portal.id,{}),200);
+  check(await call(manager,'POST',internal+'/owner-lookup',{email:portal.email}),404);
+  check(await call(portal,'POST',internal+'/owner-lookup',{email:staff.email}),403);
+  const today=new Date().toISOString().slice(0,10),vendor=root+'/vendor-work',closeout=base+'/native-vendor-closeout';
+  const unit2=await create('unit','Different unit',{propertyName:'Synthetic association',unitCode:'UNIT-02'});
+  const createJob=async(u:any)=>{
+   const j=vendor+'/'+randomUUID();check(await call(manager,'PUT',j,{unitId:u.id,vendorId:portal.id,instructions:'Synthetic vendor latch repair only.'}),201);
+   check(await call(portal,'PUT',j+'/proof',{proof:'Synthetic latch repaired and tested.'}),200);
+   return {url:j,proof:check(await call(manager,'PUT',j+'/accept',{}),200)};
+  };
+  const schedule=async(title:string)=>{
+   let w=await create('maintenance',title,{unitId:unit.id,category:'common_area',priority:'standard',description:'Synthetic fictional vendor work',
+    dueDate:today,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});
+   w=check(await patch(manager,w,'assigned',{assignee:'Existing vendor'}),200);
+   return check(await patch(manager,w,'scheduled',{scheduledDate:today}),200);
+  };
+  const source=(w:any)=>({unitId:unit.id,unitVersion:unit.version,workVersion:w.version});
+  const path=(w:any)=>closeout+'/'+w.id;
+  const load=(a:Actor,w:any,jobId?:string)=>call(a,'GET',path(w)+'?'+new URLSearchParams({...Object.fromEntries(Object.entries(source(w)).map(([k,v])=>[k,String(v)])),...(jobId?{jobId}:{})}));
+  const job1=await createJob(unit),job2=await createJob(unit2);
+  let w=await schedule('Synthetic vendor order');
+  const ev=check(await load(manager,w,job1.proof.id),200).evidence;
+  assert.equal(ev.proofDigest,job1.proof.proofDigest);check(await load(manager,w,job2.proof.id),404);
+  check(await load(portal,w,job1.proof.id),403);check(await load(other,w,job1.proof.id),404);check(await load(foreign,w,job1.proof.id),404);
+  const cmd={...source(w),requestId:randomUUID(),confirmed:true,action:'link',jobId:ev.jobId,proofDigest:ev.proofDigest,acceptedAt:ev.acceptedAt,resolution:'Exact synthetic vendor repair performed.'};
+  check(await call(manager,'POST',path(w),{...cmd,proofDigest:'a'.repeat(64)}),409);
+  check(await call(manager,'POST',path(w),{...cmd,workVersion:w.version+1}),404);
+  const r=check(await call(manager,'POST',path(w),cmd),201).receipt;
+  assert.deepEqual(check(await call(manager,'GET',path(w)+'/receipt/'+cmd.requestId),200).receipt,r);
+  assert.deepEqual(check(await call(manager,'POST',path(w),cmd),200).receipt,r);
+  assert.equal(JSON.stringify(r).includes(cmd.resolution),false);
+  const current=async(w:any)=>(check(await call(manager,'GET',base),200).records as any[]).find(x=>x.id===w.id);
+  w=await current(w);assert.equal(w.status,'awaiting_acceptance');
+  const review={...source(w),action:'accept',requestId:randomUUID(),confirmed:true,linkId:r.linkId,linkVersion:r.linkVersion};
+  check(await patch(manager,w,'accepted',{reviewNote:'Generic bypass'}),409);
+  check(await call(manager,'POST',path(w),review),409);
+  assert.equal(check(await load(reviewer,w),200).link.canAccept,true);
+  const accept=check(await call(reviewer,'POST',path(w),review),201).receipt;
+  assert.deepEqual(check(await call(reviewer,'GET',path(w)+'/receipt/'+review.requestId),200).receipt,accept);
+  w=await current(w);assert.equal(w.status,'accepted');assert.equal(w.data.resolution,cmd.resolution);
+  const original=check(await load(manager,w),200);assert.equal(original.link.status,'accepted');assert.equal(original.link.jobId,ev.jobId);assert.equal(original.link.acceptance.receiptId,accept.id);
+  const duplicate=await schedule('Synthetic duplicate concern');
+  check(await call(manager,'POST',path(duplicate),{...cmd,...source(duplicate),requestId:randomUUID()}),409);
+  const job3=await createJob(unit);let pending=await schedule('Synthetic revocation work');
+  const e=check(await load(manager,pending,job3.proof.id),200).evidence;
+  const linked=check(await call(manager,'POST',path(pending),{...cmd,...source(pending),requestId:randomUUID(),jobId:e.jobId,proofDigest:e.proofDigest,acceptedAt:e.acceptedAt}),201).receipt;
+  pending=await current(pending);
+  check(await call(manager,'PUT',job3.url+'/revoke',{}),200);
+  assert.equal(check(await load(reviewer,pending),200).link.canAccept,false);
+  const decision={...source(pending),action:'accept',requestId:randomUUID(),confirmed:true,linkId:linked.linkId,linkVersion:linked.linkVersion};
+  check(await call(reviewer,'POST',path(pending),decision),404);
+  check(await call(manager,'POST',path(pending),{...decision,action:'withdraw',requestId:randomUUID()}),201);
+  pending=await current(pending);assert.equal(pending.status,'scheduled');assert.equal(pending.data.resolution,null);
+  check(await patch(manager,pending,'scheduled',{assignee:'New internal team'}),200);
+  assert.equal((await databasePool.query('SELECT count(*)::int AS n FROM hoa_vendor_work WHERE tenant_id=$1',[tenant])).rows[0].n,3);
+  const job4=await createJob(unit);let bound=await schedule('Synthetic internal binding exclusion');
+  const owner=check(await call(manager,'POST',internal+'/owner-lookup',{email:staff.email}),200);
+  check(await call(manager,'POST',internal+'/'+bound.id,{...source(bound),action:'bind',requestId:randomUUID(),confirmed:true,ownerUserId:owner.id,ownerMembershipId:owner.membershipId,internalStaffOnlyConfirmed:true}),201);
+  bound=await current(bound);
+  const e4=check(await load(manager,bound,job4.proof.id),200).evidence;
+  check(await call(manager,'POST',path(bound),{...cmd,...source(bound),requestId:randomUUID(),jobId:e4.jobId,proofDigest:e4.proofDigest,acceptedAt:e4.acceptedAt}),409);
+  let contested=await schedule('Synthetic contested vendor closeout');
+  const li=check(await call(manager,'POST',path(contested),{...cmd,...source(contested),requestId:randomUUID(),jobId:e4.jobId,proofDigest:e4.proofDigest,acceptedAt:e4.acceptedAt}),201).receipt;
+  contested=await current(contested);
+  const contest={...source(contested),linkId:li.linkId,linkVersion:li.linkVersion,confirmed:true,requestId:randomUUID()};
+  const race=await Promise.all([call(reviewer,'POST',path(contested),{...contest,action:'accept'}),call(manager,'POST',path(contested),{...contest,action:'withdraw',requestId:randomUUID()})]);
+  assert.equal(race.filter(r=>r.statusCode===201).length,1);assert.ok(race.some(r=>[404,409].includes(r.statusCode)));
+  const events=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,w.id),eq(activityFeed.action,slug+'_industry_updated')));
+  assert.equal(events.find(e=>e.metadata?.version===w.version)?.userId,reviewer.id);
+  await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,reviewer.id)));
+  await db.insert(tenantUsers).values({tenantId:tenant,userId:reviewer.id,role:'member'});
+  check(await call(reviewer,'GET',path(w)+'/receipt/'+review.requestId),404);
+ }finally{
+  await app.close();const ids=actors.map(a=>a.currentTenantId);
+  if(ids.length){
+   for(const table of ['hoa_vendor_work','hoa_preventive_work_order_receipts','hoa_preventive_plans','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals'])await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[ids]);
+   await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(items).where(inArray(items.tenantId,ids));
+   if(fixture){await db.delete(tenantUserModuleAccess).where(and(inArray(tenantUserModuleAccess.tenantId,ids),eq(tenantUserModuleAccess.moduleId,fixture.id)));await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,fixture.id)));}}
+  for(const a of actors.reverse())await cleanupUser(a.id);if(fixture)await cleanupModule(fixture.id);
+ }
+});

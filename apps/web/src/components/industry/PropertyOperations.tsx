@@ -1,6 +1,7 @@
 'use client';
 
 import PropertyInternalMaintenance from './PropertyInternalMaintenance';
+import PropertyNativeVendorCloseout from './PropertyNativeVendorCloseout';
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
@@ -211,6 +212,8 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
           {canWrite&&['scheduled','awaiting_acceptance'].includes(record.status)&&activeUnits.filter(unit=>unit.id===record.data.unitId).map(unit=>
             <PropertyInternalMaintenance key={record.id+':'+record.version+':'+unit.version} unit={unit} work={record} canManage={ops.canManage} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}
 
+          {canWrite&&ops.canManage&&['scheduled','awaiting_acceptance'].includes(record.status)&&activeUnits.filter(unit=>unit.id===record.data.unitId).map(unit=><PropertyNativeVendorCloseout key={'vendor:'+record.id+':'+record.version+':'+unit.version} unit={unit} work={record} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}
+
           {canWrite&&record.status==='reported'&&<form style={field} key={record.id+'-assignment'} onSubmit={e=>void submit(e,form=>patch(record,'assigned',{assignee:value(form,'assignee')}))}>
             <label style={field}>Responsible staff member or vendor<input required name="assignee" maxLength={120}/></label>
             <button disabled={!canEdit} style={buttonStyles.primary}>Assign work order</button>
@@ -331,7 +334,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     </div>}
     {!ops.loading&&!ops.error&&mode==='Accepted history'&&<section style={panel} aria-label="Accepted maintenance history"><h2 style={{margin:0}}>Accepted work</h2>
       {!history.length&&<p>No work orders have been accepted.</p>}
-      {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span>{preventiveOrigin(r)}{canWrite&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyInternalMaintenance key={r.id+':'+r.version+':'+unit.version} unit={unit} work={r} canManage={ops.canManage} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}</article>)}
+      {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span>{preventiveOrigin(r)}{canWrite&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyInternalMaintenance key={r.id+':'+r.version+':'+unit.version} unit={unit} work={r} canManage={ops.canManage} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}{canWrite&&ops.canManage&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyNativeVendorCloseout key={'vendor:'+r.id+':'+r.version+':'+unit.version} unit={unit} work={r} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}</article>)}
     </section>}
   </section>;
 }
