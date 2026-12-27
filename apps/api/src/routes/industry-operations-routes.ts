@@ -50,6 +50,7 @@ import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
 import {registerChurchResourceTurnoverRoutes} from './church-resource-turnover-routes.js';
+import {registerChurchBlockerWorkRoutes} from './church-blocker-work-routes.js';
 import { registerChurchNewcomerFollowupRoutes } from './church-newcomer-followup-routes.js';
 import { enforceChurchNewcomerIntake } from '../lib/industry/church-newcomer-intake.js';
 import { archiveChurchConcludedService,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
@@ -316,6 +317,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchStaffingCloseoutRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app,hasManagerAccess);
   registerChurchResourceTurnoverRoutes(app,hasManagerAccess);
+  registerChurchBlockerWorkRoutes(app,hasManagerAccess);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
