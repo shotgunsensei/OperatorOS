@@ -1,0 +1,77 @@
+import {sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../../db.js';
+import {registerMenuDefinition} from './food-register-menu.js';
+import {authorizeFoodStockManager,recipeKey,RegisterStockError} from './food-register-stock.js';
+import {fixedRequirements} from './food-register-sale-usage.js';
+
+const max=999_999_999;
+export const prepPlanInput=z.object({lines:z.array(z.object({itemId:recipeKey,variantId:recipeKey,quantity:z.number().int().min(1).max(500)}).strict())
+  .min(1).max(12).refine(rows=>new Set(rows.map(x=>JSON.stringify([x.itemId,x.variantId]))).size===rows.length)}).strict();
+export type PrepPlanInput=z.infer<typeof prepPlanInput>;
+type Scope={tenant:string;station:string;actor:string};
+type Unit='g'|'mL'|'each';
+type PlannedLine=PrepPlanInput['lines'][number]&{name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;
+  status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'};
+type Ingredient={ingredientId:string;name:string;unit:Unit;required:number;onHand:number|null;revision:number|null;shortage:number|null};
+
+/** Internal point-in-time worksheet. Never records an order, stock movement, cap or reservation. */
+export async function readFoodPrepPlan(s:Scope,menuId:string,input:PrepPlanInput){
+  return db.transaction(async tx=>{
+    // The active menu, recipe revisions, and balances must all be from one
+    // read-consistent snapshot. No locks, writes or inventory reservation.
+    await authorizeFoodStockManager(tx,s,false);
+    const menu=(await tx.execute<{id:string;definition:unknown;observedAt:Date|string}>(sql`
+      SELECT id,definition,transaction_timestamp() AS "observedAt" FROM food_register_menus
+      WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND effective_at<=transaction_timestamp()
+      ORDER BY effective_at DESC LIMIT 1`)).rows[0];
+    if(menu?.id!==menuId)throw new RegisterStockError('REGISTER_RECIPE_MENU_CHANGED');
+    const parsed=registerMenuDefinition.safeParse(menu.definition);
+    if(!parsed.success)throw new RegisterStockError('REGISTER_RECIPE_MENU_CHANGED');
+    const lines:PlannedLine[]=[];
+    const requirements=new Map<string,{unit:Unit;quantity:bigint}>();
+    // Bound maximum selected variants x exact native recipe component limit.
+    const selected=await tx.execute<{itemId:string;variantId:string;recipeId:string|null;revision:number|null;components:unknown}>(sql`
+      SELECT x."itemId",x."variantId",r.id AS "recipeId",r.revision,
+        (SELECT COALESCE(jsonb_agg(jsonb_build_object('ingredientId',c.ingredient_id,'unit',c.ingredient_unit,'quantity',c.quantity)
+          ORDER BY c.ingredient_id),'[]'::jsonb) FROM food_register_recipe_ingredients c
+          WHERE c.tenant_id=${s.tenant} AND c.station_id=${s.station} AND c.recipe_id=r.id) AS components
+      FROM jsonb_to_recordset(${JSON.stringify(input.lines)}::jsonb) AS x("itemId" text,"variantId" text,quantity integer)
+      LEFT JOIN LATERAL(SELECT id,revision FROM food_register_recipes WHERE tenant_id=${s.tenant} AND station_id=${s.station}
+        AND menu_id=${menuId} AND item_id=x."itemId" AND variant_id=x."variantId" ORDER BY revision DESC LIMIT 1) r ON true`);
+    for(const choice of input.lines){
+      const item=parsed.data.items.find(i=>i.id===choice.itemId),variant=item?.variants.find(v=>v.id===choice.variantId);
+      if(!item||!variant)throw new RegisterStockError('REGISTER_STOCK_NOT_FOUND');
+      const basis=selected.rows.find(row=>row.itemId===choice.itemId&&row.variantId===choice.variantId);
+      const components=fixedRequirements.safeParse(basis?.components);
+      const line:PlannedLine={...choice,name:item.name,variantName:variant.name,recipeId:basis?.recipeId??null,recipeRevision:basis?.revision??null,status:'covered'};
+      if(item.modifierGroups.length)line.status='unsupported_modifiers';
+      else if(!basis?.recipeId||!Number.isSafeInteger(basis.revision)||!components.success||components.data.length<1||components.data.length>25)line.status='missing_recipe';
+      else for(const component of components.data){
+        const prior=requirements.get(component.ingredientId),quantity=(prior?.quantity??0n)+BigInt(component.quantity)*BigInt(choice.quantity);
+        if(prior&&prior.unit!==component.unit||quantity>BigInt(max)){line.status='quantity_limit';break;}
+        requirements.set(component.ingredientId,{unit:component.unit,quantity});
+      }
+      lines.push(line);
+    }
+    const common={stationId:s.station,menuId,observedAt:new Date(menu.observedAt).toISOString(),lines};
+    // Incomplete recipe coverage must never present partial totals as the full batch.
+    if(lines.some(line=>line.status!=='covered'))return {...common,status:'coverage_unknown' as const,ingredients:[] as Ingredient[]};
+    const current=await tx.execute<{id:string;name:string;unit:Unit;onHand:number|null;revision:number}>(sql`
+      SELECT id,name,unit,on_hand AS "onHand",revision FROM food_register_ingredients
+      WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND id IN (${sql.join([...requirements.keys()].map(id=>sql`${id}::uuid`),sql`,`)})`);
+    const ingredients:Ingredient[]=[];
+    for(const [ingredientId,needed] of requirements){
+      const row=current.rows.find(r=>r.id===ingredientId);
+      // Changed/missing ingredient unit cannot produce an apparently valid shortage.
+      if(!row||row.unit!==needed.unit||!Number.isSafeInteger(row.revision)||row.revision<0||
+         row.onHand!==null&&(!Number.isSafeInteger(row.onHand)||row.onHand<0||row.onHand>max))
+        return {...common,status:'coverage_unknown' as const,ingredients:[] as Ingredient[]};
+      const required=Number(needed.quantity);
+      ingredients.push({ingredientId,name:row.name,unit:row.unit,required,onHand:row.onHand,revision:row.revision,
+        shortage:row.onHand===null?null:Math.max(0,required-row.onHand)});
+    }
+    return {...common,status:ingredients.some(i=>i.onHand===null)?'balance_unknown' as const:'recorded_balances' as const,
+      ingredients:ingredients.sort((a,b)=>a.name.localeCompare(b.name)||a.ingredientId.localeCompare(b.ingredientId))};
+  },{isolationLevel:'repeatable read',accessMode:'read only'});
+}
