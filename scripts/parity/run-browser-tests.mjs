@@ -369,6 +369,7 @@ try {
       'e2e/pet-booking-exact-receipt.spec.ts',
       'e2e/pet-new-visit-closure.spec.ts',
       'e2e/scriptops-reviewed-catalog-component.spec.ts',
+      'e2e/scriptops-runbook-receipt.spec.ts',
       'e2e/pet-visit-contact-visibility.spec.ts',
       'e2e/pet-owner-homework-v134.spec.ts',
       'e2e/pet-eligibility-exact-window.spec.ts',
