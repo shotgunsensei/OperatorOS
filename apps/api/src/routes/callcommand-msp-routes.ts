@@ -198,6 +198,12 @@ async function continueManualIntake(context:MspRow,callId:string,sid:string,repl
 export async function registerCallCommandMspRoutes(app: FastifyInstance) {
   app.get(`${base}/workspace`, { preHandler: reads }, async (request) => {
     const tenantId = tenant(request);
+    const liveHistory=(request.query as {history?:string})?.history==='live';
+    const liveLinked=sql`SELECT x.id FROM callcommand_msp_call_contexts x JOIN callcommand_calls c ON c.tenant_id=x.tenant_id AND c.id=x.call_id
+      WHERE x.tenant_id=${tenantId} AND c.provider='twilio' AND c.direction='inbound' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND x.provider_call_id=c.provider_call_sid`;
+    const activeScope=liveHistory?sql`AND x.id IN (${liveLinked})`:sql``;
+    const caseScope=liveHistory?sql`AND c.call_context_id IN (${liveLinked})`:sql``;
+    const outboxScope=liveHistory?sql`AND (call_context_id IS NULL OR call_context_id IN (${liveLinked})) AND (local_case_id IS NULL OR local_case_id IN (SELECT id FROM callcommand_local_cases WHERE tenant_id=${tenantId} AND call_context_id IN (${liveLinked}))) AND (action_request_id IS NULL OR action_request_id IN (SELECT id FROM callcommand_action_requests WHERE tenant_id=${tenantId} AND call_context_id IN (${liveLinked})))`:sql``;
     const [settings, organizations, directoryContacts, trustedLines, contacts, supportLinks, integrations, actionCatalog, activeCalls, cases, outbox, auditEvents] = await Promise.all([
       db.execute(sql`SELECT * FROM callcommand_msp_settings WHERE tenant_id=${tenantId}`),
       db.execute(sql`
@@ -227,16 +233,16 @@ export async function registerCallCommandMspRoutes(app: FastifyInstance) {
         LEFT JOIN directory_organizations o ON o.tenant_id=x.tenant_id AND o.id=x.organization_id
         LEFT JOIN directory_contacts d ON d.tenant_id=x.tenant_id AND d.id=x.contact_id
         LEFT JOIN callcommand_local_cases lc ON lc.tenant_id=x.tenant_id AND lc.call_context_id=x.id
-        WHERE x.tenant_id=${tenantId} AND x.ended_at IS NULL ORDER BY x.updated_at DESC LIMIT 100
+        WHERE x.tenant_id=${tenantId} AND x.ended_at IS NULL ${activeScope} ORDER BY x.updated_at DESC LIMIT 100
       `),
       db.execute(sql`
         SELECT c.*,o.name AS organization_name,d.first_name,d.last_name,l.external_ticket_number,l.sync_status AS ticket_sync_status
         FROM callcommand_local_cases c LEFT JOIN directory_organizations o ON o.tenant_id=c.tenant_id AND o.id=c.organization_id
         LEFT JOIN directory_contacts d ON d.tenant_id=c.tenant_id AND d.id=c.contact_id
         LEFT JOIN callcommand_bms_ticket_links l ON l.tenant_id=c.tenant_id AND l.local_case_id=c.id
-        WHERE c.tenant_id=${tenantId} ORDER BY c.updated_at DESC LIMIT 250
+        WHERE c.tenant_id=${tenantId} ${caseScope} ORDER BY c.updated_at DESC LIMIT 250
       `),
-      db.execute(sql`SELECT id,kind,status,attempt_count,max_attempts,next_attempt_at,last_error_code,created_at,updated_at,completed_at FROM callcommand_integration_outbox WHERE tenant_id=${tenantId} ORDER BY created_at DESC LIMIT 200`),
+      db.execute(sql`SELECT id,kind,status,attempt_count,max_attempts,next_attempt_at,last_error_code,created_at,updated_at,completed_at FROM callcommand_integration_outbox WHERE tenant_id=${tenantId} ${outboxScope} ORDER BY created_at DESC LIMIT 200`),
       db.execute(sql`SELECT * FROM callcommand_msp_call_events WHERE tenant_id=${tenantId} ORDER BY created_at DESC LIMIT 250`),
     ]);
     const configuredSettings = settings.rows[0] as MspRow | undefined;

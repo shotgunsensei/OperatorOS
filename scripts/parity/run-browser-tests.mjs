@@ -269,6 +269,7 @@ try {
       'e2e/callcommand-guided-setup.spec.ts',
       'e2e/callcommand-number-inventory-component.spec.ts',
       'e2e/callcommand-workspace-retry-component.spec.ts',
+      'e2e/callcommand-live-history-component.spec.ts',
       'e2e/outcall-readiness-component.spec.ts',
       'e2e/pet-migration-review-component.spec.ts',
       'e2e/pet-invoice-evidence-sources.spec.ts',

@@ -450,7 +450,7 @@ export function buildCallCommandWorkflowFocus(
     setupSteps: [
       { label: 'Choose the business number', detail: 'Connect an existing line or review live inventory; any purchase requires explicit confirmation.', href: '/setup' },
       { label: 'Create the receptionist', detail: 'Save the business context, greeting, hours, languages, and fallback once.', href: '/agents' },
-      { label: 'Prepare and test the workflow', detail: 'Start from a scenario template, confirm the destinations, and use the no-cost simulator.', href: '/workflows' },
+      { label: 'Prepare and review the workflow', detail: 'Start from a scenario template and confirm the destinations. After setup checks pass, verify with a real inbound call.', href: '/workflows' },
     ],
     automations: [
       { label: 'Reuse call scenarios', detail: 'Start from receptionist, support, after-hours, or lead-capture workflows.', href: '/workflows' },
