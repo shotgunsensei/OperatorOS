@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {convertIntake,createIntake,IntakeError,listIntake,reviewIntake} from '../lib/industry/construction-job-intake.js';
+import {convertIntake,createIntake,disposeIntake,IntakeError,listIntake,readIntakeDisposition,reviewIntake} from '../lib/industry/construction-job-intake.js';
 
 const base='/v1/modules/permit-warranty/job-intake';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -14,6 +14,13 @@ const intake=z.object({requestId:uuid,title:z.string().trim().min(2).max(160),si
   contact:z.string().trim().min(1).max(120),targetDate:date,scopeNote:z.string().trim().max(750)}).strict();
 const conversion=z.object({requestId:uuid,reviewToken:z.string().regex(/^[a-f0-9]{64}$/),disposition:z.enum(['new_job','link_existing']),
   existingJobId:uuid.optional(),reason:z.string().trim().max(750)}).strict();
+const version=z.number().int().positive().max(2147483646);
+const dispositionBase=z.object({requestId:uuid,expectedVersion:version,confirmed:z.literal(true),reason:z.string().trim().min(6).max(750)});
+const disposition=z.discriminatedUnion('action',[
+  dispositionBase.extend({action:z.literal('not_proceeding')}).strict(),
+  dispositionBase.extend({action:z.literal('correct'),correction:intake.omit({requestId:true})}).strict(),
+]);
+const dispositionQuery=z.object({requestId:uuid,expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version)}).strict();
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_INTAKE_INVALID',error:'Check the job intake request.'});
 const hidden=(reply:FastifyReply)=>reply.code(404).send({code:'PERMIT_INTAKE_NOT_FOUND',error:'Job intake record not found.'});
 const onRequest=async (_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
@@ -45,6 +52,18 @@ export function registerConstructionIntakeRoutes(app:FastifyInstance,manager:(r:
     if(!b.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await createIntake(scope(r),b.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return fail(reply,e);}
+  });
+  app.get(base+'/:id/disposition',{onRequest,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=id.safeParse(r.params),q=dispositionQuery.safeParse(r.query);
+    if(!p.success||!q.success)return invalid(reply);
+    try{return reply.send(await readIntakeDisposition(scope(r),p.data.id,q.data.requestId,q.data.expectedVersion));}catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/:id/disposition',{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=id.safeParse(r.params),b=disposition.safeParse(r.body);
+    if(!p.success||!b.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await disposeIntake(scope(r),p.data.id,b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}
   });
   app.post(base+'/:id/convert',{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     if(!manager(r))return hidden(reply);

@@ -11,6 +11,7 @@ import PosReviewDesk from './PosReviewDesk';
 import ConsignmentCycleCount from './ConsignmentCycleCount';
 import ConsignmentMarkdowns from './ConsignmentMarkdowns';
 import ConsignmentStockBins from './ConsignmentStockBins';
+import ConsignmentPeriodCloseReview from './ConsignmentPeriodCloseReview';
 import ConsignmentStockReport,{type AgedMarkdownPin} from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
@@ -802,14 +803,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       {ops.canManage&&statementOwner&&<section style={panel} aria-label="Period close">
         <h2 style={{margin:0}}>Close a consignor month</h2>
         <p style={{margin:0}}>Review the current records before closing. Closing creates an immutable statement, not a payout. Keep any later correction’s original date and refer it to finance.</p>
-        {canWrite&&<form style={field} onSubmit={e=>void run(e,form=>ops.create({
-          kind:'period_statement',status:'closed',title:'Consignment statement '+text(form,'month'),
-          data:{consignorId:statementOwner.id,month:text(form,'month')},
-        }))}>
-          <label style={field}>Statement month (UTC)<input name="month" type="month" max={latestClosedMonth} placeholder="YYYY-MM" pattern="[0-9]{4}-[0-9]{2}" required/></label>
-          <label><input type="checkbox" required/> I’ve reviewed the recorded sales, payouts and returns for this month.</label>
-          <button style={buttonStyles.primary} disabled={!canEdit}>Close month and save statement</button>
-        </form>}
+        {canWrite&&<ConsignmentPeriodCloseReview key={tenantId+':'+statementOwner.id} tenant={tenantId} consignor={statementOwner.id} maxMonth={latestClosedMonth} disabled={!canEdit} onClosed={ops.reload}/>}
         {canWrite&&closedPeriods.length>0&&<details><summary>Record a next-period correction</summary>
           <form style={field} onSubmit={e=>void run(e,form=>ops.create({
             kind:'period_adjustment',status:'recorded',title:'Closed sale adjustment',

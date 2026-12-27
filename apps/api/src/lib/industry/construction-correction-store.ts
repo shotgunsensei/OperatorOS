@@ -223,9 +223,7 @@ export async function listConstructionStagedCorrectionFiles(s:Scope,id:string,re
   });
 }
 
-export async function getConstructionCorrectionFile(s:Scope,id:string,revision:number,fileId:string,sha256:string,metadataOnly:boolean){
-  return db.transaction(async tx=>{
-    const {r,failed,moduleId}=await privateFileContext(tx,s,id,revision);
+async function readCorrectionFile(tx:Tx,s:Scope,r:Row,failed:Source,moduleId:string,revision:number,fileId:string,sha256:string,metadataOnly:boolean){
     const pin=readPrivateCorrectionPin(r.data.privateFile,r.version);
     const isStaged=r.status==='assigned';
     // A selected upload is a worker draft. Reviewers get bytes only after an
@@ -246,7 +244,21 @@ export async function getConstructionCorrectionFile(s:Scope,id:string,revision:n
     const saved=await readCleanPrivateFile(tx,s,moduleId,objectId,row);
     if(!saved)throw proofUnavailable();
     return {file,content:saved.content};
+}
+
+export async function getConstructionCorrectionFile(s:Scope,id:string,revision:number,fileId:string,sha256:string,metadataOnly:boolean){
+  return db.transaction(async tx=>{
+    const {r,failed,moduleId}=await privateFileContext(tx,s,id,revision);
+    return readCorrectionFile(tx,s,r,failed,moduleId,revision,fileId,sha256,metadataOnly);
   });
+}
+
+/** Reuse the exact existing manager byte authority, inside the current locked packet transaction. */
+export async function readVerifiedCorrectionFileForCloseout(tx:Tx,s:Scope,id:string,revision:number,evidenceId:string,evidenceVersion:number){
+  const {r,failed,moduleId}=await privateFileContext(tx,s,id,revision);
+  const pin=readPrivateCorrectionPin(r.data.privateFile,r.version);
+  if(!s.manager||r.status!=='verified'||!pin||r.data.evidenceId!==evidenceId||r.data.privateEvidenceVersion!==evidenceVersion)throw proofUnavailable();
+  return readCorrectionFile(tx,s,r,failed,moduleId,revision,pin.id,pin.sha256,false);
 }
 
 /** Explicit current-worker recovery of the same stored file and original exhausted job.

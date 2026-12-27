@@ -116,6 +116,66 @@ test('signed manager lead intake requires a fresh duplicate review and creates o
     const receiptEvents=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,owner.currentTenantId),
       eq(activityFeed.entityId,second.id),eq(activityFeed.action,'permit_job_lead_converted')));
     assert.equal(receiptEvents.length,1);
+    // Native private intake correction and decline, with no changes to existing jobs.
+    const makeLead=async(title:string,site:string,contact:string)=>expectStatus(await call(owner,'POST',intake,
+      {...request,requestId:randomUUID(),title,site,contact}),201).lead;
+    const source=await makeLead('Incorrect intake','Wrong fictional site','Synthetic contact'), sourcePath=intake+'/'+source.id;
+    const priorReview=expectStatus(await call(owner,'GET',sourcePath),200);
+    const correction={title:'Corrected intake',site:'Correct fictional site',contact:'Synthetic contact',targetDate:source.targetDate,scopeNote:source.scopeNote};
+    const correctionCommand={requestId:randomUUID(),action:'correct',expectedVersion:source.version,reason:'Correct the recorded site and title',confirmed:true,correction};
+    const recovery=(lead:any,cmd:any)=>intake+'/'+lead.id+'/disposition?'+new URLSearchParams({requestId:cmd.requestId,expectedVersion:String(cmd.expectedVersion)});
+    expectStatus(await call(staff,'POST',sourcePath+'/disposition',correctionCommand),404);
+    expectStatus(await call(other,'POST',sourcePath+'/disposition',correctionCommand),404);
+    expectStatus(await call(owner,'POST',sourcePath+'/disposition',{...correctionCommand,expectedVersion:source.version+1}),409);
+    expectStatus(await call(owner,'POST',sourcePath+'/disposition',{...correctionCommand,correction:{
+      title:source.title,site:source.site,contact:source.contact,targetDate:source.targetDate,scopeNote:source.scopeNote}}),409);
+    assert.equal(expectStatus(await call(owner,'GET',recovery(source,correctionCommand)),200).result,null);
+    const duplicates=await Promise.all([call(owner,'POST',sourcePath+'/disposition',correctionCommand),call(owner,'POST',sourcePath+'/disposition',correctionCommand)]);
+    assert.deepEqual(duplicates.map(x=>x.statusCode).sort(),[200,201],duplicates.map(x=>x.body).join(' / '));
+    const result=duplicates[0].json().result;
+    assert.deepEqual(duplicates[1].json().result,result);
+    assert.equal(result.lead.status,'superseded');assert.equal(result.lead.version,source.version+1);
+    assert.equal(result.lead.site,source.site);assert.equal(result.lead.title,source.title);
+    assert.equal(result.successor.status,'pending');assert.equal(result.successor.site,correction.site);
+    assert.equal(result.closure.successorId,result.successor.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET',recovery(source,correctionCommand)),200).result,result);
+    expectStatus(await call(staff,'GET',recovery(source,correctionCommand)),404);
+    expectStatus(await call(other,'GET',recovery(source,correctionCommand)),404);
+    expectStatus(await call(owner,'GET',recovery(source,{...correctionCommand,requestId:randomUUID()})),409);
+    expectStatus(await call(owner,'POST',sourcePath+'/disposition',{...correctionCommand,reason:'Different correction reason'}),409);
+    expectStatus(await call(owner,'POST',sourcePath+'/convert',{requestId:randomUUID(),reviewToken:priorReview.reviewToken,disposition:'new_job',reason:'Old review'}),409);
+    const fresh=expectStatus(await call(owner,'GET',intake+'/'+result.successor.id),200);
+    assert.ok(fresh.reviewToken);assert.equal(fresh.matches.some((m:any)=>m.id===source.id),false);
+    const race=await makeLead('Race test intake','Race location','Race contact'),racePath=intake+'/'+race.id;
+    const decline={requestId:randomUUID(),expectedVersion:race.version,action:'not_proceeding',confirmed:true,reason:'No longer pursuing this intake'};
+    const retryCorrection={...correctionCommand,requestId:randomUUID(),expectedVersion:race.version,correction:{...correction,title:'Possible corrected race'}};
+    const racing=await Promise.all([call(owner,'POST',racePath+'/disposition',decline),call(owner,'POST',racePath+'/disposition',retryCorrection)]);
+    assert.deepEqual(racing.map(x=>x.statusCode).sort(),[201,409]);
+    const winner=racing.find(x=>x.statusCode===201)!.json().result;
+    const raceCommand=winner.closure.action==='correct'?retryCorrection:decline;
+    assert.deepEqual(expectStatus(await call(owner,'GET',recovery(race,raceCommand)),200).result,winner);
+    const storedRace=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,owner.currentTenantId));
+    assert.equal(storedRace.filter(r=>r.data.correctedFromId===race.id).length,winner.closure.action==='correct'?1:0);
+    const saturation=await makeLead('Crowded intake','Crowded synthetic site','Crowded contact');
+    const previous=expectStatus(await call(owner,'GET',intake+'/'+saturation.id),200);
+    const competing=[];
+    for(let i=0;i<26;i++)competing.push(await makeLead('Pending match '+i,'Crowded synthetic site','Crowded contact'));
+    const blocked=expectStatus(await call(owner,'GET',intake+'/'+saturation.id),200);
+    assert.equal(blocked.matchLimitExceeded,true);assert.equal(blocked.reviewToken,null);
+    expectStatus(await call(owner,'POST',intake+'/'+saturation.id+'/convert',{requestId:randomUUID(),reviewToken:previous.reviewToken,disposition:'new_job',reason:'Old review'}),409);
+    const selected=competing[0],closing={requestId:randomUUID(),expectedVersion:selected.version,action:'not_proceeding',confirmed:true,reason:'Duplicate intake was abandoned'};
+    const closed=expectStatus(await call(owner,'POST',intake+'/'+selected.id+'/disposition',closing),201).result;
+    assert.equal(closed.lead.status,'not_proceeding');assert.equal(closed.successor,null);
+    assert.deepEqual(expectStatus(await call(owner,'POST',intake+'/'+selected.id+'/disposition',closing),200).result,closed);
+    const unblocked=expectStatus(await call(owner,'GET',intake+'/'+saturation.id),200);
+    assert.equal(unblocked.matchLimitExceeded,false);assert.equal(unblocked.matches.length,25);assert.ok(unblocked.reviewToken);
+    const queue=expectStatus(await call(owner,'GET',intake),200).leads;
+    assert.equal(queue.find((l:any)=>l.id===selected.id).status,'not_proceeding');
+    assert.equal(queue.find((l:any)=>l.id===source.id).status,'superseded');
+    const allAfter=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
+    assert.deepEqual(allAfter.sort((a:any,b:any)=>a.id.localeCompare(b.id)),after.sort((a:any,b:any)=>a.id.localeCompare(b.id)));
+    const allLeads=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,owner.currentTenantId));
+    assert.equal(allLeads.filter(r=>r.data.correctedFromId===source.id).length,1);
   }finally{
     await app.close();
     if(membership){

@@ -1,5 +1,6 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 
@@ -22,10 +23,20 @@ const scoped=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,sl
 const privateLeads=(s:Scope)=>and(scoped(s),eq(items.itemType,leadType));
 const locked=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
 const str=(data:Lead['data'],key:string)=>String(data[key]??'');
+function closureOf(row:Lead){
+  const d=row.data,action=d.dispositionAction;
+  if(!['superseded','not_proceeding'].includes(row.status))return null;
+  if((action==='correct'?row.status!=='superseded':action!=='not_proceeding'||row.status!=='not_proceeding')||
+    typeof d.dispositionRequestId!=='string'||typeof d.dispositionActor!=='string'||typeof d.dispositionAt!=='string'||
+    typeof d.dispositionReason!=='string'||d.dispositionPreviousVersion!==row.version-1||
+    (action==='correct'?typeof d.successorId!=='string':d.successorId!==null))throw conflict('Stored lead disposition evidence is not verified.');
+  return {id:row.id,action,requestId:d.dispositionRequestId,reviewedBy:d.dispositionActor,
+    recordedAt:d.dispositionAt,reason:d.dispositionReason,previousVersion:d.dispositionPreviousVersion,successorId:d.successorId};
+}
 function represent(row:Lead){
   const {site,contact,targetDate,scopeNote,jobId,receiptBy,receiptAt,disposition,reason}=row.data;
   return {id:row.id,title:row.title,status:row.status,version:row.version,site,contact,targetDate,scopeNote,
-    receipt:typeof jobId==='string'?{id:row.id,jobId,reviewedBy:receiptBy,recordedAt:receiptAt,disposition,reason}:null};
+    closure:closureOf(row),receipt:typeof jobId==='string'?{id:row.id,jobId,reviewedBy:receiptBy,recordedAt:receiptAt,disposition,reason}:null};
 }
 async function findLead(tx:Tx,s:Scope,id:string) {
   const [lead]=await tx.select().from(items).where(and(privateLeads(s),eq(items.id,id))).limit(1);
@@ -50,8 +61,8 @@ async function matches(tx:Tx,s:Scope,lead:Lead) {
       FROM candidates
     )
     SELECT * FROM comparable WHERE "sameSite" OR "sameContact" ORDER BY id LIMIT 26`);
-  if(result.rows.length>25)throw conflict('Too many possible matches to review safely. Ask a manager to resolve pending leads first.');
-  return {reviewToken:digest({leadId:lead.id,version:lead.version,matches:result.rows}),matches:result.rows};
+  if(result.rows.length>25)return {reviewToken:null,matches:[],matchLimitExceeded:true};
+  return {reviewToken:digest({leadId:lead.id,version:lead.version,matches:result.rows}),matches:result.rows,matchLimitExceeded:false};
 }
 export async function listIntake(s:Scope){
   const rows=await db.select().from(items).where(privateLeads(s)).orderBy(sql`(${items.status}='pending') DESC`,sql`${items.createdAt} DESC`,items.id).limit(101);
@@ -93,7 +104,7 @@ export async function convertIntake(s:Scope,id:string,c:Conversion){
       throw conflict('This lead already has a recorded disposition.');
     }
     const current=await matches(tx,s,lead);
-    if(current.reviewToken!==c.reviewToken)throw conflict('Potential matches changed. Review this lead again.');
+    if(!current.reviewToken||current.reviewToken!==c.reviewToken)throw conflict('Potential matches changed. Review this lead again.');
     if(current.matches.length&&!c.reason)throw conflict('Record why the matches represent this job or a distinct job.');
     let jobId:string;
     if(c.disposition==='link_existing'){
@@ -118,4 +129,77 @@ export async function convertIntake(s:Scope,id:string,c:Conversion){
       action:'permit_job_lead_'+status,metadata:{jobId,version:saved.version}});
     return {lead:represent(saved),replayed:false};
   });
+}
+
+export type IntakeDisposition={requestId:string;expectedVersion:number;confirmed:true;reason:string}&
+ ({action:'not_proceeding'}|{action:'correct';correction:Omit<Intake,'requestId'>});
+const sourceForm=(lead:Lead)=>({title:lead.title,site:str(lead.data,'site'),contact:str(lead.data,'contact'),
+ targetDate:str(lead.data,'targetDate'),scopeNote:str(lead.data,'scopeNote')});
+async function verifyDispositionManager(tx:Tx,s:Scope){
+ const q=await tx.execute<{role:string}>(sql`SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+  WHERE m.tenant_id=${s.tenantId} AND m.user_id=${s.userId} AND m.role IN ('owner','admin','member')
+  AND u.status='active' AND u.deleted_at IS NULL AND u.platform_role='user' FOR SHARE OF m,u`);
+ if(q.rows.length!==1)throw unknown();
+ await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+  WHERE a.tenant_id=${s.tenantId} AND a.user_id=${s.userId} AND m.slug=${slug} FOR SHARE OF a`);
+ const d=await resolveTenantModuleAccess(s.userId,s.tenantId,slug);
+ if(!d.hasAccess||d.viaPlatformRole||!(d.accessLevel==='manager'||d.accessLevel==='user'&&['owner','admin'].includes(q.rows[0].role)))throw unknown();
+}
+async function exactDisposition(tx:Tx,s:Scope,lead:Lead,requestId:string,expectedVersion:number){
+ if(lead.status==='pending'&&lead.version===expectedVersion)return null;
+ const c=closureOf(lead);
+ if(!c||c.requestId!==requestId||c.reviewedBy!==s.userId||lead.version!==expectedVersion+1||c.previousVersion!==expectedVersion)
+   throw conflict('The exact original lead disposition cannot be confirmed.');
+ let successor=null;
+ if(c.action==='correct'){
+   const next=await findLead(tx,s,String(c.successorId));
+   if(next.createdByUserId!==s.userId||next.data.correctedFromId!==lead.id||next.data.correctedFromVersion!==expectedVersion||
+    next.data.sourceDispositionRequestId!==requestId||next.data.intakeDigest!==lead.data.correctionDigest||digest(sourceForm(next))!==lead.data.correctionDigest)
+     throw conflict('The exact corrected lead cannot be verified.');
+   successor=represent(next);
+ }
+ return {lead:represent(lead),closure:c,successor};
+}
+export async function readIntakeDisposition(s:Scope,id:string,requestId:string,expectedVersion:number){
+ return db.transaction(async tx=>{await locked(tx,s);await verifyDispositionManager(tx,s);const lead=await findLead(tx,s,id);
+  return {result:await exactDisposition(tx,s,lead,requestId,expectedVersion)};});
+}
+export async function disposeIntake(s:Scope,id:string,c:IntakeDisposition){
+ const commandDigest=digest({id,...c});
+ return db.transaction(async tx=>{
+  await locked(tx,s);await verifyDispositionManager(tx,s);
+  const lead=await findLead(tx,s,id);
+  if(lead.status!=='pending'){
+   if(lead.data.dispositionDigest!==commandDigest)throw conflict('This lead already has a recorded disposition.');
+   const result=await exactDisposition(tx,s,lead,c.requestId,c.expectedVersion);
+   if(!result)throw conflict('The exact disposition cannot be verified.');
+   return {result,replayed:true};
+  }
+  if(lead.version!==c.expectedVersion)throw conflict('The original lead changed. Reopen the current lead.');
+  const [used]=await tx.select({id:items.id}).from(items).where(and(privateLeads(s),sql`${items.data}->>'dispositionRequestId'=${c.requestId}`)).limit(1);
+  if(used)throw conflict('This disposition command already belongs to another lead.');
+  let successorId:string|null=null,correctionDigest:string|null=null;
+  if(c.action==='correct'){
+   if(digest(sourceForm(lead))===digest(c.correction))throw conflict('Enter a real correction before replacing the pending lead.');
+   const {title,...form}=c.correction;
+   correctionDigest=digest({title,...form});
+   const [successor]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:leadType,
+     title,status:'pending',createdByUserId:s.userId,data:{...form,intakeRequestId:randomUUID(),intakeDigest:correctionDigest,
+     correctedFromId:lead.id,correctedFromVersion:lead.version,sourceDispositionRequestId:c.requestId}}).returning();
+   successorId=successor.id;
+   await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:leadType,entityId:successor.id,
+     action:'permit_job_lead_corrected_successor',metadata:{sourceLeadId:lead.id,version:successor.version}});
+  }
+  const status=c.action==='correct'?'superseded':'not_proceeding',recordedAt=new Date().toISOString();
+  const [saved]=await tx.update(items).set({status,version:lead.version+1,updatedAt:new Date(),data:{...lead.data,
+   dispositionAction:c.action,dispositionRequestId:c.requestId,dispositionDigest:commandDigest,dispositionReason:c.reason,
+   dispositionActor:s.userId,dispositionAt:recordedAt,dispositionPreviousVersion:lead.version,successorId,correctionDigest}})
+   .where(and(privateLeads(s),eq(items.id,lead.id),eq(items.version,lead.version),eq(items.status,'pending'))).returning();
+  if(!saved)throw conflict('The original lead changed. Reopen the current lead.');
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.userId,entityType:leadType,entityId:saved.id,
+   action:'permit_job_lead_'+status,metadata:{version:saved.version,successorId}});
+  const result=await exactDisposition(tx,s,saved,c.requestId,c.expectedVersion);
+  if(!result)throw conflict('The exact disposition cannot be verified.');
+  return {result,replayed:false};
+ });
 }

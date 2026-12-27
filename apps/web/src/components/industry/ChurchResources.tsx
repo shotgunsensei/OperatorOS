@@ -1,4 +1,5 @@
 'use client';
+import ChurchResourceTurnover from './ChurchResourceTurnover';
 import {churchFollowOnResourceRequest} from './church-resource-follow-on';
 import {churchLoadedApprovalConflict} from './church-resource-approval-preview';
 
@@ -394,6 +395,9 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
             {affected.length>0&&<p>{record.status==='approved'
               ?'Approved booking intersects an outage. It stays approved until a manager explicitly changes it.'
               :'This booking window intersects an outage; approval is blocked.'}</p>}
+            {canWrite&&resource&&typeof resource.data.campusTimeZone==='string'&&['approved','completed','cancelled'].includes(record.status)&&
+              <ChurchResourceTurnover key={record.id+':'+record.version+':'+resource.version} resource={resource} reservation={record}
+                canManage={canManage} disabled={disabled} onCompleted={()=>reload()}/>}
             {canWrite&&canManage&&record.status==='approved'&&futureOutages.slice(0,1).map(outage=>
               <OutageAlternativeReview key={record.id+':'+record.version+':'+outage.id+':'+outage.version}
                 tenantId={tenantId} booking={record} outage={outage} disabled={disabled} reload={reload}
