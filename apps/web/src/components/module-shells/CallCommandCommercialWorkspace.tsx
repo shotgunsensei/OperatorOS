@@ -1,5 +1,6 @@
 'use client';
 
+import {TicketRoutingSettings,TicketRouteChoice,type TicketDestination} from './CallCommandTicketRouting';
 import {isLiveProviderCall} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
 import CallCommandRealtimeHealth from './CallCommandRealtimeHealth';
@@ -829,7 +830,7 @@ function AgentEditor({ agent, setAgent, canWrite, busy, editing, onSave }: { age
 }
 
 function WorkflowEditor({ product, flow, setFlow, templateKey, setTemplateKey, alerts, setAlerts, endpoints, canAdmin, busy, onSaveAlerts, onActivate }: { product: ProductWorkspace | null; flow: Row; setFlow: (value: any) => void; templateKey: keyof typeof TEMPLATES; setTemplateKey: (key: keyof typeof TEMPLATES) => void; alerts: Row; setAlerts: (value: any) => void; endpoints: Row[]; canAdmin: boolean; busy: string; onSaveAlerts: () => void; onActivate: () => void }) {
-  return <section style={panel}><Heading icon={<Workflow/>} title="3. Choose how calls should be handled" subtitle="Start with an editable business workflow. Publishing and assigning a live number are organization-administrator actions."/>{!canAdmin && <p style={{ color: '#fde68a', fontSize: 13 }}>You can review this configuration, but an organization administrator must publish and assign it.</p>}<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(205px,1fr))', gap: 9 }}>{Object.entries(TEMPLATES).map(([key, item]) => <button key={key} aria-pressed={templateKey === key} style={{ ...quiet, textAlign: 'left', alignItems: 'flex-start', background: templateKey === key ? 'rgba(16,185,129,.18)' : '#102630' }} onClick={() => setTemplateKey(key as keyof typeof TEMPLATES)}><span><strong>{item.label}</strong><small style={{ display: 'block', color: semantic.textMuted, marginTop: 5, lineHeight: 1.4 }}>{item.description}</small></span></button>)}</div><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10, marginTop: 13 }}><Field label="Workflow name"><input style={field} value={flow.name} onChange={event => setFlow({ ...flow, name: event.target.value })}/></Field><Field label="Phone number that should use it"><select style={field} value={flow.channelId} onChange={event => setFlow({ ...flow, channelId: event.target.value })}><option value="">Choose phone number</option>{product?.channels.map(item => <option key={item.id} value={item.id}>{item.name ?? item.phoneMasked ?? 'Business number'}</option>)}</select></Field><Field label="Editable workflow description"><textarea style={{ ...field, minHeight: 80 }} value={flow.description} onChange={event => setFlow({ ...flow, description: event.target.value })}/></Field></div><div style={{ display: 'grid', gap: 9, marginTop: 13 }}><strong>Optional alerts</strong><label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.emailEnabled)} onChange={event => setAlerts({ ...alerts, emailEnabled: event.target.checked })}/> Email a call summary</label>{alerts.emailEnabled && <Field label="Email recipient"><input style={field} type="email" value={alerts.email} onChange={event => setAlerts({ ...alerts, email: event.target.value })}/></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.slackEnabled)} onChange={event => setAlerts({ ...alerts, slackEnabled: event.target.checked })}/> Send a Slack alert</label>{alerts.slackEnabled && <Field label="Connected Slack destination"><select style={field} value={alerts.slackEndpointId} onChange={event => setAlerts({ ...alerts, slackEndpointId: event.target.value })}><option value="">Choose a connected destination</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.webhookEnabled)} onChange={event => setAlerts({ ...alerts, webhookEnabled: event.target.checked })}/> Send a signed webhook</label>{alerts.webhookEnabled && <Field label="Connected webhook destination"><select style={field} value={alerts.webhookEndpointId} onChange={event => setAlerts({ ...alerts, webhookEndpointId: event.target.value })}><option value="">Choose a configured endpoint</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}><button style={{ ...quiet, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId)) }} disabled={!canAdmin || !!busy || !flow.channelId} onClick={onSaveAlerts}><AlertTriangle size={15}/>{busy === 'alerts' ? 'Saving alerts…' : 'Save alert settings'}</button><button data-testid="button-callcommand-activate-workflow" style={{ ...primary, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId && flow.name.trim())) }} disabled={!canAdmin || !!busy || !flow.channelId || !flow.name.trim()} onClick={onActivate}><GitBranch size={15}/>{busy === 'workflow' ? 'Publishing and assigning…' : 'Publish and assign workflow'}</button></div></div></section>;
+  return <section style={panel}><Heading icon={<Workflow/>} title="3. Choose how calls should be handled" subtitle="Start with an editable business workflow. Publishing and assigning a live number are organization-administrator actions."/>{!canAdmin && <p style={{ color: '#fde68a', fontSize: 13 }}>You can review this configuration, but an organization administrator must publish and assign it.</p>}<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(205px,1fr))', gap: 9 }}>{Object.entries(TEMPLATES).map(([key, item]) => <button key={key} aria-pressed={templateKey === key} style={{ ...quiet, textAlign: 'left', alignItems: 'flex-start', background: templateKey === key ? 'rgba(16,185,129,.18)' : '#102630' }} onClick={() => setTemplateKey(key as keyof typeof TEMPLATES)}><span><strong>{item.label}</strong><small style={{ display: 'block', color: semantic.textMuted, marginTop: 5, lineHeight: 1.4 }}>{item.description}</small></span></button>)}</div><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10, marginTop: 13 }}><Field label="Workflow name"><input style={field} value={flow.name} onChange={event => setFlow({ ...flow, name: event.target.value })}/></Field><Field label="Phone number that should use it"><select style={field} value={flow.channelId} onChange={event => setFlow({ ...flow, channelId: event.target.value })}><option value="">Choose phone number</option>{product?.channels.map(item => <option key={item.id} value={item.id}>{item.name ?? item.phoneMasked ?? 'Business number'}</option>)}</select></Field><Field label="Editable workflow description"><textarea style={{ ...field, minHeight: 80 }} value={flow.description} onChange={event => setFlow({ ...flow, description: event.target.value })}/></Field></div><div style={{ display: 'grid', gap: 9, marginTop: 13 }}><strong>Optional alerts</strong><label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.emailEnabled)} onChange={event => setAlerts({ ...alerts, emailEnabled: event.target.checked })}/> Email a call summary</label>{alerts.emailEnabled && <Field label="Email recipient"><input style={field} type="email" value={alerts.email} onChange={event => setAlerts({ ...alerts, email: event.target.value })}/></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.slackEnabled)} onChange={event => setAlerts({ ...alerts, slackEnabled: event.target.checked })}/> Send a Slack alert</label>{alerts.slackEnabled && <Field label="Connected Slack destination"><select style={field} value={alerts.slackEndpointId} onChange={event => setAlerts({ ...alerts, slackEndpointId: event.target.value })}><option value="">Choose a connected destination</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.webhookEnabled)} onChange={event => setAlerts({ ...alerts, webhookEnabled: event.target.checked })}/> Send a signed webhook</label>{alerts.webhookEnabled && <Field label="Connected webhook destination"><select style={field} value={alerts.webhookEndpointId} onChange={event => setAlerts({ ...alerts, webhookEndpointId: event.target.value })}><option value="">Choose a configured endpoint</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}><button style={{ ...quiet, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId)) }} disabled={!canAdmin || !!busy || !flow.channelId} onClick={onSaveAlerts}><AlertTriangle size={15}/>{busy === 'alerts' ? 'Saving alerts…' : 'Save alert settings'}</button><button data-testid="button-callcommand-activate-workflow" style={{ ...primary, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId && flow.name.trim())) }} disabled={!canAdmin || !!busy || !flow.channelId || !flow.name.trim()} onClick={onActivate}><GitBranch size={15}/>{busy === 'workflow' ? 'Publishing and assigning…' : 'Publish and assign workflow'}</button></div></div><TicketRoutingSettings flows={(product?.flows??[]).map(item=>({id:String(item.id),name:String(item.name??'Workflow'),status:String(item.status),activeVersion:Number(item.activeVersion)}))} canAdmin={canAdmin}/></section>;
 }
 
 function TransferAndTest({ transfer, setTransfer, product, verificationCode, setVerificationCode, canWrite, busy, onCreateTarget, onStartVerification, onCheckVerification }: { transfer: Row; setTransfer: (value: any) => void; product: ProductWorkspace | null; verificationCode: Row; setVerificationCode: (value: any) => void; canWrite: boolean; busy: string; onCreateTarget: () => void; onStartVerification: (item: Row) => void; onCheckVerification: (item: Row) => void }) {
@@ -867,6 +868,9 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
   const sourceVersion = call?.version ?? call?.updatedAt ?? call?.analyzedAt;
   const sourceDeepLink = `/modules/callcommand-ai/calls/${callId}`;
   const confirmationText = 'I confirm that this should create internal records only. It will not call, text, email, or send any other message to the caller.';
+  const [routeChoice,setRouteChoice]=useState<{callId:string;destination:TicketDestination|'lead'|'all'}>({callId:'',destination:'all'});
+  const choice=routeChoice.callId===callId?routeChoice.destination:'all';
+  const choose=useCallback((destination:TicketDestination|'lead'|'all')=>setRouteChoice({callId,destination}),[callId]);
 
   return (
     <div id="callcommand-calls" style={{ display: 'grid', gap: space.lg }}>
@@ -916,9 +920,10 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
           <Timeline title="Follow-up actions" items={rows(detail.actions)} label={friendlyActionLabel} detail={item => friendlyCallStatus(item.status)}/>
 
           <div style={{ borderTop: '1px solid rgba(94,234,212,.14)', marginTop: 18, paddingTop: 18 }}>
-            <Heading icon={<ArrowRight/>} title="Put this call to work" subtitle="Choose one or more destinations. Each action shows exactly what it will create and requires confirmation before anything is added."/>
+            <Heading icon={<ArrowRight/>} title="Put this call to work" subtitle="Choose the ticket destination. Every native or external action requires explicit review before anything is created or sent."/>
+            <TicketRouteChoice key={callId} callId={callId} canWrite={handoffReady} summary={String(call.summary??'')} onChoice={choose}/>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,310px),1fr))', gap: 12 }}>
-              <OutcomeWorkflowAction
+              {(choice==='all'||choice==='lead')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_tradeflowkit"
                 aggregateId={callId}
                 sourceDeepLink={sourceDeepLink}
@@ -939,8 +944,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 disabled={!handoffReady}
                 disabledReason={handoffDisabledReason}
                 testId="callcommand-create-tradeflowkit-lead"
-              />
-              <OutcomeWorkflowAction
+              />}
+              {(choice==='all'||choice==='tradeflowkit')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_tradeflowkit"
                 aggregateId={callId}
                 sourceDeepLink={sourceDeepLink}
@@ -962,8 +967,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 disabled={!handoffReady}
                 disabledReason={handoffDisabledReason}
                 testId="callcommand-create-tradeflowkit-job"
-              />
-              <OutcomeWorkflowAction
+              />}
+              {(choice==='all'||choice==='pulsedesk')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_pulsedesk"
                 aggregateId={callId}
                 sourceDeepLink={sourceDeepLink}
@@ -984,8 +989,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 disabled={!handoffReady}
                 disabledReason={handoffDisabledReason}
                 testId="callcommand-create-pulsedesk-request"
-              />
-              <OutcomeWorkflowAction
+              />}
+              {(choice==='all'||choice==='techdeck')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_techdeck"
                 aggregateId={callId}
                 sourceDeepLink={sourceDeepLink}
@@ -1006,7 +1011,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 disabled={!handoffReady}
                 disabledReason={handoffDisabledReason}
                 testId="callcommand-create-techdeck-ticket"
-              />
+              />}
             </div>
           </div>
         </section>
