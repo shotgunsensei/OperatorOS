@@ -43,8 +43,10 @@ test('outcome handoffs preview, confirm, recover the accepted run, and return sa
 test('CallCommand simulations cannot create production connected-workflow records', () => {
   const callCommand = read('apps/web/src/components/module-shells/CallCommandCommercialWorkspace.tsx');
 
-  assert.match(callCommand, /handoffReady = Boolean\(callId && completed && analyzed && canWrite && !simulated\)/);
-  assert.match(callCommand, /Simulation results stay in CallCommand and cannot create production follow-up records/);
+  assert.match(callCommand, /handoffReady = Boolean\(callId && completed && analyzed && canWrite && realCall\)/);
+  assert.match(callCommand, /Complete and analyze a verified live inbound call/);
+  assert.match(callCommand, /const realCall = isLiveInboundCall\(call\)/);
+  assert.doesNotMatch(callCommand, /productSimulate|button-callcommand-place-test-call/);
   assert.match(callCommand, /operationsOnlyApproved: true/);
   assert.match(callCommand, /contains no patient or clinical data/);
 });

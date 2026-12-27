@@ -680,6 +680,12 @@ async function processCall(input: { tenantId: string; userId: string; callId: st
 export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
   app.get(`${base}/workspace`, { preHandler: reads }, async request => {
     const tenantId = tenant(request); const modId = await moduleId();
+    // Customer history must filter native provider-backed inbound and outbound records before
+    // the bounded list, not hide simulations after they displace real calls.
+    const liveHistory=(request.query as {history?:string})?.history==='live';
+    const liveCall=sql`provider='twilio' AND direction IN ('inbound','outbound') AND NULLIF(btrim(provider_call_sid),'') IS NOT NULL`;
+    const callScope=liveHistory?sql`AND ${liveCall}`:sql``;
+    const linkedScope=liveHistory?sql`AND (call_id IS NULL OR call_id IN (SELECT id FROM callcommand_calls WHERE tenant_id=${tenantId} AND ${liveCall}))`:sql``;
     const [channels, profiles, targets, flows, rules, calls, tickets, leads, tasks, sessions, actionRuns, activityRows, usage, telephony, providers, endpoints] = await Promise.all([
       db.execute(sql`SELECT * FROM callcommand_channels WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
       db.execute(sql`SELECT * FROM callcommand_profiles WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
@@ -691,12 +697,12 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         ) v ON TRUE WHERE t.tenant_id=${tenantId} AND t.deleted_at IS NULL ORDER BY t.priority,t.label`),
       db.execute(sql`SELECT * FROM callcommand_flows WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY updated_at DESC`),
       db.execute(sql`SELECT * FROM callcommand_automation_rules WHERE tenant_id=${tenantId} AND deleted_at IS NULL ORDER BY priority,id`),
-      db.execute(sql`SELECT * FROM callcommand_calls WHERE tenant_id=${tenantId} ORDER BY created_at DESC LIMIT 100`),
-      db.execute(sql`SELECT * FROM callcommand_tickets WHERE tenant_id=${tenantId} ORDER BY updated_at DESC LIMIT 100`),
-      db.execute(sql`SELECT * FROM callcommand_leads WHERE tenant_id=${tenantId} ORDER BY updated_at DESC LIMIT 100`),
-      db.execute(sql`SELECT * FROM callcommand_tasks WHERE tenant_id=${tenantId} ORDER BY updated_at DESC LIMIT 100`),
-      db.execute(sql`SELECT * FROM callcommand_live_sessions WHERE tenant_id=${tenantId} ORDER BY updated_at DESC LIMIT 100`),
-      db.execute(sql`SELECT * FROM callcommand_action_runs WHERE tenant_id=${tenantId} ORDER BY created_at DESC LIMIT 100`),
+      db.execute(sql`SELECT * FROM callcommand_calls WHERE tenant_id=${tenantId} ${callScope} ORDER BY created_at DESC,id DESC LIMIT 100`),
+      db.execute(sql`SELECT * FROM callcommand_tickets WHERE tenant_id=${tenantId} ${linkedScope} ORDER BY updated_at DESC LIMIT 100`),
+      db.execute(sql`SELECT * FROM callcommand_leads WHERE tenant_id=${tenantId} ${linkedScope} ORDER BY updated_at DESC LIMIT 100`),
+      db.execute(sql`SELECT * FROM callcommand_tasks WHERE tenant_id=${tenantId} ${linkedScope} ORDER BY updated_at DESC LIMIT 100`),
+      db.execute(sql`SELECT * FROM callcommand_live_sessions WHERE tenant_id=${tenantId} ${linkedScope} ORDER BY updated_at DESC LIMIT 100`),
+      db.execute(sql`SELECT * FROM callcommand_action_runs WHERE tenant_id=${tenantId} ${linkedScope} ORDER BY created_at DESC LIMIT 100`),
       db.execute(sql`SELECT event_type,object_type,object_id,summary,metadata_json,created_at FROM shared_activity_events WHERE tenant_id=${tenantId} AND module_id=${modId} ORDER BY created_at DESC LIMIT 100`),
       summarizeUsage({ tenantId, moduleId: modId, since: new Date(Date.now() - 31 * 86_400_000) }),
       getTelephonyInfo(), getSharedProviderStatuses(), listOutboundWebhookEndpoints({ tenantId, moduleId: modId }),
@@ -705,7 +711,7 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     const analytics = await db.execute(sql`
       SELECT count(*)::int total_calls,count(*) FILTER (WHERE created_at::date=${today}::date)::int calls_today,
         count(*) FILTER (WHERE status='completed')::int completed_calls,count(*) FILTER (WHERE priority IN ('high','urgent'))::int high_priority_calls,
-        COALESCE(avg(duration_seconds),0)::int average_duration_seconds FROM callcommand_calls WHERE tenant_id=${tenantId}
+        COALESCE(avg(duration_seconds),0)::int average_duration_seconds FROM callcommand_calls WHERE tenant_id=${tenantId} ${callScope}
     `);
     return {
       source: { commit: 'd49434e1d641d62cc141591c7208539a7afbf11e', contract: 'phase-35-complete-telephony-v1' },
@@ -931,6 +937,9 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
   app.get(`${base}/calls/:id`, { preHandler: reads }, async (request, reply) => {
     try {
       const call = await loadCall(tenant(request), id(request));
+      if((request.query as {history?:string})?.history==='live'&&
+        (call.provider!=='twilio'||!['inbound','outbound'].includes(String(call.direction))||typeof call.provider_call_sid!=='string'||!call.provider_call_sid.trim()))
+        return reply.code(404).send({error:'Live call not found.',code:'CALLCOMMAND_CALL_NOT_FOUND'});
       const [events,traces,actions,reports] = await Promise.all([
         db.execute(sql`SELECT * FROM callcommand_events WHERE tenant_id=${tenant(request)} AND call_id=${call.id} ORDER BY created_at,id`),
         db.execute(sql`SELECT * FROM callcommand_flow_traces WHERE tenant_id=${tenant(request)} AND call_id=${call.id} ORDER BY sequence`),

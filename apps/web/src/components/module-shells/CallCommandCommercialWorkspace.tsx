@@ -1,5 +1,6 @@
 'use client';
 
+import {isLiveProviderCall} from './callcommand-live-history';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -129,7 +130,6 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const [transfer, setTransfer] = useState({ label: 'On-call team member', phone: '' });
   const [verificationCode, setVerificationCode] = useState<Record<string, string>>({});
   const verificationBusy=useRef(false);
-  const [simulationTranscript, setSimulationTranscript] = useState('Caller needs help scheduling an appointment and asks to speak with a team member.');
   const [selectedCallId, setSelectedCallId] = useState(recordId ?? '');
   const [callDetail, setCallDetail] = useState<Row | null>(null);
   const [callDetailLoading, setCallDetailLoading] = useState(false);
@@ -154,14 +154,14 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     setProduct(value);
     const generalChannels = value.channels.filter(isGeneralProduct);
     const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
-    const generalCalls = value.calls.filter(item => generalChannelIds.has(String(item.channelId ?? '')));
+    const generalCalls = value.calls.filter(item => isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
     setFlow(current => ({
       ...current,
       channelId: generalChannelIds.has(current.channelId) ? current.channelId : generalChannels[0]?.id || '',
     }));
     setSelectedCallId(current => {
       const candidate = current || recordId || '';
-      return generalCalls.some(item => String(item.id) === candidate) ? candidate : String(generalCalls[0]?.id ?? '');
+      return recordId || (generalCalls.some(item => String(item.id) === candidate) ? candidate : String(generalCalls[0]?.id ?? ''));
     });
     const fresh = commercialResult.status === 'fulfilled' ? commercialResult.value as Row : null;
     if (!fresh || typeof fresh.capabilities?.canWrite !== 'boolean' || typeof fresh.capabilities?.canAdmin !== 'boolean') {
@@ -176,17 +176,17 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   useEffect(() => {
     if (!selectedCallId || !product) { setCallDetail(null); setCallDetailLoading(false); return; }
     const generalChannelIds = new Set(product.channels.filter(isGeneralProduct).map(item => String(item.id)));
-    const selected = product.calls.find(item => String(item.id) === selectedCallId && generalChannelIds.has(String(item.channelId ?? '')));
-    if (!selected) { setCallDetail(null); setCallDetailLoading(false); return; }
+    const selected = product.calls.find(item => String(item.id) === selectedCallId && isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
+    if (!selected && selectedCallId!==recordId) { setCallDetail(null); setCallDetailLoading(false); return; }
     let active = true;
     setCallDetail(null);
     setCallDetailLoading(true);
     moduleShellApi.callcommand.productCall(selectedCallId)
-      .then(value => { if (active) setCallDetail(value as Row); })
+      .then(value => { if(active){const result=value as Row;if(result.call?.id===selectedCallId&&isLiveProviderCall(result.call)&&generalChannelIds.has(String(result.call?.channelId??'')))setCallDetail(result);else setCallDetail(null);}})
       .catch(caught => { if (active) { setCallDetail(null); setError(errorMessage(caught, 'This call record could not be loaded.')); } })
       .finally(() => { if (active) setCallDetailLoading(false); });
     return () => { active = false; };
-  }, [product, selectedCallId]);
+  }, [product, selectedCallId,recordId]);
 
   async function run(key: string, operation: () => Promise<any>, success: string) {
     if (busy || !canWrite) return null;
@@ -235,7 +235,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const generalProfiles = (product?.profiles ?? []).filter(isGeneralProduct);
   const generalFlows = (product?.flows ?? []).filter(isGeneralProduct);
   const generalChannelIds = new Set(generalChannels.map(item => String(item.id)));
-  const generalCalls = (product?.calls ?? []).filter(item => generalChannelIds.has(String(item.channelId ?? '')));
+  const generalCalls = (product?.calls ?? []).filter(item => isLiveProviderCall(item)&&generalChannelIds.has(String(item.channelId ?? '')));
   const generalCallIds = new Set(generalCalls.map(item => String(item.id)));
   const commercialProduct = product ? {
     ...product,
@@ -310,7 +310,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     { label: 'AI receptionist assigned', ready: Boolean(assignedProfile), detail: assignedProfile ? `${assignedProfile.name} is assigned to this number.` : 'Create and assign the receptionist who will answer this number.' },
     { label: 'Phone number connected', ready: numberVerified, detail: numberVerified ? 'Twilio confirms this number is active.' : activeChannel ? 'The number is saved, but Twilio has not confirmed it is active.' : 'Get a new number or connect your existing number.' },
     { label: 'Published workflow assigned', ready: Boolean(activeFlow), detail: activeFlow ? `${activeFlow.name} is published and assigned to this number.` : 'Choose a template, publish it, and assign it to this number.' },
-    { label: 'Incoming call route verified', ready: routingVerified, detail: routingVerified ? 'Twilio confirms incoming calls reach CallCommand.' : 'The incoming call route must pass a health check before go-live.' },
+    { label: 'Incoming call route verified', ready: routingVerified, detail: routingVerified ? 'Saved incoming-route configuration passed its checks; a real call is still needed to verify delivery.' : 'The incoming call route must pass a health check before go-live.' },
     { label: 'Phone number billing active', ready: numberBillingReady, detail: numberBillingReady ? 'This number is included, paid, or within an active payment grace period.' : 'Number billing must be active before this line can accept live calls.' },
     { label: 'Twilio connection ready', ready: providerReady, detail: providerReady ? 'Twilio is ready for this organization.' : 'This organization still needs a Twilio connection.' },
     { label: 'OpenAI Realtime SIP configured', ready: realtimeConfigured, detail: realtimeConfigured ? `${realtimeModel || 'The approved Realtime model'} is configured in OperatorOS.` : 'A deployment administrator must configure the OpenAI project, webhook signature, SIP route secret, and approved model.' },
@@ -576,16 +576,6 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     await run('transfer-target', () => moduleShellApi.callcommand.productCreateTarget({ kind: 'external', label: transfer.label, phone: transfer.phone }), 'Transfer destination saved as pending verification. It cannot receive live transfers yet.');
   }
 
-  async function simulate() {
-    if (!activeChannel || !assignedProfile) { setError('Assign a general-purpose receptionist to this phone number before running a test.'); return; }
-    const result = await run('simulation', () => moduleShellApi.callcommand.productSimulate({ channelId: activeChannel.id, profileId: assignedProfile.id, callerName: 'Setup test caller', callerPhone: '+15555550100', transcript: simulationTranscript, idempotencyKey: `commercial-ui-sim-${Date.now()}` }), 'Simulation complete. No external call was placed. Review the saved timeline below.');
-    const callId = result?.call?.id ?? result?.callId;
-    // The workspace refresh performed by run() already exposes the persisted
-    // call. Select it in place so a user's next navigation cannot race a
-    // delayed route transition to the call-detail URL.
-    if (callId) setSelectedCallId(String(callId));
-  }
-
   async function goLive() {
     if (!activeChannel) return;
     await run('go-live', async () => {
@@ -645,7 +635,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     {notice && <div role="status" style={{ ...panel, borderColor: 'rgba(52,211,153,.45)', color: '#6ee7b7', marginBottom: space.md }}><CheckCircle2 size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>{notice}</div>}
     <section data-testid="banner-callcommand-provider" style={{ ...panel, display: view === 'setup' ? 'none' : 'flex', gap: 12, alignItems: 'center', marginBottom: space.lg, borderColor: voiceChecksPassed ? 'rgba(52,211,153,.45)' : 'rgba(251,191,36,.45)' }}>
       <span style={{ color: voiceChecksPassed ? '#34d399' : '#fbbf24' }}>{voiceChecksPassed ? <CheckCircle2 size={19}/> : <AlertTriangle size={19}/>}</span>
-      <div style={{ flex: 1 }}><strong>{voiceChecksPassed ? 'Saved number and routing checks passed' : telephonyConfigured ? 'Twilio voice credentials configured; connection not verified' : 'Twilio voice setup not confirmed'}</strong><div style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>{voiceChecksPassed ? 'These are saved provider and routing checks, not a new live connection test. Review the receptionist workflow separately.' : 'Number inventory and Verify have separate requirements. Configuration, workflows, simulations, and call review remain available; review provider setup and connection checks before enabling live calls or transfers.'}</div></div>
+      <div style={{ flex: 1 }}><strong>{voiceChecksPassed ? 'Saved number and routing checks passed' : telephonyConfigured ? 'Twilio voice credentials configured; connection not verified' : 'Twilio voice setup not confirmed'}</strong><div style={{ color: semantic.textMuted, fontSize: fontSize.sm }}>{voiceChecksPassed ? 'These are saved provider and routing checks, not a new live connection test. Review the receptionist workflow separately.' : 'Number inventory and Verify have separate requirements. Configuration, workflows, and call review remain available; review provider setup and connection checks before enabling live calls or transfers.'}</div></div>
     </section>
     {commercialUnavailable && <div role="status" style={{ ...panel, borderColor: 'rgba(251,191,36,.35)', color: '#fde68a', marginBottom: space.md }}>
       <p><AlertTriangle size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>Current access, number pricing and readiness could not be verified. Setup changes and provider actions are paused until the workspace is refreshed. {product ? 'Your existing configuration is available to review.' : 'Your saved workspace has not loaded yet.'}</p>
@@ -654,7 +644,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
     {view === 'overview' && <section style={{ ...panel, marginBottom: space.lg, padding: 0, overflow: 'hidden' }}>
       <div style={{ padding: '22px 24px', background: 'radial-gradient(circle at 88% 0,rgba(16,185,129,.22),transparent 38%),linear-gradient(135deg,rgba(6,78,59,.3),rgba(5,15,22,.2))' }}>
-        <Heading icon={<Sparkles/>} title={goLiveReady ? 'CallCommand is ready for live calls' : 'Finish setting up your receptionist'} subtitle={goLiveReady ? 'Your Twilio connection, business number, incoming route, receptionist, and workflow are verified.' : 'Complete the checklist below. CallCommand will not claim live readiness until Twilio confirms the number and incoming route.'}/>
+        <Heading icon={<Sparkles/>} title={goLiveReady ? 'CallCommand setup checks passed' : 'Finish setting up your receptionist'} subtitle={goLiveReady ? 'Saved phone and workflow checks passed. Make a live call to confirm the connection works.' : 'Complete the checklist below. CallCommand will not claim live readiness until Twilio confirms the number and incoming route.'}/>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{readiness.map(item => <Badge key={item.label} tone={item.ready ? 'good' : 'warn'}>{item.ready ? 'Ready' : 'Next'} · {item.label}</Badge>)}</div>
       </div>
     </section>}
@@ -709,7 +699,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
       <AgentEditor agent={agent} setAgent={setAgent} canWrite={canWrite} busy={busy} editing={Boolean(editingAgentId)} onSave={() => void saveAgent()}/>
       <WorkflowEditor product={commercialProduct} flow={flow} setFlow={setFlow} templateKey={templateKey} setTemplateKey={key => { setTemplateKey(key); setFlow(current => ({ ...current, name: `${TEMPLATES[key].label} workflow`, description: TEMPLATES[key].description })); }} alerts={alerts} setAlerts={setAlerts} endpoints={endpoints} canAdmin={canAdmin} busy={busy} onSaveAlerts={() => void saveAlertSettings()} onActivate={() => void activateWorkflow()}/>
-      <TransferAndTest transfer={transfer} setTransfer={setTransfer} product={commercialProduct} verificationCode={verificationCode} setVerificationCode={setVerificationCode} canWrite={canWrite} busy={busy} simulationTranscript={simulationTranscript} setSimulationTranscript={setSimulationTranscript} onCreateTarget={() => void createTransferTarget()} onStartVerification={item => void verifyTransfer(item,'start')} onCheckVerification={item => void verifyTransfer(item,'check')} onSimulate={() => void simulate()}/>
+      <TransferAndTest transfer={transfer} setTransfer={setTransfer} product={commercialProduct} verificationCode={verificationCode} setVerificationCode={setVerificationCode} canWrite={canWrite} busy={busy} onCreateTarget={() => void createTransferTarget()} onStartVerification={item => void verifyTransfer(item,'start')} onCheckVerification={item => void verifyTransfer(item,'check')}/>
       <ReadinessPanel readiness={readiness} goLiveReady={goLiveReady} canAdmin={canAdmin} busy={busy} onGoLive={() => void goLive()}/>
     </div></details>}
 
@@ -737,7 +727,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
     {view === 'workflows' && <div style={{ display: 'grid', gap: space.lg }}><WorkflowEditor product={commercialProduct} flow={flow} setFlow={setFlow} templateKey={templateKey} setTemplateKey={key => { setTemplateKey(key); setFlow(current => ({ ...current, name: `${TEMPLATES[key].label} workflow`, description: TEMPLATES[key].description })); }} alerts={alerts} setAlerts={setAlerts} endpoints={endpoints} canAdmin={canAdmin} busy={busy} onSaveAlerts={() => void saveAlertSettings()} onActivate={() => void activateWorkflow()}/><section style={panel}><Heading icon={<GitBranch/>} title="Published workflows" subtitle="A workflow is operational only when it is published and assigned to a general-purpose phone number."/><div style={{ display: 'grid', gap: 8 }}>{generalFlows.length ? generalFlows.map(item => <div key={item.id} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: 11, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9 }}><div style={{ flex: 1 }}><strong>{item.name}</strong><div style={{ color: semantic.textMuted, fontSize: 12 }}>Revision {item.version} · {generalChannels.filter(channel => channel.activeFlowId === item.id).length} assigned number(s)</div></div><Badge tone={item.status === 'active' ? 'good' : 'warn'}>{item.status}</Badge></div>) : <span style={{ color: semantic.textMuted }}>No general-purpose workflow has been created.</span>}</div></section></div>}
 
-    {view === 'calls' && <CallsWorkspace product={commercialProduct} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} simulationTranscript={simulationTranscript} setSimulationTranscript={setSimulationTranscript} canWrite={canWrite} busy={busy} onSimulate={() => void simulate()}/>}
+    {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} busy={busy}/>}
 
     {view === 'actions' && <FollowUpWorkspace product={commercialProduct} canWrite={canWrite} busy={busy} onAdvance={(type, item) => void run(`work:${item.id}`, () => moduleShellApi.callcommand.productUpdateObject(type, item.id, { status: type === 'leads' ? 'contacted' : 'completed' }), `${type === 'leads' ? 'Lead' : type === 'tickets' ? 'Ticket' : 'Task'} updated.`)}/>}
 
@@ -839,7 +829,7 @@ function WorkflowEditor({ product, flow, setFlow, templateKey, setTemplateKey, a
   return <section style={panel}><Heading icon={<Workflow/>} title="3. Choose how calls should be handled" subtitle="Start with an editable business workflow. Publishing and assigning a live number are organization-administrator actions."/>{!canAdmin && <p style={{ color: '#fde68a', fontSize: 13 }}>You can review this configuration, but an organization administrator must publish and assign it.</p>}<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(205px,1fr))', gap: 9 }}>{Object.entries(TEMPLATES).map(([key, item]) => <button key={key} aria-pressed={templateKey === key} style={{ ...quiet, textAlign: 'left', alignItems: 'flex-start', background: templateKey === key ? 'rgba(16,185,129,.18)' : '#102630' }} onClick={() => setTemplateKey(key as keyof typeof TEMPLATES)}><span><strong>{item.label}</strong><small style={{ display: 'block', color: semantic.textMuted, marginTop: 5, lineHeight: 1.4 }}>{item.description}</small></span></button>)}</div><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10, marginTop: 13 }}><Field label="Workflow name"><input style={field} value={flow.name} onChange={event => setFlow({ ...flow, name: event.target.value })}/></Field><Field label="Phone number that should use it"><select style={field} value={flow.channelId} onChange={event => setFlow({ ...flow, channelId: event.target.value })}><option value="">Choose phone number</option>{product?.channels.map(item => <option key={item.id} value={item.id}>{item.name ?? item.phoneMasked ?? 'Business number'}</option>)}</select></Field><Field label="Editable workflow description"><textarea style={{ ...field, minHeight: 80 }} value={flow.description} onChange={event => setFlow({ ...flow, description: event.target.value })}/></Field></div><div style={{ display: 'grid', gap: 9, marginTop: 13 }}><strong>Optional alerts</strong><label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.emailEnabled)} onChange={event => setAlerts({ ...alerts, emailEnabled: event.target.checked })}/> Email a call summary</label>{alerts.emailEnabled && <Field label="Email recipient"><input style={field} type="email" value={alerts.email} onChange={event => setAlerts({ ...alerts, email: event.target.value })}/></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.slackEnabled)} onChange={event => setAlerts({ ...alerts, slackEnabled: event.target.checked })}/> Send a Slack alert</label>{alerts.slackEnabled && <Field label="Connected Slack destination"><select style={field} value={alerts.slackEndpointId} onChange={event => setAlerts({ ...alerts, slackEndpointId: event.target.value })}><option value="">Choose a connected destination</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.webhookEnabled)} onChange={event => setAlerts({ ...alerts, webhookEnabled: event.target.checked })}/> Send a signed webhook</label>{alerts.webhookEnabled && <Field label="Connected webhook destination"><select style={field} value={alerts.webhookEndpointId} onChange={event => setAlerts({ ...alerts, webhookEndpointId: event.target.value })}><option value="">Choose a configured endpoint</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}><button style={{ ...quiet, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId)) }} disabled={!canAdmin || !!busy || !flow.channelId} onClick={onSaveAlerts}><AlertTriangle size={15}/>{busy === 'alerts' ? 'Saving alerts…' : 'Save alert settings'}</button><button data-testid="button-callcommand-activate-workflow" style={{ ...primary, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId && flow.name.trim())) }} disabled={!canAdmin || !!busy || !flow.channelId || !flow.name.trim()} onClick={onActivate}><GitBranch size={15}/>{busy === 'workflow' ? 'Publishing and assigning…' : 'Publish and assign workflow'}</button></div></div></section>;
 }
 
-function TransferAndTest({ transfer, setTransfer, product, verificationCode, setVerificationCode, canWrite, busy, simulationTranscript, setSimulationTranscript, onCreateTarget, onStartVerification, onCheckVerification, onSimulate }: { transfer: Row; setTransfer: (value: any) => void; product: ProductWorkspace | null; verificationCode: Row; setVerificationCode: (value: any) => void; canWrite: boolean; busy: string; simulationTranscript: string; setSimulationTranscript: (value: string) => void; onCreateTarget: () => void; onStartVerification: (item: Row) => void; onCheckVerification: (item: Row) => void; onSimulate: () => void }) {
+function TransferAndTest({ transfer, setTransfer, product, verificationCode, setVerificationCode, canWrite, busy, onCreateTarget, onStartVerification, onCheckVerification }: { transfer: Row; setTransfer: (value: any) => void; product: ProductWorkspace | null; verificationCode: Row; setVerificationCode: (value: any) => void; canWrite: boolean; busy: string; onCreateTarget: () => void; onStartVerification: (item: Row) => void; onCheckVerification: (item: Row) => void }) {
   const [now,setNow]=useState(()=>Date.now());
   useEffect(()=>{
     const deadlines=(product?.targets??[]).map(item=>transferVerificationView(item,Date.now()).expiresAt)
@@ -848,22 +838,22 @@ function TransferAndTest({ transfer, setTransfer, product, verificationCode, set
     const timer=setTimeout(()=>setNow(Date.now()),Math.max(0,Math.min(...deadlines)-Date.now())+10);
     return ()=>clearTimeout(timer);
   },[product?.targets,now]);
-  return <section style={panel}><Heading icon={<Users/>} title="4. Configure human help and alerts" subtitle="A saved transfer destination remains pending until the destination proves it can receive the verification challenge."/><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10 }}><Field label="Person or team"><input style={field} value={transfer.label} onChange={event => setTransfer({ ...transfer, label: event.target.value })}/></Field><Field label="Phone number"><input style={field} value={transfer.phone} placeholder="+1 555 123 4567" onChange={event => setTransfer({ ...transfer, phone: event.target.value })}/></Field><button style={{ ...primary, alignSelf: 'end', ...disabledStyle(canWrite && !busy && /^\+[1-9]\d{7,14}$/.test(transfer.phone)) }} disabled={!canWrite || !!busy || !/^\+[1-9]\d{7,14}$/.test(transfer.phone)} onClick={onCreateTarget}><Plus size={15}/>Save pending destination</button></div><div style={{ display: 'grid', gap: 8, marginTop: 13 }}>{product?.targets.map(item => { const view = transferVerificationView(item,Math.max(now,Date.now())); return <div key={item.id} data-testid={`transfer-destination-${item.id}`} style={{ padding: 11, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}><div style={{ flex: 1, minWidth: 180 }}><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12 }}>{item.phoneMasked ?? 'Destination'}</div><p aria-live="polite" style={{ marginBlock:6,color:semantic.textMuted,fontSize:12 }}>{view.detail}</p></div><Badge tone={view.good ? 'good' : 'warn'}>{view.label}</Badge>{view.send&&<button style={{ ...quiet, padding: '7px 10px' }} disabled={!canWrite || !!busy} onClick={() => onStartVerification(item)}>{view.label==='Not verified'?'Send code':'Request new code'}</button>}{view.check&&<><input aria-label={`Verification code for ${item.label}`} style={{ ...field, width: 120 }} inputMode="numeric" autoComplete="one-time-code" disabled={!canWrite||!!busy} value={verificationCode[item.id] ?? ''} onChange={event => setVerificationCode({ ...verificationCode, [item.id]: event.target.value.replace(/\D/g, '').slice(0, 10) })}/><button style={{ ...primary, padding: '7px 10px' }} disabled={!canWrite || !!busy || !validTransferCode(verificationCode[item.id] ?? '')} onClick={() => onCheckVerification(item)}>Verify</button></>}</div>; })}</div><div style={{ borderTop: '1px solid rgba(94,234,212,.14)', marginTop: 16, paddingTop: 16 }}><Heading icon={<Radio/>} title="5. Run a no-cost setup test" subtitle="This creates an explicitly labeled simulation, exercises the assigned workflow, and saves a real call timeline. It does not place an external call."/><Field label="What the simulated caller says"><textarea style={{ ...field, minHeight: 105 }} value={simulationTranscript} onChange={event => setSimulationTranscript(event.target.value)}/></Field><button data-testid="button-callcommand-place-test-call" style={{ ...primary, marginTop: 10, ...disabledStyle(canWrite && !busy && simulationTranscript.trim().length >= 10) }} disabled={!canWrite || !!busy || simulationTranscript.trim().length < 10} onClick={onSimulate}><PhoneCall size={15}/>{busy === 'simulation' ? 'Running test…' : 'Run setup simulation'}</button></div></section>;
+  return <section style={panel}><Heading icon={<Users/>} title="4. Configure human help and alerts" subtitle="A saved transfer destination remains pending until the destination proves it can receive the verification challenge."/><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10 }}><Field label="Person or team"><input style={field} value={transfer.label} onChange={event => setTransfer({ ...transfer, label: event.target.value })}/></Field><Field label="Phone number"><input style={field} value={transfer.phone} placeholder="+1 555 123 4567" onChange={event => setTransfer({ ...transfer, phone: event.target.value })}/></Field><button style={{ ...primary, alignSelf: 'end', ...disabledStyle(canWrite && !busy && /^\+[1-9]\d{7,14}$/.test(transfer.phone)) }} disabled={!canWrite || !!busy || !/^\+[1-9]\d{7,14}$/.test(transfer.phone)} onClick={onCreateTarget}><Plus size={15}/>Save pending destination</button></div><div style={{ display: 'grid', gap: 8, marginTop: 13 }}>{product?.targets.map(item => { const view = transferVerificationView(item,Math.max(now,Date.now())); return <div key={item.id} data-testid={`transfer-destination-${item.id}`} style={{ padding: 11, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}><div style={{ flex: 1, minWidth: 180 }}><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12 }}>{item.phoneMasked ?? 'Destination'}</div><p aria-live="polite" style={{ marginBlock:6,color:semantic.textMuted,fontSize:12 }}>{view.detail}</p></div><Badge tone={view.good ? 'good' : 'warn'}>{view.label}</Badge>{view.send&&<button style={{ ...quiet, padding: '7px 10px' }} disabled={!canWrite || !!busy} onClick={() => onStartVerification(item)}>{view.label==='Not verified'?'Send code':'Request new code'}</button>}{view.check&&<><input aria-label={`Verification code for ${item.label}`} style={{ ...field, width: 120 }} inputMode="numeric" autoComplete="one-time-code" disabled={!canWrite||!!busy} value={verificationCode[item.id] ?? ''} onChange={event => setVerificationCode({ ...verificationCode, [item.id]: event.target.value.replace(/\D/g, '').slice(0, 10) })}/><button style={{ ...primary, padding: '7px 10px' }} disabled={!canWrite || !!busy || !validTransferCode(verificationCode[item.id] ?? '')} onClick={() => onCheckVerification(item)}>Verify</button></>}</div>; })}</div><p style={{color:semantic.textMuted}}>After the number, routing and receptionist checks pass, make a short real call to your business number and review Calls and history.</p></section>;
 }
 
 function ReadinessPanel({ readiness, goLiveReady, canAdmin, busy, onGoLive }: { readiness: Array<{ label: string; ready: boolean; detail: string }>; goLiveReady: boolean; canAdmin: boolean; busy: string; onGoLive: () => void }) {
   return <section style={panel}><Heading icon={<ShieldCheck/>} title="6. Go-live readiness" subtitle="Go Live remains locked until this organization's Twilio connection, incoming route, receptionist workflow, and OpenAI Realtime SIP setup pass their checks."/><div style={{ display: 'grid', gap: 8 }}>{readiness.map(item => <div key={item.label} style={{ display: 'flex', gap: 9, padding: 10, border: '1px solid rgba(94,234,212,.13)', borderRadius: 9 }}><span style={{ color: item.ready ? '#34d399' : '#fbbf24' }}>{item.ready ? <CheckCircle2 size={16}/> : <Clock3 size={16}/>}</span><div><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 3 }}>{item.detail}</div></div></div>)}</div><button style={{ ...primary, marginTop: 13, ...disabledStyle(goLiveReady && canAdmin && !busy) }} disabled={!goLiveReady || !canAdmin || !!busy} onClick={onGoLive}><Radio size={15}/>{goLiveReady ? 'Enable Realtime and Go Live' : 'Go Live locked — complete required checks'}</button></section>;
 }
 
-function CallsWorkspace({ product, calls, query, setQuery, selectedCallId, setSelectedCallId, detail, detailLoading, simulationTranscript, setSimulationTranscript, canWrite, busy, onSimulate }: { product: ProductWorkspace | null; calls: Row[]; query: string; setQuery: (value: string) => void; selectedCallId: string; setSelectedCallId: (value: string) => void; detail: Row | null; detailLoading: boolean; simulationTranscript: string; setSimulationTranscript: (value: string) => void; canWrite: boolean; busy: string; onSimulate: () => void }) {
+function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, calls, query, setQuery, selectedCallId, setSelectedCallId, detail, detailLoading, canWrite, busy }: { historyVerified:boolean;hasLiveCalls:boolean;recordId?:string;onRefresh:()=>void; calls: Row[]; query: string; setQuery: (value: string) => void; selectedCallId: string; setSelectedCallId: (value: string) => void; detail: Row | null; detailLoading: boolean; canWrite: boolean; busy: string }) {
   const call = detail?.call as Row | undefined;
-  const simulated = call?.provider === 'simulator';
+  const realCall = isLiveProviderCall(call);
   const callId = String(call?.id ?? '');
   const completed = String(call?.status ?? '').toLowerCase() === 'completed';
   const analyzed = Boolean(call?.analyzedAt);
-  const handoffReady = Boolean(callId && completed && analyzed && canWrite && !simulated);
-  const handoffDisabledReason = simulated
-    ? 'Simulation results stay in CallCommand and cannot create production follow-up records. Complete and analyze a live call to use these connected workflows.'
+  const handoffReady = Boolean(callId && completed && analyzed && canWrite && realCall);
+  const handoffDisabledReason = !realCall
+    ? 'Complete and analyze a verified live call to use these connected workflows.'
     : !canWrite
       ? 'You need edit access to create follow-up records from this call.'
       : !completed
@@ -878,7 +868,8 @@ function CallsWorkspace({ product, calls, query, setQuery, selectedCallId, setSe
   return (
     <div id="callcommand-calls" style={{ display: 'grid', gap: space.lg }}>
       <section style={panel}>
-        <Heading icon={<PhoneCall/>} title="Call history" subtitle="Search saved calls and open one to review what happened and start the right follow-up work."/>
+        <Heading icon={<PhoneCall/>} title="Call history" subtitle="Review inbound and outbound calls recorded by your phone service and their actual outcomes."/>
+        <button type="button" style={{...quiet,minHeight:44}} disabled={!!busy} onClick={onRefresh}><RefreshCw size={15}/>Refresh call history</button>
         <Field label="Search calls">
           <input style={field} type="search" value={query} placeholder="Caller, status, or summary" onChange={event => setQuery(event.target.value)}/>
         </Field>
@@ -887,23 +878,24 @@ function CallsWorkspace({ product, calls, query, setQuery, selectedCallId, setSe
             <button key={item.id} data-call-id={item.id} aria-pressed={selectedCallId === item.id} style={{ ...quiet, textAlign: 'left', background: selectedCallId === item.id ? 'rgba(16,185,129,.16)' : '#102630' }} onClick={() => setSelectedCallId(item.id)}>
               <span style={{ flex: 1 }}>
                 <strong>{item.subjectName ?? item.phoneMasked ?? 'Caller'}</strong>
-                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · {item.provider === 'simulator' ? 'Simulation' : 'Live call'} · {friendlyCallStatus(item.status)}{item.summary ? ` · ${item.summary}` : ''}</small>
+                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live provider call · {friendlyCallStatus(item.status)}{item.summary ? ` · ${item.summary}` : ''}</small>
               </span>
-              <Badge tone={item.provider === 'simulator' ? 'warn' : item.status === 'completed' ? 'good' : 'neutral'}>{item.provider === 'simulator' ? 'Simulation' : friendlyCallStatus(item.status)}</Badge>
+              <Badge tone={item.status === 'completed' ? 'good' : 'neutral'}>{friendlyCallStatus(item.status)}</Badge>
             </button>
-          )) : <span style={{ color: semantic.textMuted }}>No calls match this search.</span>}
+          )) : <span style={{ color: semantic.textMuted }}>{!historyVerified?'Call history could not be verified. Refresh to check again.':hasLiveCalls?'No live calls match this search.':'No live calls recorded yet. Once setup checks pass, make a short call to your business number.'}</span>}
         </div>
       </section>
 
       {detailLoading && <section style={panel} role="status"><Loader2 size={16} style={{ verticalAlign: -3, marginRight: 8 }}/>Loading the selected call…</section>}
 
-      {detail && call && (
+      {recordId&&!detailLoading&&!detail&&historyVerified&&<p role="status">This live call record is not available.</p>}
+      {detail && call && realCall && (
         <section style={panel}>
           <Heading
             icon={<FileText/>}
             title={call.subjectName ?? call.phoneMasked ?? 'Call detail'}
             subtitle="Review what the caller needed, what happened during the conversation, and the follow-up work your team can start now."
-            action={simulated ? <Badge tone="warn">Simulation · no external call</Badge> : <Badge tone="good">Live call</Badge>}
+            action={<Badge tone="good">Live provider call</Badge>}
           />
           <p style={{ color: semantic.textMuted }}>{call.summary ?? 'No summary is available.'}</p>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 8, marginBottom: 14 }}>
@@ -1017,13 +1009,7 @@ function CallsWorkspace({ product, calls, query, setQuery, selectedCallId, setSe
         </section>
       )}
 
-      <section style={panel}>
-        <Heading icon={<Radio/>} title="Run another simulation" subtitle="Only this setup test is editable. A real call transcript is never edited or reprocessed from this screen."/>
-        <Field label="Simulated caller request">
-          <textarea style={{ ...field, minHeight: 100 }} value={simulationTranscript} onChange={event => setSimulationTranscript(event.target.value)}/>
-        </Field>
-        <button data-testid="button-callcommand-place-test-call" style={{ ...primary, marginTop: 10, ...disabledStyle(canWrite && !busy && Boolean(product?.channels.some(channel => channel.profileId) && product?.profiles.length)) }} disabled={!canWrite || !!busy || !product?.channels.some(channel => channel.profileId) || !product?.profiles.length} onClick={onSimulate}><PhoneCall size={15}/>Run no-cost simulation</button>
-      </section>
+
     </div>
   );
 }

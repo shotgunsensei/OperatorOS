@@ -2484,12 +2484,18 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await modulePage.getByTestId('button-callcommand-activate-workflow').click();
     await expect(modulePage.getByText('Support desk workflow', { exact: true })).toBeVisible();
 
+    // Internal synthetic engine proof, not a customer-facing setup control.
+    const assigned=await pg.query<{id:string;profile_id:string}>(`SELECT id,profile_id FROM callcommand_channels WHERE tenant_id=$1 AND phone_e164=$2`,[identity.tenantId,phone]);
+    expect(assigned.rows).toHaveLength(1);
+    const simulation=await browserJson(modulePage,'/api/modules/callcommand-ai/product/simulate','POST',{
+      channelId:assigned.rows[0].id,profileId:assigned.rows[0].profile_id,callerName:'Internal fixture caller',callerPhone:'+15555550100',
+      transcript:'This is an urgent service outage. Our customer cannot operate and needs immediate support.',idempotencyKey:'internal-sso-fixture:'+randomUUID()});
+    expect(simulation.status).toBe(201);
     await followModuleLink(modulePage, 'Calls and history');
-    await modulePage.getByLabel('Simulated caller request').fill('This is an urgent service outage. Our customer cannot operate and needs immediate support.');
-    await modulePage.getByTestId('button-callcommand-place-test-call').click();
-    await expect(modulePage.locator('#callcommand-calls')).toContainText('urgent', { timeout: 20_000 });
+    await expect(modulePage.getByTestId('button-callcommand-place-test-call')).toHaveCount(0);
+    await expect(modulePage.locator('#callcommand-calls')).toContainText('No live calls recorded yet');
     await followModuleLink(modulePage, 'Follow-up work');
-    await expect(modulePage.locator('#callcommand-work')).toContainText('Respond to support caller');
+    await expect(modulePage.locator('#callcommand-work')).not.toContainText('Respond to support caller');
 
     const persisted = await pg.query<{
       id: string; calls: string; actions: string; tickets: string; recording_urls: string;
@@ -2506,12 +2512,21 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     expect(Number(persisted.rows[0].actions)).toBe(1);
     expect(Number(persisted.rows[0].tickets)).toBe(1);
     expect(Number(persisted.rows[0].recording_urls)).toBe(0);
-    const callUrl = `https://callcommand-ai.operatoros.net/calls/${persisted.rows[0].id}`;
+    const internalDetail=await browserJson(modulePage,'/api/modules/callcommand-ai/product/calls/'+persisted.rows[0].id);
+    expect(internalDetail.status).toBe(200);
+    const syntheticDeepUrl=`https://callcommand-ai.operatoros.net/calls/${persisted.rows[0].id}`;
+    await modulePage.goto(syntheticDeepUrl);await expect(modulePage.locator('#callcommand-calls')).toContainText('No live calls recorded yet');
+    await expect(modulePage.locator('#callcommand-calls')).not.toContainText('Internal fixture caller');
+    // Persist a synthetic provider-backed history fixture, no actual phone call.
+    const {rows:realRows}=await pg.query<{id:string}>(`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,subject_name,direction,purpose,provider,provider_call_sid,status,idempotency_key,summary)
+      VALUES ($1,$2,$3,$4,'***0100','+15555550100','Recorded inbound fixture','inbound','support','twilio',$5,'failed',$6,'Synthetic recorded provider failure') RETURNING id`,
+      [identity.tenantId,assigned.rows[0].id,assigned.rows[0].profile_id,'a'.repeat(64),'CA'+randomUUID().replace(/-/g,''),'fixture-ledger:'+randomUUID()]);
+    const callUrl = `https://callcommand-ai.operatoros.net/calls/${realRows[0].id}`;
 
     await modulePage.goto(callUrl);
     await expect(modulePage).toHaveURL(callUrl);
     await modulePage.reload();
-    await expect(modulePage.locator('#callcommand-calls')).toContainText('urgent');
+    await expect(modulePage.locator('#callcommand-calls')).toContainText('Recorded inbound fixture');
     await modulePage.setViewportSize({ width: 390, height: 844 });
     await expect(modulePage.locator('#callcommand-calls')).toBeVisible();
     await capturePhase20Evidence(modulePage, 'callcommand-ai-completed', { width: 390, height: 844 });
@@ -2538,7 +2553,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       modulePage.waitForURL(callUrl, { timeout: 30_000 }),
       modulePage.getByTestId('button-login').click(),
     ]);
-    await expect(modulePage.locator('#callcommand-calls')).toContainText('urgent');
+    await expect(modulePage.locator('#callcommand-calls')).toContainText('Recorded inbound fixture');
     await assertNoBrowserCredentialStorage(modulePage);
     assertNoCredentialQuery(modulePage.url());
   });

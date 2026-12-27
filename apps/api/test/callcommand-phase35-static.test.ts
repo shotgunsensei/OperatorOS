@@ -55,7 +55,7 @@ test('Phase 35 preserves loop guards, deterministic fallback, strict analysis, c
 test('Phase 35 premium workspace exposes every major source module with honest provider language and responsive controls', () => {
   for (const phrase of [
     'Channels and phone lines','Receptionist profiles','Versioned call flows','Live switchboard',
-    'Call intelligence and simulation','Rules and action dispatch','Tickets','Leads','Tasks',
+    'Live call intelligence','Rules and action dispatch','Tickets','Leads','Tasks',
     'Twilio setup needed','remain unavailable','Manage organization access, plan features',
   ]) assert.match(shell, new RegExp(phrase));
   assert.match(shell, /colorScheme: 'dark'/);
