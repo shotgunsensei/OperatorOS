@@ -4,7 +4,7 @@ import { SESSION_COOKIE_NAME } from '../../../../packages/auth/index.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import { db, databasePool } from '../../src/db.js';
-import { tenantModules } from '../../src/schema.js';
+import { tenantModules,tenantUsers,tenantUserModuleAccess } from '../../src/schema.js';
 import { signToken } from '../../src/lib/auth.js';
 import { deleteFoodRegisterTenantData } from '../../src/lib/industry/food-register-lifecycle.js';
 import { registerModuleShellRoutes } from '../../src/routes/module-shell-routes.js';
@@ -28,6 +28,7 @@ await ensureFoodRegisterAvailability();
 await ensureFoodRegisterPhysicalCount();
 await verifyFoodRegisterPhysicalCount();
 const user=await createTestUser();
+const cashier=process.argv.includes('--counter-only')?await createTestUser():user;
 const tenant=user.currentTenantId, slug='food-truck-ops';
 const station=randomUUID(), menu=randomUUID();
 const app=Fastify();
@@ -37,6 +38,7 @@ function stop() {
   closing??=(async()=>{
     await app.close();
     await db.transaction(tx=>deleteFoodRegisterTenantData(tx,tenant));
+    if(cashier!==user)await cleanupUser(cashier.id);
     await cleanupUser(user.id);
     if(moduleId)await cleanupModule(moduleId);
     await databasePool.end();
@@ -49,6 +51,10 @@ try {
   await db.insert(tenantModules).values({
     tenantId:tenant,moduleId,status:'enabled',source:'admin',allowAllMembers:true,
   });
+  if(cashier!==user){
+    await db.insert(tenantUsers).values({tenantId:tenant,userId:cashier.id,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:cashier.id,moduleId,accessLevel:'user'});
+  }
   await app.register(cookie);
   process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID=tenant;
   try{await registerModuleShellRoutes(app);}
@@ -56,21 +62,23 @@ try {
   const url=await app.listen({host:'127.0.0.1',port:0});
   const session=signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,
     sessionType:'module',tenantId:tenant,moduleId:slug});
+  const counterSession=cashier===user?session:signToken({userId:cashier.id,email:cashier.email,role:cashier.role,
+    tokenVersion:cashier.tokenVersion,sessionType:'module',tenantId:tenant,moduleId:slug});
   const root='/v1/modules/'+slug+'/register/stations/'+station;
   async function seed(path:string,payload:object) {
     const result=await app.inject({method:'PUT',url:path,headers:{'x-tenant-id':tenant,
       cookie:SESSION_COOKIE_NAME+'='+session},payload});
     assert.equal(result.statusCode,201,result.body);
   }
-  await seed(root,{label:'Side window',cashierId:user.id});
+  await seed(root,{label:'Side window',cashierId:cashier.id});
   await seed(root+'/menus/'+menu,{
     label:'Lunch menu',taxBasisPoints:800,effectiveAt:null,favoriteItemIds:['taco'],
-    items:[{id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',
+    items:[...(cashier===user?[]:[{id:'tea',name:'Synthetic tea',quickPickBadge:{kind:'number',value:7},allergyNotes:'',variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]}]),{id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',
       variants:[{id:'regular',name:'Regular',priceCents:500}],
       modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,
         options:[{id:'beans',name:'Beans',cents:25}]}]}],
   });
-  process.stdout.write('register-fixture-ready '+JSON.stringify({url,tenant,session,cookieName:SESSION_COOKIE_NAME})+'\n');
+  process.stdout.write('register-fixture-ready '+JSON.stringify({url,tenant,session:counterSession,cookieName:SESSION_COOKIE_NAME,station})+'\n');
 } catch (error) {
   await stop();
   throw error;

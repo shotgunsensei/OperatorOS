@@ -754,7 +754,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         'The original ticket is no longer payable. Checking it did not record cash.');
     });
   }
-  async function hold() {
+  async function hold(cashTrigger?:HTMLButtonElement) {
     if(!menu||!cart.length||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
@@ -765,8 +765,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       catch{setFault('Could not price this exact ticket. Review the menu and item choices before holding it.');return;}
     }
     const original=attempt;
+    const directCash=!!cashTrigger&&!saveAttempt;
     await run(async()=>{
-      setSaveAttempt(original);
+      setNotice('');setSaveAttempt(original);
+      let held:FoodRegisterOrder|null=null;
       try {
         const order=await api.create(tenant,drawer.id,original.id,original.order);
         if(getActiveTenantId()!==tenant||!exactHeldQuote(order,original,stationId,drawer.id))
@@ -774,12 +776,39 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         const stillHeld=!order.voidedAt&&order.remainingCents>0;
         setOrders(value=>stillHeld?[order,...value.filter(o=>o.id!==original.id)]:value.filter(o=>o.id!==original.id));
         clearHeldDraft();
+        if(stillHeld)held=order;
         if(!stillHeld)setNotice('The original ticket is no longer payable. Checking it did not record cash.');
       } catch(error) {
         const reason=code(error);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT')setSaveAttempt(null);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_ITEM_SOLD_OUT')refreshMenu();
         throw error;
+      }
+      if(!directCash||!cashTrigger||!held)return;
+      // A successful hold is already durable. A second, fresh exact read is
+      // required before exposing tender controls; failure does not undo it.
+      const originalHeld=held;
+      const controller=new AbortController();
+      resumeRequest.current?.abort();resumeFocus.current=null;resumeRequest.current=controller;
+      const currentRequest=()=>!controller.signal.aborted&&resumeRequest.current===controller&&getActiveTenantId()===tenant;
+      setTicket(null);setCashValue('');setChange(null);setReceipt(null);
+      try{
+        const current=await api.order(tenant,drawer.id,originalHeld.id,controller.signal);
+        if(!currentRequest())return;
+        if(!exactHeldQuote(current,original,stationId,drawer.id)||current.version<originalHeld.version)
+          throw new Error('Could not verify this exact held ticket.');
+        if(current.voidedAt||current.remainingCents===0){
+          setOrders(value=>value.filter(item=>item.id!==originalHeld.id));
+          setNotice('This held ticket is no longer payable. No cash was recorded.');return;
+        }
+        setOrders(value=>value.map(item=>item.id===originalHeld.id?current:item));
+        if(current.version!==1||originalHeld.version!==1||current.remainingCents!==originalHeld.remainingCents){
+          setNotice('Ticket held, but its balance changed. Resume it from Held tickets before taking cash.');return;
+        }
+        resumeFocus.current={controller,ticket:current,trigger:cashTrigger};
+        setTicket(current);setNotice('Ticket held. Confirm the cash received before recording it.');
+      }catch{
+        if(currentRequest())setNotice('Ticket held. Could not verify its current balance. Resume it from Held tickets before taking cash.');
       }
     });
   }
@@ -1274,7 +1303,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         {saveAttempt&&<p role="status">The hold is unconfirmed. Check for the original ticket before ringing it again.</p>}
         <div style={row}>
           {saveAttempt&&<button type="button" style={button} disabled={busy} onClick={checkOriginalHold}>Check original hold</button>}
-          <button style={primary} disabled={busy||!!choice||!pendingLoaded||(!saveAttempt&&(unavailableInCart||outdatedDraft))} onClick={()=>void hold()}>{saveAttempt?'Retry holding ticket':'Hold ticket'}</button>
+          {!saveAttempt&&<button style={primary} disabled={busy||!!choice||!pendingLoaded||unavailableInCart||outdatedDraft}
+            onClick={event=>void hold(event.currentTarget)}>Hold &amp; take cash</button>}
+          <button style={saveAttempt?primary:button} disabled={busy||!!choice||!pendingLoaded||(!saveAttempt&&(unavailableInCart||outdatedDraft))} onClick={()=>void hold()}>{saveAttempt?'Retry holding ticket':'Hold ticket'}</button>
         </div>
       </section>}
     </div>}
