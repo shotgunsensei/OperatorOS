@@ -123,3 +123,25 @@ This ADR supersedes the inferred “AI-assisted cross-app workflow automation”
 description, the hard-coded template activation shell, and any status record
 claiming the canonical Ninjamation source was unknown. It does not authorize
 AutoWorkFlowHub, endpoint execution, or production deployment.
+
+
+## Exact platform-reviewed first-party catalog adoption (release-owned extension)
+
+The first-party catalog may contain release-owned immutable entries after
+independent human code review and redistribution authorization. An entry pins
+repository, commit, path, raw Git blob, normalized SHA-256, named reviewer,
+review reference/date and license. The initial manifest is empty; deterministic
+checks must find zero findings and do not replace human review. Ordinary imports,
+AI drafts and user submissions retain the existing approval lifecycle.
+
+An entitled current tenant administrator may explicitly adopt an exact reviewed
+edition in one action. The transaction creates a tenant-owned immutable approved
+version, the administrator's adoption approval receipt (not a claim that the
+administrator independently reviewed the code), and audit activity. Central
+review evidence stays separate in version provenance. GET never creates a copy;
+replaying the same exact edition returns the existing verified adoption only.
+Existing conflicting, changed, retired, deleted or independently imported rows
+are not replaced. Tenant members use the normal approved library, metered
+download and TechDeck documentation routes. No cross-tenant copies, general
+repository trust, automatic update approval, script execution or real catalog
+entry approval is added by this extension.
