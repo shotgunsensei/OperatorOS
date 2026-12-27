@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { guards, loadSource, matchingRows, queryOf, type Row } from './creative-route-quality-fixture.js';
+import { guards, loadSource, loadNinjamationPhase36Source, matchingRows, queryOf, type Row } from './creative-route-quality-fixture.js';
 
 // Execute the registered job and real catalog importer with synthetic persisted
 // identity/access records. No bootstrap, signed session, listener or GitHub call.
@@ -46,7 +46,7 @@ function fixture(options: { scheduled?: boolean; oneEntry?: boolean } = {}) {
   });
   let handler: (value: Row) => Promise<void>;
   const phase36 = loadSource('lib/ninjamation-phase36.ts');
-  loadSource('routes/ninjamation-phase36-routes.ts', {
+  loadNinjamationPhase36Source({
     '@operatoros/sdk': {}, '../db.js': { db: database }, '../lib/tenant-auth.js': guards,
     '../lib/ninjamation-sync.js': sync, '../lib/ninjamation-access.js': {},
     '../lib/ninjamation-phase36.js': { ...phase36, async fetchAutomationPacksSnapshot() {

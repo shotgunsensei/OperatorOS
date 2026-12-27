@@ -24,7 +24,7 @@ export function matchingRows(query: ReturnType<typeof queryOf>, records: Row[]) 
   }));
 }
 
-const allowedPure = new Set(['lib/ninja-launch-kit-phase34.ts','generated/ninja-launch-kit-source-catalog.ts','lib/snapproofos.ts','lib/snapproofos-media.ts','lib/snapproof-starter-templates.ts','lib/ninjamation.ts','lib/ninjamation-phase36.ts','lib/ninjamation-reviewed-download.ts','lib/shared-service-safety.ts']);
+const allowedPure = new Set(['lib/ninja-launch-kit-phase34.ts','generated/ninja-launch-kit-source-catalog.ts','lib/snapproofos.ts','lib/snapproofos-media.ts','lib/snapproof-starter-templates.ts','lib/ninjamation.ts','lib/ninjamation-phase36.ts','lib/ninjamation-reviewed-download.ts','lib/ninjamation-reviewed-catalog.ts','lib/shared-service-safety.ts']);
 export function loadSource(relative: string, dependencies: Record<string, unknown> = {}, expose: string[] = []) {
   const path = new URL(`../src/${relative}`, import.meta.url);
   const source = readFileSync(path, 'utf8');
@@ -36,6 +36,7 @@ export function loadSource(relative: string, dependencies: Record<string, unknow
     require(name: string) {
       if (name in dependencies) return dependencies[name];
       if (['drizzle-orm','node:crypto'].includes(name)) return require(name);
+      if (relative === 'lib/ninjamation-reviewed-catalog.ts' && name === 'zod') return require(name);
       if (name.startsWith('.')) {
         const resolved = new URL(name.replace(/\.js$/, '.ts'), path);
         const local = resolved.pathname.split('/src/').at(-1)!;
@@ -45,6 +46,22 @@ export function loadSource(relative: string, dependencies: Record<string, unknow
     },
   }, { filename: `actual-${relative}` });
   return module.exports;
+}
+
+// Both legacy Script Ops fixtures load the actual phase36 module. Its new
+// reviewed-catalog registration is also real, bound to the same explicitly
+// modeled DB/authority/effects; do not allow arbitrary nested imports.
+export function loadNinjamationPhase36Source(dependencies: Record<string, unknown>) {
+  const reviewedDependencies = Object.fromEntries([
+    '../db.js', '../lib/tenant-auth.js', '../lib/ninjamation-sync.js', '../lib/shared-usage-activity.js',
+  ].map(name => {
+    assert.ok(Object.hasOwn(dependencies, name), `Missing reviewed-catalog fixture dependency: ${name}`);
+    return [name, dependencies[name]];
+  }));
+  const reviewedRoutes = loadSource('routes/ninjamation-reviewed-catalog-routes.ts', reviewedDependencies);
+  return loadSource('routes/ninjamation-phase36-routes.ts', {
+    ...dependencies, './ninjamation-reviewed-catalog-routes.js': reviewedRoutes,
+  });
 }
 
 // Execute the real write guard; read authentication/tenant authority is a
