@@ -1,3 +1,4 @@
+import {registerPetOwnerPractice} from './pet-owner-practice-routes.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {and,eq,isNull,sql} from 'drizzle-orm';
@@ -225,6 +226,19 @@ export function registerPetOwnerReports(app:FastifyInstance,path:string,managerG
     return {releaseId:row.id,reportDigest:d.reportDigest,report:safeReport(report),
       receipt:await readAck(tx,tenantId,row,d)};
   }
+  async function currentOriginal(tx:Tx,tenantId:string,input:{releaseId:string;reportDigest:string},actorId?:string){
+    const [row]=await tx.select().from(items).where(and(scope(tenantId,released),eq(items.id,input.releaseId),eq(items.status,'active'))).limit(1);
+    if(!row)throw missing();
+    const d=exactRelease(row);
+    if(actorId&&d.recipientId!==actorId)throw missing();
+    const who=await exactRecipient(tx,tenantId,d.recipientId);
+    const match=await matchingActive(tx,tenantId,d);
+    if(match?.row.id!==row.id)throw conflict();
+    const view=await ownerView(tx,tenantId,who,row);
+    if(view.reportDigest!==input.reportDigest)throw conflict();
+    return {row,d,who};
+  }
+  registerPetOwnerPractice(app,path,{manager,viewer,managerActor,viewerActor,verifyCurrentManager,lock,currentOriginal,missing,conflict,failure});
   app.get(path,viewer,async(request,reply)=>{
     try{
       const actor=await viewerActor(request);z.object({}).strict().parse(request.query);

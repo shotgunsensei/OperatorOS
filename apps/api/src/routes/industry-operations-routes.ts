@@ -47,6 +47,7 @@ import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchAdultServiceDoorRoutes } from './church-adult-service-door-routes.js';
 import { registerChurchFreeEventAttendanceRoutes } from './church-free-event-attendance-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
+import { registerChurchGroupAvailability } from './church-group-availability-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
 import {registerChurchResourceTurnoverRoutes} from './church-resource-turnover-routes.js';
@@ -82,6 +83,7 @@ import { registerConsignmentTagPrintBatch } from '../lib/industry/consignment-ta
 import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
+import {registerConsignmentPickupBatch} from '../lib/industry/consignment-pickup-batch.js';
 import {registerConsignmentIntakeFloorBatch} from '../lib/industry/consignment-intake-floor-batch.js';
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
@@ -288,7 +290,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchFreeEventAttendanceRoutes(app,hasManagerAccess);
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
+  registerChurchGroupAvailability(app);
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
+  registerConsignmentPickupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCheckoutRecovery(app);
   registerConsignmentTagReprint(app,hasManagerAccess);

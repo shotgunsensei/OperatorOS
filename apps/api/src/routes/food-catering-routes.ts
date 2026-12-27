@@ -4,8 +4,8 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
 import {CateringDepositPlanError,cateringDepositPlanInput,readCateringDepositPlan,recordCateringDepositPlan,verifyFoodCateringDepositPlan} from '../lib/industry/food-catering-deposit-plan.js';
 import {CateringCostError,cateringCostInput,readCateringCostPlan,recordCateringCostPlan,verifyFoodCateringCostPlan} from '../lib/industry/food-catering-cost-plan.js';
-import {cateringReadiness} from '../lib/industry/food-catering-readiness-shape.js';
-import {CateringReadinessError,readCateringReadiness,recordCateringReadiness} from '../lib/industry/food-catering-readiness.js';
+import {cateringReadiness,cateringPrepBatch} from '../lib/industry/food-catering-readiness-shape.js';
+import {CateringReadinessError,readCateringReadiness,recordCateringReadiness,recordCateringPrepBatch} from '../lib/industry/food-catering-readiness.js';
 import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff} from '../lib/industry/food-catering-prep-handoff.js';
 import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
 
@@ -147,6 +147,14 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
       if(!lines.length)throw new CateringReadinessError('CATERING_PREP_UNAVAILABLE');
       return {lane,matchCode:report.matchCode,dueAt:report.dueAt,serviceAt:report.serviceAt,lines};
     }catch(e){return fail(request,reply,e);}
+  });
+  app.put(prepPath+'/measured-batch/:batchId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.extend({batchId:cateringId}).safeParse(request.params),b=cateringPrepBatch.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const out=await recordCateringPrepBatch({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.batchId,b.data);
+      return reply.code(out.created?201:200).send(out.value);}
+    catch(error){return fail(request,reply,error);}
   });
   app.put(prepPath+'/:lineNo/:commandId',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
