@@ -13,7 +13,11 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;kind:string;title:string;status:string;data:Record<string,unknown>;tenantId:string;updatedAt:string;version:number};
 const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
+const closeTotals=(month:string)=>{const end=new Date(month+'-01T00:00:00Z');end.setUTCMonth(end.getUTCMonth()+1);end.setUTCDate(0);
+  return {periodStart:month+'-01',periodThrough:end.toISOString().slice(0,10),openingCents:600,salePayableCents:3000,
+    recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1,adjustmentCents:0,adjustmentCount:0};};
 async function start(page:Page,path:string,rows:Row[],manager=true){
+ let reviewedClosePosts=0,reviewedCloseReads=0;
  let witnessReads=0;
  let agingReads=0,pickupWindowReads=0,documentReads=0;
  let drawerFixture:{id:string;shiftOn:string;openingCents:number}|null=null;
@@ -21,6 +25,12 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(path==='reviewed-close'&&u.pathname.includes('/industry-operations/period-close-preview/')){
+    expect(r.request().method()).toBe('GET');expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    reviewedCloseReads++;const month=u.searchParams.get('month')!;
+    return r.fulfill({json:{state:'ready',tenantId:'tenant-fixture',consignorId:'statement-owner',month,prior:null,totals:closeTotals(month),
+      sourceDigest:'c'.repeat(64),reviewDigest:(reviewedCloseReads===1?'d':'e').repeat(64),consignorTitle:'Pinned shop owner',consignorReference:'PIN-007'}});
+  }
   if(path==='pos-associate'&&u.pathname.endsWith('/industry-operations/pos-native-line/pos-linked-once')){
     expect(r.request().method()).toBe('GET');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -509,9 +519,14 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       return r.fulfill({status:201,json:path==='payout-wrong-readback'?{...record,data:{...record.data,externalPayoutRef:'MISMATCHED-REF'}}:record});
     }
     const closed=d.kind==='period_statement';
-    const data=closed?{...d.data,consignorTitle:'Pinned shop owner',consignorReference:'PIN-007',
-      periodStart:d.data.month+'-01',periodThrough:d.data.month+'-28',openingCents:600,salePayableCents:3000,
-      recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1,sourceDigest:'c'.repeat(64)}:
+    if(closed&&path==='reviewed-close'){
+      reviewedClosePosts++;expect(d.data.reviewDigest).toBe((reviewedClosePosts===1?'d':'e').repeat(64));
+      expect(Object.keys(d.data).sort()).toEqual(['consignorId','month','reviewDigest']);
+      if(reviewedClosePosts===1)return r.fulfill({status:409,json:{error:'Reviewed source changed.',code:'INDUSTRY_STATE_CONFLICT'}});
+      if(reviewedClosePosts===3){const original=rows.find(row=>row.kind==='period_statement');return r.fulfill({status:200,json:original});}
+    }
+    const data=closed?{consignorId:d.data.consignorId,month:d.data.month,consignorTitle:'Pinned shop owner',consignorReference:'PIN-007',
+      ...closeTotals(d.data.month),sourceDigest:'c'.repeat(64)}:
       d.kind==='period_adjustment'?{...d.data,originalShareCents:1200,effectiveOn:'2020-02-01'}:d.data;
     if(d.kind==='period_adjustment'){
       expect(d.data.adjustmentCents).toBe(-245);
@@ -519,8 +534,10 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       expect(d.data.statementId).toBe('correction-close');
       expect(d.data.saleId).toBe('correction-sale');
     }
-    if(closed)expect(Object.keys(d.data).sort()).toEqual(['consignorId','month']);
-    const saved=row('new-'+rows.length,d.kind,d.title,d.status,data);rows.push(saved);return r.fulfill({status:201,json:saved});
+    if(closed&&path!=='reviewed-close')expect(Object.keys(d.data).sort()).toEqual(['consignorId','month']);
+    const saved=row('new-'+rows.length,d.kind,d.title,d.status,data);rows.push(saved);
+    if(closed&&path==='reviewed-close'&&reviewedClosePosts===2)return r.abort();
+    return r.fulfill({status:201,json:saved});
   }
   return r.abort();
  });
@@ -2197,13 +2214,25 @@ test('manager closes a past month and downloads its fixed statement, not the cur
  const date=new Date();date.setUTCDate(1);date.setUTCMonth(date.getUTCMonth()-1);
  const month=date.toISOString().slice(0,7);
  const rows=[row('statement-owner','consignor','Current shop owner','active',{reference:'CUR-009'})];
- await start(page,'pos',rows);
+ await start(page,'reviewed-close',rows);
  await page.getByRole('button',{name:'Settlements',exact:true}).click();
  await page.getByRole('combobox',{name:'Show settlements for'}).selectOption('statement-owner');
  const period=page.getByRole('region',{name:'Period close'});
  await period.getByLabel('Statement month (UTC)').fill(month);
+ await expect(period.getByRole('button',{name:'Close month and save statement'})).toHaveCount(0);
+ await period.getByRole('button',{name:'Review month before closing'}).click();
+ await expect(period.getByText('Reviewed closing payable: $12.00',{exact:true})).toBeVisible();
  await period.getByRole('checkbox',{name:/reviewed the recorded sales/}).check();
  await period.getByRole('button',{name:'Close month and save statement'}).click();
+ await expect(period.getByRole('alert')).toContainText('Review this month again');
+ expect(rows.filter(record=>record.kind==='period_statement')).toHaveLength(0);
+ await period.getByRole('button',{name:'Review month before closing'}).click();
+ await expect(period.getByRole('checkbox',{name:/reviewed the recorded sales/})).not.toBeChecked();
+ await period.getByRole('checkbox',{name:/reviewed the recorded sales/}).check();
+ await period.getByRole('button',{name:'Close month and save statement'}).click();
+ await expect(period.getByRole('alert')).toContainText('original close is unconfirmed');
+ expect(rows.filter(record=>record.kind==='period_statement')).toHaveLength(1);
+ await period.getByRole('button',{name:'Retry exact reviewed close'}).click();
  await expect(period.getByText('Closed '+month,{exact:true})).toBeVisible();
  await expect(period.getByText('Closing payable: $12.00',{exact:true})).toBeVisible();
  const pending=page.waitForEvent('download');
