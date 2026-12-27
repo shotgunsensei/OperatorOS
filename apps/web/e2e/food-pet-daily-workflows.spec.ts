@@ -120,7 +120,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
    id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',variants:[{id:'regular',name:'Regular at order time',priceCents:500}],
    modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans at order time',cents:25}]}],
  }]};
- const drawer={id:'drawer-one',floatCents:5000};
+ const drawer={id:'',stationId:'station-one',cashierId:'synthetic-cashier',floatCents:5000,openedAt:'2026-12-14T00:00:00Z',closedAt:null};
  const quote={subtotalCents:525,discountCents:0,taxableCents:525,taxBasisPoints:800,totalCents:567,taxCents:42,tipCents:0,
    lines:[{itemId:'taco',variantId:'regular',name:'Taco combo',variantName:'Regular at order time',allergyNotes:'Contains wheat',quantity:1,
      baseCents:500,unitCents:525,lineCents:525,modifiers:[{id:'beans',name:'Beans at order time',cents:25}]}]};
@@ -134,21 +134,25 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
    const path=new URL(r.request().url()).pathname.split('/register/')[1];
    const method=r.request().method();
    expect(r.request().headers()['x-tenant-id']).toBe('tenant-sample');
-   if(path==='stations')return r.fulfill({json:{stations:[{id:'station-one',label:'Side window',assignedToYou:true,activeDrawer:active?drawer:null}],nextCursor:null}});
+   if(path==='stations')return r.fulfill({json:{stations:[{id:'station-one',label:'Side window',cashierId:drawer.cashierId,assignedToYou:true,activeDrawer:active?drawer:null}],nextCursor:null}});
    if(path.endsWith('/menus/active'))return r.fulfill({json:{id:'menu-one',definition,availability:[]}});
    if(path.startsWith('stations/station-one/drawers/')){
-     expect(r.request().postDataJSON()).toEqual({floatCents:5000});active=true;
+     expect(r.request().postDataJSON()).toEqual({floatCents:5000});active=true;drawer.id=path.split('/').at(-1)!;
      return r.fulfill({status:201,json:drawer});
    }
-   if(path==='drawers/drawer-one/orders')return r.fulfill({json:{orders:ticket&&ticket.remainingCents>0?[ticket]:[],nextCursor:null}});
-   if(method==='GET'&&ticket&&path==='drawers/drawer-one/orders/'+ticket.id){
+   if(path===('drawers/'+drawer.id+'/orders'))return r.fulfill({json:{orders:ticket&&ticket.remainingCents>0?[ticket]:[],nextCursor:null}});
+   if(method==='GET'&&ticket&&path==='drawers/'+drawer.id+'/orders/'+ticket.id){
      resumeReads++;
-     return r.fulfill({json:{...ticket,stationId:'station-one',drawerId:'drawer-one',version:resumeReads===1?0:ticket.version}});
+     return r.fulfill({json:{...ticket,stationId:'station-one',drawerId:drawer.id,version:resumeReads===1?0:ticket.version}});
    }
    if(path.includes('/orders/')&&method==='PUT'){
      expect(r.request().postDataJSON()).toMatchObject({expectedMenuId:'menu-one',lines:[{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]});
      ticket={id:path.split('/').at(-1)!,stationId:'station-one',drawerId:drawer.id,menuId:'menu-one',note:'',version:1,remainingCents:567,quote,channel:'walk-up',voidedAt:null};
      return r.fulfill({status:201,json:ticket});
+   }
+   if(path.includes('/cash/')&&r.request().method()==='GET'){
+     const operationId=path.split('/').at(-1)!,result=commands.get(operationId);
+     return r.fulfill({json:{state:'recorded',stationId:'station-one',drawerId:drawer.id,orderId:ticket!.id,operationId,result}});
    }
    if(path.endsWith('/cash')){
      const {receivedCents,expectedVersion,operationId}=r.request().postDataJSON();
@@ -163,7 +167,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
      if(result.receiptId&&!lost){lost=true;return r.abort();}
      return r.fulfill({json:result});
    }
-   if(path.startsWith('drawers/drawer-one/movements/')) {
+   if(path.startsWith('drawers/'+drawer.id+'/movements/')) {
      expect(r.request().postDataJSON()).toEqual({kind:'drop',amountCents:2000,reason:'Moved to safe'});
      return r.fulfill({status:201,json:{id:path.split('/').at(-1),...r.request().postDataJSON(),movedAt:'2026-12-14T00:00:00Z'}});
    }
@@ -226,11 +230,11 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  await expect(payment.getByText('Estimated change $1.33. Cash is not recorded yet.')).toBeVisible();
  expect(commands.size).toBe(1);
  await page.getByRole('button',{name:'Record cash'}).click();
- await expect(page.getByRole('button',{name:'Recover cash result'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Check original cash result'})).toBeEnabled();
  await page.reload();await page.addScriptTag({content:bundle});
  await page.getByRole('button',{name:'Open register'}).click();
  await expect(page.getByLabel('Cash received')).toHaveCount(0);
- await page.getByRole('button',{name:'Recover cash result'}).click();
+ await page.getByRole('button',{name:'Check original cash result'}).click();
  await expect(page.getByText('Change due $1.33',{exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Original receipt'})).toBeVisible();
  expect(commands.size).toBe(2);

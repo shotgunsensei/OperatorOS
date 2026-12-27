@@ -304,6 +304,9 @@ test('late opening original socket cannot greet or overwrite a replacement owner
   const before=await state(f),owner=(await receipt(f,String(original.provider_event_id))).processing_owner;
   await old.request({type:'release'});const late=await pending;assert.equal(late.r.statusCode,409);assert.equal(late.r.stats.greetings,0);assert.deepEqual(late.r.stats.actions,['accept']);
   assert.deepEqual(await state(f),before);assert.equal((await receipt(f,String(original.provider_event_id))).processing_owner,owner);
+  const staleDiagnostics=(await db.execute(sql`SELECT COUNT(*)::int count FROM callcommand_ingestion_events
+    WHERE tenant_id=${f.tenantId} AND call_id=${f.callId} AND source='openai_realtime_rejected'`)).rows[0];
+  assert.equal(staleDiagnostics.count,0,'expired owner may log only operational diagnostics, not a durable call rejection');
   checkpoints.push({name:'Post-open fenced greeting reservation prevents stale initial socket greeting/overwrite',status:'pass'});
 });
 

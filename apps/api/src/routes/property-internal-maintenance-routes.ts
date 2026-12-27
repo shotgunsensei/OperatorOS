@@ -7,6 +7,7 @@ import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../sc
 import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import {propertyContract} from '../lib/industry/property.js';
 const slug='hoa-property-management',taskKind='private_hoa_internal_maintenance_staff_v1',eventKind='private_hoa_internal_maintenance_receipt_v1';
+const vendorKind='private_hoa_native_vendor_closeout_v1';
 const activeStatuses=['bound','acknowledged','submitted'];
 const id=z.string().uuid(),ver=z.number().int().positive().max(2_147_483_646),wire=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(ver);
 const source=z.object({unitId:id,unitVersion:ver,workVersion:ver}).strict();
@@ -55,6 +56,8 @@ const taskScope=(tenant:string,workId:string)=>[...scope(tenant,taskKind),sql`($
 export async function assertNoActiveInternalMaintenance(tx:Tx,tenant:string,workId:string,badState:(message:string)=>Error){
  const [active]=await tx.select({id:items.id}).from(items).where(and(...taskScope(tenant,workId),inArray(items.status,activeStatuses))).limit(1);
  if(active)throw badState('A verified internal staff binding is active. Use its exact review, return or withdrawal before changing this native work order.');
+ const [vendor]=await tx.select({id:items.id}).from(items).where(and(...scope(tenant,vendorKind),sql`(${items.data}->>'workId')=${workId}`,eq(items.status,'pending'))).limit(1);
+ if(vendor)throw badState('An exact vendor closeout is pending. Independently accept or withdraw that review before changing the native order.');
 }
 async function activeTask(tx:Tx,tenant:string,workId:string):Promise<Row|null>{
  const rows=await tx.select().from(items).where(and(...taskScope(tenant,workId),inArray(items.status,activeStatuses))).limit(2);
@@ -168,6 +171,7 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
     let saved:Row,native=actual.work;
     if(p.action==='bind'){
      if(current||native.status!=='scheduled'||p.ownerUserId===a.userId)throw stale();
+     await assertNoActiveInternalMaintenance(tx,a.tenantId,workId,()=>stale());
      const who=await participant(tx,a.tenantId,{userId:p.ownerUserId});if(who.membershipId!==p.ownerMembershipId)throw missing();
      native=await nativeUpdate(tx,a,native,'scheduled',{assignee:who.name.slice(0,120)});
      const data=taskData.parse({unitId:p.unitId,unitVersion:p.unitVersion,workVersion:native.version,workId,ownerUserId:who.id,ownerMembershipId:who.membershipId});
@@ -203,6 +207,117 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
     return {created:true,body:projection(event,a)};
    });
    return reply.code(result.created?201:200).send(result.body);
+  }catch(e){return fail(reply,e);}
+ });
+}
+const vendorEventKind='private_hoa_native_vendor_closeout_receipt_v1';
+const vendorBasis=z.object({jobId:id,proofDigest:z.string().regex(/^[a-f0-9]{64}$/),acceptedAt:z.string().datetime()}).strict();
+const linkData=source.merge(vendorBasis).extend({workId:id,linkerId:id,linkerMembershipId:id}).strict();
+const vendorCommand=z.discriminatedUnion('action',[
+ common.merge(vendorBasis).extend({action:z.literal('link'),resolution:z.string().trim().min(8).max(1500)}).strict(),
+ common.extend({action:z.literal('accept'),linkId:id,linkVersion:ver}).strict(),
+ common.extend({action:z.literal('withdraw'),linkId:id,linkVersion:ver}).strict(),
+]);
+const vendorReceipt=source.merge(vendorBasis).extend({workId:id,requestId:id,linkId:id,linkVersion:ver,action:z.enum(['link','accept','withdraw']),
+ actorMembershipId:id,commandDigest:z.string().regex(/^[a-f0-9]{64}$/),nativeStatus:z.enum(['scheduled','awaiting_acceptance','accepted']),nativeWorkVersion:ver,
+ recordedAt:z.string().datetime()}).strict();
+const vendorScope=(t:string,w:string)=>[...scope(t,vendorKind),sql`(${items.data}->>'workId')=${w}`];
+async function vendorLink(tx:Tx,t:string,w:string){
+ const rows=await tx.select().from(items).where(and(...vendorScope(t,w),inArray(items.status,['pending','accepted']))).limit(2);
+ if(rows.length>1)throw stale();return rows[0]??null;
+}
+async function exactVendor(tx:Tx,t:string,u:string,j:string){
+ type VendorRow={job_id:string;unit_id:string;vendor_id:string;instructions:string;proof:string;dispatched_at:Date;proof_at:Date;accepted_at:Date};
+ // Lock the same source row used by vendor revocation and acceptance; read
+ // no resident, payment or unrelated unit data.
+ const r=(await tx.execute<VendorRow>(sql`select job_id,unit_id,vendor_id,instructions,proof,dispatched_at,proof_at,accepted_at
+ from hoa_vendor_work where tenant_id=${t} and unit_id=${u} and job_id=${j}::uuid and state='accepted'
+ and revoked_at is null and proof is not null and accepted_at is not null and vendor_id is not null for update`)).rows[0];
+ if(!r)throw missing();
+ const proofDigest=createHash('sha256').update(JSON.stringify(['hoa-vendor-proof-v1',t,r.job_id,r.unit_id,r.vendor_id,
+   r.instructions,new Date(r.dispatched_at).toISOString(),new Date(r.proof_at).toISOString(),r.proof])).digest('hex');
+ return {jobId:r.job_id,proofDigest,acceptedAt:new Date(r.accepted_at).toISOString(),proof:r.proof,instructions:r.instructions};
+}
+function vendorProjection(row:Row,a:Actor&{membershipId:string}){
+ const p=vendorReceipt.parse(row.data);
+ if(row.createdByUserId!==a.userId||p.actorMembershipId!==a.membershipId)throw missing();
+ const {actorMembershipId:_m,commandDigest:_d,...rest}=p;return {receipt:{id:row.id,...rest}};
+}
+export function registerNativeVendorCloseout(app:FastifyInstance,base:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean){
+ const opts={onRequest:async(_:unknown,r:FastifyReply)=>{r.header('Cache-Control','private, no-store');},preHandler:guards,bodyLimit:4096};
+ const manager=async(tx:Tx,r:unknown)=>{const a=await actorOf(tx,r,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);return a;};
+ app.get(base+'/:workId',opts,async(req,reply)=>{
+  try{
+   const {workId}=z.object({workId:id}).parse(req.params),p=source.extend({unitVersion:wire,workVersion:wire,jobId:id.optional()}).strict().parse(req.query);
+   return await db.transaction(async tx=>{
+    const a=await manager(tx,req),actual=await readSource(tx,a.tenantId,workId,p),link=await vendorLink(tx,a.tenantId,workId);
+    const d=link?linkData.parse(link.data):null;
+    let evidence:null|Awaited<ReturnType<typeof exactVendor>>=null;
+    if(p.jobId||d){try{evidence=await exactVendor(tx,a.tenantId,p.unitId,d?.jobId??p.jobId!);}catch(e){if(p.jobId||!(e instanceof Refusal&&e.status===404))throw e;}}
+    const verified=!!d&&!!evidence&&d.proofDigest===evidence.proofDigest&&d.acceptedAt===evidence.acceptedAt&&d.workVersion===p.workVersion&&d.unitVersion===p.unitVersion;
+    let acceptance:{receiptId:string;recordedAt:string}|null=null;
+    if(link?.status==='accepted'&&d&&actual.work.status==='accepted'){
+     const rows=await tx.select().from(items).where(and(...scope(a.tenantId,vendorEventKind),sql`(${items.data}->>'linkId')=${link.id}`,sql`(${items.data}->>'action')='accept'`)).limit(2);
+     if(rows.length!==1)throw stale();const e=vendorReceipt.parse(rows[0].data);
+     if(e.workId!==workId||e.jobId!==d.jobId||e.proofDigest!==d.proofDigest||e.acceptedAt!==d.acceptedAt||e.linkVersion!==link.version||e.nativeWorkVersion!==actual.work.version)throw stale();
+     acceptance={receiptId:rows[0].id,recordedAt:e.recordedAt};
+    }
+    return {tenantId:a.tenantId,workId,unitId:p.unitId,unitVersion:p.unitVersion,workVersion:p.workVersion,workStatus:actual.work.status,evidence,
+      link:link&&d?{id:link.id,version:link.version,status:link.status,jobId:d.jobId,sourceCurrent:verified,acceptance,
+        canAccept:verified&&link.status==='pending'&&a.userId!==d.linkerId&&actual.work.status==='awaiting_acceptance',
+        canWithdraw:link.status==='pending'&&actual.work.status==='awaiting_acceptance'}:null};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/:workId/receipt/:requestId',opts,async(req,reply)=>{
+  try{const p=z.object({workId:id,requestId:id}).parse(req.params);return await db.transaction(async tx=>{
+   const a=await manager(tx,req),[r]=await tx.select().from(items).where(and(...scope(a.tenantId,vendorEventKind),eq(items.createdByUserId,a.userId),
+     sql`(${items.data}->>'workId')=${p.workId}`,sql`(${items.data}->>'requestId')=${p.requestId}`)).limit(1);
+   if(!r)throw missing();return vendorProjection(r,a);
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/:workId',opts,async(req,reply)=>{
+  try{const {workId}=z.object({workId:id}).parse(req.params),p=vendorCommand.parse(req.body);
+   const result=await db.transaction(async tx=>{
+    const a=await manager(tx,req),[prior]=await tx.select().from(items).where(and(...scope(a.tenantId,vendorEventKind),eq(items.createdByUserId,a.userId),
+     sql`(${items.data}->>'requestId')=${p.requestId}`)).limit(1);
+    if(prior){const old=vendorReceipt.parse(prior.data);if(old.workId!==workId||old.commandDigest!==digest(p))throw stale();return {created:false,body:vendorProjection(prior,a)};}
+    const actual=await readSource(tx,a.tenantId,workId,p),existing=await vendorLink(tx,a.tenantId,workId);
+    let saved:Row, native:Row,d:z.infer<typeof linkData>;
+    if(p.action==='link'){
+     if(existing||actual.work.status!=='scheduled')throw stale();
+     await assertNoActiveInternalMaintenance(tx,a.tenantId,workId,()=>stale());
+     const preventive=await tx.execute(sql`select 1 from hoa_preventive_work_order_receipts where tenant_id=${a.tenantId} and work_key=${workId}`);
+     if(preventive.rows.length)throw stale();
+     const e=await exactVendor(tx,a.tenantId,p.unitId,p.jobId);
+     if(e.proofDigest!==p.proofDigest||e.acceptedAt!==p.acceptedAt)throw stale();
+     const duplicate=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,vendorKind),sql`(${items.data}->>'jobId')=${p.jobId}`,inArray(items.status,['pending','accepted']))).limit(1);
+     if(duplicate.length)throw stale();
+     native=await nativeUpdate(tx,a,actual.work,'awaiting_acceptance',{resolution:p.resolution});
+     d=linkData.parse({workId,unitId:p.unitId,unitVersion:p.unitVersion,workVersion:native.version,jobId:p.jobId,proofDigest:p.proofDigest,
+      acceptedAt:p.acceptedAt,linkerId:a.userId,linkerMembershipId:a.membershipId});
+     [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:vendorKind,title:'Exact native vendor closeout review',status:'pending',data:d,createdByUserId:a.userId}).returning();
+    }else{
+     if(!existing||existing.status!=='pending'||existing.id!==p.linkId||existing.version!==p.linkVersion||actual.work.status!=='awaiting_acceptance')throw stale();
+     d=linkData.parse(existing.data);
+     if(p.action==='accept'){
+      if(d.linkerId===a.userId||d.workVersion!==p.workVersion||d.unitVersion!==p.unitVersion)throw stale();
+      const linker=await participant(tx,a.tenantId,{userId:d.linkerId});if(linker.membershipId!==d.linkerMembershipId)throw missing();
+      const e=await exactVendor(tx,a.tenantId,p.unitId,d.jobId);
+      if(e.proofDigest!==d.proofDigest||e.acceptedAt!==d.acceptedAt)throw stale();
+      native=await nativeUpdate(tx,a,actual.work,'accepted',{reviewNote:'Independently reviewed the exact linked accepted vendor evidence and native resolution.'});
+     }else native=await nativeUpdate(tx,a,actual.work,'scheduled',{resolution:null,reviewNote:'Vendor evidence linkage withdrawn without native acceptance.'});
+     d={...d,workVersion:native.version,unitVersion:p.unitVersion};
+     [saved]=await tx.update(items).set({status:p.action==='accept'?'accepted':'withdrawn',data:d,version:existing.version+1,updatedAt:new Date()})
+       .where(and(...vendorScope(a.tenantId,workId),eq(items.id,existing.id),eq(items.version,existing.version))).returning();
+     if(!saved)throw stale();
+    }
+    const r=vendorReceipt.parse({workId,unitId:p.unitId,unitVersion:p.unitVersion,workVersion:p.workVersion,requestId:p.requestId,jobId:d.jobId,
+      proofDigest:d.proofDigest,acceptedAt:d.acceptedAt,linkId:saved.id,linkVersion:saved.version,action:p.action,actorMembershipId:a.membershipId,
+      commandDigest:digest(p),nativeStatus:native.status,nativeWorkVersion:native.version,recordedAt:new Date().toISOString()});
+    const [record]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:vendorEventKind,title:'Native vendor closeout action receipt',status:'recorded',data:r,createdByUserId:a.userId}).returning();
+    return {created:true,body:vendorProjection(record,a)};
+   });return reply.code(result.created?201:200).send(result.body);
   }catch(e){return fail(reply,e);}
  });
 }

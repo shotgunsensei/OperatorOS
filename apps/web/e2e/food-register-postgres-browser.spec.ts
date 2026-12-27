@@ -232,15 +232,15 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(page.getByText('Balance due $3.67')).toBeVisible();
   await page.getByLabel('Cash received').fill('5.00');
   await page.getByRole('button',{name:'Record cash'}).click();
-  await expect(page.getByRole('button',{name:'Recover cash result'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Check original cash result'})).toBeEnabled();
   await openRegister();
   await expect(page.getByLabel('Cash received')).toHaveCount(0);
-  await page.getByRole('button',{name:'Recover cash result'}).click();
+  await page.getByRole('button',{name:'Check original cash result'}).click();
   await expect(page.getByText('Change due $1.33',{exact:true})).toBeVisible();
   const original=page.getByRole('article',{name:'Receipt'});
   await expect(original.getByText('Receipt '+receiptId,{exact:true})).toBeVisible();
   await expect(original.getByText(/Applied/)).toHaveCount(2);
-  expect(cashAttempts).toBe(3);
+  expect(cashAttempts).toBe(2);
   await page.getByText('Cash movements',{exact:true}).click();
   await page.getByLabel('Movement type').selectOption('drop');
   await page.getByLabel('Movement amount').fill('20.00');

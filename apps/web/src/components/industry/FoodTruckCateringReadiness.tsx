@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {getActiveTenantId,foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness,type FoodCateringHandoff,type FoodRegisterStation} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import FoodTruckCateringPrepBatch from './FoodTruckCateringPrepBatch';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -66,7 +67,8 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const lock=useRef(false);
-  const disabled=busy||!!pending;
+  const [batchBlocked,setBatchBlocked]=useState(true);
+  const disabled=busy||!!pending||batchBlocked;
   useEffect(()=>{
     if(disabled||!triage||report!==triage.report||!triage.line)return;
     if(triage.mode==='shortage'){headings.current.get(triage.line.lineNo)?.focus();return;}
@@ -219,6 +221,8 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     <h4>Manager prep readiness</h4>
     <p>Review the frozen approved quantities. These statuses stay with managers; they do not dispatch kitchen work or notify staff.</p>
     {error&&<p role="alert">{error}</p>}
+    <FoodTruckCateringPrepBatch key={tenant+":"+inquiry+":"+quote} tenant={tenant} inquiry={inquiry} quote={quote} lines={visibleLines}
+      disabled={busy||!!pending} onBlocked={setBatchBlocked} onRecorded={refresh}/>
     {pending&&<div><p role="status">The review is unconfirmed. Retry the original action before submitting another.</p>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original prep review</button></div>}
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(async()=>{await refresh();})}>{report?'Refresh prep readiness':'Load prep readiness'}</button>

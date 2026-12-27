@@ -1,6 +1,9 @@
 'use client';
 
+import {TicketRoutingSettings,TicketRouteChoice,type TicketDestination} from './CallCommandTicketRouting';
 import {isLiveProviderCall} from './callcommand-live-history';
+import {callCommandRealtimeHealth} from './callcommand-realtime-health';
+import CallCommandRealtimeHealth from './CallCommandRealtimeHealth';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -276,6 +279,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
   const realtimeConfigured = firstBoolean(commercial, ['readiness.realtimeConfigured', 'realtime.configured']);
   const realtimeModel = firstText(commercial, ['realtime.model', 'readiness.realtimeModel']);
   const runtimeSettings = (firstValue(commercial, ['runtime']) as Row | undefined) ?? {};
+  const realtimeEvidence=callCommandRealtimeHealth({verified:!!commercial&&!commercialUnavailable,configured:realtimeConfigured,realtime:firstValue(commercial,['realtime']),runtime:runtimeSettings,calls:generalCalls});
   const goLiveReady = providerReady && numberVerified && routingVerified && numberBillingReady && realtimeConfigured
     && Boolean(activeChannel && assignedProfile && activeFlow);
   const lanePrice = firstNumber(commercial, ['pricing.additionalLaneMonthly', 'pricing.laneMonthly', 'capacity.additionalLanePrice', 'lanePrice']);
@@ -313,7 +317,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
     { label: 'Incoming call route verified', ready: routingVerified, detail: routingVerified ? 'Saved incoming-route configuration passed its checks; a real call is still needed to verify delivery.' : 'The incoming call route must pass a health check before go-live.' },
     { label: 'Phone number billing active', ready: numberBillingReady, detail: numberBillingReady ? 'This number is included, paid, or within an active payment grace period.' : 'Number billing must be active before this line can accept live calls.' },
     { label: 'Twilio connection ready', ready: providerReady, detail: providerReady ? 'Twilio is ready for this organization.' : 'This organization still needs a Twilio connection.' },
-    { label: 'OpenAI Realtime SIP configured', ready: realtimeConfigured, detail: realtimeConfigured ? `${realtimeModel || 'The approved Realtime model'} is configured in OperatorOS.` : 'A deployment administrator must configure the OpenAI project, webhook signature, SIP route secret, and approved model.' },
+    { label: 'OpenAI Realtime SIP configured', ready: realtimeConfigured, detail: realtimeConfigured ? `${realtimeModel || 'The approved Realtime model'} configuration is saved. This is not a live AI connection test.` : 'A deployment administrator must configure the OpenAI project, webhook signature, SIP route secret, and approved model.' },
   ];
 
   useEffect(() => {
@@ -725,7 +729,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
     {view === 'agents' && <div style={{ display: 'grid', gap: space.lg }}><AgentEditor agent={agent} setAgent={setAgent} canWrite={canWrite} busy={busy} editing={Boolean(editingAgentId)} onSave={() => void saveAgent()}/><section style={panel}><Heading icon={<Bot/>} title="Saved receptionists" subtitle="Only general-purpose receptionists appear here; MSP intake profiles remain isolated."/><div style={{ display: 'grid', gap: 8 }}>{generalProfiles.length ? generalProfiles.map(item => <div key={item.id} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: 11, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9 }}><div style={{ flex: 1 }}><strong>{item.name}</strong><div style={{ color: semantic.textMuted, fontSize: 12 }}>{item.greeting}</div></div><Badge tone={item.status === 'active' ? 'good' : 'neutral'}>{item.status}</Badge><button aria-label={`Edit receptionist ${item.name}`} style={{ ...quiet, padding: '7px 10px', ...disabledStyle(canWrite) }} disabled={!canWrite} onClick={() => editAgent(item)}>Edit</button></div>) : <span style={{ color: semantic.textMuted }}>No general-purpose receptionist has been created.</span>}</div></section></div>}
 
-    {view === 'workflows' && <div style={{ display: 'grid', gap: space.lg }}><WorkflowEditor product={commercialProduct} flow={flow} setFlow={setFlow} templateKey={templateKey} setTemplateKey={key => { setTemplateKey(key); setFlow(current => ({ ...current, name: `${TEMPLATES[key].label} workflow`, description: TEMPLATES[key].description })); }} alerts={alerts} setAlerts={setAlerts} endpoints={endpoints} canAdmin={canAdmin} busy={busy} onSaveAlerts={() => void saveAlertSettings()} onActivate={() => void activateWorkflow()}/><section style={panel}><Heading icon={<GitBranch/>} title="Published workflows" subtitle="A workflow is operational only when it is published and assigned to a general-purpose phone number."/><div style={{ display: 'grid', gap: 8 }}>{generalFlows.length ? generalFlows.map(item => <div key={item.id} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: 11, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9 }}><div style={{ flex: 1 }}><strong>{item.name}</strong><div style={{ color: semantic.textMuted, fontSize: 12 }}>Revision {item.version} · {generalChannels.filter(channel => channel.activeFlowId === item.id).length} assigned number(s)</div></div><Badge tone={item.status === 'active' ? 'good' : 'warn'}>{item.status}</Badge></div>) : <span style={{ color: semantic.textMuted }}>No general-purpose workflow has been created.</span>}</div></section></div>}
+    {view === 'workflows' && <div style={{ display: 'grid', gap: space.lg }}><WorkflowEditor product={commercialProduct} flow={flow} setFlow={setFlow} templateKey={templateKey} setTemplateKey={key => { setTemplateKey(key); setFlow(current => ({ ...current, name: `${TEMPLATES[key].label} workflow`, description: TEMPLATES[key].description })); }} alerts={alerts} setAlerts={setAlerts} endpoints={endpoints} canAdmin={canAdmin} busy={busy} onSaveAlerts={() => void saveAlertSettings()} onActivate={() => void activateWorkflow()}/><section style={panel}><Heading icon={<GitBranch/>} title="Published workflows" subtitle="Each incoming number has its own assigned workflow. Published means available to assign, not a default or verified live conversation."/><div style={{ display: 'grid', gap: 8 }}>{generalFlows.length ? generalFlows.map(item => <div key={item.id} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: 11, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9 }}><div style={{ flex: 1 }}><strong>{item.name}</strong><div style={{ color: semantic.textMuted, fontSize: 12 }}>Revision {item.version} · {displayedNumbers.filter(number => number.activeFlowId === item.id).length} assigned number(s)</div>{displayedNumbers.filter(number => number.activeFlowId === item.id).map(number => <div key={number.id} style={{color:semantic.textMuted,fontSize:12,marginTop:4,overflowWrap:'anywhere'}}>{number.name ?? number.friendlyName ?? 'Business number'} ({number.phoneMasked ?? 'Number hidden'}): {savedInboundRouteReady(number) ? 'Assigned; saved line checks ready' : 'Assigned; line checks not ready'}</div>)}{!displayedNumbers.some(number => number.activeFlowId === item.id) && <div style={{color:semantic.textMuted,fontSize:12,marginTop:4}}>Unassigned — no incoming number uses this workflow</div>}</div><Badge tone={item.status === 'active' ? 'good' : 'warn'}>{item.status}</Badge></div>) : <span style={{ color: semantic.textMuted }}>No general-purpose workflow has been created.</span>}</div></section></div>}
 
     {view === 'calls' && <CallsWorkspace historyVerified={Boolean(commercialProduct)&&!commercialUnavailable} hasLiveCalls={generalCalls.length>0} recordId={recordId} onRefresh={()=>void refreshVisibleWorkspace()} calls={callRows} query={callQuery} setQuery={setCallQuery} selectedCallId={selectedCallId} setSelectedCallId={id => { setSelectedCallId(id); router.push(hrefFor(`/calls/${id}`)); }} detail={callDetail} detailLoading={callDetailLoading} canWrite={canWrite} busy={busy}/>}
 
@@ -733,8 +737,23 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
     {view === 'usage' && <UsageWorkspace commercial={commercial} lanePrice={lanePrice} canAdmin={canAdmin} busy={busy} onCheckout={quantity => void requestLaneQuantity(quantity)}/>}
 
-    {view === 'health' && <section style={panel}><Heading icon={<HeartPulse/>} title="Health and go-live readiness" subtitle="Check number ownership, incoming call routing, billing, the receptionist, its workflow, and the live conversation service. A disconnected number is never removed automatically." action={<div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}><button style={quiet} disabled={!!busy} onClick={() => void refreshVisibleWorkspace()}><RefreshCw size={14}/>{busy === 'refresh' ? 'Refreshing…' : 'Refresh'}</button><button style={quiet} disabled={!canAdmin || !!busy} onClick={() => void run('number-reconcile', () => moduleShellApi.callcommand.commercialReconcileNumbers({ autoRepair: false }), 'Checked phone-number inventory, routing, billing, and stalled setup. No changes were made.')}><ShieldCheck size={14}/>{busy === 'number-reconcile' ? 'Checking…' : 'Check connections'}</button><button style={primary} disabled={!canAdmin || !!busy} onClick={() => void run('number-reconcile-repair', () => moduleShellApi.callcommand.commercialReconcileNumbers({ autoRepair: true }), 'Safe routing fixes completed. Anything that could disconnect a number still needs manual review.')}><RefreshCw size={14}/>Repair safe connection issues</button></div>}/><div style={{ display: 'grid', gap: 9 }}>{readiness.map(item => <div key={item.label} style={{ padding: 12, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, display: 'flex', gap: 10 }}><span style={{ color: item.ready ? '#34d399' : '#fbbf24' }}>{item.ready ? <CheckCircle2 size={17}/> : <AlertTriangle size={17}/>}</span><div><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 4 }}>{item.detail}</div></div></div>)}</div>{reconciliationIssues.length > 0 && <div style={{ marginTop: 16 }}><h3 style={{ fontSize: 14 }}>Connection issues needing review</h3><div style={{ display: 'grid', gap: 7 }}>{reconciliationIssues.map(issue => <div key={issue.id} style={{ padding: 10, border: '1px solid rgba(251,113,133,.35)', borderRadius: 8 }}><strong>{words(issue.issueType) || 'Connection issue'}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 3 }}>{issue.safeAutoRepair ? 'A safe repair is available.' : 'Manual review is required; CallCommand will not disconnect or remove anything automatically.'} · {friendlyCallStatus(issue.status)}</div></div>)}</div></div>}</section>}
+    {view === 'health' && <section style={panel}><Heading icon={<HeartPulse/>} title="Health and go-live readiness" subtitle="Check number ownership, incoming call routing, billing, the receptionist, its workflow, and the live conversation service. A disconnected number is never removed automatically." action={<div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}><button style={quiet} disabled={!!busy} onClick={() => void refreshVisibleWorkspace()}><RefreshCw size={14}/>{busy === 'refresh' ? 'Refreshing…' : 'Refresh'}</button><button style={quiet} disabled={!canAdmin || !!busy} onClick={() => void run('number-reconcile', () => moduleShellApi.callcommand.commercialReconcileNumbers({ autoRepair: false }), 'Checked phone-number inventory, routing, billing, and stalled setup. No changes were made.')}><ShieldCheck size={14}/>{busy === 'number-reconcile' ? 'Checking…' : 'Check connections'}</button><button style={primary} disabled={!canAdmin || !!busy} onClick={() => void run('number-reconcile-repair', () => moduleShellApi.callcommand.commercialReconcileNumbers({ autoRepair: true }), 'Safe routing fixes completed. Anything that could disconnect a number still needs manual review.')}><RefreshCw size={14}/>Repair safe connection issues</button></div>}/><CallCommandRealtimeHealth health={realtimeEvidence} href={hrefFor('/calls')}/><div style={{ display: 'grid', gap: 9, marginTop: 12 }}>{readiness.map(item => <div key={item.label} style={{ padding: 12, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, display: 'flex', gap: 10 }}><span style={{ color: item.ready ? '#34d399' : '#fbbf24' }}>{item.ready ? <CheckCircle2 size={17}/> : <AlertTriangle size={17}/>}</span><div><strong>{item.label}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 4 }}>{item.detail}</div></div></div>)}</div>{reconciliationIssues.length > 0 && <div style={{ marginTop: 16 }}><h3 style={{ fontSize: 14 }}>Connection issues needing review</h3><div style={{ display: 'grid', gap: 7 }}>{reconciliationIssues.map(issue => <div key={issue.id} style={{ padding: 10, border: '1px solid rgba(251,113,133,.35)', borderRadius: 8 }}><strong>{words(issue.issueType) || 'Connection issue'}</strong><div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 3 }}>{issue.safeAutoRepair ? 'A safe repair is available.' : 'Manual review is required; CallCommand will not disconnect or remove anything automatically.'} · {friendlyCallStatus(issue.status)}</div></div>)}</div></div>}</section>}
   </section>;
+}
+
+function savedInboundRouteReady(number: Row): boolean {
+  const billingReady = ['included','active'].includes(String(number.billingStatus)) ||
+    (number.billingStatus==='grace_period' && !!number.billingGraceExpiresAt && new Date(number.billingGraceExpiresAt).getTime()>Date.now());
+  return number.status==='active' && number.lifecycleState==='ACTIVE' && number.providerReady===true &&
+    number.providerNumberStatus==='active' && !!number.providerVerifiedAt &&
+    number.healthStatus==='healthy' && !!number.healthCheckedAt &&
+    !!number.profileId && number.profileReady===true && !!number.activeFlowId && number.workflowReady===true && billingReady;
+}
+
+function liveCallOutcome(call: Row): string {
+  if (call.realtimeStatus==='failed') return 'AI connection failed';
+  if (call.realtimeStatus==='pending' || call.realtimeStatus==='connecting') return 'AI connection not confirmed';
+  return friendlyCallStatus(call.status);
 }
 
 function NumberManagement({
@@ -764,7 +783,7 @@ function NumberManagement({
     <Heading
       icon={<PhoneCall/>}
       title="Your phone numbers"
-      subtitle="Every line shows its connection status, number billing, assigned receptionist, workflow, and repair state. Disconnecting a Twilio number is delayed and can be canceled before it completes."
+      subtitle="Incoming calls use the receptionist and workflow linked to the exact number dialed. There is no organization-wide default. Saved connection checks are not proof of a completed AI conversation."
       action={<button style={quiet} onClick={onAdd}><Plus size={14}/>Add or connect</button>}
     />
     <div style={{ display: 'grid', gap: 9 }}>
@@ -790,8 +809,10 @@ function NumberManagement({
             {item.acquisitionMode === 'platform_provisioned' && lifecycle !== 'RELEASED' && <button aria-label={`Repair call routing for ${label}`} style={{ ...quiet, padding: '7px 10px', ...disabledStyle(canAdmin && !busy) }} disabled={!canAdmin || !!busy} onClick={() => onRepair(item)}><RefreshCw size={13}/>Repair routing</button>}
             {canRelease && <button aria-label={`Schedule disconnection for ${label}`} style={{ ...quiet, padding: '7px 10px', color: '#fda4af', ...disabledStyle(canAdmin && !busy) }} disabled={!canAdmin || !!busy} onClick={() => onStartRelease(item)}>Disconnect</button>}
           </div>
-          <div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 7 }}>
-            {item.assignedAgentName ?? profiles.find(profile => profile.id === item.profileId)?.name ?? 'No receptionist assigned'} · {item.workflowName ?? flows.find(candidate => candidate.id === item.activeFlowId)?.name ?? 'No workflow assigned'}
+          <div style={{ display:'grid',gap:4,marginTop:9,overflowWrap:'anywhere' }}>
+            <strong>Incoming route: {savedInboundRouteReady(item) ? 'Assigned; saved line checks ready' : 'Not ready for a verified live conversation'}</strong>
+            <span style={{color:semantic.textMuted,fontSize:12}}>Receptionist: {item.assignedAgentName ?? profiles.find(profile=>profile.id===item.profileId)?.name ?? 'Unassigned'}{item.profileId && item.profileReady!==true ? ' (active assignment not verified)' : ''}</span>
+            <span style={{color:semantic.textMuted,fontSize:12}}>Workflow: {item.workflowName ?? flows.find(candidate=>candidate.id===item.activeFlowId)?.name ?? 'Unassigned'}{item.activeFlowId && item.workflowReady!==true ? ' (published assignment not verified)' : ''}</span>
           </div>
           <div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 4 }}>
             Phone-line status: {friendlyCallStatus(item.providerNumberStatus ?? 'unconfigured')} · Call routing: {friendlyCallStatus(item.healthStatus ?? 'unknown')} · Last checked: {item.healthCheckedAt ? new Date(item.healthCheckedAt).toLocaleString() : 'never'}
@@ -826,7 +847,7 @@ function AgentEditor({ agent, setAgent, canWrite, busy, editing, onSave }: { age
 }
 
 function WorkflowEditor({ product, flow, setFlow, templateKey, setTemplateKey, alerts, setAlerts, endpoints, canAdmin, busy, onSaveAlerts, onActivate }: { product: ProductWorkspace | null; flow: Row; setFlow: (value: any) => void; templateKey: keyof typeof TEMPLATES; setTemplateKey: (key: keyof typeof TEMPLATES) => void; alerts: Row; setAlerts: (value: any) => void; endpoints: Row[]; canAdmin: boolean; busy: string; onSaveAlerts: () => void; onActivate: () => void }) {
-  return <section style={panel}><Heading icon={<Workflow/>} title="3. Choose how calls should be handled" subtitle="Start with an editable business workflow. Publishing and assigning a live number are organization-administrator actions."/>{!canAdmin && <p style={{ color: '#fde68a', fontSize: 13 }}>You can review this configuration, but an organization administrator must publish and assign it.</p>}<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(205px,1fr))', gap: 9 }}>{Object.entries(TEMPLATES).map(([key, item]) => <button key={key} aria-pressed={templateKey === key} style={{ ...quiet, textAlign: 'left', alignItems: 'flex-start', background: templateKey === key ? 'rgba(16,185,129,.18)' : '#102630' }} onClick={() => setTemplateKey(key as keyof typeof TEMPLATES)}><span><strong>{item.label}</strong><small style={{ display: 'block', color: semantic.textMuted, marginTop: 5, lineHeight: 1.4 }}>{item.description}</small></span></button>)}</div><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10, marginTop: 13 }}><Field label="Workflow name"><input style={field} value={flow.name} onChange={event => setFlow({ ...flow, name: event.target.value })}/></Field><Field label="Phone number that should use it"><select style={field} value={flow.channelId} onChange={event => setFlow({ ...flow, channelId: event.target.value })}><option value="">Choose phone number</option>{product?.channels.map(item => <option key={item.id} value={item.id}>{item.name ?? item.phoneMasked ?? 'Business number'}</option>)}</select></Field><Field label="Editable workflow description"><textarea style={{ ...field, minHeight: 80 }} value={flow.description} onChange={event => setFlow({ ...flow, description: event.target.value })}/></Field></div><div style={{ display: 'grid', gap: 9, marginTop: 13 }}><strong>Optional alerts</strong><label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.emailEnabled)} onChange={event => setAlerts({ ...alerts, emailEnabled: event.target.checked })}/> Email a call summary</label>{alerts.emailEnabled && <Field label="Email recipient"><input style={field} type="email" value={alerts.email} onChange={event => setAlerts({ ...alerts, email: event.target.value })}/></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.slackEnabled)} onChange={event => setAlerts({ ...alerts, slackEnabled: event.target.checked })}/> Send a Slack alert</label>{alerts.slackEnabled && <Field label="Connected Slack destination"><select style={field} value={alerts.slackEndpointId} onChange={event => setAlerts({ ...alerts, slackEndpointId: event.target.value })}><option value="">Choose a connected destination</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.webhookEnabled)} onChange={event => setAlerts({ ...alerts, webhookEnabled: event.target.checked })}/> Send a signed webhook</label>{alerts.webhookEnabled && <Field label="Connected webhook destination"><select style={field} value={alerts.webhookEndpointId} onChange={event => setAlerts({ ...alerts, webhookEndpointId: event.target.value })}><option value="">Choose a configured endpoint</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}><button style={{ ...quiet, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId)) }} disabled={!canAdmin || !!busy || !flow.channelId} onClick={onSaveAlerts}><AlertTriangle size={15}/>{busy === 'alerts' ? 'Saving alerts…' : 'Save alert settings'}</button><button data-testid="button-callcommand-activate-workflow" style={{ ...primary, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId && flow.name.trim())) }} disabled={!canAdmin || !!busy || !flow.channelId || !flow.name.trim()} onClick={onActivate}><GitBranch size={15}/>{busy === 'workflow' ? 'Publishing and assigning…' : 'Publish and assign workflow'}</button></div></div></section>;
+  return <section style={panel}><Heading icon={<Workflow/>} title="3. Choose how calls should be handled" subtitle="Start with an editable business workflow. Publishing and assigning a live number are organization-administrator actions."/>{!canAdmin && <p style={{ color: '#fde68a', fontSize: 13 }}>You can review this configuration, but an organization administrator must publish and assign it.</p>}<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(205px,1fr))', gap: 9 }}>{Object.entries(TEMPLATES).map(([key, item]) => <button key={key} aria-pressed={templateKey === key} style={{ ...quiet, textAlign: 'left', alignItems: 'flex-start', background: templateKey === key ? 'rgba(16,185,129,.18)' : '#102630' }} onClick={() => setTemplateKey(key as keyof typeof TEMPLATES)}><span><strong>{item.label}</strong><small style={{ display: 'block', color: semantic.textMuted, marginTop: 5, lineHeight: 1.4 }}>{item.description}</small></span></button>)}</div><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10, marginTop: 13 }}><Field label="Workflow name"><input style={field} value={flow.name} onChange={event => setFlow({ ...flow, name: event.target.value })}/></Field><Field label="Phone number that should use it"><select style={field} value={flow.channelId} onChange={event => setFlow({ ...flow, channelId: event.target.value })}><option value="">Choose phone number</option>{product?.channels.map(item => <option key={item.id} value={item.id}>{item.name ?? item.phoneMasked ?? 'Business number'}</option>)}</select></Field><Field label="Editable workflow description"><textarea style={{ ...field, minHeight: 80 }} value={flow.description} onChange={event => setFlow({ ...flow, description: event.target.value })}/></Field></div><div style={{ display: 'grid', gap: 9, marginTop: 13 }}><strong>Optional alerts</strong><label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.emailEnabled)} onChange={event => setAlerts({ ...alerts, emailEnabled: event.target.checked })}/> Email a call summary</label>{alerts.emailEnabled && <Field label="Email recipient"><input style={field} type="email" value={alerts.email} onChange={event => setAlerts({ ...alerts, email: event.target.value })}/></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.slackEnabled)} onChange={event => setAlerts({ ...alerts, slackEnabled: event.target.checked })}/> Send a Slack alert</label>{alerts.slackEnabled && <Field label="Connected Slack destination"><select style={field} value={alerts.slackEndpointId} onChange={event => setAlerts({ ...alerts, slackEndpointId: event.target.value })}><option value="">Choose a connected destination</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<label style={{ color: semantic.textMuted, fontSize: 13 }}><input type="checkbox" checked={Boolean(alerts.webhookEnabled)} onChange={event => setAlerts({ ...alerts, webhookEnabled: event.target.checked })}/> Send a signed webhook</label>{alerts.webhookEnabled && <Field label="Connected webhook destination"><select style={field} value={alerts.webhookEndpointId} onChange={event => setAlerts({ ...alerts, webhookEndpointId: event.target.value })}><option value="">Choose a configured endpoint</option>{endpoints.map(item => <option key={item.id} value={item.id}>{item.name ?? item.label ?? item.urlHost ?? 'Configured endpoint'}</option>)}</select></Field>}<div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}><button style={{ ...quiet, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId)) }} disabled={!canAdmin || !!busy || !flow.channelId} onClick={onSaveAlerts}><AlertTriangle size={15}/>{busy === 'alerts' ? 'Saving alerts…' : 'Save alert settings'}</button><button data-testid="button-callcommand-activate-workflow" style={{ ...primary, ...disabledStyle(canAdmin && !busy && Boolean(flow.channelId && flow.name.trim())) }} disabled={!canAdmin || !!busy || !flow.channelId || !flow.name.trim()} onClick={onActivate}><GitBranch size={15}/>{busy === 'workflow' ? 'Publishing and assigning…' : 'Publish and assign workflow'}</button></div></div><TicketRoutingSettings flows={(product?.flows??[]).map(item=>({id:String(item.id),name:String(item.name??'Workflow'),status:String(item.status),activeVersion:Number(item.activeVersion)}))} canAdmin={canAdmin}/></section>;
 }
 
 function TransferAndTest({ transfer, setTransfer, product, verificationCode, setVerificationCode, canWrite, busy, onCreateTarget, onStartVerification, onCheckVerification }: { transfer: Row; setTransfer: (value: any) => void; product: ProductWorkspace | null; verificationCode: Row; setVerificationCode: (value: any) => void; canWrite: boolean; busy: string; onCreateTarget: () => void; onStartVerification: (item: Row) => void; onCheckVerification: (item: Row) => void }) {
@@ -864,6 +885,9 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
   const sourceVersion = call?.version ?? call?.updatedAt ?? call?.analyzedAt;
   const sourceDeepLink = `/modules/callcommand-ai/calls/${callId}`;
   const confirmationText = 'I confirm that this should create internal records only. It will not call, text, email, or send any other message to the caller.';
+  const [routeChoice,setRouteChoice]=useState<{callId:string;destination:TicketDestination|'lead'|'all'}>({callId:'',destination:'all'});
+  const choice=routeChoice.callId===callId?routeChoice.destination:'all';
+  const choose=useCallback((destination:TicketDestination|'lead'|'all')=>setRouteChoice({callId,destination}),[callId]);
 
   return (
     <div id="callcommand-calls" style={{ display: 'grid', gap: space.lg }}>
@@ -878,9 +902,9 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
             <button key={item.id} data-call-id={item.id} aria-pressed={selectedCallId === item.id} style={{ ...quiet, textAlign: 'left', background: selectedCallId === item.id ? 'rgba(16,185,129,.16)' : '#102630' }} onClick={() => setSelectedCallId(item.id)}>
               <span style={{ flex: 1 }}>
                 <strong>{item.subjectName ?? item.phoneMasked ?? 'Caller'}</strong>
-                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live provider call · {friendlyCallStatus(item.status)}{item.summary ? ` · ${item.summary}` : ''}</small>
+                <small style={{ display: 'block', color: semantic.textMuted, marginTop: 4 }}>{item.direction} · Live provider call · {liveCallOutcome(item)}{item.summary ? ` · ${item.summary}` : ''}</small>
               </span>
-              <Badge tone={item.status === 'completed' ? 'good' : 'neutral'}>{friendlyCallStatus(item.status)}</Badge>
+              <Badge tone={item.status==='completed' && item.realtimeStatus!=='failed' && !['pending','connecting'].includes(String(item.realtimeStatus)) ? 'good' : item.realtimeStatus==='failed'?'warn':'neutral'}>{liveCallOutcome(item)}</Badge>
             </button>
           )) : <span style={{ color: semantic.textMuted }}>{!historyVerified?'Call history could not be verified. Refresh to check again.':hasLiveCalls?'No live calls match this search.':'No live calls recorded yet. Once setup checks pass, make a short call to your business number.'}</span>}
         </div>
@@ -899,13 +923,14 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
           />
           <p style={{ color: semantic.textMuted }}>{call.summary ?? 'No summary is available.'}</p>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 8, marginBottom: 14 }}>
-            {[['Outcome', friendlyCallStatus(call.status)], ['Priority', words(call.priority)], ['Caller tone', words(call.sentiment)], ['Analysis method', friendlyAnalysisMethod(call)]].map(([label, value]) => (
+            {[['Outcome', liveCallOutcome(call)], ['Priority', words(call.priority)], ['Caller tone', words(call.sentiment)], ['Analysis method', friendlyAnalysisMethod(call)]].map(([label, value]) => (
               <div key={label} style={{ padding: 10, background: '#07151c', borderRadius: 8 }}>
                 <small style={{ color: semantic.textMuted }}>{label}</small>
                 <div style={{ fontWeight: 800, marginTop: 3 }}>{value ?? 'Not available'}</div>
               </div>
             ))}
           </div>
+          {call.realtimeStatus==='failed' && <p role="status" style={{color:'#fde68a',overflowWrap:'anywhere'}}>The caller reached the phone line, but an AI conversation was not confirmed.{call.realtimeErrorCode ? ` Reference: ${call.realtimeErrorCode}` : ''}</p>}
           <h3>Transcript</h3>
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: 12, background: '#061117', border: '1px solid rgba(94,234,212,.14)', borderRadius: 9, color: '#d8f3ef', fontFamily: 'inherit', lineHeight: 1.55 }}>{call.transcript ?? 'No transcript was retained for this call.'}</pre>
           <Timeline title="Call timeline" items={rows(detail.events)} label={friendlyEventLabel} detail={friendlyEventDetail}/>
@@ -913,9 +938,10 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
           <Timeline title="Follow-up actions" items={rows(detail.actions)} label={friendlyActionLabel} detail={item => friendlyCallStatus(item.status)}/>
 
           <div style={{ borderTop: '1px solid rgba(94,234,212,.14)', marginTop: 18, paddingTop: 18 }}>
-            <Heading icon={<ArrowRight/>} title="Put this call to work" subtitle="Choose one or more destinations. Each action shows exactly what it will create and requires confirmation before anything is added."/>
+            <Heading icon={<ArrowRight/>} title="Put this call to work" subtitle="Choose the ticket destination. Every native or external action requires explicit review before anything is created or sent."/>
+            <TicketRouteChoice key={callId} callId={callId} canWrite={handoffReady} summary={String(call.summary??'')} onChoice={choose}/>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,310px),1fr))', gap: 12 }}>
-              <OutcomeWorkflowAction
+              {(choice==='all'||choice==='lead')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_tradeflowkit"
                 aggregateId={callId}
                 sourceDeepLink={sourceDeepLink}
@@ -936,8 +962,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 disabled={!handoffReady}
                 disabledReason={handoffDisabledReason}
                 testId="callcommand-create-tradeflowkit-lead"
-              />
-              <OutcomeWorkflowAction
+              />}
+              {(choice==='all'||choice==='tradeflowkit')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_tradeflowkit"
                 aggregateId={callId}
                 sourceDeepLink={sourceDeepLink}
@@ -959,8 +985,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 disabled={!handoffReady}
                 disabledReason={handoffDisabledReason}
                 testId="callcommand-create-tradeflowkit-job"
-              />
-              <OutcomeWorkflowAction
+              />}
+              {(choice==='all'||choice==='pulsedesk')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_pulsedesk"
                 aggregateId={callId}
                 sourceDeepLink={sourceDeepLink}
@@ -981,8 +1007,8 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 disabled={!handoffReady}
                 disabledReason={handoffDisabledReason}
                 testId="callcommand-create-pulsedesk-request"
-              />
-              <OutcomeWorkflowAction
+              />}
+              {(choice==='all'||choice==='techdeck')&&<OutcomeWorkflowAction
                 workflowKey="callcommand.analysis_to_techdeck"
                 aggregateId={callId}
                 sourceDeepLink={sourceDeepLink}
@@ -1003,7 +1029,7 @@ function CallsWorkspace({ historyVerified, hasLiveCalls, recordId, onRefresh, ca
                 disabled={!handoffReady}
                 disabledReason={handoffDisabledReason}
                 testId="callcommand-create-techdeck-ticket"
-              />
+              />}
             </div>
           </div>
         </section>
@@ -1041,6 +1067,8 @@ function friendlyEventLabel(item: Row): string {
     transcript_saved: 'Conversation saved', analysis_completed: 'Call reviewed',
     transfer_requested: 'Human help requested', transfer_completed: 'Transferred to human help',
     action_created: 'Follow-up work created', consent_recorded: 'Recording choice saved',
+    'provider.twilio.sip_leg':'AI phone connection update', 'provider.twilio.sip_result':'AI phone connection ended',
+    'provider.openai_realtime.incoming_rejected':'AI connection rejected',
   };
   return mapped[value] ?? (words(value) || 'Call activity recorded').replace(/^./, character => character.toUpperCase());
 }
@@ -1048,6 +1076,10 @@ function friendlyEventLabel(item: Row): string {
 function friendlyEventDetail(item: Row): string {
   if (typeof item.summary === 'string' && item.summary.trim()) return item.summary;
   const payload = item.safePayload && typeof item.safePayload === 'object' ? item.safePayload as Row : {};
+  if (['provider.twilio.sip_leg','provider.twilio.sip_result'].includes(String(item.eventType))) {
+    return `Phone connection: ${words(payload.outcome)}${payload.sipResponseCode ? ` (SIP ${payload.sipResponseCode})` : ''}${payload.carrierErrorCode ? ` (carrier ${payload.carrierErrorCode})` : ''}. AI conversation ${payload.aiConnectionConfirmed===true?'connection confirmed':'not confirmed'}.`;
+  }
+  if (item.eventType==='provider.openai_realtime.incoming_rejected') return `AI request rejected: ${payload.code ?? 'unavailable'}${payload.providerStatus ? ` (provider HTTP ${payload.providerStatus})` : ''}`;
   for (const key of ['summary', 'message', 'outcome', 'purpose', 'reason']) {
     if (typeof payload[key] === 'string' && payload[key].trim()) return payload[key];
   }

@@ -4,6 +4,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportVerifiedCloseoutZip} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
+import {registerConstructionCallbackTriage} from './construction-callback-triage-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
 import {registerConstructionDeadlineCollisions} from './construction-deadline-collision-routes.js';
 import {registerConstructionJurisdictionDeadlines} from './construction-jurisdiction-deadline-routes.js';
@@ -63,6 +64,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionJurisdictionDeadlines(app,hasManagerAccess);
   registerConstructionDeadlineCollisions(app,hasManagerAccess);
   registerConstructionWarrantyDuplicateRoutes(app,hasManagerAccess);
+  registerConstructionCallbackTriage(app,hasManagerAccess);
   registerConstructionInspectionScheduleMoves(app,hasManagerAccess);
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
   app.post(base,{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:1024},async(request,reply)=>{

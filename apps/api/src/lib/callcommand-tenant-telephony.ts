@@ -82,10 +82,24 @@ export async function verifyCallCommandTwilioSignature(input: {
   params: Record<string, string>;
   signature?: string;
   callId?: string | null;
+  requireManagedCallAuthority?: boolean;
 }): Promise<boolean> {
   if (!input.signature) return false;
   const authority = await tenantSigningAuthority({ params: input.params, callId: input.callId });
-  if (!authority) return verifyTwilioSignature(input.url, input.params, input.signature);
+  if (!authority) {
+    // A known managed call's missing/archived tenant account must not widen
+    // trust back to the platform credential. Legacy/manual status retains its
+    // original fallback policy; other callback contracts remain unchanged.
+    if (input.requireManagedCallAuthority && input.callId && UUID.test(input.callId)) {
+      const managed=await db.execute(sql`
+        SELECT 1 FROM callcommand_calls cc JOIN callcommand_channels c
+          ON c.tenant_id=cc.tenant_id AND c.id=cc.channel_id
+        WHERE cc.id=${input.callId} AND c.acquisition_mode IN ('platform_provisioned','byon') LIMIT 1
+      `);
+      if (managed.rows[0]) return false;
+    }
+    return verifyTwilioSignature(input.url, input.params, input.signature);
+  }
   const accountSid = String(authority.provider_account_sid ?? '');
   const secretId = String(authority.secret_reference_id ?? '');
   if (!ACCOUNT_SID.test(accountSid) || !UUID.test(secretId)) return false;

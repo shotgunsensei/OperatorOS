@@ -28,7 +28,9 @@ await ensureFoodRegisterAvailability();
 await ensureFoodRegisterPhysicalCount();
 await verifyFoodRegisterPhysicalCount();
 const user=await createTestUser();
-const cashier=process.argv.includes('--counter-only')?await createTestUser():user;
+const readbackOnly=process.argv.includes('--cash-readback');
+const cashier=readbackOnly||process.argv.includes('--counter-only')?await createTestUser():user;
+const foreign=readbackOnly?await createTestUser():null;
 const tenant=user.currentTenantId, slug='food-truck-ops';
 const station=randomUUID(), menu=randomUUID();
 const app=Fastify();
@@ -39,6 +41,7 @@ function stop() {
     await app.close();
     await db.transaction(tx=>deleteFoodRegisterTenantData(tx,tenant));
     if(cashier!==user)await cleanupUser(cashier.id);
+    if(foreign)await cleanupUser(foreign.id);
     await cleanupUser(user.id);
     if(moduleId)await cleanupModule(moduleId);
     await databasePool.end();
@@ -51,6 +54,7 @@ try {
   await db.insert(tenantModules).values({
     tenantId:tenant,moduleId,status:'enabled',source:'admin',allowAllMembers:true,
   });
+  if(foreign)await db.insert(tenantModules).values({tenantId:foreign.currentTenantId,moduleId,status:'enabled',source:'admin',allowAllMembers:true});
   if(cashier!==user){
     await db.insert(tenantUsers).values({tenantId:tenant,userId:cashier.id,role:'member'});
     await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:cashier.id,moduleId,accessLevel:'user'});
@@ -78,7 +82,10 @@ try {
       modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,
         options:[{id:'beans',name:'Beans',cents:25}]}]}],
   });
-  process.stdout.write('register-fixture-ready '+JSON.stringify({url,tenant,session:counterSession,cookieName:SESSION_COOKIE_NAME,station})+'\n');
+  const foreignSession=foreign?signToken({userId:foreign.id,email:foreign.email,role:foreign.role,tokenVersion:foreign.tokenVersion,
+    sessionType:'module',tenantId:foreign.currentTenantId,moduleId:slug}):null;
+  process.stdout.write('register-fixture-ready '+JSON.stringify({url,tenant,session:counterSession,cookieName:SESSION_COOKIE_NAME,station,
+    ...(readbackOnly?{managerSession:session,foreignSession,foreignTenant:foreign!.currentTenantId}:{})})+'\n');
 } catch (error) {
   await stop();
   throw error;

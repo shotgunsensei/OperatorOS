@@ -1,0 +1,97 @@
+import {createHash} from 'node:crypto';
+import type {FastifyInstance} from 'fastify';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
+import {db} from '../../db.js';
+import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
+import {consignmentContract,validateConsignmentCustodyDates} from './consignment.js';
+import {custodyQueueFacts} from './consignment-pickup-queue.js';
+import {freezeConsignmentCustodyTerms,readFrozenCustodyTerms} from './consignment-custody-terms.js';
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Row=typeof items.$inferSelect;
+const slug='consignment',lane='consignment-pickup-batch-private',kind='pickup_batch_receipt_v1',path='/v1/modules/consignment/industry-operations/pickup-batch';
+const scope=(tenant:string,module:string)=>[eq(items.tenantId,tenant),eq(items.moduleSlug,module),isNull(items.deletedAt)];
+const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
+const object=(v:unknown,keys:string[]):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const tagKey=(s:string)=>s.trim().toUpperCase();
+const bounded=(v:unknown,max:number):v is string=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
+type Line={id:string;version:number;sku:string};
+type Command={requestId:string;consignorId:string;bin:string;handoffOn:string;handoffReference:string;handoffRecipient:string;selection:Line[]};
+type Evidence=Line&{noticeOn:string;due:string;termsId:string;binTransferId:string;title:string};
+function parse(raw:unknown):Command|null{
+ if(!object(raw,['requestId','consignorId','bin','handoffOn','handoffReference','handoffRecipient','selection'])||!uuid(raw.requestId)||!uuid(raw.consignorId)||typeof raw.bin!=='string'||! /^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/.test(raw.bin)||typeof raw.handoffOn!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(raw.handoffOn)||!bounded(raw.handoffReference,90)||!bounded(raw.handoffRecipient,80)||!Array.isArray(raw.selection)||raw.selection.length<2||raw.selection.length>8)return null;
+ const selection:Line[]=[];
+ for(const line of raw.selection){if(!object(line,['id','version','sku'])||!uuid(line.id)||typeof line.version!=='number'||!Number.isSafeInteger(line.version)||line.version<1||line.version>2147483646||!bounded(line.sku,48))return null;selection.push({id:line.id,version:line.version,sku:line.sku});}
+ if(new Set(selection.map(x=>x.id)).size!==selection.length||new Set(selection.map(x=>tagKey(x.sku))).size!==selection.length)return null;
+ return {requestId:raw.requestId,consignorId:raw.consignorId,bin:raw.bin,handoffOn:raw.handoffOn,handoffReference:raw.handoffReference,handoffRecipient:raw.handoffRecipient,selection};
+}
+const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const seal=(tenant:string,actor:string,command:Command,evidence:Evidence[],previewDigest:string)=>hash({tenant,actor,command,evidence,previewDigest});
+function receiptView(row:Row,tenant:string,actor:string){
+ if(row.status!=='recorded'||row.version!==1||row.createdByUserId!==actor||typeof row.data.command!=='string'||typeof row.data.evidence!=='string'||typeof row.data.previewDigest!=='string')return null;
+ try{const command=parse(JSON.parse(row.data.command)),evidence=JSON.parse(row.data.evidence) as Evidence[];
+ if(!command||row.data.requestId!==command.requestId||!Array.isArray(evidence)||evidence.length!==command.selection.length||evidence.some((line,i)=>line.id!==command.selection[i].id||line.version!==command.selection[i].version||line.sku!==command.selection[i].sku)||row.data.seal!==seal(tenant,actor,command,evidence,row.data.previewDigest))return null;
+ return {tenantId:tenant,receiptId:row.id,requestId:command.requestId,consignorId:command.consignorId,bin:command.bin,handoffOn:command.handoffOn,previewDigest:row.data.previewDigest,lines:evidence.map(line=>({...line,resultingVersion:line.version+1}))};
+ }catch{return null;}
+}
+async function sources(tx:Tx,tenant:string,actor:string,command:Command){
+ const native=scope(tenant,slug),today=new Date().toISOString().slice(0,10);
+ const [party]=await tx.select({id:items.id}).from(items).where(and(...native,eq(items.itemType,'industry_v1:consignor'),eq(items.id,command.consignorId))).limit(1);
+ if(!party)return null;
+ const key=sql<string>`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g'))`;
+ const rows=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),inArray(key,command.selection.map(x=>tagKey(x.sku))))).limit(command.selection.length+1);
+ if(rows.length!==command.selection.length)return null;
+ const used=await tx.select({id:items.id}).from(items).where(and(...native,eq(items.itemType,'industry_v1:stock_item'),inArray(items.status,['picked_up','donated']),sql`lower(${items.data}->>'handoffReference')=lower(${command.handoffReference})`)).limit(1);
+ if(used.length)return null;
+ const evidence:Evidence[]=[],updates:Array<{stock:Row;data:ReturnType<typeof consignmentContract.stock_item.parse>}>=[];
+ for(const line of command.selection){
+  const matches=rows.filter(r=>typeof r.data.sku==='string'&&tagKey(r.data.sku)===tagKey(line.sku)),stock=matches[0];
+  if(matches.length!==1||stock.id!==line.id||stock.data.sku!==line.sku||stock.data.consignorId!==command.consignorId||stock.data.binCode!==command.bin||!uuid(stock.data.binTransferId)||!uuid(stock.data.custodyTermsId))return null;
+  const facts=custodyQueueFacts(stock,line.version,today);if(!facts)return null;
+  const [movement]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:bin_transfer'),eq(items.id,stock.data.binTransferId),eq(items.status,'recorded'))).limit(1);
+  const [terms]=await tx.select().from(items).where(and(...native,eq(items.itemType,'industry_v1:custody_terms'),eq(items.id,stock.data.custodyTermsId),eq(items.status,'recorded'))).limit(1);
+  if(!movement||movement.data.stockId!==stock.id||movement.data.sku!==stock.data.sku||movement.data.destination!==command.bin||!terms||terms.data.consignorId!==command.consignorId)return null;
+  try{const frozen=readFrozenCustodyTerms(stock.data.custodyTermsId,stock.data.custodyTermsSnapshot);
+   if(terms.version!==1||movement.version!==1||freezeConsignmentCustodyTerms(terms.id,terms.data,frozen.intakeOn)!==stock.data.custodyTermsSnapshot)return null;
+   const data=consignmentContract.stock_item.parse({...stock.data,handoffOn:command.handoffOn,handoffReference:command.handoffReference,handoffRecipient:command.handoffRecipient});
+   const next={status:'picked_up',data};validateConsignmentCustodyDates(next,today);consignmentContract.stock_item.validateState(next,stock);
+   evidence.push({...line,noticeOn:facts.noticeOn,due:facts.due,termsId:stock.data.custodyTermsId,binTransferId:stock.data.binTransferId,title:stock.title});updates.push({stock,data});
+  }catch{return null;}
+ }
+ const previewDigest=hash({tenant,actor,command,evidence,stocks:updates.map(x=>x.stock.data)});
+ return {evidence,updates,previewDigest};
+}
+const actor=(request:unknown)=>{const r=request as {tenantContext:{tenantId:string};user:{id:string}};return {tenant:r.tenantContext.tenantId,actorId:r.user.id};};
+export function registerConsignmentPickupBatch(app:FastifyInstance,isManager:(r:unknown)=>boolean,lock:(tx:Tx,tenant:string)=>Promise<void>){
+ const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess];
+ const fail={error:'The exact pickup evidence changed or could not be verified. No batch was recorded.'};
+ app.get(path,{preHandler:guards},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Pickup confirmation requires a manager.'});
+  const {tenant,actorId}=actor(request),q=request.query;if(!object(q,['requestId'])||!uuid(q.requestId))return reply.code(400).send({error:'Enter the exact original request.'});
+  const rows=await db.select().from(items).where(and(...scope(tenant,lane),eq(items.itemType,kind),sql`${items.data}->>'requestId'=${q.requestId}`)).limit(2);
+  const view=rows.length===1?receiptView(rows[0],tenant,actorId):null;return view??reply.code(404).send({error:'Exact receipt not available. This check did not change stock.'});
+ });
+ app.post(path+'/preview',{preHandler:guards,bodyLimit:6000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Pickup confirmation requires a manager.'});
+  const {tenant,actorId}=actor(request),command=parse(request.body);if(!command)return reply.code(400).send({error:'Choose two to eight exact pickups in the same named bin.'});
+  const basis=await db.transaction(async tx=>{await lock(tx,tenant);return sources(tx,tenant,actorId,command);});
+  return basis?{tenantId:tenant,requestId:command.requestId,consignorId:command.consignorId,bin:command.bin,lines:basis.evidence,previewDigest:basis.previewDigest}:reply.code(409).send(fail);
+ });
+ app.post(path,{preHandler:guards,bodyLimit:7000},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!isManager(request))return reply.code(403).send({error:'Pickup confirmation requires a manager.'});
+  const {tenant,actorId}=actor(request),raw=request.body;
+  if(!object(raw,['command','previewDigest','confirmed'])||raw.confirmed!==true||typeof raw.previewDigest!=='string'||! /^[a-f0-9]{64}$/.test(raw.previewDigest))return reply.code(400).send({error:'Review the exact physical handback before confirmation.'});
+  const command=parse(raw.command),previewDigest=raw.previewDigest;if(!command)return reply.code(400).send({error:'Invalid pickup batch.'});
+  const result=await db.transaction(async tx=>{
+   await lock(tx,tenant);
+   const prior=await tx.select().from(items).where(and(...scope(tenant,lane),eq(items.itemType,kind),sql`${items.data}->>'requestId'=${command.requestId}`)).limit(2);
+   if(prior.length){const view=prior.length===1?receiptView(prior[0],tenant,actorId):null;return view&&prior[0].data.command===JSON.stringify(command)&&prior[0].data.previewDigest===previewDigest?{status:200 as const,view}:{status:409 as const};}
+   const basis=await sources(tx,tenant,actorId,command);if(!basis||basis.previewDigest!==previewDigest)return {status:409 as const};
+   for(const {stock,data} of basis.updates){const [updated]=await tx.update(items).set({status:'picked_up',data,version:stock.version+1,updatedAt:new Date()}).where(and(...scope(tenant,slug),eq(items.itemType,'industry_v1:stock_item'),eq(items.id,stock.id),eq(items.status,'withdrawn'),eq(items.version,stock.version))).returning({id:items.id});if(!updated)throw new Error('Atomic pickup conflict');}
+   const [receipt]=await tx.insert(items).values({tenantId:tenant,createdByUserId:actorId,moduleSlug:lane,itemType:kind,status:'recorded',title:'Reviewed pickup batch',data:{requestId:command.requestId,command:JSON.stringify(command),evidence:JSON.stringify(basis.evidence),seal:seal(tenant,actorId,command,basis.evidence,previewDigest),previewDigest}}).returning();
+   await tx.insert(activityFeed).values([...basis.updates.map(({stock})=>({tenantId:tenant,userId:actorId,action:'consignment_industry_updated',entityType:stock.itemType,entityId:stock.id,metadata:{moduleSlug:slug,from:'withdrawn',status:'picked_up',version:stock.version+1,pickupBatchReceiptId:receipt.id}})),{tenantId:tenant,userId:actorId,action:'consignment_pickup_batch_recorded',entityType:kind,entityId:receipt.id,metadata:{moduleSlug:slug,count:basis.updates.length}}]);
+   const view=receiptView(receipt,tenant,actorId);if(!view)throw new Error('Invalid pickup receipt');return {status:201 as const,view};
+  });return 'view' in result?reply.code(result.status).send(result.view):reply.code(result.status).send(fail);
+ });
+}

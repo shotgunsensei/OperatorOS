@@ -9,8 +9,8 @@ type Followup={state:'unplanned'|'planned'|'reviewed';editionId:string;endsOn:st
   canPlan:boolean;canComplete:boolean;plan:Receipt|null;review:Receipt|null;checkedAfterEnd:boolean};
 const day=/^\d{4}-\d{2}-\d{2}$/;
 const box={display:'grid',gap:space.sm,maxWidth:'34rem'};
-export function EquipmentExpiryFollowup({tenantId,projectId,editionId,editionSha256,sourceSha256,endsOn,canWrite}:{
-  tenantId:string;projectId:string;editionId:string;editionSha256:string;sourceSha256:string;endsOn:string;canWrite:boolean;
+export function EquipmentExpiryFollowup({tenantId,projectId,editionId,editionSha256,sourceSha256,endsOn,canWrite,onConfirmed}:{
+  tenantId:string;projectId:string;editionId:string;editionSha256:string;sourceSha256:string;endsOn:string;canWrite:boolean;onConfirmed?:(action:'plan'|'reviewed')=>void;
 }){
   const [value,setValue]=useState<Followup>(),[historical,setHistorical]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
@@ -66,6 +66,7 @@ export function EquipmentExpiryFollowup({tenantId,projectId,editionId,editionSha
         throw new Error('The saved result did not match the current asset edition. Reload before taking another action.');
       pending.current=undefined;
       setNotice(action==='plan'?'Internal date check planned. Nothing was sent.':'Written dates checked and recorded. No coverage decision was made.');
+      onConfirmed?.(action);
     });
   }
   return <section aria-label="Internal warranty date follow-up" style={box}>
