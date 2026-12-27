@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import test from 'node:test';
+import {and,eq,inArray} from 'drizzle-orm';
+import {databasePool,db} from '../src/db.js';
+import {activityFeed,moduleWorkflowItems as items,tenantModules,tenantUserModuleAccess,tenantUsers} from '../src/schema.js';
+import {applyPropertyCasesSchema} from '../src/lib/industry/property-cases-db.js';
+import {applyPropertyPreventiveSchema} from '../src/lib/industry/property-preventive.js';
+import {applyPropertyPreventiveExceptionsSchema} from '../src/lib/industry/property-preventive-exceptions.js';
+import {applyPropertyPreventiveWorkOrderSchema} from '../src/lib/industry/property-preventive-work-order.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
+type Actor=Awaited<ReturnType<typeof createTestUser>>;
+const slug='hoa-property-management',root='/v1/modules/'+slug,base=root+'/industry-operations',internal=base+'/internal-maintenance';
+test('Signed internal scheduled maintenance binds staff, preserves portal fences and native independent preventive acceptance',async()=>{
+ await ensureSchemaReady();
+ await applyPropertyCasesSchema(databasePool);await applyPropertyPreventiveSchema(databasePool);
+ await applyPropertyPreventiveExceptionsSchema(databasePool);await applyPropertyPreventiveWorkOrderSchema(databasePool);
+ process.env.SESSION_SECRET||='hoa-internal-staff-disposable-only';
+ const {signToken}=await import('../src/lib/auth.js'),{registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+ const {registerPropertyCaseRoutes}=await import('../src/routes/property-case-routes.js'),{registerPropertyPreventiveRoutes}=await import('../src/routes/property-preventive-routes.js');
+ const {mountPropertyPreventiveWorkOrderIfEnabled}=await import('../src/routes/property-preventive-work-order-routes.js');
+ const app=(await import('fastify')).default(),actors:Actor[]=[];
+ const actor=async()=>{const u=await createTestUser();actors.push(u);return u;};let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
+ try{
+  const manager=await actor(),staff=await actor(),reviewer=await actor(),other=await actor(),portal=await actor(),foreign=await actor();
+  const tenant=manager.currentTenantId,mod=fixture=await createTestModule(slug);
+  await db.insert(tenantUsers).values([staff,reviewer,other,portal].map(u=>({tenantId:tenant,userId:u.id,role:'member' as const})));
+  await db.insert(tenantModules).values([tenant,foreign.currentTenantId].map(tenantId=>({tenantId,moduleId:mod.id,source:'admin' as const,allowAllMembers:true,status:'enabled' as const})));
+  await db.insert(tenantUserModuleAccess).values([staff,reviewer,other,portal].map(u=>({tenantId:tenant,userId:u.id,moduleId:mod.id,accessLevel:u===reviewer?'manager' as const:'user' as const})));
+  await app.register((await import('@fastify/cookie')).default);registerPropertyCaseRoutes(app);registerPropertyPreventiveRoutes(app);
+  await registerIndustryOperationsRoutes(app);
+  assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED:'1'}),'registered');
+  await app.ready();
+  const call=(user:Actor,method:'GET'|'POST'|'PATCH'|'PUT',url:string,payload?:object)=>app.inject({method,url,headers:{
+   authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+   'x-tenant-id':user===foreign?foreign.currentTenantId:tenant},...(payload?{payload}:{})});
+  const check=(r:{statusCode:number;body:string;json():any},s:number)=>{assert.equal(r.statusCode,s,r.body);return r.json();};
+  const create=async(kind:string,title:string,data:object)=>check(await call(manager,'POST',base,{kind,title,data}),201);
+  const patch=(user:Actor,row:any,status:string,data?:object)=>call(user,'PATCH',base+'/'+row.id,{status,expectedVersion:row.version,...(data?{data}:{})});
+  const unit=await create('unit','Synthetic unit',{propertyName:'Synthetic association',unitCode:'UNIT-01'});
+  check(await call(manager,'PUT',root+'/private-cases/portal-only/'+portal.id,{}),200);
+  check(await call(manager,'POST',internal+'/owner-lookup',{email:portal.email}),404);
+  check(await call(portal,'POST',internal+'/owner-lookup',{email:staff.email}),403);
+  const today=new Date().toISOString().slice(0,10),due=new Date(Date.now()-2*86400000).toISOString().slice(0,10);
+  const planId=randomUUID();
+  check(await call(manager,'PUT',root+'/preventive-maintenance/'+planId,{unitId:unit.id,assetLabel:'Synthetic latch',checkScope:'Observe and test fictional latch',firstDue:due,intervalDays:14}),201);
+  const occurrence=root+'/preventive-work-orders/'+planId+'/occurrences/'+due;
+  const preview=check(await call(manager,'GET',occurrence),200);assert.equal(preview.status,'eligible');
+  const origin=check(await call(manager,'PUT',occurrence,{sourceDigest:preview.sourceDigest,internalOrderConfirmed:true}),201);
+  const list=async()=>check(await call(manager,'GET',base),200).records;
+  const native=(await list()).find((r:any)=>r.id===origin.workOrderId);
+  const schedule=async(row:any)=>check(await patch(manager,check(await patch(manager,row,'assigned',{assignee:'Internal staff pending verification'}),200),'scheduled',{scheduledDate:today}),200);
+  const scheduled=await schedule(native);
+  const pack=(work:any)=>({work,source:{unitId:unit.id,unitVersion:unit.version,workVersion:work.version},url:internal+'/'+work.id});
+  const make=async(title:string)=>pack(await schedule(await create('maintenance',title,{unitId:unit.id,category:'common_area',priority:'standard',description:'Synthetic internal fixture work',
+   dueDate:today,assignee:null,scheduledDate:null,resolution:null,reviewNote:null})));
+  let w=pack(scheduled);
+  const lookup=async(u:Actor)=>check(await call(manager,'POST',internal+'/owner-lookup',{email:u.email}),200);
+  const who=await lookup(staff),me=await lookup(manager),second=await lookup(reviewer);
+  const bind=(b:any,recipient=who)=>({...b.source,action:'bind',requestId:randomUUID(),confirmed:true,ownerUserId:recipient.id,ownerMembershipId:recipient.membershipId,internalStaffOnlyConfirmed:true});
+  const command=(b:any,taskId:string,action:string,taskVersion:number,resolution?:string)=>({...b.source,action,taskId,taskVersion,requestId:randomUUID(),confirmed:true,...(resolution?{resolution}:{})});
+  const update=(b:any,r:any)=>({...b,work:{...b.work,version:r.nativeWorkVersion,status:r.nativeStatus},source:{...b.source,workVersion:r.nativeWorkVersion}});
+  const view=(u:Actor,b:any)=>call(u,'GET',b.url+'?'+new URLSearchParams(Object.entries(b.source).map(([k,v]):[string,string]=>[k,String(v)])));
+  const first=bind(w);
+  check(await call(manager,'POST',w.url,bind(w,me)),409);
+  check(await call(manager,'POST',w.url,{...first,internalStaffOnlyConfirmed:false}),400);
+  check(await call(staff,'POST',w.url,first),404);check(await call(foreign,'POST',w.url,first),404);
+  check(await call(manager,'POST',w.url,{...first,unitVersion:unit.version+1}),404);
+  check(await call(manager,'POST',w.url,{...first,ownerUserId:portal.id,ownerMembershipId:randomUUID()}),404);
+  const race=await Promise.all([call(manager,'POST',w.url,first),call(manager,'POST',w.url,{...first,requestId:randomUUID()})]);
+  // Binding advances the native version atomically; the second exact old source is absent.
+  assert.deepEqual(race.map(r=>r.statusCode).sort(),[201,404]);
+  const bound=race.find(r=>r.statusCode===201)!.json().receipt;
+  assert.deepEqual(check(await call(manager,'POST',w.url,{...first,requestId:bound.requestId}),200).receipt,bound);
+  assert.deepEqual(check(await call(manager,'GET',w.url+'/receipt/'+bound.requestId),200).receipt,bound);
+  check(await view(staff,w),404);w=update(w,bound);
+  assert.equal(check(await view(staff,w),200).task.canAcknowledge,true);
+  assert.equal(check(await view(other,w),200).task,null);check(await view(portal,w),403);check(await view(foreign,w),404);
+  check(await patch(manager,w.work,'awaiting_acceptance',{resolution:'Generic bypass attempt'}),409);
+  check(await patch(staff,w.work,'awaiting_acceptance',{resolution:'Generic bypass attempt'}),409);
+  check(await call(other,'POST',w.url,command(w,bound.taskId,'acknowledge',1)),404);
+  check(await call(staff,'POST',w.url,command(w,bound.taskId,'submit',1,'Fictional work done')),409);
+  const ack=check(await call(staff,'POST',w.url,command(w,bound.taskId,'acknowledge',1)),201).receipt;
+  assert.equal(ack.nativeWorkVersion,w.work.version);
+  const resolution='Synthetic latch secured and checked through two cycles.';
+  const submit=command(w,bound.taskId,'submit',2,resolution),reported=check(await call(staff,'POST',w.url,submit),201).receipt;
+  assert.equal(reported.nativeStatus,'awaiting_acceptance');assert.equal(JSON.stringify(reported).includes(resolution),false);
+  assert.deepEqual(check(await call(staff,'GET',w.url+'/receipt/'+submit.requestId),200).receipt,reported);w=update(w,reported);
+  check(await patch(manager,w.work,'accepted',{reviewNote:'Bypass attempt'}),409);
+  check(await call(staff,'POST',w.url,command(w,bound.taskId,'accept',3)),404);
+  const returned=check(await call(reviewer,'POST',w.url,command(w,bound.taskId,'return',3)),201).receipt;w=update(w,returned);
+  assert.equal(returned.nativeStatus,'scheduled');assert.equal(returned.taskStatus,'bound');
+  const [afterReturn]=await db.select().from(items).where(eq(items.id,w.work.id));assert.equal(afterReturn.data.resolution,null);
+  check(await call(staff,'POST',w.url,command(w,bound.taskId,'acknowledge',4)),201);
+  const resubmit=check(await call(staff,'POST',w.url,command(w,bound.taskId,'submit',5,resolution)),201).receipt;w=update(w,resubmit);
+  // Explicit existing write access removal prevents independent claim until restored.
+  await db.update(tenantUserModuleAccess).set({accessLevel:'none'}).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,staff.id),eq(tenantUserModuleAccess.moduleId,mod.id)));
+  check(await view(staff,w),403);check(await call(reviewer,'POST',w.url,command(w,bound.taskId,'accept',6)),404);
+  await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,staff.id),eq(tenantUserModuleAccess.moduleId,mod.id)));
+  const accept=command(w,bound.taskId,'accept',6),accepted=check(await call(reviewer,'POST',w.url,accept),201).receipt;
+  assert.deepEqual(check(await call(reviewer,'GET',w.url+'/receipt/'+accept.requestId),200).receipt,accepted);
+  assert.deepEqual(check(await call(reviewer,'POST',w.url,accept),200).receipt,accepted);w=update(w,accepted);
+  const [saved]=await db.select().from(items).where(eq(items.id,w.work.id));
+  assert.equal(saved.status,'accepted');assert.equal(saved.data.resolution,resolution);assert.equal(saved.data.unitId,unit.id);
+  assert.equal(check(await view(staff,w),200).task.acceptance.receiptId,accepted.id);
+  const events=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,w.work.id),eq(activityFeed.action,slug+'_industry_updated')));
+  const submission=events.find(e=>e.metadata?.version===saved.version-1),review=events.find(e=>e.metadata?.version===saved.version);
+  assert.equal(submission?.userId,staff.id);assert.equal(review?.userId,reviewer.id);
+  assert.equal(submission?.metadata?.from,'scheduled');assert.equal(submission?.metadata?.status,'awaiting_acceptance');
+  assert.equal(review?.metadata?.from,'awaiting_acceptance');assert.equal(review?.metadata?.status,'accepted');
+  assert.equal((await list()).some((r:any)=>r.id===bound.taskId||r.id===accepted.id),false);
+  // Actual existing preventive link consumes the ordinary native audit witness.
+  const acceptedPath=occurrence+'/accepted-inspection';
+  const witnessed=check(await call(manager,'GET',acceptedPath),200);assert.equal(witnessed.status,'reviewable');
+  const basis=witnessed.basis;assert.equal(basis.workOrderId,w.work.id);assert.equal(basis.workVersion,saved.version);
+  assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2',[tenant,planId])).rowCount,0);
+  const actual=check(await call(manager,'PUT',acceptedPath,{workOrderId:basis.workOrderId,workVersion:basis.workVersion,sourceDigest:basis.sourceDigest,workDigest:basis.workDigest,
+   observation:'Synthetic independently performed latch inspection.',inspectionPerformedConfirmed:true}),201);
+  assert.equal(actual.workOrderId,w.work.id);
+  // A manager who performs work cannot self-accept. Explicit withdrawal
+  // returns the native pending work without acceptance and restores ordinary scheduling.
+  let emergency=await make('Synthetic manager work'),e=check(await call(manager,'POST',emergency.url,bind(emergency,second)),201).receipt;emergency=update(emergency,e);
+  check(await call(reviewer,'POST',emergency.url,command(emergency,e.taskId,'acknowledge',1)),201);
+  const submitted=check(await call(reviewer,'POST',emergency.url,command(emergency,e.taskId,'submit',2,'Synthetic manager performed repair.')),201).receipt;emergency=update(emergency,submitted);
+  check(await call(reviewer,'POST',emergency.url,command(emergency,e.taskId,'accept',3)),409);
+  check(await patch(reviewer,emergency.work,'accepted',{reviewNote:'Same actor bypass'}),409);
+  const withdrawn=check(await call(reviewer,'POST',emergency.url,command(emergency,e.taskId,'withdraw',3)),201).receipt;emergency=update(emergency,withdrawn);
+  assert.equal(withdrawn.nativeStatus,'scheduled');assert.equal(withdrawn.taskStatus,'withdrawn');
+  const rescheduled=check(await patch(manager,emergency.work,'scheduled',{scheduledDate:today,assignee:'New internal team'}),200);
+  assert.equal(rescheduled.data.assignee,'New internal team');
+  // Competing submission and manager withdrawal under the native lock: one
+  // mutation wins the same work/task revision, no automatic acceptance.
+  let concurrent=await make('Synthetic concurrent work'),c=check(await call(manager,'POST',concurrent.url,bind(concurrent)),201).receipt;concurrent=update(concurrent,c);
+  check(await call(staff,'POST',concurrent.url,command(concurrent,c.taskId,'acknowledge',1)),201);
+  const attempts=await Promise.all([call(staff,'POST',concurrent.url,command(concurrent,c.taskId,'submit',2,'Synthetic competing completion.')),
+   call(manager,'POST',concurrent.url,command(concurrent,c.taskId,'withdraw',2))]);
+  assert.equal(attempts.filter(r=>r.statusCode===201).length,1);
+  assert.ok(attempts.some(r=>[404,409].includes(r.statusCode)),attempts.map(r=>r.body).join('\n'));
+  const [current]=await db.select().from(items).where(eq(items.id,concurrent.work.id));assert.notEqual(current.status,'accepted');
+  await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
+  check(await call(staff,'GET',w.url+'/receipt/'+resubmit.requestId),404);
+  await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
+  check(await call(staff,'GET',w.url+'/receipt/'+resubmit.requestId),404);
+ }finally{
+  await app.close();const ids=actors.map(a=>a.currentTenantId);
+  if(ids.length){
+   for(const table of ['hoa_preventive_work_order_receipts','hoa_preventive_plans','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals'])await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[ids]);
+   await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(items).where(inArray(items.tenantId,ids));
+   if(fixture){await db.delete(tenantUserModuleAccess).where(and(inArray(tenantUserModuleAccess.tenantId,ids),eq(tenantUserModuleAccess.moduleId,fixture.id)));await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),eq(tenantModules.moduleId,fixture.id)));}}
+  for(const a of actors.reverse())await cleanupUser(a.id);if(fixture)await cleanupModule(fixture.id);
+ }
+});
