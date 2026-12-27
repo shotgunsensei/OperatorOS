@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { COMPANION_MODULE_PRICE_CENTS } from '@operatoros/sdk';
 import { db } from '../db.js';
+import {registerNinjamationRunbookReceipt} from './ninjamation-runbook-receipt-routes.js';
 import {registerNinjamationReviewedCatalogRoutes} from './ninjamation-reviewed-catalog-routes.js';
 import {resolveReviewedCatalog,reviewedPlatformCatalog} from '../lib/ninjamation-reviewed-catalog.js';
 import {reviewedDownloadCheck} from '../lib/ninjamation-reviewed-download.js';
@@ -151,6 +152,7 @@ registerSharedJobHandler(SYNC_HANDLER, async (context) => {
 
 export async function registerNinjamationPhase36Routes(app: FastifyInstance,reviewedEntries:readonly unknown[]=reviewedPlatformCatalog) {
   registerNinjamationReviewedCatalogRoutes(app,reviewedEntries);
+  registerNinjamationRunbookReceipt(app);
   app.get('/v1/public/ninjamation/product', async () => ({
     product: 'Script Ops',
     positioning: 'Reviewed automation scripts and AI-assisted drafts without unsafe web-process execution.',

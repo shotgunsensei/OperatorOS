@@ -31,8 +31,8 @@ export function boardOpenChecklist(queue:ChecklistQueue|null):Checklist|null{
   const acknowledged=Boolean(follow?.acknowledgedAt),status=row.completion?.status;
   if(follow&&acknowledged&&status==='internally-reviewed')continue;
   const stage=!follow?'Needs follow-through assignment':!acknowledged?
-   status==='submitted'||status==='internally-reviewed'?'Evidence unavailable':'Acknowledgment pending':
-   status==='none'?'Needs completion evidence':status==='submitted'?'Awaiting independent review':'Evidence unavailable';
+   status==='submitted'||status==='returned'||status==='internally-reviewed'?'Evidence unavailable':'Acknowledgment pending':
+   status==='none'?'Needs completion evidence':status==='submitted'?'Awaiting independent review':status==='returned'?'Correction required':'Evidence unavailable';
   const officerId=follow?follow.officerId:row.sourceOwnerId;
   const label=officerId&&officials.get(officerId);
   const sameNames=label?[...officials.values()].filter(name=>name.normalize('NFKC').trim().toLowerCase()===label.normalize('NFKC').trim().toLowerCase()).length:0;
