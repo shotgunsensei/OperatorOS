@@ -5,6 +5,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentPhysicalHandback from './ConsignmentPhysicalHandback';
 import {findHandoffTag} from './consignment-handoff-tag';
 import ConsignmentPickupWindow from './ConsignmentPickupWindow';
+import ConsignmentPickupBatch from './ConsignmentPickupBatch';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -175,6 +176,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
+    {canEdit&&<ConsignmentPickupBatch key={tenantId} tenantId={tenantId} stock={stock} disabled={!current||ops.working} onReload={ops.reload}/>}
     <p>Original deadlines are recorded UTC dates. An overdue item does not change ownership or authorize donation. No notice is sent from this queue.</p>
     <form aria-label="Find exact pickup tag" style={panel} onSubmit={find}>
       <label>Scan or enter a pickup tag <input ref={scanner} value={tag} required maxLength={48} autoComplete="off" autoCorrect="off"
