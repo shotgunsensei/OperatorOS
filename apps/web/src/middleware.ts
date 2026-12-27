@@ -468,8 +468,7 @@ export async function middleware(req: NextRequest) {
 
   // Twilio posts directly to the already-provisioned canonical /v1 URLs, not
   // browser pages. Preserve exact path/query for the API signature verifier.
-  const providerHost = req.headers.get('x-forwarded-host')?.split(',')[0] ?? req.headers.get('host');
-  if (isCallCommandProviderCallback(providerHost, pathname)) {
+  if (isCallCommandProviderCallback(req.headers.get('host'), req.headers.get('x-forwarded-host'), pathname)) {
     if (req.method !== 'POST') return withAuthSecurityHeaders(new NextResponse(null, { status: 405, headers: { Allow: 'POST' } }));
     return withAuthSecurityHeaders(NextResponse.next());
   }
