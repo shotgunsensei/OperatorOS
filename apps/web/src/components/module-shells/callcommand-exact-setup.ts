@@ -28,6 +28,24 @@ export function exactSetupOrder(order:Row|null|undefined,tenant:string,id?:strin
  return !selection||(selection.tenant===tenant&&selection.phone===order.phone&&selection.profileId===order.profileId&&selection.flowId===order.flowId&&
    selection.monthlyAmountCents===cents(order.monthlyAmountCents)&&selection.idempotencyKey===order.idempotencyKey);
 }
+export type SetupPreflight = {
+ setupOrderId:string; checkedAt:string; currentMonthlyAmountCents:number;
+ selection:'current'|'expired'|'already_in_progress'; price:'matches'|'changed'; assignment:'current'|'needs_review';
+ voice:'configured'|'needs_review'; callback:'canonical'|'needs_review'; inventory:'listed'|'not_listed'|'unavailable'|'not_checked';
+};
+export function exactSetupPreflight(value:Row|null|undefined,order:Row,tenant:string):SetupPreflight|null {
+ if(!exactSetupOrder(order,tenant)||!value||value.tenantId!==tenant||value.setupOrderId!==order.id||value.phone!==order.phone||
+   value.profileId!==order.profileId||value.flowId!==order.flowId||value.savedMonthlyAmountCents!==cents(order.monthlyAmountCents)||
+   typeof value.currentMonthlyAmountCents!=='number'||cents(value.currentMonthlyAmountCents)===null||
+   value.price!==(value.currentMonthlyAmountCents===value.savedMonthlyAmountCents?'matches':'changed')||!stamp(value.checkedAt)||
+   !['current','expired','already_in_progress'].includes(value.selection)||!['current','needs_review'].includes(value.assignment)||
+   !['configured','needs_review'].includes(value.voice)||!['canonical','needs_review'].includes(value.callback)||
+   !['listed','not_listed','unavailable','not_checked'].includes(value.inventory)||
+   ((value.selection!=='current'||value.price!=='matches'||value.assignment!=='current')&&value.inventory!=='not_checked')||
+   value.changed!==false||value.availabilityNotReserved!==true||value.readyForLiveCalls!==false)return null;
+ return {setupOrderId:order.id,checkedAt:value.checkedAt,currentMonthlyAmountCents:value.currentMonthlyAmountCents,
+   selection:value.selection,price:value.price,assignment:value.assignment,voice:value.voice,callback:value.callback,inventory:value.inventory};
+}
 export function exactContinuedOrder(before:Row,result:Row,after:Row|null|undefined,tenant:string):boolean{
  if(!exactSetupOrder(before,tenant)||!exactSetupOrder(after,tenant,before.id,{
   tenant,phone:before.phone,profileId:before.profileId,flowId:before.flowId,monthlyAmountCents:cents(before.monthlyAmountCents)!,idempotencyKey:before.idempotencyKey,
