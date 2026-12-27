@@ -376,3 +376,49 @@ test('390px uncertain purchase recovers the original line, repairs routing and r
   await expect(wizard.getByRole('link',{name:'Call your receptionist'})).toHaveAttribute('href','tel:'+phone);
   expect({reviews,recoveries,repairs,activations,continues,cancels}).toEqual({reviews:2,recoveries:1,repairs:1,activations:1,continues:0,cancels:0});
 });
+
+test('390px saved number preflight confirms exact selection read-only and retires failed evidence',async({page})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42089',tenant='callcommand-preflight-fixture';
+  const root='/api/modules/callcommand-ai/product/commercial';
+  const id='11111111-2222-4333-8444-555555555555',phone='+19105550661',profileId='profile',flowId='flow';
+  const order={id,tenantId:tenant,phone,profileId,flowId,numberType:'local',status:'selected',channelId:null,monthlyAmountCents:0,idempotencyKey:'setup:preflight-fixture-1',providerOrderExists:false,selectionExpired:false,expiresAt:'2030-01-01T12:00:00Z'};
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Setup from './src/components/module-shells/CallCommandSetup';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    const app=createRoot(document.getElementById('root')!);
+    const render=(canAdmin)=>app.render(<Setup actorId="fixture-actor" product={{profiles:[{id:'profile',productMode:'general',status:'active'}],flows:[{id:'flow',productMode:'general',status:'active'}],calls:[]}}
+      commercial={{numbers:[],provider:{runtimeCredentialAvailable:true},providerAccounts:[],readiness:{realtimeConfigured:true},pricing:{managedNumbers:{includedLocalNumbers:1,additionalLocalMonthlyCents:500,tollFreeMonthlyCents:800}}}}
+      canAdmin={canAdmin} refresh={async()=>{}} hrefFor={x=>x}/>);
+    render(true);window.addEventListener('read-only',()=>render(false));
+  `},bundle:true,write:false,outdir:'test-results/callcommand-preflight',loader:{'.module.css':'local-css','.css':'css'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+  let checks=0, writes=0;
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(req.method()!=='GET'){writes++;throw Error('Unexpected setup mutation');}
+    if(url.pathname===root+'/setup')return route.fulfill({json:{order}});
+    if(url.pathname===root+'/setup/orders/'+id+'/preflight'){
+      checks++;if(checks===3)return route.fulfill({status:503,json:{error:'Inventory temporarily unavailable'}});
+      return route.fulfill({json:{tenantId:tenant,setupOrderId:id,phone:checks===2?'+19105550662':phone,profileId,flowId,savedMonthlyAmountCents:0,currentMonthlyAmountCents:0,
+        selection:'current',price:'matches',assignment:'current',voice:'configured',callback:'canonical',inventory:'listed',checkedAt:'2026-12-27T00:00:00Z',changed:false,availabilityNotReserved:true,readyForLiveCalls:false}});
+    }
+    throw Error('Unexpected fixture request '+url.pathname);
+  });
+  await page.setViewportSize({width:390,height:844});await page.clock.install();await page.goto(origin);
+  for(const file of code.outputFiles){if(file.path.endsWith('.css'))await page.addStyleTag({content:file.text});else if(file.path.endsWith('.js'))await page.addScriptTag({content:file.text});}
+  const wizard=page.getByTestId('callcommand-guided-setup'),check=wizard.getByRole('button',{name:'Check selected number (read-only)'});
+  await expect(check).toBeVisible();expect((await check.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await page.clock.runFor(5000);expect(writes).toBe(0);expect(checks).toBe(0);
+  await check.click();const result=wizard.getByTestId('callcommand-saved-number-preflight-result');
+  await expect(result).toContainText('Still matches $0.00/month');await expect(result).toContainText('Listed as voice capable at check time; not reserved');await expect(result).toContainText('platform parent connection separately');
+  await expect(wizard.getByRole('button',{name:'Turn on my receptionist'})).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await check.click();await expect(wizard.getByRole('alert')).toContainText('selected number check could not be verified');await expect(result).toHaveCount(0);
+  await check.click();await expect(wizard.getByRole('alert')).toContainText('Inventory temporarily unavailable');await expect(result).toHaveCount(0);
+  await check.click();await expect(result).toContainText('Exact number listing');await wizard.getByRole('button',{name:'Check progress'}).click();await expect(result).toHaveCount(0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('read-only')));await expect(check).toHaveCount(0);
+  expect(checks).toBe(4);expect(writes).toBe(0);
+});

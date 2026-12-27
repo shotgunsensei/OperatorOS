@@ -1202,6 +1202,80 @@ export async function registerCallCommandCommercialRoutes(app: FastifyInstance) 
     }
   });
 
+  // Read-only exact pre-provision review of the existing saved selection. A
+  // catalogue match is availability evidence only, never a reservation or
+  // ownership check. Parent account/sender diagnostics remain operator-only.
+  app.get(`${base}/commercial/setup/orders/:id/preflight`, { preHandler: admins }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    try {
+      return await serializeNumberPurchase(request, async () => {
+        const setupId = id(request);
+        const tenantId = tenant(request);
+        async function load() {
+          const result = await db.execute(sql`
+            SELECT s.id,s.tenant_id,s.phone_e164,s.number_type,s.profile_id,s.flow_id,s.channel_id,s.status,
+              s.monthly_amount_cents,s.idempotency_key,s.expires_at,s.updated_at::text AS revision,
+              s.expires_at <= NOW() AS selection_expired,
+              EXISTS (SELECT 1 FROM callcommand_number_orders o WHERE o.tenant_id=s.tenant_id AND o.idempotency_key='setup:' || s.id::text) AS provider_order_exists,
+              EXISTS (SELECT 1 FROM callcommand_profiles p WHERE p.tenant_id=s.tenant_id AND p.id=s.profile_id AND p.product_mode='general' AND p.status='active' AND p.deleted_at IS NULL) AS profile_current,
+              EXISTS (SELECT 1 FROM callcommand_flows f WHERE f.tenant_id=s.tenant_id AND f.id=s.flow_id AND f.product_mode='general' AND f.status='active' AND f.deleted_at IS NULL) AS flow_current,
+              (SELECT COUNT(*)::int FROM callcommand_channels c WHERE c.tenant_id=s.tenant_id AND c.acquisition_mode='platform_provisioned' AND c.number_type='local' AND c.lifecycle_state<>'RELEASED' AND c.deleted_at IS NULL) AS local_count,
+              EXISTS (SELECT 1 FROM callcommand_telephony_accounts a WHERE a.tenant_id=s.tenant_id AND a.provider='twilio') AS prior_account
+            FROM callcommand_setup_orders s WHERE s.tenant_id=${tenantId} AND s.id=${setupId}
+              AND s.status<>'canceled' LIMIT 1
+          `);
+          const row = result.rows[0] as Row | undefined;
+          if (!row) throw new CallCommandCommercialError('The saved setup was not found.', 'CALLCOMMAND_SETUP_NOT_FOUND', 404);
+          const order = setupOrderView(row, tenantId)!;
+          const catalogue = getCallCommandNumberCatalog();
+          const currentAmount = order.numberType === 'toll_free' ? catalogue.tollFree.unitAmountCents
+            : Number(row.local_count) < catalogue.includedLocalNumbers ? 0 : catalogue.local.unitAmountCents;
+          // No callback URL, account SID, credential source, or parent status is returned.
+          let callback: 'canonical'|'needs_review' = 'needs_review';
+          try { const configured = new URL(String(process.env.TWILIO_PUBLIC_BASE_URL || process.env.APP_URL || '').trim());
+            if (webhookConfiguration().origin === 'https://callcommand-ai.operatoros.net' && configured.pathname === '/') callback = 'canonical';
+          } catch { /* missing or unsafe */ }
+          const account = await activeTelephonyAccount(tenantId);
+          const selection = order.channelId || order.providerOrderExists || !['selected','awaiting_payment','provisioning'].includes(order.status as string)
+            ? 'already_in_progress' : order.selectionExpired === true ? 'expired' : 'current';
+          const assignment = row.profile_current === true && row.flow_current === true ? 'current' : 'needs_review';
+          const voice = inspectCallCommandRealtimeReadiness().ready ? 'configured' : 'needs_review';
+          const price = currentAmount === order.monthlyAmountCents ? 'matches' : 'changed';
+          return { order, account, priorAccount: row.prior_account === true, currentAmount, selection, assignment, voice, callback, price,
+            revision: JSON.stringify([row.revision, order, row.profile_current, row.flow_current, row.local_count, row.prior_account,
+              account?.id, account?.version, account?.provider_account_sid, account?.secret_reference_id, currentAmount, voice, callback]) };
+        }
+        const saved = await load();
+        let inventory: 'listed'|'not_listed'|'unavailable'|'not_checked' = 'not_checked';
+        if (saved.selection === 'current' && saved.price === 'matches' && saved.assignment === 'current') {
+          inventory = 'unavailable';
+          try {
+            // Same bounded read-only public catalogue/tenant inventory authority
+            // as ordinary search; never fall back from a prior disabled account.
+            if (!saved.account && saved.priorAccount) throw new Error('Tenant account unavailable');
+            const credentials = saved.account ? await storedAccountCredentials(saved.account) : await parentTwilioInventoryCredentials();
+            const provider = numberProviderTestOverride ?? createCallCommandCommercialNumberInventory();
+            const rows = await provider.searchVoiceNumbers({ credentials, providerAccountId: saved.account ? String(saved.account.provider_account_sid) : credentials.accountSid,
+              country: 'US', numberType: saved.order.numberType as 'local'|'toll_free', contains: saved.order.phone, limit: 2 });
+            if (Array.isArray(rows) && rows.length <= 2 && rows.every(row => row?.provider === 'twilio' && row.isoCountry === 'US'
+              && row.numberType === saved.order.numberType && /^\+1[2-9]\d{9}$/.test(row.phoneNumber) && row.capabilities?.voice === true)) {
+              const exact = rows.filter(row => row?.phoneNumber === saved.order.phone);
+              inventory = exact.length === 1 && exact[0].provider === 'twilio' && exact[0].isoCountry === 'US'
+                && exact[0].numberType === saved.order.numberType && exact[0].capabilities?.voice === true
+                ? 'listed' : exact.length === 0 ? 'not_listed' : 'unavailable';
+            }
+          } catch { /* Do not expose raw provider failures or platform metadata. */ }
+        }
+        const current = await load();
+        if (current.revision !== saved.revision) throw new CallCommandCommercialError('The saved selection changed during this check. Refresh setup before checking again.', 'CALLCOMMAND_SETUP_PREFLIGHT_STALE', 409);
+        return { tenantId, setupOrderId: setupId, phone: saved.order.phone, profileId: saved.order.profileId, flowId: saved.order.flowId,
+          savedMonthlyAmountCents: saved.order.monthlyAmountCents, currentMonthlyAmountCents: saved.currentAmount,
+          selection: saved.selection, price: saved.price, assignment: saved.assignment, voice: saved.voice, callback: saved.callback, inventory,
+          checkedAt: new Date().toISOString(), changed: false, availabilityNotReserved: true, readyForLiveCalls: false };
+      });
+    } catch (error) { return fail(reply, error); }
+  });
+
   // Explicit administrator review of the original provider order. A bounded
   // inventory miss is not proof of nonownership, and this endpoint cannot
   // create, release, reroute, activate, or bill a phone number.
