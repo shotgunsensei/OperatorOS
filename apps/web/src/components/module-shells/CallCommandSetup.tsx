@@ -5,7 +5,7 @@ import { CheckCircle2, Circle, Loader2, PhoneCall, Sparkles } from 'lucide-react
 import { getActiveTenantId, moduleShellApi } from '@/lib/auth';
 import styles from './CallCommandSetup.module.css';
 import { CallCommandRehearsal } from './VoiceRehearsal';
-import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,setupParentConnectionUnavailable,setupSelectionDeadlineBlocked,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,setupNextAction,type SetupSelection} from './callcommand-exact-setup';
+import {exactSetupOrder,exactContinuedOrder,setupActivationFacts,exactActivationReceipt,readSavedSetup,readOriginalSetupSelection,setupSelectionStorageKey,readSetupSelectionMarker,voiceReadiness,setupParentConnectionUnavailable,setupSelectionDeadlineBlocked,numberSearchMessage,setupNeedsProviderReview,exactSetupOwnershipReview,exactRecoveredSetup,exactRepairedSetup,setupNextAction,exactSetupPreflight,type SetupPreflight,type SetupSelection} from './callcommand-exact-setup';
 
 type Row = Record<string, any>;
 const api = moduleShellApi.callcommand;
@@ -65,6 +65,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [checkoutUrl, setCheckoutUrl] = useState('');
+  const [preflight,setPreflight]=useState<SetupPreflight|null>(null);
   const [ownershipReview,setOwnershipReview]=useState<{id:string;message:string;numberOrderId:string;ownership:'confirmed'|'unconfirmed'|'unavailable'}|null>(null);
   const [search, setSearch] = useState<NumberSearch>({ areaCode: '', numberType: 'local' });
   const [numbers, setNumbers] = useState<AvailableNumber[]>([]);
@@ -114,7 +115,7 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
   ] as const;
 
   const acceptOrder=useCallback((next:Row|null)=>{
-    setOrder(next);setOwnershipReview(null);
+    setOrder(next);setOwnershipReview(null);setPreflight(null);
     if(next){setProfileId(next.profileId);setFlowId(next.flowId);setStep(3);}
     setLoaded(true);
   },[]);
@@ -358,6 +359,29 @@ export default function CallCommandSetup({ product, commercial, canAdmin, refres
         <p data-testid="callcommand-setup-provider-order">{order.providerOrderExists===true?'Carrier-order record exists; ownership is not confirmed by this fact.':order.providerOrderExists===false?'No carrier-order record at last check.':'Carrier-order record status unverified.'} Check progress for current status.</p>
         {canAdmin&&<p data-testid="callcommand-setup-credential-source">Parent voice credentials: {credentialState}. {credentialSource}.</p>}
       </div>}
+      {canAdmin&&order&&!order.channelId&&order.providerOrderExists===false&&!setupNeedsProviderReview(order)&&<section className={styles.notice} aria-label="Saved number preflight" data-testid="callcommand-saved-number-preflight">
+        <h4>Check your saved selection</h4><p>Recheck the current price and exact number listing before continuing. This does not reserve or buy a number, verify the platform parent account, or enable calls.</p>
+        <button className={styles.secondary} disabled={!!busy} type="button" onClick={()=>void run('Checking selected number',async()=>{
+          setPreflight(null);const tenant=tenantForSetup();
+          if(!exactSetupOrder(order,tenant)||!actorCurrent())throw new Error('Reopen the exact saved setup.');
+          const result=await api.setupPreflight(order.id,tenant) as Row;
+          if(tenantForSetup()!==tenant||!actorCurrent())throw new Error('Organization changed. Reopen setup.');
+          const checked=exactSetupPreflight(result,order,tenant);
+          if(!checked)throw new Error('The selected number check could not be verified. No purchase was submitted.');
+          setPreflight(checked);
+        })}>Check selected number (read-only)</button>
+        {preflight&&preflight.setupOrderId===order.id&&<div role="status" data-testid="callcommand-saved-number-preflight-result">
+          <p>Checked <time dateTime={preflight.checkedAt}>{new Date(preflight.checkedAt).toLocaleString('en-US',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'})} UTC</time>. These are read checks, not activation or ownership confirmation.</p>
+          <ul className={styles.checks}>
+            <li>Selection: {preflight.selection==='current'?'Open at check time':preflight.selection==='expired'?'Expired - choose another number only after reviewing the saved setup':'Carrier setup has started - check progress; do not submit another purchase'}</li>
+            <li>OperatorOS number price: {preflight.price==='matches'?`Still matches ${money(preflight.currentMonthlyAmountCents)}/month`:`Changed to ${money(preflight.currentMonthlyAmountCents)}/month - review the new price before proceeding`}. Carrier fees and usage are separate.</li>
+            <li>Saved receptionist and workflow: {preflight.assignment==='current'?'Still current':'Need review'}</li>
+            <li>Voice service configuration: {preflight.voice==='configured'?'Configured (not live verified)':'Needs support attention'}</li>
+            <li>Callback configuration: {preflight.callback==='canonical'?'Canonical HTTPS configured (not routing verified)':'Needs support attention'}</li>
+            <li>Exact number listing: {preflight.inventory==='listed'?'Listed as voice capable at check time; not reserved':preflight.inventory==='not_listed'?'Not in the bounded results; availability is unconfirmed':preflight.inventory==='unavailable'?'Inventory could not be confirmed; contact support or check again':'Not checked because the saved selection needs review'}</li>
+          </ul><p>OperatorOS support must verify the platform parent connection separately. No live calling or ownership is confirmed.</p>
+        </div>}
+      </section>}
       <div className={styles.nextAction} data-testid="callcommand-setup-next-action" data-state={nextAction.kind} aria-live="polite">
         <Sparkles size={24} aria-hidden="true"/>
         <div><span className={styles.eyebrow}>Your next step</span><h4>{nextAction.title}</h4><p>{nextAction.description}</p></div>
