@@ -63,6 +63,8 @@ const browserEnv = {
   DEPLOY_OPS_URL: 'https://deployops.operatoros.net',
   NINJA_LAUNCH_KIT_URL: 'https://deployops.operatoros.net',
   CALLCOMMAND_AI_URL: 'https://callcommand-ai.operatoros.net',
+  // Fixed non-secret production callback origin; never copy provider credentials.
+  TWILIO_PUBLIC_BASE_URL: 'https://callcommand-ai.operatoros.net',
   SCRIPT_OPS_URL: 'https://scriptops.operatoros.net',
   NINJAMATION_URL: 'https://scriptops.operatoros.net',
   OUTCALL_URL: 'https://outcall.operatoros.net',
@@ -197,6 +199,7 @@ try {
       'e2e/tradeflowkit-first-outcome.spec.ts',
       'e2e/module-messenger-handoff-exact-host.spec.ts',
       'e2e/twilio-compliance.spec.ts',
+      'e2e/callcommand-provider-callback-ingress.spec.ts',
       'e2e/callcommand-guided-setup.spec.ts',
       'e2e/callcommand-number-inventory-component.spec.ts',
       'e2e/callcommand-workspace-retry-component.spec.ts',

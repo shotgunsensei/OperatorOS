@@ -36,6 +36,7 @@
     "../../packages/auth/**/*.ts",
     "../../packages/modules/**/*.ts",
     "../../packages/modules/lunch-break-host.mjs",
+    "../../packages/modules/callcommand-provider-callbacks.mjs",
     "../../packages/sso/**/*.ts",
     "../../packages/sdk/src/**/*.ts"
   ],
