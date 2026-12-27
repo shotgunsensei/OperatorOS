@@ -1,3 +1,5 @@
+import {completedCareFollowThrough,followThroughCommand,followThroughQuery,type FollowThroughInput} from './pet-care-followthrough-routes.js';
+import {Refusal} from './pet-owner-report-routes.js';
 import {registerPetCareCorrection} from './pet-care-correction-routes.js';
 import type {FastifyInstance,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
@@ -34,7 +36,7 @@ function timestamp(val:unknown){
 export function registerPetCompletedCareHandoff(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],
     managerAllowed:(request:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
   registerPetCareCorrection(app,path+'/correction',guards,managerAllowed,lock);
-  async function run(request:FastifyRequest,input:z.infer<typeof command>|z.infer<typeof query>){
+  async function run(request:FastifyRequest,input:z.infer<typeof command>|z.infer<typeof query>|FollowThroughInput,followThrough=false){
     const identity=signed(request);
     if(!identity)return {status:404,body:missing};
     const {tenantId,actorId}=identity,manager=managerAllowed(request),write='action' in input;
@@ -71,6 +73,13 @@ export function registerPetCompletedCareHandoff(app:FastifyInstance,path:string,
           handoff.data.observation!==observation||handoff.actor===assigned||!timestamp(handoff.data.recordedAt))||
           ack&&(ack.status!=='acknowledged'||ack.data.handoffId!==handoff?.id||ack.data.visitVersion!==visit.version||
             ack.actor!==assigned||!timestamp(ack.data.recordedAt)||String(ack.data.recordedAt)<String(handoff?.data.recordedAt)))return {status:409,body:conflict};
+      if(followThrough){
+        if(!handoff||!ack)return {status:404,body:missing};
+        const acknowledgedAt=timestamp(ack.data.recordedAt);
+        if(!acknowledgedAt)return {status:409,body:conflict};
+        return completedCareFollowThrough(tx,{tenantId,actorId,manager,assigned,eligible,assignedActor,visitId:input.visitId,
+          visitVersion:visit.version,date,observation,qualificationId:qualificationId.data,handoffId:handoff.id,ackId:ack.id,acknowledgedAt},input as FollowThroughInput);
+      }
       const pack=(id:string|null,reviewedAt:string|null)=>({visitId:input.visitId,visitVersion:visit.version,date,observation,
         state:reviewedAt?'acknowledged':id?'awaiting_worker':'not_opened',handoffId:id,acknowledgedAt:reviewedAt,
         canOpen:!id&&manager&&eligible&&actorId!==assigned,canAcknowledge:!!id&&!reviewedAt&&assignedActor});
@@ -84,7 +93,7 @@ export function registerPetCompletedCareHandoff(app:FastifyInstance,path:string,
             qualificationId:qualificationId.data,observation,recordedAt}}).returning({id:rows.id});
         return {status:201,body:pack(saved.id,null)};
       }
-      if(!assignedActor||!handoff||handoff.id!==input.handoffId)return {status:404,body:missing};
+      if(input.action!=='acknowledge'||!assignedActor||!handoff||handoff.id!==input.handoffId)return {status:404,body:missing};
       if(ack)return {status:200,body:pack(handoff.id,timestamp(ack.data.recordedAt))};
       await tx.insert(rows).values({tenantId,moduleSlug:slug,itemType:acknowledged,status:'acknowledged',
         title:'Internal completed care acknowledgment',createdByUserId:actorId,data:{visitId:input.visitId,visitVersion:visit.version,
@@ -92,6 +101,20 @@ export function registerPetCompletedCareHandoff(app:FastifyInstance,path:string,
       return {status:201,body:pack(handoff.id,recordedAt)};
     });
   }
+  app.get(path+'/follow-through',{preHandler:guards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const p=followThroughQuery.safeParse(request.query);
+    if(!p.success)return reply.code(400).send({error:'Select the exact acknowledged care handoff.'});
+    try{const r=await run(request,p.data,true);return reply.code(r.status).send(r.body);}
+    catch(e){if(e instanceof Refusal)return reply.code(e.status).send({error:e.message});request.log.error('Pet care follow-through read unavailable');return reply.code(503).send(conflict);}
+  });
+  app.post(path+'/follow-through',{preHandler:guards,bodyLimit:2048},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const p=followThroughCommand.safeParse(request.body);
+    if(!p.success)return reply.code(400).send({error:'Confirm the exact internal action and applicable checklist outcomes.'});
+    try{const r=await run(request,p.data,true);return reply.code(r.status).send(r.body);}
+    catch(e){if(e instanceof Refusal)return reply.code(e.status).send({error:e.message});request.log.error('Pet care follow-through command unavailable');return reply.code(503).send(conflict);}
+  });
   app.get(path,{preHandler:guards},async(request,reply)=>{
     reply.header('Cache-Control','private, no-store');
     const parsed=query.safeParse(request.query);

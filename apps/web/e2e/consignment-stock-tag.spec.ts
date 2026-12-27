@@ -2963,3 +2963,35 @@ test('Consignment phone verifies the original bin correction without sending it 
  expect(rows.find(item=>item.id===original.id)).toEqual(original);
  expect(rows.find(item=>item.id==='fixture-bin-lamp')?.data).toMatchObject({binCode:'SHOP/FLOOR/A2',askingPriceCents:4400});
 });
+
+
+test('manager releases two exact matched intake items on phone and checks original lost receipt without repeating write',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const batchId='11111111-1111-4111-8111-111111111111',handoffId='22222222-2222-4222-8222-222222222222',party='33333333-3333-4333-8333-333333333333';
+ const originals=['good','fair','needs_review'].map((condition,i)=>({id:`44444444-4444-4444-8444-44444444444${i}`,sku:'MATCH-'+i,title:'Matched '+i,askingCents:1000+i,condition,category:'Home'}));
+ const frozen={consignorId:party,consignorShareBps:6000};
+ const batch=row(batchId,'batch_intake','Original batch','recorded',{...frozen,reference:'PHONE-MATCH',itemCount:3,receivedOn:'2026-12-06',receiptRows:JSON.stringify(originals)});
+ const handoff=row(handoffId,'intake_review','Original handoff','recorded',{batchId,batchVersion:1,reference:'PHONE-HANDOFF',discrepancies:0,recordedRows:JSON.stringify(originals.map(x=>({id:x.id,sku:x.sku,version:1,result:'present'})))});
+ const rows=[row(party,'consignor','Original consignor','active',{reference:'P-1'}),batch,handoff,...originals.map(x=>row(x.id,'stock_item',x.title,'received',{...frozen,batchIntakeId:batchId,sku:x.sku,batchCondition:x.condition,batchCategory:x.category,askingPriceCents:x.askingCents}))];
+ await start(page,'floor-batch',rows);let posts=0,reads=0;let receipt:Record<string,unknown>|null=null;
+ await page.route('**/industry-operations/intake-floor-batch/'+batchId+'*',async r=>{
+  expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');const u=new URL(r.request().url());
+  if(r.request().method()==='POST'){posts++;const body=r.request().postDataJSON();expect(body.selection).toEqual(originals.slice(0,2).map(x=>({id:x.id,sku:x.sku,askingCents:x.askingCents,version:1})));expect(body.handoffId).toBe(handoffId);expect(body.reviewed).toBe(true);
+   receipt={receiptId:'55555555-5555-4555-8555-555555555555',tenantId:'tenant-fixture',batchId,requestId:body.requestId,batchVersion:1,handoffId,handoffVersion:1,lines:body.selection.map((x:object)=>({...x,resultingVersion:2}))};
+   for(const item of rows.filter(x=>originals.slice(0,2).some(o=>o.id===x.id))){item.status='on_floor';item.version=2;}return r.abort();}
+  expect(r.request().method()).toBe('GET');reads++;if(u.searchParams.has('requestId')){expect(u.searchParams.get('requestId')).toBe(receipt?.requestId);return r.fulfill({json:receipt});}
+  return r.fulfill({json:{tenantId:'tenant-fixture',batchId,receipts:[receipt]}});
+ });
+ await page.getByRole('button',{name:'Batch intake',exact:true}).click();await page.getByText(/PHONE-MATCH · 3 received/).click();
+ const release=page.getByRole('region',{name:'Release matched intake batch'});
+ await expect(release.getByRole('checkbox',{name:/MATCH-2/})).toHaveCount(0);
+ await release.getByRole('checkbox',{name:/MATCH-0/}).check();await expect(release.getByRole('button',{name:'Release 1 reviewed items together'})).toBeDisabled();
+ await release.getByRole('checkbox',{name:/MATCH-1/}).check();await release.getByRole('checkbox',{name:/physically matched/}).check();
+ await release.getByRole('button',{name:'Release 2 reviewed items together'}).click();await expect(release.getByRole('status')).toContainText('unconfirmed');
+ await release.getByRole('button',{name:'Check original floor release'}).click();await expect.poll(()=>reads).toBe(1);expect(posts).toBe(1);
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});await page.getByRole('button',{name:'Batch intake',exact:true}).click();await page.getByText(/PHONE-MATCH · 3 received/).click();
+ await release.getByRole('button',{name:'Load my saved floor release receipts'}).click();await expect(release).toContainText('Historical receipt, not current stock status');await expect(release).toContainText('MATCH-0');await expect(release).toContainText('MATCH-1');expect(posts).toBe(1);expect(reads).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+ await page.setViewportSize({width:1440,height:900});await expect(release.getByText('Historical receipt, not current stock status.')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

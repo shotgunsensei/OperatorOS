@@ -2,6 +2,7 @@
 import {useId,useRef,useState,type FormEvent,type RefObject} from 'react';
 import {findHandoffTag,nextMatchedIntakeStock} from './consignment-handoff-tag';
 import {buttonStyles} from '@/lib/design-tokens';
+import ConsignmentIntakeFloorBatch from './ConsignmentIntakeFloorBatch';
 import ConsignmentIntakeFloorResolution from './ConsignmentIntakeFloorResolution';
 import type {useIndustryRecords} from './useIndustryRecords';
 type Ops=ReturnType<typeof useIndustryRecords>;
@@ -89,6 +90,7 @@ export default function ConsignmentIntakeReview({ops,batch,canEdit,onOpenMatched
         onClick={()=>onOpenMatched(batch,review,next)}>Open next matched item: {String(next.data.sku)}</button>:
         <p>No exact unchanged matched item without a bin is available. Use the original findings for exceptions.</p>}
     </section>}
+    {canEdit&&<ConsignmentIntakeFloorBatch key={batch.tenantId+':'+batch.id+':'+review.id} batch={batch} review={review} records={ops.records} disabled={ops.loading||ops.working||ops.refreshRequired} onReload={ops.reload}/>}
     <ul>{lines(review.data.recordedRows).map(row=><li key={row.id}>{row.sku}: {outcomes[row.result as keyof typeof outcomes]??'Unclassified'}
       <ConsignmentIntakeFloorResolution ops={ops} review={review} canEdit={canEdit} line={row}/>
     </li>)}</ul>

@@ -8,7 +8,7 @@ for(const partial of [false,true])test(partial?'390px invalid partial cash math 
   const order='00000000-0000-4000-8000-000000000011',receipt='00000000-0000-4000-8000-000000000012';
   const prefix='/api/modules/food-truck-ops/register/';
   const pathOrder='drawers/'+drawer+'/orders/'+order;
-  const writes:unknown[]=[];
+  const writes:{operationId:string}[]=[];let readbacks=0;
   let receiptReads=0;
   const quote={totalCents:500,taxCents:0,tipCents:0,lines:[{name:'Sweet tea',quantity:1,lineCents:500}]};
   const held={id:order,version:1,remainingCents:500,channel:'walk-up',voidedAt:null,drawerId:drawer,stationId:station,quote};
@@ -32,12 +32,19 @@ for(const partial of [false,true])test(partial?'390px invalid partial cash math 
     if(path==='stations/'+station+'/menus/active'&&method==='GET')return route.fulfill({json:{id:'menu',
       availability:[],definition:{label:'Test menu',items:[],favoriteItemIds:[]}}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[held],nextCursor:null}});
-    if(path===pathOrder&&method==='GET')return route.fulfill({json:held});
+    if(path===pathOrder&&method==='GET')return route.fulfill({json:partial&&writes.length?{...held,version:2,remainingCents:300}:held});
     if(path===pathOrder+'/cash'&&method==='POST'){
       const command=req.postDataJSON();
       writes.push(command);
       return route.fulfill({json:{operationId:command.operationId,drawerId:drawer,orderId:order,version:2,receivedCents:partial?200:600,
         appliedCents:partial?200:500,remainingCents:partial?(writes.length===1?1:300):0,changeCents:partial?0:100,receiptId:partial?null:receipt}});
+    }
+    if(path===pathOrder+'/cash/'+writes[0]?.operationId&&method==='GET'){
+      readbacks++;
+      const operationId=writes[0].operationId;
+      return route.fulfill({json:{state:'recorded',stationId:station,drawerId:drawer,orderId:order,operationId,
+        result:{operationId,drawerId:drawer,orderId:order,version:2,receivedCents:partial?200:600,
+          appliedCents:partial?200:500,remainingCents:partial?300:0,changeCents:partial?0:100,receiptId:partial?null:receipt}}});
     }
     if(path==='drawers/'+drawer+'/receipts/'+receipt&&method==='GET'){
       receiptReads++;
@@ -56,7 +63,7 @@ for(const partial of [false,true])test(partial?'390px invalid partial cash math 
   await expect(page.getByLabel('Cash received')).toHaveCount(0);
   await expect(page.getByRole('form',{name:'Blind cash count'})).toHaveCount(0);
   expect(writes).toHaveLength(1);
-  await page.getByRole('button',{name:'Recover cash result'}).click();
+  await page.getByRole('button',{name:'Check original cash result'}).click();
   if(partial){
     await expect(page.getByRole('heading',{name:'Balance due $3.00'})).toBeVisible();
     await expect(page.getByRole('article',{name:'Receipt'})).toHaveCount(0);
@@ -64,7 +71,7 @@ for(const partial of [false,true])test(partial?'390px invalid partial cash math 
     await expect(page.getByRole('article',{name:'Receipt'})).toContainText('Cash $6.00 · Applied $5.00 · Change $1.00');
     await expect(page.getByText('Change due $1.00',{exact:true})).toBeVisible();
   }
-  expect(writes).toHaveLength(2);
-  expect(writes[1]).toEqual(writes[0]);
+  expect(writes).toHaveLength(1);
+  expect(readbacks).toBe(1);
   expect(receiptReads).toBe(partial?0:2);
 });

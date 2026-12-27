@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState} from 'react';
+import {PetCareFollowThrough} from './PetCareFollowThrough';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
@@ -82,6 +83,9 @@ export function PetCompletedCareHandoff({tenantId,visitId,version,evidence,ready
     {error&&<p role="alert">{error}</p>}
     {view&&<><p role="status">{states[view.state]}</p><p>{facts[view.observation]}</p>
       {view.canOpen&&<button type="button" disabled={!ready||!evidence||busy} style={buttonStyles.primary} onClick={()=>void run('open')}>Open staff handoff</button>}
+      {view.state==='acknowledged'&&view.handoffId&&view.acknowledgedAt&&<PetCareFollowThrough key={view.handoffId}
+        tenantId={tenantId} visitId={visitId} version={version} handoffId={view.handoffId} acknowledgedAt={view.acknowledgedAt}
+        date={view.date} observation={view.observation} ready={ready}/>}
       {view.canAcknowledge&&<button type="button" disabled={!ready||!evidence||busy} style={buttonStyles.primary} onClick={()=>void run('acknowledge')}>Acknowledge staff review</button>}
     </>}
   </section>;

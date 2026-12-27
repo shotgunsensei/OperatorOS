@@ -3359,6 +3359,8 @@ export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:nu
   version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
 export interface FoodRegisterCashResult { drawerId:string; orderId:string; operationId:string; receiptId:string|null;
   version:number; receivedCents:number; appliedCents:number; remainingCents:number; changeCents:number }
+export type FoodRegisterCashReadback={stationId:string;drawerId:string;orderId:string;operationId:string}&
+  ({state:'recorded';result:FoodRegisterCashResult}|{state:'absent';version:number;remainingCents:number;drawerOpen:boolean;voided:boolean;discounted:boolean});
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
 export type FoodRegisterDrawerReceiptSummary=FoodRegisterReceiptSummary&{drawerId:string;stationId:string;issuedAt:string};
 export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
@@ -3755,6 +3757,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterOrder>(tenant,registerOrder(drawer,id),'PUT',order),
   cash: (tenant: string, drawer: string, id: string, command: FoodRegisterCashCommand) =>
     foodRegisterFetch<FoodRegisterCashResult>(tenant,registerOrder(drawer,id)+'/cash','POST',command),
+  cashReadback:(tenant:string,drawer:string,order:string,operationId:string)=>
+    foodRegisterFetch<FoodRegisterCashReadback>(tenant,registerOrder(drawer,order)+'/cash/'+encodeURIComponent(operationId)),
   void: (tenant: string, drawer: string, id: string, expectedVersion: number, reason: string) =>
     foodRegisterFetch<unknown>(tenant,registerOrder(drawer,id)+'/void','PUT',{expectedVersion,reason}),
   receipt: (tenant: string, drawer: string, id: string) =>

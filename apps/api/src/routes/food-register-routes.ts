@@ -11,7 +11,7 @@ import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSeal
 import { readClosedRegisterShift, listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
-import { registerCashInDatabase } from '../lib/industry/food-register-postgres.js';
+import { registerCashInDatabase,readRegisterCashPosting } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
 import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
@@ -424,6 +424,22 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
       }
       request.log.error('Food Truck ticket void could not be confirmed');
       return reply.code(503).send({ code: 'REGISTER_VOID_RETRY', error: 'Could not confirm the void. Retry with the original reason.' });
+    }
+  });
+  app.get(orderPath + '/cash/:operationId', write, async (request,reply)=>{
+    const path=pathSchema.extend({operationId:bodySchema.shape.operationId}).safeParse(request.params);
+    if(!path.success||!querySchema.safeParse(request.query).success)
+      return reply.code(400).send({code:'REGISTER_INVALID_CASH_COMMAND',error:'Check the original cash reference.'});
+    const actor=request as typeof request & {tenantContext:TenantContext;user:{id:string}};
+    const {drawerId,orderId,operationId}=path.data;
+    try{return await readRegisterCashPosting(databasePool,{tenantId:actor.tenantContext.tenantId,
+      actorId:actor.user.id,drawerId},orderId,operationId);}
+    catch(error){
+      if(error instanceof RegisterSettlementError){
+        const [status,guidance]=refusals[error.code];return reply.code(status).send({code:error.code,error:guidance});
+      }
+      request.log.error('Food Truck original cash posting could not be read');
+      return reply.code(503).send({code:'REGISTER_CASH_RETRY',error:'Original cash could not be verified. Do not take cash again.'});
     }
   });
   app.post(orderPath + '/cash', { ...write, bodyLimit: 2048 }, async (request, reply) => {

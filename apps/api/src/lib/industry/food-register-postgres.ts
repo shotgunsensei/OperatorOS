@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { postRegisterSaleUsage } from './food-register-sale-usage.js';
 import {
-  postRegisterCash,
+  postRegisterCash, RegisterSettlementError,
   type CashCommand, type CashPosting, type LockedCashOrder,
   type RegisterCashResult, type SettlementScope, type SettlementTransaction,
 } from './food-register-settlement.js';
@@ -124,4 +124,34 @@ export async function registerCashInDatabase(pool: Pool, scope: SettlementScope,
   } finally {
     client.release(destroy);
   }
+}
+
+/** Single read-consistent snapshot of the original online posting, scoped to
+ * the current assigned drawer cashier. Absence is not proof cash was not taken. */
+export async function readRegisterCashPosting(pool: Pool, s: SettlementScope, orderId: string, operationId: string) {
+  const {rows}=await pool.query<{
+    station_id:string;version:number;remaining_cents:number;drawer_open:boolean;voided:boolean;discounted:boolean;
+    operation_id:string|null;actor_id:string|null;expected_version:number|null;received_cents:number|null;
+    applied_cents:number|null;posting_remaining:number|null;receipt_id:string|null;
+  }>(`SELECT o.station_id,o.version,o.remaining_cents,d.closed_at IS NULL AS drawer_open,
+      o.voided_at IS NOT NULL AS voided,coalesce(o.quote->>'discountCents' ~ '^[1-9][0-9]{0,8}$',false) AS discounted,
+      p.operation_id,p.actor_id,p.expected_version,p.received_cents,p.applied_cents,p.remaining_cents AS posting_remaining,p.receipt_id
+    FROM food_register_drawers d JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=d.cashier_id
+    JOIN users u ON u.id=m.user_id AND u.status='active'
+    JOIN food_register_orders o ON o.tenant_id=d.tenant_id AND o.drawer_id=d.id AND o.station_id=d.station_id
+    LEFT JOIN food_register_cash_postings p ON p.tenant_id=o.tenant_id AND p.drawer_id=o.drawer_id AND p.order_id=o.id AND p.operation_id=$5
+    WHERE d.tenant_id=$1 AND d.id=$2 AND d.cashier_id=$3 AND m.role IN ('owner','admin','member')
+      AND o.id=$4 AND o.menu_id IS NOT NULL`, [s.tenantId,s.drawerId,s.actorId,orderId,operationId]);
+  const row=rows[0];
+  if(rows.length!==1||!row||row.operation_id!==null&&row.actor_id!==s.actorId)
+    throw new RegisterSettlementError('REGISTER_ORDER_NOT_FOUND');
+  const common={stationId:row.station_id,drawerId:s.drawerId,orderId,operationId};
+  if(row.operation_id===null)return {...common,state:'absent' as const,version:row.version,
+    remainingCents:row.remaining_cents,drawerOpen:row.drawer_open,voided:row.voided,discounted:row.discounted};
+  const expected=row.expected_version!,received=row.received_cents!,applied=row.applied_cents!,remaining=row.posting_remaining!;
+  if(![expected,received,applied,remaining].every(Number.isSafeInteger)||expected<1||received<1||applied<1||
+     applied>received||remaining<0||expected+1>row.version||remaining>0&&(received!==applied||row.receipt_id!==null)||
+     remaining===0&&!row.receipt_id)throw new Error('Original cash posting could not be verified');
+  return {...common,state:'recorded' as const,result:{drawerId:s.drawerId,orderId,operationId,version:expected+1,
+    receivedCents:received,appliedCents:applied,changeCents:received-applied,remainingCents:remaining,receiptId:row.receipt_id}};
 }
