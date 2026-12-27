@@ -2,6 +2,7 @@ import {expect,test,type Page} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {Client} from 'pg';
 import {signInToExactAppRoot} from './exact-host-sso';
+import {hoaResidentRouteHarness} from './hoa-resident-route-harness';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
 
 const slug='hoa-property-management',app='https://app.operatoros.net',auth='https://auth.operatoros.net';
@@ -33,10 +34,7 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
  try{
   const permitted=new Set([rootUrl,auth,app]);
   const addresses=['10.83.85.41','10.83.85.42','10.83.85.43','10.83.85.44'];
-  for(const [i,c] of [context,residentContext,neighborContext,reviewerContext].entries())await c.route('**/*',route=>{
-   const req=route.request();if(!permitted.has(new URL(req.url()).origin))return route.abort();
-   return route.continue({headers:{...req.headers(),'x-forwarded-for':addresses[i]}});
-  });
+  const [managerTraffic,residentTraffic]=await Promise.all([context,residentContext,neighborContext,reviewerContext].map((c,i)=>hoaResidentRouteHarness(c,permitted,addresses[i])));
   for(const [i,email] of emails.entries()){
    const response=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
     'x-forwarded-proto':'https','x-forwarded-for':addresses[i]},data:{email,password,name:'Synthetic architectural intake '+i}});
@@ -78,13 +76,14 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
   await units.selectOption(first.id);await desk.getByLabel('Proposed change title').fill(title);await desk.getByLabel('Proposed change details').fill(summary);
   await desk.getByRole('checkbox').check();
   let submittedId='',puts=0;
-  await rpage.route(new RegExp(app+base+'/[a-f0-9-]{36}$'),async rt=>{
-   if(rt.request().method()!=='PUT')return rt.fallback();
+  residentTraffic.arm('PUT',new RegExp(app+base+'/[a-f0-9-]{36}$'),async (rt,headers)=>{
    puts++;const pathname=new URL(rt.request().url()).pathname;submittedId=pathname.split('/').at(-1)!;
-   const response=await rt.fetch({url:webUrl+pathname,maxRedirects:0,headers:{...await rt.request().allHeaders(),
+   const response=await rt.fetch({url:webUrl+pathname,maxRedirects:0,headers:{...headers,
     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});
    expect(response.status()).toBe(201);await rt.abort('failed');
-  },{times:1});
+  });
+  // A signed read matching the armed URL pattern must not consume the pending PUT.
+  expect((await api(rpage,tenant,base+'/'+randomUUID())).status).toBe(404);expect(puts).toBe(0);
   await desk.getByRole('button',{name:'Submit private architectural request'}).click();
   await expect(desk.getByText(/Exact architectural request received/)).toBeVisible();expect(puts).toBe(1);expect(submittedId).toMatch(/^[a-f0-9-]{36}$/);
   const mine=await api(rpage,tenant,base+'/mine');expect(mine).toMatchObject({status:200,cache:'private, no-store'});
@@ -110,12 +109,11 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
   const exact=await api(page,tenant,base+'/'+submittedId);expect(exact.body.canForward).toBe(true);
   expect((await api(page,tenant,base+'/'+submittedId+'/forward','PUT',{expectedVersion:1,digest:'0'.repeat(64),confirmed:true})).status).toBe(409);
   await selected.getByRole('checkbox').check();let forwards=0;
-  await page.route(app+base+'/'+submittedId+'/forward',async rt=>{
-   if(rt.request().method()!=='PUT')return rt.fallback();
-   forwards++;const response=await rt.fetch({url:webUrl+base+'/'+submittedId+'/forward',maxRedirects:0,headers:{...await rt.request().allHeaders(),
+  managerTraffic.arm('PUT',app+base+'/'+submittedId+'/forward',async (rt,headers)=>{
+   forwards++;const response=await rt.fetch({url:webUrl+base+'/'+submittedId+'/forward',maxRedirects:0,headers:{...headers,
     host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[0]}});
    expect(response.status()).toBe(200);await rt.abort('failed');
-  },{times:1});
+  });
   await selected.getByRole('button',{name:'Forward as internal draft'}).click();
   await expect(staff.getByText(/Exact request forwarded as an unassigned internal draft/)).toBeVisible();expect(forwards).toBe(1);
   const native=await api(page,tenant,arc+'/'+submittedId);
@@ -156,12 +154,11 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    expect((await api(page,tenant,disposition+'/release','PUT',{revision:1,decisionHash:'0'.repeat(64),confirmed:true})).status).toBe(409);
    await management.getByRole('checkbox',{name:'Release only this exact status to the verified resident.'}).check();
    let releaseWrites=0;
-   await page.route(app+disposition+'/release',async rt=>{
-    if(rt.request().method()!=='PUT')return rt.fallback();
-    releaseWrites++;const r=await rt.fetch({url:webUrl+disposition+'/release',maxRedirects:0,headers:{...await rt.request().allHeaders(),
+   managerTraffic.arm('PUT',app+disposition+'/release',async (rt,headers)=>{
+    releaseWrites++;const r=await rt.fetch({url:webUrl+disposition+'/release',maxRedirects:0,headers:{...headers,
      host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[0]}});
     expect(r.status()).toBe(200);await rt.abort('failed');
-   },{times:1});
+   });
    await management.getByRole('button',{name:'Release internal disposition'}).click();
    await expect(management.getByText(/Exact internal disposition released/)).toBeVisible();expect(releaseWrites).toBe(1);
    const published=await api(rpage,tenant,disposition);expect(published.status).toBe(200);
@@ -176,12 +173,11 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    await review.getByLabel('Corrected proposed change').fill(corrected);await review.getByLabel('What changed and why').fill(reason);
    await review.getByRole('checkbox',{name:'I deliberately request a fresh internal review of these corrected facts.'}).check();
    let correctionWrites=0;
-   await rpage.route(app+disposition+'/correct',async rt=>{
-    if(rt.request().method()!=='PUT')return rt.fallback();
-    correctionWrites++;const r=await rt.fetch({url:webUrl+disposition+'/correct',maxRedirects:0,headers:{...await rt.request().allHeaders(),
+   residentTraffic.arm('PUT',app+disposition+'/correct',async (rt,headers)=>{
+    correctionWrites++;const r=await rt.fetch({url:webUrl+disposition+'/correct',maxRedirects:0,headers:{...headers,
      host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});
     expect(r.status()).toBe(200);await rt.abort('failed');
-   },{times:1});
+   });
    await review.getByRole('button',{name:'Submit corrected architectural request'}).click();
    await expect(review.getByText(/Exact corrected request received/)).toBeVisible();expect(correctionWrites).toBe(1);
    const unchanged=await api(page,tenant,arc+'/'+submittedId);expect(unchanged.body.current).toMatchObject({revision:1,summary,decisionHash,outcome:'not_recommended'});
@@ -194,12 +190,11 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    await management.getByRole('button',{name:'Review exact correction'}).click();
    const correctedReview=management.getByRole('region',{name:'Review exact corrected submission'});
    await correctedReview.getByRole('checkbox').check();let revisedWrites=0;
-   await page.route(app+disposition+'/forward-correction',async rt=>{
-    if(rt.request().method()!=='PUT')return rt.fallback();
-    revisedWrites++;const r=await rt.fetch({url:webUrl+disposition+'/forward-correction',maxRedirects:0,headers:{...await rt.request().allHeaders(),
+   managerTraffic.arm('PUT',app+disposition+'/forward-correction',async (rt,headers)=>{
+    revisedWrites++;const r=await rt.fetch({url:webUrl+disposition+'/forward-correction',maxRedirects:0,headers:{...headers,
      host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[0]}});
     expect(r.status()).toBe(200);await rt.abort('failed');
-   },{times:1});
+   });
    await correctedReview.getByRole('button',{name:'Forward correction for fresh review'}).click();
    await expect(management.getByText(/Exact correction forwarded to a new unassigned internal revision/)).toBeVisible();expect(revisedWrites).toBe(1);
    const successor=await api(page,tenant,arc+'/'+submittedId);
@@ -294,9 +289,9 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    const responseId=randomUUID();expect((await api(npage,tenant,availability+'/mine','POST',{grantId:requestRow.id,expectedVersion:1,responseId,choice:'available',confirmed:true})).status).toBe(404);
    await residentDesk.getByLabel('Your availability').selectOption('different_window');await residentDesk.getByRole('checkbox').check();
    let writes=0;let submitted:object|undefined;
-   await rpage.route(app+availability+'/mine',async rt=>{if(rt.request().method()!=='POST')return rt.fallback();writes++;submitted=rt.request().postDataJSON();
-    const up=await rt.fetch({url:webUrl+availability+'/mine',maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});expect(up.status()).toBe(200);await rt.abort('failed');
-   },{times:1});
+   residentTraffic.arm('POST',app+availability+'/mine',async (rt,headers)=>{writes++;submitted=rt.request().postDataJSON();
+    const up=await rt.fetch({url:webUrl+availability+'/mine',maxRedirects:0,headers:{...headers,host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});expect(up.status()).toBe(200);await rt.abort('failed');
+   });
    await residentDesk.getByRole('button',{name:'Submit availability response'}).click();await expect(residentDesk.getByRole('status')).toHaveText('Exact availability response received. No visit was booked.');expect(writes).toBe(1);
    const saved=(await api(rpage,tenant,availability+'/mine')).body.requests[0];expect(saved.response.choice).toBe('different_window');
    expect((await api(rpage,tenant,availability+'/mine','POST',submitted)).body.response).toEqual(saved.response);
