@@ -1,14 +1,34 @@
 'use client';
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
-type Lead={id:string;title:string;status:string;site:string;contact:string;targetDate:string;scopeNote:string;
+type FormFields={title:string;site:string;contact:string;targetDate:string;scopeNote:string};
+type DispositionCommand={requestId:string;expectedVersion:number;confirmed:true;reason:string}&
+ ({action:'not_proceeding'}|{action:'correct';correction:FormFields});
+type Closure={id:string;action:'not_proceeding'|'correct';requestId:string;reviewedBy:string;recordedAt:string;reason:string;previousVersion:number;successorId:string|null};
+type Lead=FormFields&{id:string;status:string;version:number;closure?:Closure|null;
   receipt:{id:string;jobId:string;disposition:string;recordedAt:string;reason:string}|null};
 type Match={id:string;title:string;site:string;contact:string;kind:'lead'|'job';sameSite:boolean;sameContact:boolean};
-type Review={lead:Lead;reviewToken:string|null;matches:Match[]};
+type Review={lead:Lead;reviewToken:string|null;matches:Match[];matchLimitExceeded?:boolean};
 type Queue={leads:Lead[];hasMore:boolean};
+type DispositionResult={lead:Lead;closure:Closure;successor:Lead|null};
+function exactDisposition(result:DispositionResult|null,original:Lead,command:DispositionCommand,actor:string){
+  if(!result)return null;
+  const c=result.closure,l=result.lead;
+  const fields=(x:FormFields)=>[x.title,x.site,x.contact,x.targetDate,x.scopeNote];
+  if(!c||!l||c.id!==original.id||l.id!==original.id||c.action!==command.action||c.requestId!==command.requestId||
+    c.reviewedBy!==actor||c.reason!==command.reason||c.previousVersion!==command.expectedVersion||l.version!==command.expectedVersion+1||
+    l.status!==(command.action==='correct'?'superseded':'not_proceeding')||JSON.stringify(fields(l))!==JSON.stringify(fields(original))||
+    JSON.stringify(l.closure)!==JSON.stringify(c)||!Number.isFinite(Date.parse(c.recordedAt)))throw Error('Exact disposition receipt not verified.');
+  if(command.action==='correct'){
+    if(!result.successor||result.successor.id===original.id||result.successor.id!==c.successorId||
+      JSON.stringify(fields(result.successor))!==JSON.stringify(fields(command.correction)))throw Error('Exact corrected lead not verified.');
+  }else if(result.successor!==null||c.successorId!==null)throw Error('Unexpected successor.');
+  return result;
+}
 const desk={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const input=(f:FormData,k:string)=>String(f.get(k)??'').trim();
@@ -32,6 +52,10 @@ function getIntake(tenantId:string) {
 export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   tenantId:string;canWrite:boolean;openJob:(id:string)=>void;
 }){
+  const {user,captureIdentity}=useAuth();
+  const [dispositionMode,setDispositionMode]=useState<'not_proceeding'|'correct'>('not_proceeding');
+  const [dispositionPending,setDispositionPending]=useState<{original:Lead;command:DispositionCommand;actor:string}|null>(null);
+  const [retryAllowed,setRetryAllowed]=useState(false);
   const [queue,setQueue]=useState<Queue>();
   const [review,setReview]=useState<Review>();
   const [error,setError]=useState('');
@@ -45,19 +69,19 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   useEffect(()=>{
     const ctrl=new AbortController();
     req.current=ctrl;busy.current=false;pending.current.clear();
-    setQueue(undefined);setReview(undefined);setError('');setNote('');setWorking(false);
+    setQueue(undefined);setReview(undefined);setError('');setNote('');setWorking(false);setDispositionPending(null);setRetryAllowed(false);
     void getIntake(tenantId)<Queue>('',{signal:ctrl.signal}).then(q=>{
       if(!ctrl.signal.aborted)setQueue(q);
     },e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Unable to load intake.');});
     return ()=>ctrl.abort();
-  },[tenantId]);
+  },[tenantId,user?.id]);
   async function run(fn:(signal:AbortSignal)=>Promise<void>){
     if(busy.current||!req.current)return;
     const {signal}=req.current;
     busy.current=true;setWorking(true);setError('');setNote('');
     try{await fn(signal);}
     catch(e){if(!signal.aborted){
-      if(e instanceof IntakeReplyError&&(e.status===403||e.status===404)){setQueue(undefined);setReview(undefined);}
+      if(e instanceof IntakeReplyError&&(e.status===403||e.status===404)){setQueue(undefined);setReview(undefined);setDispositionPending(null);setRetryAllowed(false);}
       if(e instanceof IntakeReplyError&&e.status===409&&e.message.includes('Review this lead again'))setReview(undefined);
       setError(e instanceof Error?e.message:'The intake action could not be confirmed.');
     }}finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
@@ -67,7 +91,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   };
   async function inspect(id:string,signal:AbortSignal){
     const packet=await api<Review>('/'+encodeURIComponent(id),{signal});
-    if(!signal.aborted){setReview(packet);setMode('new_job');}
+    if(!signal.aborted){setReview(packet);setMode('new_job');setDispositionMode('not_proceeding');}
   }
   function requestId(key:string,fields:object) {
     const fingerprint=JSON.stringify(fields);
@@ -91,7 +115,7 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
   }
   function convert(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!review?.reviewToken)return;
+    if(!review?.reviewToken||dispositionPending)return;
     const f=new FormData(e.currentTarget), id=review.lead.id;
     const data={reviewToken:review.reviewToken,disposition:mode,
       ...(mode==='link_existing'?{existingJobId:input(f,'existingJobId')}:{}),reason:input(f,'reason')};
@@ -103,6 +127,31 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
       setNote(r.lead.status==='linked'?'Lead linked. The existing job was not changed.':'One new job was created.');
       await refresh(signal);
     });
+  }
+  function reviewDisposition(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(!review||review.lead.status!=='pending'||dispositionPending||!user||!canWrite)return;
+    const f=new FormData(e.currentTarget);
+    if(!f.get('confirmed'))return;
+    const common={requestId:crypto.randomUUID(),expectedVersion:review.lead.version,reason:input(f,'dispositionReason'),confirmed:true as const};
+    const command:DispositionCommand=dispositionMode==='correct'?{...common,action:'correct',correction:{title:input(f,'correctTitle'),site:input(f,'correctSite'),
+      contact:input(f,'correctContact'),targetDate:input(f,'correctDate'),scopeNote:input(f,'correctScope')}}:{...common,action:'not_proceeding'};
+    const attempt={original:review.lead,command,actor:user.id};setDispositionPending(attempt);setRetryAllowed(false);
+    void run(signal=>recoverDisposition(attempt,signal,true));
+  }
+  async function recoverDisposition(attempt:NonNullable<typeof dispositionPending>,signal:AbortSignal,write:boolean){
+    if(!user||user.id!==attempt.actor||!canWrite)return;
+    const still=captureIdentity(user),id=encodeURIComponent(attempt.original.id),c=attempt.command;
+    setRetryAllowed(false);
+    if(write){try{await api('/'+id+'/disposition',{signal,method:'POST',body:JSON.stringify(c)});}catch{/* Confirm by one exact authorized read, not another write. */}}
+    if(signal.aborted||!still())return;
+    const read=await api<{result:DispositionResult|null}>('/'+id+'/disposition?'+new URLSearchParams({requestId:c.requestId,expectedVersion:String(c.expectedVersion)}),{signal});
+    const result=exactDisposition(read.result,attempt.original,c,attempt.actor);
+    if(signal.aborted||!still())return;
+    if(!result){setRetryAllowed(true);setError('This exact disposition is not recorded. You may explicitly retry the same unchanged command.');return;}
+    setDispositionPending(null);setReview({lead:result.lead,reviewToken:null,matches:[]});
+    setNote(c.action==='correct'?'Original lead superseded; one corrected pending lead recorded. No job was created.':'Lead marked not proceeding. No job was created or changed.');
+    await refresh(signal);
   }
   const linkable=review?.matches.filter(m=>m.kind==='job'&&m.sameSite)??[];
   return <section aria-label="Lead intake and duplicate review" style={desk}>
@@ -116,12 +165,12 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
         <label>Contact name <input name="contact" required maxLength={120}/></label>
         <label>Requested target date <input name="targetDate" type="date" required/></label>
         <label>Internal scope note <textarea name="scopeNote" maxLength={750}/></label>
-        <button type="submit" disabled={working} style={buttonStyles.secondary}>Record lead for review</button>
+        <button type="submit" disabled={working||!!dispositionPending} style={buttonStyles.secondary}>Record lead for review</button>
       </form></details>}
     {queue&&<div>
       <h4>Recent leads</h4>
       {!queue.leads.length&&<p>No leads recorded yet.</p>}
-      <ul>{queue.leads.map(lead=><li key={lead.id}><button type="button" disabled={working} style={buttonStyles.secondary}
+      <ul>{queue.leads.map(lead=><li key={lead.id}><button type="button" disabled={working||!!dispositionPending} style={buttonStyles.secondary}
         aria-pressed={review?.lead.id===lead.id} onClick={()=>void run(signal=>inspect(lead.id,signal))}>{lead.title} · {lead.status}</button></li>)}</ul>
       {queue.hasMore&&<p>Showing the first 100 recent leads.</p>}
     </div>}
@@ -129,18 +178,24 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
       <h4>{review.lead.title}</h4>
       <p>{review.lead.site} · {review.lead.contact} · {review.lead.targetDate}</p>
       {review.lead.scopeNote&&<p>{review.lead.scopeNote}</p>}
-      {review.lead.receipt?<div>
+      {review.lead.closure?<div>
+        <p>{review.lead.closure.action==='correct'?'Superseded by a corrected pending intake':'Not proceeding'} · {new Date(review.lead.closure.recordedAt).toLocaleDateString()}</p>
+        <p>{review.lead.closure.reason}</p>
+        <small>Original intake retained. This is not a job cancellation or approval.</small>
+        {review.lead.closure.successorId&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}
+          onClick={()=>void run(signal=>inspect(review.lead.closure!.successorId!,signal))}>Review corrected lead</button>}
+      </div>:review.lead.receipt?<div>
         <p>{review.lead.receipt.disposition==='link_existing'?'Linked to an existing job':'Converted into a new job'} · {new Date(review.lead.receipt.recordedAt).toLocaleDateString()}</p>
         {review.lead.receipt.reason&&<p>{review.lead.receipt.reason}</p>}
         <button type="button" style={buttonStyles.secondary} onClick={()=>openJob(review.lead.receipt!.jobId)}>Open the job</button>
       </div>:<>
         <h5>Potential matches</h5>
-        {!review.matches.length?<p>No exact site or contact-name matches after normalizing case and spaces. Similar addresses are not compared.</p>:
+        {review.matchLimitExceeded?<p>Too many matching pending leads to convert safely. You can explicitly correct or close this original intake without creating a job.</p>:!review.matches.length?<p>No exact site or contact-name matches after normalizing case and spaces. Similar addresses are not compared.</p>:
           <ul>{review.matches.map(m=><li key={m.id}>
             <strong>{m.title}</strong> · {m.kind} · {[m.sameSite&&'same site',m.sameContact&&'same contact name'].filter(Boolean).join(' and ')}
             <br/>{m.site} · {m.contact}
           </li>)}</ul>}
-        {canWrite&&review.reviewToken&&<form style={formStyle} onSubmit={convert}>
+        {canWrite&&review.reviewToken&&!dispositionPending&&<form style={formStyle} onSubmit={convert}>
           <label>Disposition <select value={mode} onChange={e=>setMode(e.target.value)}>
             <option value="new_job">Create one new job</option>
             {linkable.length>0&&<option value="link_existing">Link to a matching existing job</option>}</select></label>
@@ -148,8 +203,32 @@ export function ConstructionJobIntake({tenantId,canWrite,openJob}:{
             <option value="" disabled>Choose the reviewed match</option>{linkable.map(m=><option key={m.id} value={m.id}>{m.title}</option>)}
           </select></label>}
           <label>Review reason <textarea name="reason" maxLength={750} required={review.matches.length>0}/></label>
-          <button type="submit" disabled={working} style={buttonStyles.secondary}>Confirm lead disposition</button>
+          <button type="submit" disabled={working||!!dispositionPending} style={buttonStyles.secondary}>Confirm lead disposition</button>
         </form>}
+        {canWrite&&review.lead.status==='pending'&&!dispositionPending&&<details key={review.lead.id+':'+review.lead.version}>
+          <summary>Correct or close this lead without creating a job</summary>
+          <form style={formStyle} onSubmit={reviewDisposition}>
+            <label>Intake action <select aria-label="Intake action" value={dispositionMode} onChange={e=>setDispositionMode(e.target.value as typeof dispositionMode)}>
+              <option value="not_proceeding">Not proceeding</option><option value="correct">Correct intake and retain original</option></select></label>
+            {dispositionMode==='correct'&&<>
+              <label>Corrected job name <input name="correctTitle" defaultValue={review.lead.title} minLength={2} maxLength={160} required/></label>
+              <label>Corrected site <input name="correctSite" defaultValue={review.lead.site} maxLength={180} required/></label>
+              <label>Corrected contact <input name="correctContact" defaultValue={review.lead.contact} maxLength={120} required/></label>
+              <label>Corrected target date <input name="correctDate" type="date" defaultValue={review.lead.targetDate} required/></label>
+              <label>Corrected scope note <textarea name="correctScope" defaultValue={review.lead.scopeNote} maxLength={750}/></label>
+            </>}
+            <label>Internal disposition reason <textarea name="dispositionReason" minLength={6} maxLength={750} required/></label>
+            <label><input name="confirmed" type="checkbox" required/> I confirm this exact intake action. No job will be created or changed.</label>
+            <button type="submit" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}>Record intake disposition</button>
+          </form>
+        </details>}
+        {dispositionPending&&<section aria-label="Exact intake disposition recovery" style={formStyle}>
+          <p>Check the original result before making another change.</p>
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}
+            onClick={()=>void run(signal=>recoverDisposition(dispositionPending,signal,false))}>Check exact disposition receipt</button>
+          {retryAllowed&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={working}
+            onClick={()=>void run(signal=>recoverDisposition(dispositionPending,signal,true))}>Retry the same unchanged disposition</button>}
+        </section>}
       </>}
     </article>}
   </section>;
