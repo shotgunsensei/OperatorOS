@@ -59,6 +59,7 @@ const accepted: Array<{ openAiCallId: string; input: RealtimeAcceptInput }> = []
 const rejected: Array<{ openAiCallId: string; statusCode: number }> = [];
 const hungUp: string[] = [];
 const transferFailures = new Set<string>();
+const acceptFailures = new Set<string>();
 const referred: string[] = [];
 const sidebandOpenFailures = new Set<string>();
 const greeted: string[] = [];
@@ -347,6 +348,7 @@ before(async () => {
     },
     async accept(callId: string, input: RealtimeAcceptInput) {
       accepted.push({ openAiCallId: callId, input });
+      if(acceptFailures.has(callId)) throw Object.assign(new Error('Synthetic provider refusal'),{code:'CALLCOMMAND_REALTIME_ACCEPT_FAILED',statusCode:409,providerStatus:400});
       return { ok: true as const, action: 'accept' as const, openAiCallId: callId };
     },
     async reject(callId: string, statusCode: 480 | 486 | 603) {
@@ -556,10 +558,15 @@ test('inactive, provider-unready, and missing-lane calls are rejected before pro
 
   assert.equal(accepted.length, 1, 'rejected calls must never reach the provider accept operation');
   const rejectedEvents = await db.execute(sql`
-    SELECT id FROM callcommand_ingestion_events
+    SELECT source,status,error_code FROM callcommand_ingestion_events
     WHERE tenant_id=${owner.currentTenantId} AND call_id IN (${noLaneCallId},${inactiveCallId},${unreadyCallId})
   `);
-  assert.equal(rejectedEvents.rows.length, 0, 'rejected requests must not claim ingestion facts or mutate calls');
+  assert.equal(rejectedEvents.rows.length, 3, 'signed correctly correlated failures retain a bounded diagnostic');
+  assert.ok(rejectedEvents.rows.every(row=>row.source==='openai_realtime_rejected' && row.status==='failed'));
+  assert.ok(rejectedEvents.rows.some(row=>row.error_code==='CALLCOMMAND_REALTIME_CAPACITY_UNAVAILABLE'));
+  const events=await db.execute(sql`SELECT safe_payload FROM callcommand_events WHERE tenant_id=${owner.currentTenantId} AND call_id IN (${noLaneCallId},${inactiveCallId},${unreadyCallId}) AND event_type='provider.openai_realtime.incoming_rejected'`);
+  assert.equal(events.rows.length,3);
+  assert.ok(events.rows.every(row=>Object.keys(row.safe_payload as Row).sort().join(',')==='code,providerStatus'));
 });
 
 test('stale claims recover without duplicate provider actions and sideband-open failure retains capacity for bounded recovery', async () => {
@@ -845,4 +852,34 @@ after(async () => {
   if (owner) await db.delete(tenantModules).where(eq(tenantModules.tenantId, owner.currentTenantId));
   if (owner) await cleanupUser(owner.id);
   if (createdModule && moduleRow) await cleanupModule(moduleRow.id);
+});
+
+
+test('signed correlated OpenAI accept refusal records only safe provider status and never reports connected', async () => {
+  const id=await createCall({channelId:activeChannelId,marker:'diagnostic-refusal',withLease:true});
+  const provider=openAiCallId('diagnostic-refusal');
+  const event=signedEnvelope({internalCallId:id,openAiCallId:provider,eventId:`evt_${PHONE_SEED}_diagnostic_refusal`});
+  const beforeSideband=sidebands.length;
+  acceptFailures.add(provider);
+  try {
+    const wrong=await injectSigned({...event,routeToken:'wrong-token'});
+    assert.equal(wrong.statusCode,403);
+    assert.equal((await db.execute(sql`SELECT id FROM callcommand_ingestion_events WHERE tenant_id=${owner.currentTenantId} AND call_id=${id}`)).rows.length,0);
+    const failure=await injectSigned(event);
+    assert.equal(failure.statusCode,409,failure.body);
+    assert.equal(failure.json().code,'CALLCOMMAND_REALTIME_ACCEPT_FAILED');
+    assert.equal(failure.json().providerActionConfirmed,false);
+    assert.equal(sidebands.length,beforeSideband);
+    const state=(await db.execute(sql`SELECT realtime_status,realtime_error_code,realtime_connected_at FROM callcommand_calls WHERE tenant_id=${owner.currentTenantId} AND id=${id}`)).rows[0];
+    assert.equal(state.realtime_status,'failed');
+    assert.equal(state.realtime_connected_at,null);
+    const audit=(await db.execute(sql`SELECT safe_payload FROM callcommand_events WHERE tenant_id=${owner.currentTenantId} AND call_id=${id} AND event_type='provider.openai_realtime.incoming_rejected'`)).rows;
+    assert.equal(audit.length,1);
+    assert.deepEqual(audit[0].safe_payload,{code:'CALLCOMMAND_REALTIME_ACCEPT_FAILED',providerStatus:400});
+    const replay=await injectSigned(event);
+    assert.equal(replay.statusCode,200);
+    assert.equal(replay.json().duplicate,true);
+    assert.equal(accepted.filter(item=>item.openAiCallId===provider).length,1);
+    assert.equal(sidebands.length,beforeSideband);
+  }finally{acceptFailures.delete(provider);}
 });
