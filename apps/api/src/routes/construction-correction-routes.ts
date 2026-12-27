@@ -38,10 +38,7 @@ const downloadNames:Readonly<Record<string,string>>={
 const bad=(reply:FastifyReply)=>reply.code(400).send({code:'INSPECTION_CORRECTION_INVALID',error:'Check the correction request.'});
 const onRequest=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 
-export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean,
-  options:{privateFilePilotTenantId?:string}={}) {
-  const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
-  const write=[...read,requireTenantModuleWriteAccess];
+export function constructionPrivateProofAccess(options:{privateFilePilotTenantId?:string}={}){
   // The explicit pilot option exists for disposable signed tests only.
   const pilot=process.env.NODE_ENV==='test'&&process.env.APP_ENV!=='production'
     ? uuid.safeParse(options.privateFilePilotTenantId) : uuid.safeParse(undefined);
@@ -50,6 +47,14 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
   const retentionForTenant=(tenantId:string)=>pilot.success&&pilot.data===tenantId?30:
     privateProofPolicyForTenant(configuredPrivateProofPolicy(process.env,getAttachmentServiceStatus()),tenantId);
   const privateFilesAvailable=(tenantId:string)=>retentionForTenant(tenantId)!==null;
+  return {retentionForTenant,privateFilesAvailable,mounted:!!(pilot.success||configuredPrivateProofPolicy(process.env,getAttachmentServiceStatus()))};
+}
+
+export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean,
+  options:{privateFilePilotTenantId?:string}={}) {
+  const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
+  const write=[...read,requireTenantModuleWriteAccess];
+  const {retentionForTenant,privateFilesAvailable,mounted}=constructionPrivateProofAccess(options);
   const unavailable=(reply:FastifyReply)=>reply.code(404).send({code:'PRIVATE_FILE_UNAVAILABLE',error:'Current private proof file not available.'});
   const scope=(r:FastifyRequest,projectId:string)=>{
     const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string}};
@@ -57,7 +62,7 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
   };
   // Register nowhere absent an approved explicit runtime configuration or an
   // isolated test registration. Enabling the feature requires a controlled restart.
-  if(pilot.success||configuredPrivateProofPolicy(process.env,getAttachmentServiceStatus())){
+  if(mounted){
     const privateFile=base+'/:id/private-files';
     app.get(privateFile,{onRequest,preHandler:write},async(r,reply)=>{
       const p=change.safeParse(r.params),q=z.object({revision:proofQuery.shape.revision}).strict().safeParse(r.query);
