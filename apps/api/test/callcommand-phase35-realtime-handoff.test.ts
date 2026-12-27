@@ -295,6 +295,59 @@ test('consent-required eligible Realtime call gathers consent before SIP and DTM
   assert.equal(persisted.rows[0].recording_status, 'disabled');
   assert.equal(persisted.rows[0].realtime_status, 'pending');
   assert.equal(persisted.rows[0].phone_e164, phone(50));
+  assert.match(consent.body,/sip_leg=1/);
+  assert.match(consent.body,/action="https:\/\/voice\.operatoros\.test\/v1\/modules\/callcommand-ai\/twilio\/voice\/status\?call_id=.+&amp;sip_result=1"/);
+  const childSid=callSid('9');
+  const childPath=`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${call.id}&sip_leg=1`;
+  const resultPath=`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${call.id}&sip_result=1`;
+  const ringing={CallSid:childSid,ParentCallSid:sid,CallStatus:'ringing',SequenceNumber:'43',To:SIP_DESTINATION};
+  assert.equal((await app.inject({method:'POST',url:childPath,payload:ringing})).statusCode,403);
+  assert.equal((await injectSigned(childPath,{...ringing,ParentCallSid:callSid('8')})).statusCode,404);
+  const child=await injectSigned(childPath,ringing);
+  assert.equal(child.statusCode,200,child.body);
+  assert.equal((await injectSigned(childPath,ringing)).json().duplicate,true);
+  assert.equal((await callBySid(sid)).provider_sequence,call.provider_sequence,'child sequence cannot contaminate parent sequence');
+  assert.equal((await callBySid(sid)).realtime_status,'pending','ringing is not accepted AI connection');
+  const missed={...ringing,CallStatus:'failed',SequenceNumber:'44',SipResponseCode:'400',ErrorCode:'13224',CallDuration:'99',Price:'-99.00'};
+  assert.equal((await injectSigned(`/v1/modules/callcommand-ai/twilio/voice/status?call_id=${call.id}`,missed)).statusCode,200,'legacy production callback with ParentCallSid must work');
+  assert.equal((await injectSigned(childPath,{...missed,CallStatus:'busy'})).statusCode,409);
+  const actionPayload={CallSid:sid,DialCallSid:childSid,DialCallStatus:'failed',DialSipResponseCode:'400'};
+  const action=await injectSigned(resultPath,actionPayload);
+  assert.equal(action.statusCode,200,action.body);
+  assert.match(action.body,/assistant could not connect/);
+  assert.doesNotMatch(action.body,/<Dial|<Redirect|recorded and routed/i);
+  assert.equal((await injectSigned(resultPath,actionPayload)).body,action.body);
+  assert.equal((await callBySid(sid)).status,'failed');
+  assert.equal((await callBySid(sid)).realtime_error_code,'CALLCOMMAND_SIP_FAILED');
+  assert.equal((await db.execute(sql`SELECT status FROM callcommand_lane_leases WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id}`)).rows[0].status,'released');
+  const parentPath='/v1/modules/callcommand-ai/twilio/voice/status';
+  const parentPayload={CallSid:sid,CallStatus:'completed',SequenceNumber:'1',CallDuration:'5'};
+  const platformToken=process.env.TWILIO_AUTH_TOKEN;
+  process.env.TWILIO_AUTH_TOKEN='isolatedSyntheticPlatformSigningToken';clearTelephonyCache();
+  try {
+    let forgedMaterial=PUBLIC_BASE+parentPath;
+    for(const key of Object.keys(parentPayload).sort())forgedMaterial+=key+parentPayload[key as keyof typeof parentPayload];
+    const forgedSig=createHmac('sha1',process.env.TWILIO_AUTH_TOKEN).update(forgedMaterial).digest('base64');
+    assert.equal((await app.inject({method:'POST',url:parentPath,headers:{'x-twilio-signature':forgedSig},payload:parentPayload})).statusCode,403);
+    const parentEnd=await injectSigned(parentPath,parentPayload);
+    assert.equal(parentEnd.statusCode,200,parentEnd.body);
+    // An archived managed account cannot silently switch to the platform
+    // signer even though the original carrier SID is uniquely known.
+    await db.execute(sql`UPDATE callcommand_telephony_accounts SET archived_at=NOW() WHERE tenant_id=${owner.currentTenantId} AND id=${telephonyAccountId}`);
+    try {
+      assert.equal((await app.inject({method:'POST',url:parentPath,headers:{'x-twilio-signature':forgedSig},payload:parentPayload})).statusCode,403);
+    }finally{await db.execute(sql`UPDATE callcommand_telephony_accounts SET archived_at=NULL WHERE tenant_id=${owner.currentTenantId} AND id=${telephonyAccountId}`);}
+  }finally{process.env.TWILIO_AUTH_TOKEN=platformToken;clearTelephonyCache();}
+  const final=await callBySid(sid);
+  assert.equal(final.status,'failed','completed carrier parent is not successful AI intake');
+  assert.equal(final.provider_outcome,'completed','parent carrier outcome remains accurate');
+  assert.equal(Number(final.provider_sequence),1);
+  assert.equal(Number(final.billable_seconds),5);
+  assert.notEqual(Number(final.telephony_cost_minor),9900);
+  const events=await db.execute(sql`SELECT event_type,safe_payload FROM callcommand_events WHERE tenant_id=${owner.currentTenantId} AND call_id=${call.id} AND event_type LIKE 'provider.twilio.sip_%'`);
+  assert.equal(events.rows.length,3,'only one fact for each signed event');
+  assert.ok(events.rows.every(row=>row.safe_payload.aiConnectionConfirmed===false));
+  assert.ok(events.rows.some(row=>row.safe_payload.sipResponseCode==='400' && row.safe_payload.carrierErrorCode==='13224'));
 });
 
 test('signed REFER dials only the preauthorized tenant target and no-answer records fallback without connection claims', async () => {
