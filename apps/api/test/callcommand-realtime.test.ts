@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import {
   CallCommandRealtimeError,
+  getCallCommandOperatorProviderDiagnostic,
   createCallCommandSipRouteToken,
   extractCallCommandSipRoutingHeaders,
   inspectCallCommandRealtimeReadiness,
@@ -294,6 +295,50 @@ test('REST controls use only fixed OpenAI endpoints, bounded payloads, and safe 
       && error.providerStatus === 500
       && !JSON.stringify(error).includes(API_KEY),
   );
+});
+
+test('accept refusal preserves only allowlisted bounded operator diagnostics, never the public error body',async()=>{
+  const requestId=`req_${'a'.repeat(32)}`;
+  const input={instructions:'Help the caller safely.',tools:[]};
+  const failure=async(response:Response,status=400)=>{
+    const adapter=new OpenAiRealtimeSipAdapter({env:ENV,fetch:async()=>response,
+      webhookClientFactory:()=>({webhooks:{unwrap:async()=>({})}})});
+    let captured:unknown;
+    try{await adapter.accept(OPENAI_CALL_ID,input);}catch(error){captured=error;}
+    assert(captured instanceof CallCommandRealtimeError);
+    assert.equal(captured.code,'CALLCOMMAND_REALTIME_ACCEPT_FAILED');
+    assert.equal(captured.statusCode,status<500?409:503);
+    assert.equal(captured.providerStatus,status);
+    assert.deepEqual(JSON.parse(JSON.stringify(captured)),{
+      name:'CallCommandRealtimeError',message:'OpenAI Realtime accept request failed',
+      code:'CALLCOMMAND_REALTIME_ACCEPT_FAILED',statusCode:status<500?409:503,providerStatus:status,
+    });
+    return getCallCommandOperatorProviderDiagnostic(captured);
+  };
+  const headers={'content-type':'application/json','x-request-id':requestId};
+  assert.deepEqual(await failure(new Response(JSON.stringify({error:{
+    type:'invalid_request_error',code:'model_not_found',message:API_KEY,param:ROUTE_SECRET,caller:'private caller',
+  }}),{status:400,headers})),{requestId,errorType:'invalid_request_error',errorCode:'model_not_found'});
+  assert.deepEqual(await failure(new Response(JSON.stringify({error:{
+    type:'private_caller_123',code:'arbitrary_unknown_code',message:WEBHOOK_SECRET,
+  }}),{status:400,headers:{...headers,'x-request-id':'arbitrary_id'}})),{requestId:null,errorType:null,errorCode:null});
+  assert.deepEqual(await failure(new Response(JSON.stringify({error:{
+    type:'invalid_request_error',code:'model_not_found',message:'x'.repeat(20_000),
+  }}),{status:400,headers})),{requestId,errorType:null,errorCode:null});
+  assert.deepEqual(await failure(new Response('not json',{status:400,headers})),{requestId,errorType:null,errorCode:null});
+  assert.deepEqual(await failure(new Response(JSON.stringify({error:{type:'invalid_request_error',code:'model_not_found'}}),
+    {status:400,headers:{...headers,'content-type':'text/html','x-request-id':'req_'+'b'.repeat(200)}})),{requestId:null,errorType:null,errorCode:null});
+  assert.deepEqual(await failure(new Response(JSON.stringify({error:{type:'invalid_request_error',code:'model_not_found'}}),
+    {status:400,headers:{...headers,'content-length':'20000'}})),{requestId,errorType:null,errorCode:null});
+  assert.deepEqual(await failure(new Response(JSON.stringify({error:{type:'server_error',code:'server_error'}}),
+    {status:503,headers}),503),{requestId,errorType:'server_error',errorCode:'server_error'});
+  let drained=false;
+  const stalled=new ReadableStream<Uint8Array>({pull(){return new Promise<void>(()=>{});},cancel(){drained=true;return new Promise<void>(()=>{});}});
+  const started=Date.now();
+  assert.deepEqual(await failure(new Response(stalled,{status:400,headers})),{requestId,errorType:null,errorCode:null});
+  assert.ok(Date.now()-started<1500,'diagnostic body cannot stall the failed control request');
+  assert.equal(drained,true);
+  assert.equal(getCallCommandOperatorProviderDiagnostic(new Error('synthetic')),null);
 });
 
 test('new inbound calls greet once on socket open without overriding tenant instructions; resumed calls do not greet again', () => {
