@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import * as captureIdentity from '../src/lib/snapproof-capture-identity.js';
-import { guards, loadSource, matchingRows, queryOf, routeCollector, type Row } from './creative-route-quality-fixture.js';
+import { guards, loadSource, loadNinjamationPhase36Source, matchingRows, queryOf, routeCollector, type Row } from './creative-route-quality-fixture.js';
 
 const caseId = '10000000-0000-4000-8000-000000000001';
 const kitId = '20000000-0000-4000-8000-000000000001';
@@ -79,13 +79,18 @@ test('SnapProof file alias does not mutate a foreign tenant case', async () => {
 
 async function favoriteFixture() {
   let writes = 0;
-  const route = loadSource('routes/ninjamation-phase36-routes.ts', {
+  const route = loadNinjamationPhase36Source({
     '@operatoros/sdk': {}, '../db.js': { db: { async execute(query: any) { const compiled = queryOf(query); if (/SELECT id FROM ninjamation_scripts/.test(compiled.sql)) return { rows: [{ id: 'script' }] }; writes++; return { rows: [{ id: 'favorite', created_at: '2026-10-27' }] }; } } },
     '../lib/tenant-auth.js': guards, '../lib/ninjamation-sync.js': {}, '../lib/ninjamation-access.js': {},
     '../lib/shared-provider-adapters.js': {}, '../lib/shared-usage-activity.js': {},
     '../lib/shared-background-jobs.js': { registerSharedJobHandler() {} }, '../lib/shared-schedules-exports.js': {}, '../lib/audit.js': {},
   });
-  const collector = routeCollector(); await route.registerNinjamationPhase36Routes(collector.app);
+  const collector = routeCollector(); await route.registerNinjamationPhase36Routes(collector.app, []);
+  // Establish that the real new registration is present, without adopting a
+  // script or providing a synthetic approval in this legacy route fixture.
+  const reviewed = await collector.invoke('get', '/v1/modules/ninjamation/product/reviewed-catalog');
+  assert.equal(reviewed.status, 200); assert.equal(reviewed.body.tenantId, 'tenant-a');
+  assert.equal(reviewed.body.entries.length, 0); assert.equal(writes, 0);
   return { async favorite(method: string, role = 'member', access = 'user') { return collector.invoke(method, '/v1/modules/ninjamation/product/scripts/:id/favorite', { params: { id: 'script' }, tenantContext: { tenantId: 'tenant-a', membershipRole: role, viaPlatformRole: false }, tenantModuleAccessLevel: access }); }, writes: () => writes };
 }
 for (const method of ['post','delete']) test(`Script Ops ${method} favorite rejects module and tenant viewers without writes`, async () => {
