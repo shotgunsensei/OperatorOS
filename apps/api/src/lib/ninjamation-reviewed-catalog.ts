@@ -11,7 +11,7 @@ const manifestRow=z.object({repository:z.literal(NINJAMATION_REPOSITORY),branch:
   blob:z.string().regex(/^[a-f0-9]{40}$/),content:z.string().min(1).max(100000),contentSha256:digest,
   review:z.object({reference:z.string().regex(/^[A-Za-z0-9._:/-]{3,100}$/),reviewer:z.string().min(3).max(100),
     reviewedAt:z.string().datetime(),license:z.literal('Apache-2.0'),firstParty:z.literal(true),redistributionApproved:z.literal(true),
-    decision:z.literal('approved')}).strict()}).strict();
+    decision:z.literal('approved'),riskTier:z.literal('low'),readOnlyIntent:z.literal(true)}).strict()}).strict();
 export const adoptionInput=z.object({manifestDigest:digest,confirmed:z.literal(true)}).strict();
 export function resolveReviewedCatalog(entries:readonly unknown[]=reviewedPlatformCatalog){
   if(entries.length>100)return [];
