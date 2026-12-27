@@ -393,13 +393,83 @@ function canonicalReferTarget(value: string): string {
   return `sip:${user}@${host.toLowerCase()};transport=tls`;
 }
 
-function safeProviderError(action: CallCommandRealtimeAction, status?: number): CallCommandRealtimeError {
-  return new CallCommandRealtimeError(
+// Operator-only correlation from the fixed OpenAI HTTPS accept response.
+// Never place these values on the public error object or in tenant receipts.
+type OperatorProviderDiagnostic = Readonly<{requestId:string|null;errorType:string|null;errorCode:string|null}>;
+const operatorProviderDiagnostics = new WeakMap<CallCommandRealtimeError,OperatorProviderDiagnostic>();
+const SAFE_PROVIDER_ERROR_TYPES = new Set(['invalid_request_error','authentication_error','permission_error',
+  'rate_limit_error','server_error','insufficient_quota']);
+const SAFE_PROVIDER_ERROR_CODES = new Set(['invalid_api_key','model_not_found','permission_denied',
+  'invalid_request_error','invalid_value','invalid_type','missing_required_parameter','unsupported_value',
+  'rate_limit_exceeded','insufficient_quota','api_key_spend_limit_exceeded','account_deactivated',
+  'billing_hard_limit_reached','context_length_exceeded','server_error']);
+const PROVIDER_ERROR_MAX_BYTES = 16_384;
+const PROVIDER_ERROR_MAX_MS = 500;
+
+export function getCallCommandOperatorProviderDiagnostic(error:unknown):OperatorProviderDiagnostic|null {
+  return error instanceof CallCommandRealtimeError ? operatorProviderDiagnostics.get(error) ?? null : null;
+}
+
+async function readAcceptProviderDiagnostic(response:Response):Promise<OperatorProviderDiagnostic> {
+  const value=response.headers.get('x-request-id');
+  const requestId=value && /^req_[0-9a-f]{32}$/.test(value) ? value : null;
+  const empty=Object.freeze({requestId,errorType:null,errorCode:null});
+  const contentType=response.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase();
+  const length=response.headers.get('content-length');
+  if (!response.body || contentType!=='application/json'
+    || (length!==null && (!/^[0-9]{1,10}$/.test(length) || Number(length)>PROVIDER_ERROR_MAX_BYTES))) {
+    void response.body?.cancel().catch(()=>undefined);
+    return empty;
+  }
+  let reader:ReadableStreamDefaultReader<Uint8Array>;
+  try{reader=response.body.getReader();}catch{return empty;}
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  let abandoned=false;
+  try {
+    const read = async ():Promise<OperatorProviderDiagnostic> => {
+      const chunks:Uint8Array[]=[];
+      let size=0;
+      while(!abandoned) {
+        const {done,value}=await reader.read();
+        if(abandoned)return empty;
+        if(done)break;
+        if(size+value.byteLength>PROVIDER_ERROR_MAX_BYTES)return empty;
+        chunks.push(value);size+=value.byteLength;
+      }
+      if(abandoned)return empty;
+      const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,size))) as unknown;
+      if (!body || typeof body!=='object' || Array.isArray(body)) return empty;
+      const error=(body as Record<string,unknown>).error;
+      if (!error || typeof error!=='object' || Array.isArray(error)) return empty;
+      const fields=error as Record<string,unknown>;
+      return Object.freeze({
+        requestId,
+        errorType:typeof fields.type==='string' && SAFE_PROVIDER_ERROR_TYPES.has(fields.type) ? fields.type : null,
+        errorCode:typeof fields.code==='string' && SAFE_PROVIDER_ERROR_CODES.has(fields.code) ? fields.code : null,
+      });
+    };
+    return await Promise.race([read().catch(()=>empty),new Promise<OperatorProviderDiagnostic>(resolve=>{
+      timer=setTimeout(()=>{abandoned=true;resolve(empty);},PROVIDER_ERROR_MAX_MS);
+    })]);
+  }catch{return empty;}
+  finally {
+    abandoned=true;
+    if(timer)clearTimeout(timer);
+    // Some providers never finish the body; cancellation is best effort and
+    // must not hold up an already-authoritative HTTP rejection.
+    void reader.cancel().catch(()=>undefined);
+  }
+}
+
+function safeProviderError(action: CallCommandRealtimeAction, status?: number, diagnostic?:OperatorProviderDiagnostic): CallCommandRealtimeError {
+  const error=new CallCommandRealtimeError(
     `OpenAI Realtime ${action} request failed`,
     `CALLCOMMAND_REALTIME_${action.toUpperCase()}_FAILED`,
     status && status >= 400 && status < 500 ? 409 : 503,
     status,
   );
+  if(action==='accept' && diagnostic)operatorProviderDiagnostics.set(error,diagnostic);
+  return error;
 }
 
 export interface CallCommandRealtimeUsageEvent {
@@ -867,7 +937,11 @@ export class OpenAiRealtimeSipAdapter {
         signal: controller.signal,
       });
       if (!response.ok) {
-        try { await response.body?.cancel(); } catch { /* response details are intentionally discarded */ }
+        if (action==='accept') {
+          const diagnostic=await readAcceptProviderDiagnostic(response);
+          throw safeProviderError(action,response.status,diagnostic);
+        }
+        void response.body?.cancel().catch(()=>undefined);
         throw safeProviderError(action, response.status);
       }
       return { ok: true, action, openAiCallId: callId };
