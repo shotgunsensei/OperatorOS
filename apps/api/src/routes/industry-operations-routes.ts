@@ -23,7 +23,8 @@ import { registerChurchProducerRoutes } from './church-producer-routes.js';
 import { enforceChurchNoShow } from '../lib/industry/church-no-show.js';
 import { enforceChurchQualificationWrite } from '../lib/industry/church-volunteer-qualification.js';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
-import {consignmentPeriodSourceDigest,registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
+import {registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
+import {calculateConsignmentClose,verifyConsignmentCloseReplay,ConsignmentCloseReviewError,registerConsignmentClosePreview} from '../lib/industry/consignment-close-preview.js';
 import {enforcePetEligibilityDesk,listPetEligibilityDesk,validPetDeskDate} from '../lib/industry/pet-eligibility-desk.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
@@ -53,7 +54,7 @@ import { archiveChurchConcludedService,enforceChurchFollowupCreate } from '../li
 import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import {registerConsignmentCheckoutRecovery} from './consignment-checkout-recovery-routes.js';
@@ -303,6 +304,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentSettlementWitnesses(app,hasManagerAccess);
   registerConsignmentStockCsv(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
+  registerConsignmentClosePreview(app,hasManagerAccess);
   await registerChurchSmallGroupJoinRoutes(app);
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   await registerChurchResourceAlternativeRoutes(app,hasManagerAccess);
@@ -733,39 +735,31 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             Object.assign(data,{originalShareCents:originalShare,effectiveOn:consignmentPeriod(String(latest.month)).nextStart});
           }
           if (slug==='consignment'&&input.kind==='period_statement') {
-            const month=String(data.month);
+            const month=String(data.month),consignorId=String(data.consignorId),reviewDigest=typeof data.reviewDigest==='string'?data.reviewDigest:null;
+            delete data.reviewDigest; // The review command is transient, not a new archival field.
             const period=consignmentPeriod(month);
             const today=new Date().toISOString().slice(0,10);
             if(period.through>=today)throw badState('Close a completed UTC calendar month only.');
-            const [existing]=await tx.select().from(items).where(and(...statementScope(tenantId,data.consignorId),
-              sql`${items.data} ->> 'month' = ${month}`)).limit(1);
-            if(existing)return {record:existing,replay:true};
-            const latest=await latestConsignmentStatement(tx,tenantId,data.consignorId);
-            if(latest&&consignmentPeriod(String(latest.month)).nextStart!==period.start)
-              throw badState('Close the next month in sequence. Previous statements cannot change.');
-            const ledger=await tx.select({id:items.id,status:items.status,data:items.data}).from(items).where(and(
-              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('stock_item')),
-              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
-              inArray(items.status,['sold','settled','sale_returned']),sql`${items.data} ->> 'saleDate' <= ${period.through}`,
-            )).limit(10001);
-            const adjustments=await tx.select({id:items.id,data:items.data}).from(items).where(and(
-              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('period_adjustment')),
-              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
-              sql`${items.data} ->> 'effectiveOn' <= ${period.through}`,
-            )).limit(10001);
-            if(ledger.length+adjustments.length>10000)throw badState('This ledger exceeds the supported close size. Keep the period open for review.');
-            const [party]=await tx.select({title:items.title,data:items.data}).from(items).where(and(
-              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('consignor')),
-              sql`${items.id} = ${data.consignorId}`,
-            )).limit(1);
-            if(!party)throw notFound();
-            try {
-              const {totals,events}=snapshotConsignmentPeriod(month,ledger,adjustments);
-              if(latest&&latest.closingCents!==totals.openingCents)
-                throw new Error('Opening payable does not match the previous statement. Keep the period open for review.');
-              const sourceDigest=consignmentPeriodSourceDigest(tenantId,String(data.consignorId),month,events);
-              Object.assign(data,totals,{sourceDigest,consignorTitle:party.title,consignorReference:String(party.data.reference)});
-            } catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+            const existing=await tx.select().from(items).where(and(...statementScope(tenantId,data.consignorId),
+              sql`${items.data} ->> 'month' = ${month}`)).limit(reviewDigest?2:1);
+            if(existing.length){
+              if(reviewDigest){
+                try{
+                  if(existing.length!==1||!await verifyConsignmentCloseReplay(tx,tenantId,consignorId,month,existing[0].data,reviewDigest))
+                    throw badState('The reviewed source does not match the original archived close. Reopen its statement.');
+                }catch(error){if(error instanceof ConsignmentCloseReviewError)throw badState(error.message);throw error;}
+              }
+              return {record:existing[0],replay:true};
+            }
+            try{
+              const calculated=await calculateConsignmentClose(tx,tenantId,consignorId,month,!!reviewDigest);
+              if(reviewDigest&&calculated.reviewDigest!==reviewDigest)
+                throw badState('The source or preceding archive changed. Review this month again before closing.');
+              Object.assign(data,calculated.totals,{sourceDigest:calculated.sourceDigest,consignorTitle:calculated.consignorTitle,consignorReference:calculated.consignorReference});
+            }catch(error){
+              if(error instanceof ConsignmentCloseReviewError&&error.status===404)throw notFound();
+              if(error instanceof Error)throw badState(error.message);throw error;
+            }
           }
           if (slug === 'consignment' && (input.kind === 'pos_review' || input.kind === 'pos_evidence_review')) {
             const [prior] = await tx.select().from(items).where(and(
