@@ -851,6 +851,7 @@ export interface OpenAiSipDialTwimlInput {
   timeLimitSeconds?: number;
   statusCallbackUrl?: string;
   referUrl?: string;
+  dialActionUrl?: string;
   allowedWebhookOrigins?: readonly string[];
   callId?: string;
   routeToken?: string;
@@ -870,6 +871,12 @@ export function buildOpenAiSipDialTwiml(input: OpenAiSipDialTwimlInput): string 
     const callback = validateWebhookUrl(input.statusCallbackUrl, origins);
     callbackAttributes = ` statusCallback="${escapeTwiml(callback)}" statusCallbackMethod="POST" statusCallbackEvent="initiated ringing answered completed"`;
   }
+  let dialActionAttributes = '';
+  if (input.dialActionUrl !== undefined) {
+    if (!input.allowedWebhookOrigins?.length) invalid('Allowed webhook origins are required for a SIP dial result');
+    const origins = new Set(input.allowedWebhookOrigins.map(normalizeOrigin));
+    dialActionAttributes = ` action="${escapeTwiml(validateWebhookUrl(input.dialActionUrl, origins))}" method="POST"`;
+  }
   let referAttributes = '';
   if (input.referUrl !== undefined) {
     if (!input.allowedWebhookOrigins?.length) invalid('Allowed webhook origins are required for SIP transfer');
@@ -886,7 +893,7 @@ export function buildOpenAiSipDialTwiml(input: OpenAiSipDialTwimlInput): string 
     routeHeaders = `?x-callcommand-call-id=${encodeURIComponent(input.callId)}&x-callcommand-route-token=${input.routeToken}`;
   }
   const sipUri = `sip:${input.openAiProjectId}@sip.api.openai.com;transport=tls${routeHeaders}`;
-  return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="${timeout}"${timeLimit === undefined ? '' : ` timeLimit="${timeLimit}"`}${referAttributes}><Sip${callbackAttributes}>${escapeTwiml(sipUri)}</Sip></Dial></Response>`;
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="${timeout}"${timeLimit === undefined ? '' : ` timeLimit="${timeLimit}"`}${referAttributes}${dialActionAttributes}><Sip${callbackAttributes}>${escapeTwiml(sipUri)}</Sip></Dial></Response>`;
 }
 
 type JsonPrimitive = string | number | boolean | null;
