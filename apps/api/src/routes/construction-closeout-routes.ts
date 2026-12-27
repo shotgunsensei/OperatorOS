@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview} from '../lib/industry/construction-closeout-store.js';
+import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportVerifiedCloseoutZip} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
@@ -19,7 +19,7 @@ import {registerConstructionCrewDispatchRoutes} from './construction-crew-dispat
 import {registerConstructionSubmissionRoutes} from './construction-submission-packet-routes.js';
 import {registerConstructionPunchRoutes} from './construction-punch-list-routes.js';
 import {registerConstructionIntakeRoutes} from './construction-job-intake-routes.js';
-import {registerConstructionCorrectionRoutes} from './construction-correction-routes.js';
+import {registerConstructionCorrectionRoutes,constructionPrivateProofAccess} from './construction-correction-routes.js';
 
 import { registerConstructionHomeownerScheduleStage } from './construction-homeowner-schedule-stage-routes.js';
 
@@ -42,9 +42,10 @@ function scope(request:FastifyRequest,projectId:string) {
 }
 
 /** Mount only with the existing industry effective-manager resolver. */
-export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean,options:{privateFilePilotTenantId?:string}={}) {
   registerConstructionHomeownerScheduleStage(app,hasManagerAccess);
-  registerConstructionCorrectionRoutes(app,hasManagerAccess);
+  registerConstructionCorrectionRoutes(app,hasManagerAccess,options);
+  const privateProof=constructionPrivateProofAccess(options);
   registerConstructionIntakeRoutes(app,hasManagerAccess);
   registerConstructionPunchRoutes(app,hasManagerAccess);
   registerConstructionSubmissionRoutes(app,hasManagerAccess);
@@ -111,11 +112,31 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
     const path=packetPath.safeParse(request.params);
     const query=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(request.query);
     if(!path.success||!query.success)return invalid(reply);
-    try{return reply.send(await reviewSelectedCloseoutHandoff(scope(request,path.data.projectId),path.data.packetId,query.data.digest));}
+    try{
+      const audience=scope(request,path.data.projectId);
+      const result=await reviewSelectedCloseoutHandoff(audience,path.data.packetId,query.data.digest);
+      return reply.send({...result,...(privateProof.mounted&&privateProof.privateFilesAvailable(audience.tenantId)?{privateBundleAvailable:true}:{})});
+    }
     catch(error){
       if(error instanceof ConstructionCloseoutError)return failure(reply,error);
       return reply.code(500).send({code:'CLOSEOUT_HANDOFF_UNAVAILABLE',error:'The selected handoff could not be verified.'});
     }
+  });
+  // The export is mounted only under the same explicit private-proof pilot as native correction downloads.
+  if(privateProof.mounted)app.get(base+'/:packetId/zip',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess]},async(request,reply)=>{
+    const deny=()=>reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    if(!hasManagerAccess(request))return deny();
+    const path=packetPath.safeParse(request.params),query=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    const audience=scope(request,path.data.projectId);
+    if(!privateProof.privateFilesAvailable(audience.tenantId))return deny();
+    try{
+      const result=await exportVerifiedCloseoutZip(audience,path.data.packetId,query.data.digest);
+      if(!privateProof.privateFilesAvailable(audience.tenantId))return deny();
+      return reply.type('application/zip').header('Content-Disposition','attachment; filename="internal-closeout-v'+result.serial+'.zip"')
+        .header('X-Content-Type-Options','nosniff').header('X-Closeout-Packet-Digest',result.digest)
+        .header('X-Closeout-Zip-Sha256',result.zipDigest).send(result.content);
+    }catch(error){return failure(reply,error);}
   });
   app.post(base+'/:packetId/handoff',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:1024},async(request,reply)=>{
     if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import {createDeterministicZip} from '../techdeck-compliance-export.js';
+import {CorrectionError,readVerifiedCorrectionFileForCloseout} from './construction-correction-store.js';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../../schema.js';
@@ -296,4 +298,57 @@ export async function getHomeownerStageDocumentCandidates(tx:Tx,s:Scope){
     if(choices.length>40)return null;
     return {id:last.id,digest:last.digest,entries:choices.map(e=>({id:e.id,kind:e.kind,sourceVersion:e.source.version,sha256:e.entrySha256}))};
   }catch(e){if(e instanceof ConstructionCloseoutError&&e.code==='NOT_READY')return null;throw e;}
+}
+
+/** An internal copy of the exact retained private correction evidence; never an external acceptance. */
+export async function exportVerifiedCloseoutZip(s:Scope,packetId:string,digest:string){
+  const blocked=(reason:string)=>new ConstructionCloseoutError('NOT_READY',reason);
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const handoff=await currentHandoff(tx,s,packetId,digest);
+    if(handoff.state!=='current'||!handoff.reviewReceipt)
+      throw blocked('Select the current attested packet and record independent internal review first.');
+    const selected=await readConstructionCloseout(s,packetId,tx);
+    const saved=JSON.parse(selected.manifest) as Proposal['packet'];
+    const required=saved.entries.filter(entry=>entry.fileContent==='no_original_file');
+    if(!required.length)throw blocked('No retained file evidence is referenced in this packet. Download the attested manifest instead.');
+    if(required.length>10)throw blocked('This packet exceeds the ten-file limit for a complete internal ZIP.');
+    const source=await records(tx,s);
+    const archive=[{name:'manifest.json',content:Buffer.from(selected.manifest,'utf8')}];
+    const files:Array<{name:string;entryId:string;entrySha256:string;evidenceId:string;evidenceVersion:number;correctionId:string;correctionVersion:number;attachmentVersion:number;sha256:string;sizeBytes:number}>=[];
+    const names:Record<string,string>={'application/pdf':'pdf','image/png':'png','image/jpeg':'jpg'};
+    let total=0;
+    for(const entry of required){
+      if(entry.kind!=='inspection_evidence'||entry.source.kind!=='inspection_evidence')
+        throw blocked('A referenced punch or crew proof has no authorized private-file custody. Download the manifest or resolve the missing originals.');
+      const candidates=saved.entries.filter(c=>c.kind==='verified_correction'&&c.source.kind==='assigned_correction'&&
+        c.relatedSources.some(r=>r.kind==='inspection_evidence'&&r.id===entry.source.id&&r.version===entry.source.version));
+      if(candidates.length!==1)throw blocked('A referenced inspection proof must belong to exactly one verified correction with retained private bytes.');
+      const correction=candidates[0];
+      const row=source.find(r=>r.kind==='assigned_correction'&&r.id===correction.source.id&&r.version===correction.source.version);
+      if(!row||row.status!=='verified'||row.data.evidenceId!==entry.source.id||row.data.privateEvidenceVersion!==entry.source.version)
+        throw blocked('The exact verified correction proof is missing or changed. Check current job evidence.');
+      let proof;
+      try{proof=await readVerifiedCorrectionFileForCloseout(tx,{...s,manager:true},row.id,row.version,entry.source.id,entry.source.version);}
+      catch(error){if(error instanceof CorrectionError)throw blocked('A required correction file is unavailable, expired, changed or not clean. No ZIP was generated.');throw error;}
+      const {file,content}=proof;
+      const suffix=names[file.mimeType];
+      if(!content||!suffix||file.scanStatus!=='clean'||content.length!==file.sizeBytes||content.length>2*1024*1024||
+        createHash('sha256').update(content).digest('hex')!==file.sha256)
+        throw blocked('A required correction file failed exact byte verification. No ZIP was generated.');
+      total+=content.length;
+      if(total>10*1024*1024)throw blocked('This packet exceeds the ten MiB file limit for a complete internal ZIP.');
+      const name='proof-'+String(files.length+1).padStart(3,'0')+'.'+suffix;
+      archive.push({name,content});
+      files.push({name,entryId:entry.id,entrySha256:entry.entrySha256,evidenceId:entry.source.id,evidenceVersion:entry.source.version,
+        correctionId:row.id,correctionVersion:row.version,attachmentVersion:file.attachmentVersion,sha256:file.sha256,sizeBytes:file.sizeBytes});
+    }
+    archive.push({name:'proof-index.json',content:Buffer.from(JSON.stringify({
+      format:'operatoros-permit-internal-proof-bundle-v1',packetId,packetDigest:digest,version:selected.serial,
+      internalReviewReceiptId:handoff.reviewReceipt.id,documentPolicy:'Internal copy of retained checked bytes. Original manifest unchanged.',
+      externalSignaturesVerified:false,deliveryRecorded:false,files
+    }),'utf8')});
+    const content=createDeterministicZip(archive);
+    return {content,zipDigest:createHash('sha256').update(content).digest('hex'),digest,serial:selected.serial};
+  });
 }
