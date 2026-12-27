@@ -191,3 +191,21 @@ test('unrecognized callers can request a callback but cannot queue BMS or automa
   const localCase = await db.execute(sql`SELECT * FROM callcommand_local_cases WHERE tenant_id=${ownerA.currentTenantId} AND call_context_id=${String((context.rows[0] as Row).id)}`); assert.equal(localCase.rows.length, 1); assert.equal((localCase.rows[0] as Row).organization_id, null);
   const outbox = await db.execute(sql`SELECT * FROM callcommand_integration_outbox WHERE tenant_id=${ownerA.currentTenantId} AND local_case_id=${String((localCase.rows[0] as Row).id)}`); assert.equal(outbox.rows.length, 0);
 });
+
+
+test('MSP customer live workspace excludes practice intake while retaining audit history',async()=>{
+ const tenantId=ownerA.currentTenantId,base='/v1/modules/callcommand-ai/product/msp/workspace';
+ async function fixture(provider:string,sid:string|null,ref:string){
+  const call=await db.execute(sql`INSERT INTO callcommand_calls(tenant_id,channel_id,profile_id,phone_fingerprint,phone_masked,phone_e164,direction,purpose,provider,provider_call_sid,status,idempotency_key) VALUES (${tenantId},${channelId},${profileId},${'c'.repeat(64)},'***1234','+15550001234','inbound','support',${provider},${sid},'in_progress',${ref}) RETURNING id`);
+  const context=await db.execute(sql`INSERT INTO callcommand_msp_call_contexts(tenant_id,call_id,provider_call_id) VALUES (${tenantId},${String(call.rows[0].id)},${sid??ref}) RETURNING id`);const contextId=String(context.rows[0].id);
+  const item=await db.execute(sql`INSERT INTO callcommand_local_cases(tenant_id,call_context_id,reference,intent,summary) VALUES (${tenantId},${contextId},${ref},'SUPPORT','Synthetic history fixture') RETURNING id`);
+  await db.execute(sql`INSERT INTO callcommand_msp_call_events(tenant_id,call_context_id,sequence,event_type,actor_type,outcome,event_hash) VALUES (${tenantId},${contextId},1,'fixture.event','system','recorded',${'d'.repeat(64)})`);
+  const outbox=await db.execute(sql`INSERT INTO callcommand_integration_outbox(tenant_id,call_context_id,local_case_id,kind,idempotency_key,status) VALUES (${tenantId},${contextId},${String(item.rows[0].id)},'BMS_TICKET_SYNC',${ref},'BLOCKED') RETURNING id`);
+  return {contextId,caseId:String(item.rows[0].id),outboxId:String(outbox.rows[0].id)};
+ }
+ const sim=await fixture('simulator',null,'history-practice'),real=await fixture('twilio','CA'+'e'.repeat(32),'history-live');
+ const read=await app.inject({method:'GET',url:base+'?history=live',headers:headers(ownerA)});assert.equal(read.statusCode,200,read.body);const result=read.json();
+ assert.ok(result.activeCalls.some((r:Row)=>r.id===real.contextId));assert.ok(!result.activeCalls.some((r:Row)=>r.id===sim.contextId));assert.ok(result.cases.some((r:Row)=>r.id===real.caseId));assert.ok(!result.cases.some((r:Row)=>r.id===sim.caseId));assert.ok(result.audit.some((r:Row)=>r.callContextId===sim.contextId));assert.ok(result.outbox.some((r:Row)=>r.id===real.outboxId));assert.ok(!result.outbox.some((r:Row)=>r.id===sim.outboxId));
+ const internal=await app.inject({method:'GET',url:base,headers:headers(ownerA)});assert.equal(internal.statusCode,200);assert.ok(internal.json().cases.some((r:Row)=>r.id===sim.caseId));
+ const foreign=await app.inject({method:'GET',url:base+'?history=live',headers:headers(ownerB)});assert.equal(foreign.statusCode,200);assert.equal(foreign.json().cases.length,0);
+});

@@ -49,7 +49,7 @@ test('legacy CallCommand routes remain read-only for viewers and manager-only fo
   assert.match(workspace, /button-callcommand-create-channel" disabled=\{!canWriteModule/);
   assert.match(workspace, /button-callcommand-create-profile" disabled=\{!canWriteModule/);
   assert.match(workspace, /disabled=\{!canManageModule \|\| !!busy\}[\s\S]{0,220}>Publish<\/button>/);
-  assert.match(workspace, /button-callcommand-place-test-call"[\s\S]{0,160}disabled=\{!canWriteModule/);
+  assert.doesNotMatch(workspace, /button-callcommand-place-test-call|productSimulate/);
   assert.match(workspace, /<WorkList[\s\S]{0,220}canWrite=\{canWriteModule\}/);
   assert.match(workspace, /function WorkList[\s\S]{0,1200}disabled=\{!canWrite\}/);
 });

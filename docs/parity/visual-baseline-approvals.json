@@ -87,10 +87,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-mobile-linux.png",
-      "sha256": "ff1d3184cbf46c728c1e6988a61edd9ec3d8c785ff88032d5cb5d614b1ca5c75",
+      "sha256": "84b5c53756b167c8a88f14a7e08a15c24e06f1b9c226571042be63d4c6c76b3b",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-26T05:20:26.000Z",
-      "reason": "Reviewed exact Linux mobile CallCommand primary CTA and downstream 4 px shift in #810 signed merge 804c2bb07a51eb694c2c92c1d2ae466761e7888a, run 51896448754 job 160449619159, playwright comparator artifact 17893756843: actual/expected/diff reviewed; synthetic Phase 21 Parity Tenant only. Existing accessibility and 0.005 screenshot threshold retained; other baselines unchanged."
+      "approvedAt": "2026-12-27T04:17:30.897Z",
+      "reason": "Reviewed actual, expected and diff for exact #867 merge 04d3c8338d4a830de724d45a815e629402bfa6cf, run 52049397426 artifact 17953781783 (390x3356): verified live-call copy replaces simulator wording, existing guided setup and readiness controls remain legible, downstream line wrapping accounted for. Synthetic Phase 21 Parity Tenant only; existing accessibility and screenshot thresholds retained; other baselines unchanged."
     },
     {
       "moduleSlug": "callcommand-ai",
@@ -107,10 +107,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-tablet-linux.png",
-      "sha256": "ecdb1d500a72d24903385f09b7495f20b1db8effd2e63990b4b8de1c1cefb422",
+      "sha256": "1468c4d4b87c2b8f6fe9320142f4609a8af5ecda5afed0cf7cbf4bb9d4a7df87",
       "approvedBy": "Kairo visual QA",
-      "approvedAt": "2026-12-24T02:10:14.000Z",
-      "reason": "Reviewed exact CallCommand desktop/tablet/mobile screenshots from run 51471234194, artifact 17724416306, for intentional distinct voice, number inventory and Verify readiness. All 526 browser checks and visual snapshots passed on succeeding run 51481044777. Existing accessibility and screenshot thresholds retained; Windows baselines unchanged."
+      "approvedAt": "2026-12-27T04:17:30.897Z",
+      "reason": "Reviewed actual, expected and diff for exact #867 merge 04d3c8338d4a830de724d45a815e629402bfa6cf, run 52049397426 artifact 17953781783 (1024x2359): verified live-call copy replaces simulator wording, existing guided setup and readiness controls remain legible, downstream line wrapping accounted for. Synthetic Phase 21 Parity Tenant only; existing accessibility and screenshot thresholds retained; other baselines unchanged."
     },
     {
       "moduleSlug": "callcommand-ai",

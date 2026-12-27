@@ -1,6 +1,7 @@
 'use client';
 
 import CoreSuiteSection from './CoreSuiteSection';
+import {ScriptOpsReviewedCatalog} from './ScriptOpsReviewedCatalog';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -876,6 +877,7 @@ export default function NinjamationShell({
                     </button>
                   </div>
                 </section>
+                {Number(workspace?.catalog?.reviewedCount??0)>0&&<ScriptOpsReviewedCatalog canAdopt={canManage&&canWrite} onAdopted={chooseReadyAutomationPacks}/>}
                 <form
                   onSubmit={search}
                   style={{
