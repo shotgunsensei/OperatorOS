@@ -130,7 +130,8 @@ AutoWorkFlowHub, endpoint execution, or production deployment.
 The first-party catalog may contain release-owned immutable entries after
 independent human code review and redistribution authorization. An entry pins
 repository, commit, path, raw Git blob, normalized SHA-256, named reviewer,
-review reference/date and license. The initial manifest is empty; deterministic
+review reference/date, license, and explicit human attestation of low risk and
+read-only intent. The initial manifest is empty; deterministic
 checks must find zero findings and do not replace human review. Ordinary imports,
 AI drafts and user submissions retain the existing approval lifecycle.
 

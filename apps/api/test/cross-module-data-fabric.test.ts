@@ -19,7 +19,7 @@ const createdModuleIds: string[] = [];
 const reviewedContent='Write-Output "Synthetic reviewed catalog fixture only"';
 const reviewedEntry={repository:'shotgunsensei/AutomationPacks',branch:'main',commit:'ca0e55fd086f6751a43964927166bfa69db012b6',path:'packs/powershell/synthetic-proof.ps1',
   content:reviewedContent,blob:createHash('sha1').update(`blob ${Buffer.byteLength(reviewedContent)}\0`).update(reviewedContent).digest('hex'),contentSha256:createHash('sha256').update(reviewedContent).digest('hex'),
-  review:{reference:'synthetic-review-test',reviewer:'Synthetic human reviewer fixture',reviewedAt:'2026-01-01T00:00:00.000Z',license:'Apache-2.0',firstParty:true,redistributionApproved:true,decision:'approved'}};
+  review:{reference:'synthetic-review-test',reviewer:'Synthetic human reviewer fixture',reviewedAt:'2026-01-01T00:00:00.000Z',license:'Apache-2.0',firstParty:true,redistributionApproved:true,decision:'approved',riskTier:'low',readOnlyIntent:true}};
 const ordinaryContent='Write-Output "Synthetic separate ordinary draft"';
 const ordinaryEntry={...reviewedEntry,path:'packs/powershell/synthetic-ordinary-draft.ps1',content:ordinaryContent,
   blob:createHash('sha1').update(`blob ${Buffer.byteLength(ordinaryContent)}\0`).update(ordinaryContent).digest('hex'),contentSha256:createHash('sha256').update(ordinaryContent).digest('hex')};
@@ -1758,7 +1758,7 @@ test('Script Ops catalog handoff requires active immutable reviewed bytes and re
 test('platform reviewed exact catalog adoption is one tenant-admin action and native member download and runbook remain scoped',async()=>{
  const {resolveReviewedCatalog}=await import('../src/lib/ninjamation-reviewed-catalog.js');
  assert.equal(resolveReviewedCatalog().length,0);
- for(const entry of [{...reviewedEntry,content:'Changed bytes'},{...reviewedEntry,contentSha256:'0'.repeat(64)},{...reviewedEntry,review:{...reviewedEntry.review,redistributionApproved:false}}])assert.equal(resolveReviewedCatalog([entry]).length,0);
+ for(const entry of [{...reviewedEntry,content:'Changed bytes'},{...reviewedEntry,contentSha256:'0'.repeat(64)},{...reviewedEntry,review:{...reviewedEntry.review,redistributionApproved:false}},{...reviewedEntry,review:{...reviewedEntry.review,riskTier:undefined}},{...reviewedEntry,review:{...reviewedEntry.review,riskTier:'high'}},{...reviewedEntry,review:{...reviewedEntry.review,readOnlyIntent:false}}])assert.equal(resolveReviewedCatalog([entry]).length,0);
  const [{manifestDigest}]=resolveReviewedCatalog([reviewedEntry]);
  const tenantId=owner.currentTenantId,base='/v1/modules/ninjamation/product/reviewed-catalog';
  const headers={...bearer(owner,'ninjamation'),'x-tenant-id':tenantId};
