@@ -1,6 +1,7 @@
 'use client';
 
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
+import {ConstructionCrewNativeCompletion} from './ConstructionCrewNativeCompletion';
 import {ConstructionCrewPredecessors,type DependencyMilestone} from './ConstructionCrewPredecessors';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {appointmentWindow,localDay,nextActiveCrewDay,previousActiveCrewDay,shiftDay,windowForDay} from './permit-crew-next-active-day';
@@ -39,8 +40,8 @@ function exactTime(value:string){
 }
 
 
-export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones}:{
-  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];
+export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones,onMilestoneCompleted}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];onMilestoneCompleted?:()=>void;
 }){
   const [appointments,setAppointments]=useState<Appointment[]>();
   const [agendaDate,setAgendaDate]=useState('');
@@ -236,7 +237,11 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
           <ConstructionCrewCompletionHandoff key={tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
             tenantId={tenantId} path={base+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'}
             appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={m.version} disabled={working}/>}
-        {canWrite&&m&&r.canReportBlocker&&<details><summary>Report a field blocker</summary>
+                {canWrite&&canManage&&m&&((m.status==='in_progress'&&r.status==='acknowledged')||m.status==='complete')&&
+          <ConstructionCrewNativeCompletion key={'native:'+tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
+            tenantId={tenantId} projectId={projectId} appointmentId={r.id} appointmentVersion={r.version} milestoneId={m.id} milestoneVersion={m.version}
+            disabled={working} onCompleted={onMilestoneCompleted}/>}
+        {canWrite&&m&&m.status!=='complete'&&r.canReportBlocker&&<details><summary>Report a field blocker</summary>
           <form style={stack} onSubmit={e=>{
             e.preventDefault();const target=e.currentTarget,f=new FormData(target);
             void write('/'+r.id,'PATCH',()=>({action:'report_blocker',expectedVersion:r.version,expectedMilestoneVersion:m.version,
