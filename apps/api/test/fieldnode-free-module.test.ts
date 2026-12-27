@@ -226,7 +226,14 @@ test('the actual Next configuration serves only the exact FieldNode root through
     fileName: filename, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const loaded = { exports: {} as { default?: { rewrites: () => Promise<{ beforeFiles: Array<{ source: string; destination: string; has?: Array<{ type: string; value: string }> }> }> } } };
-  runInNewContext(compiled, { module: loaded, exports: loaded.exports, process: { env: { NODE_ENV: 'test', INTERNAL_API_URL: 'http://127.0.0.1:5001' } } }, { filename });
+  const requireFromConfig = createRequire(filename);
+  // The transpiled real Next config now imports the pure callback manifest.
+  // Keep the isolated environment and reject any other implicit dependency.
+  const requireConfigDependency = (specifier: string) => {
+    assert.equal(specifier, '../../packages/modules/callcommand-provider-callbacks.mjs');
+    return requireFromConfig(specifier);
+  };
+  runInNewContext(compiled, { module: loaded, exports: loaded.exports, require: requireConfigDependency, process: { env: { NODE_ENV: 'test', INTERNAL_API_URL: 'http://127.0.0.1:5001' } } }, { filename });
   assert.ok(loaded.exports.default);
   const rules = (await loaded.exports.default.rewrites()).beforeFiles;
   const fieldNodeRules = rules.filter(rule => rule.destination === '/fieldnode');
