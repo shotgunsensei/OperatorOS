@@ -1,5 +1,5 @@
 import type { FastifyInstance,FastifyReply } from 'fastify';
-import { and,eq,inArray,isNull,sql } from 'drizzle-orm';
+import { and,asc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
@@ -40,6 +40,23 @@ async function tenantMember(tx:Tx,who:Actor,userId:string) {
   if(rows.length!==1)throw missing();
   return rows[0].id;
 }
+const gapDraft=requestPin;
+const gapCommand=selection.extend({digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:uuid,confirmed:z.literal(true)}).strict();
+const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+async function fullAdultProof(tx:Tx,who:Actor,volunteerId:string,code:string,from:string,through:string){
+ const [proof]=await tx.select({id:items.id,version:items.version}).from(items).where(and(...churchScope(who.tenantId,'volunteer_qualification'),eq(items.status,'verified'),eq(field('volunteerId'),volunteerId),eq(field('code'),code),eq(field('adultAttestation'),'verified'),
+  sql`${items.data}->>'from'<=${from}`,sql`${items.data}->>'through'>=${through}`)).orderBy(asc(items.id)).limit(1);
+ return proof;
+}
+async function gapProof(tx:Tx,who:Actor,slot:Row,service:Row,zone:string,candidateId?:string){
+ const window=churchVolunteerWindow(service.data,zone),code=slot.data.qualificationCode;
+ if(!window?.knownZone||!window.duration||window.instant<=Date.now()||!service.data.recurringSeriesId||!service.data.recurringVersionId||!service.data.recurringDate||typeof code!=='string'||!code||!slot.data.volunteerId)throw new Refused(409,'Choose a future staffed materialized role with an explicit adult operational qualification.');
+ if(await fullAdultProof(tx,who,String(slot.data.volunteerId),code,window.from,window.through))throw new Refused(409,'The current adult proof now covers the role; do not replace this duty from an old qualification gap.');
+ const proof=candidateId?await fullAdultProof(tx,who,candidateId,code,window.from,window.through):null;
+ if(candidateId&&!proof)throw blocked();
+ if(candidateId){const [same]=await tx.select({id:items.id}).from(items).where(and(...churchScope(who.tenantId,'coverage'),inArray(items.status,['assigned','confirmed']),eq(field('serviceId'),service.id),eq(field('volunteerId'),candidateId))).limit(1);if(same)throw blocked();}
+ return {window,code,proof};
+}
 async function current(tx:Tx,who:Actor,input:Row['data'],requireEligibility=true) {
   const slot=await byId(tx,who,'coverage',String(input.coverageId));
   if(!slot)throw missing();
@@ -63,6 +80,10 @@ async function current(tx:Tx,who:Actor,input:Row['data'],requireEligibility=true
   if(input.linkId!==undefined&&(input.linkId!==link.id||input.candidateUser!==candidateUser||input.membershipId!==membershipId))throw stale();
   const next={status:'assigned',data:churchContract.coverage.parse({...slot.data,volunteerId:candidate.id,assignment:candidate.title})};
   churchContract.coverage.validateState(next,slot);
+  if(requireEligibility&&input.gapReason==='qualification-proof-gap'){
+    const gap=await gapProof(tx,who,slot,service,zone,candidate.id);
+    if(!gap.proof||input.gapProofId!==gap.proof.id||input.gapProofVersion!==gap.proof.version)throw stale();
+  }
   if(requireEligibility)await enforceChurchScheduling({tx,tenantId:who.tenantId,slug,kind:'coverage',next,current:slot,badState:blocked,notFound:blocked});
   return {slot,service,campus,zone,candidate,candidateUser,link,membershipId,next,instant:window.instant};
 }
@@ -238,6 +259,48 @@ export async function registerChurchVolunteerSubstitutionOfferRoutes(app:Fastify
       });
     }catch(e){return fail(reply,e);}
   });
+  async function signedManager(req:unknown){const r=req as {authTokenFingerprint?:string;tenantContext:{status?:string}};if(!r.authTokenFingerprint||r.tenantContext.status!=='active')throw missing();return auth(req,true);}
+  async function checkGap(tx:Tx,who:Actor,input:z.infer<typeof gapDraft>){
+    const slot=await byId(tx,who,'coverage',input.coverageId);if(!slot)throw missing();
+    const service=await byId(tx,who,'service',String(slot.data.serviceId));if(!service)throw missing();
+    if(!['assigned','confirmed'].includes(slot.status)||slot.version!==input.coverageVersion||service.version!==input.serviceVersion||service.status!=='planned')throw stale();
+    const campus=typeof service.data.recurringCampusId==='string'?await byId(tx,who,'church_campus',service.data.recurringCampusId):undefined;if(!campus||campus.status!=='active'||typeof campus.data.timeZone!=='string')throw blocked();
+    const gap=await gapProof(tx,who,slot,service,campus.data.timeZone);
+    const offers=await tx.select({id:items.id}).from(items).where(and(...churchScope(who.tenantId,kind),eq(field('coverageId'),slot.id),eq(field('coverageVersion'),String(slot.version)),inArray(items.status,active))).limit(2);
+    if(offers.length)throw new Refused(409,'An exact current private offer already exists. Review it in the substitution desk.');
+    return {slot,service,campus,window:gap.window,code:gap.code};
+  }
+  function candidateDigest(who:Actor,o:Awaited<ReturnType<typeof current>>,proof:{id:string;version:number}){
+    return hash([who.tenantId,who.userId,o.slot.id,o.slot.version,o.service.id,o.service.version,o.campus.id,o.campus.version,o.slot.data.volunteerId,o.candidate.id,o.candidate.version,o.link.id,o.membershipId,proof.id,proof.version]);
+  }
+  app.post(base+'/qualification-gap/review',managerOpts,async(req,reply)=>{try{
+    const who=await signedManager(req),input=gapDraft.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,who.tenantId);await tenantMember(tx,who,who.userId);const {slot,service,campus,code,window}=await checkGap(tx,who,input);
+      const qualified=tx.select({volunteerId:field('volunteerId')}).from(items).where(and(...churchScope(who.tenantId,'volunteer_qualification'),eq(items.status,'verified'),eq(field('code'),code),eq(field('adultAttestation'),'verified'),sql`${items.data}->>'from'<=${window.from}`,sql`${items.data}->>'through'>=${window.through}`));
+      const people=await tx.select({id:items.id,version:items.version}).from(items).where(and(...churchScope(who.tenantId,'volunteer'),eq(items.status,'active'),sql`cast(${items.id} as text) in (${qualified})`)).orderBy(asc(items.title),asc(items.id)).limit(101);
+      if(people.length>100)throw new Refused(409,'Too many proof-matching adults to verify this shortlist. Review the ordinary named substitution workflow.');
+      const candidates=[];let checked=0;
+      for(const p of people){checked++;if(p.id===slot.data.volunteerId)continue;try{
+        const o=await current(tx,who,{...input,candidateId:p.id,candidateVersion:p.version,verifiedAdult:true});if(o.candidateUser===who.userId)continue;
+        const {proof}=await gapProof(tx,who,slot,service,String(campus.data.timeZone),p.id);if(!proof)continue;
+        candidates.push({candidateId:p.id,candidateVersion:p.version,name:o.candidate.title,digest:candidateDigest(who,o,proof)});if(candidates.length>=4)break;
+      }catch(e){if(!(e instanceof Refused))throw e;}}
+      return {review:{...input,serviceId:service.id,service:service.title,role:slot.title,campus:campus.title,zone:String(campus.data.timeZone),date:window.from,through:window.through,code,candidates,checked,remaining:people.length-checked}};
+    });
+  }catch(e){return fail(reply,e);}});
+  app.post(base+'/qualification-gap/offer',managerOpts,async(req,reply)=>{try{
+    const who=await signedManager(req),p=gapCommand.parse(req.body);return await db.transaction(async tx=>{await lock(tx,who.tenantId);await tenantMember(tx,who,who.userId);
+      const old=await tx.select().from(items).where(and(...churchScope(who.tenantId,kind),eq(field('gapRequestId'),p.requestId),eq(items.createdByUserId,who.userId))).limit(2);
+      const commandHash=hash(p);
+      if(old.length){if(old.length!==1||old[0].data.gapCommandHash!==commandHash)throw stale();return {offer:minimal(old[0])};}
+      const gap=await checkGap(tx,who,p),o=await current(tx,who,p);if(o.candidateUser===who.userId)throw missing();
+      const {proof}=await gapProof(tx,who,gap.slot,gap.service,String(gap.campus.data.timeZone),o.candidate.id);
+      if(!proof||candidateDigest(who,o,proof)!==p.digest)throw stale();
+      const normal=selection.parse({coverageId:p.coverageId,coverageVersion:p.coverageVersion,serviceVersion:p.serviceVersion,candidateId:p.candidateId,candidateVersion:p.candidateVersion,verifiedAdult:true});
+      const [offer]=await tx.insert(items).values({tenantId:who.tenantId,moduleSlug:slug,createdByUserId:who.userId,itemType:'industry_v1:'+kind,title:'Private conditional substitution offer',status:'offered',data:{...normal,campusId:o.campus.id,campusVersion:o.campus.version,candidateUser:o.candidateUser,linkId:o.link.id,membershipId:o.membershipId,gapReason:'qualification-proof-gap',gapProofId:proof.id,gapProofVersion:proof.version,gapRequestId:p.requestId,gapCommandHash:commandHash}}).returning();
+      return {offer:minimal(offer)};
+    });
+  }catch(e){return fail(reply,e);}});
   app.post(base+'/offer',managerOpts,async(request,reply)=>{
     try{
       const who=await auth(request,true),input=selection.parse(request.body);

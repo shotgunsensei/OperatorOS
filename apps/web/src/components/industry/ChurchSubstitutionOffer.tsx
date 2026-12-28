@@ -8,6 +8,7 @@ async function api<T>(tenant:string,path:string,payload?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenant)throw Error('Select this organization again.');
   const res=await fetch(base+path,{method:payload?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
     headers:{'X-Tenant-Id':tenant,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{})});
+  if(path.startsWith('/qualification-gap/')&&!res.headers.get('cache-control')?.includes('no-store'))throw Error('The current signed qualification-gap response could not be verified.');
   const body=await res.json();
   if(getActiveTenantId()!==tenant)throw Error('Organization changed. Reload before continuing.');
   if(!res.ok)throw Error(typeof body.error==='string'?body.error:'The private offer could not be verified.');
@@ -72,12 +73,19 @@ export function MyReplacementRequest({assignment,disabled}:{assignment:{coverage
   </details>;
 }
 
+type GapCandidate={candidateId:string;candidateVersion:number;name:string;digest:string};
+type GapReview={coverageId:string;coverageVersion:number;serviceId:string;serviceVersion:number;role:string;service:string;campus:string;zone:string;date:string;through:string;code:string;candidates:GapCandidate[];checked:number;remaining:number};
+type GapCommand={coverageId:string;coverageVersion:number;serviceVersion:number;candidateId:string;candidateVersion:number;digest:string;requestId:string;verifiedAdult:true;confirmed:true};
 export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,arrivalLocked=false,reload}:{
   tenantId:string;slot:IndustryRecord;service:IndustryRecord;roster:readonly IndustryRecord[];disabled:boolean;arrivalLocked?:boolean;reload:()=>void;
 }){
   const [loaded,setLoaded]=useState(false),[offer,setOffer]=useState<ManagerOffer|null>(null),[message,setMessage]=useState(''),[error,setError]=useState('');
   const [pending,setPending]=useState(false),gate=useRef(false);
   const [replacementRequest,setReplacementRequest]=useState<ReplacementRequest|null>(null);
+  const [gap,setGap]=useState<GapReview|null>(null),[gapChoice,setGapChoice]=useState(''),[gapAdult,setGapAdult]=useState(false),[gapPending,setGapPending]=useState<GapCommand|null>(null);
+  useEffect(()=>{const clear=()=>{setGap(null);setGapChoice('');setGapAdult(false);setGapPending(null);};window.addEventListener('storage',clear);window.addEventListener('offline',clear);return()=>{window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);};},[]);
+  const exactGap=gap&&gap.coverageId===slot.id&&gap.coverageVersion===slot.version&&gap.serviceId===service.id&&gap.serviceVersion===service.version?gap:null;
+  const chosenGap=exactGap?.candidates.find(c=>c.candidateId===gapChoice);
   async function load(){
     const data=await api<{offer:ManagerOffer|null;request?:ReplacementRequest|null}>(tenantId,'/manage/'+encodeURIComponent(slot.id));
     setOffer(data.offer);setReplacementRequest(data.request??null);
@@ -99,6 +107,21 @@ export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,
       await load();setMessage('Offer saved privately. Nothing was sent or reassigned.');
     });
   }
+  function gapReview(){setGap(null);setGapChoice('');setGapAdult(false);void run(async()=>{
+    const d={coverageId:slot.id,coverageVersion:slot.version,serviceVersion:service.version};
+    const {review}=await api<{review:GapReview}>(tenantId,'/qualification-gap/review',d);
+    if(!review||review.coverageId!==d.coverageId||review.coverageVersion!==d.coverageVersion||review.serviceId!==service.id||review.serviceVersion!==d.serviceVersion||
+      !Array.isArray(review.candidates)||review.candidates.length>4||review.candidates.some(c=>!/^[a-f0-9]{64}$/.test(c.digest)||!roster.some(r=>r.id===c.candidateId&&r.version===c.candidateVersion)))throw Error('The reviewed candidate list does not match this exact staffed role.');
+    setGap(review);
+  });}
+  function postGap(){const cmd=gapPending??(chosenGap&&gapAdult?{coverageId:slot.id,coverageVersion:slot.version,serviceVersion:service.version,candidateId:chosenGap.candidateId,candidateVersion:chosenGap.candidateVersion,digest:chosenGap.digest,requestId:crypto.randomUUID(),verifiedAdult:true as const,confirmed:true as const}:null);
+    if(!cmd||arrivalLocked)return;setGapPending(cmd);void run(async()=>{
+      const result=await api<{offer:{id:string;version:number;coverageId:string;status:string}}>(tenantId,'/qualification-gap/offer',cmd);
+      if(!result?.offer?.id||result.offer.coverageId!==cmd.coverageId||!Number.isSafeInteger(result.offer.version))throw Error('Original gap offer was not verified. Retry the same exact offer.');
+      setGapPending(null);setGap(null);setGapChoice('');setGapAdult(false);await load();
+      setMessage('Reviewed private qualification-gap offer recorded. No duty changed and nothing was sent.');
+    });
+  }
   const decide=(action:'assign'|'withdraw')=>void run(async()=>{
     if(!offer||(arrivalLocked&&action==='assign'))return;
     await api(tenantId,'/manage',{offerId:offer.id,offerVersion:offer.version,action});
@@ -116,7 +139,17 @@ export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,
       })}>Dismiss replacement request</button>
     </section>}
     {arrivalLocked&&<p>Arrival already recorded. Existing offers may be withdrawn, but a routine offer cannot replace this adult.</p>}
-    {loaded&&!offer&&!arrivalLocked&&<form onSubmit={create} aria-label="Offer private substitution">
+    {loaded&&!offer&&!arrivalLocked&&!!slot.data.qualificationCode&&<section aria-label="Current qualification-gap remediation">
+      <p>When the currently assigned adult lacks full-window operational proof, review linked adult replacements with current verified proof. The existing duty stays assigned until the candidate responds and a manager ratifies the offer.</p>
+      {!gapPending&&<button type="button" disabled={pending||disabled} onClick={gapReview}>Review qualification-gap candidates</button>}
+      {exactGap&&!gapPending&&<><p>{exactGap.role} - {exactGap.campus} - {exactGap.date} to {exactGap.through}: {exactGap.code}. {exactGap.checked} adults checked; {exactGap.remaining} not yet checked.</p>
+        {!exactGap.candidates.length&&<p>No linked adult candidate satisfied the exact reviewed role window.</p>}
+        {exactGap.candidates.map(c=><label key={c.candidateId} style={{display:'block'}}><input type="radio" name={'gap-'+slot.id} disabled={pending||disabled} checked={gapChoice===c.candidateId} onChange={()=>{setGapChoice(c.candidateId);setGapAdult(false);}}/> {c.name} - verified operational proof and current availability</label>)}
+        {chosenGap&&<><label><input type="checkbox" checked={gapAdult} onChange={e=>setGapAdult(e.target.checked)} disabled={pending||disabled}/> I verified the selected adult and reviewed this private availability offer.</label><button type="button" disabled={pending||disabled||!gapAdult} onClick={postGap}>Post reviewed gap offer</button></>}
+      </>}
+      {gapPending&&<><p>The original reviewed offer needs verification.</p><button type="button" disabled={pending||disabled} onClick={postGap}>Retry exact gap offer</button><button type="button" disabled={pending||disabled} onClick={()=>void run(async()=>{await load();setGapPending(null);setGap(null);setGapChoice('');setGapAdult(false);setMessage('Current offer checked. Review a fresh gap only if no offer is active.');})}>Check current offer before another review</button></>}
+    </section>}
+    {loaded&&!offer&&!arrivalLocked&&!gapPending&&<form onSubmit={create} aria-label="Offer private substitution">
       <label>Replacement volunteer <select name="person" required defaultValue="">
         <option value="">Choose an adult roster volunteer</option>
         {roster.filter(row=>row.id!==slot.data.volunteerId).map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
