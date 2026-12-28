@@ -64,6 +64,23 @@ export function registerPropertyHistoricalVendorRefRoutes(app:FastifyInstance,se
       return reply.code(result.created?201:200).send(result.reference);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/:evidenceId/fund-allocation',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.readAllocation(actor(request),entryPath.parse(request.params).evidenceId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:evidenceId/fund-allocation',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({expectedVersion:z.number().int().min(0).max(1000),sourceSeal:digest,
+      operatingCents:z.number().int().min(0).max(100000000),reserveCents:z.number().int().min(0).max(100000000),
+      reason:z.string().trim().min(8).max(300),planningOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.saveAllocation(actor(request),entryPath.parse(request.params).evidenceId,input);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:evidenceId/fund-allocation/review',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({expectedVersion:z.number().int().min(1).max(1000),digest,
+      planningOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.reviewAllocation(actor(request),entryPath.parse(request.params).evidenceId,input);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:evidenceId/verify',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {evidenceId}=entryPath.parse(request.params),body=verification.parse(request.body);
