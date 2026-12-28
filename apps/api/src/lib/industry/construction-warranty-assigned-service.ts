@@ -88,6 +88,40 @@ export async function listWarrantyService(s:Scope){
     });
   });
 }
+// Personal field service is restricted to the actual current worker, including manager accounts with their own visit.
+export async function listMyWarrantyService(tenantId:string,actorId:string){
+ const root={tenantId,actorId,manager:false,projectId:'',claimId:''};
+ const access=await resolveTenantModuleAccess(actorId,tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,root);
+  const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
+   .where(and(eq(tenantUsers.tenantId,tenantId),eq(tenantUsers.userId,actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+  if(!member||member.role==='viewer')throw missing();
+  const rows=await tx.execute<{projectId:string;projectTitle:string;claimId:string;visitId:string}>(sql`
+   SELECT p.id AS "projectId",p.title AS "projectTitle",c.id AS "claimId",v.id AS "visitId"
+   FROM module_workflow_items c JOIN module_workflow_items p ON p.id::text=c.data->>'projectId' AND p.tenant_id=c.tenant_id AND p.module_slug=c.module_slug AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+   JOIN LATERAL(SELECT x.id,x.status,x.data FROM module_workflow_items x WHERE x.tenant_id=c.tenant_id AND x.module_slug=c.module_slug
+     AND x.item_type=${type} AND x.deleted_at IS NULL AND x.data->>'projectId'=p.id::text AND x.data->>'claimId'=c.id::text
+     ORDER BY x.created_at DESC,x.id DESC LIMIT 1)v ON v.status IN ('assigned','arrived','proof_submitted','handed_back')
+   WHERE c.tenant_id=${tenantId} AND c.module_slug=${slug} AND c.item_type='industry_v1:warranty' AND c.deleted_at IS NULL
+     AND c.status IN ('reported','scheduled') AND v.data->>'assigneeId'=${actorId}
+   ORDER BY v.data->>'startsAt',c.id LIMIT 101`);
+  const work=[];let unverified=0;
+  for(const candidate of rows.rows.slice(0,100)){
+   const s={...root,projectId:candidate.projectId,claimId:candidate.claimId};
+   try{
+    const source=await claim(tx,s),row=await visit(tx,s,candidate.visitId),start=utcInstant(row.data.startsAt),end=utcInstant(row.data.endsAt);
+    if(!['reported','scheduled'].includes(source.status)||!['assigned','arrived','proof_submitted','handed_back'].includes(row.status)||row.data.assigneeId!==actorId||!(start<end)||typeof row.data.workNote!=='string'){unverified++;continue;}
+    const own=view(row,s);
+    work.push({projectId:s.projectId,projectTitle:candidate.projectTitle,claimId:s.claimId,claimTitle:source.title,claimVersion:source.version,claimStatus:source.status,visitId:row.id,visitVersion:row.version,status:row.status,
+     startsAt:row.data.startsAt,endsAt:row.data.endsAt,workNote:row.data.workNote,canArrive:own.canArrive&&start-2*3600000<=Date.now(),
+     canReportMissedWindow:own.canReportMissedWindow,canHandBack:own.canHandBack,canSubmit:own.canSubmit});
+   }catch(e){if(!(e instanceof WarrantyServiceError))throw e;unverified++;}
+  }
+  return {work,truncated:rows.rows.length>100,unverified};
+ });
+}
 export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
   if(!s.manager)throw new WarrantyServiceError(403,'A manager dispatches or reopens warranty visits.');
   const span=Date.parse(c.endsAt)-Date.parse(c.startsAt);

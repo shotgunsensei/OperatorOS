@@ -65,8 +65,8 @@ const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'num
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
   outside_assigned_scope:'Outside assigned scope',scheduled_window_missed:'Scheduled visit window missed'};
 const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',declined:'Homeowner declined repair — internal record',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
-export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved}:{
-  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;
+export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved,focusVisitId}:{
+  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;focusVisitId?:string;
 }){
   const [visits,setVisits]=useState<Visit[]>();
   const [team,setTeam]=useState<Team[]>([]);
@@ -318,7 +318,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
-    {visits?.map(visit=>{
+    {focusVisitId&&visits&&!visits.some(v=>v.id===focusVisitId)&&<p>Exact assigned visit is no longer visible. Refresh your assigned work before another action.</p>}
+    {visits?.filter(v=>!focusVisitId||v.id===focusVisitId).map(visit=>{
       const assignee=team.find(t=>t.id===visit.data.assigneeId);
       const canReopen=visit.id===visits[0]?.id&&visit.canReopen;
       const replaced=visit.data.supersessionKind==='manager_replaced_unstarted';
