@@ -1,4 +1,5 @@
 import {registerConsignmentIntakeResolutionCohort} from '../lib/industry/consignment-intake-resolution-cohort.js';
+import {registerPetProspectIntake} from './pet-prospect-intake-routes.js';
 import {registerConsignmentLineReturnBatch} from '../lib/industry/consignment-checkout-return-batch.js';
 import {registerPetOfferRotation} from './pet-class-offer-rotation-routes.js';
 import {registerConsignmentUnpaidHoldRelease} from '../lib/industry/consignment-unpaid-hold-release.js';
@@ -453,6 +454,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             const contract=kinds.worker_time_off;
             await enforce(tx,tenantId,slug,'worker_time_off',contract,next,actorId,undefined,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetProspectIntake(app,path+'/prospect-intake',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,kind,next)=>{
+          try{const contract=kinds[kind];if(next.status!==contract.initial)throw badState('Only new native intake stages are allowed.');
+            await enforce(tx,tenantId,slug,kind,contract,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetIntakeCorrection(app,path+'/intake-correction',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
