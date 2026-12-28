@@ -410,6 +410,62 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
+    /** Route a selected queue of unresolved cases as one native transaction, without exposing their evidence. */
+    async assignReviewerBatch(actor:PropertyActor,requestId:string,reviewerId:string,entries:{id:string;expectedVersion:number}[]){
+      if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+      if(entries.length<2||entries.length>20||new Set(entries.map(entry=>entry.id)).size!==entries.length)throw conflict();
+      const ordered=[...entries].sort((a,b)=>a.id.localeCompare(b.id));
+      const digest=createHash('sha256').update(JSON.stringify(['hoa-case-batch-v1',actor.tenantId,actor.userId,requestId,reviewerId,ordered])).digest('hex');
+      const key=digest.slice(0,8)+'-'+digest.slice(8,12)+'-5'+digest.slice(13,16)+'-a'+digest.slice(17,20)+'-'+digest.slice(20,32);
+      const kind='private_hoa_case_batch_assignment_v1';
+      return transaction(actor,async client=>{
+        await assertRouting(client,actor);
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[actor.tenantId+':hoa-case-batch:'+requestId]);
+        const role=await member(client,actor.tenantId,reviewerId);
+        if(role==='viewer'||reviewerId===actor.userId)throw absent();
+        const reviewerGrant=await client.query(`
+          SELECT 1 FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+          WHERE a.tenant_id=$1 AND a.user_id=$2 AND m.slug=$3 AND m.archived_at IS NULL
+            AND a.access_level IN ('user','manager') FOR SHARE OF a,m
+        `,[actor.tenantId,reviewerId,propertyModuleSlug]);
+        if(reviewerGrant.rows.length!==1)throw absent();
+        // A consistent lock order also serializes an ordinary single-case action with the batch.
+        const rows:Row[]=[];
+        for(const entry of ordered){
+          const row=await find(client,actor.tenantId,entry.id,true);
+          if(row.reporter_id===reviewerId||await hasResidencyConflict(client,actor.tenantId,row.unit_id,reviewerId))throw absent();
+          if(!await activeUnit(client,actor.tenantId,row.unit_id,true))throw conflict();
+          rows.push(row);
+        }
+        const existing=await client.query<{data:Record<string,unknown>;created_by_user_id:string|null;deleted_at:Date|null;status:string}>(`
+          SELECT data,created_by_user_id,deleted_at,status FROM module_workflow_items
+          WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND data->>'requestId'=$4 FOR SHARE
+        `,[actor.tenantId,propertyModuleSlug,kind,requestId]);
+        const result={requestId,reviewerId,assignments:ordered.map(entry=>({id:entry.id,version:entry.expectedVersion+1}))};
+        if(existing.rows.length){
+          const prior=existing.rows[0];
+          if(existing.rows.length!==1||prior.deleted_at||prior.status!=='recorded'||prior.created_by_user_id!==actor.userId||
+             prior.data.digest!==digest||rows.some((row,index)=>row.version!==ordered[index].expectedVersion+1||
+               row.reviewer_id!==reviewerId||row.status==='closed'))throw conflict();
+          return result;
+        }
+        if(rows.some((row,index)=>row.status==='closed'||row.reviewer_id!==null||row.version!==ordered[index].expectedVersion))throw conflict();
+        for(const row of rows){
+          const updated=await client.query<Row>(`
+            UPDATE hoa_private_cases SET reviewer_id=$3,version=version+1,updated_at=now()
+            WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,version
+          `,[actor.tenantId,row.case_id,reviewerId]);
+          await log(client,actor,'reviewer_assigned',row.unit_id,updated.rows[0]);
+        }
+        // Private operational receipt binds retries to this specific batch, not another manager's assignment.
+        await client.query(`
+          INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES ($1,$2,$3,$4,$5,'Private case routing batch receipt','recorded',$6::jsonb)
+        `,[key,actor.tenantId,actor.userId,propertyModuleSlug,kind,JSON.stringify({requestId,digest})]);
+        return result;
+      });
+    },
+
     async readReview(actor: PropertyActor, id: string) {
       return transaction(actor,async client=>{
         const row = await find(client,actor.tenantId,id);

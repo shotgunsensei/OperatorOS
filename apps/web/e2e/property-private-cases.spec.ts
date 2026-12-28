@@ -461,3 +461,41 @@ test('390px mismatched assigned review never renders unrelated evidence or reque
   await expect(page.getByLabel('Board-only note')).toHaveCount(0);
   expect(threadReads).toBe(0);
 });
+
+
+test('390px manager routes two exact unassigned cases together and recovers the same request',async({page,context})=>{
+ const reviewer=randomUUID(),ids=[randomUUID(),randomUUID()];
+ const rows=ids.map(id=>({id,status:'received',version:1,reviewerId:null,update:null}));
+ let first:{path:string;body:unknown}|null=null,writes=0;
+ await page.setViewportSize({width:390,height:844});
+ await installBundle(context,({path,method,query,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:false,canRoute:true,canReview:false}};
+  if(path==='/routing-options')return {status:200,body:{units:[],residents:[],reviewers:[{id:reviewer,name:'Reviewer'}]}};
+  if(path==='/routing'&&query.get('attention')==='unassigned')return {status:200,body:writes>=2?[]:rows};
+  if(path.startsWith('/routing-batch/')&&method==='PUT'){
+   writes++;
+   expect(body).toEqual({reviewerId:reviewer,entries:ids.map(id=>({id,expectedVersion:1})),confirmed:true});
+   if(!first){first={path,body};return {status:200,abort:true};}
+   expect({path,body}).toEqual(first);
+   return {status:200,body:{requestId:path.split('/').at(-1),reviewerId:reviewer,assignments:ids.map(id=>({id,version:2}))}};
+  }
+  return {status:404};
+ },'entry');
+ await openFixture(page);
+ const nav=page.getByRole('navigation',{name:'Property workspaces'});
+ await nav.getByRole('button',{name:'More property tools'}).click();
+ await nav.getByRole('button',{name:'Private case routing'}).click();
+ const batch=page.getByRole('form',{name:'Route selected private cases'});
+ await batch.getByRole('checkbox',{name:new RegExp(ids[0])}).check();
+ await batch.getByRole('checkbox',{name:new RegExp(ids[1])}).check();
+ await batch.getByLabel('Batch reviewer').selectOption(reviewer);
+ await batch.getByLabel('Confirm these exact assignments.').check();
+ await batch.getByRole('button',{name:'Assign 2 selected cases together'}).click();
+ await expect(batch.getByRole('button',{name:'Recheck same routing batch'})).toBeVisible();
+ await expect(batch.getByLabel('Batch reviewer')).toBeDisabled();
+ await batch.getByRole('button',{name:'Recheck same routing batch'}).click();
+ await expect(page.getByText('Assigned 2 private cases to the selected reviewer. No notices were sent.',{exact:true})).toBeVisible();
+ await expect(batch).toHaveCount(0);
+ expect(writes).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
