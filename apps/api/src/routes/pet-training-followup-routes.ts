@@ -125,9 +125,20 @@ export function registerPetTrainingFollowup(app:FastifyInstance,path:string,guar
  const resultKind='industry_v1:private_training_followup_result',reviewKind='industry_v1:private_training_followup_result_review';
  const resultInput=visitKey.extend({action:z.literal('record'),planId:id,sourceDigest:digest,outcome:z.enum(['measured_planned_goal','adapted_session','not_performed']),confirmed:z.literal(true)}).strict();
  const reviewInput=visitKey.extend({action:z.literal('review'),planId:id,resultId:id,sourceDigest:digest,decision:z.enum(['record_reviewed','followup_required']),confirmed:z.literal(true)}).strict();
- const outcomeInput=z.discriminatedUnion('action',[resultInput,reviewInput]);
+ const correctionKind='industry_v1:private_training_followup_result_correction',rereviewKind='industry_v1:private_training_followup_correction_review';
+ const correctionReason=z.enum(['clarify_observation','correct_nonmeasurement_disposition','practice_adjustment_needed']);
+ const nextAction=z.enum(['repeat_same_goal','adapt_practice','manager_observation_needed']);
+ const correctionInput=visitKey.extend({action:z.literal('correct'),planId:id,resultId:id,reviewId:id,sourceDigest:digest,correctedOutcome:resultInput.shape.outcome,reason:correctionReason,nextAction,confirmed:z.literal(true)}).strict();
+ const rereviewInput=visitKey.extend({action:z.literal('rereview'),planId:id,resultId:id,reviewId:id,correctionId:id,sourceDigest:digest,decision:reviewInput.shape.decision,confirmed:z.literal(true)}).strict();
+ const outcomeInput=z.discriminatedUnion('action',[resultInput,reviewInput,correctionInput,rereviewInput]);
  const resultStored=visitKey.extend({planId:id,sourceDigest:digest,outcome:z.enum(['measured_planned_goal','adapted_session','not_performed']),recordedAt:z.string().datetime()}).strict();
  const reviewStored=visitKey.extend({planId:id,resultId:id,sourceDigest:digest,decision:z.enum(['record_reviewed','followup_required']),recordedAt:z.string().datetime()}).strict();
+ const correctionStored=visitKey.extend({planId:id,resultId:id,reviewId:id,sourceDigest:digest,correctedOutcome:resultInput.shape.outcome,reason:correctionReason,nextAction,recordedAt:z.string().datetime()}).strict();
+ const rereviewStored=visitKey.extend({planId:id,resultId:id,reviewId:id,correctionId:id,sourceDigest:digest,decision:reviewInput.shape.decision,recordedAt:z.string().datetime()}).strict();
+ function validCorrection(c:{correctedOutcome:z.infer<typeof resultInput.shape.outcome>;reason:z.infer<typeof correctionReason>},record:z.infer<typeof resultStored>,measured:boolean){
+  return (c.correctedOutcome==='measured_planned_goal')===measured&&
+   (c.reason==='correct_nonmeasurement_disposition')===(c.correctedOutcome!==record.outcome);
+ }
  async function completed(tx:Tx,a:Actor,p:z.infer<typeof visitKey>){
   const visit=await native(tx,a.tenantId,'service_booking',p.visitId);
   if(visit.status!=='completed'||visit.version!==p.visitVersion||visit.data.serviceType!=='training'||!date(visit.data.date)||!instant(visit.data.actualArrivedAt)||!instant(visit.data.actualCompletedAt)||
@@ -169,10 +180,23 @@ export function registerPetTrainingFollowup(app:FastifyInstance,path:string,guar
   const record=rr?resultStored.parse(rr.data):null,review=mr?reviewStored.parse(mr.data):null;
   if(rr&&(!record||rr.deletedAt||rr.version!==1||rr.status!=='recorded'||rr.createdByUserId!==worker||record.visitVersion!==visit.version||record.planId!==plan.id||record.sourceDigest!==sourceDigest||record.recordedAt<String(visit.data.actualCompletedAt)||
    (record.outcome==='measured_planned_goal')!==!!measure)||mr&&(!record||!review||mr.deletedAt||mr.version!==1||mr.status!=='recorded'||mr.createdByUserId===worker||review.resultId!==rr?.id||review.visitVersion!==visit.version||review.planId!==plan.id||review.sourceDigest!==sourceDigest||review.recordedAt<record.recordedAt))throw changed();
+  const additions=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),sql`${items.itemType} in (${correctionKind},${rereviewKind}) and ${items.data}->>'visitId'=${visit.id}`)).limit(3).for('share');
+  const cr=additions.find(r=>r.itemType===correctionKind),fr=additions.find(r=>r.itemType===rereviewKind);
+  if(additions.length>2||additions.filter(r=>r.itemType===correctionKind).length>1||additions.filter(r=>r.itemType===rereviewKind).length>1||fr&&!cr)throw changed();
+  const correction=cr?correctionStored.parse(cr.data):null,finalReview=fr?rereviewStored.parse(fr.data):null;
+  if(cr&&(!correction||!rr||!record||!mr||!review||review.decision!=='followup_required'||cr.deletedAt||cr.version!==1||cr.status!=='recorded'||cr.createdByUserId!==worker||
+   correction.visitVersion!==visit.version||correction.planId!==plan.id||correction.resultId!==rr.id||correction.reviewId!==mr.id||correction.sourceDigest!==sourceDigest||
+   correction.recordedAt<review.recordedAt||!validCorrection(correction,record,!!measure))||
+   fr&&(!finalReview||!correction||fr.deletedAt||fr.version!==1||fr.status!=='recorded'||!id.safeParse(fr.createdByUserId).success||fr.createdByUserId===worker||
+   finalReview.visitVersion!==visit.version||finalReview.planId!==plan.id||finalReview.resultId!==rr?.id||finalReview.reviewId!==mr?.id||finalReview.correctionId!==cr?.id||
+   finalReview.sourceDigest!==sourceDigest||finalReview.recordedAt<correction.recordedAt))throw changed();
   const pack=()=>({tenantId:a.tenantId,state:review?'reviewed':record?'awaiting_manager':'awaiting_worker',visitId:visit.id,visitVersion:visit.version,date:visit.data.date,
    planId:plan.id,sourceDigest,goalLabel:s.content.goalLabel,target:s.content.target,minimum:s.content.minimum,planAction:s.content.action,
    previousSuccesses:s.content.successes,previousAttempts:s.content.attempts,measurement:measure,result:record?{id:rr!.id,outcome:record.outcome,recordedAt:record.recordedAt}:null,
-   review:review?{id:mr!.id,decision:review.decision,recordedAt:review.recordedAt}:null,canRecord:a.userId===worker&&!record,canReview:a.manager&&a.userId!==worker&&!!record&&!review});
+   review:review?{id:mr!.id,decision:review.decision,recordedAt:review.recordedAt}:null,canRecord:a.userId===worker&&!record,canReview:a.manager&&a.userId!==worker&&!!record&&!review,
+   correction:correction?{id:cr!.id,correctedOutcome:correction.correctedOutcome,reason:correction.reason,nextAction:correction.nextAction,recordedAt:correction.recordedAt}:null,
+   finalReview:finalReview?{id:fr!.id,decision:finalReview.decision,recordedAt:finalReview.recordedAt}:null,
+   canCorrect:a.userId===worker&&review?.decision==='followup_required'&&!correction,canRereview:a.manager&&a.userId!==worker&&!!correction&&!finalReview});
   if(!('action' in p))return {status:200,body:pack()};
   if(p.planId!==plan.id||p.sourceDigest!==sourceDigest)throw changed();
   if(p.action==='record'){
@@ -180,6 +204,21 @@ export function registerPetTrainingFollowup(app:FastifyInstance,path:string,guar
    if(record){if(p.outcome!==record.outcome)throw changed();return {status:200,body:pack()};}
    await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:resultKind,status:'recorded',title:'Private completed training plan result',createdByUserId:a.userId,
     data:resultStored.parse({visitId:visit.id,visitVersion:visit.version,planId:plan.id,sourceDigest,outcome:p.outcome,recordedAt:new Date().toISOString()})});
+   return {status:201,body:await readOutcome(tx,a,p)};
+  }
+  if(p.action==='correct'){
+   if(a.userId!==worker||!rr||!record||!mr||!review||review.decision!=='followup_required'||p.resultId!==rr.id||p.reviewId!==mr.id||!validCorrection(p,record,!!measure))throw missing();
+   if(correction){if(correction.correctedOutcome!==p.correctedOutcome||correction.reason!==p.reason||correction.nextAction!==p.nextAction)throw changed();return {status:200,body:pack()};}
+   await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:correctionKind,status:'recorded',title:'Private worker training result correction',createdByUserId:a.userId,
+    data:correctionStored.parse({visitId:visit.id,visitVersion:visit.version,planId:plan.id,resultId:rr.id,reviewId:mr.id,sourceDigest,correctedOutcome:p.correctedOutcome,reason:p.reason,nextAction:p.nextAction,recordedAt:new Date().toISOString()})});
+   return {status:201,body:await readOutcome(tx,a,p)};
+  }
+  if(p.action==='rereview'){
+   if(!a.manager||a.userId===worker||!rr||!mr||!cr||!correction||p.resultId!==rr.id||p.reviewId!==mr.id||p.correctionId!==cr.id)throw missing();
+   if(finalReview){if(finalReview.decision!==p.decision||fr?.createdByUserId!==a.userId)throw changed();return {status:200,body:pack()};}
+   const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:rereviewKind,status:'recorded',title:'Independent corrected training result review',createdByUserId:a.userId,
+    data:rereviewStored.parse({visitId:visit.id,visitVersion:visit.version,planId:plan.id,resultId:rr.id,reviewId:mr.id,correctionId:cr.id,sourceDigest,decision:p.decision,recordedAt:new Date().toISOString()})}).returning();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_training_result_correction_reviewed',entityType:rereviewKind,entityId:r.id,metadata:{moduleSlug:slug,visitId:visit.id,decision:p.decision}});
    return {status:201,body:await readOutcome(tx,a,p)};
   }
   if(!a.manager||a.userId===worker||!rr||p.resultId!==rr.id)throw missing();
