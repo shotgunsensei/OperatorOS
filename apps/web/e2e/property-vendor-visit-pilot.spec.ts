@@ -105,3 +105,30 @@ async function checkProposal(context:BrowserContext,page:Page,mismatch:'window'|
  expect(proposalWrites).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 }
+
+
+test('390px manager resolves overlapping internal vendor window before saving a separate appointment proposal',async({context,page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),offerHash='a'.repeat(64),holdHash='b'.repeat(64),zoneHash='c'.repeat(64),zone='UTC';
+ const window={startAt:'2027-01-04T09:00:00.000Z',endAt:'2027-01-04T10:00:00.000Z',localStart:'2027-01-04T09:00',localEnd:'2027-01-04T10:00',zone};
+ let saved:Record<string,unknown>|null=null,writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/vendor-offers/management')return {status:200,body:{jobs:[{id:planId,offerStatus:'acknowledged',state:'dispatched'}],vendors:[]}};
+  if(path==='/vendor-offers/management/'+planId)return {status:200,body:{id:planId,vendorId:null,instructions:'Inspect exterior latch.',history:[],canReassign:false,revision:1,declineHash:null}};
+  if(path==='/vendor-visit-handoff/'+planId)return {status:200,body:{acceptedOffer:{unitId,offerHash,hold:{holdHash},unitZone:{zone,zoneHash}}}};
+  if(path==='/vendor-visit-proposals/'+planId&&method==='GET')return {status:200,body:{source:{offerHash,holdHash,zoneHash,zone},busyWindows:[window],history:saved?[saved]:[],current:saved,priorHash:saved?.proposalHash??null}};
+  if(path.startsWith('/vendor-visit-proposals/'+planId+'/proposals/')&&method==='PUT'){
+   writes++;const fields=body as Record<string,unknown>;
+   if(fields.localStart===window.localStart)return {status:409,body:{code:'HOA_VISIT_WINDOW_OVERLAP'}};
+   saved={...fields,id:path.split('/').at(-1),zone,revision:1,internalProposalOnly:true,proposalHash:'d'.repeat(64)};return {status:201,body:saved};
+  }return {status:404};
+ });
+ await openFixture(page);await page.getByRole('combobox',{name:'Open offer routing record'}).selectOption(planId);
+ await expect(page.getByRole('heading',{name:'Other internal windows for this vendor'})).toBeVisible();
+ await page.getByLabel('Local start').fill(window.localStart);await page.getByLabel('Local end').fill(window.localEnd);
+ await page.getByRole('checkbox',{name:'Record this as an internal proposal only.'}).check();await page.getByRole('button',{name:'Record proposed window'}).click();
+ await expect(page.getByText(/This overlaps another current internal window/)).toBeVisible();
+ await page.getByLabel('Local start').fill(window.localEnd);await page.getByLabel('Local end').fill('2027-01-04T11:00');
+ await page.getByRole('button',{name:'Record proposed window'}).click();
+ await expect(page.getByText('Internal proposal version 1 saved. No visit was booked.')).toBeVisible();expect(writes).toBe(2);
+});
