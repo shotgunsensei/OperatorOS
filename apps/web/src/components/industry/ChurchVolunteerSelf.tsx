@@ -33,7 +33,25 @@ export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId
   const [message,setMessage]=useState(''),[working,setWorking]=useState(false);
   const [pair,setPair]=useState<LinkPair>({userId:'',volunteerId:''}),[review,setReview]=useState<LinkReview|null>(null);
   const busy=useRef(false);
-  function edit(next:LinkPair){setPair(next);setReview(null);setMessage('');}
+  const [email,setEmail]=useState(''),[verified,setVerified]=useState<{userId:string;volunteerId:string;membershipId:string;rosterVersion:number;name:string}|null>(null);
+  function edit(next:LinkPair){setPair(next);setReview(null);setVerified(null);setMessage('');}
+  async function lookup(){
+    const selected=roster.find(row=>row.id===pair.volunteerId&&row.tenantId===tenantId&&row.status==='active');
+    if(disabled||busy.current||!selected||!email.trim()||getActiveTenantId()!==tenantId)return;
+    busy.current=true;setWorking(true);setMessage('');setReview(null);setVerified(null);
+    setPair({volunteerId:selected.id,userId:''});
+    try{
+      const result=await request<NonNullable<typeof verified>>(tenantId,'/link-lookup',{email:email.trim(),volunteerId:selected.id,rosterVersion:selected.version});
+      if(result.volunteerId!==selected.id||result.rosterVersion!==selected.version||
+        !/^[0-9a-f-]{36}$/i.test(result.userId)||!/^[0-9a-f-]{36}$/i.test(result.membershipId)||typeof result.name!=='string'||!result.name)
+        throw Error('The exact existing account could not be verified.');
+      const exact={userId:result.userId,volunteerId:selected.id};
+      setVerified(result);setPair(exact);
+      await load(exact);
+      setMessage('Review the verified existing account and roster entry before linking. No link was created.');
+    }catch(e){setPair({volunteerId:selected.id,userId:''});setVerified(null);setReview(null);setMessage(e instanceof Error?e.message:'Could not verify the account.');}
+    finally{setEmail('');busy.current=false;setWorking(false);}
+  }
   async function load(exact:LinkPair){
     const result=exactLinkReview(exact,await request<unknown>(tenantId,'/link?'+new URLSearchParams(exact)));
     if(!result)throw new Error('This review did not match the selected pair. Check again.');
@@ -48,7 +66,13 @@ export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId
     busy.current=true;setWorking(true);setMessage('');setReview(null);
     try {
       if(action==='link'||action==='revoke'){
-        try{await request(tenantId,'/link',{action,...exact});}catch{/* Reopen exact pair even if response was lost. */}
+        try{await request(tenantId,'/link',{action,...exact,...(action==='link'&&verified&&verified.userId===exact.userId&&verified.volunteerId===exact.volunteerId?
+          {verifiedPair:{membershipId:verified.membershipId,rosterVersion:verified.rosterVersion}}:{})});}
+        catch(e){
+          if(e instanceof Failure&&e.status===409&&verified){setVerified(null);setPair({volunteerId:exact.volunteerId,userId:''});
+            throw Error(e.message);}
+          /* Reopen exact pair even if response was lost. */
+        }
       }
       const result=await load(exact);
       setMessage(result.state==='linked'?'This exact link is currently active. Assignment access also depends on active membership and roster status.':
@@ -61,16 +85,24 @@ export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId
   const exact={...pair,userId:pair.userId.trim()};
   return <details>
     <summary>Link a volunteer to an existing account</summary>
-    <p>Select the roster entry and exact existing member ID, then review the pair before linking or revoking. This does not grant full Church Ops access.</p>
+    <p>Select an active roster entry and verify the existing organization account by its exact email, or use its member ID if known. Review the pair before linking or revoking. This does not create accounts, send invitations, or grant full Church Ops access.</p>
     <form onSubmit={change}>
       <fieldset disabled={disabled||working}>
       <label>Roster entry <select name="volunteerId" required value={pair.volunteerId} onChange={e=>edit({...pair,volunteerId:e.target.value})}>
         <option value="">Choose an exact roster entry</option>
         {roster.map(row=><option key={row.id} value={row.id}>{row.title} · {String(row.data.team)} · {row.status} · {row.id.slice(0,8)}</option>)}
       </select></label>
+      <div style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+        <label>Exact existing account email <input type="email" maxLength={254} autoComplete="off" value={email} onChange={e=>{setEmail(e.target.value);setVerified(null);setReview(null);setPair(p=>({...p,userId:''}));}}/></label>
+        <button type="button" disabled={!roster.some(row=>row.id===pair.volunteerId&&row.tenantId===tenantId&&row.status==='active')||!email.trim()} onClick={()=>void lookup()}>Find exact existing account</button>
+        {verified&&<section aria-label="Verified roster account"><p>Verified account: <strong>{verified.name}</strong></p>
+          <p>Selected roster: {roster.find(row=>row.id===verified.volunteerId)?.title}</p>
+          <p>{review?.state==='available'?'Ready for explicit link review.':review?.state==='linked'?'This exact account is already linked.':review?.state==='conflict'?'Conflicting existing link. No change allowed.':'Pair unavailable.'}</p>
+        </section>}
+      </div>
       <label>Existing tenant member user ID <input name="userId" required maxLength={36} autoComplete="off" value={pair.userId} onChange={e=>edit({...pair,userId:e.target.value})}/></label>
       <button type="submit" value="check">Check exact pair</button>
-      <button type="submit" value="link" disabled={!linkActionAllowed(exact,review,'link')}>Link exact account</button>
+      <button type="submit" value="link" disabled={!linkActionAllowed(exact,review,'link')||!!verified&&!roster.some(r=>r.id===verified.volunteerId&&r.version===verified.rosterVersion&&r.status==='active')}>Link exact account</button>
       <button type="submit" value="revoke" disabled={!linkActionAllowed(exact,review,'revoke')}>Revoke exact link</button>
       </fieldset>
     </form>
