@@ -1,3 +1,4 @@
+import {historicalPayoutApprovalMatches} from './consignment-payout-approval.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {and,eq,isNull,sql} from 'drizzle-orm';
@@ -58,6 +59,7 @@ export function registerConsignmentPayoutReadback(app:FastifyInstance,hasManager
         if(Object.entries(input).some(([key,value])=>r[key]!==value))return mismatch();
         validateConsignmentPayoutRecorded(String(w.periodThrough),String(r.externalPaidOn),new Date().toISOString().slice(0,10),Number(w.totalCents),Number(r.recordedPayoutCents));
       }catch{return mismatch();}
+      if(!await historicalPayoutApprovalMatches(tx,tenantId,draft,r))return mismatch();
       const sameRef=await tx.select({id:items.id}).from(items).where(and(...lane,eq(items.itemType,'industry_v1:recorded_batch_payout'),
         sql`lower(${items.data}->>'externalPayoutRef') = lower(${r.externalPayoutRef})`)).limit(2);
       if(sameRef.length!==1||sameRef[0].id!==receipt.id)return mismatch();

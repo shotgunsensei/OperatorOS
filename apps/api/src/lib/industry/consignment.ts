@@ -1,3 +1,4 @@
+import {parsePayoutApprovalRequest,parsePayoutApprovalDecision} from './consignment-payout-approval.js';
 import {parsePosRefundAssociation,parsePosReconciliationReceipt} from './consignment-pos-reconciliation.js';
 import {parseLocationCount,parseLocationReview} from './consignment-location-count.js';
 import {parseOwnedMovement} from './consignment-owned-movement.js';
@@ -342,6 +343,8 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
     throw new Error('The external payout must match the full worksheet amount exactly.');
 }
 export const consignmentContract = {
+  payout_approval_request:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePayoutApprovalRequest},
+  payout_approval_decision:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePayoutApprovalDecision},
   pos_refund_association:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePosRefundAssociation},
   pos_reconciliation_receipt:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parsePosReconciliationReceipt},
   location_cycle_count:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseLocationCount},
