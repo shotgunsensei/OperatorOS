@@ -102,3 +102,34 @@ protected backup and independent restore. It was syntax and scope checked
 against the prior disposable PostgreSQL 16 v138 fixture, not production:
 read-only on, two synthetic users, all 19 repair counts zero, transaction
 rolled back, isolated cluster stopped. Production remains untouched.
+
+### December 28 live continuity comparison
+
+Full local Git tree comparisons (not the REST changed-file cap) between
+exact deployed #899 merge `9014fd0143bcfbab0c3e3d1bae05cd0246d75b5a`,
+corrected compatible #907 merge `21fcc2245de77e391da4adc87d4186eba7f5a70e`,
+and held #908 merge `c81b0f2bbfbb5200df9be300297c281285caa7a8`:
+
+- #899 -> #907: 80 paths (27 added, 53 modified, none deleted).
+  Exact live Church group availability and Permit native completion routes,
+  UI links and original tests are present; no .replit, existing OutCall,
+  payment or password reset source diff. This is not exhaustive functional
+  certification. #907 remains the compatible candidate pending full CI.
+- #899 -> #908: 326 paths (134 added, 185 modified, seven deleted).
+  All seven deleted paths are Church group availability and Permit native
+  completion source/test files. Exact tree searches show both original route
+  names and UI entry points absent. #908 has a newer Permit reviewed handoff
+  workflow, not a compatible replacement for original exact receipts.
+- #907 -> #908: 261 changed paths; additional omitted cross-calendar
+  Permit tests and stronger CallCommand Health privacy/desktop assertions.
+  CallCommand runtime code itself matches #907; retain stronger assertions.
+  Other source differences need review by behavior, not commit count.
+
+Hold future promotion until both live workflows, compatible exact receipts,
+associated tests and any other missing live behavior are restored without
+removing held enhancements. Two isolated repair topics own Church and Permit;
+freeze #907/#908 for their original CI evidence. Integrate a successor only
+when focused proof succeeds. Retain the exact prior live rollback and do not
+move main until the chosen candidate is qualified and the canonical integration
+is reviewed with full live-continuity mapping. This work does not authorize a
+production database apply, a second Dec. 28 publish, or an automatic merge.
