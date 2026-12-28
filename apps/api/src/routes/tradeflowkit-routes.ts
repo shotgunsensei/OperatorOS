@@ -1,3 +1,4 @@
+import {registerTradeFlowKitCloseoutRoutes} from './tradeflowkit-closeout-routes.js';
 import {registerTradeFlowKitDispatchRoutes} from './tradeflowkit-dispatch-routes.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -479,6 +480,7 @@ async function audit(executor: Executor, input: {
 
 export async function registerTradeFlowKitRoutes(app: FastifyInstance): Promise<void> {
   registerTradeFlowKitDispatchRoutes(app);
+  registerTradeFlowKitCloseoutRoutes(app);
   app.get('/v1/modules/tradeflowkit/operations', { preHandler: [...readGuards] }, async (request, reply) => {
     let query;
     try { query = pageQuery(request.query); } catch (error) { if (inputFailure(reply, error)) return; throw error; }
