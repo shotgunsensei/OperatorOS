@@ -39,3 +39,23 @@ for(const correction of [false,true])test(correction?'390px manager returns revi
  await page.getByRole('button',{name:'Refresh current visit agenda'}).click();await expect(page.locator('body')).toHaveAttribute('data-refreshed','true');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
+
+
+test('390px assigned staff submit separate actual maintenance completions atomically and read retained receipts',async({page})=>{
+ const origin='https://hoa-staff-cohort.invalid',tenant=randomUUID(),staff=randomUUID(),base='/api/modules/hoa-property-management/industry-operations/internal-maintenance';
+ const rows=[1,2].map(n=>({workId:randomUUID(),unitId:randomUUID(),unitVersion:1,workVersion:3,taskId:randomUUID(),taskVersion:2,title:'Repair '+n,unit:'Unit '+n,scheduledDate:'2027-01-02'}));
+ const bundle=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import {createRoot} from 'react-dom/client';import Work from './src/components/industry/PropertyInternalMaintenanceStaffBatch';localStorage.setItem('activeTenantId','${tenant}');createRoot(document.getElementById('root')!).render(<Work tenantId="${tenant}" disabled={false} onChanged={()=>{document.body.dataset.refreshed='true'}}/>);`},bundle:true,write:false,outfile:'hoa-staff-fixture.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))},plugins:[{name:'synthetic-auth',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:"const state={user:{id:'"+staff+"'},captureIdentity:()=>()=>true};export function useAuth(){return state}"}));}}]});
+ let writes=0,reads=0;const receipts=new Map<string,unknown>();
+ await page.route('**/*',route=>{const r=route.request(),u=new URL(r.url()),answer=(json:unknown)=>route.fulfill({json,headers:{'Cache-Control':'private, no-store'}});
+  if(u.origin!==origin)return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  expect(r.headers()['x-tenant-id']).toBe(tenant);
+  if(u.pathname===base+'/my-ready-work')return answer({tenantId:tenant,ready:rows,more:false});
+  if(u.pathname===base+'/submit-staff-batch'){writes++;const p=r.postDataJSON();expect(p.performedWorkConfirmed).toBe(true);expect(p.entries.map((e:{resolution:string})=>e.resolution)).toEqual(['Performed actual repair 1','Performed actual repair 2']);for(const e of p.entries){receipts.set(base+'/'+e.workId+'/receipt/'+e.requestId,{...e,id:randomUUID(),taskVersion:e.taskVersion+1,action:'submit',taskStatus:'submitted',nativeWorkVersion:e.workVersion+1,nativeStatus:'awaiting_acceptance'});}return route.abort('failed');}
+  if(receipts.has(u.pathname)){reads++;return answer({receipt:receipts.get(u.pathname)});}return route.abort();});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('Submit my completed internal work together',{exact:true}).click();await page.getByRole('button',{name:'Load my ready internal work'}).click();
+ await page.getByLabel(/Include completed Repair 1/).check();await page.getByLabel(/Include completed Repair 2/).check();
+ await page.getByLabel('Actual completion for Repair 1').fill('Performed actual repair 1');await page.getByLabel('Actual completion for Repair 2').fill('Performed actual repair 2');
+ const submit=page.getByRole('button',{name:'Submit selected completed work for review'});await expect(submit).toBeDisabled();await page.getByLabel('I performed each selected task and recorded its actual completion independently.').check();await submit.click();
+ await expect(page.getByText(/Submitted 2 exact performed work orders/)).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(2);await expect(page.locator('body')).toHaveAttribute('data-refreshed','true');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

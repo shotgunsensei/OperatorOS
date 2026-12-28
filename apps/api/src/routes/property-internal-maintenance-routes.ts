@@ -295,6 +295,51 @@ export function registerPropertyInternalMaintenance(app:FastifyInstance,base:str
    if(!row)throw missing();return {receipt:returnReceiptView(row,a)};
   });}catch(e){return fail(reply,e);}
  });
+ const staffEntry=source.extend({workId:id,taskId:id,taskVersion:ver,requestId:id,resolution:z.string().trim().min(8).max(1500)}).strict();
+ const staffSubmit=z.object({entries:z.array(staffEntry).min(2).max(10),performedWorkConfirmed:z.literal(true)}).strict();
+ app.get(base+'/my-ready-work',opts,async(request,reply)=>{
+  try{z.object({}).strict().parse(request.query);return await db.transaction(async tx=>{
+   const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
+   const candidates=await tx.select().from(items).where(and(...scope(a.tenantId,taskKind),eq(items.status,'acknowledged'),sql`${items.data}->>'ownerUserId'=${a.userId}`,sql`${items.data}->>'ownerMembershipId'=${a.membershipId}`)).orderBy(desc(items.updatedAt)).limit(51);
+   const ready=[];
+   for(const task of candidates.slice(0,50)){
+    const d=taskData.parse(task.data);
+    try{const actual=await readSource(tx,a.tenantId,d.workId,d),v=taskView(task,a,d,actual);
+     if(v.canSubmit)ready.push({workId:d.workId,unitId:d.unitId,unitVersion:d.unitVersion,workVersion:d.workVersion,taskId:task.id,taskVersion:task.version,title:actual.work.title,unit:String(actual.unit.data.unitCode),scheduledDate:String(actual.work.data.scheduledDate)});
+    }catch(e){if(!(e instanceof Refusal))throw e;}
+   }
+   return {tenantId:a.tenantId,ready,more:candidates.length>50};
+  });}catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/submit-staff-batch',{...opts,bodyLimit:32768},async(request,reply)=>{
+  try{const p=staffSubmit.parse(request.body),entries=[...p.entries].sort((a,b)=>a.workId.localeCompare(b.workId));
+   if(new Set(entries.map(e=>e.workId)).size!==entries.length||new Set(entries.map(e=>e.requestId)).size!==entries.length)throw stale();
+   const result=await db.transaction(async tx=>{
+    const a=await actorOf(tx,request,canManage);await lock(tx,a.tenantId);
+    const prepared=[];
+    for(const e of entries){
+     const actual=await readSource(tx,a.tenantId,e.workId,e),task=await activeTask(tx,a.tenantId,e.workId);
+     if(!task||task.id!==e.taskId||task.version!==e.taskVersion)throw stale();
+     const d=taskData.parse(task.data),v=taskView(task,a,e,actual);
+     if(!v.canSubmit||d.ownerUserId!==a.userId||d.ownerMembershipId!==a.membershipId)throw stale();
+     if((await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,eventKind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${e.requestId}`)).limit(1)).length)throw stale();
+     prepared.push({e,actual,task,d});
+    }
+    const receipts=[];
+    for(const {e,actual,task,d} of prepared){
+     const native=await nativeUpdate(tx,a,actual.work,'awaiting_acceptance',{resolution:e.resolution});
+     const [saved]=await tx.update(items).set({status:'submitted',data:{...d,unitVersion:e.unitVersion,workVersion:native.version},version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,e.workId),eq(items.id,task.id),eq(items.version,task.version))).returning();
+     if(!saved)throw stale();
+     const one={action:'submit' as const,unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.workVersion,taskId:e.taskId,taskVersion:e.taskVersion,requestId:e.requestId,confirmed:true as const,resolution:e.resolution};
+     const receipt=receiptData.parse({workId:e.workId,unitId:e.unitId,unitVersion:e.unitVersion,workVersion:e.workVersion,requestId:e.requestId,taskId:saved.id,taskVersion:saved.version,
+      actorMembershipId:a.membershipId,action:'submit',taskStatus:'submitted',nativeWorkVersion:native.version,nativeStatus:native.status,commandDigest:digest(one),recordedAt:new Date().toISOString()});
+     const [event]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:eventKind,title:'Internal maintenance action receipt',status:'recorded',data:receipt,createdByUserId:a.userId}).returning();
+     receipts.push(projection(event,a).receipt);
+    }
+    return {receipts};
+   });return reply.code(201).send(result);
+  }catch(e){return fail(reply,e);}
+ });
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
   try{const {email}=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase())}).strict().parse(request.body);
    return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();return participant(tx,a.tenantId,{email});});
