@@ -9,7 +9,8 @@ const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const ids=(raw:unknown):string[]|null=>{try{const v=JSON.parse(String(raw));return Array.isArray(v)&&v.length>=2&&v.length<=8&&v.every(id=>typeof id==='string'&&idPattern.test(id))&&new Set(v).size===v.length?v:null;}catch{return null;}};
 const day=(value:unknown)=>typeof value==='string'&&/^20\d\d-\d\d-\d\d$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
 type Line={stockId:string;expectedVersion:number;oldCents:number;newCents:number};
-type Basis={batch:IndustryRecord;planIds:string[];lines:Line[]};
+type Policy={reference:string;version:number;percent:number;minimumCents:number};
+type Basis={batch:IndustryRecord;planIds:string[];lines:Line[];policy?:Policy};
 type Draft={batchId:string;expectedBatchVersion:number;requestId:string;effectiveOn:string;reference:string;expectedLines:string;expectedPlanIds:string;reviewed:true};
 const parse=(batch:IndustryRecord):Basis|null=>{
   const planIds=ids(batch.data.planIds);
@@ -18,7 +19,16 @@ const parse=(batch:IndustryRecord):Basis|null=>{
     const lines=JSON.parse(String(batch.data.lines)) as Line[];
     if(!Array.isArray(lines)||lines.length!==planIds.length||new Set(lines.map(l=>l.stockId)).size!==lines.length||
       !lines.every(l=>l&&Object.keys(l).length===4&&idPattern.test(l.stockId)&&[l.expectedVersion,l.oldCents,l.newCents].every(n=>Number.isSafeInteger(n)&&n>0)&&l.newCents<l.oldCents))return null;
-    return {batch,planIds,lines};
+    let policy:Policy|undefined;
+    if(Object.hasOwn(batch.data,'policy')){
+      const p=JSON.parse(String(batch.data.policy)) as Policy;
+      if(!p||Object.keys(p).length!==4||typeof p.reference!=='string'||!/^[A-Z0-9][A-Z0-9_.:-]{2,63}$/.test(p.reference)||
+        !Number.isSafeInteger(p.version)||p.version<1||p.version!==batch.data.policyVersion||p.reference!==batch.data.policyReference||
+        !Number.isSafeInteger(p.percent)||p.percent<1||p.percent>99||!Number.isSafeInteger(p.minimumCents)||p.minimumCents<1||
+        !lines.every(l=>l.newCents===Math.floor((l.oldCents*(100-p.percent)+50)/100)&&l.newCents>=p.minimumCents))return null;
+      policy=p;
+    }
+    return {batch,planIds,lines,policy};
   }catch{return null;}
 };
 const child=(records:IndustryRecord[],b:Basis,i:number)=>records.find(r=>r.id===b.planIds[i]&&r.tenantId===b.batch.tenantId&&r.kind==='markdown_plan');
@@ -90,6 +100,7 @@ export function ConsignmentDueMarkdownBatch({ops,canEdit,onResult}:{ops:ReturnTy
       const lines=currentLines(ops.records,b),eligible=!!lines&&String(batch.data.effectiveOn)<=today&&receipts.length===0;
       return <article key={batch.id} style={panel}>
         <h4>{String(batch.data.reference)} · {b.lines.length} items</h4><p>Effective {String(batch.data.effectiveOn)} UTC</p>
+        {b.policy&&<p>Policy {b.policy.reference} revision {b.policy.version}: {b.policy.percent}% discount, minimum {money(b.policy.minimumCents)}.</p>}
         {complete?<p>Exact applied batch receipt {receipts[0].id} · {String(receipts[0].data.appliedOn)} UTC; original item history preserved.</p>:
           receipts.length?<p>Saved batch evidence is incomplete. Reopen the original individual application history before relying on it.</p>:
           !eligible?<p>{lines?'Not due yet.':'One or more original plans are unavailable or no longer exact. Review individual history.'}</p>:

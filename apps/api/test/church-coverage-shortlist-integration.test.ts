@@ -66,6 +66,18 @@ test('Exact shortlisted Church role checks overnight certification and blackout,
     const plan={...basis,candidates:[selected(a),selected(b),selected(c)]};
     const call=(step:string,payload:Record<string,unknown>,user=owner)=>
       app.inject({method:'POST',url:base+'/coverage-shortlist/'+step,headers:headers(user),payload});
+    check(await call('suggest',basis,outsider),404);
+    check(await call('suggest',basis,staff),404);
+    check(await call('suggest',{...basis,serviceVersion:2}),409);
+    const noQualification=check(await post('coverage','Ordinary desk',{serviceId,assignment:'',handoff:'',volunteerId:''}),201);
+    check(await call('suggest',{...basis,coverageId:noQualification.id,coverageVersion:noQualification.version}),409);
+    const suggestionResponse=await call('suggest',basis);
+    assert.equal(suggestionResponse.headers['cache-control'],'no-store');
+    assert.doesNotMatch(suggestionResponse.body,/PRIVATE-NOT-IN-REVIEW|QF-|Blocked overnight|Missing proof/);
+    const suggested=check(suggestionResponse,200);
+    assert.deepEqual(suggested.candidates.map((candidate:any)=>candidate.candidateId),[b.id]);
+    assert.equal(suggested.candidates[0].eligible,true);assert.equal(suggested.checked,2);assert.equal(suggested.remaining,0);
+    assert.equal(check(await list(),200).records.find((row:{id:string})=>row.id===slot.id).status,'open');
     check(await call('review',plan,outsider),404);
     check(await call('review',plan,staff),404);
     check(await call('review',{...plan,candidates:[selected(b),selected(b)]}),400);
@@ -78,14 +90,16 @@ test('Exact shortlisted Church role checks overnight certification and blackout,
     assert.deepEqual(candidates.map(({candidateId,candidateVersion}:{candidateId:string;candidateVersion:number})=>({candidateId,candidateVersion})),plan.candidates);
     assert.equal(candidates[1].name,b.title);
     assert.equal(check(await list(),200).records.find((row:{id:string})=>row.id===slot.id).status,'open');
-    const command={...basis,...selected(b),digest:candidates[1].digest,verifiedAdult:true,confirmed:true};
+    const command={...basis,...selected(b),digest:suggested.candidates[0].digest,verifiedAdult:true,confirmed:true};
     check(await call('assign',command,staff),404);
     check(await call('assign',{...command,verifiedAdult:false}),400);
     check(await call('assign',{...command,...selected(c)}),409);
     const appeared=check(await hold(b),201);
     check(await call('assign',command),409);
+    assert.deepEqual(check(await call('suggest',basis),200).candidates,[]);
     assert.equal(check(await list(),200).records.find((row:{id:string})=>row.id===slot.id).status,'open');
     check(await patch(appeared,'withdrawn'),200);
+    assert.deepEqual(check(await call('suggest',basis),200).candidates.map((candidate:any)=>candidate.candidateId),[b.id]);
     const replies=await Promise.all([call('assign',command),call('assign',command)]);
     const first=check(replies[0],200);
     assert.deepEqual(check(replies[1],200),first);

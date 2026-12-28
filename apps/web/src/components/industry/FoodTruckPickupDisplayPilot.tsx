@@ -3,6 +3,7 @@
 import { useCallback,useEffect,useRef,useState,type FormEvent } from 'react';
 import { foodRegisterApi as api,getActiveTenantId } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
+import FoodTruckPickupStaffQueue from './FoodTruckPickupStaffQueue';
 import {pickupCode,pickupCodePattern as codePattern,confirmsPickupDisposition,readPickupDispositionMarker,
   retainPickupDispositionMarker,clearPickupDispositionMarker,verifyPickupDisposition,type PickupDispositionMarker} from './food-pickup-handoff';
 
@@ -215,6 +216,7 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   const [storageBlocked,setStorageBlocked]=useState(true);
   const [retryAllowed,setRetryAllowed]=useState(false);
   const [handoffCode,setHandoffCode]=useState('');
+  const [queueRevision,setQueueRevision]=useState(0);
   const [disposition,setDisposition]=useState<Terminal>('collected');
   const [offline,setOffline]=useState(false);
   const handoffField=useRef<HTMLInputElement>(null);
@@ -304,6 +306,7 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
       if(!current(signal))return;
       if(!result||typeof result.code!=='string'||!codePattern.test(result.code))throw new Error('Unexpected pickup code');
       setNotice('Give the customer this pickup code: '+result.code+'. It appears only when every prep lane is ready.');
+      setQueueRevision(n=>n+1);
     });
   }
   function end(event:FormEvent<HTMLFormElement>){
@@ -345,6 +348,7 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   function confirm(saved:PickupDispositionMarker){
     clearPickupDispositionMarker(saved);setPending(null);setRetryAllowed(false);setHandoffCode('');setDisposition('collected');
     setNotice('Pickup '+saved.code+' '+saved.command.action+'. Original disposition verified.');
+    setQueueRevision(n=>n+1);
   }
   function checkSaved(){
     const saved=pending;if(!saved||originalStation)return;
@@ -373,6 +377,8 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
         disabled={busy||!!pending||offline||storageBlocked} autoComplete="off"/></label>
       <button style={button} disabled={busy||!!pending||offline||storageBlocked}>Add paid pickup</button>
     </form>
+    <FoodTruckPickupStaffQueue tenant={tenant} station={station} revision={queueRevision} canUse={!pending&&!busy&&!offline&&!storageBlocked}
+      onChoose={(code,action)=>{if(lock.current||pending||storageBlocked||!current())return;setHandoffCode(code);setDisposition(action);handoffField.current?.focus();}}/>
     <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station} canUseReadyCode={!pending&&!busy&&!offline&&!storageBlocked}
       onUseReadyCode={code=>{if(lock.current||pending||!navigator.onLine)return;setHandoffCode(code);setDisposition('collected');handoffField.current?.focus();}}/>
     <form aria-label="Remove pickup code" onSubmit={end} style={{display:'grid',gap:6}}>

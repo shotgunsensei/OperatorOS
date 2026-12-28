@@ -35,7 +35,8 @@ export function parseConsignmentMarkdownPlan(raw:unknown):Data {
     effectiveOn:row.effectiveOn,reference,reason};
 }
 export function parseConsignmentMarkdownBatch(raw:unknown):Data {
-  const row=required(raw,['effectiveOn','reference','reason','reviewed','lines']);
+  const policyPresent=!!raw&&typeof raw==='object'&&Object.hasOwn(raw,'policy');
+  const row=required(raw,['effectiveOn','reference','reason','reviewed','lines',...(policyPresent?['policy']:[])]);
   const invalid=()=>new Error('CONSIGNMENT_MARKDOWN_INVALID');
   if(typeof row.reference!=='string'||typeof row.lines!=='string'||row.lines.length>2000)throw invalid();
   const reference=row.reference.trim().toUpperCase();
@@ -53,9 +54,28 @@ export function parseConsignmentMarkdownBatch(raw:unknown):Data {
     seen.add(stockId);
     return {stockId,expectedVersion,oldCents,newCents};
   });
-  return {effectiveOn:String(row.effectiveOn),reference,reason:String(row.reason).trim(),lines:JSON.stringify(lines)};
+  const policy=policyPresent?parseMarkdownPolicy(row.policy,lines):null;
+  const policyIdentity=policy?JSON.parse(policy) as {reference:string;version:number}:null;
+  return {effectiveOn:String(row.effectiveOn),reference,reason:String(row.reason).trim(),lines:JSON.stringify(lines),...(policy&&policyIdentity?{policy,policyReference:policyIdentity.reference,policyVersion:policyIdentity.version}: {})};
 }
 type MarkdownBatchLine=Pick<Data,'stockId'|'expectedVersion'|'oldCents'|'newCents'>;
+/** Manager-entered policy revision; exact selected prices must satisfy the same integer-cent rule. */
+function parseMarkdownPolicy(raw:unknown,lines:MarkdownBatchLine[]){
+  const invalid=()=>new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  if(typeof raw!=='string'||raw.length>400)throw invalid();
+  let parsed:unknown;try{parsed=JSON.parse(raw);}catch{throw invalid();}
+  const policy=required(parsed,['reference','version','percent','minimumCents']);
+  if(typeof policy.reference!=='string'||!/^[A-Z0-9][A-Z0-9_.:-]{2,63}$/.test(policy.reference)||
+    !count(policy.version,2147483647)||!count(policy.percent,99)||!count(policy.minimumCents,99_999_999))throw invalid();
+  const normalized=JSON.stringify({reference:policy.reference,version:policy.version,percent:policy.percent,minimumCents:policy.minimumCents});
+  const percent=policy.percent,minimum=policy.minimumCents;
+  if(normalized!==raw||!lines.every(line=>{
+    const old=Number(line.oldCents),proposed=Math.floor((old*(100-percent)+50)/100);
+    return proposed>=minimum&&proposed<old&&line.newCents===proposed;
+  }))throw invalid();
+  return normalized;
+}
+
 
 /** The caller holds the same tenant/module lock as stock holds, sale and individual markdowns. */
 export async function scheduleConsignmentMarkdownBatch(tx:Tx,scope:Scope,data:Data,badState:Failure){
@@ -78,6 +98,12 @@ export async function scheduleConsignmentMarkdownBatch(tx:Tx,scope:Scope,data:Da
       return match?.createdByUserId===scope.actorId&&Object.entries(command(lines[index],index)).every(([key,value])=>match.data[key]===value);
     }))throw badState('The original plans no longer match the batch receipt.');
     return {record:prior,replay:true};
+  }
+  if(typeof data.policy==='string'){
+    const [conflicting]=await tx.select({id:items.id}).from(items).where(and(...laneFilters,eq(items.itemType,batchType),
+      sql`${items.data}->>'policyReference'=${data.policyReference}`,sql`${items.data}->>'policyVersion'=${String(data.policyVersion)}`,
+      sql`${items.data}->>'policy' IS DISTINCT FROM ${data.policy}`)).limit(1);
+    if(conflicting)throw badState('This shop policy revision already has different parameters. Choose a new revision. No plans were saved.');
   }
   const planIds:string[]=[];
   for(const [index,line] of lines.entries()){
@@ -227,6 +253,10 @@ export async function applyConsignmentMarkdownBatch(tx:Tx,s:Scope,data:Data,badS
     throw badState('The original scheduled batch does not match the reviewed plan. No batch prices were changed.');
   const lines=JSON.parse(String(data.expectedLines)) as MarkdownBatchLine[];
   const planIds=JSON.parse(String(data.expectedPlanIds)) as string[];
+  if(Object.hasOwn(batch.data,'policy')){try{
+    const policy=JSON.parse(parseMarkdownPolicy(batch.data.policy,lines)) as {reference:string;version:number};
+    if(policy.reference!==batch.data.policyReference||policy.version!==batch.data.policyVersion)throw new Error('Policy identity mismatch');
+  }catch{throw badState('The retained markdown policy does not match its exact reviewed prices. No batch prices were changed.');}}
   const plans=await tx.select().from(items).where(and(...filters,eq(items.itemType,planType),inArray(items.id,planIds)));
   if(plans.length!==planIds.length||!planIds.every((id,i)=>{
     const plan=plans.find(p=>p.id===id),line=lines[i];

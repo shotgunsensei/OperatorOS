@@ -275,6 +275,27 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     const late=expectStatus(await call(owner,'GET',cost),200);
     assert.equal(late.exposureCents,92150);
     assert.equal(late.commitments.find((r:{id:string})=>r.id===spare.id).release.id,releaseReceipt.id);
+    const freshBids=expectStatus(await call(owner,'GET',bidPath),200);
+    const written={action:'commit_reviewed_bid',requestId:randomUUID(),reviewId:bidList.reviews[0].id,quoteReference:'QUOTE-11',
+      sourceSha256:freshBids.commitmentSource.sha256,sourceReference:'WRITTEN-QUOTE-COMMIT-1',occurredOn:today,reason:'Checked exact written scope and approval.',confirmWritten:true};
+    expectStatus(await call(owner,'POST',cost,{...written,sourceSha256:bidList.commitmentSource.sha256}),409);
+    expectStatus(await call(staff,'POST',cost,written),404);
+    expectStatus(await call(owner,'POST',foreign,written),404);
+    expectStatus(await call(owner,'POST',cost,{...written,quoteReference:'NO-QUOTE'}),409);
+    const committedRace=await Promise.all([call(owner,'POST',cost,written),call(owner,'POST',cost,written)]);
+    assert.deepEqual(committedRace.map(r=>r.statusCode).sort(),[200,201],committedRace.map(r=>r.body).join(' / '));
+    const bidCommit=committedRace[0].json().record;assert.deepEqual(committedRace[1].json().record,bidCommit);
+    assert.equal(bidCommit.data.amountCents,30025);assert.equal(bidCommit.data.description,'Panel installation');
+    assert.equal(bidCommit.data.bidQuoteReference,'QUOTE-11');
+    const historical=JSON.parse(bidCommit.data.bidComparison);
+    assert.equal(historical.exposureBeforeCents,92150);assert.equal(historical.exposureAfterCents,122175);assert.equal(historical.budgetLeftAfterCents,-10130);
+    const afterBid=expectStatus(await call(owner,'GET',bidPath),200);
+    assert.equal(afterBid.reviews[0].commitmentId,bidCommit.id);assert.equal(afterBid.reviews[0].canCommit,false);
+    expectStatus(await call(owner,'POST',cost,{...written,requestId:randomUUID(),sourceReference:'DUPLICATE-REVIEW',sourceSha256:afterBid.commitmentSource.sha256}),409);
+    assert.equal(expectStatus(await call(owner,'GET',cost),200).exposureCents,122175);
+    const bidActual=expectStatus(await call(owner,'POST',cost,{...incurred,requestId:randomUUID(),commitmentId:bidCommit.id,amountCents:1000,sourceReference:'ACTUAL-BID-1'}),201).record;
+    assert.equal(bidActual.data.commitmentId,bidCommit.id);
+    assert.equal(expectStatus(await call(owner,'GET',cost+'/cost-to-complete'),200).source.commitments.find((r:{id:string})=>r.id===bidCommit.id).minimumRemainingCents,29025);
     const records=expectStatus(await call(owner,'GET','/industry-operations'),200).records as Array<{id:string;status:string;version:number}>;
     assert.equal(records.find(x=>x.id===estimate.id)?.version,estimate.version);
     assert.equal(records.find(x=>x.id===estimate.id)?.status,'accepted');

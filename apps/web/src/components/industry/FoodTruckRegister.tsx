@@ -12,6 +12,7 @@ import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand
   type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterReviewedStop, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup, type FoodReceiptHistoryQuery, type FoodReceiptHistorySummary, type FoodHeldCorrectionInput, type FoodHeldCorrectionRecorded, type FoodHeldCorrectionCancelled } from '@/lib/auth';
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
+import {verifyOriginalReceipt} from '@/lib/food-receipt-print';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
 import CashDenominationCounter from './CashDenominationCounter';
 import FoodTruckReceiptCost from './FoodTruckReceiptCost';
@@ -240,6 +241,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       if(lookupEpoch.current!==epoch||getActiveTenantId()!==tenant)return;
       if(receipt.drawerId!==drawer||receipt.stationId!==station||!receipt.id.toLowerCase().endsWith(value))
         throw new Error('Could not verify one original receipt for this closed drawer.');
+      verifyOriginalReceipt(receipt);
       setClosedReceipt(true);setFound({receipt,cashRefund:null});
     });
   }
@@ -249,10 +251,12 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
     setFound(null);setClosedReceipt(false);setRefundRead('current');
     void run(async()=>{
       const result=await api.stationReceipt(tenant,station,'receiptId',entry.id);
-      if(lookupEpoch.current!==epoch)return;
-      if(result.receipt.id!==entry.id||result.receipt.drawerId!==drawer||result.receipt.orderId!==entry.orderId||
-        result.receipt.totalCents!==entry.totalCents||result.receipt.issuedAt!==entry.issuedAt)
-        throw new Error('The original receipt does not match this result. Run the search again.');
+      if(lookupEpoch.current!==epoch||getActiveTenantId()!==tenant)return;
+      const receipt=result.receipt;
+      if(!receipt||receipt.id!==entry.id||receipt.stationId!==station||receipt.drawerId!==drawer||receipt.orderId!==entry.orderId||
+        receipt.totalCents!==entry.totalCents||receipt.issuedAt!==entry.issuedAt)
+        throw new Error(drawerClosed?'The receipt does not match this closed drawer. Reload its receipt list.':'The original receipt does not match this result. Run the search again.');
+      verifyOriginalReceipt(receipt);
       setClosedReceipt(drawerClosed);setFound(result);
     });
   }
@@ -262,8 +266,11 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
     const epoch=++lookupEpoch.current;
     setRefundRead('refreshing');
     void api.stationReceipt(tenant,station,'receiptId',receiptId).then(result=>{
-      if(lookupEpoch.current!==epoch)return;
-      if(result.receipt.id!==receiptId||result.receipt.drawerId!==selected.drawerId)throw new Error('Receipt changed');
+      if(lookupEpoch.current!==epoch||getActiveTenantId()!==tenant)return;
+      const receipt=result.receipt;
+      if(!receipt||receipt.id!==receiptId||receipt.stationId!==station||receipt.drawerId!==selected.drawerId||
+        receipt.orderId!==selected.orderId||receipt.totalCents!==selected.totalCents||receipt.issuedAt!==selected.issuedAt)throw new Error('Receipt changed');
+      verifyOriginalReceipt(receipt);
       setFound(previous=>previous?.receipt.id===receiptId?{...previous,cashRefund:result.cashRefund}:previous);
       setRefundRead('current');
     }).catch(()=>{
@@ -285,6 +292,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       const receipt=result.receipt;
       if(!receipt||receipt.stationId!==station||(kind==='orderId'?receipt.orderId:receipt.id)!==ref)
         throw new Error('The receipt does not match this station or reference.');
+      verifyOriginalReceipt(receipt);
       setFound(result);
     });
   };
@@ -326,7 +334,8 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         {original.quote.lines.map((line,i)=><div key={i}><strong>{line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''}</strong> {usd(line.lineCents)}
           {line.modifiers?.map((m,j)=><p key={j}>{m.name} {usd(m.cents)}</p>)}</div>)}
         {(original.quote.discountCents??0)>0&&<p>Approved discount or comp: {usd(original.quote.discountCents??0)}</p>}
-        <p>Tax {usd(original.quote.taxCents)} · Tip {usd(original.quote.tipCents)} · Original total {usd(original.totalCents)}</p>
+        <p>Tax {usd(original.quote.taxCents)}; Tip {usd(original.quote.tipCents)}</p>
+        <p>Original total {usd(original.totalCents)}</p>
         {original.tenders.map((t,i)=><p key={i}>Cash {usd(t.receivedCents)} · Applied {usd(t.appliedCents)} · Change {usd(t.changeCents)}</p>)}
         {closedReceipt&&<p>Read-only original from this closed shift. No cash or receipt records are changed.</p>}
         <div aria-label="Cash refund status at lookup" role="status">

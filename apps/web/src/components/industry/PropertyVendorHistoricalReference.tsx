@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyVendorFundAllocation from './PropertyVendorFundAllocation';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/vendor-historical-refs';
@@ -146,6 +147,7 @@ function Desk({tenantId}:{tenantId:string}){
         <label><input name="independent" type="checkbox" required disabled={locked}/> I separately reviewed the exact historical reference. No bank status is confirmed.</label>
         <button style={buttonStyles.primary} disabled={locked}>Verify historical evidence</button>
       </form>}
+      {selected.verifiedAt&&selected.verificationHash&&<PropertyVendorFundAllocation key={selected.id+':'+selected.verificationHash} tenantId={tenantId} source={selected} disabled={locked}/>}
       <button style={buttonStyles.secondary} type="button" disabled={locked} onClick={()=>choose(selected.id)}>Reload historical reference</button>
     </section>}
   </section>;

@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {z} from 'zod';
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
@@ -13,6 +15,22 @@ const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const publicView=(row:Poll)=>({id:row.poll_id,question:row.question,choices:row.choices,openedAt:row.opened_at,closedAt:row.closed_at,
   status:row.closed_at?'closed':'open',result:row.closed_at?row.result:null});
+export const pollInput=z.object({question:z.string().trim().min(8).max(300),
+  choices:z.array(z.object({id:z.string().uuid().transform(id=>id.toLowerCase()),label:z.string().trim().min(2).max(80)}).strict()).min(2).max(5),
+  officerIds:z.array(z.string().uuid().transform(id=>id.toLowerCase())).min(5).max(50)}).strict();
+type PollInput=z.infer<typeof pollInput>;
+const uniquePoll=(p:PollInput)=>new Set(p.choices.map(c=>c.id)).size===p.choices.length&&
+  new Set(p.choices.map(c=>c.label.toLowerCase())).size===p.choices.length&&new Set(p.officerIds).size===p.officerIds.length;
+const draftKind='private_hoa_reviewed_advisory_draft_v1';
+const storedDraft=pollInput.extend({reviewerId:z.string().uuid(),approvedDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable()}).strict().refine(uniquePoll);
+type DraftData=z.infer<typeof storedDraft>;
+type DraftRow={id:string;created_by_user_id:string;version:number;status:'draft'|'reviewed'|'frozen';data:DraftData};
+const draftDigest=(row:DraftRow)=>createHash('sha256').update(JSON.stringify([draftKind,row.id,row.created_by_user_id,row.data.question,
+  row.data.choices.map(c=>[c.id,c.label]),[...row.data.officerIds].sort(),row.data.reviewerId])).digest('hex');
+const draftView=(row:DraftRow,actor:PropertyActor)=>({id:row.id,version:row.version,status:row.status,question:row.data.question,
+  choices:row.data.choices,officerIds:row.data.officerIds,reviewerId:row.data.reviewerId,digest:draftDigest(row),
+  canEdit:row.created_by_user_id===actor.userId&&row.status!=='frozen',canReview:row.data.reviewerId===actor.userId&&row.status==='draft',
+  canFreeze:row.created_by_user_id===actor.userId&&row.status==='reviewed'});
 const MIN_VOTES=5;
 const MIN_NONEMPTY_CHOICE=2;
 
@@ -119,27 +137,7 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
     `,[tenant,id,user]);
     return found.rows[0]??null;
   }
-  return{
-    access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
-    overview(actor:PropertyActor){
-      return managed(actor,async db=>{
-        const polls=await db.query<Poll>(`
-          SELECT ${fields} FROM hoa_advisory_polls p WHERE p.tenant_id=$1
-            AND (p.author_id=$2 OR EXISTS(SELECT 1 FROM hoa_advisory_eligibility e
-              WHERE e.tenant_id=p.tenant_id AND e.poll_id=p.poll_id AND e.account_id=$2))
-          ORDER BY opened_at DESC,poll_id LIMIT 100
-        `,[actor.tenantId,actor.userId]);
-        const candidates=await db.query<{id:string;name:string}>(`
-          SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
-          WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active'
-            AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
-          ORDER BY u.name,u.id LIMIT 100
-        `,[actor.tenantId]);
-        return {polls:polls.rows.map(publicView),officers:candidates.rows};
-      });
-    },
-    create(actor:PropertyActor,id:string,input:{question:string;choices:Choice[];officerIds:string[]}){
-      return managed(actor,async db=>{
+  async function createOn(db:PoolClient,actor:PropertyActor,id:string,input:PollInput){
         const ids=[...input.officerIds].sort();
         if(ids.length<MIN_VOTES||ids.length>50||new Set(ids).size!==ids.length)throw conflict();
         const exact=async(existing:Poll)=>{
@@ -168,6 +166,112 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
           SELECT $1,$2,which.id,which.id FROM unnest($3::varchar[]) which(id)
         `,[actor.tenantId,id,ids]);
         return {created:true,poll:publicView(newPoll.rows[0])};
+  }
+  async function draft(db:Query,tenant:string,id:string,write=false){
+    const rows=await db.query<Omit<DraftRow,'data'>&{data:unknown}>(`SELECT id,created_by_user_id,version,status,data FROM module_workflow_items
+      WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4 AND deleted_at IS NULL ${write?'FOR UPDATE':'FOR SHARE'}`,
+      [tenant,id,propertyModuleSlug,draftKind]);
+    if(!rows.rows[0])return null;
+    const row=rows.rows[0],parsed=storedDraft.safeParse(row.data);
+    if(!parsed.success||!['draft','reviewed','frozen'].includes(row.status)||!row.created_by_user_id||
+      (row.status==='draft'?parsed.data.approvedDigest!==null:parsed.data.approvedDigest===null))throw conflict();
+    return {...row,data:parsed.data};
+  }
+  async function lockDraft(db:Query,tenant:string,id:string){
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[draftKind+':'+tenant+':'+id]);
+  }
+  return{
+    access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
+    overview(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const polls=await db.query<Poll>(`
+          SELECT ${fields} FROM hoa_advisory_polls p WHERE p.tenant_id=$1
+            AND (p.author_id=$2 OR EXISTS(SELECT 1 FROM hoa_advisory_eligibility e
+              WHERE e.tenant_id=p.tenant_id AND e.poll_id=p.poll_id AND e.account_id=$2))
+          ORDER BY opened_at DESC,poll_id LIMIT 100
+        `,[actor.tenantId,actor.userId]);
+        const candidates=await db.query<{id:string;name:string}>(`
+          SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
+          WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active'
+            AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
+          ORDER BY u.name,u.id LIMIT 100
+        `,[actor.tenantId]);
+        return {polls:polls.rows.map(publicView),officers:candidates.rows};
+      });
+    },
+    create(actor:PropertyActor,id:string,input:PollInput){
+      return managed(actor,async db=>{
+        await lockDraft(db,actor.tenantId,id);
+        if(await draft(db,actor.tenantId,id))throw conflict();
+        return createOn(db,actor,id,input);
+      });
+    },
+    drafts(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const rows=await db.query<{id:string}>(`SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2
+          AND item_type=$3 AND deleted_at IS NULL AND (created_by_user_id=$4 OR data->>'reviewerId'=$4) ORDER BY updated_at DESC,id LIMIT 100`,
+          [actor.tenantId,propertyModuleSlug,draftKind,actor.userId]);
+        const drafts=[];
+        for(const id of rows.rows){const row=await draft(db,actor.tenantId,id.id);if(row)drafts.push(draftView(row,actor));}
+        return {drafts};
+      });
+    },
+    saveDraft(actor:PropertyActor,id:string,version:number,input:PollInput&{reviewerId:string}){
+      return managed(actor,async db=>{
+        if(!uniquePoll(input)||input.reviewerId===actor.userId)throw conflict();
+        await lockDraft(db,actor.tenantId,id);
+        if(await poll(db,actor.tenantId,id,'plain'))throw conflict();
+        const prior=await draft(db,actor.tenantId,id,true);
+        if(prior&&prior.created_by_user_id!==actor.userId)throw missing();
+        const nextData:DraftData={question:input.question,choices:input.choices,officerIds:[...input.officerIds].sort(),reviewerId:input.reviewerId,approvedDigest:null};
+        const nextDigest=draftDigest({id,created_by_user_id:actor.userId,version,status:'draft',data:nextData});
+        if(prior?.status==='draft'&&prior.version===version+1&&draftDigest(prior)===nextDigest)return draftView(prior,actor);
+        if((prior?.version??0)!==version||prior?.status==='frozen')throw conflict();
+        if(!await selected(db,actor.tenantId,[...new Set([...input.officerIds,input.reviewerId])].sort()))throw conflict();
+        if(prior){
+          await db.query(`UPDATE module_workflow_items SET data=$3::jsonb,status='draft',version=version+1,updated_at=now()
+            WHERE tenant_id=$1 AND id=$2`,[actor.tenantId,id,JSON.stringify(nextData)]);
+        }else{
+          const inserted=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+            VALUES($1,$2,$3,$4,$5,'Private advisory review draft','draft',$6::jsonb) ON CONFLICT(id) DO NOTHING RETURNING id`,
+            [id,actor.tenantId,actor.userId,propertyModuleSlug,draftKind,JSON.stringify(nextData)]);
+          if(inserted.rowCount!==1)throw conflict();
+        }
+        const saved=await draft(db,actor.tenantId,id);if(!saved)throw conflict();return draftView(saved,actor);
+      });
+    },
+    reviewDraft(actor:PropertyActor,id:string,version:number,digest:string){
+      return managed(actor,async db=>{
+        await lockDraft(db,actor.tenantId,id);
+        const row=await draft(db,actor.tenantId,id,true);
+        if(!row||row.data.reviewerId!==actor.userId||row.created_by_user_id===actor.userId)throw missing();
+        if(draftDigest(row)!==digest||!await selected(db,actor.tenantId,[...new Set([...row.data.officerIds,row.created_by_user_id,actor.userId])].sort()))throw conflict();
+        if(row.status==='reviewed'&&row.version===version+1&&row.data.approvedDigest===digest)return draftView(row,actor);
+        if(row.status!=='draft'||row.version!==version)throw conflict();
+        await db.query(`UPDATE module_workflow_items SET data=$3::jsonb,status='reviewed',version=version+1,updated_at=now()
+          WHERE tenant_id=$1 AND id=$2`,[actor.tenantId,id,JSON.stringify({...row.data,approvedDigest:digest})]);
+        const saved=await draft(db,actor.tenantId,id);if(!saved)throw conflict();return draftView(saved,actor);
+      });
+    },
+    freezeDraft(actor:PropertyActor,id:string,version:number,digest:string){
+      return managed(actor,async db=>{
+        await lockDraft(db,actor.tenantId,id);
+        const row=await draft(db,actor.tenantId,id,true);
+        if(!row||row.created_by_user_id!==actor.userId)throw missing();
+        if(draftDigest(row)!==digest||row.data.approvedDigest!==digest)throw conflict();
+        if(row.status==='frozen'&&row.version===version+1){
+          const retained=await poll(db,actor.tenantId,id);
+          if(!retained)throw conflict();
+          const confirmed=await createOn(db,actor,id,row.data);return {draft:draftView(row,actor),poll:confirmed.poll};
+        }
+        if(row.status!=='reviewed'||row.version!==version||!await selected(db,actor.tenantId,
+          [...new Set([...row.data.officerIds,row.data.reviewerId,actor.userId])].sort()))throw conflict();
+        const result=await createOn(db,actor,id,row.data);
+        if(!result.created)throw conflict();
+        await db.query(`UPDATE module_workflow_items SET status='frozen',version=version+1,updated_at=now()
+          WHERE tenant_id=$1 AND id=$2`,[actor.tenantId,id]);
+        const saved=await draft(db,actor.tenantId,id);if(!saved)throw conflict();
+        return {draft:draftView(saved,actor),poll:result.poll};
       });
     },
     read(actor:PropertyActor,id:string){

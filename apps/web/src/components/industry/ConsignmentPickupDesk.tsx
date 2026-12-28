@@ -176,7 +176,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
-    {canEdit&&<ConsignmentPickupBatch key={tenantId} tenantId={tenantId} stock={stock} disabled={!current||ops.working} onReload={ops.reload}/>}
+    {canEdit&&<ConsignmentPickupBatch key={tenantId} tenantId={tenantId} stock={stock} donationEnabled={ops.consignmentDonationBatch} disabled={!current||ops.working} onReload={ops.reload}/>}
     <p>Original deadlines are recorded UTC dates. An overdue item does not change ownership or authorize donation. No notice is sent from this queue.</p>
     <form aria-label="Find exact pickup tag" style={panel} onSubmit={find}>
       <label>Scan or enter a pickup tag <input ref={scanner} value={tag} required maxLength={48} autoComplete="off" autoCorrect="off"
