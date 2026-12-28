@@ -241,11 +241,52 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
           UPDATE hoa_case_residents SET active=false,changed_by=$4,changed_at=now()
           WHERE tenant_id=$1 AND unit_id=$2 AND user_id=$3 AND active
         `,[actor.tenantId,unit,user,actor.userId]);
+        if(!active&&changed.rowCount){
+          const masked=await client.query<Row>(`UPDATE hoa_private_cases SET reviewer_id=NULL,version=version+1,updated_at=now() WHERE tenant_id=$1 AND unit_id=$2 AND reviewer_id=$3 RETURNING case_id,version`,[actor.tenantId,unit,user]);
+          for(const row of masked.rows)await log(client,actor,'reviewer_removed',unit,row);
+        }
         if (changed.rowCount) await log(client,actor,active?'resident_granted':'resident_revoked',unit,null);
         return { active };
       });
     },
 
+    async residencyLedger(actor:PropertyActor,unitId:string){
+      if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+      return transaction(actor,async client=>{
+        await assertRouting(client,actor);
+        const location=await client.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management' AND item_type='industry_v1:unit' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,unitId]);
+        if(location.rows.length!==1)throw absent();
+        const rows=await client.query<{user_id:string;name:string|null;active:boolean;epoch:string}>(`SELECT r.user_id,CASE WHEN a.deleted_at IS NULL AND a.status='active' THEN a.name ELSE NULL END AS name,r.active,r.changed_at::text AS epoch
+          FROM hoa_case_residents r LEFT JOIN users a ON a.id=r.user_id WHERE r.tenant_id=$1 AND r.unit_id=$2 ORDER BY r.active DESC,r.changed_at DESC,r.user_id LIMIT 101`,[actor.tenantId,unitId]);
+        return {unitId,grants:rows.rows.slice(0,100).map(r=>({userId:r.user_id,name:r.name??'Unavailable account',active:r.active,epoch:r.epoch})),more:rows.rows.length>100};
+      });
+    },
+    async revokeResidencyCohort(actor:PropertyActor,unitId:string,entries:{userId:string;epoch:string}[]){
+      if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+      if(entries.length<1||entries.length>20||new Set(entries.map(e=>e.userId)).size!==entries.length)throw conflict();
+      return transaction(actor,async client=>{
+        await assertRouting(client,actor);
+        const location=await client.query(`SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management' AND item_type='industry_v1:unit' AND deleted_at IS NULL FOR SHARE`,[actor.tenantId,unitId]);
+        if(location.rows.length!==1)throw absent();
+        const ordered=[...entries].sort((a,b)=>a.userId.localeCompare(b.userId));
+        const locked=[];
+        for(const entry of ordered){
+          const r=await client.query<{active:boolean;epoch:string}>(`SELECT active,changed_at::text AS epoch FROM hoa_case_residents WHERE tenant_id=$1 AND unit_id=$2 AND user_id=$3 FOR UPDATE`,[actor.tenantId,unitId,entry.userId]);
+          if(r.rows.length!==1||!r.rows[0].active||r.rows[0].epoch!==entry.epoch)throw conflict();
+          locked.push(entry);
+        }
+        const revoked=[];
+        for(const entry of locked){
+          // A residence-based conflict previously blocked any old same-unit reviewer assignment. Clear it, rather than accidentally restoring that access on move-out.
+          const prior=await client.query<Row>(`UPDATE hoa_private_cases SET reviewer_id=NULL,version=version+1,updated_at=now() WHERE tenant_id=$1 AND unit_id=$2 AND reviewer_id=$3 RETURNING case_id,version`,[actor.tenantId,unitId,entry.userId]);
+          for(const row of prior.rows)await log(client,actor,'reviewer_removed',unitId,row);
+          const result=await client.query<{epoch:string}>(`UPDATE hoa_case_residents SET active=false,changed_by=$4,changed_at=now() WHERE tenant_id=$1 AND unit_id=$2 AND user_id=$3 AND active RETURNING changed_at::text AS epoch`,[actor.tenantId,unitId,entry.userId,actor.userId]);
+          if(result.rows.length!==1)throw conflict();await log(client,actor,'resident_revoked',unitId,null);
+          revoked.push({userId:entry.userId,active:false,previousEpoch:entry.epoch,epoch:result.rows[0].epoch,reviewerAssignmentsRemoved:prior.rows.length});
+        }
+        return {unitId,revoked};
+      });
+    },
     async submit(actor: PropertyActor, id: string, unit: string, description: string) {
       return transaction(actor,async client=>{
         if (!(await resident(client,actor.tenantId,unit,actor.userId))) throw absent();

@@ -386,6 +386,27 @@ test('private HOA case supports exact reviewer return and manager handoff withou
       expectedVersion:3,status:'closed',residentUpdate:'Not allowed',internalNote:null,
     })).statusCode,403);
     assert.equal((await call('GET',path,reviewer)).statusCode,404);
+    const [secondUnit]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Second synthetic unit',status:'active',data:{propertyName:'Synthetic property',unitCode:'TEST-2'}}).returning();
+    assert.equal((await call('PUT','/residency/'+secondUnit.id+'/'+resident.id,manager,{active:true})).statusCode,200);
+    const maskedId=randomUUID();assert.equal((await call('PUT','/'+maskedId,resident,{unitId:secondUnit.id,description:'Synthetic report with a masked reviewer assignment.'})).statusCode,201);
+    assert.equal((await call('PUT','/'+maskedId+'/reviewer',manager,{expectedVersion:1,reviewerId:vendor.id})).statusCode,200);
+    assert.equal((await call('GET','/'+maskedId+'/review',vendor)).statusCode,200);
+    assert.equal((await call('PUT','/residency/'+secondUnit.id+'/'+vendor.id,manager,{active:true})).statusCode,200);
+    assert.equal((await call('GET','/'+maskedId+'/review',vendor)).statusCode,404);
+    const ledgerPath='/residency-ledger/'+secondUnit.id,ledger=await call('GET',ledgerPath,manager);
+    assert.equal(ledger.statusCode,200,ledger.body);assert.equal(ledger.json().grants.length,2);
+    assert.equal((await call('GET',ledgerPath,vendor)).statusCode,403);
+    const revoke={entries:ledger.json().grants.map((g:{userId:string;epoch:string})=>({userId:g.userId,epoch:g.epoch})),revocationConfirmed:true};
+    assert.equal((await call('PUT',ledgerPath+'/revoke',manager,{...revoke,entries:[revoke.entries[0],{...revoke.entries[1],epoch:'stale exact epoch'}]})).statusCode,409);
+    assert.ok((await call('GET',ledgerPath,manager)).json().grants.every((g:{active:boolean})=>g.active));
+    const result=await call('PUT',ledgerPath+'/revoke',manager,revoke);assert.equal(result.statusCode,200,result.body);
+    assert.equal(result.json().revoked.find((r:{userId:string})=>r.userId===vendor.id).reviewerAssignmentsRemoved,1);
+    assert.ok((await call('GET',ledgerPath,manager)).json().grants.every((g:{active:boolean})=>!g.active));
+    assert.equal((await call('GET','/'+maskedId+'/review',vendor)).statusCode,404);
+    assert.equal((await call('GET','/'+maskedId,resident)).statusCode,404);
+    assert.equal((await call('GET','/'+id,resident)).statusCode,200);
+    assert.equal((await readGeneric(vendor,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
+    assert.equal((await call('PUT',ledgerPath+'/revoke',manager,revoke)).statusCode,409);
     const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:6,reviewerId:null});
     assert.equal(removed.statusCode,200,removed.body);
     assert.equal(removed.json().reviewerId,null);

@@ -556,3 +556,18 @@ test('390px assigned reviewer records distinct resident repair progress without 
  await page.getByRole('button',{name:'Check current exact repair progress without writing'}).click();
  await expect(page.getByText('Exact resident-visible progress is currently recorded; no write was repeated.')).toBeVisible();expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
+
+
+test('390px manager removes selected exact unit resident grants and checks current revoked status without resending',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const grants=[1,2].map(n=>({userId:randomUUID(),name:'Resident '+n,active:true,epoch:'2026-12-28 12:00:0'+n+'+00'}));const prior=grants.map(g=>({userId:g.userId,epoch:g.epoch}));let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:false,canRoute:true,canReview:false}};
+  if(path==='/routing-options')return {status:200,body:{units:[{id:unit.id,name:'Synthetic unit'}],residents:grants.map(g=>({id:g.userId,name:g.name})),reviewers:[]}};
+  if(path==='/routing')return {status:200,body:[]};
+  if(path==='/residency-ledger/'+unit.id&&method==='GET')return {status:200,body:{unitId:unit.id,grants,more:false}};
+  if(path==='/residency-ledger/'+unit.id+'/revoke'&&method==='PUT'){expect(body).toEqual({entries:prior,revocationConfirmed:true});writes++;grants.forEach(g=>{g.active=false;g.epoch='2026-12-28 13:00:00+00';});return {status:0,abort:true};}return {status:404};
+ },'entry');await openFixture(page);const nav=page.getByRole('navigation',{name:'Property workspaces'});await nav.getByRole('button',{name:'More property tools'}).click();await nav.getByRole('button',{name:'Private case routing'}).click();
+ await page.getByText('Review and revoke current unit access',{exact:true}).click();await page.getByLabel('Unit access ledger').selectOption(unit.id);await page.getByRole('button',{name:'Load exact current resident grants'}).click();
+ await page.getByLabel(/Revoke Resident 1/).check();await page.getByLabel(/Revoke Resident 2/).check();await page.getByLabel('Revoke these exact grant epochs and clear any old masked same-unit reviewer assignments only.').check();await page.getByRole('button',{name:'Revoke selected exact unit access'}).click();
+ await page.getByRole('button',{name:'Check current exact revoked grants'}).click();await expect(page.getByText(/Selected grants currently show revoked/)).toBeVisible();expect(writes).toBe(1);await expect(page.getByText(/Revoked: Resident 1/)).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
