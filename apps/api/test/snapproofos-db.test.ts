@@ -449,6 +449,25 @@ test('organization administrator creates and reuses exact private capture guide,
   assert.equal(replacement.json().job.sourceContext.templateVersion,2);assert.equal(replacement.json().job.sourceContext.templateName,revision.name);
   assert.deepEqual(replacement.json().job.sourceContext.templateSections,revision.sections);
 });
+test('guided mobile capture binds real private file to exact attached step and preserves replay across guide replacement',async()=>{
+  const base='/v1/modules/snapproofos',h=headers(ownerA,ownerA.currentTenantId);
+  const made=await app.inject({method:'POST',url:base+'/jobs',headers:h,payload:{title:'Synthetic guided field job'}});assert.equal(made.statusCode,201,made.body);
+  const id=made.json().job.id,apply=(templateId:string,expectedVersion:number)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/apply-template',headers:h,payload:{templateId,expectedVersion}});
+  const attached=await apply('builtin-sp-install-1',made.json().job.version);assert.equal(attached.statusCode,200,attached.body);
+  const job=attached.json().job,step=job.sourceContext.templateSections[0],{sha256Json}=await import('../src/lib/snapproofos.js');
+  const guideStep={templateId:job.templateId,templateVersion:job.sourceContext.templateVersion,stepKey:step.key,stepDigest:sha256Json([step.key,step.label,step.guidance])};
+  const payload={title:'Actual synthetic baseline file',fileType:'document',originalName:'baseline.pdf',declaredMimeType:'application/pdf',contentBase64:Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64'),sourceType:'mobile_capture',capturedAt:'2027-01-01T12:00:00.000Z',expectedCaptureIdentity:{userId:ownerA.id,tenantId:ownerA.currentTenantId},clientMutationId:'guided-synthetic-file-1',guideStep};
+  const upload=(p:Record<string,unknown>)=>app.inject({method:'POST',url:base+'/jobs/'+id+'/files',headers:h,payload:p});
+  assert.equal((await upload({...payload,guideStep:{...guideStep,stepDigest:'0'.repeat(64)}})).statusCode,409);
+  assert.equal((await upload({...payload,guideStep:undefined,privacyMetadata:{captureGuide:guideStep}})).statusCode,400);
+  const saved=await upload(payload);assert.equal(saved.statusCode,201,saved.body);assert.deepEqual(saved.json().file.privacyMetadata.captureGuide,guideStep);
+  const moved=await apply('builtin-sp-warranty-1',job.version);assert.equal(moved.statusCode,200,moved.body);
+  const replay=await upload(payload);assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().file.id,saved.json().file.id);
+  assert.equal((await upload({...payload,clientMutationId:'guided-synthetic-file-2'})).statusCode,409);
+  const current=await app.inject({method:'GET',url:base+'/jobs/'+id,headers:h});assert.equal(current.statusCode,200,current.body);
+  assert.equal(current.json().files.length,1);assert.deepEqual(current.json().files[0].privacyMetadata.captureGuide,guideStep);
+  assert.equal(current.json().job.templateId,'builtin-sp-warranty-1');
+});
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
   const customer = await app.inject({
     method: 'POST',

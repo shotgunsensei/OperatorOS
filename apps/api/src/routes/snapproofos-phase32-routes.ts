@@ -994,8 +994,19 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
                 stripped: false,
                 sourceSha256: createHash('sha256').update(parsed.content!).digest('hex'),
               };
+        const suppliedPrivacy=sanitizeContext(input.privacyMetadata,'privacyMetadata');
+        if('captureGuide' in suppliedPrivacy)throw new InputError('Capture guide linkage is verified by the server.');
+        const guideInput=input.guideStep;
+        let captureGuide:{templateId:string;templateVersion:number;stepKey:string;stepDigest:string}|undefined;
+        if(guideInput!==undefined){
+          if(!guideInput||typeof guideInput!=='object'||Array.isArray(guideInput)||Object.keys(guideInput).sort().join(',')!=='stepDigest,stepKey,templateId,templateVersion')throw new InputError('Choose the exact capture guide step.');
+          const templateId=text(guideInput.templateId,'templateId',36,true)!,stepKey=text(guideInput.stepKey,'stepKey',64,true)!,stepDigest=text(guideInput.stepDigest,'stepDigest',64,true)!;
+          if(typeof guideInput.templateVersion!=='number'||!Number.isSafeInteger(guideInput.templateVersion)||guideInput.templateVersion<1||!/^[a-z0-9_-]+$/i.test(stepKey)||!/^[a-f0-9]{64}$/.test(stepDigest))throw new InputError('Choose the exact capture guide step.');
+          captureGuide={templateId,templateVersion:guideInput.templateVersion,stepKey,stepDigest};
+        }
         const privacy = {
-          ...sanitizeContext(input.privacyMetadata, 'privacyMetadata'),
+          ...suppliedPrivacy,
+          ...(captureGuide?{captureGuide}:{}),
           exifPolicy:
             parsed.evidenceType === 'photo' ? 'strip-app1-before-storage' : 'not-applicable',
           exifStripped: scrubbed.stripped,
@@ -1016,7 +1027,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           // Serialize with proof approval/archive before storing a new file.
           // This alias must honor the same edit states as case evidence capture.
           const parent = await tx.execute(sql`
-            SELECT status FROM snapproof_cases
+            SELECT status,template_id,source_context FROM snapproof_cases
             WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL
             FOR UPDATE
           `);
@@ -1050,6 +1061,12 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
               return { row: previous, attachment: null, replayed: true };
             }
           }
+          if(captureGuide){
+            const current=parent.rows[0] as Row, context=current.source_context??{},steps=Array.isArray(context.templateSections)?context.templateSections:[];
+            const matching=steps.filter((x:Row)=>x&&x.key===captureGuide!.stepKey&&typeof x.label==='string'&&typeof x.guidance==='string');
+            if(current.template_id!==captureGuide.templateId||Number(context.templateVersion??1)!==captureGuide.templateVersion||matching.length!==1||sha256Json([matching[0].key,matching[0].label,matching[0].guidance])!==captureGuide.stepDigest)
+              throw new InputError('The attached capture guide changed. Keep the original file; review the current job before capturing again.','SNAPPROOF_CAPTURE_GUIDE_CHANGED',409);
+          }
           const attachment = await createAttachment(
             {
               tenantId: tenant(request),
@@ -1070,7 +1087,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
           await appendCustody({
             tenantId: tenant(request), caseId: jobId, evidenceId: String(result.rows[0]!.id),
             actorUserId: actor(request), eventType: 'evidence_captured',
-            payload: { title: parsed.title, evidenceType: parsed.evidenceType, capturedAt: parsed.capturedAt.toISOString(), sourceType: parsed.sourceType, attachmentSha256: attachment.sha256 },
+            payload: { title: parsed.title, evidenceType: parsed.evidenceType, capturedAt: parsed.capturedAt.toISOString(), sourceType: parsed.sourceType, attachmentSha256: attachment.sha256, ...(captureGuide?{captureGuide}:{}) },
           }, tx);
           return { row: result.rows[0]!, attachment, replayed: false };
         });

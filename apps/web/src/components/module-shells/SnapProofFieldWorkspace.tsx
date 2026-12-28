@@ -258,7 +258,7 @@ export default function SnapProofFieldWorkspace({
       setHeldCaptures(queue.held);
       const canWrite = currentWrite.current;
       if (!canWrite || !navigator.onLine) return;
-      let receiptMismatch = false;
+      let receiptMismatch = false,guideChanged=false;
       const result = await reconcileSnapProofCaptures(binding.scope, async () => {
         if (!binding.current() || !currentWrite.current || !navigator.onLine) return false;
         // Catch a changed cookie/account in another tab as well as React state.
@@ -273,13 +273,14 @@ export default function SnapProofFieldWorkspace({
         const response = await moduleShellApi.snapproofos.uploadJobFile(item.jobId, {
           ...item.payload,
           expectedCaptureIdentity: item.scope,
-        });
+        }).catch(reason=>{if(reason?.code==='SNAPPROOF_CAPTURE_GUIDE_CHANGED')guideChanged=true;throw reason;});
         const file = response?.file;
         // Both creation and idempotent replay return the stored evidence row.
         // Tenant authorization is server-side; the response omits tenantId.
         if (typeof file?.id !== 'string' || !file.id || typeof file.attachmentId !== 'string' || !file.attachmentId ||
           file.caseId !== item.jobId || file.createdByUserId !== binding.scope.userId ||
           file.clientMutationId !== item.id || file.clientMutationId !== item.payload.clientMutationId ||
+          (item.payload.guideStep&&!matchingCaptureGuide(file.privacyMetadata?.captureGuide,item.payload.guideStep))||
           file.deletedAt !== null || typeof file.attachmentSha256 !== 'string' ||
           !/^[0-9a-f]{64}$/i.test(file.attachmentSha256)) {
           receiptMismatch = true;
@@ -290,7 +291,8 @@ export default function SnapProofFieldWorkspace({
       setQueued(result.remaining);
       setHeldCaptures(result.held);
       if (result.completed) { await load(); await loadDetail(); }
-      if (receiptMismatch && binding.current()) {
+      if(guideChanged&&binding.current())setError('A queued capture belongs to an earlier guide step. Its original file is held on this device and has not been relinked. Review the current job before a new capture.');
+      else if (receiptMismatch && binding.current()) {
         setError('Upload not confirmed. Your original capture is still saved on this device. Use Retry to check the same capture.');
       }
     } catch (reason) {
@@ -906,6 +908,10 @@ function Jobs({
   );
 }
 
+type CaptureStep={key:string;label:string;guidance:string};
+type CaptureGuidePin={templateId:string;templateVersion:number;stepKey:string;stepDigest:string};
+const captureStepDigest=async(step:CaptureStep)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([step.key,step.label,step.guidance])))),x=>x.toString(16).padStart(2,'0')).join('');
+const matchingCaptureGuide=(actual:unknown,expected:unknown)=>{const a=actual as CaptureGuidePin,e=expected as CaptureGuidePin;return !!a&&!!e&&a.templateId===e.templateId&&a.templateVersion===e.templateVersion&&a.stepKey===e.stepKey&&a.stepDigest===e.stepDigest;};
 function Capture({
   jobs,
   detail,
@@ -933,10 +939,25 @@ function Capture({
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
   const captureJobId = jobs.find(job => job.id === selectedJobId)?.id as string | undefined;
-  const guide = captureJobId && detail?.job?.id === captureJobId ? detail.job.sourceContext?.templateSections : null;
+  const exactJob=captureJobId&&detail?.job?.id===captureJobId?detail.job:null;
+  const guide=exactJob?.sourceContext?.templateSections;
+  const templateId=exactJob?.templateId,templateVersion=Number(exactJob?.sourceContext?.templateVersion??1);
+  const steps:CaptureStep[]=Array.isArray(guide)?guide.filter((x:Row)=>x&&typeof x.key==='string'&&/^[a-z0-9_-]+$/i.test(x.key)&&typeof x.label==='string'&&typeof x.guidance==='string'):[];
+  const guideScope=JSON.stringify([captureJobId,templateId,templateVersion,steps]),currentGuide=useRef(guideScope);currentGuide.current=guideScope;
+  const [pins,setPins]=useState<{scope:string;values:CaptureGuidePin[]} | null>(null),[selectedStep,setSelectedStep]=useState<{scope:string;key:string}|null>(null);
+  const fileInput=useRef<HTMLInputElement>(null),[draftJobId,setDraftJobId]=useState<string|undefined>();
+  const stepKey=selectedStep?.key??'';
+  useEffect(()=>{let active=true;setPins(null);
+    if(typeof templateId==='string'&&Number.isSafeInteger(templateVersion)&&templateVersion>=1&&steps.length&&steps.length<=40&&new Set(steps.map(x=>x.key)).size===steps.length)
+      void Promise.all(steps.map(async step=>({templateId,templateVersion,stepKey:step.key,stepDigest:await captureStepDigest(step)}))).then(values=>{if(active&&currentGuide.current===guideScope)setPins({scope:guideScope,values});}).catch(()=>{});
+    return()=>{active=false;};
+  },[guideScope]); // Exact serialized job guide snapshot pins the asynchronously derived hashes.
+  const currentPins=pins?.scope===guideScope?pins.values:[];
+  const currentPin=selectedStep?.scope===guideScope?currentPins.find(pin=>pin.stepKey===stepKey):undefined;
+  const currentFiles=exactJob&&Array.isArray(detail?.files)?detail!.files:[];
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canWrite || capturing || !file || !captureJobId) return;
+    if (!canWrite || capturing || !file || !captureJobId || !exactJob || draftJobId!==captureJobId || (stepKey&&!currentPin)) return;
     const binding = bindCapture();
     if (!binding?.current()) return;
     setCaptureError(null);
@@ -957,8 +978,10 @@ function Capture({
         declaredMimeType: file.type,
         contentBase64: await base64(file),
         clientMutationId,
+        ...(currentPin?{guideStep:currentPin}:{}),
         privacyMetadata: { capture: 'field', exifPolicy: 'strip-app1-before-storage' },
       };
+      if(currentGuide.current!==guideScope||!binding.current())throw Error('The job or attached guide changed. Keep the original file and review the current job before capturing.');
       // Save immutable bytes with the identity captured before FileReader awaits.
       // A later login must neither adopt this capture nor upload it as itself.
       await queueSnapProofCapture({
@@ -971,6 +994,7 @@ function Capture({
       setTitle('');
       setCaption('');
       setFile(null);
+      setSelectedStep(null);setDraftJobId(undefined);if(fileInput.current)fileInput.current.value='';
       await reconcile();
     } catch (reason) {
       if (binding.current()) setCaptureError(errorText(reason));
@@ -989,38 +1013,52 @@ function Capture({
         <details style={{ ...card, marginBottom: 16 }} data-testid="snapproof-capture-guide">
           <summary style={{ cursor: 'pointer', fontWeight: 850 }}>What to capture for this job</summary>
           <TemplateSteps sections={guide} />
+          {currentPins.length>0&&<section aria-label="Capture step evidence" style={{display:'grid',gap:8,minWidth:0}}>
+            <p>Choose a step to associate the next real file. A linked clean-scanned file is not proof that the instruction was completed or approved.</p>
+            {steps.map(step=>{const pin=currentPins.find(x=>x.stepKey===step.key),linked=pin?currentFiles.filter((f:Row)=>f.caseId===captureJobId&&matchingCaptureGuide(f.privacyMetadata?.captureGuide,pin)):[];return <div key={step.key} style={{...card,display:'grid',gap:6,minWidth:0,overflowWrap:'anywhere'}}>
+              <strong>{step.label}</strong>
+              <span>{linked.length?linked.filter((f:Row)=>f.scanStatus==='clean').length+' clean-scanned, '+linked.filter((f:Row)=>f.scanStatus!=='clean').length+' not clean-scanned':'No linked file for this exact step'}</span>
+              {linked.map((f:Row)=><span key={f.id}>{f.title} — {String(f.scanStatus||'not verified')}</span>)}
+              {canWrite&&<button type="button" style={{...quiet,minHeight:44}} disabled={capturing||saving||!pin} onClick={()=>{setSelectedStep({scope:guideScope,key:step.key});if(!title.trim())setTitle(step.label);}}>Capture for {step.label}</button>}
+            </div>;})}
+          </section>}
         </details>
       )}
       {canWrite && <Form onSubmit={(event) => void submit(event)}>
         <Select
           name="Job"
           value={captureJobId || ''}
-          set={onSelect}
+          set={id=>{if(capturing||file||title.trim()||caption.trim()){setCaptureError('Finish or clear the current capture draft before choosing another job.');return;}onSelect(id);}}
           required
           rows={jobs.map((item) => [item.id, `${item.reference} · ${item.title}`])}
         />
+        {selectedStep&&!currentPin&&<p role="alert">The selected guide step changed. Keep the original file and review the current step or explicitly remove the association.</p>}
+        {file&&draftJobId!==captureJobId&&<p role="alert">The current file belongs to a different job. Clear the draft before choosing a new file.</p>}
+        {selectedStep&&<p role="status">Selected capture step: {steps.find(x=>x.key===stepKey)?.label} <button type="button" style={quiet} disabled={capturing} onClick={()=>setSelectedStep(null)}>Remove step association</button></p>}
         <Text name="Title" value={title} set={setTitle} required />
         <Text name="Caption" value={caption} set={setCaption} />
         <Label name="Camera, file, or voice note">
           <input
             aria-label="Camera, file, or voice note"
+            ref={fileInput}
             type="file"
             capture="environment"
             accept="image/*,.pdf,.txt,.csv,audio/wav,audio/mpeg,audio/mp4"
             required
-            onChange={(event) => setFile(event.target.files?.[0] || null)}
+            onChange={(event) => {setFile(event.target.files?.[0] || null);setDraftJobId(captureJobId);}}
             style={input}
           />
         </Label>
-        <Submit saving={saving || capturing} disabled={!captureJobId} label="Secure capture" />
+        <Submit saving={saving || capturing} disabled={!captureJobId||!exactJob||!!stepKey&&!currentPin||!!file&&draftJobId!==captureJobId} label="Secure capture" />
+        <button type="button" style={quiet} disabled={capturing} onClick={()=>{setTitle('');setCaption('');setFile(null);setSelectedStep(null);setDraftJobId(undefined);if(fileInput.current)fileInput.current.value='';setCaptureError(null);}}>Clear capture draft</button>
       </Form>}
       <State>
         Files remain private. Clean scan state is required before retrieval; infected content is
         quarantined and pending scans do not download.
       </State>
       <div style={{ ...grid, marginTop: 16 }}>
-        {detail?.files?.length ? (
-          detail.files.map((item: Row) => (
+        {currentFiles.length ? (
+          currentFiles.map((item: Row) => (
             <article key={item.id} style={card}>
               <Status value={item.scanStatus || item.status} />
               <h3>{item.title}</h3>
