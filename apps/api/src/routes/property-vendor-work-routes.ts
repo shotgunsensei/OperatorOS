@@ -79,6 +79,15 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
       return await service.submitProof(actor(request),path.parse(request.params).jobId,completion.parse(request.body).proof);
     }catch(error){return sendError(reply,request,error);}
   });
+  const correction=z.object({proofDigest:z.string().regex(/^[a-f0-9]{64}$/),instructions:text,internalOnlyConfirmed:z.literal(true)}).strict();
+  app.put(base+'/:jobId/return-proof',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=correction.parse(request.body);const result=await service.returnProof(actor(request),path.parse(request.params).jobId,input.proofDigest,input.instructions);return reply.code(result.created?201:200).send({prior:result.prior,replacement:result.replacement});}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/:jobId/return-proof/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);const input=correction.parse(request.body);const result=await service.recoverReturnedProof(actor(request),path.parse(request.params).jobId,input.proofDigest,input.instructions);return {prior:result.prior,replacement:result.replacement};}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:jobId/accept',write,async(request,reply)=>{
     try{
       empty.parse(request.query);

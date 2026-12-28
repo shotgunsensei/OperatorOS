@@ -1,13 +1,14 @@
 import {createHash} from 'node:crypto';
 import type {Pool, PoolClient} from 'pg';
 import {z} from 'zod';
-import {isPropertyPortalOnly} from './property-case-fence.js';
+import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
 type Query=Pick<PoolClient,'query'>;
 type State='dispatched'|'proof_submitted'|'accepted';
 type Row={tenant_id:string;job_id:string;unit_id:string|null;vendor_id:string|null;instructions:string;proof:string|null;state:State;
-  dispatched_at:Date;proof_at:Date|null;accepted_at:Date|null;revoked_at:Date|null};
+  dispatched_at:Date;proof_at:Date|null;accepted_at:Date|null;revoked_at:Date|null;dispatched_by:string|null;revoked_by:string|null};
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const managerRequired=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
@@ -29,6 +30,10 @@ function profileKey(tenant:string,vendorId:string){
   const key=createHash('sha256').update(JSON.stringify([directoryKind,tenant,vendorId])).digest('hex');
   return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
 }
+// Immutable original proof binds exactly one possible corrective work record. Native timestamps and actors
+// prove the original revocation and successor dispatch occurred together; no guessed lineage or free-text ID.
+function correctionId(tenant:string,id:string,digest:string){const key=createHash('sha256').update(JSON.stringify(['hoa-vendor-proof-correction-v1',tenant,id,digest])).digest('hex');
+ return `${key.slice(0,8)}-${key.slice(8,12)}-8${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;}
 const routingView=(r:Row)=>({...vendorView(r),unitId:r.unit_id,vendorId:r.vendor_id,revokedAt:r.revoked_at,proofDigest:proofDigest(r)});
 
 export async function applyPropertyVendorWorkSchema(db:Query){
@@ -140,7 +145,26 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
     if(!parsed.success)throw conflict();
     return {version:result.rows[0].version,profile:parsed.data};
   }
+  async function correctProof(db:Query,actor:PropertyActor,id:string,expected:string,instructions:string,readOnly:boolean){
+    await manager(db,actor);const old=await item(db,actor.tenantId,id);
+    if(old.state!=='proof_submitted'||!old.unit_id||!old.vendor_id||proofDigest(old)!==expected||instructions===old.instructions)throw conflict();
+    const nextId=correctionId(actor.tenantId,id,expected);
+    const next=(await db.query<Row>('SELECT * FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2 FOR SHARE',[actor.tenantId,nextId])).rows[0];
+    if(readOnly||old.revoked_at||next){
+      if(!old.revoked_at||old.revoked_by!==actor.userId||!next||next.dispatched_by!==actor.userId||next.vendor_id!==old.vendor_id||next.unit_id!==old.unit_id||next.instructions!==instructions||next.dispatched_at.getTime()!==old.revoked_at.getTime())throw conflict();
+      return {created:false,prior:routingView(old),replacement:routingView(next)};
+    }
+    await liveUnit(db,actor.tenantId,old.unit_id);await vendor(db,actor.tenantId,old.vendor_id);
+    const access=await resolveTenantModuleAccess(old.vendor_id,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+    if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw conflict();
+    const saved=(await db.query<Row>(`INSERT INTO hoa_vendor_work(tenant_id,job_id,unit_id,vendor_id,instructions,dispatched_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,[actor.tenantId,nextId,old.unit_id,old.vendor_id,instructions,actor.userId])).rows[0];
+    const revoked=(await db.query<Row>(`UPDATE hoa_vendor_work SET revoked_at=now(),revoked_by=$3 WHERE tenant_id=$1 AND job_id=$2 AND revoked_at IS NULL RETURNING *`,[actor.tenantId,id,actor.userId])).rows[0];
+    if(!saved||!revoked||saved.dispatched_at.getTime()!==revoked.revoked_at?.getTime())throw conflict();
+    return {created:true,prior:routingView(revoked),replacement:routingView(saved)};
+  }
   return{
+    returnProof(actor:PropertyActor,id:string,digest:string,instructions:string){return inTenant(actor,db=>correctProof(db,actor,id,digest,instructions,false));},
+    recoverReturnedProof(actor:PropertyActor,id:string,digest:string,instructions:string){return inTenant(actor,db=>correctProof(db,actor,id,digest,instructions,true));},
     directory(actor:PropertyActor,vendorId:string){
       return inTenant(actor,async db=>{
         await manager(db,actor);await vendor(db,actor.tenantId,vendorId);

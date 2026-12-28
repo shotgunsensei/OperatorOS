@@ -7,6 +7,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Work={id:string;unitId?:string;vendorId?:string;revokedAt?:string|null;instructions:string;proof:string|null;
   state:'dispatched'|'proof_submitted'|'accepted';dispatchedAt?:string;proofAt?:string|null;acceptedAt?:string|null;proofDigest?:string|null};
+type Correction={original:Work;instructions:string};
 type Dispatch={id:string;body:{unitId:string;vendorId:string;instructions:string}};
 type Choice={id:string;name:string};
 type Directory={units:Choice[];vendors:Choice[]};
@@ -18,10 +19,10 @@ const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const statuses={dispatched:'Dispatched',proof_submitted:'Proof submitted',accepted:'Accepted'};
 class WorkError extends Error {constructor(readonly status:number,message:string){super(message);}}
 class ProofUnconfirmedError extends Error {}
-async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown,method:'PUT'|'POST'='PUT'):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw new WorkError(403,'Select the correct organization.');
   const response=await fetch(root+path,{signal,cache:'no-store',credentials:'same-origin',redirect:'error',
-    method:body===undefined?'GET':'PUT',headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+    method:body===undefined?'GET':method,headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
     ...(body===undefined?{}:{body:JSON.stringify(body)})});
   if(getActiveTenantId()!==tenantId)throw new WorkError(403,'Organization changed.');
   if(!response.ok)throw new WorkError(response.status,({400:'Check the work fields.',401:'Sign in again.',
@@ -46,6 +47,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
   const [retry,setRetry]=useState(false);
   const [proofNeedsRefresh,setProofNeedsRefresh]=useState<ReadonlySet<string>>(()=>new Set());
   const [pendingRevocations,setPendingRevocations]=useState<ReadonlyMap<string,Work>>(()=>new Map());
+  const [pendingCorrection,setPendingCorrection]=useState<Correction|null>(null);
   const [pendingAcceptance,setPendingAcceptance]=useState<ReadonlyMap<string,Work>>(()=>new Map());
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Dispatch|null>(null);
@@ -57,7 +59,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
     try{await fn(controller.signal);}catch(cause){
       if(!controller.signal.aborted){
-        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setPendingAcceptance(new Map());setPendingRevocations(new Map());}
+        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);setPendingAcceptance(new Map());setPendingRevocations(new Map());setPendingCorrection(null);}
         setError(cause instanceof WorkError||cause instanceof ProofUnconfirmedError?cause.message:responseMessage);
       }
     }finally{
@@ -185,7 +187,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     }
   }
   function revoke(row:Work){
-    if(mode!=='manager'||active.current||row.revokedAt||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id))return;
+    if(mode!=='manager'||active.current||pendingCorrection?.original.id===row.id||row.revokedAt||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id))return;
     void run(async signal=>{
       try{
         const next=await request<Work>(tenantId,'/'+encodeURIComponent(row.id)+'/revoke',signal,{});
@@ -225,7 +227,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
     }
   }
   function acceptReviewed(row:Work){
-    if(mode!=='manager'||busy||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)||row.revokedAt||
+    if(mode!=='manager'||busy||pendingCorrection?.original.id===row.id||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)||row.revokedAt||
       row.state!=='proof_submitted'||!row.unitId||!row.vendorId||!row.proof||
       typeof row.proofAt!=='string'||!Number.isFinite(Date.parse(row.proofAt))||
       typeof row.dispatchedAt!=='string'||!Number.isFinite(Date.parse(row.dispatchedAt))||
@@ -247,6 +249,24 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       }
     });
   }
+  async function exactCorrection(result:{prior:Work;replacement:Work},draft:Correction){
+    const {original,instructions}=draft,{prior,replacement}=result;
+    if(!original.proofDigest||!globalThis.crypto?.subtle||!prior||!replacement)return false;
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['hoa-vendor-proof-correction-v1',tenantId,original.id,original.proofDigest])))),n=>n.toString(16).padStart(2,'0')).join('');
+    const expected=`${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+    return prior.id===original.id&&prior.unitId===original.unitId&&prior.vendorId===original.vendorId&&prior.proof===original.proof&&prior.proofDigest===original.proofDigest&&prior.proofAt===original.proofAt&&prior.instructions===original.instructions&&prior.state==='proof_submitted'&&
+      typeof prior.revokedAt==='string'&&Number.isFinite(Date.parse(prior.revokedAt))&&replacement.id===expected&&replacement.unitId===original.unitId&&replacement.vendorId===original.vendorId&&replacement.instructions===instructions&&replacement.dispatchedAt===prior.revokedAt;
+  }
+  function returnProof(draft:Correction,recover=false){
+    if(mode!=='manager'||active.current||!draft.original.proofDigest)return;
+    if(!recover)setPendingCorrection(draft);
+    void run(async signal=>{try{
+      const path='/'+encodeURIComponent(draft.original.id)+'/return-proof'+(recover?'/recover':'');
+      const result=await request<{prior:Work;replacement:Work}>(tenantId,path,signal,{proofDigest:draft.original.proofDigest,instructions:draft.instructions,internalOnlyConfirmed:true},recover?'POST':'PUT');
+      if(signal.aborted)return;if(!await exactCorrection(result,draft)||signal.aborted)throw new ProofUnconfirmedError('Could not verify the exact corrective assignment. Check saved correction before continuing.');
+      update(result.prior);update(result.replacement);setPendingCorrection(null);setNotice('Original proof retained; previous access revoked and corrective work assigned privately. No notice sent.');
+    }catch(cause){if(signal.aborted)return;if(!recover&&cause instanceof WorkError&&[400,401,403,404,409].includes(cause.status))setPendingCorrection(null);throw cause;}});
+  }
   const visibleRows=mode==='manager'?selectVendorWorkQueue(rows,workQueue,new Set(pendingRevocations.keys())):rows;
   // A general refresh can show a saved revocation or a bounded list that
   // omits it. Keep the exact read-back action without calling revoke again.
@@ -266,6 +286,7 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       {detachedRevocations.map(row=><button key={row.id} type="button" style={buttonStyles.secondary}
         disabled={busy} onClick={()=>void run(signal=>readRevocation(row,signal))}>Check saved revocation for {row.id}</button>)}
     </section>}
+    {mode==='manager'&&pendingCorrection&&<section aria-label="Unconfirmed vendor proof correction" style={card}><p>Check the original saved corrective work. This does not issue another assignment.</p><button type="button" disabled={busy} style={buttonStyles.secondary} onClick={()=>returnProof(pendingCorrection,true)}>Check saved proof correction</button></section>}
     {mode==='manager'&&pendingAcceptance.size>0&&<section aria-label="Unconfirmed vendor acceptances" style={card}>
       <p>Check the original saved acceptance. This will not send another acceptance.</p>
       {[...pendingAcceptance.values()].map(row=><button key={row.id} type="button" style={buttonStyles.secondary}
@@ -318,10 +339,11 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       </form>}
       {mode==='manager'&&!row.revokedAt&&<>
         {row.state==='proof_submitted'&&(row.proof&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)
-          ? <button type="button" style={buttonStyles.primary} disabled={busy||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
+          ? <button type="button" style={buttonStyles.primary} disabled={busy||pendingCorrection?.original.id===row.id||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
           : <p>Refresh work before accepting this proof.</p>)}
+        {row.state==='proof_submitted'&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)&&<details><summary>Return proof for corrected work</summary><form aria-label="Return exact vendor proof for corrective work" style={field} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget);if(data.get('confirmCorrection')!=='on'||pendingCorrection)return;returnProof({original:row,instructions:String(data.get('correctionBrief')??'').trim()});}}><p>The original proof remains unchanged. The same existing vendor receives a separate corrective work assignment for the same unit; no visit is booked, or notice sent.</p><label style={field}>Corrected sanitized work instructions<textarea name="correctionBrief" required minLength={10} maxLength={1500} rows={4} disabled={busy||!!pendingCorrection||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)}/></label><label><input name="confirmCorrection" type="checkbox" required disabled={busy||!!pendingCorrection}/> I reviewed this exact proof and authorize corrected internal work only.</label><button style={buttonStyles.secondary} disabled={busy||!!pendingCorrection||pendingAcceptance.has(row.id)||pendingRevocations.has(row.id)}>Return proof and assign corrective work</button></form></details>}
         <details><summary>Revoke vendor access</summary><p>The vendor will no longer see this assignment. Work history is kept.</p>
-          <button type="button" style={buttonStyles.secondary} disabled={busy||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>revoke(row)}>Confirm revocation</button>
+          <button type="button" style={buttonStyles.secondary} disabled={busy||pendingCorrection?.original.id===row.id||pendingRevocations.has(row.id)||pendingAcceptance.has(row.id)} onClick={()=>revoke(row)}>Confirm revocation</button>
           {pendingRevocations.has(row.id)&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{
             const original=pendingRevocations.get(row.id);if(original)void run(signal=>readRevocation(original,signal));
           }}>Check saved revocation</button>}
