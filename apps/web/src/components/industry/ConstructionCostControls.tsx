@@ -32,8 +32,8 @@ function historicalBid(entry:Entry){
     if(f.reviewId!==entry.data.bidReviewId||f.quoteReference!==entry.data.bidQuoteReference||f.amountCents!==entry.data.amountCents||
       ![f.budgetCents,f.exposureBeforeCents,f.exposureAfterCents,f.budgetLeftAfterCents,f.spreadCents].every(Number.isSafeInteger)||
       f.exposureAfterCents-f.exposureBeforeCents!==f.amountCents||f.budgetCents-f.exposureAfterCents!==f.budgetLeftAfterCents)return null;
-    return <details><summary>Historical written bid and budget review</summary><p>Quote {String(f.quoteReference)} · comparison {String(f.reviewId)}</p>
-      <p>Budget at review {money(f.budgetCents)} · exposure before {money(f.exposureBeforeCents)} · after {money(f.exposureAfterCents)} · remaining {money(f.budgetLeftAfterCents)}</p>
+    return <details><summary>Historical written bid and budget review</summary><p>Quote {String(f.quoteReference)} Â· comparison {String(f.reviewId)}</p>
+      <p>Budget at review {money(f.budgetCents)} Â· exposure before {money(f.exposureBeforeCents)} Â· after {money(f.exposureAfterCents)} Â· remaining {money(f.budgetLeftAfterCents)}</p>
       <p>Price above lowest comparison {money(f.spreadCents)}. Included: {String(f.scope)}. Excluded: {String(f.exclusions)}.</p>
       <p>Manager reason: {String(entry.data.bidReason)}. These are historical figures, not current totals.</p></details>;
   }catch{return null;}
