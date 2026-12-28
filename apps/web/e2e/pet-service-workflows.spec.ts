@@ -4187,3 +4187,33 @@ test('Pet signed worker cannot download cached owner report or handout after exa
   expect(Buffer.concat(pieces).toString('utf8')).toBe('Visit report for Moss\nVisit date: 2027-06-09\nOutcome: Completed with adjustments\n\nWe practiced a shorter care plan.\n');
   expect(writes).toEqual([]);
 });
+
+test('mobile workday opens exact native completion and training panels without discarding another draft or showing other worker assignments',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+  const date='2027-12-10',worker='worker-a';
+  const qualified=row('qual-a','worker_qualification','Own worker','qualified',{workerId:worker,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+  const other=row('qual-b','worker_qualification','Other worker','qualified',{workerId:'worker-b',effectiveFrom:'2027-01-01',validThrough:'2027-12-31'});
+  const visit=(id:string,title:string,status:string,qual:string,service:string,startTime:string)=>row(id,'service_booking',title,status,{petId:'pet-a',date,startTime,duration:30,staff:'Morgan',workerQualificationId:qual,serviceType:service,location:'Studio',instruction:'Review exact visit handoff'});
+  const ownBooked=visit('booked-a','Own training appointment','booked','qual-a','training','14:00');
+  const ownArrived=visit('arrived-a','Own active visit','arrived','qual-a','walking','11:00');
+  const unrelated=visit('booked-b','Other worker appointment','booked','qual-b','walking','15:00');
+  await openFixture(page,'pet',[qualified,other,row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),ownBooked,ownArrived,unrelated],{userId:worker,manager:false});
+  const workday=page.getByRole('region',{name:'Service workday plan'}),agenda=page.getByRole('region',{name:'Visit agenda'});
+  await expect(workday).toContainText('Own active visit');await expect(workday).toContainText('Own training appointment');await expect(workday).not.toContainText('Other worker appointment');
+  await page.route('**/booked-handoff?*',r=>r.fulfill({json:{visitId:ownBooked.id,version:1,state:'not_acknowledged',canAcknowledge:true,acknowledgedAt:null},headers:{'Cache-Control':'private, no-store'}}));
+  await page.route('**/training-followup?*',r=>r.fulfill({json:{tenantId:'tenant-sample',state:'none'},headers:{'Cache-Control':'private, no-store'}}));
+  await workday.getByRole('button',{name:'Check current handoffs and training plans'}).click();
+  await expect(workday).toContainText('Handoff: not acknowledged');await expect(workday).toContainText('Training plan: none recorded');
+  const mutations:string[]=[];page.on('request',r=>{if(r.url().includes('/industry-operations')&&r.method()!=='GET')mutations.push(r.method());});
+  await workday.getByRole('button',{name:'Open completion workflow: Own active visit'}).click();
+  const active=agenda.getByRole('article',{name:'Own active visit'}),form=active.getByRole('form',{name:'Complete visit'});
+  await expect(form.getByLabel('Follow-up for staff')).toBeFocused();await form.getByLabel('Follow-up for staff').fill('Keep unsaved draft');
+  const followup=workday.getByRole('button',{name:'Open training follow-up: Own training appointment'});await expect(followup).toBeDisabled();
+  await expect(form.getByLabel('Follow-up for staff')).toHaveValue('Keep unsaved draft');await active.getByRole('button',{name:'Cancel',exact:true}).click();
+  await followup.click();
+  const training=agenda.getByRole('article',{name:'Own training appointment'}).locator('details[aria-label="Training follow-up plan"]');
+  await expect(training).toHaveAttribute('open','');await expect(training.locator('summary')).toBeFocused();
+  await expect(page.getByText('My assigned classes',{exact:true})).toBeVisible();expect(mutations).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

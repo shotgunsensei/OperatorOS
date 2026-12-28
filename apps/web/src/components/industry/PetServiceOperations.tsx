@@ -48,7 +48,7 @@ import { PetVisitTimeReview } from './PetVisitTimeReview';
 import {PetVisitMileage} from './PetWorkerPeriod';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
-import {PetMyClassAssignments} from './PetMyClassAssignments';
+import {PetWorkdayOverview,petWorkdayVisits,type WorkdayAction} from './PetWorkdayOverview';
 import {PetWorkerAbsence} from './PetWorkerAbsence';
 import { PetHomeworkHandoff } from './PetHomeworkHandoff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
@@ -287,6 +287,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [day, setDay] = useState(localDate);
   const dispatchDesk=useRef<PetDispatchHandle>(null);
   const agendaDateInput=useRef<HTMLInputElement>(null);
+  const [workdayTarget,setWorkdayTarget]=useState<{tenantId:string;id:string;version:number;action:WorkdayAction}|null>(null);
   const [agendaRange, setAgendaRange] = useState<'day' | 'week' | 'all'>('day');
   const showAllDays = agendaRange === 'all';
   const [showRecorded, setShowRecorded] = useState(false);
@@ -407,6 +408,34 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
   const visibleEdit=editing&&editing.kind!=='complete'&&editing.tenantId!==tenantId?null:editing;
   const editingVisible=visibleEdit!==null&&agenda.some(row=>row.id===visibleEdit.id);
+
+  function openWorkdayVisit(row:Row,action:WorkdayAction){
+    if(!canWrite||!user||!ready||store.refreshRequired||store.error||editingVisible||getActiveTenantId()!==tenantId)return;
+    const match=petWorkdayVisits(store.records,tenantId,day,user.id,store.canManage).find(v=>v.id===row.id&&v.version===row.version&&v.status===row.status);
+    if(!match)return;
+    setDay(String(match.data.date));setAgendaRange('day');setAgendaMode('ordinary');setShowRecorded(match.status==='completed');setAgendaStaff('');setAgendaSearch('');setAgendaPet('');
+    // Opening a completion form never performs a check-in or completion and
+    // cannot discard an existing unsaved draft. For managers reviewing another
+    // worker's visit, focus the existing appointment without editing it.
+    const q=store.records.find(v=>v.kind==='worker_qualification'&&v.id===match.data.workerQualificationId&&v.tenantId===tenantId);
+    const own=match.status==='arrived'&&(!match.data.workerQualificationId&&store.canManage||q?.status==='qualified'&&q.data.workerId===user.id);
+    if(action==='complete'&&own)setEditing({id:match.id,kind:'complete'});
+    setWorkdayTarget({tenantId,id:match.id,version:match.version,action});
+  }
+  useEffect(()=>{
+    if(!workdayTarget)return;
+    if(workdayTarget.tenantId!==tenantId||!ready||store.refreshRequired||getActiveTenantId()!==tenantId){setWorkdayTarget(null);return;}
+    const row=agenda.find(v=>v.id===workdayTarget.id&&v.version===workdayTarget.version&&v.tenantId===tenantId);
+    if(!row){setWorkdayTarget(null);return;}
+    const article=document.getElementById('pet-agenda-booking-'+row.id);
+    const target=workdayTarget.action==='training'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Training follow-up plan"]'):
+      workdayTarget.action==='training-outcome'?article?.querySelector<HTMLDetailsElement>('details[aria-label="Completed training plan outcome"]'):null;
+    if(target){target.open=true;target.querySelector('summary')?.focus();}
+    else if(workdayTarget.action==='care'){const button=article?.querySelector<HTMLButtonElement>('section[aria-label="Internal completed-care handoff"] button');if(button)button.focus();else article?.focus();}
+    else if(workdayTarget.action==='complete'){const field=article?.querySelector<HTMLTextAreaElement>('form[aria-label="Complete visit"] textarea');if(field)field.focus();else article?.focus();}
+    else article?.focus();
+    setWorkdayTarget(null);
+  },[workdayTarget,tenantId,ready,store.refreshRequired,agenda]);
 
   function inspectEligibility(target:PetEligibilityTarget){
     if(!canWrite||!store.canManage||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId)return;
@@ -732,6 +761,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <div style={css.grid}>
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
+        {canWrite&&<PetWorkdayOverview key={tenantId+':'+(user?.id??'')} tenantId={tenantId} date={day} records={store.records} manager={store.canManage} ready={ready&&!store.refreshRequired&&!store.error} blocked={editingVisible||!!adding||!!guide||!!editingProfile} onOpen={openWorkdayVisit}/>}
         <div style={css.fields}>
           <Field label="Find a visit"><input type="search" style={{...css.input,minHeight:44}} value={agendaSearch}
             maxLength={120} placeholder="Service, pet or household" disabled={editingVisible}
@@ -1012,7 +1042,6 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassGraduationDesk key={'graduation:'+tenantId} store={store} ready={ready} canWrite={canWrite}/>
       <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
-      {canWrite&&<PetMyClassAssignments key={'my-classes:'+tenantId} tenantId={tenantId} defaultDay={day} ready={ready&&!store.refreshRequired}/>}
       <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
