@@ -33,7 +33,7 @@ function AssignmentEditor({line,profiles,flows,canAdmin,busy,onSave}:{line:Row;p
  return <div style={{display:'grid',gap:8}}>
   <label>Receptionist for this number<select style={field} disabled={!canAdmin||busy} value={availableProfiles.some(x=>x.id===profile)?profile:''} onChange={e=>setProfile(e.target.value)}><option value="">Choose an available receptionist</option>{availableProfiles.map(x=><option key={x.id} value={x.id}>{x.name}{x.id===line.profileId?' (current default)':''}</option>)}</select></label>
   <label>Workflow for this number<select style={field} disabled={!canAdmin||busy} value={publishedFlows.some(x=>x.id===flow)?flow:''} onChange={e=>setFlow(e.target.value)}><option value="">Choose a published workflow</option>{publishedFlows.map(x=><option key={x.id} value={x.id}>{x.name}{x.id===line.activeFlowId?' (current default)':''}</option>)}</select></label>
-  <small>Saving changes the routing assignment for the next calls on this line. It does not buy a number, change provider configuration, activate live calling, or create a ticket.</small>
+  <small>Saving changes the routing assignment for the next calls after any unfinished live call is reconciled. It does not buy a number, change provider configuration, activate live calling, or create a ticket.</small>
   {canAdmin?<button style={button} disabled={busy||!valid||!changed} onClick={()=>void onSave(line,profile,flow)}>Save selected phone line assignment</button>:<small>An organization administrator can change this assignment.</small>}
  </div>;
 }

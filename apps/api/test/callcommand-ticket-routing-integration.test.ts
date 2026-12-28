@@ -64,6 +64,9 @@ test('signed preferred published workflow route and reviewed external ticket que
   await call('POST','/flows/'+another+'/publish',200,{});
   const lastLine=(await call('GET','/workspace',200)).channels.find((x:any)=>x.id===channel);
   await call('PATCH','/channels/'+channel,409,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version-1});
+  await db.execute(sql`UPDATE callcommand_calls SET status='in_progress' WHERE tenant_id=${tenant} AND id=${live}`);
+  assert.equal((await call('PATCH','/channels/'+channel,409,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version})).code,'CALLCOMMAND_LINE_OPEN_CALL');
+  await db.execute(sql`UPDATE callcommand_calls SET status='completed' WHERE tenant_id=${tenant} AND id=${live}`);
   await call('PATCH','/channels/'+channel,200,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version});
   assert.equal((await call('POST','/profiles/'+profile+'/archive',200,{})).archived,true);
   assert.equal((await call('POST','/flows/'+flowId+'/archive',200,{})).archived,true);
