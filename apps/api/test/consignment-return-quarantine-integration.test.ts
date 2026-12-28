@@ -11,7 +11,7 @@ test('signed quarantine completion records one witnessed handoff and preserves n
   await ensureSchemaReady();
   process.env.SESSION_SECRET||='return-quarantine-disposable-only';
   const people:Awaited<ReturnType<typeof createTestUser>>[]=[];
-  let app:import('fastify').FastifyInstance|undefined,moduleId:string|undefined;const old=process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;
+  let app:import('fastify').FastifyInstance|undefined,moduleId:string|undefined;const old=process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE,oldBatch=process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_PLACEMENT_BATCH;delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_PLACEMENT_BATCH;
   try{
     for(let i=0;i<4;i++)people.push(await createTestUser());
     const [owner,reviewer,staff,outsider]=people,tenant=owner.currentTenantId;
@@ -96,6 +96,16 @@ test('signed quarantine completion records one witnessed handoff and preserves n
       const ready=await call('POST',scope+'/return-quarantine/'+r.id+'/storage',{returnVersion:r.version,stockVersion:2,priorId:null,destination:'BACK/Q3',condition:i===3?'inspection_pending':'ready_for_consignor',movedOn:today,reference:randomUUID(),reviewed:true},reviewer);assert.equal(ready.statusCode,201,ready.body);
       group.push({returnId:r.id,returnVersion:r.version,stockVersion:2,storageId:ready.json().storage.history[0].id,reference:randomUUID()});
     }
+    const placementBatchPath=scope+'/return-quarantine-placement-batch',placementQuery={returnIds:group.slice(0,2).map(r=>r.returnId)},placementBefore=await originalRows();
+    const preview=await call('POST',placementBatchPath+'/review',placementQuery,reviewer);assert.equal(preview.statusCode,200,preview.body);assert.equal(preview.json().writeEnabled,false);
+    const moveGroup={destination:'BACK/Q4',movedOn:today,reviewed:true,selection:group.slice(0,2).map(r=>({returnId:r.returnId,returnVersion:r.returnVersion,stockVersion:r.stockVersion,priorId:r.storageId,condition:'ready_for_consignor',reference:randomUUID()}))};
+    assert.equal((await call('POST',placementBatchPath,moveGroup,reviewer)).statusCode,409);process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_PLACEMENT_BATCH='1';
+    assert.equal((await call('POST',placementBatchPath,moveGroup,owner)).statusCode,409);assert.equal((await call('POST',placementBatchPath,moveGroup,staff)).statusCode,403);
+    assert.equal((await call('POST',placementBatchPath,{...moveGroup,selection:[moveGroup.selection[0],{...moveGroup.selection[1],priorId:randomUUID()}]},reviewer)).statusCode,409);
+    assert.equal((await call('GET',scope+'/return-quarantine/'+group[0].returnId,undefined,reviewer)).json().storage.history.length,1);
+    const moved=await call('POST',placementBatchPath,moveGroup,reviewer);assert.equal(moved.statusCode,201,moved.body);assert.equal(moved.json().records.length,2);
+    delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_PLACEMENT_BATCH;const movedReplay=await call('POST',placementBatchPath,moveGroup,reviewer);assert.equal(movedReplay.statusCode,200,movedReplay.body);assert.deepEqual(movedReplay.json().records.map((r:any)=>r.placement),moved.json().records.map((r:any)=>r.placement));
+    for(let i=0;i<2;i++)group[i].storageId=moved.json().records[i].placement.id;assert.deepEqual(await originalRows(),placementBefore);
     const batchPath=scope+'/return-quarantine-batch',returnedIds=group.map(r=>r.returnId),q={consignorId:seller.id,returnIds:returnedIds};
     const available=await call('POST',batchPath+'/ready',q,reviewer);assert.equal(available.statusCode,200);assert.deepEqual(available.json().readyIds,returnedIds.slice(0,2));assert.equal((await call('POST',batchPath+'/ready',q,staff)).statusCode,403);
     assert.equal((await call('POST',batchPath+'/review',q,reviewer)).statusCode,409);const exact=await call('POST',batchPath+'/review',{...q,returnIds:returnedIds.slice(0,2)},reviewer);assert.equal(exact.statusCode,200);
@@ -109,6 +119,7 @@ test('signed quarantine completion records one witnessed handoff and preserves n
     assert.equal((await call('POST',batchPath,{...batch,selection:[...batch.selection].reverse()},reviewer)).statusCode,409);assert.deepEqual(await originalRows(),groupBefore);
 
   }finally{
+    if(oldBatch===undefined)delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_PLACEMENT_BATCH;else process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_PLACEMENT_BATCH=oldBatch;
     if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;else process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE=old;
     await app?.close();
     const ids=people.map(u=>u.currentTenantId);
