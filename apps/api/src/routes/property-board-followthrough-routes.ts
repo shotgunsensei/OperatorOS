@@ -22,6 +22,10 @@ const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const assignment=z.object({meetingId:uuid,revision:z.number().int().min(1).max(10000),itemId:uuid,sourceDigest:digest,
   officerId:uuid,dueOn:dateOnly(),directive:z.string().trim().min(5).max(600)}).strict();
 const acknowledgment=z.object({sourceDigest:digest,notes:z.string().trim().min(5).max(600)}).strict();
+const handoff=z.object({meetingId:uuid,revision:z.number().int().min(1).max(10000),
+  items:z.array(z.object({followId:uuid,itemId:uuid,sourceDigest:digest}).strict()).min(2).max(8)
+    .refine(items=>new Set(items.map(i=>i.followId)).size===items.length&&new Set(items.map(i=>i.itemId)).size===items.length),
+  signedAssignmentsConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -52,6 +56,15 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
   });
   app.get(base+'/my-completion-reviews',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.myCompletionReviews(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/signed-handoff',write,async(request,reply)=>{
+    try{empty.parse(request.query);const result=await service.handoffSignedActions(actor(request),handoff.parse(request.body));
+      return reply.code(result.created?201:200).send(result);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/signed-handoff/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.recoverSignedHandoff(actor(request),handoff.parse(request.body));}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:followId',write,async(request,reply)=>{

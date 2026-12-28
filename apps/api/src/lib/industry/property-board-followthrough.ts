@@ -13,6 +13,7 @@ type Origin={meetingId:string;meetingTitle:string;revision:number;itemId:string;
 type Row={follow_id:string;meeting_id:string;source_revision:number;item_id:string;source_digest:string;officer_id:string|null;due_on:string;
   directive:string;assigned_by:string|null;created_at:Date;ack:string|null;ack_at:Date|null};
 type New={meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string;dueOn:string;directive:string};
+type Handoff={meetingId:string;revision:number;items:Array<{followId:string;itemId:string;sourceDigest:string}>};
 const fields='follow_id,meeting_id,source_revision,item_id,source_digest,officer_id,due_on::text,directive,assigned_by,created_at,ack,ack_at';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -100,10 +101,10 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return found.rows.length===1;
   }
-  async function latest(db:Query,tenant:string,id:string){
+  async function latest(db:Query,tenant:string,id:string,exclusive=false){
     // The minutes writer locks this same meeting row FOR UPDATE before independent sign-off.
     const m=await db.query(`
-      SELECT 1 FROM hoa_board_meetings WHERE tenant_id=$1 AND meeting_id=$2 FOR SHARE
+      SELECT 1 FROM hoa_board_meetings WHERE tenant_id=$1 AND meeting_id=$2 ${exclusive?'FOR UPDATE':'FOR SHARE'}
     `,[tenant,id]);
     if(m.rows.length!==1)throw missing();
     const result=await db.query<Signed>(`
@@ -124,11 +125,46 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     const selected=current?.items.find(item=>item.id===r.item_id);
     return Boolean(current&&selected&&current.revision===r.source_revision&&origin(current,selected)?.sourceDigest===r.source_digest);
   }
+  async function signedHandoff(db:Query,actor:PropertyActor,input:Handoff,readOnly:boolean){
+    if(input.items.length<2||input.items.length>8||new Set(input.items.map(i=>i.itemId)).size!==input.items.length||
+      new Set(input.items.map(i=>i.followId)).size!==input.items.length)throw conflict();
+    const signed=await latest(db,actor.tenantId,input.meetingId,true);
+    if(!signed||signed.revision!==input.revision)throw conflict();
+    const selected=[];
+    for(const item of [...input.items].sort((a,b)=>a.itemId.localeCompare(b.itemId,'en'))){
+      const record=signed.items.find(i=>i.id===item.itemId),source=record?origin(signed,record):null;
+      if(!source||source.sourceDigest!==item.sourceDigest||source.sourceDueOn<signed.meeting_on||!await officer(db,actor.tenantId,source.sourceOwnerId))throw conflict();
+      const prior=await row(db,actor.tenantId,item.followId);
+      // With the meeting locked, a pre-existing origin is stable. Reject it before
+      // trying to insert against an officer acknowledgment that may hold the row lock.
+      if(!prior&&(await db.query(`SELECT 1 FROM hoa_board_followthrough WHERE tenant_id=$1 AND meeting_id=$2
+        AND source_revision=$3 AND item_id=$4`,[actor.tenantId,input.meetingId,input.revision,item.itemId])).rows.length)throw conflict();
+      selected.push({item,source,prior});
+    }
+    if(readOnly||selected.some(i=>i.prior)){
+      if(!selected.every(({prior,source,item})=>prior&&prior.assigned_by===actor.userId&&prior.meeting_id===input.meetingId&&
+        prior.source_revision===input.revision&&prior.item_id===item.itemId&&prior.source_digest===item.sourceDigest&&
+        prior.officer_id===source.sourceOwnerId&&prior.due_on===source.sourceDueOn&&prior.directive===source.sourceAction)||
+        new Set(selected.map(({prior})=>prior?.created_at.toISOString())).size!==1)throw conflict();
+      return {created:false,entries:selected.map(({prior})=>view(prior!))};
+    }
+    const entries=[];
+    for(const {item,source} of selected){
+      const inserted=await db.query<Row>(`INSERT INTO hoa_board_followthrough(tenant_id,follow_id,meeting_id,source_revision,item_id,source_digest,officer_id,assigned_by,due_on,directive)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10) ON CONFLICT DO NOTHING RETURNING ${fields}`,
+        [actor.tenantId,item.followId,input.meetingId,input.revision,item.itemId,item.sourceDigest,source.sourceOwnerId,actor.userId,source.sourceDueOn,source.sourceAction]);
+      if(!inserted.rows[0])throw conflict();
+      entries.push(view(inserted.rows[0]));
+    }
+    return {created:true,entries};
+  }
   const privateReceipt=(proof:{status:string;evidenceDigest:string;reviewedAt?:string;returnedAt?:string;returnDigest?:string})=>({
     status:proof.status,evidenceDigest:proof.evidenceDigest,reviewedAt:proof.reviewedAt??null,
     ...(proof.status==='returned'?{returnedAt:proof.returnedAt,returnDigest:proof.returnDigest}:{}),
   });
   return{
+    handoffSignedActions(actor:PropertyActor,input:Handoff){return managed(actor,db=>signedHandoff(db,actor,input,false));},
+    recoverSignedHandoff(actor:PropertyActor,input:Handoff){return managed(actor,db=>signedHandoff(db,actor,input,true));},
     queue(actor:PropertyActor){
       return managed(actor,async db=>{
         const clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
