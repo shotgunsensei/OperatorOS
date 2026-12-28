@@ -89,9 +89,9 @@ function loadOpeningRecovery(tenant:string):OpeningRecovery {
  catch{return {marker:null,unreadable:true};}
 }
 
-export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantId:string;canWrite:boolean;canManage:boolean}) {
+export default function FoodTruckRegister({tenantId,canWrite,canManage,initialStationId,focusHistory=false}:{tenantId:string;canWrite:boolean;canManage:boolean;initialStationId?:string;focusHistory?:boolean}) {
   const [stations,setStations]=useState<FoodRegisterStation[]>([]);
-  const [stationId,setStationId]=useState('');
+  const [stationId,setStationId]=useState(initialStationId??'');
   const [epoch,setEpoch]=useState(0);
   const [menuEpoch,setMenuEpoch]=useState(0);
   const [error,setError]=useState('');
@@ -120,7 +120,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
     return()=>controller.abort();
   },[tenantId,epoch]);
   const openingRecovery=openingChecked?loadOpeningRecovery(tenantId):{marker:null,unreadable:false};
-  const station=openingRecovery.marker?stations.find(value=>value.id===openingRecovery.marker?.station):stations.find(value=>value.id===stationId)??stations.find(value=>value.assignedToYou)??stations[0];
+  const station=openingRecovery.marker?stations.find(value=>value.id===openingRecovery.marker?.station):stations.find(value=>value.id===stationId)??(initialStationId&&stationId===initialStationId?undefined:stations.find(value=>value.assignedToYou)??stations[0]);
   const closeRecovery=station?loadCloseRecovery(tenantId,station.id):{marker:null,unreadable:false};
   const sealedHere=!!station&&sealedStation===station.id;
   // A verified close seals the drawer until reload; it does not prevent the manager
@@ -142,7 +142,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
     {loading&&<p role="status">Loading stations…</p>}
     {error&&<div><p role="alert">{error}</p><button style={button} onClick={reload}>Reload stations</button></div>}
     {openingRecovery.unreadable&&<p role="alert">This tab cannot verify the opening cash record. Ask a manager to reconcile the register before opening a drawer.</p>}
-    {openingChecked&&!loading&&!error&&!openingRecovery.unreadable&&(openingRecovery.marker&&!station?<div role="alert">The original register station is unavailable. Check its saved opening before using a different station.<button style={button} type="button" onClick={reload}>Reload stations</button></div>:!station?<p>No register is assigned to you. Ask a manager to set one up.</p>:<>
+    {openingChecked&&!loading&&!error&&!openingRecovery.unreadable&&(openingRecovery.marker&&!station?<div role="alert">The original register station is unavailable. Check its saved opening before using a different station.<button style={button} type="button" onClick={reload}>Reload stations</button></div>:!station?<><p>{initialStationId?'This exact register is no longer available to your account.':'No register is assigned to you. Ask a manager to set one up.'}</p>{initialStationId&&stations.length>0&&<button type="button" style={button} onClick={()=>setStationId(stations[0].id)}>Choose an available register</button>}</>:<>
       <label>Register station<select style={input} disabled={controlsBlocked} value={station.id} onChange={e=>setStationId(e.target.value)}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
@@ -155,7 +155,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
       {canWrite&&canManage&&openingChecked&&!openingBlocked&&!closeUncertain&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       {!controlsBlocked&&station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
         <FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>}
+      {!controlsBlocked&&<RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite} focusHistory={focusHistory&&station.id===initialStationId}/>}
       {station.assignedToYou&&canWrite
         ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage} closeRecovery={closeRecovery} openingRecovery={openingRecovery} sealedHere={sealedHere}
           onOpenChange={()=>{if(station)setStationId(station.id);notifyCloseChange(n=>n+1);}} onCloseChange={()=>notifyCloseChange(n=>n+1)} onSeal={()=>setSealedStation(station.id)} reloadStation={reload}/>
@@ -174,7 +174,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
 const movementLabel:Record<FoodRegisterMovementAudit['kind'],string> = {
   'pay-in':'Cash added','pay-out':'Cash paid out',drop:'Safe drop',
 };
-function RegisterHistory({tenant,station,canManage}:{tenant:string;station:string;canManage:boolean}) {
+function RegisterHistory({tenant,station,canManage,focusHistory=false}:{tenant:string;station:string;canManage:boolean;focusHistory?:boolean}) {
   const [history,setHistory]=useState<{shifts:FoodRegisterShift[];nextCursor:string|null}|null>(null);
   const [found,setFound]=useState<FoodStationReceiptLookup|null>(null);
   const lookupEpoch=useRef(0);
@@ -307,7 +307,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       setFound(result);
     });
   };
-  return <details>
+  return <details open={focusHistory?true:undefined}>
     <summary>Shift history and receipt lookup</summary>
     <section aria-label="Shift history and receipt lookup" style={{display:'grid',gap:8,minWidth:0}}>
       {canManage&&<FoodTruckStationDayClose tenant={tenant} station={station}/> }

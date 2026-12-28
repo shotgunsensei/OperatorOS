@@ -131,9 +131,9 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
   };
   const managerRequired=(reply:FastifyReply)=>reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to assign prep staff.'});
   app.get(root+'/kitchen',write,async (request,reply)=>{
-    const query=pageQuery.safeParse(request.query);
+    const query=pageQuery.extend({station:identifier.optional()}).refine(q=>!q.station||!q.after).safeParse(request.query);
     if(!query.success)return invalid(reply);
-    try{return await readKitchenLanes(kitchenScope(request),query.data.after);}
+    try{return await readKitchenLanes(kitchenScope(request),query.data.after,query.data.station);}
     catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen/:lane',write,async (request,reply)=>{
