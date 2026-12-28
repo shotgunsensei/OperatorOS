@@ -4,10 +4,10 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Choice={id:string;label:string};
 type Officer={id:string;name:string};
-type Draft={id:string;version:number;status:'draft'|'reviewed'|'frozen';question:string;choices:Choice[];officerIds:string[];reviewerId:string;digest:string;
-  canEdit:boolean;canReview:boolean;canFreeze:boolean};
+type Draft={id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen';question:string;choices:Choice[];officerIds:string[];reviewerId:string;digest:string;
+  canEdit:boolean;canReview:boolean;canFreeze:boolean;returnReason?:string};
 type Content={question:string;choices:Choice[];officerIds:string[];reviewerId:string};
-type Command={id:string;version:number;kind:'save'|'review'|'freeze';content:Content;digest?:string;path:string;body:unknown};
+type Command={id:string;version:number;kind:'save'|'review'|'return'|'freeze';content:Content;digest?:string;reason?:string;path:string;body:unknown};
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
 const field={display:'grid',gap:4,minWidth:0} as const;
 const root='/api/modules/hoa-property-management/advisory-polls/drafts';
@@ -30,6 +30,7 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
   const [selected,setSelected]=useState('');
   const [edit,setEdit]=useState<Content|null>(null);
   const [confirmed,setConfirmed]=useState(false);
+  const [returnReason,setReturnReason]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
@@ -55,17 +56,17 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
       const result=await request<Draft|{draft:Draft;poll:{id:string;question:string;choices:Choice[];status:string}}>(tenantId,command.path,signal,command.body);
       const resultDraft='draft' in result?result.draft:result;
       if(resultDraft.id!==command.id||resultDraft.version!==command.version+1||!same(resultDraft,command.content)||
-        resultDraft.status!==({save:'draft',review:'reviewed',freeze:'frozen'}[command.kind])||
-        (command.digest!==undefined&&resultDraft.digest!==command.digest)||
+        resultDraft.status!==({save:'draft',review:'reviewed',return:'returned',freeze:'frozen'}[command.kind])||
+        (command.digest!==undefined&&resultDraft.digest!==command.digest)||(command.kind==='return'&&resultDraft.returnReason!==command.reason)||
         (command.kind==='freeze'&&(!('draft' in result)||result.poll.id!==command.id||result.poll.question!==command.content.question||
           JSON.stringify(result.poll.choices)!==JSON.stringify(command.content.choices))))throw new Error('Exact draft receipt mismatch.');
       const refreshed=await load(signal);
       if(signal.aborted)return;
       const found=refreshed.find(row=>row.id===command.id);
-      if(!found||found.version!==resultDraft.version||found.digest!==resultDraft.digest||found.status!==resultDraft.status||!same(found,command.content))
+      if(!found||found.version!==resultDraft.version||found.digest!==resultDraft.digest||found.status!==resultDraft.status||!same(found,command.content)||(command.kind==='return'&&found.returnReason!==command.reason))
         throw new Error('Current draft not confirmed.');
-      setSelected(found.id);setEdit(null);setConfirmed(false);setPending(null);
-      setNote(({save:'Private draft saved. No poll is open.',review:'Independent draft review recorded.',freeze:'Reviewed advisory poll opened and eligibility frozen.'})[command.kind]);
+      setSelected(found.id);setEdit(null);setConfirmed(false);setReturnReason('');setPending(null);
+      setNote(({save:'Private draft saved. No poll is open.',review:'Independent draft review recorded.',return:'Exact draft returned for correction. No poll is open.',freeze:'Reviewed advisory poll opened and eligibility frozen.'})[command.kind]);
       if(command.kind==='freeze')onFrozen();
     });
   }
@@ -75,19 +76,19 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
     const id=current?.id??crypto.randomUUID(),version=current?.version??0;
     send({id,version,kind:'save',content,path:'/'+id,body:{...content,expectedVersion:version,advisoryOnlyConfirmed:true}});
   }
-  function action(kind:'review'|'freeze'){
-    if(!current||locked||!confirmed||(kind==='review'?!current.canReview:!current.canFreeze))return;
-    send({id:current.id,version:current.version,kind,content:current,digest:current.digest,path:'/'+current.id+'/'+kind,
-      body:{expectedVersion:current.version,digest:current.digest,advisoryOnlyConfirmed:true}});
+  function action(kind:'review'|'return'|'freeze'){
+    if(!current||locked||!confirmed||(kind==='freeze'?!current.canFreeze:!current.canReview)||kind==='return'&&returnReason.trim().length<8)return;
+    send({id:current.id,version:current.version,kind,content:current,digest:current.digest,...(kind==='return'?{reason:returnReason.trim()}:{}),path:'/'+current.id+'/'+kind,
+      body:{expectedVersion:current.version,digest:current.digest,advisoryOnlyConfirmed:true,...(kind==='return'?{reason:returnReason.trim()}: {})}});
   }
   function change(patch:Partial<Content>){setEdit(v=>v?{...v,...patch}:v);setConfirmed(false);}
   return <details style={card}><summary>Reviewed advisory poll drafts</summary>
     <p>Save a private proposal first. A different eligible officer reviews its exact question, choices and proposed roster; only the author can then open the actual nonbinding poll. No ballots or participation counts are visible here.</p>
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>run(async signal=>{await load(signal);})}>Load reviewed drafts</button>
-    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>{setSelected('');setEdit(blank());setConfirmed(false);}}>New reviewed draft</button>
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>{setSelected('');setEdit(blank());setConfirmed(false);setReturnReason('');}}>New reviewed draft</button>
     {error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}{busy&&<p role="status">Working on poll draft.</p>}
     {pending&&<button type="button" style={buttonStyles.primary} disabled={busy||disabled} onClick={()=>send(pending)}>Retry exact draft operation</button>}
-    <label style={field}>Open reviewed draft<select value={selected} disabled={locked} onChange={e=>{setSelected(e.target.value);setEdit(null);setConfirmed(false);}}>
+    <label style={field}>Open reviewed draft<select value={selected} disabled={locked} onChange={e=>{setSelected(e.target.value);setEdit(null);setConfirmed(false);setReturnReason('');}}>
       <option value="">Choose private draft</option>{list.map(d=><option key={d.id} value={d.id}>{d.question} · {d.status}</option>)}</select></label>
     {current&&!edit&&<section style={field}>
       <h3>{current.question}</h3><p>Version {current.version} · {current.status}</p>
@@ -97,7 +98,12 @@ export default function PropertyReviewedAdvisoryDrafts({tenantId,officers,onFroz
       <p>Review officer: {officers.find(o=>o.id===current.reviewerId)?.name??'Previously selected officer'}</p>
       {current.canEdit&&<button type="button" disabled={locked} style={buttonStyles.secondary} onClick={()=>{setEdit({question:current.question,choices:current.choices,officerIds:current.officerIds,reviewerId:current.reviewerId});setConfirmed(false);}}>Revise poll draft</button>}
       {(current.canReview||current.canFreeze)&&<label><input type="checkbox" checked={confirmed} disabled={locked} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact nonbinding question, choices and proposed eligible roster.</label>}
-      {current.canReview&&<button disabled={locked||!confirmed} type="button" style={buttonStyles.primary} onClick={()=>action('review')}>Approve exact draft</button>}
+      {current.status==='returned'&&current.returnReason&&<p style={{overflowWrap:'anywhere'}}>Correction requested: {current.returnReason}</p>}
+      {current.canReview&&<><button disabled={locked||!confirmed} type="button" style={buttonStyles.primary} onClick={()=>action('review')}>Approve exact draft</button>
+        <label style={field}>Correction direction (internal only)<textarea value={returnReason} minLength={8} maxLength={500} rows={3} disabled={locked}
+          onChange={e=>{setReturnReason(e.target.value);setConfirmed(false);}}/></label>
+        <button disabled={locked||!confirmed||returnReason.trim().length<8} type="button" style={buttonStyles.secondary} onClick={()=>action('return')}>Return exact draft for correction</button></>}
+
       {current.canFreeze&&<button disabled={locked||!confirmed} type="button" style={buttonStyles.primary} onClick={()=>action('freeze')}>Open reviewed poll</button>}
     </section>}
     {edit&&<form style={field} onSubmit={submit}>

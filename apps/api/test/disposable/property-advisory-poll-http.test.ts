@@ -171,6 +171,34 @@ test('HOA nonbinding poll freezes officers and suppresses low-turnout and small-
     const closedDraftPoll=await close(draftId,manager);
     assert.deepEqual(closedDraftPoll.json().result,{suppressed:false,counts:[{choiceId:choices[0].id,count:2},{choiceId:choices[1].id,count:3}]});
     assert.doesNotMatch(closedDraftPoll.body,/officerIds|accountId|officer_key|reviewerId/);
+    const correctionId=randomUUID(),correctionPath='/drafts/'+correctionId;
+    const correctionProposal={...proposal,question:'Which internal service correction is appropriate?'};
+    const correctionDraft=await call('PUT',correctionPath,manager,correctionProposal);
+    assert.equal(correctionDraft.statusCode,200,correctionDraft.body);
+    const returnCommand={expectedVersion:1,digest:correctionDraft.json().digest,reason:'Clarify the nonbinding question before review.',advisoryOnlyConfirmed:true};
+    assert.equal((await call('PUT',correctionPath+'/return',manager,returnCommand)).statusCode,404);
+    assert.equal((await call('PUT',correctionPath+'/return',alsoUnlisted,returnCommand)).statusCode,404);
+    assert.equal((await call('PUT',correctionPath+'/return',reviewer,{...returnCommand,digest:'0'.repeat(64)})).statusCode,409);
+    const requested=await call('PUT',correctionPath+'/return',reviewer,returnCommand);
+    assert.equal(requested.statusCode,200,requested.body);
+    assert.deepEqual(requested.json(),{...correctionDraft.json(),version:2,status:'returned',canEdit:false,canReview:false,canFreeze:false,returnReason:returnCommand.reason});
+    assert.deepEqual((await call('PUT',correctionPath+'/return',reviewer,returnCommand)).json(),requested.json());
+    assert.equal((await call('PUT',correctionPath+'/return',reviewer,{...returnCommand,reason:'Changed reason must not overwrite.'})).statusCode,409);
+    const authorView=(await call('GET','/drafts',manager)).json().drafts.find((d:{id:string})=>d.id===correctionId);
+    assert.equal(authorView.canEdit,true);assert.equal(authorView.returnReason,returnCommand.reason);
+    assert.equal((await call('PUT',correctionPath+'/freeze',manager,{expectedVersion:2,digest:returnCommand.digest,advisoryOnlyConfirmed:true})).statusCode,409);
+    assert.equal((await call('PUT',correctionPath,manager,{...correctionProposal,expectedVersion:2})).statusCode,409);
+    assert.equal((await call('GET','/'+correctionId,manager)).statusCode,404);
+    const fixed=await call('PUT',correctionPath,manager,{...correctionProposal,expectedVersion:2,question:'Which clarified operational service option should be considered?'});
+    assert.equal(fixed.statusCode,200,fixed.body);assert.equal(fixed.json().status,'draft');assert.equal(fixed.json().version,3);assert.equal(fixed.json().returnReason,undefined);
+    assert.equal((await call('PUT',correctionPath+'/review',reviewer,{expectedVersion:1,digest:returnCommand.digest,advisoryOnlyConfirmed:true})).statusCode,409);
+    assert.equal((await call('PUT',correctionPath+'/review',reviewer,{expectedVersion:3,digest:fixed.json().digest,advisoryOnlyConfirmed:true})).json().status,'reviewed');
+    assert.equal((await call('GET','/'+correctionId,manager)).statusCode,404);
+    const returnHistory=await databasePool.query<{data:Record<string,unknown>}>(`SELECT data FROM module_workflow_items WHERE tenant_id=$1
+      AND item_type='private_hoa_advisory_draft_return_v1' AND data->>'draftId'=$2`,[tenant,correctionId]);
+    assert.equal(returnHistory.rows.length,1);assert.equal(returnHistory.rows[0].data.reason,returnCommand.reason);
+    assert.equal(returnHistory.rows[0].data.digest,returnCommand.digest);assert.equal(returnHistory.rows[0].data.officerIds,undefined);
+
   } finally {
     await app?.close();
     if(tenants.length){

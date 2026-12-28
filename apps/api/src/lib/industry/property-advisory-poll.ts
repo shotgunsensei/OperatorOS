@@ -22,15 +22,18 @@ type PollInput=z.infer<typeof pollInput>;
 const uniquePoll=(p:PollInput)=>new Set(p.choices.map(c=>c.id)).size===p.choices.length&&
   new Set(p.choices.map(c=>c.label.toLowerCase())).size===p.choices.length&&new Set(p.officerIds).size===p.officerIds.length;
 const draftKind='private_hoa_reviewed_advisory_draft_v1';
-const storedDraft=pollInput.extend({reviewerId:z.string().uuid(),approvedDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable()}).strict().refine(uniquePoll);
+const returnEvidence=z.object({reason:z.string().trim().min(8).max(500),digest:z.string().regex(/^[a-f0-9]{64}$/),
+  reviewerId:z.string().uuid(),fromVersion:z.number().int().positive(),returnedAt:z.string().datetime()}).strict();
+const storedDraft=pollInput.extend({reviewerId:z.string().uuid(),approvedDigest:z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+  returned:returnEvidence.optional()}).strict().refine(uniquePoll);
 type DraftData=z.infer<typeof storedDraft>;
-type DraftRow={id:string;created_by_user_id:string;version:number;status:'draft'|'reviewed'|'frozen';data:DraftData};
+type DraftRow={id:string;created_by_user_id:string;version:number;status:'draft'|'reviewed'|'returned'|'frozen';data:DraftData};
 const draftDigest=(row:DraftRow)=>createHash('sha256').update(JSON.stringify([draftKind,row.id,row.created_by_user_id,row.data.question,
   row.data.choices.map(c=>[c.id,c.label]),[...row.data.officerIds].sort(),row.data.reviewerId])).digest('hex');
 const draftView=(row:DraftRow,actor:PropertyActor)=>({id:row.id,version:row.version,status:row.status,question:row.data.question,
   choices:row.data.choices,officerIds:row.data.officerIds,reviewerId:row.data.reviewerId,digest:draftDigest(row),
   canEdit:row.created_by_user_id===actor.userId&&row.status!=='frozen',canReview:row.data.reviewerId===actor.userId&&row.status==='draft',
-  canFreeze:row.created_by_user_id===actor.userId&&row.status==='reviewed'});
+  canFreeze:row.created_by_user_id===actor.userId&&row.status==='reviewed',...(row.data.returned?{returnReason:row.data.returned.reason}: {})});
 const MIN_VOTES=5;
 const MIN_NONEMPTY_CHOICE=2;
 
@@ -173,9 +176,14 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
       [tenant,id,propertyModuleSlug,draftKind]);
     if(!rows.rows[0])return null;
     const row=rows.rows[0],parsed=storedDraft.safeParse(row.data);
-    if(!parsed.success||!['draft','reviewed','frozen'].includes(row.status)||!row.created_by_user_id||
-      (row.status==='draft'?parsed.data.approvedDigest!==null:parsed.data.approvedDigest===null))throw conflict();
-    return {...row,data:parsed.data};
+    if(!parsed.success||!['draft','reviewed','returned','frozen'].includes(row.status)||!row.created_by_user_id||
+      (['draft','returned'].includes(row.status)?parsed.data.approvedDigest!==null:parsed.data.approvedDigest===null))throw conflict();
+    const saved={...row,data:parsed.data};
+    if(row.status==='returned'){
+      const r=parsed.data.returned;
+      if(!r||r.reviewerId!==parsed.data.reviewerId||r.fromVersion!==row.version-1||r.digest!==draftDigest(saved))throw conflict();
+    }else if(parsed.data.returned)throw conflict();
+    return saved;
   }
   async function lockDraft(db:Query,tenant:string,id:string){
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[draftKind+':'+tenant+':'+id]);
@@ -227,6 +235,7 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
         const nextDigest=draftDigest({id,created_by_user_id:actor.userId,version,status:'draft',data:nextData});
         if(prior?.status==='draft'&&prior.version===version+1&&draftDigest(prior)===nextDigest)return draftView(prior,actor);
         if((prior?.version??0)!==version||prior?.status==='frozen')throw conflict();
+        if(prior?.status==='returned'&&draftDigest(prior)===nextDigest)throw conflict();
         if(!await selected(db,actor.tenantId,[...new Set([...input.officerIds,input.reviewerId])].sort()))throw conflict();
         if(prior){
           await db.query(`UPDATE module_workflow_items SET data=$3::jsonb,status='draft',version=version+1,updated_at=now()
@@ -250,6 +259,24 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
         if(row.status!=='draft'||row.version!==version)throw conflict();
         await db.query(`UPDATE module_workflow_items SET data=$3::jsonb,status='reviewed',version=version+1,updated_at=now()
           WHERE tenant_id=$1 AND id=$2`,[actor.tenantId,id,JSON.stringify({...row.data,approvedDigest:digest})]);
+        const saved=await draft(db,actor.tenantId,id);if(!saved)throw conflict();return draftView(saved,actor);
+      });
+    },
+    returnDraft(actor:PropertyActor,id:string,version:number,digest:string,reason:string){
+      return managed(actor,async db=>{
+        await lockDraft(db,actor.tenantId,id);
+        const row=await draft(db,actor.tenantId,id,true);
+        if(!row||row.data.reviewerId!==actor.userId||row.created_by_user_id===actor.userId)throw missing();
+        if(draftDigest(row)!==digest||!await selected(db,actor.tenantId,[row.created_by_user_id,actor.userId].sort()))throw conflict();
+        if(row.status==='returned'&&row.version===version+1&&row.data.returned?.reason===reason&&row.data.returned.digest===digest)return draftView(row,actor);
+        if(row.status!=='draft'||row.version!==version||await poll(db,actor.tenantId,id,'plain'))throw conflict();
+        const returned={reason,digest,reviewerId:actor.userId,fromVersion:version,returnedAt:new Date().toISOString()};
+        // Retain the private correction action without copying the proposed roster or ballot content.
+        await db.query(`INSERT INTO module_workflow_items(tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,'private_hoa_advisory_draft_return_v1','Private advisory draft correction','recorded',$4::jsonb)`,
+          [actor.tenantId,actor.userId,propertyModuleSlug,JSON.stringify({draftId:id,authorId:row.created_by_user_id,...returned})]);
+        await db.query(`UPDATE module_workflow_items SET data=$3::jsonb,status='returned',version=version+1,updated_at=now()
+          WHERE tenant_id=$1 AND id=$2`,[actor.tenantId,id,JSON.stringify({...row.data,returned})]);
         const saved=await draft(db,actor.tenantId,id);if(!saved)throw conflict();return draftView(saved,actor);
       });
     },
