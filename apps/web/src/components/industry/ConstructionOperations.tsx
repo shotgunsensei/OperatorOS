@@ -41,6 +41,7 @@ import { ConstructionPreinspectionPlan } from './ConstructionPreinspectionPlan';
 import { ConstructionCorrectionReviewWork } from './ConstructionCorrectionReviewWork';
 import { ConstructionMyCorrectionWork } from './ConstructionMyCorrectionWork';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
+import { ConstructionTurnoverSetup } from './ConstructionTurnoverSetup';
 import { ConstructionCloseoutReadiness } from './ConstructionCloseoutReadiness';
 import { ConstructionCloseoutReviewWork } from './ConstructionCloseoutReviewWork';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
@@ -649,6 +650,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           <p>Take a dated copy of the permits, inspection findings, source references, sign-offs and callbacks for this job.</p>
           <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('turnover-packet',selected.id,turnoverPacket(selected,records,new Date().toISOString()))}>Download draft turnover checklist</button>
         </div>
+        {canManage&&<ConstructionTurnoverSetup key={'turnover-setup:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} onSaved={()=>void reload()}/>}
         <p>{checklist.length ? checklist.filter(item => item.status === 'signed').length + ' of ' + checklist.length + ' entered items signed.' : 'No handoff requirements entered. Add the items your contract requires.'}</p>
         <div style={grid}>
           {checklist.map(item => <article key={item.id}>

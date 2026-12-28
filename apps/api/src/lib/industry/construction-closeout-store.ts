@@ -440,3 +440,53 @@ export async function exportReviewedCloseoutPdf(s:Scope,packetId:string,digest:s
   return {content,pdfDigest:createHash('sha256').update(content).digest('hex'),digest,receiptId,serial:selected.serial};
  });
 }
+
+// Real native open turnover requirements, not completed evidence or customer acceptance.
+const turnoverSetupType='construction_turnover_requirement_setup_v1';
+type TurnoverRequirement={title:string;due:string;note:string};
+type TurnoverSetup={requestId:string;expectedProjectVersion:number;expectedSha256:string;requirements:TurnoverRequirement[]};
+const nativeTurnover=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:closeout'),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`);
+const turnoverSetupScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,turnoverSetupType),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`);
+const setupHash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v),'utf8').digest('hex');
+const canonicalTitle=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+async function turnoverSetupSource(tx:Tx,s:Scope){
+ const [job]=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId),isNull(items.deletedAt))).limit(1);
+ if(!job)throw missing();
+ if(!['active','on_hold'].includes(job.status))throw new ConstructionCloseoutError('NOT_READY','This job is not available for internal turnover planning.');
+ const rows=await tx.select().from(items).where(nativeTurnover(s)).orderBy(items.id).limit(201);
+ if(rows.length>200)throw new ConstructionCloseoutError('NOT_READY','The turnover requirement list is too large for a reviewed group.');
+ const current=rows.map(r=>({id:r.id,title:r.title,version:r.version,status:r.status,due:r.data.due,note:r.data.note}));
+ return {projectId:job.id,projectTitle:job.title,projectVersion:job.version,targetDate:job.data.targetDate,current,sha256:setupHash({projectId:job.id,version:job.version,current})};
+}
+export async function reviewTurnoverSetup(s:Scope){return db.transaction(async tx=>{await lock(tx,s);return turnoverSetupSource(tx,s);});}
+function setupReceipt(r:Snapshot,s:Scope){
+ const payload=r.data.payload;
+ if(r.createdByUserId!==s.actorId||typeof payload!=='string'||createHash('sha256').update(payload,'utf8').digest('hex')!==r.data.sha256)throw new ConstructionCloseoutError('BAD_PACKET','The original turnover setup could not be verified.');
+ let facts;try{facts=JSON.parse(payload);}catch{throw new ConstructionCloseoutError('BAD_PACKET','The original turnover setup could not be verified.');}
+ if(!facts||facts.projectId!==s.projectId||facts.requestId!==r.data.requestId||facts.actorId!==s.actorId||!Array.isArray(facts.requirements)||facts.requirements.length<1||facts.requirements.length>12)throw new ConstructionCloseoutError('BAD_PACKET','The original turnover setup could not be verified.');
+ return {id:r.id,recordedAt:r.createdAt.toISOString(),...facts};
+}
+export async function applyTurnoverSetup(s:Scope,c:TurnoverSetup){return db.transaction(async tx=>{
+ await lock(tx,s);await readOwnedProject(tx,s);
+ const prior=await tx.select().from(items).where(and(turnoverSetupScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+ if(prior.length){
+  if(prior.length!==1||prior[0].createdByUserId!==s.actorId||prior[0].data.commandSha256!==setupHash(c))throw new ConstructionCloseoutError('VERSION_CONFLICT','The original request was already used. Review current turnover requirements.');
+  return {receipt:setupReceipt(prior[0],s),replayed:true};
+ }
+ const view=await turnoverSetupSource(tx,s);
+ if(view.projectVersion!==c.expectedProjectVersion||view.sha256!==c.expectedSha256)throw new ConstructionCloseoutError('VERSION_CONFLICT','The exact job or native turnover checklist changed. Review again.');
+ const names=c.requirements.map(r=>canonicalTitle(r.title));
+ if(c.requirements.length<1||c.requirements.length>12||new Set(names).size!==names.length||view.current.length+c.requirements.length>200||
+  view.current.some(r=>names.includes(canonicalTitle(r.title))))throw new ConstructionCloseoutError('NOT_READY','Select distinct missing contract requirements, not an already recorded item.');
+ const created=[];
+ for(const r of c.requirements){
+  const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:closeout',status:'open',title:r.title,createdByUserId:s.actorId,
+   data:{projectId:s.projectId,due:r.due,signedBy:'',note:r.note}}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:row.itemType,entityId:row.id,action:'permit-warranty_industry_created',metadata:{moduleSlug:slug,status:'open'}});
+  created.push({id:row.id,title:r.title,due:r.due,note:r.note,status:'open',version:row.version});
+ }
+ const facts={projectId:s.projectId,projectVersion:view.projectVersion,actorId:s.actorId,requestId:c.requestId,sourceSha256:c.expectedSha256,requirements:created};
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:turnoverSetupType,status:'recorded',title:'Native open turnover requirements created',createdByUserId:s.actorId,
+  data:{projectId:s.projectId,requestId:c.requestId,commandSha256:setupHash(c),payload:JSON.stringify(facts),sha256:setupHash(facts)}}).returning();
+ return {receipt:setupReceipt(saved,s),replayed:false};
+});}
