@@ -3952,6 +3952,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<import('./food-shift-journal').FoodShiftJournalReview>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/journal/'+encodeURIComponent(command),'PUT',input),
   shiftDrawerHandoff:(tenant:string,station:string,drawer:string)=>
     foodRegisterFetch<import('./food-shift-journal').FoodShiftHandoff>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/drawer-handoff'),
+  receiveShiftDrawerHandoffBatch:(tenant:string,station:string,command:string,input:import('./food-shift-journal').FoodShiftHandoffBatchInput)=>
+    foodRegisterFetch<import('./food-shift-journal').FoodShiftHandoffBatchReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/history/drawer-handoff-batches/'+encodeURIComponent(command),'PUT',input),
   receiveShiftDrawerHandoff:(tenant:string,station:string,drawer:string,command:string,input:import('./food-shift-journal').FoodShiftHandoffInput)=>
     foodRegisterFetch<import('./food-shift-journal').FoodShiftHandoffReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/drawer-handoff/'+encodeURIComponent(command),'PUT',input),
   shiftDrawerHandoffFollowups:(tenant:string,station:string,drawer:string,after?:string)=>

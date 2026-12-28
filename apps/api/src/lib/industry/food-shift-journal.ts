@@ -168,7 +168,7 @@ export async function readShiftHandoff(s:Scope){return db.transaction(async tx=>
   if(saved&&saved.basis!==evidenceHash(v))throw fail('SHIFT_JOURNAL_UNVERIFIED');
   return {snapshot:v,basis:evidenceHash(v),canReceive:close.cashierId!==s.actor&&!saved,receipt:saved};
 });}
-export async function receiveShiftHandoff(s:Scope,commandId:string,input:HandoffInput){return db.transaction(async tx=>{
+async function receiveShiftHandoffInTx(tx:Tx,s:Scope,commandId:string,input:HandoffInput){
   const close=await authorization(tx,s,true);
   const prior=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${handoffScope(s)} AND id=${commandId}`)).rows[0];
   if(prior){
@@ -190,6 +190,51 @@ export async function receiveShiftHandoff(s:Scope,commandId:string,input:Handoff
     ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
   if(!inserted)throw fail('SHIFT_JOURNAL_CONFLICT');
   return {created:true,value:readHandoffRecord(inserted)};
+}
+export async function receiveShiftHandoff(s:Scope,commandId:string,input:HandoffInput){return db.transaction(tx=>receiveShiftHandoffInTx(tx,s,commandId,input));}
+
+const batchKind='private_food_drawer_custody_batch_v1';
+const batchEntry=shiftHandoffInput.extend({drawerId:id});
+export const shiftHandoffBatchInput=z.object({entries:z.array(batchEntry).min(2).max(8)
+  .refine(rows=>new Set(rows.map(r=>r.drawerId)).size===rows.length&&new Set(rows.map(r=>r.reference)).size===rows.length)
+  .transform(rows=>[...rows].sort((a,b)=>a.drawerId.localeCompare(b.drawerId)))}).strict();
+type BatchInput=z.infer<typeof shiftHandoffBatchInput>;
+type BatchScope=Omit<Scope,'drawer'>;
+const batchDocument=z.object({stationId:id,actorId:id,input:shiftHandoffBatchInput,receipts:z.array(handoffRecord.extend({id})).min(2).max(8)}).strict();
+const batchScope=(s:BatchScope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${batchKind} AND deleted_at IS NULL`;
+function childId(s:BatchScope,command:string,drawer:string){
+  const h=createHash('sha256').update(JSON.stringify([batchKind,s.tenant,s.station,command,drawer])).digest('hex');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-8'+h.slice(13,16)+'-8'+h.slice(17,20)+'-'+h.slice(20,32);
+}
+/** All selected sealed drawer receipts are recorded together; no physical cash, till or bank posting occurs here. */
+export async function receiveShiftHandoffBatch(s:BatchScope,command:string,input:BatchInput){return db.transaction(async tx=>{
+  // All requests, including recovery, recheck independent manager authority in sorted native drawer lock order.
+  for(const entry of input.entries)await authorization(tx,{...s,drawer:entry.drawerId},true);
+  const prior=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${batchScope(s)} AND id=${command}`)).rows[0];
+  if(prior){
+    const parsed=batchDocument.safeParse(prior.data);
+    if(!parsed.success||parsed.data.actorId!==s.actor||prior.actorId!==s.actor||parsed.data.stationId!==s.station||prior.version!==1||prior.status!=='received'||
+      JSON.stringify(parsed.data.input)!==JSON.stringify(input)||parsed.data.receipts.length!==input.entries.length)throw fail('SHIFT_JOURNAL_CONFLICT');
+    for(const [i,entry] of input.entries.entries()){
+      const {drawerId,...body}=entry;
+      const original=await receiveShiftHandoffInTx(tx,{...s,drawer:drawerId},childId(s,command,drawerId),body);
+      if(original.created||JSON.stringify(handoffRecord.extend({id}).parse(original.value))!==JSON.stringify(parsed.data.receipts[i]))throw fail('SHIFT_JOURNAL_CONFLICT');
+    }
+    return {created:false,value:{id:command,...parsed.data}};
+  }
+  const receipts=[];
+  for(const entry of input.entries){
+    const {drawerId,...body}=entry;
+    const result=await receiveShiftHandoffInTx(tx,{...s,drawer:drawerId},childId(s,command,drawerId),body);
+    if(!result.created)throw fail('SHIFT_JOURNAL_CONFLICT');
+    receipts.push(result.value);
+  }
+  const data=batchDocument.parse({stationId:s.station,actorId:s.actor,input,receipts});
+  const out=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${command},${s.tenant},${s.actor},'food-truck-ops',${batchKind},'Private sealed drawer custody batch','received',${JSON.stringify(data)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
+  if(!out)throw fail('SHIFT_JOURNAL_CONFLICT');
+  return {created:true,value:{id:command,...data}};
 });}
 
 const followupKind='private_food_drawer_custody_followup_v1';
