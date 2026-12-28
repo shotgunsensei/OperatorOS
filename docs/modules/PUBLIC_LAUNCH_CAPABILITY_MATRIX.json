@@ -311,6 +311,7 @@
         "GET /v1/tools/:slug/access",
         "GET /v1/tools/:slug/download",
         "GET /v1/tools/catalog",
+        "GET /v1/tools/officeexit/delivery-readiness",
         "GET /v1/tools/officeexit/link-configuration",
         "GET /v1/tools/purchases",
         "GET basePath",
@@ -2477,6 +2478,7 @@
         "GET /v1/modules/pulsedesk/tickets/:id",
         "GET /v1/modules/pulsedesk/tickets/:id/attachments",
         "GET /v1/modules/pulsedesk/tickets/:id/attachments/:attachmentId/content",
+        "GET /v1/modules/pulsedesk/tickets/:id/call-intake-review",
         "GET /v1/public/pulsedesk/intake/:slug",
         "GET row.assignedToUserId",
         "GET row.departmentId",
@@ -2519,6 +2521,7 @@
         "POST /v1/modules/pulsedesk/tickets/:id/actions/:action",
         "POST /v1/modules/pulsedesk/tickets/:id/assignments",
         "POST /v1/modules/pulsedesk/tickets/:id/attachments",
+        "POST /v1/modules/pulsedesk/tickets/:id/call-intake-review",
         "POST /v1/modules/pulsedesk/tickets/:id/internal-notes",
         "POST /v1/modules/pulsedesk/tickets/:id/notes",
         "POST /v1/modules/pulsedesk/tickets/:id/replies",
@@ -3980,7 +3983,7 @@
       "type": "apiRoute",
       "key": "DELETE /v1/modules/pulsedesk/tickets/:id/attachments/:attachmentId",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1395,
+      "line": 1433,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -4694,7 +4697,7 @@
       "type": "apiRoute",
       "key": "DELETE nodeId",
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 127,
+      "line": 128,
       "ownerCapabilityId": "module-fieldnode"
     },
     {
@@ -4722,14 +4725,14 @@
       "type": "apiRoute",
       "key": "DELETE pulsedeskTicketTags",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1243,
+      "line": 1279,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "DELETE request",
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 266,
+      "line": 274,
       "ownerCapabilityId": "module-fieldnode"
     },
     {
@@ -4813,7 +4816,7 @@
       "type": "apiRoute",
       "key": "DELETE stop",
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 128,
+      "line": 129,
       "ownerCapabilityId": "module-fieldnode"
     },
     {
@@ -5737,7 +5740,7 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/assets",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1398,
+      "line": 1436,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -5751,14 +5754,14 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/clients",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1431,
+      "line": 1469,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/configuration",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1401,
+      "line": 1439,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -5779,14 +5782,14 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/contacts",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1435,
+      "line": 1473,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/dashboard",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1376,
+      "line": 1412,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -5800,28 +5803,28 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/facilities",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1433,
+      "line": 1471,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/facility-requests",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1415,
+      "line": 1453,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/knowledge",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1419,
+      "line": 1457,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/notification-preferences",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1426,
+      "line": 1464,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -5842,49 +5845,56 @@
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/saved-views",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1424,
+      "line": 1462,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/supply-requests",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1412,
+      "line": 1450,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/tags",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1422,
+      "line": 1460,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/tickets",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1377,
+      "line": 1413,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/tickets/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1381,
+      "line": 1417,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/tickets/:id/attachments",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1392,
+      "line": 1430,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "GET /v1/modules/pulsedesk/tickets/:id/attachments/:attachmentId/content",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1394,
+      "line": 1432,
+      "ownerCapabilityId": "module-pulsedesk"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET /v1/modules/pulsedesk/tickets/:id/call-intake-review",
+      "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
+      "line": 1422,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -7163,9 +7173,16 @@
     },
     {
       "type": "apiRoute",
-      "key": "GET /v1/tools/officeexit/link-configuration",
+      "key": "GET /v1/tools/officeexit/delivery-readiness",
       "source": "apps/api/src/routes/tool-module-routes.ts",
       "line": 137,
+      "ownerCapabilityId": "platform-exact-host-launch"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET /v1/tools/officeexit/link-configuration",
+      "source": "apps/api/src/routes/tool-module-routes.ts",
+      "line": 147,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -8390,7 +8407,7 @@
       "type": "apiRoute",
       "key": "GET base",
       "source": "apps/api/src/routes/ninjamation-reviewed-catalog-routes.ts",
-      "line": 20,
+      "line": 39,
       "ownerCapabilityId": "module-ninjamation"
     },
     {
@@ -10532,7 +10549,7 @@
       "type": "apiRoute",
       "key": "GET nodeId",
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 107,
+      "line": 108,
       "ownerCapabilityId": "module-fieldnode"
     },
     {
@@ -10847,7 +10864,7 @@
       "type": "apiRoute",
       "key": "GET path.nodeId",
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 103,
+      "line": 104,
       "ownerCapabilityId": "module-fieldnode"
     },
     {
@@ -11491,7 +11508,7 @@
       "type": "apiRoute",
       "key": "GET request",
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 266,
+      "line": 274,
       "ownerCapabilityId": "module-fieldnode"
     },
     {
@@ -12373,7 +12390,7 @@
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/assets/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1400,
+      "line": 1438,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -12387,21 +12404,21 @@
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/facility-requests/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1417,
+      "line": 1455,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/knowledge/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1421,
+      "line": 1459,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/queues/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1403,
+      "line": 1441,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -12415,42 +12432,42 @@
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/sla-policies/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1408,
+      "line": 1446,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/supply-requests/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1414,
+      "line": 1452,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/teams/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1405,
+      "line": 1443,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/ticket-options/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1410,
+      "line": 1448,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/tickets/:id",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1379,
+      "line": 1415,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "PATCH /v1/modules/pulsedesk/tickets/:id/vendor-engagements/:engagementId",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1391,
+      "line": 1429,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -13101,7 +13118,7 @@
       "type": "apiRoute",
       "key": "POST '/v1/tools/officeexit/link-requests/' + action",
       "source": "apps/api/src/routes/tool-module-routes.ts",
-      "line": 162,
+      "line": 172,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -14060,14 +14077,14 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/assets",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1399,
+      "line": 1437,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/clients",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1432,
+      "line": 1470,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -14109,7 +14126,7 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/contacts",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1436,
+      "line": 1474,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -14123,21 +14140,21 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/facilities",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1434,
+      "line": 1472,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/facility-requests",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1416,
+      "line": 1454,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/knowledge",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1420,
+      "line": 1458,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -14151,7 +14168,7 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/queues",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1402,
+      "line": 1440,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -14172,140 +14189,147 @@
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/saved-views",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1425,
+      "line": 1463,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/sla-policies",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1407,
+      "line": 1445,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/supply-requests",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1413,
+      "line": 1451,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tags",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1423,
+      "line": 1461,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/teams",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1404,
+      "line": 1442,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/teams/:id/members",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1406,
+      "line": 1444,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/ticket-options",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1409,
+      "line": 1447,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1378,
+      "line": 1414,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/actions/:action",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1388,
+      "line": 1426,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/assignments",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1386,
+      "line": 1424,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/attachments",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1393,
+      "line": 1431,
+      "ownerCapabilityId": "module-pulsedesk"
+    },
+    {
+      "type": "apiRoute",
+      "key": "POST /v1/modules/pulsedesk/tickets/:id/call-intake-review",
+      "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
+      "line": 1423,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/internal-notes",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1383,
+      "line": 1419,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/notes",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1384,
+      "line": 1420,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/replies",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1382,
+      "line": 1418,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/sla/evaluate",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1389,
+      "line": 1427,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/tags",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1396,
+      "line": 1434,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/time-entries",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1385,
+      "line": 1421,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/transitions",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1387,
+      "line": 1425,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/:id/vendor-engagements",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1390,
+      "line": 1428,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
       "type": "apiRoute",
       "key": "POST /v1/modules/pulsedesk/tickets/bulk",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1380,
+      "line": 1416,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -15656,7 +15680,7 @@
       "type": "apiRoute",
       "key": "POST /v1/tools/officeexit/link-assertion",
       "source": "apps/api/src/routes/tool-module-routes.ts",
-      "line": 144,
+      "line": 154,
       "ownerCapabilityId": "platform-exact-host-launch"
     },
     {
@@ -17217,7 +17241,7 @@
       "type": "apiRoute",
       "key": "POST base+'/adopt'",
       "source": "apps/api/src/routes/ninjamation-reviewed-catalog-routes.ts",
-      "line": 25,
+      "line": 54,
       "ownerCapabilityId": "module-ninjamation"
     },
     {
@@ -19212,7 +19236,7 @@
       "type": "apiRoute",
       "key": "PUT /v1/modules/pulsedesk/notification-preferences",
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1427,
+      "line": 1465,
       "ownerCapabilityId": "module-pulsedesk"
     },
     {
@@ -25948,6 +25972,14 @@
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/callcommand-security-confirmation-service.ts",
+      "line": 59,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/api/src/lib/callcommand-security-confirmation.ts",
@@ -34335,7 +34367,7 @@
     },
     {
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 36,
+      "line": 37,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34343,7 +34375,7 @@
     },
     {
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 79,
+      "line": 80,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34351,7 +34383,7 @@
     },
     {
       "source": "apps/api/src/routes/fieldnode-management-gateway-routes.ts",
-      "line": 82,
+      "line": 83,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35111,7 +35143,7 @@
     },
     {
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1002,
+      "line": 1038,
       "term": "UNSUPPORTED",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35119,7 +35151,7 @@
     },
     {
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1003,
+      "line": 1039,
       "term": "UNSUPPORTED",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35127,7 +35159,7 @@
     },
     {
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1004,
+      "line": 1040,
       "term": "UNSUPPORTED",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35135,7 +35167,7 @@
     },
     {
       "source": "apps/api/src/routes/pulsedesk-service-desk-routes.ts",
-      "line": 1005,
+      "line": 1041,
       "term": "UNSUPPORTED",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36855,7 +36887,7 @@
     },
     {
       "source": "apps/web/src/components/IndependentToolsCatalog.tsx",
-      "line": 36,
+      "line": 37,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36868,6 +36900,14 @@
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
       "rationale": "Explicitly bounded fixture, test adapter, example input, or non-production mode."
+    },
+    {
+      "source": "apps/web/src/components/OfficeExitDeliveryDesk.tsx",
+      "line": 45,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/OfficeExitTenantLink.tsx",
@@ -89575,7 +89615,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 20,
+      "line": 10,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
+      "line": 27,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89583,7 +89631,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 21,
+      "line": 28,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89591,7 +89639,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 26,
+      "line": 36,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89599,7 +89647,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 26,
+      "line": 36,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89607,7 +89655,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 26,
+      "line": 37,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89615,7 +89663,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 26,
+      "line": 38,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89623,7 +89671,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 26,
+      "line": 39,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89631,7 +89679,39 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 26,
+      "line": 43,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
+      "line": 43,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
+      "line": 46,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
+      "line": 47,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
+      "line": 48,
       "term": "Disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -89639,7 +89719,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/CallCommandSecurityConfirmation.tsx",
-      "line": 26,
+      "line": 48,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92198,6 +92278,78 @@
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskCallIntakeReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
       "source": "apps/web/src/components/module-shells/PulseDeskConnectorConsole.tsx",
       "line": 19,
       "term": "Sample",
@@ -92567,7 +92719,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 401,
+      "line": 402,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92575,7 +92727,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 414,
+      "line": 415,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92583,7 +92735,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 417,
+      "line": 418,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92591,7 +92743,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 427,
+      "line": 428,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92599,7 +92751,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 432,
+      "line": 433,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92607,7 +92759,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 437,
+      "line": 438,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92615,7 +92767,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 443,
+      "line": 444,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92623,7 +92775,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 443,
+      "line": 444,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92631,15 +92783,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 463,
-      "term": "placeholder",
-      "classification": "input-guidance",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Form hint text; the control has a real handler or mutation."
-    },
-    {
-      "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 463,
+      "line": 464,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92663,7 +92807,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 465,
+      "line": 466,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92671,7 +92815,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 468,
+      "line": 466,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92679,7 +92823,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 468,
+      "line": 469,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92687,7 +92831,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 468,
+      "line": 469,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92695,7 +92839,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 474,
+      "line": 469,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92703,7 +92847,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 474,
+      "line": 475,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92711,7 +92855,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 474,
+      "line": 475,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92719,7 +92863,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 503,
+      "line": 475,
+      "term": "placeholder",
+      "classification": "input-guidance",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Form hint text; the control has a real handler or mutation."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
+      "line": 504,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92727,7 +92879,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 528,
+      "line": 530,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92735,7 +92887,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 528,
+      "line": 530,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92743,7 +92895,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 529,
+      "line": 531,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92751,7 +92903,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 532,
+      "line": 534,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92759,7 +92911,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 533,
+      "line": 535,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92767,7 +92919,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 533,
+      "line": 535,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92775,7 +92927,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 533,
+      "line": 535,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92783,7 +92935,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 536,
+      "line": 538,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92791,7 +92943,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 536,
+      "line": 538,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -92799,7 +92951,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/PulseDeskServiceDeskWorkspace.tsx",
-      "line": 544,
+      "line": 546,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92823,7 +92975,7 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsReviewedCatalog.tsx",
-      "line": 24,
+      "line": 26,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -92831,7 +92983,15 @@
     },
     {
       "source": "apps/web/src/components/module-shells/ScriptOpsReviewedCatalog.tsx",
-      "line": 29,
+      "line": 31,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/module-shells/ScriptOpsReviewedCatalog.tsx",
+      "line": 35,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97599,7 +97759,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 62,
+      "line": 64,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97607,7 +97767,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 109,
+      "line": 111,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97615,7 +97775,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 112,
+      "line": 114,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97623,7 +97783,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 236,
+      "line": 238,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -97631,7 +97791,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 312,
+      "line": 314,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97639,7 +97799,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 498,
+      "line": 517,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97647,7 +97807,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 498,
+      "line": 517,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97655,39 +97815,15 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 498,
+      "line": 517,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 519,
-      "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
       "line": 538,
-      "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 543,
-      "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 554,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97703,7 +97839,23 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 583,
+      "line": 562,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
+      "line": 573,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
+      "line": 576,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97735,7 +97887,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 658,
+      "line": 659,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97743,7 +97895,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 778,
+      "line": 677,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97751,7 +97903,15 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 806,
+      "line": 797,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/pages/MyAppsPage.tsx",
+      "line": 825,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97759,7 +97919,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 944,
+      "line": 963,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97767,7 +97927,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1028,
+      "line": 1047,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97775,7 +97935,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1096,
+      "line": 1115,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -97783,7 +97943,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1386,
+      "line": 1405,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97791,7 +97951,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1502,
+      "line": 1521,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -97799,7 +97959,7 @@
     },
     {
       "source": "apps/web/src/components/pages/MyAppsPage.tsx",
-      "line": 1523,
+      "line": 1542,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -98911,7 +99071,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 1101,
+      "line": 1105,
       "term": "todo",
       "classification": "workflow-status-vocabulary",
       "status": "ACTIVE_AND_PROVEN",
@@ -98919,7 +99079,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 1223,
+      "line": 1227,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98927,7 +99087,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 1224,
+      "line": 1228,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98935,7 +99095,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 1231,
+      "line": 1235,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98943,7 +99103,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 2437,
+      "line": 2441,
       "term": "sample",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -98951,7 +99111,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 2439,
+      "line": 2443,
       "term": "sample",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -98959,7 +99119,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3446,
+      "line": 3450,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98967,7 +99127,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3493,
+      "line": 3497,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98975,7 +99135,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3579,
+      "line": 3583,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
