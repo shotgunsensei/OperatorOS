@@ -30,6 +30,8 @@ export async function enforceChurchCommunicationDraft({tx,tenantId,slug,kind,nex
   }
   if(kind!=='communication_draft'||next.status!=='reviewed')return;
   if(!current||title!==current.title)throw badState('Save the changed draft title before locking its review.');
+  if(/\[(?:date and local time|location|date and time|date|new local time and location|service date)\]/i.test(String(next.data.message)))
+    throw badState('Replace all operational message template placeholders before locking its review.');
   const team=String(next.data.team),channel=String(next.data.channel);
   const roster=tx.select({id:items.id}).from(items).where(and(...scope(tenantId,'volunteer'),eq(items.status,'active'),
     sql`(${items.data} ->> 'team') = ${team}`));
