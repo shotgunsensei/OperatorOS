@@ -11,3 +11,12 @@ export function matchesOpenedPolicyRequest(value:unknown,id:string,body:PolicyRe
  return isReceipt(value)&&value.id===id&&value.documentId===body.documentId&&value.requestedRevision===body.revision&&
   value.requestedDigest===body.digest&&value.purpose===body.purpose&&value.version===1&&value.state==='open';
 }
+
+export type PolicyBatchInput={documents:Array<{documentId:string;revision:number;digest:string}>;officerId:string;purpose:string};
+export function matchesPolicyBatch(value:unknown,id:string,body:PolicyBatchInput){
+ if(!isReceipt(value)||value.batchId!==id||value.officerId!==body.officerId||value.purpose!==body.purpose||!Array.isArray(value.requests)||value.requests.length!==body.documents.length)return false;
+ const rows:unknown[]=value.requests;
+ return rows.every(row=>isReceipt(row)&&typeof row.requestId==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-8[a-f0-9]{3}-[a-f0-9]{12}$/.test(row.requestId))&&
+   new Set(rows.map(row=>(row as Record<string,unknown>).requestId)).size===rows.length&&
+   body.documents.every(source=>rows.filter(row=>isReceipt(row)&&row.documentId===source.documentId&&row.revision===source.revision&&row.digest===source.digest).length===1);
+}
