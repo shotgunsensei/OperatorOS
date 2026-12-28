@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import ChurchProducerCueMonitor from './ChurchProducerCueMonitor';
+import ChurchProducerPlan from './ChurchProducerPlan';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 
@@ -11,9 +12,9 @@ type ClearReason='manager-verified-safe'|'operator-unavailable';
 type Hold={cueId:string;cueVersion:number;reason:HoldReason};
 const holdLabels:Record<HoldReason,string>={'technical-check':'Technical check','crew-not-ready':'Crew not ready','safety-check':'Safety check'};
 type Control={version:number;status:'offered'|'active'|'released';operatorUserId:string|null;hold?:Hold|null;serviceVersion?:number;mayClearHold?:boolean};
-type Event={id:string;action:string;actorId:string;operatorUserId?:string;previousOperatorUserId?:string;cueTitle?:string;reason?:string|null;controlVersion:number;at:string};
+type Event={id:string;action:string;actorId:string;operatorUserId?:string;previousOperatorUserId?:string;cueTitle?:string;reason?:string|null;controlVersion:number;at:string;planChanges?:{title:string;priorTime:string;priorDurationMinutes:number|null;time:string;durationMinutes:number;resultVersion:number}[]};
 type Service={id:string;title:string;date:string;time:string};
-type Cue={id:string;title:string;version:number;time:string;lead:string;instruction:string};
+type Cue={id:string;title:string;version:number;time:string;lead:string;instruction:string;durationMinutes?:number};
 type View={service:Service&{version:number};control:Pick<Control,'status'|'version'|'hold'>&{holdReceipt?:{id:string;recordedAt:string}|null};total:number;complete:number;current:Cue|null;next:Cue|null};
 type Step={serviceVersion:number;controlVersion:number;requestKey:string}&(
   {action:'acknowledge'}|{action:'advance';cueId:string;cueVersion:number}|
@@ -94,6 +95,7 @@ export function ChurchProducerCoordinator({tenantId,service,disabled,reload}:{
       </>}
       {record.history.length>0&&<ol aria-label="Saved producer actions">{record.history.map(row=><li key={row.id}>
         {row.action} · version {row.controlVersion} · {row.cueTitle??'Control handoff'}{row.reason?' · '+row.reason:''} · {new Date(row.at).toLocaleString()}
+        {row.planChanges&&<details><summary>Recorded timing changes</summary><ul>{row.planChanges.map((cue,i)=><li key={i}>{cue.title}: {cue.priorTime} ({cue.priorDurationMinutes??'unrecorded'} min) to {cue.time} ({cue.durationMinutes} planned min), cue v{cue.resultVersion}</li>)}</ul></details>}
       </li>)}</ol>}
     </>}
     {command&&<section aria-label="Confirm producer assignment change">
@@ -172,9 +174,10 @@ export default function ChurchProducer(){
       {view.control.status==='active'&&view.current&&<button type="button" disabled={working||!!pending} onClick={()=>{
         setMonitorService(view.service.id);setView(null);setNotice('');
       }}>Open private Now/Next monitor</button>}
+      {view.control.status==='active'&&view.current&&!view.control.hold&&<ChurchProducerPlan key={tenant+':'+view.service.id+':'+view.service.version+':'+view.control.version} tenantId={tenant} serviceId={view.service.id} serviceVersion={view.service.version} controlVersion={view.control.version} disabled={working||!!pending} onSaved={r=>{setNotice('Exact remaining plan recorded. Receipt '+r.id+'. No cue was completed.');void run(()=>open(view.service.id));}}/>}
       {view.control.status==='offered'?<button type="button" disabled={working||!!pending} onClick={()=>choose('acknowledge')}>Review handoff acknowledgement</button>:<>
         {view.current?<article aria-label="Current cue">
-          <h3>Now: {view.current.title}</h3><p>{view.current.time} · {view.current.lead}</p><p>{view.current.instruction}</p>
+          <h3>Now: {view.current.title}</h3><p>{view.current.time} · {view.current.lead}</p><p>{view.current.instruction}</p>{view.current.durationMinutes&&<p>{view.current.durationMinutes} planned minutes (not actual playback).</p>}
           {view.control.hold?<div>
             <p role="status">Held: {holdLabels[view.control.hold.reason]}. This cue has not been completed.</p>
             {view.control.holdReceipt?<p>Original pause receipt {view.control.holdReceipt.id} · Recorded <time dateTime={view.control.holdReceipt.recordedAt}>{view.control.holdReceipt.recordedAt}</time></p>:
@@ -195,7 +198,7 @@ export default function ChurchProducer(){
             <button type="button" disabled={working||!!pending||holdReason===' '} onClick={()=>choose('hold')}>Review hold current cue</button>
           </>}
         </article>:<p>No unfinished cues.</p>}
-        {view.next&&<p>Next: {view.next.title} · {view.next.time}</p>}
+        {view.next&&<p>Next: {view.next.title} · {view.next.time}{view.next.durationMinutes?` (${view.next.durationMinutes} planned minutes)`:''}</p>}
       </>}
     </section>}
     {pending&&<section aria-label="Confirm producer action">
