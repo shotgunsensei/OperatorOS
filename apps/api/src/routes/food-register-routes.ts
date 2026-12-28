@@ -7,7 +7,7 @@ import { registerFoodRegisterStopLedgerRoutes } from './food-register-stop-ledge
 import { registerFoodRegisterDiscountRoutes } from './food-register-discount-routes.js';
 import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
-import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
+import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
 import { readClosedRegisterShift, listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
@@ -207,6 +207,15 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   const invalidReceipt = (reply: FastifyReply) => reply.code(400).send({ code: 'REGISTER_INVALID_RECEIPT', error: 'Check the receipt reference.' });
   const station = `/v1/modules/${slug}/register/stations/:stationId`;
   const stationSchema = z.object({ stationId: id }).strict();
+  const historyDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+  const receiptHistoryQuery=z.object({from:historyDay,through:historyDay,item:z.string().trim().min(1).max(100).optional(),drawerId:id.optional(),after:id.optional()}).strict()
+    .refine(q=>validReceiptHistoryRange(q.from,q.through));
+  app.get(station+'/receipt-history',read,async(request,reply)=>{
+    const p=stationSchema.safeParse(request.params),q=receiptHistoryQuery.safeParse(request.query);
+    if(!p.success||!q.success)return reply.code(400).send({code:'REGISTER_INVALID_RECEIPT',error:'Choose a valid UTC date range of up to 31 days.'});
+    try{return await searchStationReceipts(registerReadScope(request,''),p.data.stationId,q.data);}
+    catch(error){return receiptFailure(request,reply,error);}
+  });
   const cashRefundSelector = z.literal('1').optional();
   const referenceQuery = z.union([z.object({ receiptId: id, cashRefund: cashRefundSelector }).strict(),
     z.object({ orderId: id, cashRefund: cashRefundSelector }).strict()]);
