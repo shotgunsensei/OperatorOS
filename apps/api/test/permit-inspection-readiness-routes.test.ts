@@ -263,10 +263,10 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const returned=expectStatus(await call(nextWorker,'POST',planPath+'/decision',{...decision,decision:'return',note:'Need corrected panel evidence reference'}),201).decision;
     assert.equal(returned.facts.decision,'return');
     const replacementPlan=expectStatus(await call(owner,'POST',planPath,{...planInput,requestId:randomUUID(),previousPlanId:planned.id}),201).plan;
-    const replacement={...prep,requestId:randomUUID(),planId:replacementPlan.id,planSha256:replacementPlan.sha256};
-    expectStatus(await call(owner,'POST',planPath+'/prepare',replacement),409);
+    const replacementPrep={...prep,requestId:randomUUID(),planId:replacementPlan.id,planSha256:replacementPlan.sha256};
+    expectStatus(await call(owner,'POST',planPath+'/prepare',replacementPrep),409);
     const freshPhoto=expectStatus(await add('inspection_evidence','Corrected actual panel reference',{inspectionId:scheduled.id,observed:scheduledDay,category:'photo_reference',observation:'Corrected photo reference after review',reference:'SYN-PANEL-02'}),201);
-    const nextPrep=expectStatus(await call(owner,'POST',planPath+'/prepare',{...replacement,evidence:[source(0,freshPhoto),source(1,report)]}),201).preparation;
+    const nextPrep=expectStatus(await call(owner,'POST',planPath+'/prepare',{...replacementPrep,evidence:[source(0,freshPhoto),source(1,report)]}),201).preparation;
     const finalDecision={...decision,requestId:randomUUID(),planId:replacementPlan.id,preparationId:nextPrep.id,preparationSha256:nextPrep.sha256};
     const signed=await Promise.all([call(nextWorker,'POST',planPath+'/decision',finalDecision),call(nextWorker,'POST',planPath+'/decision',finalDecision)]);
     assert.deepEqual(signed.map(r=>r.statusCode).sort(),[200,201]);const acceptedPlan=signed[0].json().decision;
