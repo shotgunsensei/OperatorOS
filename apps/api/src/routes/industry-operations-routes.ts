@@ -1,3 +1,4 @@
+import {registerPetReadinessVisitRelease} from './pet-readiness-visit-release-routes.js';
 import {registerPetRenewalBatch} from './pet-renewal-batch-routes.js';
 import {registerPetWorkerAbsence} from './pet-worker-absence-routes.js';
 import {registerPetWorkerPeriod} from './pet-worker-period-routes.js';
@@ -501,6 +502,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
           }
+        });
+      registerPetReadinessVisitRelease(app,path+'/readiness-visit-release',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{
+          try{
+            const contract=kinds.service_booking;
+            if(current.status!=='booked'||(current.data.packageId??null)!==null||!contract.transitions[current.status]?.includes('cancelled'))throw badState('Only current ordinary uncredited visits can be cancelled.');
+            const data=parseRecordData(contract,current.data);
+            await enforce(tx,tenantId,slug,'service_booking',contract,{status:'cancelled',data},actorId,current,true);
+            const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
+            if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This visit requires an independent ordinary cancellation.');
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetSeriesCancellation(app,path+'/series-cancellation',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current)=>{
