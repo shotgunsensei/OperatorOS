@@ -1,3 +1,4 @@
+import {registerConsignmentBinBatch} from '../lib/industry/consignment-bin-batch.js';
 import {registerConsignmentAgreementBatch} from '../lib/industry/consignment-agreement-batch.js';
 import {registerPetDayMove} from './pet-day-move-routes.js';
 import {registerPetReadinessVisitRelease} from './pet-readiness-visit-release-routes.js';
@@ -360,6 +361,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchSmallGroupRoutes(app);
   registerChurchMyWorkRoutes(app);
   registerChurchGroupScheduleChangeRoutes(app,hasManagerAccess);
+  registerConsignmentBinBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentAgreementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentLocationCount(app,hasManagerAccess);
   registerPosReconciliation(app,hasManagerAccess);
