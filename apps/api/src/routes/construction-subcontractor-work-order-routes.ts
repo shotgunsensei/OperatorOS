@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {acknowledgeSubcontractorOrder,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
+import {readWorkOrderCompletion,writeWorkOrderCompletion,acknowledgeSubcontractorOrder,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
 
 const slug='permit-warranty';
 const path='/v1/modules/'+slug+'/projects/:projectId/subcontractor-work-orders';
@@ -74,6 +74,18 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
       const result=await withdrawSubcontractorOrder(scope(r,p.data.projectId),p.data.id,c.data);
       return reply.code(result.replayed?200:201).send(result);
     }catch(e){return failure(reply,e);}
+  });
+  const completionBase=z.object({requestId:uuid,expectedBasisSha256:z.string().regex(/^[a-f0-9]{64}$/),previousReceiptId:uuid.nullable()}).strict();
+  const completion=z.discriminatedUnion('action',[
+    completionBase.extend({action:z.literal('report'),workOn:day,reference:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/),summary:z.string().trim().min(6).max(750)}),
+    completionBase.extend({action:z.literal('verify'),note:z.string().trim().min(6).max(550)}),completionBase.extend({action:z.literal('return'),note:z.string().trim().min(6).max(550)})]);
+  app.get(path+'/:id/work-completion',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=order.safeParse(r.params);if(!p.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await readWorkOrderCompletion(scope(r,p.data.projectId),p.data.id));}catch(e){return failure(reply,e);}
+  });
+  app.post(path+'/:id/work-completion',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=order.safeParse(r.params),c=completion.safeParse(r.body);if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{const result=await writeWorkOrderCompletion(scope(r,p.data.projectId),p.data.id,c.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
   app.post(path+'/:id/respond',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=order.safeParse(r.params),c=response.safeParse(r.body);
