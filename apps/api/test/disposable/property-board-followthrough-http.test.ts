@@ -69,7 +69,7 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const meetingId=randomUUID(),itemId=randomUUID(),baseMinutes='/v1/modules/'+slug+'/board-minutes/'+meetingId;
     const minutes={meetingOn:'2026-11-16',title:'Synthetic maintenance meeting',expectedRevision:null,correctionReason:null,
@@ -259,6 +259,88 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal(retained.json().signedStatus,'historical-signed-version');
     assert.equal(retained.json().items[0].followthrough,'internally-reviewed-completion');
     assert.equal((await call('PUT',review,manager,proof)).statusCode,409);
+    const handoffMeeting=randomUUID(),handoffBase='/v1/modules/'+slug+'/board-minutes/'+handoffMeeting;
+    const handoffItems=[manager,reviewer,manager].map((person,index)=>({id:randomUUID(),topic:'Synthetic signed action '+(index+1),
+      minutes:'Recorded internal board discussion.',decision:'recorded',action:{ownerId:person.id,description:'Perform assigned action '+(index+1)+'.',dueOn:'2027-01-0'+(index+2)}}));
+    const handoffMinutes={meetingOn:'2026-12-27',title:'Synthetic board handoff',expectedRevision:null,correctionReason:null,items:handoffItems};
+    const signedHandoffDraft=await api.inject({method:'PUT',url:handoffBase+'/drafts/'+randomUUID(),headers:signed(manager),payload:handoffMinutes});
+    assert.equal(signedHandoffDraft.statusCode,201,signedHandoffDraft.body);
+    const handoffSigned=await api.inject({method:'PUT',url:handoffBase+'/revisions/1/sign',headers:signed(reviewer),payload:{digest:signedHandoffDraft.json().digest,historicalRecordConfirmed:true}});
+    assert.equal(handoffSigned.statusCode,200,handoffSigned.body);
+    const availableActions=(await call('GET','',manager)).json().current.filter((row:{meetingId:string})=>row.meetingId===handoffMeeting);
+    assert.equal(availableActions.length,3);
+    const pins=handoffItems.map(item=>({followId:randomUUID(),itemId:item.id,sourceDigest:availableActions.find((row:{itemId:string})=>row.itemId===item.id).sourceDigest}));
+    const handoffBody={meetingId:handoffMeeting,revision:1,items:pins,signedAssignmentsConfirmed:true};
+    assert.equal((await call('PUT','/signed-handoff',vendor,handoffBody)).statusCode,403);
+    assert.equal((await call('PUT','/signed-handoff',outsider,handoffBody,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT','/signed-handoff',manager,{...handoffBody,items:[pins[0],{...pins[1],sourceDigest:'0'.repeat(64)}]})).statusCode,409);
+    const handoffCount=async()=> (await databasePool.query<{total:number}>('SELECT count(*)::int AS total FROM hoa_board_followthrough WHERE tenant_id=$1 AND meeting_id=$2',[tenant,handoffMeeting])).rows[0].total;
+    assert.equal(await handoffCount(),0);
+    const reserved=availableActions.find((row:{itemId:string})=>row.itemId===pins[2].itemId);
+    assert.equal((await call('PUT','/'+randomUUID(),manager,{meetingId:handoffMeeting,revision:1,itemId:reserved.itemId,sourceDigest:reserved.sourceDigest,
+      officerId:reserved.sourceOwnerId,dueOn:reserved.sourceDueOn,directive:reserved.sourceAction})).statusCode,201);
+    assert.equal((await call('PUT','/signed-handoff',manager,handoffBody)).statusCode,409);
+    assert.equal(await handoffCount(),1);
+    const pair={...handoffBody,items:pins.slice(0,2)};
+    assert.equal((await call('POST','/signed-handoff/recover',manager,pair)).statusCode,409);
+    const actualHandoff=await Promise.all([call('PUT','/signed-handoff',manager,pair),call('PUT','/signed-handoff',manager,pair)]);
+    assert.deepEqual(actualHandoff.map(r=>r.statusCode).sort(),[200,201],actualHandoff.map(r=>r.body).join('\n'));
+    const written=actualHandoff.find(r=>r.statusCode===201)!.json(),readback=(await call('POST','/signed-handoff/recover',manager,pair));
+    assert.equal(readback.statusCode,200,readback.body);
+    assert.deepEqual(readback.json(),{...written,created:false});
+    assert.equal(await handoffCount(),3);
+    assert.equal((await call('POST','/signed-handoff/recover',reviewer,pair)).statusCode,409);
+    assert.equal((await call('POST','/signed-handoff/recover',manager,{...pair,items:[{...pins[0],followId:randomUUID()},pins[1]]})).statusCode,409);
+    assert.ok(written.entries.every((entry:{itemId:string;officerId:string;dueOn:string;directive:string;acknowledgment:null})=>{
+      const original=handoffItems.find(item=>item.id===entry.itemId)?.action;
+      return original&&entry.officerId===original.ownerId&&entry.dueOn===original.dueOn&&entry.directive===original.description&&entry.acknowledgment===null;
+    }));
+    const unchanged=await databasePool.query<{items:unknown}>('SELECT items FROM hoa_board_minute_revisions WHERE tenant_id=$1 AND meeting_id=$2 AND revision=1',[tenant,handoffMeeting]);
+    assert.deepEqual(unchanged.rows[0].items,handoffItems);
+    // Each independently reviewed proof is exact; no mixed partial acceptance or self-review.
+    const assignedHandoff=(await call('GET','',manager)).json().current.filter((action:{meetingId:string})=>action.meetingId===handoffMeeting);
+    const reviewPins=[];
+    for(const item of handoffItems){
+      const action=assignedHandoff.find((row:{itemId:string})=>row.itemId===item.id);
+      const performer=item.action.ownerId===manager.id?manager:reviewer,followId=action.followthrough.id;
+      assert.equal((await call('PUT','/'+followId+'/acknowledge',performer,{sourceDigest:action.sourceDigest,notes:'Acknowledged actual internal assignment.'})).statusCode,200);
+      const owned=(await call('GET','',performer)).json().current.find((row:{itemId:string})=>row.itemId===item.id);
+      const evidenceReceipt=await call('PUT','/'+followId+'/completion',performer,{sourceDigest:action.sourceDigest,
+        acknowledgmentDigest:owned.completion.acknowledgmentDigest,reviewerId:observer.id,evidenceReference:'BOARD-REF-'+item.id.slice(0,8),
+        completionSummary:'Performed the assigned internal action and retained evidence.',workPerformedConfirmed:true});
+      assert.equal(evidenceReceipt.statusCode,201,evidenceReceipt.body);
+      reviewPins.push({followId,sourceDigest:action.sourceDigest,evidenceDigest:evidenceReceipt.json().evidenceDigest,evidenceReviewedConfirmed:true});
+    }
+    const reviewGroup={items:reviewPins};
+    const assignedReviews=async()=> (await call('GET',assignedPath,observer)).json().current;
+    assert.equal((await assignedReviews()).length,3);
+    assert.equal((await call('PUT','/review-cohort',vendor,reviewGroup)).statusCode,403);
+    assert.equal((await call('PUT','/review-cohort',manager,reviewGroup)).statusCode,404);
+    assert.equal((await call('PUT','/review-cohort',outsider,reviewGroup,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT','/review-cohort',observer,{items:[reviewPins[0],{...reviewPins[1],evidenceDigest:'0'.repeat(64)}]})).statusCode,409);
+    assert.equal((await assignedReviews()).length,3);
+    const {followId:thirdFollow,...individual}=reviewPins[2];
+    assert.equal((await call('PUT','/'+thirdFollow+'/completion/verify',observer,individual)).statusCode,201);
+    assert.equal((await call('PUT','/review-cohort',observer,reviewGroup)).statusCode,409);
+    assert.equal((await assignedReviews()).length,2);
+    const reviewPair={items:reviewPins.slice(0,2)};
+    assert.equal((await call('POST','/review-cohort/recover',observer,reviewPair)).statusCode,409);
+    const actualGroup=await Promise.all([call('PUT','/review-cohort',observer,reviewPair),call('PUT','/review-cohort',observer,reviewPair)]);
+    assert.deepEqual(actualGroup.map(r=>r.statusCode).sort(),[200,201],actualGroup.map(r=>r.body).join('\n'));
+    const reviewWritten=actualGroup.find(r=>r.statusCode===201)!.json(),reviewRead=await call('POST','/review-cohort/recover',observer,reviewPair);
+    assert.equal(reviewRead.statusCode,200,reviewRead.body);
+    assert.deepEqual(reviewRead.json(),{...reviewWritten,created:false});
+    assert.equal((await assignedReviews()).length,0);
+    assert.ok(reviewWritten.receipts.every((receipt:{status:string;reviewedAt:string})=>receipt.status==='internally-reviewed'&&receipt.reviewedAt));
+    assert.ok(!JSON.stringify(reviewWritten).includes('BOARD-REF-'));
+    assert.equal((await call('POST','/review-cohort/recover',manager,reviewPair)).statusCode,404);
+    const correctionDraft=await api.inject({method:'PUT',url:handoffBase+'/drafts/'+randomUUID(),headers:signed(manager),payload:{...handoffMinutes,expectedRevision:1,
+      correctionReason:'Correct the signed action due date.',items:[{...handoffItems[0],action:{...handoffItems[0].action,dueOn:'2027-01-12'}},...handoffItems.slice(1)]}});
+    assert.equal(correctionDraft.statusCode,201,correctionDraft.body);
+    assert.equal((await api.inject({method:'PUT',url:handoffBase+'/revisions/2/sign',headers:signed(reviewer),payload:{digest:correctionDraft.json().digest,historicalRecordConfirmed:true}})).statusCode,200);
+    assert.equal((await call('POST','/signed-handoff/recover',manager,pair)).statusCode,409);
+    assert.equal((await call('POST','/review-cohort/recover',observer,reviewPair)).statusCode,409);
+    assert.equal(await handoffCount(),3);
   } finally {
     await app?.close();
     if(tenants.length){

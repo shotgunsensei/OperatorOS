@@ -5,6 +5,8 @@ import {recordPayoutApprovalRequest,recordPayoutApprovalDecision} from '../lib/i
 import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payout-approval.js';
 import {registerPetSummaryRevision} from './pet-summary-revision-routes.js';
 import {registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
+import {registerPetWaitlistTransfer} from './pet-class-waitlist-transfer-routes.js';
+import {registerPetClassReadinessRelease} from './pet-class-readiness-release-routes.js';
 import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
 import {registerConsignmentLocationCount,recordLocationCount,recordLocationReview,consignmentLocationCountEnabled} from '../lib/industry/consignment-location-count.js';
 import {registerPetTrainingFollowup} from './pet-training-followup-routes.js';
@@ -66,6 +68,7 @@ import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchAdultServiceDoorRoutes } from './church-adult-service-door-routes.js';
 import { registerChurchFreeEventAttendanceRoutes } from './church-free-event-attendance-routes.js';
 import {registerChurchGroupScheduleChangeRoutes} from './church-group-schedule-change-routes.js';
+import {registerChurchMyWorkRoutes} from './church-my-work-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import { registerChurchGroupAvailability } from './church-group-availability-routes.js';
@@ -111,6 +114,7 @@ import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-s
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
 import {registerConsignmentPickupBatch,consignmentDonationBatchEnabled} from '../lib/industry/consignment-pickup-batch.js';
 import {registerConsignmentIntakeFloorBatch} from '../lib/industry/consignment-intake-floor-batch.js';
+import {registerConsignmentOverrideReview} from '../lib/industry/consignment-override-review.js';
 import { registerConsignmentReturnQuarantine } from '../lib/industry/consignment-return-quarantine.js';
 import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
@@ -346,6 +350,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchFreeEventAttendanceRoutes(app,hasManagerAccess);
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
+  registerChurchMyWorkRoutes(app);
   registerChurchGroupScheduleChangeRoutes(app,hasManagerAccess);
   registerConsignmentLocationCount(app,hasManagerAccess);
   registerPosReconciliation(app,hasManagerAccess);
@@ -353,6 +358,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentPickupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCheckoutRecovery(app);
+  registerConsignmentOverrideReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagReprint(app,hasManagerAccess);
   registerConsignmentTagPrintBatch(app,hasManagerAccess);
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -479,6 +485,22 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
           }
+        });
+      registerPetWaitlistTransfer(app,path+'/waitlist-transfer',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.class_waitlist;
+            if(current&&!contract.transitions[current.status]?.includes(next.status))throw badState('The exact waitlist stage changed.');
+            await enforce(tx,tenantId,slug,'class_waitlist',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetClassReadinessRelease(app,path+'/class-readiness-release',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.class_enrollment,data=parseRecordData(contract,next.data);
+            if(!contract.transitions[current.status]?.includes(next.status))throw badState('Exact reservation stage changed.');
+            await enforce(tx,tenantId,slug,'class_enrollment',contract,{status:next.status,data},actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetClassTransfer(app,path+'/class-transfer',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,next,current)=>{

@@ -171,3 +171,51 @@ export async function reconcileOfflineCash(scope: Scope, input: unknown): Promis
     throw error;
   } finally { client.release(destroy); }
 }
+
+/** Read-only recovery of an already committed pilot batch. An unresolved
+ * grant never grants collection, releases its hold or proves zero cash. */
+export async function readOfflineCashRecovery(s:Scope){
+  const expected=disposablePilotDatabase(s.tenant);
+  if(!expected)throw new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE');
+  const access=await resolveTenantModuleAccess(s.actor,s.tenant,'food-truck-ops');
+  if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE');
+  type Posting={orderId:string;receiptId:string|null;receivedCents:number;appliedCents:number;remainingCents:number;
+    orderRemaining:number;orderTotal:number;quoteTotal:string;actorMatches:boolean;scopeMatches:boolean;voided:boolean};
+  const {rows}=await databasePool.query<{stationId:string;grantId:string;menuId:string;reconciledAt:Date|null;digest:string|null;result:unknown;postings:Posting[]|null}>(`
+    SELECT g.station_id AS "stationId",g.id AS "grantId",g.menu_id AS "menuId",g.reconciled_at AS "reconciledAt",
+      b.digest,b.result,(SELECT json_agg(row_to_json(p)) FROM (
+        SELECT c.order_id AS "orderId",c.receipt_id AS "receiptId",c.received_cents AS "receivedCents",c.applied_cents AS "appliedCents",
+          c.remaining_cents AS "remainingCents",o.remaining_cents AS "orderRemaining",o.total_cents AS "orderTotal",
+          c.receipt_quote->>'totalCents' AS "quoteTotal",c.actor_id=g.actor_id AS "actorMatches",
+          (o.station_id=g.station_id AND o.menu_id=g.menu_id) AS "scopeMatches",o.voided_at IS NOT NULL AS voided
+        FROM food_register_cash_postings c JOIN food_register_orders o ON o.tenant_id=c.tenant_id AND o.drawer_id=c.drawer_id AND o.id=c.order_id
+        WHERE c.tenant_id=g.tenant_id AND c.drawer_id=g.drawer_id AND c.operation_id='offline-'||g.id::text
+          LIMIT 41) p) AS postings
+    FROM food_register_offline_grants g JOIN food_register_drawers d ON d.tenant_id=g.tenant_id AND d.id=g.drawer_id AND d.station_id=g.station_id
+    JOIN food_register_stations st ON st.tenant_id=g.tenant_id AND st.id=g.station_id AND st.cashier_id=g.actor_id
+    JOIN tenant_users m ON m.tenant_id=g.tenant_id AND m.user_id=g.actor_id AND m.role IN ('owner','admin','member')
+    JOIN users u ON u.id=g.actor_id AND u.status='active'
+    LEFT JOIN food_register_offline_cash_batches b ON b.tenant_id=g.tenant_id AND b.drawer_id=g.drawer_id AND b.grant_id=g.id
+    WHERE g.tenant_id=$1 AND g.drawer_id=$2 AND g.actor_id=$3 AND d.cashier_id=$3
+      AND current_database()=$4 AND (inet_server_addr()<<='127.0.0.0/8'::inet OR inet_server_addr()='::1'::inet)
+    LIMIT 2`,[s.tenant,s.drawer,s.actor,expected]);
+  if(rows.length!==1)throw new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE');
+  const row=rows[0],base={tenant:s.tenant,actor:s.actor,drawer:s.drawer,station:row.stationId,grantId:row.grantId,menuId:row.menuId};
+  if(!row.reconciledAt){
+    if(row.digest!==null||row.result!==null||row.postings!==null)throw new RegisterOfflineError('REGISTER_OFFLINE_BATCH_CONFLICT');
+    return {...base,state:'pending' as const};
+  }
+  const evidence=z.object({grantId:uuid,sales:z.array(z.object({orderId:uuid,receiptId:uuid,appliedCents:cents,
+    changeCents:z.number().int().min(0).max(999_999_998)}).strict()).max(40)}).strict().safeParse(row.result);
+  const postings=row.postings??[];
+  if(!evidence.success||evidence.data.grantId!==row.grantId||!row.digest||!/^[a-f0-9]{64}$/.test(row.digest)||
+    postings.length!==evidence.data.sales.length||new Set(evidence.data.sales.map(sale=>sale.orderId)).size!==postings.length||
+    new Set(evidence.data.sales.map(sale=>sale.receiptId)).size!==postings.length)throw new RegisterOfflineError('REGISTER_OFFLINE_BATCH_CONFLICT');
+  for(const sale of evidence.data.sales){
+    const p=postings.find(record=>record.orderId===sale.orderId);
+    if(!p||p.receiptId!==sale.receiptId||p.actorMatches!==true||p.scopeMatches!==true||p.voided||p.remainingCents!==0||p.orderRemaining!==0||
+      p.orderTotal!==sale.appliedCents||p.quoteTotal!==String(sale.appliedCents)||p.appliedCents!==sale.appliedCents||
+      p.receivedCents-p.appliedCents!==sale.changeCents)throw new RegisterOfflineError('REGISTER_OFFLINE_BATCH_CONFLICT');
+  }
+  return {...base,state:'reconciled' as const,reconciledAt:new Date(row.reconciledAt).toISOString(),sourceDigest:row.digest,sales:evidence.data.sales};
+}

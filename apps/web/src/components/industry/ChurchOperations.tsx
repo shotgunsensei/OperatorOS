@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import ChurchStaffingCloseout from './ChurchStaffingCloseout';
 import ChurchGivingCountCheck from './ChurchGivingCountCheck';
 import ChurchPrivateCare from './ChurchPrivateCare';
@@ -248,6 +249,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       <h2>Service Planning & Volunteer Coverage</h2>
       <p>Plan each service, fill its roles from your roster, and confirm coverage before the day-of handoff.</p>
       <nav aria-label="Church workspaces" style={line}>
+          <Link href="/church-work">My Church work</Link>
         <button type="button" aria-pressed={activeView === 'services'} style={activeView === 'services' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('services'); setShowCreate(false); }}>Service plan</button>
         <button type="button" aria-pressed={activeView === 'roster'} style={activeView === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
         <button type="button" aria-pressed={activeView==='resources'} style={activeView==='resources'?buttonStyles.primary:buttonStyles.secondary}
