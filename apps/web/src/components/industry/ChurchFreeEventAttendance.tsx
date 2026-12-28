@@ -3,7 +3,7 @@ import { useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 
 const base='/api/modules/church-ops/industry-operations/free-event-attendance';
-type Candidate={registrationId:string;registrationVersion:number;rosterId:string;name:string;alreadyRecorded:boolean};
+type Candidate={registrationId:string;registrationVersion:number;rosterId:string;name:string;alreadyRecorded:boolean;seatCount?:number};
 type Correction={id:string;version:number;proposedOutcome:'attended'|'no-show';reason:'entry-error'|'verified-observation-update';
   status:'approved'|'declined'|'stale'|'proposed';ownProposal:boolean;decisionReceiptId:string|null};
 type Receipt={id:string;registrationId:string;registrationVersion:number;eventVersion:number;date:string;rosterId:string;
@@ -189,7 +189,7 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
   }
   return <details>
     <summary>Adult attendance and no-show receipts</summary>
-    <p>Use only verified adults with a confirmed seat and an exact active roster link. Attendance does not release the seat or change the waitlist. It is not a child check-in or notification.</p>
+    <p>Use only verified adults with a confirmed seat and an exact active roster link. Attendance does not release the seat or change the waitlist. For a household reservation, an observation applies to the verified adult lead only; companion seats remain unobserved. It is not a child check-in or notification.</p>
     <button type="button" disabled={disabled||busy||!!pending||!!draft||!!correctionReview} onClick={()=>void run(async()=>{
       setView(null);setMessage('');await refresh();
     })}>Load linked confirmed seats</button>
