@@ -88,6 +88,27 @@ test('signed Pet booked handoff acknowledges once without leaking or changing vi
     assert.deepEqual(check(await req('POST',dayEndpoint,workerAccount,{...dayCommand,reviewed:true}),200),done);
     assert.equal(check(await req('GET',url(daily[1]),manager),200).state,'acknowledged');
     for(const original of daily){const [current]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,original.id));assert.equal(current.version,original.version);assert.deepEqual(current.data,original.data);}
+    // Actual field worker access blocker cannot silently become a check-in.
+    const fieldVisit=daily[1],arrival=ops+'/arrival-exception',arrKey={visitId:fieldVisit.id,visitVersion:fieldVisit.version};
+    const arrUrl=arrival+'?'+new URLSearchParams({visitId:fieldVisit.id,visitVersion:String(fieldVisit.version)});
+    const report={...arrKey,action:'report',reason:'unable_to_access',confirmed:true};
+    check(await req('GET',arrUrl,otherWorker),404);check(await req('POST',arrival,manager,report),404);
+    const reported=check(await req('POST',arrival,workerAccount,report),200);assert.equal(reported.issue.reason,'unable_to_access');
+    assert.deepEqual(check(await req('POST',arrival,workerAccount,report),200),reported);
+    assert.doesNotMatch(JSON.stringify(reported),/PRIVATE|householdId|workerId|membershipId|qualificationId/);
+    const checkin=()=>req('PATCH',ops+'/'+fieldVisit.id,workerAccount,{expectedVersion:fieldVisit.version,status:'arrived'});
+    assert.match(check(await checkin(),409).error,/pre-service exception/i);
+    const review={...arrKey,action:'review',issueId:reported.issue.id,decision:'retry_when_ready',confirmed:true};
+    check(await req('POST',arrival,workerAccount,review),404);
+    const reviewed=check(await req('POST',arrival,manager,review),200);assert.equal(reviewed.review.decision,'retry_when_ready');
+    check(await checkin(),409);
+    const resolve={...arrKey,action:'resolve',issueId:reported.issue.id,reviewId:reviewed.review.id,confirmed:true};
+    check(await req('POST',arrival,otherWorker,resolve),404);check(await req('POST',arrival,manager,resolve),404);
+    const resolved=check(await req('POST',arrival,workerAccount,resolve),200);assert.ok(resolved.resolution.id);
+    assert.deepEqual(check(await req('POST',arrival,workerAccount,resolve),200),resolved);
+    const [beforeCheckin]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,fieldVisit.id));assert.equal(beforeCheckin.version,fieldVisit.version);assert.deepEqual(beforeCheckin.data,fieldVisit.data);
+    const arrived=check(await checkin(),200);assert.equal(arrived.status,'arrived');assert.equal(arrived.version,fieldVisit.version+1);
+    check(await req('POST',arrival,workerAccount,report),404);
     const listed=check(await req('GET',ops),200).records;
     assert.equal(listed.some((row:any)=>row.kind==='private_booked_handoff_ack'),false);
   }finally{
