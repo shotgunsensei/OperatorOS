@@ -159,11 +159,32 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal(review.statusCode,200,review.body);
     const status=await call('GET','/'+id,resident);
     assert.deepEqual(status.json(),{id,status:'under_review',version:3,update:'Review underway'});
+    const ackPath='/'+id+'/update-acknowledgment';
+    const ackBasis=(await call('GET',ackPath,resident)).json();
+    assert.equal(ackBasis.available,true);assert.equal(ackBasis.version,3);
+    assert.equal(ackBasis.update,'Review underway');assert.match(ackBasis.digest,/^[a-f0-9]{64}$/);
+    assert.equal(ackBasis.acknowledgedAt,null);
+    assert.equal((await call('GET',ackPath,manager)).statusCode,404);
+    assert.equal((await call('GET',ackPath,vendor)).statusCode,404);
+    assert.equal((await call('GET',ackPath,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const acknowledge={expectedVersion:3,digest:ackBasis.digest,readConfirmed:true};
+    assert.equal((await call('PUT',ackPath,reviewer,acknowledge)).statusCode,404);
+    assert.equal((await call('PUT',ackPath,resident,{...acknowledge,readConfirmed:false})).statusCode,400);
+    const ack=await call('PUT',ackPath,resident,acknowledge);
+    assert.equal(ack.statusCode,200,ack.body);assert.match(ack.json().acknowledgedAt,/Z$/);
+    assert.deepEqual((await call('PUT',ackPath,resident,acknowledge)).json(),ack.json());
+    const reviewerAck=await call('GET',ackPath,reviewer);
+    assert.deepEqual(reviewerAck.json(),{caseId:id,version:3,status:'under_review',available:true,acknowledgedAt:ack.json().acknowledgedAt});
+    assert.doesNotMatch(reviewerAck.body,/Synthetic board-only|Review underway|digest|reporter/);
+    assert.deepEqual((await call('GET','/'+id,resident)).json(),status.json());
     const followupId=randomUUID();
     const path='/'+id+'/follow-ups';
     const note='Synthetic follow-up: issue persists after the rain stopped.';
     const wrote=await call('PUT',path+'/'+followupId,resident,{note});
     assert.equal(wrote.statusCode,201,wrote.body);
+    assert.equal((await call('GET',ackPath,reviewer)).json().acknowledgedAt,null);
+    assert.equal((await call('PUT',ackPath,resident,acknowledge)).statusCode,409);
+
     assert.equal(wrote.headers['cache-control'],'no-store');
     const replay=await call('PUT',path+'/'+followupId,resident,{note});
     assert.equal(replay.statusCode,200,replay.body);
@@ -203,6 +224,18 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal(closed.statusCode,200,closed.body);
     assert.deepEqual((await call('GET','/'+id,resident)).json(),{id,status:'closed',version:6,update:'Synthetic repair reviewed.'});
     assert.doesNotMatch(closed.body,/digest|Private close note/);
+    const closeAck=(await call('GET',ackPath,resident)).json();
+    const closeCommand={expectedVersion:6,digest:closeAck.digest,readConfirmed:true};
+    assert.equal((await call('PUT',ackPath,resident,closeCommand)).statusCode,200);
+    assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:false})).statusCode,200);
+    assert.equal((await call('GET',ackPath,resident)).statusCode,404);
+    assert.equal((await call('GET',ackPath,reviewer)).json().available,false);
+    assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:true})).statusCode,200);
+    const freshAck=(await call('GET',ackPath,resident)).json();
+    assert.notEqual(freshAck.digest,closeAck.digest);
+    assert.equal(freshAck.acknowledgedAt,null);
+    assert.equal((await call('PUT',ackPath,resident,closeCommand)).statusCode,409);
+
     assert.equal((await call('GET',path,resident)).json().closureBasis,undefined);
     const oldestId=randomUUID(),handoffId=randomUUID(),handoff='/'+handoffId;
     assert.equal((await call('PUT','/'+oldestId,resident,{unitId:unit.id,description:'Oldest synthetic concern awaiting attention.'})).statusCode,201);
@@ -286,6 +319,7 @@ test('private HOA case supports exact reviewer return and manager handoff withou
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,reviewer.id),eq(tenantUserModuleAccess.moduleId,module.id),
     ));
     assert.equal((await call('GET','/'+id+'/review',reviewer)).statusCode,404);
+    assert.equal((await call('GET',ackPath,reviewer)).statusCode,404);
     assert.equal((await call('GET','/assigned',reviewer)).statusCode,404);
     assert.equal((await call('GET','/access',reviewer)).json().followups,undefined);
     assert.equal((await call('PATCH','/'+id+'/review',reviewer,{

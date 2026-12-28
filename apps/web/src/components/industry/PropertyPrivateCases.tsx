@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type R
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
 import {exactPrivateReport,exactPrivateFollowup,exactPrivateReview} from './property-private-exact-receipts';
+import PropertyCaseAcknowledgment from './PropertyCaseAcknowledgment';
 import PropertyOperations from './PropertyOperations';
 import PropertyVendorWork from './PropertyVendorWork';
 import PropertyVendorOffersEntry from './PropertyVendorOffersEntry';
@@ -403,6 +404,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
           {visibleReports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
             {!matchesReceipt(row)&&<p>Open follow-up kept visible</p>}
             <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}
+            {row.update&&<PropertyCaseAcknowledgment key={row.id+':'+row.version} tenantId={tenantId} item={row} mode="resident" disabled={busy||retryFollowup||retryReady}/>}
             {followups&&<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup}
               onClick={()=>openFollowups(row.id)}>View follow-ups</button>}
             {followups&&thread?.caseId===row.id&&<section aria-label="Private follow-ups" style={card}>
@@ -475,6 +477,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       {selected&&<section style={card} aria-label="Private evidence">
         <h2 style={{margin:0}}>Resident’s report</h2>
         <p style={wrap}>{selected.description}</p>
+        {selected.update&&<PropertyCaseAcknowledgment key={selected.id+':'+selected.version} tenantId={tenantId} item={selected} mode="reviewer" disabled={busy}/>}
         {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
         {selected.status==='closed'?
           <><p>Case closed.</p>{selected.internalNote&&<p style={wrap}>{selected.internalNote}</p>}</>:

@@ -137,6 +137,20 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
     try {empty.parse(request.query);return await service.readResidentReceipt(actor(request),casePath.parse(request.params).caseId);}
     catch(error){return respond(reply,request,error);}
   });
+  app.get(base+'/:caseId/update-acknowledgment',read,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
+      return await service.readUpdateAcknowledgment(actor(request),casePath.parse(request.params).caseId,level==='user'||level==='manager');
+    }catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/:caseId/update-acknowledgment',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const command=z.object({expectedVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),readConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.acknowledgeUpdate(actor(request),casePath.parse(request.params).caseId,command.expectedVersion,command.digest);
+    }catch(error){return respond(reply,request,error);}
+  });
   app.put(base+'/:caseId/reviewer',write,async(request,reply)=>{
     try {
       empty.parse(request.query);
