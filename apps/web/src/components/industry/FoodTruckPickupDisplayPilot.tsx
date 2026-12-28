@@ -315,7 +315,9 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
       if(!current()||networkEpoch.current!==epoch)return;
       if(!verifyPickupDisposition(check,basis))throw new Error('Mismatched pickup action evidence.');
       if(pending&&check.state==='recorded'){confirm(pending);return;}
-      if(check.state!=='not_recorded'||!check.retryAllowed)throw new Error('The original pickup is not eligible for this disposition. Check with prep staff or your manager.');
+      if(check.state!=='not_recorded'||!check.retryAllowed)throw new Error(basis.command.action==='collected'
+        ?'Pickup is not ready for handoff. The original pickup is not eligible for this disposition. Refresh the board or check with prep staff.'
+        :'The original pickup is not eligible for this disposition. Check with your manager.');
       const saved:PickupDispositionMarker={...basis,command:{...basis.command,expectedActorId:check.actorId}};
       retainPickupDispositionMarker(saved);
       setPending(saved);
