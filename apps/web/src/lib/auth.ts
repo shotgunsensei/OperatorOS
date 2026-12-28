@@ -3901,6 +3901,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<import('./food-shift-journal').FoodShiftHandoff>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/drawer-handoff'),
   receiveShiftDrawerHandoff:(tenant:string,station:string,drawer:string,command:string,input:import('./food-shift-journal').FoodShiftHandoffInput)=>
     foodRegisterFetch<import('./food-shift-journal').FoodShiftHandoffReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/drawer-handoff/'+encodeURIComponent(command),'PUT',input),
+  shiftDrawerHandoffFollowups:(tenant:string,station:string,drawer:string,after?:string)=>
+    foodRegisterFetch<import('./food-shift-journal').FoodShiftHandoffFollowupDesk>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/drawer-handoff/followups'+registerParams(after)),
+  recordShiftDrawerHandoffFollowup:(tenant:string,station:string,drawer:string,command:string,input:import('./food-shift-journal').FoodShiftHandoffFollowupInput)=>
+    foodRegisterFetch<import('./food-shift-journal').FoodShiftHandoffFollowup>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/drawer-handoff/followups/'+encodeURIComponent(command),'PUT',input),
   shiftDiscrepancy:(tenant:string,station:string,drawer:string)=>
     foodRegisterFetch<FoodShiftDiscrepancy>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/discrepancy'),
   reviewShiftDiscrepancy:(tenant:string,station:string,drawer:string,command:string,input:FoodShiftDiscrepancyInput)=>

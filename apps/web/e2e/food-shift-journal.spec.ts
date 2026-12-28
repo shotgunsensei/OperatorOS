@@ -93,6 +93,32 @@ test('independent manager seals exact native shift journal, preserves pending ev
     expect(savedHandoff).toMatchObject({receivedCents:5290,differenceCents:-10,evidence:{countedCents:5300,varianceCents:-17},reference:input.reference});
     expect((await call('PUT',handoff+'/'+randomUUID(),input,f.managerSession)).status).toBe(409);
     expect((await call('GET',d+'/close',undefined,f.managerSession)).wire).toMatchObject({appliedCashCents:617,refundedCashCents:100,expectedCents:5317,countedCents:5300,varianceCents:-17});
+    const investigations=handoff+'/followups',initialInvestigation=await call('GET',investigations,undefined,f.managerSession);
+    expect(initialInvestigation.status).toBe(200);expect(initialInvestigation.wire).toMatchObject({handoffId:savedHandoff.id,reviews:[],canReview:true});
+    const investigation={handoffId:savedHandoff.id,basis:initialInvestigation.wire.basis,previousId:null,outcome:'investigation-open',
+      reference:'INC-001',note:'Review sealed bag count with cashier',reviewed:true};
+    expect((await call('PUT',investigations+'/'+randomUUID(),investigation)).status).toBe(403);
+    const investigationDesk=custody.getByRole('region',{name:'Custody discrepancy investigation'});
+    await investigationDesk.getByRole('button',{name:'Review custody investigation'}).click();
+    await investigationDesk.getByLabel('Internal evidence or incident reference').fill(investigation.reference);
+    await investigationDesk.getByLabel('Investigation note or next action').fill(investigation.note);
+    await investigationDesk.getByLabel(/I reviewed this exact custody receipt/).check();
+    await investigationDesk.getByRole('button',{name:'Record custody investigation entry'}).click();
+    await expect(investigationDesk).toContainText('Immutable custody investigation entry saved');
+    const firstReview=(await call('GET',investigations,undefined,f.managerSession)).wire.reviews[0];
+    expect(firstReview).toMatchObject({outcome:'investigation-open',differenceCents:-10,handoffId:savedHandoff.id});
+    expect((await call('PUT',investigations+'/'+randomUUID(),{...investigation,note:'Stale review attempt'},f.managerSession)).status).toBe(409);
+    await investigationDesk.getByLabel('Investigation disposition').selectOption('explanation-documented');
+    await investigationDesk.getByLabel('Internal evidence or incident reference').fill('INC-002');
+    await investigationDesk.getByLabel('Investigation note or next action').fill('Separate witness documented discrepancy; no cash adjustment');
+    await investigationDesk.getByLabel(/I reviewed this exact custody receipt/).check();
+    await investigationDesk.getByRole('button',{name:'Record custody investigation entry'}).click();
+    await expect(investigationDesk).toContainText('Current disposition: Explanation documented');
+    const finalInvestigation=(await call('GET',investigations,undefined,f.managerSession)).wire;
+    expect(finalInvestigation.reviews).toHaveLength(2);expect(finalInvestigation.reviews[0]).toMatchObject({previousId:firstReview.id,outcome:'explanation-documented',differenceCents:-10});
+    expect(finalInvestigation.reviews[1]).toEqual(firstReview);
+    expect((await call('PUT',investigations+'/'+firstReview.id,investigation,f.managerSession)).wire).toEqual(firstReview);
+    expect((await call('GET',handoff,undefined,f.managerSession)).wire.receipt).toEqual(savedHandoff);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });
