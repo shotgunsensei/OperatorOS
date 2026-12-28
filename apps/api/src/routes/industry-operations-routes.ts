@@ -1,3 +1,4 @@
+import {registerConsignmentIntakeResolutionCohort} from '../lib/industry/consignment-intake-resolution-cohort.js';
 import {registerConsignmentLineReturnBatch} from '../lib/industry/consignment-checkout-return-batch.js';
 import {registerPetOfferRotation} from './pet-class-offer-rotation-routes.js';
 import {registerConsignmentUnpaidHoldRelease} from '../lib/industry/consignment-unpaid-hold-release.js';
@@ -384,6 +385,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentDrawerSourceReview(app,hasManagerAccess);
   registerConsignmentPeriodJournal(app,hasManagerAccess);
   registerConsignmentDrawerRecount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentIntakeResolutionCohort(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentLineReturnBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'),async(tx,tenantId,consignorId)=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;});
   registerConsignmentUnpaidHoldRelease(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupFollowupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
