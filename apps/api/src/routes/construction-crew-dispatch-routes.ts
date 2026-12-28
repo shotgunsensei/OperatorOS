@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {applyCrewScheduleMove,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -106,6 +106,20 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await recordCrewDependency(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return dependencyFailure(r,reply,e);}
+  });
+  const move=z.object({milestoneId:uuid,deltaDays:z.number().int().min(-90).max(90).refine(n=>n!==0)}).strict();
+  app.get(base+'/dependency-schedule-moves',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=project.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await listCrewScheduleMoves(scope(r,p.data.projectId)));}catch(e){return dependencyFailure(r,reply,e);}
+  });
+  app.post(base+'/dependency-schedule-moves/preview',{onRequest:noStore,preHandler:read,bodyLimit:1024},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=move.safeParse(r.body);if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send({review:await previewCrewScheduleMove(scope(r,p.data.projectId),c.data)});}catch(e){return dependencyFailure(r,reply,e);}
+  });
+  app.post(base+'/dependency-schedule-moves',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=move.extend({requestId:uuid,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(6).max(550),confirmMove:z.literal(true)}).strict().safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await applyCrewScheduleMove(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return dependencyFailure(r,reply,e);}
   });
   app.post(base+'/preflight',{onRequest:noStore,preHandler:read,bodyLimit:4096},async(r,reply)=>{
     const p=project.safeParse(r.params),c=preflight.safeParse(r.body);

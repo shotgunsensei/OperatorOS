@@ -361,6 +361,43 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
     assert.equal(expectStatus(await call(owner,'POST',target+'/recover',successorInput),200).appointment.id,successor.id);
     const preserved=expectStatus(await call(owner,'GET',winningPath),200).appointments.find((r:{id:string})=>r.id===stopped.id);
     assert.equal(preserved.data.fieldBlockReason,reportBlock.reason);assert.equal(preserved.data.replacementId,successor.id);
+    {
+      const shiftJob=expectStatus(await add('project','Native dependent schedule job',projectData),201),base='/projects/'+shiftJob.id+'/crew-dispatch';
+      const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+      const plan=async(name:string,start:number,due:number)=>expectStatus(await add('crew_milestone',name,{projectId:shiftJob.id,crew:'Synthetic crew',workArea:'West hall',start:day(start),due:day(due),blocker:'',completed:'',completionNote:'',proofRef:''}),201);
+      const parent=await plan('First trade',4,5),child=await plan('Second trade',6,7),grand=await plan('Third trade',8,9),unrelated=await plan('Separate trade',4,5);
+      const link=async(target:typeof child,predecessor:typeof parent)=>expectStatus(await call(owner,'POST',base+'/dependencies',{requestId:randomUUID(),action:'link',milestoneId:target.id,expectedMilestoneVersion:target.version,previousLinkId:null,predecessorId:predecessor.id,expectedPredecessorVersion:predecessor.version,reason:'Exact dependency.'}),201);
+      await link(child,parent);await link(grand,child);
+      const path=base+'/dependency-schedule-moves',proposal={milestoneId:parent.id,deltaDays:3};
+      expectStatus(await call(staff,'POST',path+'/preview',proposal),404);expectStatus(await call(other,'POST',path+'/preview',proposal),404);
+      const initial=expectStatus(await call(owner,'POST',path+'/preview',proposal),200).review;
+      assert.deepEqual(initial.moves.map((r:{id:string;nextStart:string})=>[r.id,r.nextStart]),[[parent.id,day(7)],[child.id,day(9)],[grand.id,day(11)]]);
+      assert.deepEqual(initial.blockers,[]);
+      const assignment=expectStatus(await call(owner,'POST',base,{requestId:randomUUID(),milestoneId:child.id,assigneeId:staff.id,startsAt:day(6)+'T10:00:00.000Z',endsAt:day(6)+'T11:00:00.000Z',assignmentNote:'Keep this recorded visit.'}),201).appointment;
+      const command={...proposal,requestId:randomUUID(),expectedSha256:initial.sha256,reason:'Reviewed all three planned dates.',confirmMove:true};
+      expectStatus(await call(owner,'POST',path,command),409);
+      const blocked=expectStatus(await call(owner,'POST',path+'/preview',proposal),200).review;
+      assert.match(blocked.blockers.join(' '),/active or blocked crew appointment/);
+      expectStatus(await call(owner,'PATCH',base+'/'+assignment.id,{action:'cancel',expectedVersion:assignment.version,reason:'Synthetic appointment review'}),200);
+      // Native edit after preview makes exact date source stale.
+      const revised=expectStatus(await call(owner,'PATCH','/industry-operations/'+grand.id,{expectedVersion:grand.version,data:{...grand.data,due:day(10)}}),200);
+      expectStatus(await call(owner,'POST',path,command),409);
+      const fresh=expectStatus(await call(owner,'POST',path+'/preview',proposal),200).review;
+      const apply={...command,expectedSha256:fresh.sha256};
+      const race=await Promise.all([call(owner,'POST',path,apply),call(owner,'POST',path,apply)]);
+      assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201],race.map(r=>r.body).join(' / '));
+      assert.deepEqual(race[0].json().receipt,race[1].json().receipt);
+      const native=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
+      assert.equal(native.find((r:{id:string})=>r.id===parent.id).data.start,day(7));
+      assert.equal(native.find((r:{id:string})=>r.id===child.id).data.start,day(9));
+      assert.equal(native.find((r:{id:string})=>r.id===grand.id).data.due,day(13));
+      assert.equal(native.find((r:{id:string})=>r.id===grand.id).version,revised.version+1);
+      assert.equal(native.find((r:{id:string})=>r.id===unrelated.id).version,unrelated.version);
+      const retained=expectStatus(await call(owner,'GET',path),200).receipts;
+      assert.equal(retained.length,1);assert.equal(retained[0].review.moves[0].start,day(4));
+      assert.equal(expectStatus(await call(owner,'GET',base),200).appointments[0].status,'cancelled');
+    }
+
   }finally{
     await app.close();
     for(const membership of memberships){

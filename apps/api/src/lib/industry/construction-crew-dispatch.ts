@@ -463,6 +463,96 @@ export async function recordCrewDependency(s:Scope,input:DependencyCommand){
   });
 }
 
+const scheduleMoveType='construction_crew_dependency_schedule_move_v1';
+type ScheduleMove={milestoneId:string;deltaDays:number};
+const scheduleMoveScope=(s:Scope)=>and(matchTenant(s),eq(items.itemType,scheduleMoveType),sql`${items.data}->>'projectId'=${s.projectId}`);
+async function inspectScheduleMove(tx:Tx,s:Scope,c:ScheduleMove){
+  await checkProject(tx,s);
+  const graph=await dependencyGraph(tx,s),root=await nativeMilestone(tx,s,c.milestoneId);
+  if(!root)throw missing();
+  if(!Number.isInteger(c.deltaDays)||!c.deltaDays||Math.abs(c.deltaDays)>90)throw blocked('Choose a nonzero planned date offset of at most 90 days.');
+  const all=new Set<string>([root.id]);
+  for(const id of all){
+    inspectChain(graph.current,id);
+    for(const [child,link] of graph.current)if(link.data.predecessorId===id)all.add(child);
+    if(all.size>20)throw blocked('This dependent schedule exceeds the supported 20-milestone review.');
+  }
+  if(all.size<2)throw blocked('Choose a milestone with at least one current dependent milestone.');
+  const appointments=await tx.select().from(items).where(and(matchDispatch(s),sql`${items.status} in ('scheduled','acknowledged','field_blocked')`)).limit(201);
+  if(appointments.length>200)throw blocked('Too many current crew appointments to verify a dependent schedule movement.');
+  const blockers:string[]=[];
+  const today=new Date().toISOString().slice(0,10);
+  const shift=(day:unknown)=>calendar(day)?new Date(Date.parse(day+'T00:00:00Z')+c.deltaDays*86400000).toISOString().slice(0,10):null;
+  const moves=[];
+  for(const id of all){
+    const row=id===root.id?root:await nativeMilestone(tx,s,id);if(!row)throw blocked('A current dependent milestone is missing.');
+    const {start,due,completed,completionNote,proofRef,blocker}=row.data;
+    const nextStart=shift(start),nextDue=shift(due);
+    if(row.status!=='scheduled'||completed||completionNote||proofRef||blocker)blockers.push(row.title+': work is not an untouched planned milestone.');
+    if(!calendar(start)||!calendar(due)||start>due||!nextStart||!nextDue||!calendar(nextStart)||!calendar(nextDue)||nextStart<today)
+      blockers.push(row.title+': the current or proposed planned dates are not valid future schedule dates.');
+    if(appointments.some(a=>a.data.milestoneId===id))blockers.push(row.title+': an active or blocked crew appointment requires separate reviewed dispatch action.');
+    const link=graph.current.get(id);
+    moves.push({id,title:row.title,version:row.version,status:row.status,start:typeof start==='string'?start:null,due:typeof due==='string'?due:null,
+      nextStart,nextDue,linkId:link?.id??null,predecessorId:link?String(link.data.predecessorId):null,linkSha256:link?.data.sha256??null});
+  }
+  const upstreamLink=graph.current.get(root.id);
+  let upstream:null|{id:string;version:number;due:unknown;linkId:string}=null;
+  if(upstreamLink){
+    const parent=await nativeMilestone(tx,s,String(upstreamLink.data.predecessorId));if(!parent)throw blocked('The current upstream prerequisite is missing.');
+    upstream={id:parent.id,version:parent.version,due:parent.data.due,linkId:upstreamLink.id};
+    if(!calendar(parent.data.due)||!moves[0].nextStart||parent.data.due>moves[0].nextStart)blockers.push('The proposed start overlaps the unchanged upstream prerequisite.');
+  }
+  for(const move of moves){
+    const parent=moves.find(r=>r.id===move.predecessorId);
+    if(parent&&(!parent.nextDue||!move.nextStart||parent.nextDue>move.nextStart))blockers.push(move.title+': the dependency ordering would not be preserved.');
+  }
+  const facts={projectId:s.projectId,milestoneId:root.id,deltaDays:c.deltaDays,moves,upstream,blockers};
+  return {...facts,sha256:proofDigest(facts)};
+}
+export async function previewCrewScheduleMove(s:Scope,c:ScheduleMove){
+  if(!s.manager)throw missing();return db.transaction(async tx=>{await lock(tx,s);return inspectScheduleMove(tx,s,c);});
+}
+function scheduleMoveReceipt(r:Row){
+  if(typeof r.data.payload!=='string'||typeof r.data.sha256!=='string'||createHash('sha256').update(r.data.payload).digest('hex')!==r.data.sha256)
+    throw blocked('The dependent schedule receipt could not be verified.');
+  const facts=JSON.parse(r.data.payload) as {projectId:string;actorId:string;reason:string;review:Awaited<ReturnType<typeof inspectScheduleMove>>};
+  if(facts.projectId!==r.data.projectId||facts.actorId!==r.createdByUserId||!Array.isArray(facts.review?.moves))throw blocked('The dependent schedule receipt could not be verified.');
+  return {id:r.id,recordedAt:r.createdAt.toISOString(),...facts};
+}
+export async function listCrewScheduleMoves(s:Scope){
+  if(!s.manager)throw missing();return db.transaction(async tx=>{await lock(tx,s);await checkProject(tx,s);
+    const rows=await tx.select().from(items).where(scheduleMoveScope(s)).orderBy(sql`${items.createdAt} DESC`,items.id).limit(51);
+    if(rows.length>50)throw blocked('This job exceeds the supported schedule receipt history.');return {receipts:rows.map(scheduleMoveReceipt)};
+  });
+}
+export async function applyCrewScheduleMove(s:Scope,c:ScheduleMove&{requestId:string;expectedSha256:string;reason:string;confirmMove:true}){
+  if(!s.manager)throw missing();return db.transaction(async tx=>{
+    await lock(tx,s);await checkProject(tx,s);
+    const prior=await tx.select().from(items).where(scheduleMoveScope(s)).limit(51),inputSha256=proofDigest(c);
+    const replay=prior.find(r=>r.data.requestId===c.requestId);
+    if(replay){if(replay.createdByUserId!==s.actorId||replay.data.inputSha256!==inputSha256)throw blocked('This schedule request already recorded different details.');return {receipt:scheduleMoveReceipt(replay),replayed:true};}
+    if(prior.length>=50)throw blocked('The dependent schedule receipt history is full.');
+    const review=await inspectScheduleMove(tx,s,c);
+    if(review.sha256!==c.expectedSha256||review.blockers.length||!c.confirmMove)throw blocked('The exact dependency plan changed or has unresolved blockers. Review the current dates before applying.');
+    for(const move of review.moves){
+      const row=await nativeMilestone(tx,s,move.id);
+      if(!row||row.version!==move.version||!move.nextStart||!move.nextDue)throw blocked('The current milestone changed.');
+      const data={...row.data,start:move.nextStart,due:move.nextDue};
+      const contract=constructionContract.crew_milestone;
+      try{contract.validateState({data:contract.parse(data),status:row.status},{status:row.status,data:contract.parse(row.data)});}catch{throw blocked('The native planned milestone no longer meets schedule requirements.');}
+      const [updated]=await tx.update(items).set({data,version:row.version+1,updatedAt:new Date()})
+        .where(and(matchTenant(s),eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'scheduled'))).returning();
+      if(!updated)throw blocked('A planned milestone changed. Nothing was moved.');
+    }
+    const payload=JSON.stringify({projectId:s.projectId,actorId:s.actorId,reason:c.reason,review});
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:scheduleMoveType,title:'Reviewed dependent planned milestone date movement',status:'recorded',createdByUserId:s.actorId,
+      data:{projectId:s.projectId,payload,sha256:createHash('sha256').update(payload).digest('hex'),requestId:c.requestId,inputSha256}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:scheduleMoveType,entityId:saved.id,action:'permit_crew_dependency_schedule_moved',metadata:{projectId:s.projectId,milestoneId:c.milestoneId,moved:review.moves.length}});
+    return {receipt:scheduleMoveReceipt(saved),replayed:false};
+  });
+}
+
 const crewHandoffType='construction_crew_completion_handoff_v1';
 type HandoffBasis={requestId:string;expectedVersion:number;expectedMilestoneVersion:number};
 type CrewHandoffCommand=HandoffBasis&({action:'offer';previousReceiptId:string|null;workOn:string;reference:string}|

@@ -2,6 +2,7 @@
 
 import {ConstructionCrewCompletionHandoff} from './ConstructionCrewCompletionHandoff';
 import {ConstructionCrewNativeCompletion} from './ConstructionCrewNativeCompletion';
+import {ConstructionCrewScheduleMove} from './ConstructionCrewScheduleMove';
 import {ConstructionCrewPredecessors,type DependencyMilestone} from './ConstructionCrewPredecessors';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {appointmentWindow,localDay,nextActiveCrewDay,previousActiveCrewDay,shiftDay,windowForDay} from './permit-crew-next-active-day';
@@ -197,6 +198,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   return <section aria-label={focus?"Exact crew appointment":"Crew dispatch board"} style={{...panel,minWidth:0,overflowWrap:"anywhere"}}>
     <h3>{focus?"Exact crew appointment":"Crew dispatch board"}</h3>
     {!focus&&canManage&&<ConstructionCrewPredecessors tenantId={tenantId} projectId={projectId} canWrite={canWrite} milestones={milestones}/>}
+    {!focus&&canManage&&<ConstructionCrewScheduleMove key={tenantId+projectId} tenantId={tenantId} projectId={projectId} canWrite={canWrite} milestones={milestones} onMoved={onMilestoneCompleted}/>}
     <p>Time and date are shown in your device’s local time zone ({zone}). This schedules internal work only; no appointment messages are sent.</p>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {appointments?.length===0&&<p>No crew appointments for this job yet.</p>}
