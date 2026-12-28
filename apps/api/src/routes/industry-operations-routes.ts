@@ -1,3 +1,4 @@
+import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
 import {registerConsignmentLocationCount,recordLocationCount,recordLocationReview,consignmentLocationCountEnabled} from '../lib/industry/consignment-location-count.js';
 import {registerPetTrainingFollowup} from './pet-training-followup-routes.js';
 import {recordOwnedMovement} from '../lib/industry/consignment-owned-movement.js';
@@ -443,6 +444,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             // would alter another field, require a separate ordinary edit.
             const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
             if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This occurrence requires an independent ordinary cancellation.');
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
+      registerPetClassTransfer(app,path+'/class-transfer',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.class_enrollment,data=parseRecordData(contract,next.data);
+            if(current&&!contract.transitions[current.status]?.includes(next.status))throw badState('The exact reservation stage changed.');
+            await enforce(tx,tenantId,slug,'class_enrollment',contract,{status:next.status,data},actorId,current,true);
           }catch(error){
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
