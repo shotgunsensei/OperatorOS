@@ -55,6 +55,21 @@ test('signed preferred published workflow route and reviewed external ticket que
 
   // Archive only unbound general records; the exact previous call's route and delivery receipt remain intact.
   await call('PATCH','/channels/'+channel,200,{activeFlowId:flowId});
+  const lineEvidence=route+'/lines/'+channel+'/evidence';
+  await call('GET',lineEvidence,403,undefined,staff);
+  await call('GET',lineEvidence,404,undefined,foreign,foreign.currentTenantId);
+  await db.execute(sql`UPDATE callcommand_calls SET created_at=NOW()+interval '1 minute',realtime_status='failed',
+   realtime_error_code='CALLCOMMAND_SIP_FAILED',terminal_reconciled_at=NOW(),provider_outcome='completed'
+   WHERE tenant_id=${tenant} AND id=${unchangedWebhookCall}`);
+  await db.execute(sql`INSERT INTO callcommand_flow_traces(tenant_id,call_id,flow_id,flow_version,sequence,node_key,node_type,outcome)
+   VALUES (${tenant},${unchangedWebhookCall},${flowId},1,1,'fixture','action','recorded')`);
+  const evidence=await call('GET',lineEvidence,200);
+  assert.equal(evidence.lineId,channel);assert.equal(evidence.profileId,profile);assert.equal(evidence.flowId,flowId);assert.equal(evidence.flowVersion,1);
+  assert.equal(evidence.ticketDestination,'webhook');assert.equal(evidence.ticketDestinationState,'configuration-incomplete');
+  assert.equal(evidence.lastInbound.callId,unchangedWebhookCall);assert.equal(evidence.lastInbound.profileMatch,'matches-id');
+  assert.equal(evidence.lastInbound.workflowTrace,'matches-revision');assert.equal(evidence.lastInbound.realtimeStatus,'failed');assert.equal(evidence.lastInbound.providerOutcome,'completed');
+  assert.doesNotMatch(JSON.stringify(evidence),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
+
   await call('POST','/profiles/'+profile+'/archive',409,{});
   await call('POST','/flows/'+flowId+'/archive',409,{});
   await call('POST','/profiles/'+profile+'/archive',403,{},staff);
@@ -77,6 +92,12 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal((await call('GET',c,200)).destination,'webhook');
   assert.deepEqual(await call('GET',c+'/receipt',200),saved);
   assert.equal((await db.execute(sql`SELECT status FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0].status,'archived');
+
+  const reassignedEvidence=await call('GET',lineEvidence,200);
+  assert.equal(reassignedEvidence.profileId,replacement);assert.equal(reassignedEvidence.flowId,another);
+  assert.equal(reassignedEvidence.lastInbound.profileMatch,'different-id');assert.equal(reassignedEvidence.lastInbound.workflowTrace,'different-revision');
+  const emptyLine=(await call('POST','/channels',201,{name:'Empty synthetic line',phone:'+15550007732',profileId:replacement,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
+  assert.equal((await call('GET',route+'/lines/'+emptyLine+'/evidence',200)).lastInbound,null);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_calls','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });

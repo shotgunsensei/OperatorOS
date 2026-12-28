@@ -1,6 +1,8 @@
 'use client';
 
-import {useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {aiHistoryOutcome,carrierHistoryOutcome,safeRealtimeFailureReference} from './callcommand-live-history';
 import {cardStyle,semantic} from '@/lib/design-tokens';
 
 type Row=Record<string,any>;
@@ -42,4 +44,58 @@ export function ArchiveRouteButton({kind,item,canAdmin,busy,bound,onArchive}:{ki
  if(!canAdmin)return null;
  if(bound)return <small>Reassign the linked number before archiving.</small>;
  return confirm?<div role="group" aria-label={`Confirm archive ${item.name}`} style={{display:'grid',gap:5}}><small>Remove from available configurations? Existing calls, revisions and tickets stay in history.</small><button style={button} disabled={busy} onClick={()=>void onArchive()}>Confirm archive {kind}</button><button style={button} disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button></div>:<button style={button} aria-label={`Archive ${kind} ${item.name}`} disabled={busy} onClick={()=>setConfirm(true)}>Archive</button>;
+}
+
+const evidenceApi='/api/modules/callcommand-ai/product/ticket-routing/lines/';
+const destinationLabels:Record<string,string>={none:'Choose manually',techdeck:'TechDeck support ticket',tradeflowkit:'TradeFlowKit service job',pulsedesk:'PulseDesk operations request',email:'External ticket intake email',webhook:'External signed HTTPS API'};
+const destinationStates:Record<string,string>={'manual':'No preferred follow-up destination; choose during call review.','review-required':'Current preference can be reviewed; this does not create or deliver a ticket.',
+ 'native-write-access-unavailable':'Current account lacks write access to the preferred native module. Review module access before creating work.',
+ 'configuration-incomplete':'Saved destination is unavailable or changed; open workflow ticket settings and review it.',
+ 'no-published-flow':'Assign an active published workflow before setting the destination.'};
+type Evidence={lineId:string;lineVersion:number;profileId:string|null;profileReady:boolean;profileVersion:number|null;flowId:string|null;flowVersion:number|null;flowReady:boolean;
+ ticketDestination:string|null;ticketRouteRevision:number|null;ticketDestinationState:string;checkedAt:string;
+ lastInbound:(Record<string,unknown>&{callId:string;createdAt:string|null;profileMatch:string;workflowTrace:string})|null};
+export function IncomingLineEvidence({line,canAdmin,disabled,hrefFor}:{line:Row;canAdmin:boolean;disabled:boolean;hrefFor:(path:string)=>string}){
+ const tenant=getActiveTenantId()??'',lineId=String(line.id??''),[value,setValue]=useState<Evidence|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const controller=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{controller.current?.abort();controller.current=null;setBusy(false);setValue(null);setMessage('');};
+  clear();const hidden=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hidden);
+  return()=>{controller.current?.abort();window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hidden);};},[tenant,lineId,line.profileId,line.activeFlowId,line.version]);
+ async function load(){
+  if(!canAdmin||disabled||controller.current||!tenant||getActiveTenantId()!==tenant||!navigator.onLine||document.visibilityState!=='visible')return;
+  const c=new AbortController();controller.current=c;setBusy(true);setValue(null);setMessage('');
+  try{
+   const r=await fetch(evidenceApi+encodeURIComponent(lineId)+'/evidence',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:c.signal,headers:{'X-Tenant-Id':tenant}});
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store'))throw Error('Exact line evidence unavailable. Refresh the current phone line and try again.');
+   const data=await r.json() as Evidence;
+   if(c.signal.aborted||getActiveTenantId()!==tenant||document.visibilityState!=='visible')return;
+   if(data.lineId!==lineId||!Number.isSafeInteger(data.lineVersion)||Number.isSafeInteger(line.version)&&line.version!==data.lineVersion||
+     data.profileId!==(line.profileId??null)||data.flowId!==(line.activeFlowId??null)||typeof data.profileReady!=='boolean'||typeof data.flowReady!=='boolean'||
+     !Object.hasOwn(destinationStates,data.ticketDestinationState)||data.ticketDestination!==null&&!Object.hasOwn(destinationLabels,data.ticketDestination)||
+     !Number.isFinite(Date.parse(data.checkedAt))||data.lastInbound&&(!/^[a-f0-9-]{36}$/.test(data.lastInbound.callId)||
+       !['matches-id','different-id','unconfirmed'].includes(data.lastInbound.profileMatch)||!['matches-revision','different-revision','unconfirmed'].includes(data.lastInbound.workflowTrace)))
+    throw Error('The phone line assignment changed or the response could not be verified. Refresh phone numbers before relying on this review.');
+   setValue(data);
+  }catch(e){if(!c.signal.aborted)setMessage(e instanceof Error?e.message:'Could not verify exact phone line history.');}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ if(!canAdmin)return null;
+ const call=value?.lastInbound,reference=safeRealtimeFailureReference(call?.realtimeErrorCode);
+ return <details style={{minWidth:0,overflowWrap:'anywhere',marginTop:10}}><summary>Verify this number's route and last inbound call</summary><section aria-label="Exact phone line acceptance evidence" style={{display:'grid',gap:8,padding:10,border:'1px solid #315579',borderRadius:8,minWidth:0}}>
+  <p style={{margin:0}}>Review the saved route, preferred ticket app, and last actual inbound call for this exact number. No call or provider check is started.</p>
+  <button type="button" style={button} disabled={disabled||busy} onClick={()=>void load()}>{busy?'Checking saved evidence...':'Check saved route and inbound history'}</button>
+  {message&&<p role="alert">{message}</p>}{value&&<>
+   <strong>Current saved assignment</strong><p style={{margin:0}}>Receptionist {value.profileReady?'available and assigned':'unassigned or unavailable'}{value.profileVersion?' (current revision '+value.profileVersion+')':''}<br/>Workflow {value.flowReady?'published revision '+value.flowVersion:'unassigned or unavailable'}</p>
+   <p style={{margin:0}}><strong>Preferred ticket destination:</strong> {value.ticketDestination?destinationLabels[value.ticketDestination]:'Unavailable'}<br/>{destinationStates[value.ticketDestinationState]}</p>
+   <a href={hrefFor('/workflows')}>Review assigned workflow and preferred ticket destination</a>
+   <strong>Last actual inbound call for this number</strong>
+   {call?<><p style={{margin:0}}>{call.createdAt?new Date(call.createdAt).toLocaleString():'Call time unavailable'}<br/>{carrierHistoryOutcome(call)}<br/>{aiHistoryOutcome(call)}</p>
+     {reference&&<div>Diagnostic reference: <code>{reference}</code></div>}
+     <p style={{margin:0}}>Receptionist evidence: {call.profileMatch==='matches-id'?'Recorded profile ID matches the current assignment; historical profile revisions are not captured.':call.profileMatch==='different-id'?'This historical call recorded a different receptionist.':'No exact current receptionist match verified.'}<br/>
+      Workflow evidence: {call.workflowTrace==='matches-revision'?'Stored workflow trace matches the current published revision; this is post-call evidence, not proof of the AI conversation.':call.workflowTrace==='different-revision'?'Stored workflow trace references a different revision.':'No matching stored workflow trace verified.'}</p>
+     <a href={hrefFor('/calls/'+encodeURIComponent(call.callId))}>Open this exact inbound call in history</a>
+   </>:<p>No real inbound provider call has been recorded for this exact number. If you already enabled it, make a short call yourself and refresh this history.</p>}
+   <small>Checked saved records {new Date(value.checkedAt).toLocaleString()}. A historical outcome is never a live connection guarantee.</small>
+  </>}
+ </section></details>;
 }

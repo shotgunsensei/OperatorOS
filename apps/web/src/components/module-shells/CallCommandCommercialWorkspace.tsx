@@ -1,7 +1,7 @@
 'use client';
 
 import {TicketRoutingSettings,TicketRouteChoice,type TicketDestination} from './CallCommandTicketRouting';
-import {RoutingAssignments,ArchiveRouteButton,assignedLines,lineLabel} from './CallCommandRoutingControls';
+import {RoutingAssignments,ArchiveRouteButton,IncomingLineEvidence,assignedLines,lineLabel} from './CallCommandRoutingControls';
 import {CallCommandSecurityConfirmation} from './CallCommandSecurityConfirmation';
 import {isLiveProviderCall,aiHistoryOutcome,carrierHistoryOutcome,hasRecordedCarrierTerminal,aiHistoryConnected,safeRealtimeFailureReference,safeHistoryLineMask} from './callcommand-live-history';
 import {callCommandRealtimeHealth} from './callcommand-realtime-health';
@@ -732,6 +732,7 @@ export default function CallCommandCommercialWorkspace({ view, recordId, hrefFor
 
     {view === 'numbers' && <NumberManagement
       numbers={displayedNumbers}
+      hrefFor={hrefFor}
       profiles={generalProfiles}
       flows={generalFlows}
       issues={reconciliationIssues}
@@ -797,11 +798,12 @@ function savedInboundRouteReady(number: Row): boolean {
 
 
 function NumberManagement({
-  numbers, profiles, flows, issues, canAdmin, busy, releaseNumberId, releasePhrase,
+  numbers, profiles, flows, issues, canAdmin, busy, releaseNumberId, releasePhrase,hrefFor,
   onAdd, onHealth, onRepair, onStartRelease, onRelease, onCancelRelease,
   onExecuteRelease, onReleasePhrase, onCloseRelease,
 }: {
   numbers: Row[];
+  hrefFor:(path:string)=>string;
   profiles: Row[];
   flows: Row[];
   issues: Row[];
@@ -857,6 +859,7 @@ function NumberManagement({
           <div style={{ color: semantic.textMuted, fontSize: 12, marginTop: 4 }}>
             Phone-line status: {friendlyCallStatus(item.providerNumberStatus ?? 'unconfigured')} · Call routing: {friendlyCallStatus(item.healthStatus ?? 'unknown')} · Last checked: {item.healthCheckedAt ? new Date(item.healthCheckedAt).toLocaleString() : 'never'}
           </div>
+          <IncomingLineEvidence key={String(item.id)+':'+String(item.profileId)+':'+String(item.activeFlowId)} line={item} canAdmin={canAdmin} disabled={!!busy} hrefFor={hrefFor}/>
           {item.connectionPlan && <div style={{ color: '#fde68a', fontSize: 12, marginTop: 6 }}>Complete the carrier steps before this number can pass the connection check.</div>}
           {itemIssues.length > 0 && <div style={{ color: '#fda4af', fontSize: 12, marginTop: 6 }}>{itemIssues.length} issue{itemIssues.length === 1 ? '' : 's'} needing review: {itemIssues.map(issue => words(issue.issueType)).join(', ')}</div>}
           {lifecycle === 'RELEASE_PENDING' && releaseAt && <div style={{ marginTop: 11, padding: 11, border: '1px solid rgba(251,191,36,.4)', borderRadius: 9 }}>
