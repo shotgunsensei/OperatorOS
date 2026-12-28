@@ -862,8 +862,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
                 <VisitReportFields assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
                 {careDraft.trusted(row)&&<section aria-label="Interrupted checklist recovery" style={css.day}>
-                  <p style={css.quiet}>Only the three checklist choices can be kept. Keep them in this tab, or secure them on this browser for up to 20 minutes with a verified session. Notes and sharing choices are not kept.</p>
+                  <p style={css.quiet}>Only the three checklist choices can be kept. Before losing connectivity, prepare this exact visit online; you can then secure choices while offline until that 20-minute window expires. Notes and sharing choices are not kept. Recover and complete only after reconnecting.</p>
+                  {careDraft.hasPrepared(row)&&<p role="status">Offline checklist preparation active for this exact visit. Reconnect to recover or submit.</p>}
                   <div style={css.row}>
+                    <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary} onClick={()=>void careDraft.prepareOffline(row)}>Prepare checklist for offline care</button>
                     <button type="button" style={buttonStyles.secondary} onClick={event=>{
                       const form=event.currentTarget.form;
                       if(form)careDraft.save(row,new FormData(form));
