@@ -22,7 +22,7 @@ export default function ChurchFutureRoleRelease({tenantId,records,disabled,reloa
  },[tenantId,user]);
  async function run(action:(post:<T>(path:string,body:object)=>Promise<T>,current:()=>boolean)=>Promise<void>){
   if(disabled||busyRef.current||!user||getActiveTenantId()!==tenantId||!navigator.onLine)return;
-  busyRef.current=true;setBusy(true);setNotice('');const identity=captureIdentity(),epoch=generation.current,current=()=>identity()&&epoch===generation.current&&getActiveTenantId()===tenantId;
+  busyRef.current=true;setBusy(true);setNotice('');const identity=captureIdentity(user),epoch=generation.current,current=()=>identity()&&epoch===generation.current&&getActiveTenantId()===tenantId;
   async function post<T>(path:string,body:object):Promise<T>{
    if(!current())throw Error('Organization changed.');
    const response=await fetch(base+path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},
