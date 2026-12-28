@@ -82,3 +82,23 @@ python3 scripts/parity/replit_attempt_window.py --decision-at "$DECISION_AT" pro
 Even a clear attempt window does not authorize a publish. Confirm the exact
 staged store, runtime and Git identity, signed phone/desktop acceptance, DB plan
 and rollback independently as described above.
+
+### December 28 protected database preflight supplement
+
+The corrected release candidates #907 (v134) and #908 (v138) retain the
+same manifest and only reposition the CallCommand line-open guard after
+profile/flow compatibility checks. Their full qualification is separate.
+Before any approved v138 production apply, inspect the selected database
+using `scripts/sql/release-backfill-preflight.sql` in a read-only transaction
+via the approved secure connection. It emits aggregate counts only: missing
+or inconsistent personal tenant/membership, unset active tenant, all 12
+owner-keyed NULL-tenant scopes, and the two dependent project/task scopes
+that would become eligible after parent repair. Nonzero repair counts require
+recorded reconciliation of intended ownership; they do not authorize a write.
+Run it before backup, after isolated restore, and recheck at cutover as
+appropriate to the accepted-write continuity plan. It is not the complete
+release verification, whole-platform recovery test, or a substitute for the
+protected backup and independent restore. It was syntax and scope checked
+against the prior disposable PostgreSQL 16 v138 fixture, not production:
+read-only on, two synthetic users, all 19 repair counts zero, transaction
+rolled back, isolated cluster stopped. Production remains untouched.
