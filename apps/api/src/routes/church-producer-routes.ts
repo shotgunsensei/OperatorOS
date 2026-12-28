@@ -190,6 +190,24 @@ async function reversibleAdvance(tx:Tx,actor:Actor,planned:Row,control:Row,cues:
   await currentPin(tx,actor,planned.id,row.id))return null;
  return {row,original};
 }
+/** Exact private controller snapshot. A stable token covers control era, service
+ * revision, actual cue states and current resource binding. No provider call. */
+async function producerView(tx:Tx,actor:Actor,serviceId:string){
+ const control=await requireControl(tx,actor,serviceId),planned=await service(tx,actor,serviceId);
+ if(planned.status!=='planned')throw missing();
+ const held=storedHold(control),cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(r=>r.status==='waiting');
+ const correction=await reversibleAdvance(tx,actor,planned,control,cues);
+ const pin=waiting[0]&&control.status==='active'?await currentPin(tx,actor,serviceId,waiting[0].id):null;
+ const facts={service:{id:planned.id,title:planned.title,version:planned.version,date:planned.data.date,time:planned.data.time},
+  ...(control.status==='active'&&waiting[0]&&!held&&!pin?{canSkip:true}:{}),
+  ...(correction?{reopen:{cueId:correction.row.id,cueVersion:correction.row.version,title:correction.row.title,completionReceiptId:correction.original.id}}:{}),
+  control:{status:control.status,version:control.version,hold:holdView(held),holdReceipt:await activeHoldReceipt(tx,actor,serviceId,control,held,waiting[0])},
+  complete:cues.filter(r=>r.status==='done').length,total:cues.length,
+  ...(cues.some(r=>r.status==='skipped')?{skipped:cues.filter(r=>r.status==='skipped').length}:{}),
+  current:control.status==='active'?cue(waiting[0]):null,next:control.status==='active'?cue(waiting[1]):null};
+ return {...facts,syncToken:sha([actor.tenantId,actor.userId,control.data.controlEra,facts,
+  cues.map(r=>[r.id,r.version,r.status]),pin?[pin.id,pin.version]:null])};
+}
 export async function registerChurchProducerRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const gate=async(request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
@@ -290,22 +308,19 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
   app.get(base+'/mine/:serviceId',opts,async(request,reply)=>{
     try{
       const actor=auth(request),{serviceId}=key.parse(request.params);
+      return await db.transaction(async tx=>{await lock(tx,actor.tenantId);await member(tx,actor);return producerView(tx,actor,serviceId);});
+    }catch(e){return fail(reply,e);}
+  });
+  app.get(base+'/mine/:serviceId/control-sync',opts,async(request,reply)=>{
+    try{
+      const actor=auth(request),{serviceId}=key.parse(request.params),{syncToken}=z.object({syncToken:z.string().regex(/^[a-f0-9]{64}$/)}).strict().parse(request.query);
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);await member(tx,actor);
-        const control=await requireControl(tx,actor,serviceId);
-        const planned=await service(tx,actor,serviceId);
-        if(planned.status!=='planned')throw missing();
-        const held=storedHold(control);
-        const cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(row=>row.status==='waiting');
-        const correction=await reversibleAdvance(tx,actor,planned,control,cues);
-        return {service:{id:planned.id,title:planned.title,version:planned.version,date:planned.data.date,time:planned.data.time},
-          ...(control.status==='active'&&waiting[0]&&!held&&!await currentPin(tx,actor,serviceId,waiting[0].id)?{canSkip:true}:{}),
-          ...(correction?{reopen:{cueId:correction.row.id,cueVersion:correction.row.version,title:correction.row.title,
-            completionReceiptId:correction.original.id}}:{}),
-          control:{status:control.status,version:control.version,hold:holdView(held),
-            holdReceipt:await activeHoldReceipt(tx,actor,serviceId,control,held,waiting[0])},complete:cues.filter(row=>row.status==='done').length,total:cues.length,
-          ...(cues.some(row=>row.status==='skipped')?{skipped:cues.filter(row=>row.status==='skipped').length}:{}),
-          current:control.status==='active'?cue(waiting[0]):null,next:control.status==='active'?cue(waiting[1]):null};
+        const snapshot=await producerView(tx,actor,serviceId);
+        if(snapshot.control.status!=='active')throw missing();
+        const facts={serviceId,serviceRevision:snapshot.service.version,controlRevision:snapshot.control.version,syncToken:snapshot.syncToken,
+          verifiedAt:new Date().toISOString()};
+        return snapshot.syncToken===syncToken?{...facts,unchanged:true}:{...facts,unchanged:false,view:snapshot};
       });
     }catch(e){return fail(reply,e);}
   });
