@@ -50,6 +50,7 @@ import ConsignmentPayoutReadback from './ConsignmentPayoutReadback';
 import ConsignmentCameraScan from './ConsignmentCameraScan';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import ConsignmentPrivateIntakePhoto from './ConsignmentPrivateIntakePhoto';
+import ConsignmentReceivingLocation,{canReceiveIntoBin} from './ConsignmentReceivingLocation';
 import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog} from './ConsignmentReceivedCatalogCorrection';
 import ConsignmentMixedTagDesk from './ConsignmentMixedTagDesk';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
@@ -639,6 +640,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
           {ops.canManage&&<ConsignmentPrivateIntakePhoto key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} canEdit={canEdit}/>}
           {ops.canManage&&canCorrectReceivedCatalog(selectedItem)&&<ConsignmentReceivedCatalogCorrection key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} canEdit={canEdit} onSaved={ops.reload}/>}
+          {ops.canManage&&canReceiveIntoBin(selectedItem)&&<ConsignmentReceivingLocation key={tenantId+":"+selectedItem.id+":"+selectedItem.version} tenantId={tenantId} item={selectedItem} ops={ops} canEdit={canEdit}/>}
           {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
           {typeof selectedItem.data.intakeSplitExceptionId==='string'&&<p>One-item reviewed split: {(Number(selectedItem.data.consignorShareBps)/100).toFixed(2)}% frozen at intake.</p>}
           {canLogSale(selectedItem) && !basketIds.includes(selectedItem.id)&&<form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
