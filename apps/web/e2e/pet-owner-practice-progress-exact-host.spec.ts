@@ -183,7 +183,7 @@ test('Pet household independently receives and acknowledges approved practice an
   const acknowledge=(purpose:Purpose,g:{grantId:string;sourceDigest:string})=>({...base(purpose),grantId:g.grantId,sourceDigest:g.sourceDigest,confirmed:true});
   expect((await sameOrigin(neighbor,tenant,practice,'POST',acknowledge('homework',h.body))).status).toBe(404);
   expect((await sameOrigin(customer,tenant,practice,'POST',acknowledge('progress',h.body))).status).toBe(404);
-  const feedbackPath=reports+'/practice-feedback',reviewPath=reports+'/admin/practice-feedback';
+  const feedbackPath=reports+'/practice-feedback',feedbackReviewPath=reports+'/admin/practice-feedback';
   const feedbackPin={...base('homework'),grantId:h.body.grantId,sourceDigest:h.body.sourceDigest};
   const feedbackQuery='?'+new URLSearchParams(feedbackPin);
   expect((await sameOrigin(customer,tenant,feedbackPath+feedbackQuery)).status).toBe(404);
@@ -222,7 +222,7 @@ test('Pet household independently receives and acknowledges approved practice an
   expect((await sameOrigin(customer,tenant,feedbackPath,'POST',sameChoice)).body.entries).toEqual(feedback.body.entries);
   expect((await sameOrigin(customer,tenant,feedbackPath,'POST',{...sameChoice,choice:'practiced'})).status).toBe(409);
   expect((await sameOrigin(neighbor,tenant,feedbackPath+feedbackQuery)).status).toBe(404);
-  expect((await sameOrigin(customer,tenant,reviewPath+feedbackQuery)).status).toBe(403);
+  expect((await sameOrigin(customer,tenant,feedbackReviewPath+feedbackQuery)).status).toBe(403);
 
   expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect(await snapshot()).toEqual(original);
