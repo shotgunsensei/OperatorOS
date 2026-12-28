@@ -6,7 +6,9 @@ import { db } from '../db.js';
 import { activityFeed,moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchCivilClock,churchCivilWeekday,countChurchCivilInstants } from '../lib/industry/church-campus-civil.js';
-import { activeSeriesVersion,campusField,campusScope,campusSeries,materializedOccurrence,type CampusTx } from '../lib/industry/church-campus-schedule.js';
+import { churchCivilInstants } from '@operatoros/sdk/church-campus-civil';
+import { churchContract } from '../lib/industry/church.js';
+import { activeSeriesVersion,campusField,campusScope,campusSeries,materializedOccurrence,enforceChurchCampusSchedule,type CampusTx } from '../lib/industry/church-campus-schedule.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/campus-schedule';
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
@@ -103,6 +105,35 @@ async function findClosure(tx:CampusTx,t:string,requestId:string){
  if(rows.length>1)throw conflict('Closure receipt reference is ambiguous. Contact the coordinator.');
  return rows[0];
 }
+const overrideKind='church_campus_override_batch_receipt';
+const overrideChoice=review.extend({time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),location:z.string().trim().min(1).max(120)}).strict();
+const overrideDraft=z.object({choices:z.array(overrideChoice).min(1).max(12).refine(rows=>new Set(rows.map(pairKey)).size===rows.length)}).strict();
+const overrideCommand=overrideDraft.extend({requestId:z.string().uuid(),digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict();
+const overrideHash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+async function reviewOverrides(tx:CampusTx,actor:Actor,input:z.infer<typeof overrideDraft>){
+ const entries=[];
+ for(const choice of [...input.choices].sort((a,b)=>pairKey(a).localeCompare(pairKey(b)))){
+  const {series,campus}=await campusSeries(tx,actor.tenantId,choice.seriesId,missing);
+  const version=await activeSeriesVersion(tx,actor.tenantId,choice.seriesId,choice.date);
+  if(!version||Number(version.data.weeklyDay)!==churchCivilWeekday(choice.date))throw conflict('This date is not scheduled by its effective version.');
+  if(await materializedOccurrence(tx,actor.tenantId,choice.seriesId,choice.date))throw conflict('A selected date already has a saved service. Change that service through its own reviewed workflow.');
+  const existing=await tx.select({id:items.id}).from(items).where(and(...campusScope(actor.tenantId,'church_series_exception'),
+    eq(items.status,'recorded'),eq(campusField('seriesId'),choice.seriesId),eq(campusField('date'),choice.date))).limit(1);
+  if(existing.length)throw conflict('An existing one-date exception must be withdrawn separately before a replacement.');
+  const timeZone=String(campus.data.timeZone),instants=churchCivilInstants(choice.date,choice.time,timeZone);
+  if(instants.length!==1||instants[0]<=Date.now())throw conflict('Each replacement must be a unique future campus-local time; choose another time on a daylight-saving transition.');
+  if(choice.time===version.data.time&&choice.location===version.data.location)throw conflict('Choose an actual time or location change.');
+  const data=churchContract.church_series_exception.parse({seriesId:choice.seriesId,date:choice.date,mode:'override',time:choice.time,location:choice.location});
+  churchContract.church_series_exception.validateState({status:'recorded',data},undefined);
+  await enforceChurchCampusSchedule({tx,tenantId:actor.tenantId,slug,kind:'church_series_exception',next:{status:'recorded',data},badState:conflict,notFound:missing});
+  entries.push({choice,data,series,campus,version,facts:{...choice,campus:campus.title,campusId:campus.id,timeZone,seriesTitle:series.title,
+    title:String(version.data.serviceName),priorTime:String(version.data.time),priorLocation:String(version.data.location),
+    priorClockInstants:countChurchCivilInstants(choice.date,String(version.data.time),timeZone),
+    durationMinutes:String(version.data.durationMinutes??''),versionId:version.id}});
+ }
+ const facts={entries:entries.map(e=>e.facts)};
+ return {...facts,digest:overrideHash([actor.tenantId,actor.userId,facts,entries.map(e=>[e.series.version,e.campus.version,e.version.version])]),exact:entries};
+}
 export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
@@ -176,6 +207,33 @@ export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,has
    });
   }catch(e){return fail(reply,e);}});
   app.get(base+'/batch/closure/receipt/:requestId',opts,async(req,reply)=>{try{const actor=batchActor(req),p=z.object({requestId:z.string().uuid()}).parse(req.params);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const row=await findClosure(tx,actor.tenantId,p.requestId);if(!row)throw missing();return {receipt:await closureReceipt(tx,actor.tenantId,row)};});}catch(e){return fail(reply,e);}});
+  app.post(base+'/batch/override/review',opts,async(req,reply)=>{try{
+   const actor=batchActor(req),input=overrideDraft.parse(req.body);
+   return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const {entries,digest}=await reviewOverrides(tx,actor,input);return {entries,digest};});
+  }catch(e){return fail(reply,e);}});
+  app.post(base+'/batch/override/confirm',opts,async(req,reply)=>{try{
+   const actor=batchActor(req),input=overrideCommand.parse(req.body),fingerprint=overrideHash({...input,choices:[...input.choices].sort((a,b)=>pairKey(a).localeCompare(pairKey(b)))});
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);
+    const [prior]=await tx.select().from(items).where(and(...campusScope(actor.tenantId,overrideKind),eq(items.createdByUserId,actor.userId),
+      sql`${items.data}->>'requestId'=${input.requestId}`)).limit(1);
+    if(prior){if(prior.data.fingerprint!==fingerprint)throw conflict('This exact override reference was already used.');return {receiptId:prior.id,requestId:input.requestId,digest:input.digest,entries:JSON.parse(String(prior.data.entries))};}
+    const checked=await reviewOverrides(tx,actor,{choices:input.choices});
+    if(checked.digest!==input.digest)throw conflict('The exact campus schedule changed. Reopen the review.');
+    const entries=[];
+    for(const e of checked.exact){
+     const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+      itemType:'industry_v1:church_series_exception',title:'Reviewed one-date campus override',status:'recorded',data:e.data}).returning({id:items.id});
+     entries.push({...e.facts,exceptionId:saved.id});
+     await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_campus_override_recorded',
+      entityType:'industry_v1:church_series_exception',entityId:saved.id,metadata:{moduleSlug:slug,seriesId:e.series.id,versionId:e.version.id}});
+    }
+    const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+      itemType:'industry_v1:'+overrideKind,title:'Reviewed multi-campus one-date overrides',status:'recorded',
+      data:{requestId:input.requestId,fingerprint,digest:input.digest,entries:JSON.stringify(entries)}}).returning({id:items.id});
+    return {receiptId:receipt.id,requestId:input.requestId,digest:input.digest,entries};
+   });
+  }catch(e){return fail(reply,e);}});
   app.get(base+'/batch/closure/history',opts,async(req,reply)=>{try{const actor=batchActor(req);return await db.transaction(async tx=>{const rows=await tx.select().from(items).where(and(...campusScope(actor.tenantId,closureKind),eq(items.status,'recorded'))).orderBy(desc(items.createdAt),desc(items.id)).limit(21);return {receipts:await Promise.all(rows.slice(0,20).map(row=>closureReceipt(tx,actor.tenantId,row))),truncated:rows.length>20};});}catch(e){return fail(reply,e);}});
 
 }

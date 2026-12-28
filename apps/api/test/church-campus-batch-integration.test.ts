@@ -103,6 +103,31 @@ test('Multi-campus batch creates exact selected recurring services with independ
     check(await patch(exceptionRow,'withdrawn'),200);
     const restored=check(await get('/batch/closure/history'),200).receipts[0];
     assert.equal(restored.entries[0].currentStatus,'withdrawn');assert.equal(restored.entries[1].currentStatus,'recorded');
+    const changes={choices:[{seriesId:early.id,date:day(5),time:'12:15',location:'Annex'},{seriesId:westSeries.id,date:day(5),time:'14:00',location:'West hall'}]};
+    check(await call('/batch/override/review',changes,staff),403);
+    check(await call('/batch/override/review',{choices:[{...changes.choices[0],date:second}]}),409);
+    check(await call('/batch/override/review',{choices:[{...changes.choices[0],date:third}]}),409);
+    const planned=check(await call('/batch/override/review',changes),200);
+    assert.equal(planned.entries.length,2);
+    const cmd={...changes,digest:planned.digest,requestId:randomUUID(),confirmed:true};
+    check(await call('/batch/override/confirm',{...cmd,choices:[{...changes.choices[0],time:'12:30'},changes.choices[1]]}),409);
+    const saved=check(await call('/batch/override/confirm',cmd),200);
+    assert.deepEqual(check(await call('/batch/override/confirm',cmd),200),saved);
+    for(const choice of changes.choices){const occurrence=check(await call('/preview',{seriesId:choice.seriesId,date:choice.date}),200).review;
+      assert.equal(occurrence.time,choice.time);assert.equal(occurrence.location,choice.location);assert.ok(occurrence.exceptionId);}
+    assert.equal(check(await list(),200).records.filter((r:any)=>r.kind==='service').length,4);
+    // Resolve a spring DST gap without creating the underlying service.
+    const spring=new Date(Date.UTC(new Date().getUTCFullYear()+1,2,1));
+    spring.setUTCDate(1+((7-spring.getUTCDay())%7)+7);
+    const springDate=spring.toISOString().slice(0,10);
+    const daylightSeries=check(await series(main.id,'DST weekly'),201);
+    check(await version(daylightSeries.id,first,'02:30','DST service'),201);
+    check(await call('/preview',{seriesId:daylightSeries.id,date:springDate}),409);
+    const daylight={choices:[{seriesId:daylightSeries.id,date:springDate,time:'03:30',location:'Main Hall'}]};
+    const safe=check(await call('/batch/override/review',daylight),200);
+    assert.equal(safe.entries[0].priorClockInstants,0);
+    check(await call('/batch/override/confirm',{...daylight,digest:safe.digest,requestId:randomUUID(),confirmed:true}),200);
+    assert.equal(check(await call('/preview',{seriesId:daylightSeries.id,date:springDate}),200).review.time,'03:30');
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

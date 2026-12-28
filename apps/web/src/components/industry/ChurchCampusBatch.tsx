@@ -24,6 +24,65 @@ function matches(v:Receipt,r:Review,requestId:string,chosen:Pair[]){return valid
 function validClosure(v:ClosureReceipt){return !!v&&uuid(v.id)&&uuid(v.requestId)&&validDigest(v.digest)&&Array.isArray(v.entries)&&v.entries.length>0&&v.entries.length<=24&&v.entries.every(e=>uuid(e.exceptionId)&&uuid(e.seriesId)&&uuid(e.campusId)&&uuid(e.versionId)&&day(e.date)&&validDigest(e.digest)&&typeof e.currentStatus==='string');}
 function matchesClosure(v:ClosureReceipt,r:Review,requestId:string,chosen:Pair[]){return validClosure(v)&&v.requestId===requestId&&v.digest===r.digest&&ids(v.seriesIds)===ids(r.seriesIds)&&v.from===r.from&&v.through===r.through&&keys(v.entries)===keys(chosen)&&v.entries.every(e=>{const o=r.occurrences.find(o=>key(o)===key(e))?.review;return !!o&&!o.exceptionId&&e.campusId===o.campusId&&e.versionId===o.versionId&&e.time===o.time&&e.digest===o.digest;});}
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
+type OverrideChoice=Pair&{time:string;location:string};
+type OverrideEntry=OverrideChoice&{campus:string;campusId:string;timeZone:string;seriesTitle:string;title:string;priorTime:string;priorLocation:string;
+  priorClockInstants:number;durationMinutes:string;versionId:string;exceptionId?:string};
+type OverrideReview={entries:OverrideEntry[];digest:string};
+function CampusOverrides({tenantId,series,campuses,disabled,onChanged}:{tenantId:string;series:IndustryRecord[];campuses:IndustryRecord[];disabled:boolean;onChanged?:()=>void}){
+ const [draft,setDraft]=useState<OverrideChoice[]>([]),[seriesId,setSeriesId]=useState(''),[date,setDate]=useState(''),[time,setTime]=useState(''),[location,setLocation]=useState('');
+ const [review,setReview]=useState<OverrideReview|null>(null),[pending,setPending]=useState<{requestId:string;digest:string;choices:OverrideChoice[]}|null>(null);
+ const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[receiptId,setReceiptId]=useState('');
+ const guard=useRef(false),epoch=useRef(0);
+ useEffect(()=>{const reset=()=>{epoch.current++;setDraft([]);setReview(null);setPending(null);setConfirmed(false);setNotice('');setReceiptId('');};
+  const hide=()=>{if(document.visibilityState!=='visible')reset();};window.addEventListener('storage',reset);window.addEventListener('offline',reset);document.addEventListener('visibilitychange',hide);
+  return()=>{epoch.current++;window.removeEventListener('storage',reset);window.removeEventListener('offline',reset);document.removeEventListener('visibilitychange',hide);};
+ },[]);
+ const clear=()=>{setReview(null);setConfirmed(false);setNotice('');setReceiptId('');};
+ async function run(work:(post:<T>(path:string,payload:object)=>Promise<T>,current:()=>boolean)=>Promise<void>){
+  if(disabled||guard.current||!navigator.onLine||getActiveTenantId()!==tenantId)return;
+  guard.current=true;setBusy(true);setNotice('');const captured=epoch.current,current=()=>captured===epoch.current&&getActiveTenantId()===tenantId&&document.visibilityState==='visible';
+  async function post<T>(path:string,payload:object):Promise<T>{if(!current())throw Error('Organization changed.');
+   const r=await fetch(base+'/override'+path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},body:JSON.stringify(payload)});
+   const v=await r.json();if(!current()||!r.headers.get('cache-control')?.includes('no-store'))throw Error('Exact signed response was not verified.');
+   if(!r.ok)throw Error(v.error||'Could not verify the date overrides.');return v;}
+  try{await work(post,current);}catch(e){if(current())setNotice(e instanceof Error?e.message:'Could not confirm the exact schedule.');}
+  finally{guard.current=false;setBusy(false);}
+ }
+ const match=(entries:OverrideEntry[],choices:OverrideChoice[])=>Array.isArray(entries)&&keys(entries)===keys(choices)&&entries.every(e=>choices.some(c=>key(c)===key(e)&&c.time===e.time&&c.location===e.location)&&series.some(x=>x.id===e.seriesId&&x.data.campusId===e.campusId));
+ function prepare(){clear();void run(async(post,current)=>{const r=await post<OverrideReview>('/review',{choices:draft});
+  if(!validDigest(r.digest)||!match(r.entries,draft))throw Error('Review did not match these exact campus-local date changes.');
+  if(current())setReview(r);
+ });}
+ function save(){const cmd=pending??(review&&confirmed?{requestId:crypto.randomUUID(),digest:review.digest,choices:draft}:null);if(!cmd)return;
+  setPending(cmd);void run(async(post,current)=>{const r=await post<{receiptId:string;requestId:string;digest:string;entries:OverrideEntry[]}>('/confirm',{...cmd,confirmed:true});
+   if(!uuid(r.receiptId)||r.requestId!==cmd.requestId||r.digest!==cmd.digest||!match(r.entries,cmd.choices)||!r.entries.every(e=>uuid(e.exceptionId)))
+    throw Error('Exact exception receipt not confirmed. Retry only the same request.');
+   if(current()){setPending(null);setDraft([]);setReview(null);setConfirmed(false);setReceiptId(r.receiptId);setNotice(r.entries.length+' one-date time/location overrides recorded. No services or staffing changed.');onChanged?.();}
+  });
+ }
+ const locked=disabled||busy||!!pending;
+ return <details><summary>Review one-date schedule changes across campuses</summary><section aria-label="Multi-campus one-date overrides" style={panel}>
+  <p>Change the local time or room/location for selected unmaterialized weekly dates only. Correct daylight-saving gaps/ambiguities by selecting a unique valid future local time. Existing services, exceptions and staffing remain unchanged.</p>
+  {!pending&&<><form aria-label="Add one-date change" onSubmit={e=>{e.preventDefault();if(!seriesId||!date||!time||!location.trim()||draft.length>=12||draft.some(x=>x.seriesId===seriesId&&x.date===date))return;clear();setDraft(old=>[...old,{seriesId,date,time,location:location.trim()}]);}}>
+    <label>Weekly series <select value={seriesId} required disabled={locked} style={field} onChange={e=>setSeriesId(e.target.value)}><option value="">Choose series</option>
+     {series.map(s=><option key={s.id} value={s.id}>{s.title} - {campuses.find(c=>c.id===s.data.campusId)?.title}</option>)}</select></label>
+    <label>One campus date <input type="date" required style={field} value={date} onChange={e=>setDate(e.target.value)}/></label>
+    <label>Replacement local time <input type="time" required style={field} value={time} onChange={e=>setTime(e.target.value)}/></label>
+    <label>Replacement location <input required maxLength={120} style={field} value={location} onChange={e=>setLocation(e.target.value)}/></label>
+    <button type="submit" style={button} disabled={locked||draft.length>=12}>Add date change</button>
+  </form>{draft.map(d=><p key={key(d)}>{series.find(s=>s.id===d.seriesId)?.title} - {d.date} {d.time} - {d.location} <button type="button" disabled={locked} onClick={()=>{clear();setDraft(old=>old.filter(x=>key(x)!==key(d)));}}>Remove date change</button></p>)}
+  <button type="button" style={button} disabled={locked||!draft.length} onClick={prepare}>Review exact date overrides</button>
+  {review&&<section aria-label="Reviewed one-date changes" style={panel}>{review.entries.map(e=><article key={key(e)}><strong>{e.campus} - {e.title} - {e.date}</strong>
+   <p>{e.priorTime} {e.priorLocation} to {e.time} {e.location} ({e.timeZone})</p>{e.priorClockInstants!==1&&<p>Original local time was ambiguous or nonexistent; the replacement is uniquely verified.</p>}
+   <p>Original service duration {e.durationMinutes||'not recorded'} unchanged.</p></article>)}
+   <label><input type="checkbox" checked={confirmed} disabled={locked} onChange={e=>setConfirmed(e.target.checked)}/> Confirm these exact one-date overrides, not new services.</label>
+   <button type="button" style={buttonStyles.primary} disabled={locked||!confirmed} onClick={save}>Record reviewed date overrides</button></section>}</>}
+  {pending&&<><p>Original request {pending.requestId} awaits verification.</p><button type="button" disabled={disabled||busy} onClick={save}>Retry exact override request</button>
+   <button type="button" disabled={busy} onClick={()=>{setPending(null);clear();setDraft([]);onChanged?.();}}>Close uncertain review</button></>}
+  {receiptId&&<p>Receipt {receiptId}</p>}{notice&&<p role="status">{notice}</p>}
+ </section></details>;
+}
 export default function ChurchCampusBatch({tenantId,records,disabled,onCreated,onClosure}:{tenantId:string;records:IndustryRecord[];disabled:boolean;onCreated:(id:string)=>void;onClosure?:()=>void}){
  const [selected,setSelected]=useState<string[]>([]),[from,setFrom]=useState(''),[through,setThrough]=useState(''),[review,setReview]=useState<Review|null>(null),[chosen,setChosen]=useState<Pair[]>([]),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<{review:Review;requestId:string;chosen:Pair[];mode:'plan'|'closure'}|null>(null),[history,setHistory]=useState<Receipt[]>([]),[truncated,setTruncated]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
  const [mode,setMode]=useState<'plan'|'closure'>('plan'),[closureHistory,setClosureHistory]=useState<ClosureReceipt[]>([]);
@@ -61,5 +120,6 @@ export default function ChurchCampusBatch({tenantId,records,disabled,onCreated,o
  <button type="button" style={button} disabled={disabled||busy} onClick={reopen}>Open saved schedule batches</button><button type="button" style={button} disabled={disabled||busy} onClick={reopenClosures}>Open saved closure batches</button>{notice&&<p role="status">{notice}</p>}{truncated&&<p>Showing the newest 20 schedule batches.</p>}
  {closureHistory.map(r=><article key={r.id} style={panel}><strong>{r.from} through {r.through} - {r.entries.length} closure exception(s)</strong><small>Receipt {r.id}</small>{r.entries.map(e=><p key={e.exceptionId}>{e.date} {e.time} ({e.timeZone}) - {e.campus} - {e.title} - {e.currentStatus==='recorded'?'Skip recorded':e.currentStatus}</p>)}</article>)}
  {history.map(r=><article key={r.id} style={panel}><strong>{r.from} through {r.through} · {r.entries.length} saved service(s)</strong><small>Receipt {r.id}</small>{r.entries.map(e=><div key={e.serviceId}><p>{e.date} {e.time} ({e.timeZone}) · {e.campus} · {e.title} · {e.currentStatus}</p><button type="button" disabled={e.currentStatus==='unavailable'} style={button} onClick={()=>onCreated(e.serviceId)}>Open {e.campus} service for {e.date}</button></div>)}</article>)}
+ <CampusOverrides key={'override:'+tenantId} tenantId={tenantId} series={series} campuses={campuses} disabled={disabled||busy||!!pending} onChanged={onClosure}/>
  </section></details>;
 }
