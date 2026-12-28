@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {ConstructionPunchManagerBatch} from './ConstructionPunchManagerBatch';
 import {ConstructionPunchWorkerBatch} from './ConstructionPunchWorkerBatch';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -7,7 +8,7 @@ type Task={id:string;projectId:string;jobTitle:string;title:string;version:numbe
 type Proof={id:string;title:string;reference:string;observed:string};
 const field={minHeight:44,width:'100%',boxSizing:'border-box' as const};
 const root='/api/modules/permit-warranty';
-export function ConstructionPunchAgenda({tenantId,canWrite,openJob}:{tenantId:string;canWrite:boolean;openJob:(job:string,id:string)=>void}){
+export function ConstructionPunchAgenda({tenantId,canWrite,canManage=false,openJob}:{tenantId:string;canWrite:boolean;canManage?:boolean;openJob:(job:string,id:string)=>void}){
   const [rows,setRows]=useState<Task[]>([]),[truncated,setTruncated]=useState(false),[active,setActive]=useState<Task>(),[proofs,setProofs]=useState<Proof[]>([]),[proofId,setProofId]=useState(''),[note,setNote]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[filter,setFilter]=useState('actionable'),[proofCut,setProofCut]=useState(false);
   const ctrl=useRef(new AbortController()),running=useRef(false);
   const path=(r:Task)=>'/projects/'+encodeURIComponent(r.projectId)+'/punch-list/'+encodeURIComponent(r.id);
@@ -58,7 +59,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,openJob}:{tenantId:st
   }
   const visible=rows.filter(r=>filter==='all'||(filter==='actionable'?(r.canSubmit||r.canReview):r.status===filter));
   return <section aria-label="Daily punch desk across jobs" style={{...cardStyle,padding:space.md,display:'grid',gap:space.sm}}>
-    <h3>Daily punch desk across jobs</h3>{canWrite&&<ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job.</p>
+    <h3>Daily punch desk across jobs</h3>{canWrite&&<ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/>} {canWrite&&canManage&&<ConstructionPunchManagerBatch tenantId={tenantId} openJob={openJob}/>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job.</p>
     <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void run(refresh)}>Refresh daily punch desk</button>
       <label>Work queue<select style={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="actionable">My actionable work</option><option value="all">All visible work</option><option value="rework">Returned for correction</option><option value="ready">Awaiting independent review</option><option value="open">Open assignments</option></select></label></div>
     {truncated&&<p>Showing the first 200 prioritized items. Refresh after completing work; this is not a complete count.</p>}

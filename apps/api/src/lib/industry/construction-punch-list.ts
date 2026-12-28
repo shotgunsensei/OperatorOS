@@ -357,6 +357,76 @@ export async function applyPunchBatch(s:Scope,input:PunchBatch,requestId:string,
   });
 }
 
+const managerDailyBatchType='construction_punch_daily_review_batch_v1';
+type DailyReviewInput={requestId:string;items:{projectId:string;id:string;expectedVersion:number;expectedAssigneeId:string;decision:'accept'|'return';note:string}[]};
+async function requireDailyReviewManager(s:Scope){
+ if(!s.manager)throw new PunchError(403,'An independent manager reviews submitted punch work.');
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return access.accessLevel;
+}
+async function checkDailyReviewMember(tx:Tx,s:Scope,level:string){
+ const [m]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
+  .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+ if(!m||m.role==='viewer'||!(level==='manager'||['owner','admin'].includes(m.role)))throw missing();
+}
+async function dailyReviewFacts(tx:Tx,root:Scope,input:DailyReviewInput){
+ if(input.items.length<2||input.items.length>20||new Set(input.items.map(r=>r.id)).size!==input.items.length)throw blocked('Choose two to twenty distinct independently reviewable punch items.');
+ const selected=[];
+ for(const c of input.items){
+  const s={...root,projectId:c.projectId};await project(tx,s);
+  const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,c.id))).limit(1);
+  if(!row)throw missing();
+  if(row.status!=='ready'||row.version!==c.expectedVersion||row.data.assigneeId!==c.expectedAssigneeId||row.data.assigneeId===s.actorId||row.data.submittedBy===s.actorId)
+   throw blocked('One selected punch item, worker, or submitted version changed.');
+  const before=await resolveProof(tx,s,String(row.data.beforeEvidenceId)),after=await resolveProof(tx,s,String(row.data.afterEvidenceId));
+  if(before.reference!==row.data.beforeReference||before.observed!==row.data.beforeObserved||after.reference!==row.data.afterReference||after.observed!==row.data.afterObserved||
+   after.creator!==row.data.submittedBy||after.creator!==row.data.assigneeId||after.id===before.id||after.recordedAt<=before.recordedAt||after.observed<before.observed)
+   throw blocked('The exact referenced before and after evidence could not be verified.');
+  selected.push({projectId:s.projectId,id:row.id,title:row.title,location:row.data.location,trade:row.data.trade,version:row.version,assigneeId:row.data.assigneeId,
+   before:{id:before.id,reference:before.reference,observed:before.observed},after:{id:after.id,reference:after.reference,observed:after.observed},decision:c.decision,note:c.note});
+ }
+ return {selected,sha256:hash({input,selected})};
+}
+export async function reviewPunchDailyBatch(s:AgendaScope,input:DailyReviewInput){
+ const root={...s,projectId:''},level=await requireDailyReviewManager(root);
+ return db.transaction(async tx=>{await lock(tx,root);await checkDailyReviewMember(tx,root,level);return dailyReviewFacts(tx,root,input);});
+}
+export async function applyPunchDailyBatch(s:AgendaScope,input:DailyReviewInput,expectedSha256:string){
+ const root={...s,projectId:''},level=await requireDailyReviewManager(root);
+ return db.transaction(async tx=>{
+  await lock(tx,root);await checkDailyReviewMember(tx,root,level);
+  const inputSha256=hash({input,expectedSha256});
+  const prior=await tx.select().from(items).where(and(privateRows(root),eq(items.itemType,managerDailyBatchType),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+  if(prior.length){
+   const r=prior[0],payload=r.data.payload;
+   if(prior.length!==1||r.createdByUserId!==root.actorId||r.data.inputSha256!==inputSha256||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==r.data.sha256)
+    throw blocked('The exact original independent review batch could not be verified.');
+   const receipt=JSON.parse(payload);
+   if(receipt.requestId!==input.requestId||receipt.inputSha256!==inputSha256||receipt.expectedSha256!==expectedSha256||!Array.isArray(receipt.items)||receipt.items.length!==input.items.length)throw blocked('The exact original independent review batch could not be verified.');
+   return {receipt:{...receipt,id:r.id},replayed:true};
+  }
+  const review=await dailyReviewFacts(tx,root,input);
+  if(review.sha256!==expectedSha256)throw blocked('The exact reviewed punch inputs changed. Review the full selection again.');
+  const receipts=[];
+  for(const row of review.selected){
+   const scope={...root,projectId:row.projectId};
+   const next=await changePunchLocked(tx,scope,row.id,row.decision==='accept'?{action:'accept',expectedVersion:row.version,acceptance:row.note}:{action:'return',expectedVersion:row.version,reason:row.note});
+   const witnesses=await tx.select().from(items).where(and(privateRows(scope),eq(items.itemType,decisionType),eq(items.status,row.decision==='accept'?'accepted':'returned'),
+    sql`${items.data}->>'projectId'=${row.projectId}`,sql`${items.data}->>'punchId'=${row.id}`,sql`(${items.data}->>'reviewedVersion')::integer=${row.version}`)).limit(2);
+   const witness=witnesses[0];
+   if(witnesses.length!==1||witness.createdByUserId!==root.actorId||witness.data.beforeEvidenceId!==row.before.id||witness.data.afterEvidenceId!==row.after.id||witness.data.reviewNote!==row.note||
+    next.version!==row.version+1||next.status!==(row.decision==='accept'?'accepted':'rework'))throw blocked('The exact native independent review witness could not be verified.');
+   receipts.push({...row,nextVersion:next.version,status:next.status,witnessId:witness.id});
+  }
+  const receipt={requestId:input.requestId,inputSha256,expectedSha256,items:receipts},payload=JSON.stringify(receipt);
+  const [saved]=await tx.insert(items).values({tenantId:root.tenantId,moduleSlug:slug,itemType:managerDailyBatchType,title:'Independent daily punch review batch',status:'recorded',createdByUserId:root.actorId,
+   data:{requestId:input.requestId,inputSha256,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+  if(!saved)throw blocked('The independent punch batch receipt could not be verified.');
+  return {receipt:{...receipt,id:saved.id},replayed:false};
+ });
+}
+
 // Walkthrough intake makes an entire room/trade pass one atomic native assignment.
 const intakeType='construction_punch_walkthrough_v1';
 type WalkItem=Omit<Create,'requestId'|'location'>;
