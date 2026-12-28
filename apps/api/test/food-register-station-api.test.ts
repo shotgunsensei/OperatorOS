@@ -2712,6 +2712,33 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',countBatchPath,manager,sheet),200),countBatchSaved);
     check(await call('PUT',countBatchPath,manager,{...sheet,reason:'Changed count'}),409);
     assert.deepEqual(check(await call('GET',firstCount+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[1,-7,7]);
+    // Exact sold ingredient quantities, source dates and cents; no stock movement from recording cost evidence.
+    for(const ingredientPath of [companion,supply]){
+      const current=check(await call('GET',ingredientPath+'/movements',manager),200).movements[0];
+      check(await call('PUT',move(ingredientPath),manager,{kind:'count',quantity:1000,revision:current.revision,reason:'Synthetic batch cost setup'}),201);
+    }
+    const batchCostOrder=usagePath+randomUUID();
+    check(await call('PUT',batchCostOrder,cashier,salsaOrder(1)),201);
+    const costSale=check(await call('POST',batchCostOrder+'/cash',cashier,{operationId:'batch-catalog-cost',expectedVersion:1,receivedCents:200}),200);
+    const batchCostPath=usageStock+'/drawers/'+usageDrawer+'/receipts/'+costSale.receiptId+'/cost-evidence';
+    const usageBefore=check(await call('GET',batchCostPath,manager),200);
+    assert.equal(usageBefore.components.length,2);assert.equal(usageBefore.estimatedCents,null);
+    const sourceBatch={reviewedSource:true,entries:usageBefore.components.map((c:{ingredientId:string;unit:string;quantity:number})=>({
+      ingredientId:c.ingredientId,unit:c.unit,consumedQuantity:c.quantity,purchaseDate:'2000-01-01',sourceRef:'BATCH-'+c.unit,netCents:100,netQuantity:1000
+    })).sort((a:{ingredientId:string},b:{ingredientId:string})=>a.ingredientId.localeCompare(b.ingredientId))};
+    const batchWrite=batchCostPath+'-batches/'+randomUUID();
+    check(await call('PUT',batchWrite,cashier,sourceBatch),403);
+    check(await call('PUT',batchWrite,outsider,sourceBatch,outsider.currentTenantId),404);
+    check(await call('PUT',batchWrite,manager,{...sourceBatch,entries:[sourceBatch.entries[0],{...sourceBatch.entries[1],purchaseDate:'2099-01-01'}]}),409);
+    assert.deepEqual(check(await call('GET',batchCostPath,manager),200),usageBefore);
+    const stockBeforeBatch=(await Promise.all([companion,supply].map(path=>call('GET',path+'/movements',manager)))).map(response=>check(response,200));
+    const savedCostBatch=check(await call('PUT',batchWrite,manager,sourceBatch),201);
+    assert.equal(savedCostBatch.components.length,2);
+    assert.equal(check(await call('GET',batchCostPath,manager),200).estimatedCents,'35');
+    assert.deepEqual(check(await call('PUT',batchWrite,manager,sourceBatch),200),savedCostBatch);
+    check(await call('PUT',batchWrite,manager,{...sourceBatch,entries:[{...sourceBatch.entries[0],netCents:101},sourceBatch.entries[1]]}),409);
+    const stockAfterBatch=(await Promise.all([companion,supply].map(path=>call('GET',path+'/movements',manager)))).map(response=>check(response,200));
+    assert.deepEqual(stockAfterBatch,stockBeforeBatch);
 
   } finally {
     await app.close();

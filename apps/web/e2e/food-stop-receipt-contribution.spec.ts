@@ -34,8 +34,37 @@ test('manager drills into exact reviewed stop receipt and documented item refund
    const paid=await call('POST',path+'/cash',{operationId:randomUUID(),expectedVersion:1,receivedCents:amount},f.session);expect(paid.status).toBe(200);return {order,receipt:paid.wire.receiptId as string};}
   const single=await sell([teaLine],300),mixed=await sell([teaLine,{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}],800);
   const day=new Date().toISOString().slice(0,10),cost=stock+'/drawers/'+drawer+'/receipts/'+single.receipt+'/cost-evidence/';
-  expect((await call('PUT',cost+tea,{commandId:randomUUID(),unit:'g',purchaseDate:day,sourceRef:'TEA-PURCHASE-01',netCents:400,netQuantity:100})).status).toBe(201);
-  expect((await call('PUT',cost+cups,{commandId:randomUUID(),unit:'each',purchaseDate:day,sourceRef:'CUP-PURCHASE-01',netCents:50,netQuantity:5})).status).toBe(201);
+  const costBundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';import Cost from './src/components/industry/FoodTruckReceiptCost';
+    import {setActiveTenantId} from '@/lib/auth';setActiveTenantId(${JSON.stringify(f.tenant)});
+    createRoot(document.getElementById('root')).render(<Cost tenant={${JSON.stringify(f.tenant)}} station={${JSON.stringify(f.station)}} drawer={${JSON.stringify(drawer)}} receipt={${JSON.stringify(single.receipt)}}/>);
+  `},bundle:true,write:false,outfile:'food-cost-batch.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
+  await context.addCookies([{name:f.cookieName,value:f.managerSession,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);await page.setViewportSize({width:390,height:844});
+  await page.route('**/*',async route=>{const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
+   if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main id="root"></main>'});
+   if(!u.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();return route.fulfill({response:await route.fetch({url:f.url+u.pathname.replace(/^\/api\//,'/v1/')+u.search,maxRedirects:0})});});
+  await page.goto(origin);await page.addScriptTag({content:costBundle.outputFiles[0].text});
+  await page.getByRole('button',{name:'Load recipe estimate'}).click();
+  await page.getByText('Attach multiple ingredient purchase records',{exact:true}).click();
+  const costDesk=page.getByRole('region',{name:'Attach multiple ingredient purchase records'});
+  for(const [name,unit,source,cents,quantity] of [['Tea leaf','g','TEA-PURCHASE-01','400','100'],['Drink cup','each','CUP-PURCHASE-01','50','5']]){
+    await costDesk.getByLabel(new RegExp(name+': used')).check();
+    await costDesk.getByLabel('Purchase date for '+name).fill(day);await costDesk.getByLabel('Purchase source for '+name).fill(source);
+    await costDesk.getByLabel('Net cents for '+name).fill(cents);await costDesk.getByLabel('Purchased '+unit+' for '+name).fill(quantity);
+    await costDesk.getByLabel(new RegExp('I checked the original source for '+name)).check();
+  }
+  let originalBatch:unknown;
+  await page.route('**/cost-evidence-batches/*',async route=>{const out=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});
+    expect(out.status()).toBe(201);originalBatch=await out.json();await route.abort();},{times:1});
+  await costDesk.getByRole('button',{name:'Record reviewed purchase evidence batch'}).click();
+  await expect(costDesk.getByRole('button',{name:'Retry original purchase evidence batch'})).toBeVisible();
+  const replay=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/cost-evidence-batches/'));
+  await costDesk.getByRole('button',{name:'Retry original purchase evidence batch'}).click();
+  const recovered=await replay;expect(recovered.status()).toBe(200);expect(await recovered.json()).toEqual(originalBatch);
+  await expect(page.getByText('Estimated ingredient cost $1.10',{exact:true})).toBeVisible();
+  expect((await call('GET',cost.replace(/\/$/,''))).wire.estimatedCents).toBe('110');
+  await page.unroute('**/*');
   for(const [r,amount,items,tax] of [[single,55,50,5],[mixed,50,50,0]] as const){const refund=randomUUID();
    expect((await call('PUT',d+'/receipts/'+r.receipt+'/cash-refunds/'+refund,{amountCents:amount,reason:'Synthetic documented refund'})).status).toBe(201);
    const split=station+'/drawers/'+drawer+'/receipts/'+r.receipt+'/cash-refunds/'+refund+'/split-evidence/'+randomUUID();

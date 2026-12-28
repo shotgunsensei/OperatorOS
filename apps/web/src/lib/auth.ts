@@ -3441,6 +3441,8 @@ export type FoodPaidWasteReview={state:'unavailable';receiptId:string;usageStatu
   state:'ready';stationId:string;drawerId:string;receiptId:string;orderId:string;paidAt:string;basis:string;
   ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;originalQuantity:number;saleMovementId:string;saleRevision:number;saleOnHand:number;onHand:number|null;revision:number}[]};
 export type FoodPurchaseCostEvidence={commandId:string;unit:FoodStockUnit;purchaseDate:string;sourceRef:string;netCents:number;netQuantity:number};
+export type FoodReceiptCostBatchInput={reviewedSource:true;entries:(Omit<FoodPurchaseCostEvidence,'commandId'>&{ingredientId:string;consumedQuantity:number})[]};
+export type FoodReceiptCostBatchReceipt={commandId:string;stationId:string;drawerId:string;receiptId:string;actorId:string;input:FoodReceiptCostBatchInput;components:{ingredientId:string;evidence:FoodPurchaseCostEvidence&{recordedAt:string;recordedBy:string}}[]};
 export type FoodPurchaseCostEstimate={status:'untracked'|'missing_evidence'|'complete';estimatedCents:string|null;reason?:string;
   components:{ingredientId:string;name:string;unit:FoodStockUnit;quantity:number;estimatedCents:string|null;
     evidence:(FoodPurchaseCostEvidence & {recordedAt:string;recordedBy:string|null})|null}[]};
@@ -3698,6 +3700,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPaidWasteSaved>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste/'+encodeURIComponent(commandId),'PUT',input),
   receiptCostEstimate:(tenant:string,station:string,drawer:string,receipt:string)=>
     foodRegisterFetch<FoodPurchaseCostEstimate>(tenant,stockCost(station,drawer,receipt)),
+  recordReceiptCostBatch:(tenant:string,station:string,drawer:string,receipt:string,id:string,input:FoodReceiptCostBatchInput)=>
+    foodRegisterFetch<FoodReceiptCostBatchReceipt>(tenant,stockCost(station,drawer,receipt)+'-batches/'+encodeURIComponent(id),'PUT',input),
   recordReceiptCost:(tenant:string,station:string,drawer:string,receipt:string,id:string,evidence:FoodPurchaseCostEvidence)=>
     foodRegisterFetch<FoodPurchaseCostEvidence>(tenant,stockCost(station,drawer,receipt)+'/'+encodeURIComponent(id),'PUT',evidence),
   cateringDispatch:(tenant:string,id:string,quote:string)=>

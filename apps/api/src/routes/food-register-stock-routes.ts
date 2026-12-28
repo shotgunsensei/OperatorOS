@@ -13,7 +13,7 @@ import {loadModifierRecipe,modifierRecipeInput,modifierRecipeQuery,publishModifi
 import {
   createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
-  readReceiptCostEstimate,recordReceiptCostEvidence,registerCostEvidenceInput,
+  readReceiptCostEstimate,recordReceiptCostEvidence,registerCostEvidenceInput,recordReceiptCostBatch,receiptCostBatchInput,
 } from '../lib/industry/food-register-stock.js';
 
 const slug='food-truck-ops';
@@ -207,6 +207,12 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     const {stationId,drawerId,receiptId}=path.data;
     try{return await readReceiptCostEstimate({...scope(request,stationId),drawer:drawerId,receipt:receiptId});}
     catch(error){return fail(request,reply,error);}
+  });
+  app.put(costRoute+'-batches/:commandId',guard,async(request,reply)=>{
+    const p=receiptCost.extend({commandId:stockId}).safeParse(request.params),b=receiptCostBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const out=await recordReceiptCostBatch({...scope(request,p.data.stationId),drawer:p.data.drawerId,receipt:p.data.receiptId},p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.put(costRoute+'/:ingredientId',guard,async(request,reply)=>{
     const path=componentCost.safeParse(request.params),body=registerCostEvidenceInput.safeParse(request.body);
