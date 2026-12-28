@@ -1149,6 +1149,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'||kind==='payout_approval_request'||kind==='payout_approval_decision'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;
+          if(slug==='church-ops'&&kind==='church_free_event'&&input.title!==undefined&&input.title!==current.title&&
+            (current.status!=='draft'||status!=='draft'))throw badState('Save the changed private event title before opening registration. Published titles are locked.');
           if(slug==='permit-warranty'&&kind==='crew_milestone'&&(status==='complete'||status===current.status))await assertNoCurrentCrewCompletionHandoff(tx,tenantId,current,badState);
           if(slug==='permit-warranty'&&kind==='warranty'&&status==='resolved'&&current.status!=='resolved'){
             const [declined]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
