@@ -62,6 +62,14 @@ export function registerPropertyAssessmentReviewRoutes(app:FastifyInstance,servi
     }
     catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/pending',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.pending(actor(request));}catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/confirm-batch',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({reviews:z.array(confirmation.omit({internalOnlyConfirmed:true}).extend({reviewId:uuid})).min(2).max(8),internalOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.approveBatch(actor(request),input.reviews);
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:reviewId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);

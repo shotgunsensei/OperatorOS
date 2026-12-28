@@ -150,6 +150,31 @@ export function propertyAssessmentReviewService(pool:Pick<Pool,'connect'>){
     return stored.effective_on===inputs.effectiveOn&&stored.label===inputs.label&&stored.cents_per_unit===inputs.centsPerUnit&&
       stored.inputs.length===inputs.unitIds.length&&stored.inputs.every((pin,index)=>pin.unitId===inputs.unitIds[index]);
   }
+  async function approveOne(db:PoolClient,actor:PropertyActor,reviewId:string,reviewDigest:string,scopeDigest?:string){
+        const row=await load(db,actor.tenantId,reviewId,true);
+        if(!row)throw missing();
+        const scope=await readScope(db,actor.tenantId,row);
+        if(digest(row)!==reviewDigest||(scope?.scopeDigest??undefined)!==scopeDigest)throw conflict();
+        if(row.state==='approved')return view(row,scope);
+        if(scope){
+          let freshScope:ScopePin[];
+          try{freshScope=await scopePins(db,actor.tenantId,row.inputs.map(p=>p.unitId),scope.excluded.map(({unitId,reason})=>({unitId,reason})));}
+          catch(error){if(error instanceof PropertyCaseError)throw conflict();throw error;}
+          if(scopeHash(row.review_id,reviewDigest,freshScope)!==scope.scopeDigest)throw conflict();
+        }
+        let fresh:Pin[];
+        try{fresh=await pinned(db,actor.tenantId,row.inputs.map(pin=>pin.unitId),row.effective_on);}
+        catch(error){if(error instanceof PropertyCaseError)throw conflict();throw error;}
+        if(fresh.some((pin,index)=>{
+          const old=row.inputs[index];
+          return pin.unitId!==old.unitId||pin.ownerAccountId!==old.ownerAccountId||pin.ownershipReceiptId!==old.ownershipReceiptId;
+        }))throw conflict();
+        const approved=await db.query<Item>(`
+          UPDATE hoa_assessment_reviews SET state='approved',approved_by=$3,approved_at=now()
+          WHERE tenant_id=$1 AND review_id=$2 RETURNING ${allFields}
+        `,[actor.tenantId,reviewId,actor.userId]);
+        return view(approved.rows[0],scope);
+  }
   return{
     preview(actor:PropertyActor,reviewId:string,input:Preview){
       return managed(actor,async db=>{
@@ -208,30 +233,30 @@ export function propertyAssessmentReviewService(pool:Pick<Pool,'connect'>){
       });
     },
     approve(actor:PropertyActor,reviewId:string,reviewDigest:string,scopeDigest?:string){
+      return managed(actor,db=>approveOne(db,actor,reviewId,reviewDigest,scopeDigest));
+    },
+    pending(actor:PropertyActor){
       return managed(actor,async db=>{
-        const row=await load(db,actor.tenantId,reviewId,true);
-        if(!row)throw missing();
-        const scope=await readScope(db,actor.tenantId,row);
-        if(digest(row)!==reviewDigest||(scope?.scopeDigest??undefined)!==scopeDigest)throw conflict();
-        if(row.state==='approved')return view(row,scope);
-        if(scope){
-          let freshScope:ScopePin[];
-          try{freshScope=await scopePins(db,actor.tenantId,row.inputs.map(p=>p.unitId),scope.excluded.map(({unitId,reason})=>({unitId,reason})));}
-          catch(error){if(error instanceof PropertyCaseError)throw conflict();throw error;}
-          if(scopeHash(row.review_id,reviewDigest,freshScope)!==scope.scopeDigest)throw conflict();
+        const rows=(await db.query<Item>(`SELECT ${allFields} FROM hoa_assessment_reviews WHERE tenant_id=$1 AND state='previewed' ORDER BY created_at DESC,review_id LIMIT 51`,[actor.tenantId])).rows;
+        return {reviews:rows.slice(0,50).map(row=>({id:row.review_id,label:row.label,effectiveOn:row.effective_on,centsPerUnit:row.cents_per_unit,unitCount:row.inputs.length,createdAt:row.created_at})),more:rows.length>50};
+      });
+    },
+    approveBatch(actor:PropertyActor,entries:{reviewId:string;reviewDigest:string;scopeDigest?:string}[]){
+      return managed(actor,async db=>{
+        if(entries.length<2||entries.length>8||new Set(entries.map(e=>e.reviewId)).size!==entries.length)throw conflict();
+        const sorted=[...entries].sort((a,b)=>a.reviewId.localeCompare(b.reviewId));
+        const units=new Set<string>(),distinct=new Set<string>();
+        for(const entry of sorted){
+          const row=await load(db,actor.tenantId,entry.reviewId,true);if(!row)throw missing();
+          const scope=await readScope(db,actor.tenantId,row);
+          if(row.state!=='previewed'||digest(row)!==entry.reviewDigest||(scope?.scopeDigest??undefined)!==entry.scopeDigest)throw conflict();
+          for(const pin of row.inputs){const key=row.effective_on+'/'+pin.unitId;if(distinct.has(key))throw conflict();distinct.add(key);units.add(pin.unitId);}
+          for(const excluded of scope?.excluded??[])units.add(excluded.unitId);
         }
-        let fresh:Pin[];
-        try{fresh=await pinned(db,actor.tenantId,row.inputs.map(pin=>pin.unitId),row.effective_on);}
-        catch(error){if(error instanceof PropertyCaseError)throw conflict();throw error;}
-        if(fresh.some((pin,index)=>{
-          const old=row.inputs[index];
-          return pin.unitId!==old.unitId||pin.ownerAccountId!==old.ownerAccountId||pin.ownershipReceiptId!==old.ownershipReceiptId;
-        }))throw conflict();
-        const approved=await db.query<Item>(`
-          UPDATE hoa_assessment_reviews SET state='approved',approved_by=$3,approved_at=now()
-          WHERE tenant_id=$1 AND review_id=$2 RETURNING ${allFields}
-        `,[actor.tenantId,reviewId,actor.userId]);
-        return view(approved.rows[0],scope);
+        // Lock all native unit inputs in a common order before advancing any review.
+        await db.query(`SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND id=ANY($2::varchar[]) ORDER BY id FOR UPDATE`,[actor.tenantId,[...units].sort()]);
+        const reviews=[];for(const entry of sorted)reviews.push(await approveOne(db,actor,entry.reviewId,entry.reviewDigest,entry.scopeDigest));
+        return {reviews,internalOnly:true as const};
       });
     },
   };
