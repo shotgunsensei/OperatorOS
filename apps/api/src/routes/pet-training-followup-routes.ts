@@ -121,6 +121,80 @@ export function registerPetTrainingFollowup(app:FastifyInstance,path:string,guar
   return {tenantId:a.tenantId,planId:row.id,requestId:s.requestId,reviewDigest:s.reviewDigest,revision:s.revision,recordedAt:s.recordedAt,
    content:s.content,acknowledgedAt:ar?String(ar.data.acknowledgedAt):null,canAcknowledge:!ar&&a.userId===context.worker};
  }
+
+ const resultKind='industry_v1:private_training_followup_result',reviewKind='industry_v1:private_training_followup_result_review';
+ const resultInput=visitKey.extend({action:z.literal('record'),planId:id,sourceDigest:digest,outcome:z.enum(['measured_planned_goal','adapted_session','not_performed']),confirmed:z.literal(true)}).strict();
+ const reviewInput=visitKey.extend({action:z.literal('review'),planId:id,resultId:id,sourceDigest:digest,decision:z.enum(['record_reviewed','followup_required']),confirmed:z.literal(true)}).strict();
+ const outcomeInput=z.discriminatedUnion('action',[resultInput,reviewInput]);
+ const resultStored=visitKey.extend({planId:id,sourceDigest:digest,outcome:z.enum(['measured_planned_goal','adapted_session','not_performed']),recordedAt:z.string().datetime()}).strict();
+ const reviewStored=visitKey.extend({planId:id,resultId:id,sourceDigest:digest,decision:z.enum(['record_reviewed','followup_required']),recordedAt:z.string().datetime()}).strict();
+ async function completed(tx:Tx,a:Actor,p:z.infer<typeof visitKey>){
+  const visit=await native(tx,a.tenantId,'service_booking',p.visitId);
+  if(visit.status!=='completed'||visit.version!==p.visitVersion||visit.data.serviceType!=='training'||!date(visit.data.date)||!instant(visit.data.actualArrivedAt)||!instant(visit.data.actualCompletedAt)||
+   visit.data.actualCompletedAt<visit.data.actualArrivedAt||!id.safeParse(visit.data.actualCompletionWorkerId).success||visit.data.actualArrivalWorkerId!==visit.data.actualCompletionWorkerId||
+   !id.safeParse(visit.data.workerQualificationId).success)throw missing();
+  const worker=String(visit.data.actualCompletionWorkerId),q=await native(tx,a.tenantId,'worker_qualification',String(visit.data.workerQualificationId));
+  if(a.manager)await verifyCurrentManager(tx,a.tenantId,a.userId);else if(a.userId!==worker)throw missing();
+  const clock=await tx.execute<{today:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as today`),today=clock.rows[0]?.today;
+  const m=await tx.execute<{id:string}>(sql`select m.id from tenant_users m join users u on u.id=m.user_id where m.tenant_id=${a.tenantId} and m.user_id=${worker} and m.role in ('owner','admin','member') and u.status='active' and u.deleted_at is null and u.platform_role='user' for share of m,u`);
+  await tx.execute(sql`select a.id from tenant_user_module_access a join modules mod on mod.id=a.module_id where a.tenant_id=${a.tenantId} and a.user_id=${worker} and mod.slug=${slug} for share of a`);
+  const access=await resolveTenantModuleAccess(worker,a.tenantId,slug);
+  const eligible=date(today)&&q.status==='qualified'&&q.data.workerId===worker&&date(q.data.effectiveFrom)&&date(q.data.validThrough)&&q.data.effectiveFrom<=visit.data.date&&q.data.validThrough>=visit.data.date&&
+   q.data.effectiveFrom<=today&&q.data.validThrough>=today&&m.rows.length===1&&access.hasAccess&&!access.viaPlatformRole&&['user','manager'].includes(access.accessLevel);
+  if(!eligible)throw missing();
+  const plan=await latest(tx,a.tenantId,visit.id);if(!plan)return null;
+  const s=saved(plan),c=s.content;
+  // The booked->arrived->completed pair is the only allowed native version advancement.
+  if(s.parsed.visitVersion+2!==visit.version||c.visitDate!==visit.data.date||c.petId!==visit.data.petId||plan.data.worker!==worker||
+   plan.data.membershipId!==m.rows[0].id||plan.data.qualificationId!==q.id||plan.data.qualificationVersion!==q.version||plan.createdByUserId===worker||s.recordedAt>visit.data.actualArrivedAt)throw changed();
+  const acks=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,ackKind),sql`${items.data}->>'planId'=${plan.id}`)).limit(2).for('share');
+  const ar=acks[0];if(acks.length!==1||ar.deletedAt||ar.version!==1||ar.status!=='acknowledged'||ar.createdByUserId!==worker||ar.data.reviewDigest!==s.reviewDigest||ar.data.membershipId!==m.rows[0].id||
+   !instant(ar.data.acknowledgedAt)||ar.data.acknowledgedAt<s.recordedAt||ar.data.acknowledgedAt>visit.data.actualArrivedAt)throw changed();
+  if(!str(c.goalLabel,100)||!Number.isInteger(c.target)||c.target<1||c.target>100||!Number.isInteger(c.minimum)||c.minimum<1||c.minimum>100)throw changed();
+  const measure=visit.data.trainingGoalId===c.goalId&&visit.data.goalLabelSnapshot===c.goalLabel&&visit.data.targetPercentSnapshot===c.target&&visit.data.minimumTrialsSnapshot===c.minimum&&
+   Number.isInteger(visit.data.observedAttempts)&&Number(visit.data.observedAttempts)>=1&&Number(visit.data.observedAttempts)<=100&&Number.isInteger(visit.data.observedSuccesses)&&
+   Number(visit.data.observedSuccesses)>=0&&Number(visit.data.observedSuccesses)<=Number(visit.data.observedAttempts)?
+   {attempts:Number(visit.data.observedAttempts),successes:Number(visit.data.observedSuccesses)}:null;
+  const sourceDigest=hash(['pet-training-result-v1',a.tenantId,visit.id,visit.version,plan.id,s.sourceDigest,s.reviewDigest,ar.id,worker,m.rows[0].id,q.id,q.version,visit.data.actualArrivedAt,visit.data.actualCompletedAt,
+   c.goalId,c.goalVersion,c.goalLabel,c.target,c.minimum,measure]);
+  return {visit,worker,plan,s,ar,measure,sourceDigest};
+ }
+ async function outcome(tx:Tx,a:Actor,p:z.infer<typeof visitKey>|z.infer<typeof outcomeInput>):Promise<{status:number;body:unknown}>{
+  await lock(tx,a.tenantId);const ctx=await completed(tx,a,p);
+  if(!ctx){if('action' in p)throw missing();return {status:200,body:{tenantId:a.tenantId,state:'no_plan'}};}
+  const {visit,worker,plan,s,measure,sourceDigest}=ctx;
+  const results=await tx.select().from(items).where(and(eq(items.tenantId,a.tenantId),eq(items.moduleSlug,slug),sql`${items.itemType} in (${resultKind},${reviewKind}) and ${items.data}->>'visitId'=${visit.id}`)).limit(3).for('share');
+  const rr=results.find(r=>r.itemType===resultKind),mr=results.find(r=>r.itemType===reviewKind);
+  if(results.length>2||results.filter(r=>r.itemType===resultKind).length>1||results.filter(r=>r.itemType===reviewKind).length>1||mr&&!rr)throw changed();
+  const record=rr?resultStored.parse(rr.data):null,review=mr?reviewStored.parse(mr.data):null;
+  if(rr&&(!record||rr.deletedAt||rr.version!==1||rr.status!=='recorded'||rr.createdByUserId!==worker||record.visitVersion!==visit.version||record.planId!==plan.id||record.sourceDigest!==sourceDigest||record.recordedAt<String(visit.data.actualCompletedAt)||
+   (record.outcome==='measured_planned_goal')!==!!measure)||mr&&(!record||!review||mr.deletedAt||mr.version!==1||mr.status!=='recorded'||mr.createdByUserId===worker||review.resultId!==rr?.id||review.visitVersion!==visit.version||review.planId!==plan.id||review.sourceDigest!==sourceDigest||review.recordedAt<record.recordedAt))throw changed();
+  const pack=()=>({tenantId:a.tenantId,state:review?'reviewed':record?'awaiting_manager':'awaiting_worker',visitId:visit.id,visitVersion:visit.version,date:visit.data.date,
+   planId:plan.id,sourceDigest,goalLabel:s.content.goalLabel,target:s.content.target,minimum:s.content.minimum,planAction:s.content.action,
+   previousSuccesses:s.content.successes,previousAttempts:s.content.attempts,measurement:measure,result:record?{id:rr!.id,outcome:record.outcome,recordedAt:record.recordedAt}:null,
+   review:review?{id:mr!.id,decision:review.decision,recordedAt:review.recordedAt}:null,canRecord:a.userId===worker&&!record,canReview:a.manager&&a.userId!==worker&&!!record&&!review});
+  if(!('action' in p))return {status:200,body:pack()};
+  if(p.planId!==plan.id||p.sourceDigest!==sourceDigest)throw changed();
+  if(p.action==='record'){
+   if(a.userId!==worker||(p.outcome==='measured_planned_goal')!==!!measure)throw missing();
+   if(record){if(p.outcome!==record.outcome)throw changed();return {status:200,body:pack()};}
+   await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:resultKind,status:'recorded',title:'Private completed training plan result',createdByUserId:a.userId,
+    data:resultStored.parse({visitId:visit.id,visitVersion:visit.version,planId:plan.id,sourceDigest,outcome:p.outcome,recordedAt:new Date().toISOString()})});
+   return {status:201,body:await readOutcome(tx,a,p)};
+  }
+  if(!a.manager||a.userId===worker||!rr||p.resultId!==rr.id)throw missing();
+  if(review){if(review.decision!==p.decision||mr?.createdByUserId!==a.userId)throw changed();return {status:200,body:pack()};}
+  await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:reviewKind,status:'recorded',title:'Independent training result review',createdByUserId:a.userId,
+   data:reviewStored.parse({visitId:visit.id,visitVersion:visit.version,planId:plan.id,resultId:rr.id,sourceDigest,decision:p.decision,recordedAt:new Date().toISOString()})});
+  await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_training_plan_result_reviewed',entityType:reviewKind,entityId:rr.id,metadata:{moduleSlug:slug,visitId:visit.id,decision:p.decision}});
+  return {status:201,body:await readOutcome(tx,a,p)};
+ }
+ async function readOutcome(tx:Tx,a:Actor,p:z.infer<typeof visitKey>):Promise<unknown>{
+  // Re-reading in this same transaction uses the ordinary result validation path and only exact native identifiers.
+  return (await outcome(tx,a,{visitId:p.visitId,visitVersion:p.visitVersion})).body;
+ }
+ app.get(path+'/outcome',options,async(req,reply)=>{try{const a=actor(req),p=query.parse(req.query),r=await db.transaction(tx=>outcome(tx,a,p));return reply.code(r.status).send(r.body);}catch(e){return fail(reply,e);}});
+ app.post(path+'/outcome',options,async(req,reply)=>{try{const a=actor(req),p=outcomeInput.parse(req.body),r=await db.transaction(tx=>outcome(tx,a,p));return reply.code(r.status).send(r.body);}catch(e){return fail(reply,e);}});
  app.post(path+'/preview',options,async(req,reply)=>{try{const a=actor(req),p=selection.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);const {context:_context,...r}=await preview(tx,a,p);void _context;return {tenantId:a.tenantId,...r};});}catch(e){return fail(reply,e);}});
  app.post(path+'/record',options,async(req,reply)=>{try{const a=actor(req),p=commit.parse(req.body);if(!a.manager)throw missing();
   const result=await db.transaction(async tx=>{await lock(tx,a.tenantId);await verifyCurrentManager(tx,a.tenantId,a.userId);
