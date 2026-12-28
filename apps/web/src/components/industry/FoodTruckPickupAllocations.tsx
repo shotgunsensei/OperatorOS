@@ -3,6 +3,7 @@
 import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,type FoodPickupAllocationAction,type FoodPickupAllocationDesk} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import FoodTruckPickupCancellation from './FoodTruckPickupCancellation';
 import FoodTruckPickupAllocationBatch from './FoodTruckPickupAllocationBatch';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -37,7 +38,8 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
   const [notice,setNotice]=useState('');
   const lock=useRef(false);
   const [batchBlocked,setBatchBlocked]=useState(false);
-  const disabled=!!pending||busy||batchBlocked;
+  const [cancelBlocked,setCancelBlocked]=useState(false);
+  const disabled=!!pending||busy||batchBlocked||cancelBlocked;
   const ticket=desk?.tickets.find(t=>t.drawerId+':'+t.orderId===selected);
   const run=async(work:Work)=>{
     if(lock.current)return;lock.current=true;setBusy(true);setError('');
@@ -108,6 +110,7 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
       {ticket.allocation&&!ticket.stockClaimPending&&<button type="button" style={button} disabled={disabled} onClick={()=>save(ticket,{
         action:'release',revision:ticket.revision,orderVersion:ticket.version})}>Release pickup slot</button>}
     </>}
-    <FoodTruckPickupAllocationBatch tenant={tenant} stop={stop} station={station} desk={desk} disabled={!!pending||busy} onBlocked={setBatchBlocked} onRecorded={load}/>
+    <FoodTruckPickupCancellation tenant={tenant} stop={stop} station={station} ticket={ticket} disabled={!!pending||busy||batchBlocked} onBlocked={setCancelBlocked} onRecorded={load}/>
+    <FoodTruckPickupAllocationBatch tenant={tenant} stop={stop} station={station} desk={desk} disabled={!!pending||busy||cancelBlocked} onBlocked={setBatchBlocked} onRecorded={load}/>
   </section>;
 }

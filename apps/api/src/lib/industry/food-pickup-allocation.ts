@@ -1,6 +1,7 @@
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../../db.js';
+import {voidRegisterOrderInTx} from './food-register-void.js';
 import {createOrderInTransaction,registerOrderInput} from './food-register-orders.js';
 import {drawerHasOfflineHold} from './food-register-offline-hold.js';
 import {PickupCapacityError,readLockedPickupCapacity,validatePersistedPickupCapacity,
@@ -21,14 +22,14 @@ export class PickupAllocationError extends Error{constructor(readonly code:Code)
 const reject=(code:Code)=>new PickupAllocationError(code);
 type Event={revision:number;planRevision:number;action:'allocate'|'release';orderVersion:number;stopId:string;stationId:string;
   drawerId:string;orderId:string;slotStart:string|Date;slotEnd:string|Date;localStart:string;actor:string|null;recordedAt:string|Date};
-type Held={drawerId:string;orderId:string;version:number;menuId:string;open:boolean;voided:boolean;untendered:boolean};
+type Held={drawerId:string;orderId:string;version:number;menuId:string;cashierId:string|null;open:boolean;voided:boolean;untendered:boolean};
 const fields=sql`revision,plan_revision AS "planRevision",action,order_version AS "orderVersion",
   stop_id AS "stopId",station_id AS "stationId",drawer_id AS "drawerId",order_id AS "orderId",slot_start AS "slotStart",
   slot_end AS "slotEnd",local_start AS "localStart",recorded_by AS actor,recorded_at AS "recordedAt"`;
 const iso=(time:string|Date)=>new Date(time).toISOString();
 const value=(e:Event)=>({revision:e.revision,planRevision:e.planRevision,action:e.action,localStart:e.localStart,
   slotStart:iso(e.slotStart),slotEnd:iso(e.slotEnd),recordedAt:iso(e.recordedAt)});
-const summaryFields=sql`o.drawer_id AS "drawerId",o.id AS "orderId",o.version,o.menu_id AS "menuId",d.closed_at IS NULL AS open,
+const summaryFields=sql`o.drawer_id AS "drawerId",o.id AS "orderId",o.version,o.menu_id AS "menuId",d.cashier_id AS "cashierId",d.closed_at IS NULL AS open,
   o.voided_at IS NOT NULL AS voided,(o.total_cents>0 AND o.remaining_cents=o.total_cents AND NOT EXISTS (
     SELECT 1 FROM food_register_cash_postings p WHERE p.tenant_id=o.tenant_id AND p.drawer_id=o.drawer_id AND p.order_id=o.id)) AS untendered`;
 const heldJoin=(s:Scope)=>sql`FROM food_register_orders o JOIN food_register_drawers d
@@ -84,6 +85,7 @@ export async function readPickupAllocations(s:Scope){
       return {drawerId:ticket.drawerId,orderId:ticket.orderId,version:ticket.version,
         availableForMenu:ticket.menuId===menuId,assignedElsewhere:!!assigned&&assigned.stopId!==s.stop&&(!now||iso(assigned.slotEnd)>now),
         allocation:assigned?.stopId===s.stop?value(assigned):null,revision:0,
+        canCancel:ticket.cashierId===s.actor&&assigned?.stopId===s.stop&&!claimed.has(ticket.drawerId+':'+ticket.orderId),
         stockClaimPending:claimed.has(ticket.drawerId+':'+ticket.orderId)};
     });
     // A released row's revision is still the CAS base for a subsequent allocation.
@@ -246,4 +248,48 @@ export async function createPickupPreorder(s:Scope,drawer:string,command:string,
     if(stored.rows.length!==1)throw reject('PICKUP_ALLOCATION_CONFLICT');
     return {created:true,value:{commandId:command,...data}};
   });
+}
+
+const cancellationKind='private_food_pickup_cancellation_v1';
+export const pickupCancellationInput=z.object({orderVersion:z.number().int().min(1).max(2147483646),revision:z.number().int().min(1).max(2147483646),
+  reason:z.string().trim().min(1).max(150).refine(v=>![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127)),reviewed:z.literal(true)}).strict();
+type CancellationInput=z.infer<typeof pickupCancellationInput>;
+const cancelledVoid=z.object({orderId:id,version:z.number().int().min(2),voidedAt:z.string().datetime(),actorId:id,reason:z.string()}).strict();
+const cancellationDocument=z.object({stationId:id,stopId:id,drawerId:id,orderId:id,actorId:id,input:pickupCancellationInput,allocation:allocationValue,voidReceipt:cancelledVoid}).strict();
+function cancellationReason(command:string,reason:string){return 'Cancelled reserved pickup '+command+' / '+reason;}
+/** Cancel an exact wholly unpaid assigned pickup and explicitly release its original capacity together. */
+export async function cancelReservedPickup(s:Scope,drawer:string,order:string,command:string,input:CancellationInput){
+ return db.transaction(async tx=>{
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenant+':food-truck-ops'},0))`);
+    // Native drawer-first sequence; assigned cashier only, not an added manager or public authority.
+    const original=(await tx.execute<{closed:boolean}>(sql`SELECT d.closed_at IS NOT NULL AS closed FROM food_register_drawers d
+      JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=${s.actor} JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+      WHERE d.tenant_id=${s.tenant} AND d.id=${drawer} AND d.station_id=${s.station} AND d.cashier_id=${s.actor} AND m.role IN ('owner','admin','member') FOR UPDATE OF d FOR SHARE OF m,u`)).rows[0];
+    if(!original)throw reject('PICKUP_ALLOCATION_NOT_FOUND');
+    const strictScope={...s,manager:false},locked=await scope(tx,strictScope,true);
+    const prior=(await tx.execute<BatchRow>(sql`SELECT id,created_by_user_id AS "actorId",version,status,data FROM module_workflow_items
+      WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${cancellationKind} AND id=${command} AND deleted_at IS NULL`)).rows[0];
+    const parsed=prior?cancellationDocument.safeParse(prior.data):null;
+    if(prior&&(!parsed?.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||parsed.data.actorId!==s.actor||parsed.data.drawerId!==drawer||
+      parsed.data.stationId!==s.station||parsed.data.stopId!==s.stop||parsed.data.orderId!==order||JSON.stringify(parsed.data.input)!==JSON.stringify(input)))throw reject('PICKUP_ALLOCATION_CONFLICT');
+    if(!prior){
+      if(original.closed||await drawerHasOfflineHold(tx,s.tenant,drawer))throw reject('PICKUP_ALLOCATION_OFFLINE');
+      if((await tx.execute(sql`SELECT 1 FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops'
+        AND item_type IN ('private_food_discount_request_v1','private_food_unpaid_void_request_v1') AND deleted_at IS NULL AND status='pending'
+        AND data->>'drawerId'=${drawer} AND data->>'orderId'=${order} LIMIT 1`)).rows.length)throw reject('PICKUP_ALLOCATION_CONFLICT');
+    }
+    // Native release verifies exact held version, prior reservation, and no outstanding stock claim.
+    const release=await recordPickupAllocationInTx(tx,strictScope,drawer,order,command,{action:'release',revision:input.revision,orderVersion:input.orderVersion},locked);
+    if(release.created===!!prior)throw reject('PICKUP_ALLOCATION_CONFLICT');
+    const voided=await voidRegisterOrderInTx(tx,{tenant:s.tenant,actor:s.actor,drawer,manager:false},order,
+      {expectedVersion:input.orderVersion,reason:cancellationReason(command,input.reason)});
+    if(voided.created===!!prior)throw reject('PICKUP_ALLOCATION_CONFLICT');
+    const data=cancellationDocument.parse({stationId:s.station,stopId:s.stop,drawerId:drawer,orderId:order,actorId:s.actor,input,allocation:release.value,voidReceipt:voided.value});
+    if(parsed?.success){if(JSON.stringify(parsed.data)!==JSON.stringify(data))throw reject('PICKUP_ALLOCATION_CONFLICT');return {created:false,value:{commandId:command,...data}};}
+    const stored=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${command},${s.tenant},${s.actor},'food-truck-ops',${cancellationKind},'Private cancelled reserved pickup','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING id`);
+    if(stored.rows.length!==1)throw reject('PICKUP_ALLOCATION_CONFLICT');
+    return {created:true,value:{commandId:command,...data}};
+ });
 }
