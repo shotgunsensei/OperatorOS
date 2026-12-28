@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { createHash } from 'node:crypto';
-import { and,eq,sql } from 'drizzle-orm';
+import { and,asc,eq,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed,moduleWorkflowItems as items } from '../schema.js';
@@ -45,7 +45,7 @@ async function basis(tx:Tx,actor:Actor,input:z.infer<typeof exactSlot>) {
   const window=churchVolunteerWindow(service.data,zone);
   if(!window?.knownZone||!window.duration)throw blocked('Choose a service with a verified campus clock and duration.');
   if(window.instant<=Date.now())throw blocked('The service already started. No assignment was made.');
-  return {slot,service,campus,instant:window.instant};
+  return {slot,service,campus,instant:window.instant,window};
 }
 async function eligible(tx:Tx,actor:Actor,sources:Awaited<ReturnType<typeof basis>>,person:Candidate) {
   const roster=await find(tx,actor.tenantId,'volunteer',person.candidateId);
@@ -73,6 +73,39 @@ export async function registerChurchCoverageShortlistRoutes(app:FastifyInstance,
     if(error instanceof z.ZodError)return reply.code(400).send({error:'Select one exact open role and up to four exact roster entries.'});
     return reply.code(503).send({error:'Coverage could not be verified. No success was recorded; refresh before retrying.'});
   }
+  app.post(base+'/suggest',opts,async(request,reply)=>{
+    try{
+      const who=actor(request),input=exactSlot.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);
+        const sources=await basis(tx,who,input),{slot,window}=sources,code=slot.data.qualificationCode;
+        // A role with no recorded operational qualification cannot establish
+        // verified-adult eligibility through this automatic candidate search.
+        if(typeof code!=='string'||!code)throw blocked('Add an explicit operational qualification requirement before requesting verified adult suggestions.');
+        const qualified=tx.select({volunteerId:sql<string>`${items.data}->>'volunteerId'`}).from(items).where(and(
+          ...churchScope(who.tenantId,'volunteer_qualification'),eq(items.status,'verified'),
+          sql`${items.data}->>'code'=${code}`,sql`${items.data}->>'adultAttestation'='verified'`,
+          sql`${items.data}->>'from'<=${window.from}`,sql`${items.data}->>'through'>=${window.through}`,
+        ));
+        const people=await tx.select({id:items.id,version:items.version}).from(items).where(and(
+          ...churchScope(who.tenantId,'volunteer'),eq(items.status,'active'),sql`cast(${items.id} as text) in (${qualified})`,
+        )).orderBy(asc(items.title),asc(items.id)).limit(101);
+        if(people.length>100)throw blocked('More than 100 adults have matching proof. Use the manual comparison for a smaller exact group.');
+        const candidates=[];
+        let checked=0;
+        for(const person of people){
+          checked++;
+          const candidate={candidateId:person.id,candidateVersion:person.version};
+          try{
+            const {roster,digest}=await eligible(tx,who,sources,candidate);
+            candidates.push({...candidate,name:roster.title,eligible:true,digest});
+            if(candidates.length===4)break;
+          }catch(error){if(!(error instanceof Refusal))throw error;}
+        }
+        return {...input,candidates,checked,remaining:people.length-checked};
+      });
+    }catch(error){return fail(reply,error);}
+  });
   app.post(base+'/review',opts,async(request,reply)=>{
     try{
       const who=actor(request),input=shortlist.parse(request.body);
