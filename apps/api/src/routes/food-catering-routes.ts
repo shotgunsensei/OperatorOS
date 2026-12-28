@@ -9,7 +9,7 @@ import {CateringReadinessError,readCateringReadiness,recordCateringReadiness,rec
 import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff} from '../lib/industry/food-catering-prep-handoff.js';
 import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
 
-import {CateringWitnessError,cateringWitnessInput,readCateringWitnessedAcceptance,recordCateringWitnessedAcceptance,verifyFoodCateringWitnessedAcceptance} from '../lib/industry/food-catering-witnessed-acceptance.js';
+import {CateringWitnessError,cateringWitnessInput,readCateringWitnessedAcceptance,recordCateringWitnessedAcceptance,verifyFoodCateringWitnessedAcceptance,readCateringInvoiceDraft} from '../lib/industry/food-catering-witnessed-acceptance.js';
 
 const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/catering';
 const inquiry=z.object({id:cateringId}).strict();
@@ -18,6 +18,7 @@ const readinessAction=readiness.extend({lineNo:z.string().regex(/^(?:[1-9]|1[0-9
 const depositPath=root+'/:id/quotes/:quoteId/deposit-plan';
 const depositAction=readiness.extend({commandId:cateringId});
 const witnessPath=root+'/:id/quotes/:quoteId/witnessed-acceptance';
+const invoiceDraftPath=root+'/:id/quotes/:quoteId/invoice-draft';
 const costPath=root+'/:id/quotes/:quoteId/estimated-costs';
 const prepPath=root+'/:id/quotes/:quoteId/prep-readiness';
 const handoffPath=root+'/:id/quotes/:quoteId/prep-handoffs';
@@ -40,7 +41,9 @@ function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
   if(error instanceof CateringWitnessError){
     const details={WITNESS_NOT_FOUND:[404,'The exact approved quote is unavailable.'],WITNESS_CHANGED:[409,'The frozen quote differs from the reviewed evidence. Reload and review.'],
       WITNESS_CONFLICT:[409,'An immutable witnessed receipt or reference already exists. Reopen the exact quote.'],
-      WITNESS_PAST_SERVICE:[409,'Service has passed. Do not create a new witnessed receipt now.']} as const;
+      WITNESS_PAST_SERVICE:[409,'Service has passed. Do not create a new witnessed receipt now.'],
+      INVOICE_DRAFT_NOT_READY:[409,'A retained manager-witnessed acceptance is required before preparing the internal finance draft.'],
+      INVOICE_DRAFT_CHANGED:[409,'The reviewed finance draft evidence changed or is invalid. Load a fresh review.']} as const;
     const [status,message]=details[error.code];return reply.code(status).send({code:error.code,error:message});
   }
   if(error instanceof CateringDepositPlanError){
@@ -186,6 +189,13 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     const p=readiness.safeParse(request.params);
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{return await readCateringWitnessedAcceptance({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  if(witnessedAcceptanceEnabled)app.get(invoiceDraftPath,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.safeParse(request.params),q=empty.extend({reviewDigest:z.string().regex(/^[a-f0-9]{64}$/).optional()}).safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    try{return await readCateringInvoiceDraft({...s,inquiry:p.data.id,quote:p.data.quoteId},depositPlanEnabled,q.data.reviewDigest);}
+    catch(e){return fail(request,reply,e);}
   });
   if(witnessedAcceptanceEnabled)app.put(witnessPath+'/:commandId',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
