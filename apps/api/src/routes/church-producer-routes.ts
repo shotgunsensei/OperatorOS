@@ -1,9 +1,11 @@
+import {createHash} from 'node:crypto';
 import type { FastifyInstance,FastifyReply } from 'fastify';
-import { and,desc,eq,inArray,sql } from 'drizzle-orm';
+import { and,desc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { moduleWorkflowItems as items,tenantUsers } from '../schema.js';
+import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
+import {churchContract} from '../lib/industry/church.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { churchProducerControl,producerControlKind,producerEvidenceKind,producerField,producerScope,
   type ChurchProducerTx as Tx } from '../lib/industry/church-producer-integrity.js';
@@ -65,7 +67,7 @@ async function cuesFor(tx:Tx,actor:Actor,serviceId:string) {
   return cues.sort((a,b)=>cmp(String(a.data.time),String(b.data.time))||cmp(a.title,b.title)||cmp(a.id,b.id));
 }
 function cue(row:Row|undefined) {
-  return row?{id:row.id,title:row.title,version:row.version,time:row.data.time,lead:row.data.owner,instruction:row.data.instruction}:null;
+  return row?{id:row.id,title:row.title,version:row.version,time:row.data.time,lead:row.data.owner,instruction:row.data.instruction,...(row.data.durationMinutes?{durationMinutes:Number(row.data.durationMinutes)}:{})}:null;
 }
 async function evidence(tx:Tx,actor:Actor,serviceId:string,data:Row['data']) {
   const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
@@ -98,6 +100,31 @@ async function exactCue(tx:Tx,actor:Actor,serviceId:string,command:{cueId:string
   return current;
 }
 
+const planLine=z.object({id,version,time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),durationMinutes:z.number().int().min(1).max(180)}).strict();
+const planCommand=z.object({...stepKeys,sheetDigest:z.string().regex(/^[a-f0-9]{64}$/),entries:z.array(planLine).min(1).max(60).refine(v=>new Set(v.map(e=>e.id)).size===v.length),confirmed:z.literal(true)}).strict();
+const receiptLine=planLine.extend({priorTime:z.string(),priorDurationMinutes:z.number().int().nullable(),resultVersion:version,title:z.string()}).strict();
+const planReceipt=z.object({serviceId:id,serviceVersion:version,controlVersion:version,resultControlVersion:version,requestKey:id,sheetDigest:z.string().regex(/^[a-f0-9]{64}$/),membershipId:id,actorId:id,controlEra:z.number().int().positive(),entries:z.array(receiptLine).min(1).max(60)}).strict();
+const sha=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+function minute(time:unknown){if(typeof time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))throw conflict('A stored cue time requires coordinator review.');const [h,m]=time.split(':').map(Number);return h*60+m;}
+function duration(row:Row){const d=row.data.durationMinutes;if(d===undefined||d===null||d==='')return null;if(typeof d!=='string'||!/^([1-9]\d{0,2})$/.test(d)||Number(d)>180)throw conflict('A stored cue duration requires coordinator review.');return Number(d);}
+async function planMembership(tx:Tx,actor:Actor){const rows=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(2).for('share');if(rows.length!==1)throw missing();return rows[0].id;}
+async function sheet(tx:Tx,actor:Actor,serviceId:string){
+ const control=await requireControl(tx,actor,serviceId),planned=await service(tx,actor,serviceId);
+ if(planned.status!=='planned'||control.status!=='active')throw missing();if(storedHold(control))throw conflict('A current hold must be cleared using the existing exact hold process before retiming the remaining run sheet.');
+ const cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(c=>c.status==='waiting'),done=cues.filter(c=>c.status==='done');
+ if(!waiting.length||waiting.length>60)throw conflict('Live retiming supports 1 to 60 unfinished cues. Contact the coordinator for a larger or complete sheet.');
+ const earliest=done.reduce((n,c)=>Math.max(n,minute(c.data.time)+(duration(c)??0)),0);
+ const facts={tenantId:actor.tenantId,actorId:actor.userId,serviceId,serviceTitle:planned.title,serviceVersion:planned.version,controlVersion:control.version,
+  earliestMinute:earliest,completed:done.length,entries:waiting.map(c=>({id:c.id,version:c.version,title:c.title,time:String(c.data.time),durationMinutes:duration(c),lead:String(c.data.owner)}))};
+ const sheetDigest=sha([facts,control.data.controlEra,cues.map(c=>[c.id,c.version,c.status,c.title,c.data])]);return {control,planned,cues,waiting,facts,sheetDigest};
+}
+function receiptView(row:Row){const d=planReceipt.parse(JSON.parse(String(row.data.plan)));return {id:row.id,recordedAt:row.createdAt.toISOString(),...d};}
+async function savedPlan(tx:Tx,actor:Actor,serviceId:string,requestKey:string,membershipId:string,control:Row){
+ const rows=await tx.select().from(items).where(and(...producerScope(actor.tenantId,producerEvidenceKind),eq(producerField('serviceId'),serviceId),eq(items.createdByUserId,actor.userId),eq(producerField('requestKey'),requestKey))).limit(2);
+ if(rows.length>1)throw conflict('The producer request reference is ambiguous.');if(!rows.length)return null;
+ if(rows[0].data.action!=='retime-plan'||rows[0].data.controlEra!==control.data.controlEra)throw conflict('This request belongs to a different or superseded producer action.');
+ const v=receiptView(rows[0]);if(v.membershipId!==membershipId||v.actorId!==actor.userId||v.controlEra!==control.data.controlEra)throw missing();return v;
+}
 export async function registerChurchProducerRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const gate=async(request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
@@ -125,7 +152,7 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
             hold:heldView,serviceVersion:planned.version,
             mayClearHold:!!held&&held.actorId!==actor.userId}:null,
           history:logs.map(row=>({id:row.id,action:row.data.action,actorId:row.createdByUserId,operatorUserId:row.data.operatorUserId,
-            previousOperatorUserId:row.data.previousOperatorUserId,cueTitle:row.data.cueTitle,reason:row.data.reason??null,controlVersion:row.data.resultVersion,at:row.createdAt}))};
+            previousOperatorUserId:row.data.previousOperatorUserId,cueTitle:row.data.cueTitle,reason:row.data.reason??null,controlVersion:row.data.resultVersion,at:row.createdAt,...(row.data.action==='retime-plan'?{planChanges:receiptView(row).entries.map(e=>({title:e.title,priorTime:e.priorTime,priorDurationMinutes:e.priorDurationMinutes,time:e.time,durationMinutes:e.durationMinutes,resultVersion:e.resultVersion}))}:{})}))};
       });
     }catch(e){return fail(reply,e);}
   });
@@ -236,6 +263,28 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
       });
     }catch(e){return fail(reply,e);}
   });
+
+  // Live retiming is an actual native cue mutation, scoped to the acknowledged producer. It updates all reviewed unfinished durations/order atomically and advances the control revision; no playback or completion is inferred.
+  const planOpts={...opts,bodyLimit:16384};
+  function signedPlanActor(request:unknown){const r=request as {authTokenFingerprint?:string;tenantContext:{viaPlatformRole?:boolean;status:string}};if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active')throw missing();return auth(request);}
+  app.get(base+'/mine/:serviceId/plan',planOpts,async(request,reply)=>{try{const actor=signedPlanActor(request),{serviceId}=key.parse(request.params);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);await planMembership(tx,actor);const v=await sheet(tx,actor,serviceId);return {...v.facts,sheetDigest:v.sheetDigest};});}catch(e){return fail(reply,e);}});
+  app.post(base+'/mine/:serviceId/plan',planOpts,async(request,reply)=>{try{const actor=signedPlanActor(request),{serviceId}=key.parse(request.params),input=planCommand.parse(request.body);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const membershipId=await planMembership(tx,actor),control=await requireControl(tx,actor,serviceId);if(control.status!=='active')throw missing();
+   const prior=await savedPlan(tx,actor,serviceId,input.requestKey,membershipId,control);
+   if(prior){if(prior.serviceVersion!==input.serviceVersion||prior.controlVersion!==input.controlVersion||prior.sheetDigest!==input.sheetDigest||sha(prior.entries.map(e=>({id:e.id,version:e.version,time:e.time,durationMinutes:e.durationMinutes})))!==sha(input.entries))throw conflict('The saved plan belongs to another exact request.');return {receipt:prior};}
+   const v=await sheet(tx,actor,serviceId);if(v.control.version!==input.controlVersion||v.planned.version!==input.serviceVersion||v.sheetDigest!==input.sheetDigest||input.entries.length!==v.waiting.length||input.entries.some(e=>!v.waiting.some(row=>row.id===e.id&&row.version===e.version)))throw conflict('The exact remaining plan changed. Refresh before editing from this device.');
+   const ordered=[...input.entries].sort((a,b)=>minute(a.time)-minute(b.time));let end=v.facts.earliestMinute;
+   for(const e of ordered){const start=minute(e.time);if(start<end||start+e.durationMinutes>1440)throw conflict('Use non-overlapping planned times and positive durations after completed cues on the same civil day. Midnight rollover is not inferred.');end=start+e.durationMinutes;}
+   if(input.entries.every(e=>{const row=v.waiting.find(c=>c.id===e.id)!;return row.data.time===e.time&&duration(row)===e.durationMinutes;}))throw conflict('No timing or duration changed.');
+   const receiptEntries=[];
+   for(const entry of input.entries){const row=v.waiting.find(c=>c.id===entry.id)!;const changed=row.data.time!==entry.time||duration(row)!==entry.durationMinutes;const resultVersion=row.version+Number(changed);
+    if(changed){const data=churchContract.service_cue.parse({...row.data,time:entry.time,durationMinutes:String(entry.durationMinutes)});const [saved]=await tx.update(items).set({data,version:resultVersion,updatedAt:new Date()}).where(and(...producerScope(actor.tenantId,'service_cue'),eq(items.id,row.id),eq(items.status,'waiting'),eq(items.version,row.version))).returning({id:items.id});if(!saved)throw conflict('A cue changed. No planned changes were saved.');}
+    receiptEntries.push({...entry,priorTime:String(row.data.time),priorDurationMinutes:duration(row),resultVersion,title:row.title});
+   }
+   const resultControlVersion=control.version+1;const [updated]=await tx.update(items).set({version:resultControlVersion,updatedAt:new Date()}).where(and(eq(items.id,control.id),eq(items.version,control.version),eq(items.status,'active'))).returning({id:items.id});if(!updated)throw conflict('Producer control changed.');
+   const fact=planReceipt.parse({serviceId,serviceVersion:input.serviceVersion,controlVersion:input.controlVersion,resultControlVersion,requestKey:input.requestKey,sheetDigest:input.sheetDigest,membershipId,actorId:actor.userId,controlEra:control.data.controlEra,entries:receiptEntries});
+   const saved=await evidence(tx,actor,serviceId,{action:'retime-plan',requestKey:input.requestKey,operatorUserId:actor.userId,controlEra:control.data.controlEra,resultVersion:resultControlVersion,plan:JSON.stringify(fact)});return {receipt:receiptView(saved)};
+  });}catch(e){return fail(reply,e);}});
+  app.get(base+'/mine/:serviceId/plan/receipt/:requestKey',planOpts,async(request,reply)=>{try{const actor=signedPlanActor(request),{serviceId,requestKey}=key.extend({requestKey:id}).parse(request.params);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const membershipId=await planMembership(tx,actor),control=await requireControl(tx,actor,serviceId);if(control.status!=='active')throw missing();const saved=await savedPlan(tx,actor,serviceId,requestKey,membershipId,control);if(!saved)throw missing();return {receipt:saved};});}catch(e){return fail(reply,e);}});
 
   app.post(base+'/mine/:serviceId',opts,async(request,reply)=>{
     try {
