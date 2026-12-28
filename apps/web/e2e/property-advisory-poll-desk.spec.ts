@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const origin='http://127.0.0.1:47911';
 const root='/api/modules/hoa-property-management/advisory-polls';
@@ -123,4 +123,20 @@ test('390px advisory desk will not confirm stale readback or close the poll agai
   await expect(page.getByText('Advisory poll closed.',{exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'Aggregate advisory results'})).toContainText('Aggregate results are withheld');
   expect(putCount).toBe(1);
+});
+
+
+test('390px author cancels frozen advisory poll without publishing or exposing aggregate results',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const id=randomUUID(),question='Which advisory scope is under consideration?',choices=[{id:randomUUID(),label:'One'},{id:randomUUID(),label:'Two'}];
+ let poll={id,question,choices,status:'open',result:null as null|{suppressed:boolean;counts:null;cancelled:true;cancellationReason:string}},writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='')return {status:200,body:{polls:[poll],officers:[]}};
+  if(path==='/drafts')return {status:200,body:{drafts:[]}};
+  if(path==='/'+id&&method==='GET')return {status:200,body:{poll,submitted:false,canVote:poll.status==='open',canClose:poll.status==='open'}};
+  if(path==='/'+id+'/cancel'&&method==='PUT'){writes++;expect(body).toEqual({expectedDigest:createHash('sha256').update(JSON.stringify(['hoa-advisory-cancel-v1',id,question,choices.map(c=>[c.id,c.label])])).digest('hex'),reason:'eligibility_concern',advisoryOnlyConfirmed:true});poll={...poll,status:'closed',result:{suppressed:true,counts:null,cancelled:true,cancellationReason:'eligibility_concern'}};return {status:200,body:poll};}
+  return {status:404};
+ });
+ await openFixture(page);await page.getByRole('combobox',{name:'Open eligible poll'}).selectOption(id);
+ await page.getByLabel('Cancellation reason').selectOption('eligibility_concern');await page.getByLabel('Cancel this exact poll without tallying or exposing responses. It cannot be reopened.').check();await page.getByRole('button',{name:'Cancel without publishing results'}).click();
+ await expect(page.getByRole('region',{name:'Cancelled advisory poll'})).toBeVisible();await expect(page.getByText(/Responses were not tallied or published/)).toBeVisible();await expect(page.getByRole('region',{name:'Aggregate advisory results'})).toHaveCount(0);await expect(page.getByRole('button',{name:'Submit advisory response'})).toHaveCount(0);expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

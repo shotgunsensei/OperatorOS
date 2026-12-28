@@ -4,7 +4,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyAdvisoryPollService,pollInput} from '../lib/industry/property-advisory-poll.js';
+import {propertyAdvisoryPollService,pollInput,advisoryCancellationReasons} from '../lib/industry/property-advisory-poll.js';
 
 const base='/v1/modules/'+slug+'/advisory-polls';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -91,6 +91,11 @@ export function registerPropertyAdvisoryPollRoutes(app:FastifyInstance,service=p
       empty.parse(request.query);const result=await service.vote(actor(request),pollPath.parse(request.params).pollId,vote.parse(request.body).choiceId);
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:pollId/cancel',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.enum(advisoryCancellationReasons),advisoryOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.cancel(actor(request),pollPath.parse(request.params).pollId,input.expectedDigest,input.reason);}
+    catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:pollId/close',write,async(request,reply)=>{
     try{

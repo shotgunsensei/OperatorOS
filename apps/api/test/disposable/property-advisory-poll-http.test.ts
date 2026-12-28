@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -171,6 +171,21 @@ test('HOA nonbinding poll freezes officers and suppresses low-turnout and small-
     const closedDraftPoll=await close(draftId,manager);
     assert.deepEqual(closedDraftPoll.json().result,{suppressed:false,counts:[{choiceId:choices[0].id,count:2},{choiceId:choices[1].id,count:3}]});
     assert.doesNotMatch(closedDraftPoll.body,/officerIds|accountId|officer_key|reviewerId/);
+    const cancelledId=randomUUID(),cancelInput={...input,officerIds:[...input.officerIds,late.id]};
+    assert.equal((await call('PUT','/'+cancelledId,manager,cancelInput)).statusCode,201);
+    for(const [i,u] of picked.entries())assert.equal((await vote(cancelledId,u,choices[i<2?0:1].id)).statusCode,201);
+    const cancelledDigest=createHash('sha256').update(JSON.stringify(['hoa-advisory-cancel-v1',cancelledId,input.question,choices.map(c=>[c.id,c.label])])).digest('hex');
+    const cancel={expectedDigest:cancelledDigest,reason:'scope_changed',advisoryOnlyConfirmed:true};
+    assert.equal((await call('PUT','/'+cancelledId+'/cancel',reviewer,cancel)).statusCode,404);
+    assert.equal((await call('PUT','/'+cancelledId+'/cancel',manager,{...cancel,expectedDigest:'0'.repeat(64)})).statusCode,409);
+    const cancelled=await call('PUT','/'+cancelledId+'/cancel',manager,cancel);assert.equal(cancelled.statusCode,200,cancelled.body);
+    assert.deepEqual(cancelled.json().result,{suppressed:true,counts:null,cancelled:true,cancellationReason:'scope_changed'});
+    assert.deepEqual((await call('PUT','/'+cancelledId+'/cancel',manager,cancel)).json(),cancelled.json());
+    assert.equal((await close(cancelledId,manager)).statusCode,409);
+    assert.equal((await vote(cancelledId,late,choices[0].id)).statusCode,409);
+    assert.equal((await call('GET','/'+cancelledId,late)).json().canVote,false);
+    assert.deepEqual((await call('GET','/'+cancelledId,reviewer)).json().poll.result,cancelled.json().result);
+    const retainedVotes=await databasePool.query<{n:number}>('SELECT count(*)::int n FROM hoa_advisory_ballots WHERE tenant_id=$1 AND poll_id=$2',[tenant,cancelledId]);assert.equal(retainedVotes.rows[0].n,5);
     const correctionId=randomUUID(),correctionPath='/drafts/'+correctionId;
     const correctionProposal={...proposal,question:'Which internal service correction is appropriate?'};
     const correctionDraft=await call('PUT',correctionPath,manager,correctionProposal);

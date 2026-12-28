@@ -7,7 +7,9 @@ import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
 type Query=Pick<PoolClient,'query'>;
 type Choice={id:string;label:string};
-type Result={suppressed:boolean;counts:Array<{choiceId:string;count:number}>|null};
+export const advisoryCancellationReasons=['scope_changed','duplicate','eligibility_concern','superseded'] as const;
+type CancellationReason=typeof advisoryCancellationReasons[number];
+type Result={suppressed:boolean;counts:Array<{choiceId:string;count:number}>|null;cancelled?:true;cancellationReason?:CancellationReason};
 type Poll={poll_id:string;question:string;choices:Choice[];author_id:string|null;opened_at:Date;closed_at:Date|null;result:Result|null};
 const fields='poll_id,question,choices,author_id,opened_at,closed_at,result';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
@@ -329,11 +331,23 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
         return {created:result.rows.length===1,receipt:{pollId:id,submitted:true}};
       });
     },
+    cancel(actor:PropertyActor,id:string,expectedDigest:string,reason:CancellationReason){
+      return managed(actor,async db=>{
+        const row=await poll(db,actor.tenantId,id,'write');if(!row||row.author_id!==actor.userId)throw missing();
+        const exact=createHash('sha256').update(JSON.stringify(['hoa-advisory-cancel-v1',row.poll_id,row.question,row.choices.map(c=>[c.id,c.label])])).digest('hex');
+        if(exact!==expectedDigest||!advisoryCancellationReasons.includes(reason))throw conflict();
+        if(row.closed_at){if(row.result?.cancelled!==true||row.result.cancellationReason!==reason||row.result.suppressed!==true||row.result.counts!==null)throw conflict();return publicView(row);}
+        // This deliberately never reads ballots. Closure without tally preserves the frozen roster and original submissions.
+        const result:Result={suppressed:true,counts:null,cancelled:true,cancellationReason:reason};
+        const closed=await db.query<Poll>(`UPDATE hoa_advisory_polls SET closed_at=now(),result=$3::jsonb WHERE tenant_id=$1 AND poll_id=$2 RETURNING ${fields}`,[actor.tenantId,id,JSON.stringify(result)]);
+        return publicView(closed.rows[0]);
+      });
+    },
     close(actor:PropertyActor,id:string){
       return managed(actor,async db=>{
         const row=await poll(db,actor.tenantId,id,'write');
         if(!row||row.author_id!==actor.userId)throw missing();
-        if(row.closed_at)return publicView(row);
+        if(row.closed_at){if(row.result?.cancelled)throw conflict();return publicView(row);}
         const count=await db.query<{choice_id:string;votes:number}>(`
           SELECT choice_id,count(*)::int AS votes FROM hoa_advisory_ballots WHERE tenant_id=$1 AND poll_id=$2 GROUP BY choice_id
         `,[actor.tenantId,id]);
