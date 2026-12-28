@@ -1,6 +1,7 @@
 import {expect,test} from '@playwright/test';
 import {build} from 'esbuild';
 import {resolve} from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
 
 for(const scenario of ['saved','different','missing','denied'] as const){
   test('390px vendor work proof verifies '+scenario+' evidence without replaying the write',async({page})=>{
@@ -248,4 +249,23 @@ test('390px manager verifies exact vendor acceptance without accepting twice',as
   await expect(desk.getByRole('article',{name:'Work job-a'}).getByText('Accepted',{exact:true})).toBeVisible();
   await expect(desk.getByRole('region',{name:'Unconfirmed vendor acceptances'})).toHaveCount(0);
   expect(reads).toBe(3);expect(writes).toEqual([{proofDigest:original.proofDigest}]);
+});
+
+
+test('390px manager returns exact vendor proof for new corrective work and recovers without redispatch',async({page})=>{
+ const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42088',tenant='synthetic-correction',root='/api/modules/hoa-property-management/vendor-work';
+ const original={id:randomUUID(),unitId:randomUUID(),vendorId:randomUUID(),instructions:'Inspect the exterior latch only.',proof:'The first inspection lacked an alignment measurement.',proofAt:'2026-12-28T12:00:00Z',dispatchedAt:'2026-12-28T11:00:00Z',acceptedAt:null,revokedAt:null,state:'proof_submitted',proofDigest:'a'.repeat(64)};
+ const instructions='Measure the exterior latch alignment and retain the result.',at='2026-12-28T13:00:00Z';
+ const hash=createHash('sha256').update(JSON.stringify(['hoa-vendor-proof-correction-v1',tenant,original.id,original.proofDigest])).digest('hex'),id=`${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+ const prior={...original,revokedAt:at},replacement={...original,id,instructions,proof:null,proofAt:null,proofDigest:null,dispatchedAt:at,state:'dispatched'};
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`import React from 'react';import {createRoot} from 'react-dom/client';import Work from './src/components/industry/PropertyVendorWork';localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});createRoot(document.getElementById('root')!).render(<Work tenantId={${JSON.stringify(tenant)}} mode="manager"/>);`},bundle:true,write:false,outfile:'vendor-correction.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+ let writes=0,checks=0;await page.route('**/*',async route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+ if(url.pathname===root+'/routing')return route.fulfill({json:{work:[original]}});if(url.pathname===root+'/routing-options')return route.fulfill({json:{units:[],vendors:[]}});
+ if(url.pathname===root+'/'+original.id+'/return-proof'&&req.method()==='PUT'){writes++;expect(req.postDataJSON()).toEqual({proofDigest:original.proofDigest,instructions,internalOnlyConfirmed:true});return route.abort('failed');}
+ if(url.pathname===root+'/'+original.id+'/return-proof/recover'&&req.method()==='POST'){checks++;return route.fulfill({json:{prior,replacement}});}return route.fulfill({status:404,json:{}});});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ const card=page.getByRole('article',{name:'Work '+original.id});await card.getByText('Return proof for corrected work',{exact:true}).click();const form=card.getByRole('form',{name:'Return exact vendor proof for corrective work'});
+ await form.getByLabel('Corrected sanitized work instructions').fill(instructions);await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Return proof and assign corrective work'}).click();await expect(page.getByRole('alert')).toContainText('Could not confirm');
+ await page.getByRole('button',{name:'Check saved proof correction'}).click();await expect(page.getByText('Original proof retained; previous access revoked and corrective work assigned privately. No notice sent.')).toBeVisible();
+ await expect(page.getByRole('article',{name:'Work '+id}).getByText(instructions)).toBeVisible();await expect(card.getByText(original.proof,{exact:false})).toBeVisible();expect(writes).toBe(1);expect(checks).toBe(1);
 });

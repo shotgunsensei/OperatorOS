@@ -65,7 +65,7 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const apiCall=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const apiCall=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const limit=(user:FixtureUser)=>api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+user.id,
       headers:signed(manager),payload:{}});
@@ -164,6 +164,26 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.equal((await apiCall('PUT','/'+id+'/proof',vendor,proof)).statusCode,404);
     assert.equal((await apiCall('GET','/routing',manager)).json().work[0].proof,proof.proof);
     assert.equal((await api.inject({method:'GET',url:'/v1/modules/'+slug+'/work-items',headers:signed(vendor)})).json().code,'HOA_PORTAL_ONLY');
+    const redoId=randomUUID(),redo='/'+redoId,redoBrief='Inspect latch alignment and retain the new measured result.';
+    assert.equal((await apiCall('PUT',redo,manager,details)).statusCode,201);
+    assert.equal((await apiCall('PUT',redo+'/proof',vendor,proof)).statusCode,200);
+    const basis=(await apiCall('GET','/routing',manager)).json().work.find((item:{id:string})=>item.id===redoId);
+    const correction={proofDigest:basis.proofDigest,instructions:redoBrief,internalOnlyConfirmed:true};
+    assert.equal((await apiCall('PUT',redo+'/return-proof',vendor,correction)).statusCode,403);
+    assert.equal((await apiCall('PUT',redo+'/return-proof',manager,{...correction,proofDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await apiCall('POST',redo+'/return-proof/recover',manager,correction)).statusCode,409);
+    const returned=await Promise.all([1,2].map(()=>apiCall('PUT',redo+'/return-proof',manager,correction)));
+    assert.deepEqual(returned.map(r=>r.statusCode).sort(),[200,201],returned.map(r=>r.body).join('\n'));
+    assert.deepEqual(returned[0].json(),returned[1].json());const retained=returned[0].json(),replacement=retained.replacement;
+    assert.equal(retained.prior.proof,proof.proof);assert.equal(retained.prior.state,'proof_submitted');assert.equal(retained.prior.revokedAt,replacement.dispatchedAt);
+    assert.equal(replacement.state,'dispatched');assert.equal(replacement.proof,null);assert.equal(replacement.instructions,redoBrief);assert.equal(replacement.unitId,unit.id);assert.equal(replacement.vendorId,vendor.id);
+    assert.equal((await apiCall('PUT',redo+'/accept',manager,{proofDigest:basis.proofDigest})).statusCode,409);
+    assert.equal((await apiCall('PUT',redo+'/proof',vendor,proof)).statusCode,404);
+    const correctedMine=(await apiCall('GET','/mine',vendor)).json();assert.equal(correctedMine.work.length,1);assert.equal(correctedMine.work[0].id,replacement.id);assert.equal(correctedMine.work[0].proofDigest,undefined);
+    assert.deepEqual((await apiCall('POST',redo+'/return-proof/recover',manager,correction)).json(),retained);
+    assert.equal((await apiCall('POST',redo+'/return-proof/recover',manager,{...correction,instructions:'Changed corrective work instructions.'})).statusCode,409);
+    assert.equal((await apiCall('PUT','/'+replacement.id+'/proof',vendor,{proof:'New latch measurement was documented during the second check.'})).statusCode,200);
+
   } finally {
     await app?.close();
     if(tenants.length){
