@@ -22,6 +22,7 @@ import FoodTruckVoidReviews from './FoodTruckVoidReviews';
 import FoodTruckStationDayClose from './FoodTruckStationDayClose';
 import FoodTruckSafeDrops from './FoodTruckSafeDrops';
 import FoodTruckShiftJournal from './FoodTruckShiftJournal';
+import FoodTruckShiftHandoff from './FoodTruckShiftHandoff';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
@@ -367,6 +368,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
           (shift.varianceCents<0?'Short ':'Over ')+usd(Math.abs(shift.varianceCents))}</p>
         {(shift.refundedCashCents??0)>0&&<p>Cash refunds {usd(shift.refundedCashCents)}</p>}
         {canManage&&<FoodTruckShiftJournal key={tenant+station+shift.drawerId} tenant={tenant} station={station} drawer={shift.drawerId}/>}
+        {canManage&&<FoodTruckShiftHandoff key={tenant+station+shift.drawerId+':custody'} tenant={tenant} station={station} drawer={shift.drawerId}/>}
         {shift.varianceCents!==0&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={shift.drawerId}/>}
         <FoodTruckSafeDrops tenant={tenant} station={station} drawer={shift.drawerId} summarySealedAt={canManage?shift.closedAt:undefined}
           summaryRevision={handoffRevisions[shift.drawerId]} onReceiptAttempt={()=>invalidateHandoffs(shift.drawerId)}/>
