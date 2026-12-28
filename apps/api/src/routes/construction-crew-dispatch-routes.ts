@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {applyCrewScheduleMove,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {applyCrewScheduleMove,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -66,6 +66,17 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Crew review work not available.'});
     if(!query.safeParse(r.query).success)return invalid(reply);
     try{return await listCrewCompletionReviewWork({tenantId:tenantContext.tenantId,actorId:user.id});}catch(e){return failure(reply,e);}
+  });
+  app.post('/v1/modules/'+slug+'/crew-completion-review-work/batch',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+    const {tenantContext,user}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+    if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Crew review work not available.'});
+    const review=handoffBase.extend({action:z.literal('review'),offerId:uuid,offerSha256:z.string().regex(/^[a-f0-9]{64}$/),
+      decision:z.enum(['ready_for_manager_completion','return_for_new_reference'])});
+    const parsed=z.object({items:z.array(z.object({projectId:uuid,appointmentId:uuid,command:review}).strict()).min(2).max(20)}).strict().safeParse(r.body);
+    if(!parsed.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await recordBatchCrewReviews({tenantId:tenantContext.tenantId,actorId:user.id},parsed.data.items);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
   });
   app.get('/v1/modules/'+slug+'/my-crew-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const {tenantContext,user}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
