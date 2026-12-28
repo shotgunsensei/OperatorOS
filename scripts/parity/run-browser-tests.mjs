@@ -275,6 +275,7 @@ try {
       'e2e/pet-invoice-evidence-sources.spec.ts',
       'e2e/pet-class-readiness-lifetime.spec.ts',
       'e2e/pet-care-followthrough.spec.ts',
+      'e2e/pet-dispatch-reconciliation.spec.ts',
       'e2e/pet-class-closeout.spec.ts',
       'e2e/pet-series-cancellation.spec.ts',
       'e2e/pet-owner-class-attendance.spec.ts',
