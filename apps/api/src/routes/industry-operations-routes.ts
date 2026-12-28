@@ -1,4 +1,5 @@
 import {registerConsignmentPosSourceReplacement} from '../lib/industry/consignment-pos-source-replacement.js';
+import {registerPetRenewalScheduleReplacement} from './pet-renewal-schedule-replacement-routes.js';
 import {registerPetProactiveRenewal} from './pet-proactive-renewal-routes.js';
 import {registerConsignmentFutureTermsCohort} from '../lib/industry/consignment-future-terms-cohort.js';
 import {registerConsignmentIntakeResolutionCohort} from '../lib/industry/consignment-intake-resolution-cohort.js';
@@ -444,6 +445,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetWorkerPeriod(app,path+'/worker-period',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetRenewalScheduleReplacement(app,path+'/renewal-schedule-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{const contract=kinds.package_renewal;if(next.status==='approved'||!['draft','paused','voided'].includes(next.status)||current&&!contract.transitions[current.status]?.includes(next.status))throw badState('Only unissued renewal transitions are allowed.');
+            await enforce(tx,tenantId,slug,'package_renewal',contract,next,actorId,current,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
       registerPetRenewalBatch(app,path+'/renewal-batch',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
           try{
