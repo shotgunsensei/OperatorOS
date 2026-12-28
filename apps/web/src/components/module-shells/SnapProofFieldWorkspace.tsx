@@ -15,7 +15,7 @@ import {
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 import SharedCustomerPicker from './SharedCustomerPicker';
 import SnapProofTemplateHelp from './SnapProofTemplateHelp';
-import { matchesSnapProofGuide } from './snapproof-guide-search';
+import { matchesSnapProofGuide, matchesSnapProofGuideFamily, snapProofGuideFamilies, type SnapProofGuideFamily } from './snapproof-guide-search';
 
 export type SnapProofFieldTab =
   | 'customers'
@@ -1333,11 +1333,12 @@ function Templates({
 }) {
   const [templateId, setTemplateId] = useState('');
   const [guideSearch, setGuideSearch] = useState('');
+  const [guideFamily,setGuideFamily]=useState<SnapProofGuideFamily>('all');
   const [jobId, setJobId] = useState('');
   const [reviewKey, setReviewKey] = useState('');
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
-  const visibleTemplates = templates.filter(item => matchesSnapProofGuide(item, guideSearch));
+  const visibleTemplates = templates.filter(item => matchesSnapProofGuide(item, guideSearch)&&matchesSnapProofGuideFamily(item,guideFamily));
   const template = visibleTemplates.find((item) => item.id === templateId);
   const eligibleJobs = jobs.filter((item) => ['draft', 'in_progress'].includes(item.status) && ['draft', 'collecting'].includes(item.proofStatus));
   const target = eligibleJobs.find((item) => item.id === jobId);
@@ -1371,6 +1372,10 @@ function Templates({
       <SnapProofTemplateHelp />
       {canManage && canWrite && <CaptureGuideEditor selected={template} saving={saving} mutate={mutate} ownsWorkspace={ownsWorkspace} />}
       <h3>1. Choose a capture guide</h3>
+      <div role="group" aria-label="Capture guide category" style={{display:'flex',flexWrap:'wrap',gap:8}}>
+        {Object.entries(snapProofGuideFamilies).map(([key,label])=><button type="button" key={key} aria-pressed={guideFamily===key} style={{...quiet,minHeight:44,borderColor:guideFamily===key?colors.green:colors.line,maxWidth:'100%'}} disabled={saving}
+          onClick={()=>{setGuideFamily(key as SnapProofGuideFamily);setReviewKey('');if(template&&!matchesSnapProofGuideFamily(template,key as SnapProofGuideFamily)){setTemplateId('');setJobId('');}}}>{label}</button>)}
+      </div>
       <label style={{ display: 'grid', gap: 6 }}>
         Search capture guides
         <input style={input} value={guideSearch} disabled={saving} placeholder="Search by job type or capture step"
