@@ -1875,15 +1875,23 @@ test('actual owner-reviewed inventory edition remains exact through native tenan
  const tenantId=owner.currentTenantId,base='/v1/modules/ninjamation/product/reviewed-catalog';
  const headers={...bearer(owner,'ninjamation'),'x-tenant-id':tenantId},memberHeaders={...bearer(member,'ninjamation'),'x-tenant-id':tenantId};
  const count=async()=>(await db.execute(sql`SELECT count(*)::int n FROM ninjamation_scripts WHERE tenant_id=${tenantId} AND source_path=${evidence.path}`)).rows[0].n;
- assert.equal(await count(),0);const list=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(list.statusCode,200,list.body);assert.ok(list.json().entries.some((r:any)=>r.manifestDigest===manifestDigest));assert.doesNotMatch(list.body,/Get-CimInstance|ConvertTo-Json/);assert.equal(await count(),0);
+ assert.equal(await count(),0);const list=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(list.statusCode,200,list.body);assert.ok(list.json().entries.some((r:any)=>r.manifestDigest===manifestDigest&&r.adoptionState==='available'&&r.adoptedScriptId===undefined));assert.doesNotMatch(list.body,/Get-CimInstance|ConvertTo-Json/);assert.equal(await count(),0);
  const payload={manifestDigest,confirmed:true};assert.equal((await app.inject({method:'POST',url:base+'/adopt',headers:memberHeaders,payload})).statusCode,403);
  const foreignAttempt=await app.inject({method:'POST',url:base+'/adopt',headers:{...bearer(foreign),'x-tenant-id':tenantId},payload});assert.ok([403,404].includes(foreignAttempt.statusCode));
  const first=await app.inject({method:'POST',url:base+'/adopt',headers,payload});assert.equal(first.statusCode,201,first.body);const id=first.json().scriptId;const replay=await app.inject({method:'POST',url:base+'/adopt',headers,payload});assert.equal(replay.statusCode,200,replay.body);assert.equal(replay.json().scriptId,id);assert.equal(await count(),1);
+ const adoptedList=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(adoptedList.statusCode,200,adoptedList.body);
+ assert.equal(adoptedList.json().entries.find((r:any)=>r.manifestDigest===manifestDigest).adoptedScriptId,id);
+ assert.equal(adoptedList.json().entries.find((r:any)=>r.manifestDigest===manifestDigest).adoptionState,'adopted');assert.equal(await count(),1);
+ assert.doesNotMatch(adoptedList.body,/Get-CimInstance|ConvertTo-Json/);
+
  const rows=await db.execute(sql`SELECT s.status,s.risk_tier,s.source_commit,s.source_blob_sha,s.source_license,v.content,v.content_sha256,v.provenance_json FROM ninjamation_scripts s JOIN ninjamation_script_versions v ON v.tenant_id=s.tenant_id AND v.script_id=s.id WHERE s.id=${id} AND s.tenant_id=${tenantId}`);
  assert.equal(rows.rows.length,1);const row=rows.rows[0];assert.equal(row.status,'approved');assert.equal(row.risk_tier,'low');assert.equal(row.source_commit,evidence.commit);assert.equal(row.source_blob_sha,evidence.blob);assert.equal(row.source_license,'Apache-2.0');assert.equal(row.content,script.content);assert.equal(row.content_sha256,evidence.contentSha256);assert.deepEqual(row.provenance_json.review,evidence.review);assert.equal(row.provenance_json.reviewedCatalogDigest,manifestDigest);
  const witness=await db.execute(sql`SELECT count(*)::int n FROM ninjamation_reviews WHERE tenant_id=${tenantId} AND script_id=${id} AND decision='approved'`);assert.equal(witness.rows[0].n,1);
  const download=await app.inject({method:'POST',url:'/v1/modules/ninjamation/product/scripts/'+id+'/download',headers:memberHeaders,payload:{expectedVersion:1,expectedSha256:evidence.contentSha256}});assert.equal(download.statusCode,200,download.body);assert.equal(download.body,script.content);
  const denied=await app.inject({method:'GET',url:'/v1/modules/ninjamation/product/scripts/'+id,headers:{...bearer(foreign),'x-tenant-id':foreign.currentTenantId}});assert.ok([403,404].includes(denied.statusCode));
+ await db.execute(sql`UPDATE ninjamation_scripts SET sync_state='deprecated',status='retired' WHERE tenant_id=${tenantId} AND id=${id}`);
+ const staleList=await app.inject({method:'GET',url:base,headers:memberHeaders});assert.equal(staleList.statusCode,200,staleList.body);
+ const staleEdition=staleList.json().entries.find((r:any)=>r.manifestDigest===manifestDigest);assert.equal(staleEdition.adoptionState,'conflict');assert.equal(staleEdition.adoptedScriptId,undefined);
 });
 
 
