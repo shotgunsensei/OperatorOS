@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {and,eq,inArray} from 'drizzle-orm';
 import {db} from '../src/db.js';
@@ -87,6 +88,26 @@ test('signed quarantine completion records one witnessed handoff and preserves n
     assert.equal((await call('POST',path,{...command,reference:'00000000-0000-4000-8000-000000000004'},reviewer)).statusCode,409);
     assert.equal((await call('PATCH',scope+'/'+get.json().handoff.id,{expectedVersion:1,title:'Rewrite'},reviewer)).statusCode,404);
     assert.deepEqual(await originalRows(),before);
+    const group=[];
+    for(const i of [1,2,3]){
+      const stockId=randomUUID(),checkoutId=randomUUID(),sku='GROUP-RET-'+i,tender='GROUP-SALE-'+i;
+      await db.insert(moduleWorkflowItems).values([{id:stockId,tenantId:tenant,createdByUserId:owner.id,moduleSlug:'consignment',itemType:'industry_v1:stock_item',title:'Synthetic group returned item',status:'sold',data:{consignorId:seller.id,sku,askingPriceCents:1000,consignorShareBps:6000,saleCents:1000,saleDate:today,settledDate:null,settlementReference:null,checkoutReceiptId:checkoutId,checkoutTenderRef:tender}},{id:checkoutId,tenantId:tenant,createdByUserId:owner.id,moduleSlug:'consignment',itemType:'industry_v1:recorded_cart',title:'Synthetic group tender',status:'recorded',data:{externalTaxCents:0,tenderReference:tender,itemCount:1,proceedsCents:1000,recordedTenderCents:1000,recordedOn:today,receiptLines:JSON.stringify([{id:stockId,sku,proceedsCents:1000}])}}]);
+      const ret=await call('POST',scope,{kind:'checkout_line_return',title:'Synthetic group outside return',data:{checkoutId,stockId,expectedVersion:1,originalReference:tender,refundReference:'GROUP-REFUND-'+i,returnDate:today,refundedItemCents:1000,disposition:'quarantine',reason:'Verified original full return.',reviewed:true}});assert.equal(ret.statusCode,201,ret.body);const r=ret.json();
+      const ready=await call('POST',scope+'/return-quarantine/'+r.id+'/storage',{returnVersion:r.version,stockVersion:2,priorId:null,destination:'BACK/Q3',condition:i===3?'inspection_pending':'ready_for_consignor',movedOn:today,reference:randomUUID(),reviewed:true},reviewer);assert.equal(ready.statusCode,201,ready.body);
+      group.push({returnId:r.id,returnVersion:r.version,stockVersion:2,storageId:ready.json().storage.history[0].id,reference:randomUUID()});
+    }
+    const batchPath=scope+'/return-quarantine-batch',returnedIds=group.map(r=>r.returnId),q={consignorId:seller.id,returnIds:returnedIds};
+    const available=await call('POST',batchPath+'/ready',q,reviewer);assert.equal(available.statusCode,200);assert.deepEqual(available.json().readyIds,returnedIds.slice(0,2));assert.equal((await call('POST',batchPath+'/ready',q,staff)).statusCode,403);
+    assert.equal((await call('POST',batchPath+'/review',q,reviewer)).statusCode,409);const exact=await call('POST',batchPath+'/review',{...q,returnIds:returnedIds.slice(0,2)},reviewer);assert.equal(exact.statusCode,200);
+    const batch={consignorId:seller.id,handoffOn:today,selection:group.slice(0,2),reviewed:true},groupBefore=await originalRows();
+    assert.equal((await call('POST',batchPath,batch,staff)).statusCode,403);assert.equal((await call('POST',batchPath,batch,owner)).statusCode,409);assert.equal((await call('POST',batchPath,{...batch,consignorId:randomUUID()},reviewer)).statusCode,409);
+    assert.equal((await call('POST',batchPath,{...batch,selection:[batch.selection[0],{...batch.selection[1],storageId:randomUUID()}]},reviewer)).statusCode,409);
+    assert.equal((await call('GET',scope+'/return-quarantine/'+group[0].returnId,undefined,reviewer)).json().handoff,null);
+    delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;assert.equal((await call('POST',batchPath,batch,reviewer)).statusCode,409);process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE='1';
+    const grouped=await call('POST',batchPath,batch,reviewer);assert.equal(grouped.statusCode,201,grouped.body);assert.equal(grouped.json().records.length,2);
+    delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;const same=await call('POST',batchPath,batch,reviewer);assert.equal(same.statusCode,200);assert.deepEqual(same.json().records.map((r:any)=>r.handoff),grouped.json().records.map((r:any)=>r.handoff));
+    assert.equal((await call('POST',batchPath,{...batch,selection:[...batch.selection].reverse()},reviewer)).statusCode,409);assert.deepEqual(await originalRows(),groupBefore);
+
   }finally{
     if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;else process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE=old;
     await app?.close();
