@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, inArray } from 'drizzle-orm';
@@ -110,6 +111,36 @@ test('Exact shortlisted Church role checks overnight certification and blackout,
     assert.equal(rows.find(row=>row.id===slot.id)?.data.volunteerId,b.id);
     assert.equal(rows.filter(row=>row.kind==='coverage_receipt'&&row.data.coverageId===slot.id).length,1);
     assert.equal(rows.find(row=>row.id===first.receiptId)?.data.source,'reviewed-staffing-shortlist');
+    const west=check(await post('church_campus','West campus',{code:'WEST',timeZone:'America/Los_Angeles'}),201);
+    const newRole=async(campusId:string,title:string,time:string)=>{
+      const ss=check(await post('church_service_series',title,{campusId}),201);
+      check(await post('church_series_version',title+' version',{seriesId:ss.id,effectiveFrom:date,weeklyDay:'0',time,durationMinutes:'60',location:'Hall',serviceName:title}),201);
+      const pv=check(await schedule('/preview',{seriesId:ss.id,date}),200).review;
+      const serviceId=check(await schedule('/materialize',{seriesId:ss.id,date,digest:pv.digest}),200).serviceId;
+      const role=check(await post('coverage',title+' desk',{serviceId,assignment:'',handoff:'',volunteerId:'',qualificationCode:code}),201);
+      return {serviceId,serviceVersion:1,coverageId:role.id,coverageVersion:role.version};
+    };
+    const morning=await newRole(campus.id,'East morning','10:00'),western=await newRole(west.id,'West morning','07:00');
+    const d=check(await roster('Second verified adult'),201);check(await grant(c,'QF-THIRD'),201);check(await grant(d,'QF-FOURTH'),201);
+    const overlapping={choices:[{...morning,...selected(c)},{...western,...selected(c)}]};
+    const blocked=check(await call('batch/review',overlapping),200).review;
+    assert(blocked.entries.every((e:any)=>!e.eligible&&/overlapping duties/.test(e.reason)));
+    check(await call('batch/assign',{...overlapping,digest:blocked.digest,requestId:randomUUID(),selectedCoverageIds:[morning.coverageId,western.coverageId],verifiedAdult:true,confirmed:true}),409);
+    const ready={choices:[{...morning,...selected(c)},{...western,...selected(d)}]};
+    check(await call('batch/review',ready,staff),404);check(await call('batch/review',ready,outsider),404);
+    const batchResponse=await call('batch/review',ready);assert.doesNotMatch(batchResponse.body,/PRIVATE-NOT-IN-REVIEW|QF-/);
+    const batch=check(batchResponse,200).review;assert(batch.entries.every((e:any)=>e.eligible));
+    const batchCommand={...ready,requestId:randomUUID(),digest:batch.digest,selectedCoverageIds:[morning.coverageId,western.coverageId],verifiedAdult:true,confirmed:true};
+    const denied=check(await post('volunteer_blackout','Adult unavailable now',{volunteerId:c.id,from:date,through:date}),201);check(await call('batch/assign',batchCommand),409);check(await patch(denied,'withdrawn'),200);
+    const fresh=check(await call('batch/review',ready),200).review;
+    const exact={...batchCommand,digest:fresh.digest};
+    const pair=await Promise.all([call('batch/assign',exact),call('batch/assign',exact)]);const receipt=check(pair[0],200).receipt;assert.deepEqual(check(pair[1],200).receipt,receipt);
+    assert.equal(receipt.entries.length,2);assert(receipt.entries.every((e:any)=>e.currentStatus==='assigned'));
+    check(await call('batch/assign',{...exact,selectedCoverageIds:[morning.coverageId]}),409);
+    const latest=check(await list(),200).records;assert.equal(latest.find((r:any)=>r.id===morning.coverageId).data.volunteerId,c.id);assert.equal(latest.find((r:any)=>r.id===western.coverageId).data.volunteerId,d.id);
+    assert.equal(latest.filter((r:any)=>r.kind==='coverage_receipt'&&[morning.coverageId,western.coverageId].includes(r.data.coverageId)).length,2);
+    const got=check(await app.inject({method:'GET',url:base+'/coverage-shortlist/batch/receipt/'+exact.requestId,headers:headers(owner)}),200);assert.equal(got.receipt.id,receipt.id);
+    check(await app.inject({method:'GET',url:base+'/coverage-shortlist/batch/receipt/'+exact.requestId,headers:headers(outsider)}),404);
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
