@@ -15,6 +15,11 @@ const keys=z.object({id});
 const mutation=z.object({action:z.enum(['acknowledge','complete']),expectedVersion:z.number().int().positive().max(2_147_483_646)}).strict();
 const reassign=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),expectedOwnerUserId:id,nextOwnerUserId:id,
   requestId:id,reason:z.enum(['owner-unavailable','staffing-change']),confirmed:z.literal(true)}).strict();
+const blockerKind='industry_v1:church_newcomer_operational_blocker';
+const blockerReason=z.enum(['internal-material-unavailable','staff-coordination-needed','internal-record-clarification']);
+const resolveReason=z.enum(['internal-material-ready','staff-coordination-complete','internal-record-clarified']);
+const openBlocker=z.object({expectedVersion:z.number().int().positive().max(2147483646),requestId:id,reason:blockerReason,confirmed:z.literal(true)}).strict();
+const clearBlocker=openBlocker.omit({reason:true}).extend({blockerId:id,ownerId:id,reason:resolveReason}).strict();
 const optoutKind='industry_v1:church_newcomer_optout_receipt';
 const optoutCommand=z.object({requestId:id,expectedVersion:z.number().int().positive().max(2_147_483_646),explicitRequestConfirmed:z.literal(true)}).strict();
 const optoutRead=z.object({requestId:id.optional()}).strict();
@@ -38,9 +43,16 @@ async function member(tx:Tx,actor:Actor) {
 }
 const scope=(actor:Actor)=>[...newcomerScope(actor.tenantId),
   sql`(${items.data} ->> 'ownerUserId') = ${actor.userId}`];
+function blockerView(row:typeof items.$inferSelect){
+  const d=row.data;
+  if(!d.internalBlockerId)return {};
+  return {blocker:{id:d.internalBlockerId,reason:d.internalBlockerReason,state:d.internalBlockerState,
+    resolutionId:d.internalBlockerResolutionId||null,resolutionReason:d.internalBlockerResolutionReason||null}};
+}
 function task(row:typeof items.$inferSelect) {
   return {id:row.id,reference:row.data.reference,alias:row.data.contact==='opted-out'?null:row.data.alias,status:row.status,version:row.version,visitDate:row.data.visitDate,due:row.data.due,contact:row.data.contact,
-    acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null};
+    acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null,
+    blockerEligible:!row.data.alias&&row.status==='acknowledged',...blockerView(row)};
 }
 export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const access=async(request:unknown,reply:FastifyReply)=>{
@@ -149,7 +161,7 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,h
           const owner=owners.get(ownerId);
           tasks.push({id:row.id,reference:row.data.reference,version:row.version,status:row.status,due:row.data.due,
             contact:row.data.contact,ownerId,ownerAvailable:!!owner,ownerName:owner?(owner.name.includes('@')?'Verified organization member':owner.name):'Unavailable internal account',
-            handoffEligible:row.status==='acknowledged'&&!row.data.alias&&typeof row.data.acknowledgedAt==='string'&&!row.data.completedAt});
+            handoffEligible:row.status==='acknowledged'&&row.data.internalBlockerState!=='open'&&!row.data.alias&&typeof row.data.acknowledgedAt==='string'&&!row.data.completedAt,...blockerView(row)});
         }
         return {tasks,asOf:new Date().toISOString().slice(0,10),truncated:rows.length>200};
       });
@@ -182,7 +194,7 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,h
         const [row]=await tx.select().from(items).where(and(...newcomerScope(actor.tenantId),eq(items.id,id))).limit(1);
         if(!row)throw missing();
         if(row.version!==input.expectedVersion||row.data.ownerUserId!==input.expectedOwnerUserId)throw stale();
-        if(row.status!=='acknowledged'||row.data.alias||typeof row.data.acknowledgedAt!=='string'||
+        if(row.status!=='acknowledged'||row.data.internalBlockerState==='open'||row.data.alias||typeof row.data.acknowledgedAt!=='string'||
           !Number.isFinite(Date.parse(row.data.acknowledgedAt))||row.data.completedAt)
           throw new Refusal(409,'Only an acknowledged alias-free unfinished task can be transferred here.');
         if(input.nextOwnerUserId===input.expectedOwnerUserId)throw new Refusal(409,'Choose a different verified internal account.');
@@ -271,6 +283,59 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,h
     });
   }
 
+  // Acknowledged anonymous internal work can be blocked until a different
+  // coordinator verifies an operational dependency. No person/contact data.
+  for(const manager of [false,true]){
+    const path=manager?base+'/coordinator/:id/resolve-blocker':base+'/:id/blocker';
+    app.post(path,manager?coordinatorOpts:opts,async(request,reply)=>{
+      try{
+        const actor=manager?coordinator(request):auth(request),{id:taskId}=keys.parse(request.params);
+        const input=manager?clearBlocker.parse(request.body):openBlocker.parse(request.body);
+        const context=request as {tenantContext?:{viaPlatformRole?:boolean;status?:string;membershipRole?:string};authTokenFingerprint?:string};
+        if(!context.authTokenFingerprint||context.tenantContext?.viaPlatformRole||context.tenantContext?.status!=='active'||
+          !['owner','admin','member'].includes(context.tenantContext?.membershipRole??''))throw missing();
+        return await db.transaction(async tx=>{
+          await lock(tx,actor.tenantId);await member(tx,actor);
+          const [row]=await tx.select().from(items).where(and(...(manager?newcomerScope(actor.tenantId):scope(actor)),eq(items.id,taskId))).limit(1);
+          if(!row||row.data.alias)throw missing();
+          if(manager&&row.data.ownerUserId===actor.userId)throw new Refusal(409,'A different coordinator must clear this work blocker.');
+          const namespace=[eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,blockerKind),isNull(items.deletedAt)];
+          const original=(record:typeof items.$inferSelect)=>({id:record.id,taskId:record.data.taskId,requestId:record.data.requestId,
+            action:record.data.action,reason:record.data.reason,resultVersion:record.data.resultVersion,blockerId:record.data.blockerId});
+          const [prior]=await tx.select().from(items).where(and(...namespace,eq(items.createdByUserId,actor.userId),
+            sql`${items.data}->>'requestId'=${input.requestId}`)).limit(1);
+          if(prior){
+            if(prior.data.taskId!==taskId||prior.data.action!==(manager?'resolve':'open')||
+              !Object.entries(input).every(([key,value])=>prior.data[key]===value))throw stale();
+            return {receipt:original(prior),...(!manager?{task:task(row)}:{})};
+          }
+          if(row.version!==input.expectedVersion||row.status!=='acknowledged'||!row.data.acknowledgedAt||row.data.completedAt)throw stale();
+          if(manager){
+            if(!('blockerId' in input)||row.data.ownerUserId!==input.ownerId||row.data.internalBlockerState!=='open'||row.data.internalBlockerId!==input.blockerId)throw stale();
+            const [source]=await tx.select().from(items).where(and(...namespace,eq(items.id,input.blockerId),eq(items.status,'recorded'))).limit(1);
+            if(!source||source.data.taskId!==taskId||source.data.action!=='open'||source.data.ownerId!==input.ownerId||
+              source.data.reason!==row.data.internalBlockerReason||Number(source.data.resultVersion)>row.version)throw stale();
+            const correspond={ 'internal-material-unavailable':'internal-material-ready','staff-coordination-needed':'staff-coordination-complete',
+              'internal-record-clarification':'internal-record-clarified'} as const;
+            if(correspond[source.data.reason as keyof typeof correspond]!==input.reason)throw stale();
+          }else if(row.data.internalBlockerState==='open')throw stale();
+          const now=new Date();
+          const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+            itemType:blockerKind,title:'Anonymous internal work dependency',status:'recorded',
+            data:{...input,taskId,action:manager?'resolve':'open',ownerId:row.data.ownerUserId,resultVersion:row.version+1,
+              previousBlockerId:row.data.internalBlockerId||null}}).returning();
+          const data=manager?{...row.data,internalBlockerState:'resolved',internalBlockerResolutionId:saved.id,internalBlockerResolutionReason:input.reason}:
+            {...row.data,internalBlockerState:'open',internalBlockerId:saved.id,internalBlockerReason:input.reason,
+              internalBlockerResolutionId:null,internalBlockerResolutionReason:null};
+          const [updated]=await tx.update(items).set({data,version:row.version+1,updatedAt:now}).where(and(...newcomerScope(actor.tenantId),
+            eq(items.id,taskId),eq(items.version,row.version))).returning();
+          if(!updated)throw stale();
+          return {receipt:original(saved),...(!manager?{task:task(updated)}:{})};
+        });
+      }catch(e){return fail(reply,e);}
+    });
+  }
+
   app.post(base+'/:id/action',opts,async(request,reply)=>{
     try {
       const actor=auth(request),{id}=keys.parse(request.params),input=mutation.parse(request.body);
@@ -280,7 +345,7 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,h
         if(!row)throw missing();
         const status=input.action==='acknowledge'?'acknowledged':'completed',from=input.action==='acknowledge'?'assigned':'acknowledged';
         if(row.status===status&&row.version===input.expectedVersion+1)return {task:task(row)};
-        if(row.version!==input.expectedVersion||row.status!==from)throw stale();
+        if(row.version!==input.expectedVersion||row.status!==from||input.action==='complete'&&row.data.internalBlockerState==='open')throw stale();
         const now=new Date();
         const [saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:now,data:{...row.data,
           [input.action==='acknowledge'?'acknowledgedAt':'completedAt']:now.toISOString(),
