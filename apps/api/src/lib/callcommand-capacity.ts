@@ -509,6 +509,7 @@ export async function reconcileCallCommandTerminalUsage(input: {
   providerOutcome: 'completed' | 'failed' | 'busy' | 'no_answer' | 'canceled' | 'refused' | 'voicemail' | 'transferred';
   currency?: string;
   usage: TerminalUsageInput;
+  failedPreconnectRecovery?: { leaseId: string; generation: string; providerCallSid: string };
 }) {
   const eventId = boundedText(input.terminalEventId, 160);
   if (!eventId) throw new CallCommandCapacityError('terminalEventId is required', 'CALLCOMMAND_TERMINAL_EVENT_INVALID', 400);
@@ -523,14 +524,29 @@ export async function reconcileCallCommandTerminalUsage(input: {
     `));
     if (!call) throw new CallCommandCapacityError('Call was not found', 'CALLCOMMAND_CALL_NOT_FOUND', 404);
     if (call.terminal_reconciled_at) return { duplicate: true as const, call, usageEvent: null };
+    if (input.failedPreconnectRecovery) {
+      const guard=input.failedPreconnectRecovery;
+      if (call.provider!=='twilio' || call.provider_call_sid!==guard.providerCallSid || call.capacity_lease_id!==guard.leaseId
+        || !ACTIVE_CALL_STATES.has(String(call.status)) || call.realtime_status!=='failed' || !call.openai_realtime_call_id
+        || call.realtime_connected_at || call.ended_at) {
+        throw new CallCommandCapacityError('Call changed before terminal recovery','CALLCOMMAND_RECOVERY_STALE');
+      }
+      const exactLease=first(await tx.execute(sql`SELECT id FROM callcommand_lane_leases WHERE tenant_id=${input.tenantId}
+        AND id=${guard.leaseId} AND call_id=${input.callId} AND provider_call_sid=${guard.providerCallSid}
+        AND status='active' AND expires_at<=clock_timestamp() AND EXTRACT(EPOCH FROM acquired_at)::text=${guard.generation} FOR UPDATE`));
+      if (!exactLease) throw new CallCommandCapacityError('Lane changed before terminal recovery','CALLCOMMAND_RECOVERY_STALE');
+    }
     if (providerSequence < Number(call.provider_sequence ?? 0)) {
       throw new CallCommandCapacityError('Provider event sequence is stale', 'CALLCOMMAND_PROVIDER_EVENT_STALE');
     }
-    const callStatus = input.providerOutcome === 'completed' || input.providerOutcome === 'voicemail' || input.providerOutcome === 'transferred'
+    const capacityBlocked=call.status==='blocked' && String(call.error_code??'').startsWith('CAPACITY_');
+    const recoveredFailure=call.realtime_status==='failed' && !call.realtime_connected_at && call.error_code==='CALLCOMMAND_REALTIME_FAILED_BEFORE_CONNECTION';
+    const callStatus = input.failedPreconnectRecovery || recoveredFailure ? 'failed' : capacityBlocked ? 'blocked' :
+      input.providerOutcome === 'completed' || input.providerOutcome === 'voicemail' || input.providerOutcome === 'transferred'
       ? 'completed' : input.providerOutcome === 'canceled' ? 'canceled' : 'failed';
     const reconciled = first(await tx.execute(sql`
       UPDATE callcommand_calls SET
-        status=${callStatus},started_at=${usage.startedAt},answered_at=${usage.answeredAt},ended_at=${usage.endedAt},
+        status=${callStatus},error_code=CASE WHEN ${Boolean(input.failedPreconnectRecovery)} THEN COALESCE(error_code,'CALLCOMMAND_REALTIME_FAILED_BEFORE_CONNECTION') ELSE error_code END,started_at=${usage.startedAt},answered_at=${usage.answeredAt},ended_at=${usage.endedAt},
         duration_seconds=${usage.durationSeconds},billable_seconds=${usage.billableSeconds},
         provider_sequence=${providerSequence},provider_outcome=${input.providerOutcome},provider_currency=${currency},
         telephony_cost_minor=${usage.providerCostMinor},ai_cost_minor=${usage.aiCostMinor},total_cost_minor=${usage.totalCostMinor},
@@ -545,6 +561,9 @@ export async function reconcileCallCommandTerminalUsage(input: {
         status='released',released_at=${usage.endedAt},release_reason='terminal_reconciliation',updated_at=${usage.endedAt}
       WHERE tenant_id=${input.tenantId} AND call_id=${input.callId} AND status='active'
     `);
+    if (input.failedPreconnectRecovery) await tx.execute(sql`UPDATE callcommand_live_sessions
+      SET state='failed',ended_at=COALESCE(ended_at,${usage.endedAt}),updated_at=clock_timestamp(),sequence=sequence+1
+      WHERE tenant_id=${input.tenantId} AND call_id=${input.callId} AND ended_at IS NULL`);
     const usageEvent = first(await tx.execute(sql`
       INSERT INTO callcommand_usage_events(
         tenant_id,call_id,event_type,idempotency_key,quantity,unit,currency,
@@ -566,5 +585,34 @@ export async function reconcileCallCommandTerminalUsage(input: {
       ON CONFLICT (tenant_id,idempotency_key) DO NOTHING RETURNING *
     `));
     return { duplicate: false as const, call: reconciled, usageEvent };
+  });
+}
+
+/** A terminal provider parent proves capacity may be released, but if billing is
+ * not yet available leave terminal_reconciled_at and the usage ledger untouched.
+ * A later signed terminal receipt can still settle usage without changing the
+ * recorded failed-before-connection assistant outcome. */
+export async function recoverFailedPreconnectHistory(input:{tenantId:string;callId:string;leaseId:string;generation:string;providerCallSid:string;providerOutcome:string;endedAt:Date;durationSeconds:number}) {
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`callcommand-capacity:${input.tenantId}`},0))`);
+    const row=first(await tx.execute(sql`SELECT c.id FROM callcommand_calls c JOIN callcommand_lane_leases l
+      ON l.tenant_id=c.tenant_id AND l.id=c.capacity_lease_id AND l.call_id=c.id
+      WHERE c.tenant_id=${input.tenantId} AND c.id=${input.callId} AND c.provider='twilio'
+        AND c.provider_call_sid=${input.providerCallSid} AND l.provider_call_sid=c.provider_call_sid AND l.id=${input.leaseId}
+        AND l.status='active' AND l.expires_at<=clock_timestamp() AND EXTRACT(EPOCH FROM l.acquired_at)::text=${input.generation}
+        AND c.status IN ('ringing','in_progress','answered','connected') AND c.realtime_status='failed'
+        AND c.realtime_connected_at IS NULL AND c.openai_realtime_call_id IS NOT NULL AND c.ended_at IS NULL
+        AND c.terminal_reconciled_at IS NULL FOR UPDATE OF c,l`));
+    if(!row)return false;
+    await tx.execute(sql`UPDATE callcommand_calls SET status='failed',error_code='CALLCOMMAND_REALTIME_FAILED_BEFORE_CONNECTION',
+      provider_outcome=${input.providerOutcome},ended_at=${input.endedAt},completed_at=COALESCE(completed_at,${input.endedAt}),
+      duration_seconds=${input.durationSeconds},updated_at=clock_timestamp()
+      WHERE tenant_id=${input.tenantId} AND id=${input.callId}`);
+    await tx.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=COALESCE(ended_at,${input.endedAt}),
+      updated_at=clock_timestamp(),sequence=sequence+1 WHERE tenant_id=${input.tenantId} AND call_id=${input.callId} AND ended_at IS NULL`);
+    await tx.execute(sql`UPDATE callcommand_lane_leases SET status='released',released_at=clock_timestamp(),
+      release_reason='provider_terminal_confirmed_recovery',updated_at=clock_timestamp()
+      WHERE tenant_id=${input.tenantId} AND id=${input.leaseId} AND call_id=${input.callId} AND status='active'`);
+    return true;
   });
 }
