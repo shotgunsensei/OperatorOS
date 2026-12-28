@@ -8,7 +8,7 @@ import { registerFoodRegisterDiscountRoutes } from './food-register-discount-rou
 import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, readRegisterCorrection, replaceRegisterOrder, cancelRegisterCorrection, registerCorrectionInput, cancelCorrectionInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
 import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
-import { readClosedRegisterShift, listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
+import { readClosedRegisterShift, listClosedRegisterShifts, reviewBlindDrawerClose, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
 import { registerCashInDatabase,readRegisterCashPosting,readPartialRegisterCash } from '../lib/industry/food-register-postgres.js';
@@ -104,6 +104,7 @@ const closeRefusals = {
   REGISTER_DRAWER_OFFLINE_PENDING: [409, 'Reconcile offline cash before closing the drawer.'],
   REGISTER_DRAWER_NOT_FOUND: [404,'The drawer is not available.'],
   REGISTER_DRAWER_CLOSE_NOT_FOUND: [404,'No closing count is available for this drawer.'],
+  REGISTER_DRAWER_CLOSE_REVIEW_CHANGED:[409,'Drawer evidence changed after the blind count review. Review again and physically recount before closing.'],
   REGISTER_DRAWER_CLOSE_CONFLICT: [409,'This drawer already has a closing count.'],
   REGISTER_DRAWER_ORDERS_PENDING: [409,'Resolve the unfinished tickets before closing the drawer.'],
 } as const satisfies Record<RegisterCloseError['code'],readonly [number,string]>;
@@ -400,13 +401,18 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
       return reply.code(result.created?201:200).send(result.value);
     }catch(error){return refundFailure(request,reply,error);}
   });
-  const closeBody = z.object({ countedCents: z.number().int().min(0).max(999_999_999) }).strict();
+  const closeBody = z.object({ countedCents: z.number().int().min(0).max(999_999_999),reviewBasis:z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict();
   const invalidCount = (reply: FastifyReply) => reply.code(400).send({ code: 'REGISTER_INVALID_CLOSE', error: 'Enter counted cash as whole cents.' });
+  app.get(closePath+'/review',write,async(request,reply)=>{
+    const path=drawerSchema.safeParse(request.params);
+    if(!path.success||!querySchema.safeParse(request.query).success)return invalidCount(reply);
+    try{return await reviewBlindDrawerClose(scope(request,path.data.drawerId));}catch(error){return closeFailure(request,reply,error);}
+  });
   app.put(closePath, { ...write, bodyLimit: 2048 }, async (request, reply) => {
     const path = drawerSchema.safeParse(request.params), count = closeBody.safeParse(request.body);
     if (!path.success || !count.success || !querySchema.safeParse(request.query).success) return invalidCount(reply);
     try {
-      const result = await closeRegisterDrawer(scope(request,path.data.drawerId),count.data.countedCents);
+      const result = await closeRegisterDrawer(scope(request,path.data.drawerId),count.data.countedCents,count.data.reviewBasis);
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return closeFailure(request,reply,error); }
   });

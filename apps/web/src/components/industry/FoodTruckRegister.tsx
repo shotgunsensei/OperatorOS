@@ -721,6 +721,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const movementPending=movement.pending;
   const movementBlocked=!!movementPending||movement.unreadable;
   const [closePending,setClosePending]=useState<number|null>(recoveredClose?.countedCents??null);
+  const [blindReview,setBlindReview]=useState<Awaited<ReturnType<typeof api.reviewBlindClose>>|null>(null);
+  const [blindCountEpoch,setBlindCountEpoch]=useState(0);
+  const [blindRequested,setBlindRequested]=useState(!!recoveredClose?.reviewBasis);
   const [countedCash,setCountedCash]=useState(recoveredClose?(recoveredClose.countedCents/100).toFixed(2):'');
   const [busy,setBusy]=useState(false);
   const operation=useRef(false);
@@ -1150,7 +1153,19 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setMovement({pending:null,unreadable:false});form.reset();setNotice('Cash movement recorded.');
     });
   }
-  const closingMarker=(count:number):DrawerCloseMarker=>({tenant,station:stationId,drawerId:drawer.id,openingFloatCents:drawer.floatCents,countedCents:count});
+  const closingMarker=(count:number):DrawerCloseMarker=>({tenant,station:stationId,drawerId:drawer.id,openingFloatCents:drawer.floatCents,countedCents:count,
+    ...((recoveredClose?.reviewBasis??blindReview?.basis)?{reviewBasis:recoveredClose?.reviewBasis??blindReview?.basis}:{})});
+  async function prepareBlindClose(){
+    if(operation.current||closing||closePending!==null||getActiveTenantId()!==tenant)return;
+    setBlindRequested(true);setBlindReview(null);setCountedCash('');setBlindCountEpoch(n=>n+1);
+    await run(async()=>{
+      const review=await api.reviewBlindClose(tenant,drawer.id);
+      if(getActiveTenantId()!==tenant||review.drawerId!==drawer.id||!/^[a-f0-9]{64}$/.test(review.basis)||
+        !Number.isSafeInteger(review.heldTickets)||review.heldTickets<0||review.ready!==(review.heldTickets===0&&!review.offlinePending))
+        throw Error('The exact drawer close review could not be verified.');
+      setBlindReview(review);
+    });
+  }
   function showExactDrawerClose(record:FoodRegisterCloseReceipt,count:number){
     if(getActiveTenantId()!==tenant||!exactDrawerCloseReceipt(record,closingMarker(count)))
       throw new Error('Could not verify this exact drawer close. Check the saved closing count.');
@@ -1165,7 +1180,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   async function close(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if(closing||recovery.command||recovery.unreadable||voidBlocked||movementBlocked||saveAttempt||
-      (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0)))return;
+      (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||(blindRequested&&!blindReview?.ready))))return;
     const trigger=document.activeElement,heldBasis=heldRequest.current;
     const amount=dollar(new FormData(e.currentTarget),'count');
     if(amount===null){setFault('Enter counted cash with up to two decimal places.');return;}
@@ -1178,8 +1193,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       const basis=closingMarker(count);
       sessionStorage.setItem(drawerCloseMarkerKey(tenant,stationId),JSON.stringify(basis));
       setClosePending(count);onCloseChange();
-      try{showExactDrawerClose(await api.close(tenant,drawer.id,count),count);}
+      try{showExactDrawerClose(await api.close(tenant,drawer.id,count,basis.reviewBasis),count);}
       catch(error){
+        if(code(error)==='REGISTER_DRAWER_CLOSE_REVIEW_CHANGED'){
+          sessionStorage.removeItem(drawerCloseMarkerKey(tenant,stationId));setClosePending(null);setBlindReview(null);setBlindRequested(true);setCountedCash('');setBlindCountEpoch(n=>n+1);onCloseChange();throw error;
+        }
         if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING'){
           sessionStorage.removeItem(drawerCloseMarkerKey(tenant,stationId));
           setClosePending(null);onCloseChange();
@@ -1571,12 +1589,19 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       </form>
     </details>}
     {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
-      {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id}
-        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt} maximumCents={999_999_999} onUse={setCountedCash}/>}
+      {closePending===null&&<section aria-label="Blind close readiness" style={{...section,gap:8}}>
+        <h3>Prepare a reviewed blind close</h3><p>Check the exact drawer before counting notes and coins. The expected cash stays hidden. A changed ledger requires a new physical count.</p>
+        <button type="button" style={primary} disabled={busy||voidBlocked||movementBlocked||!!saveAttempt||cart.length>0}
+          onClick={()=>void prepareBlindClose()}>{blindReview?'Refresh blind close review':'Prepare blind close'}</button>
+        {blindReview&&<p role="status">{blindReview.ready?'Ready to count physical cash.':(blindReview.heldTickets+' unfinished tickets'+(blindReview.offlinePending?' and offline cash awaiting reconciliation':'')+'. Finish these before counting.')}</p>}
+        {blindRequested&&!blindReview&&<p>Load a fresh close review before counting.</p>}
+      </section>}
+      {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id+':'+blindCountEpoch}
+        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)} maximumCents={999_999_999} onUse={setCountedCash}/>}
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
-        value={countedCash} readOnly={closePending!==null||voidBlocked} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
+        value={countedCash} readOnly={closePending!==null||voidBlocked||(blindRequested&&!blindReview?.ready)} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
       {closePending!==null&&<p role="status">Closing count unconfirmed. Check the saved close before taking more orders.</p>}
-      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt))}>
+      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)))}>
         {closePending===null?'Close drawer':'Recover closing count'}
       </button>
       {closePending!==null&&<button type="button" style={button} disabled={busy} onClick={()=>void checkSavedClose()}>Check saved drawer close</button>}

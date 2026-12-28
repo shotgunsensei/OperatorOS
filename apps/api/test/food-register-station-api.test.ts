@@ -2897,6 +2897,27 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const result=check(await call('GET',racePath,manager),200);assert.notEqual(!!result.quote,!!result.closure);
     }
 
+    {
+      const blindStation='/stations/'+randomUUID(),blindDrawer=randomUUID(),blindMenu=randomUUID();
+      check(await call('PUT',blindStation,manager,{...setup,label:'Synthetic blind close review'}),201);
+      check(await call('PUT',blindStation+'/menus/'+blindMenu,manager,definition),201);
+      check(await call('PUT',blindStation+'/drawers/'+blindDrawer,cashier,{floatCents:1000}),201);
+      const base='/drawers/'+blindDrawer,reviewPath=base+'/close/review';
+      check(await call('GET',reviewPath,coworker),404);
+      check(await call('GET',reviewPath,outsider,undefined,outsider.currentTenantId),404);
+      const review=check(await call('GET',reviewPath,cashier),200);
+      assert.deepEqual(Object.keys(review).sort(),['basis','drawerId','heldTickets','offlinePending','ready'].sort());
+      assert.equal(review.ready,true);assert.equal(review.heldTickets,0);
+      check(await call('PUT',base+'/movements/'+randomUUID(),cashier,{kind:'pay-in',amountCents:200,reason:'Actual added change'}),201);
+      const stale=check(await call('PUT',base+'/close',cashier,{countedCents:1000,reviewBasis:review.basis}),409);
+      assert.equal(stale.code,'REGISTER_DRAWER_CLOSE_REVIEW_CHANGED');check(await call('GET',base+'/close',cashier),404);
+      const refreshed=check(await call('GET',reviewPath,cashier),200);assert.notEqual(refreshed.basis,review.basis);
+      const closeInput={countedCents:1200,reviewBasis:refreshed.basis},seal=check(await call('PUT',base+'/close',cashier,closeInput),201);
+      assert.equal(seal.expectedCents,1200);assert.equal(seal.varianceCents,0);assert.equal(seal.movementNetCents,200);
+      assert.deepEqual(check(await call('PUT',base+'/close',cashier,closeInput),200),seal);
+      check(await call('PUT',base+'/close',cashier,{...closeInput,countedCents:1201}),409);
+    }
+
   } finally {
     await app.close();
     if (tenantId) {
