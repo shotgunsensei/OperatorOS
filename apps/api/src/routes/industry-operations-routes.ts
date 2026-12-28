@@ -32,6 +32,7 @@ import {registerPetCompletedCareHandoff} from './pet-completed-care-handoff-rout
 import {petCareRecoveryScope} from '../lib/industry/pet-care-recovery-scope.js';
 import { registerChurchRosterDuplicateReviewRoutes } from './church-roster-duplicate-review-routes.js';
 import { registerChurchResourceReplacementRoutes } from './church-resource-replacement-routes.js';
+import {registerChurchQualificationRenewalRoutes} from './church-qualification-renewal-routes.js';
 import { registerChurchCoverageReviewRoutes } from './church-coverage-review-routes.js';
 import {petRenewalReceipt} from '../lib/industry/pet-renewal-receipt.js';
 import {boundedPetTimeDates} from '../lib/industry/pet-observed-time-export.js';
@@ -394,6 +395,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchResourceAlternativeRoutes(app,hasManagerAccess);
   await registerChurchResourceReplacementRoutes(app,hasManagerAccess);
   await registerChurchCoverageReviewRoutes(app,hasManagerAccess);
+  registerChurchQualificationRenewalRoutes(app,hasManagerAccess);
   await registerChurchStaffingCloseoutRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app,hasManagerAccess);
   registerChurchBlockerWorkRoutes(app,hasManagerAccess);
