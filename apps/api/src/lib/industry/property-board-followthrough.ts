@@ -14,6 +14,7 @@ type Row={follow_id:string;meeting_id:string;source_revision:number;item_id:stri
   directive:string;assigned_by:string|null;created_at:Date;ack:string|null;ack_at:Date|null};
 type New={meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string;dueOn:string;directive:string};
 type Handoff={meetingId:string;revision:number;items:Array<{followId:string;itemId:string;sourceDigest:string}>};
+type ReviewPin={followId:string;sourceDigest:string;evidenceDigest:string};
 const fields='follow_id,meeting_id,source_revision,item_id,source_digest,officer_id,due_on::text,directive,assigned_by,created_at,ack,ack_at';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -162,7 +163,47 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     status:proof.status,evidenceDigest:proof.evidenceDigest,reviewedAt:proof.reviewedAt??null,
     ...(proof.status==='returned'?{returnedAt:proof.returnedAt,returnDigest:proof.returnDigest}:{}),
   });
+  async function inspectReview(db:Query,actor:PropertyActor,pin:ReviewPin){
+    const follow=await row(db,actor.tenantId,pin.followId,true);
+    if(!follow)throw missing();
+    const {stored,proof}=boardCompletionState(actor.tenantId,follow,await boardCompletionRows(db,actor.tenantId,[pin.followId]));
+    if(!stored)throw missing();
+    if(!proof)throw conflict();
+    if(proof.reviewerId!==actor.userId)throw missing();
+    if(follow.source_digest!==pin.sourceDigest||proof.evidenceDigest!==pin.evidenceDigest||
+      !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
+      !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw conflict();
+    return proof;
+  }
+  async function writeReview(db:Query,actor:PropertyActor,pin:ReviewPin){
+    const saved=await db.query<{reviewed_at:string}>(`UPDATE module_workflow_items SET status='internally-reviewed',data=data||jsonb_build_object('reviewedAt',now()),
+      updated_at=now(),version=version+1
+      WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL
+        AND status='submitted' AND data->>'evidenceDigest'=$4 RETURNING data->>'reviewedAt' AS reviewed_at`,
+      [boardCompletionKey(actor.tenantId,pin.followId),actor.tenantId,boardCompletionKind,pin.evidenceDigest]);
+    if(!saved.rows[0])throw conflict();
+    return privateReceipt({status:'internally-reviewed',evidenceDigest:pin.evidenceDigest,reviewedAt:saved.rows[0].reviewed_at});
+  }
+  async function reviewCohort(db:Query,actor:PropertyActor,pins:ReviewPin[],readOnly:boolean){
+    if(pins.length<2||pins.length>8||new Set(pins.map(pin=>pin.followId)).size!==pins.length)throw conflict();
+    const checked=[];
+    for(const pin of [...pins].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+      const proof=await inspectReview(db,actor,pin);
+      checked.push({pin,proof});
+    }
+    if(readOnly||checked.some(({proof})=>proof.status==='internally-reviewed')){
+      if(!checked.every(({proof})=>proof.status==='internally-reviewed'&&proof.reviewedAt)||
+        new Set(checked.map(({proof})=>proof.reviewedAt)).size!==1)throw conflict();
+      return {created:false,receipts:checked.map(({pin,proof})=>({...pin,...privateReceipt(proof)}))};
+    }
+    if(!checked.every(({proof})=>proof.status==='submitted'))throw conflict();
+    const receipts=[];
+    for(const {pin} of checked)receipts.push({...pin,...await writeReview(db,actor,pin)});
+    return {created:true,receipts};
+  }
   return{
+    reviewCompletionCohort(actor:PropertyActor,pins:ReviewPin[]){return managed(actor,db=>reviewCohort(db,actor,pins,false));},
+    recoverCompletionCohort(actor:PropertyActor,pins:ReviewPin[]){return managed(actor,db=>reviewCohort(db,actor,pins,true));},
     handoffSignedActions(actor:PropertyActor,input:Handoff){return managed(actor,db=>signedHandoff(db,actor,input,false));},
     recoverSignedHandoff(actor:PropertyActor,input:Handoff){return managed(actor,db=>signedHandoff(db,actor,input,true));},
     queue(actor:PropertyActor){
@@ -387,27 +428,10 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     },
     verifyCompletion(actor:PropertyActor,id:string,sourceDigest:string,evidenceDigest:string){
       return managed(actor,async db=>{
-        const follow=await row(db,actor.tenantId,id,true);
-        if(!follow)throw missing();
-        const known=await boardCompletionRows(db,actor.tenantId,[id]);
-        const {stored,proof}=boardCompletionState(actor.tenantId,follow,known);
-        if(!stored)throw missing();
-        if(!proof)throw conflict();
-        if(proof.reviewerId!==actor.userId)throw missing();
-        if(follow.source_digest!==sourceDigest||proof.evidenceDigest!==evidenceDigest||
-          !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
-          !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw conflict();
+        const pin={followId:id,sourceDigest,evidenceDigest},proof=await inspectReview(db,actor,pin);
         if(proof.status==='internally-reviewed')return {created:false,receipt:privateReceipt(proof)};
         if(proof.status!=='submitted')throw conflict();
-        const saved=await db.query<{reviewed_at:string}>(`
-          UPDATE module_workflow_items SET status='internally-reviewed',data=data||jsonb_build_object('reviewedAt',now()),
-            updated_at=now(),version=version+1
-          WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL
-            AND status='submitted' AND data->>'evidenceDigest'=$4
-          RETURNING data->>'reviewedAt' AS reviewed_at
-        `,[boardCompletionKey(actor.tenantId,id),actor.tenantId,boardCompletionKind,evidenceDigest]);
-        if(!saved.rows[0])throw conflict();
-        return {created:true,receipt:privateReceipt({status:'internally-reviewed',evidenceDigest,reviewedAt:saved.rows[0].reviewed_at})};
+        return {created:true,receipt:await writeReview(db,actor,pin)};
       });
     },
     acknowledge(actor:PropertyActor,id:string,sourceDigest:string,notes:string){
