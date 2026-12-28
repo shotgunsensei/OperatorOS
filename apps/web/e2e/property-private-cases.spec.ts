@@ -534,3 +534,25 @@ test('390px assigned reviewer begins two exact reviews without closing either an
  expect(writes).toBe(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px assigned reviewer records distinct resident repair progress without closing or exposing internal notes',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[1,2].map(n=>({id:randomUUID(),version:3,status:'under_review',update:'Existing resident update '+n}));let writes=0;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true}};
+  if(path==='/mine')return {status:200,body:{units:[],reports:[]}};
+  if(path==='/assigned')return {status:200,body:{assigned:rows}};
+  const row=rows.find(r=>path==='/'+r.id+'/review');if(row)return {status:200,body:{...row,description:'Actual repair '+row.id,internalNote:'Private staff note not for resident progress'}};
+  if(path==='/review-progress'&&method==='PUT'){writes++;expect(body).toEqual({confirmed:true,entries:[{id:rows[0].id,expectedVersion:3,stage:'parts_pending'},{id:rows[1].id,expectedVersion:3,stage:'verification_pending'}]});rows[0].update='The reviewer is checking materials or parts needed for the repair.';rows[1].update='The repair is awaiting follow-up verification.';rows.forEach(r=>r.version++);return {status:0,abort:true};}
+  return {status:404};
+ });
+ await openFixture(page);await page.getByRole('button',{name:'Assigned reviews'}).click();await page.getByText('Update resident repair progress',{exact:true}).click();
+ for(const row of rows)await page.getByLabel(new RegExp('Load report '+row.id)).check();
+ await page.getByRole('button',{name:'Load exact repair report context'}).click();await expect(page.getByText('Actual repair '+rows[0].id)).toBeVisible();
+ await expect(page.getByText('Private staff note not for resident progress')).toHaveCount(0);
+ await page.getByLabel('Progress stage for '+rows[0].id).selectOption('parts_pending');await page.getByLabel('Progress stage for '+rows[1].id).selectOption('verification_pending');
+ await expect(page.getByRole('button',{name:'Record selected resident progress stages'})).toBeDisabled();await page.getByLabel('I reviewed each report and selected its actual current progress.').check();await page.getByRole('button',{name:'Record selected resident progress stages'}).click();
+ await page.getByRole('button',{name:'Check current exact repair progress without writing'}).click();
+ await expect(page.getByText('Exact resident-visible progress is currently recorded; no write was repeated.')).toBeVisible();expect(writes).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

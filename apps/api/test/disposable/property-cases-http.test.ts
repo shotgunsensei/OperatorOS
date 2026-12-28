@@ -354,7 +354,20 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     const startAudit=await databasePool.query<{n:number}>(`SELECT count(*)::int n FROM hoa_case_audit WHERE tenant_id=$1
       AND actor_id=$2 AND case_id=ANY($3::uuid[]) AND event='review_updated' AND case_version=3`,[tenant,backupReviewer.id,batchIds]);
     assert.equal(startAudit.rows[0].n,2);
-    assert.equal((await call('PUT','/'+batchIds[0]+'/reviewer',manager,{expectedVersion:3,reviewerId:null})).statusCode,200);
+    assert.equal((await call('PATCH','/'+batchIds[0]+'/review',backupReviewer,{expectedVersion:3,status:'under_review',residentUpdate:'Prior public repair update',internalNote:'Retained sensitive staff note'})).statusCode,200);
+    const progress={confirmed:true,entries:[{id:batchIds[0],expectedVersion:4,stage:'visit_planning'},{id:batchIds[1],expectedVersion:3,stage:'verification_pending'}]};
+    assert.equal((await call('PUT','/review-progress',reviewer,progress)).statusCode,404);
+    assert.equal((await call('PUT','/review-progress',resident,progress)).statusCode,404);
+    assert.equal((await call('PUT','/review-progress',backupReviewer,{...progress,entries:[progress.entries[0],{...progress.entries[1],expectedVersion:1}]})).statusCode,409);
+    assert.equal((await call('GET','/'+batchIds[0],resident)).json().update,'Prior public repair update');
+    const savedProgress=await call('PUT','/review-progress',backupReviewer,progress);
+    assert.equal(savedProgress.statusCode,200,savedProgress.body);
+    assert.deepEqual((await call('GET','/'+batchIds[0],resident)).json(),{id:batchIds[0],version:5,status:'under_review',update:'The reviewer is working on a suitable visit window.'});
+    assert.deepEqual((await call('GET','/'+batchIds[1],resident)).json(),{id:batchIds[1],version:4,status:'under_review',update:'The repair is awaiting follow-up verification.'});
+    assert.equal((await call('GET','/'+batchIds[0]+'/review',backupReviewer)).json().internalNote,'Retained sensitive staff note');
+    assert.ok(!savedProgress.body.includes('Retained sensitive staff note'));
+    assert.equal((await call('PUT','/review-progress',backupReviewer,progress)).statusCode,409);
+    assert.equal((await call('PUT','/'+batchIds[0]+'/reviewer',manager,{expectedVersion:5,reviewerId:null})).statusCode,200);
     assert.equal((await call('PUT',startPath,backupReviewer,startBatch)).statusCode,404);
     assert.equal((await call('PUT',batchPath,manager,batch)).statusCode,409);
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
