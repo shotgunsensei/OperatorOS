@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { permitWarrantyPrivateProofObjectType } from './private-proof-attachment.js';
+import { permitWarrantyPrivateProofObjectType,consignmentPrivateIntakePhotoObjectType } from './private-proof-attachment.js';
 import { db } from '../db.js';
 import { getSharedProviderStatuses } from './shared-provider-adapters.js';
 import { getSharedSecretVaultReadiness, storeEncryptedSecretReference } from './shared-secret-vault.js';
@@ -27,6 +27,7 @@ export async function requestAttachmentRescan(input: {
       WHERE id = ${input.attachmentId} AND tenant_id = ${input.tenantId}
         AND module_id = ${input.moduleId} AND deleted_at IS NULL
         AND object_type <> ${permitWarrantyPrivateProofObjectType}
+        AND object_type <> ${consignmentPrivateIntakePhotoObjectType}
         AND scan_status IN ('unavailable', 'error')
       RETURNING id, version
     `);
@@ -221,7 +222,7 @@ export async function listSharedPlatformOperations(input: { tenantId: string; li
   const limit = Math.max(1, Math.min(100, input.limit ?? 50));
   const [jobs, attachments, webhooks, exports, tokens, usage] = await Promise.all([
     executor.execute(sql`SELECT id, module_id, handler_key, status, attempt_count, max_attempts, last_error_code, run_at, created_at FROM shared_jobs WHERE tenant_id = ${input.tenantId} ORDER BY created_at DESC LIMIT ${limit}`),
-    executor.execute(sql`SELECT id, module_id, original_name, detected_mime_type, size_bytes, scan_status, retention_until, created_at FROM shared_attachments WHERE tenant_id = ${input.tenantId} AND deleted_at IS NULL ORDER BY created_at DESC LIMIT ${limit}`),
+    executor.execute(sql`SELECT id, module_id, original_name, detected_mime_type, size_bytes, scan_status, retention_until, created_at FROM shared_attachments WHERE tenant_id = ${input.tenantId} AND deleted_at IS NULL AND object_type <> ${consignmentPrivateIntakePhotoObjectType} ORDER BY created_at DESC LIMIT ${limit}`),
     executor.execute(sql`SELECT delivery.id, delivery.module_id, endpoint.name AS endpoint_name, delivery.event_type, delivery.status, delivery.attempt_count, delivery.last_error_code, delivery.created_at FROM shared_webhook_deliveries delivery JOIN shared_webhook_endpoints endpoint ON endpoint.tenant_id = delivery.tenant_id AND endpoint.id = delivery.endpoint_id WHERE delivery.tenant_id = ${input.tenantId} ORDER BY delivery.created_at DESC LIMIT ${limit}`),
     executor.execute(sql`SELECT id, module_id, export_type, format, status, result_attachment_id, last_error_code, created_at, completed_at, expires_at FROM shared_exports WHERE tenant_id = ${input.tenantId} ORDER BY created_at DESC LIMIT ${limit}`),
     executor.execute(sql`SELECT token.id, token.service_identity_id, identity.name AS identity_name, token.name, token.token_prefix, token.scopes_json, token.expires_at, token.last_used_at, token.revoked_at, token.created_at FROM shared_api_tokens token JOIN shared_service_identities identity ON identity.tenant_id = token.tenant_id AND identity.id = token.service_identity_id WHERE token.tenant_id = ${input.tenantId} ORDER BY token.created_at DESC LIMIT ${limit}`),
@@ -444,6 +445,7 @@ export async function createAttachmentDownloadGrant(input: {
     WHERE attachment.tenant_id = ${input.tenantId} AND attachment.module_id = ${input.moduleId}
       AND attachment.id = ${input.attachmentId} AND attachment.deleted_at IS NULL
       AND attachment.object_type <> ${permitWarrantyPrivateProofObjectType}
+      AND attachment.object_type <> ${consignmentPrivateIntakePhotoObjectType}
       AND attachment.scan_status IN ('clean','unavailable')
     RETURNING id, expires_at, max_uses
   `);

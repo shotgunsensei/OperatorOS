@@ -1,3 +1,4 @@
+import {registerConsignmentPrivateIntakePhoto} from '../lib/industry/consignment-private-intake-photo.js';
 import {registerConsignmentReceivedCatalogCorrection} from '../lib/industry/consignment-received-catalog-correction.js';
 import {registerConsignmentPosSourceReplacement} from '../lib/industry/consignment-pos-source-replacement.js';
 import {registerPetRenewalScheduleReplacement} from './pet-renewal-schedule-replacement-routes.js';
@@ -381,6 +382,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerPosReconciliation(app,hasManagerAccess);
   registerPosSaleBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
+  registerConsignmentPrivateIntakePhoto(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentCheckoutRecovery(app);
