@@ -898,3 +898,42 @@ export async function finalizeCrewHandoff(s:Scope,appointmentId:string,c:z.infer
   return {receipt:receiptProjection(receipt,d,saved),replayed:false};
  });
 }
+
+// Field-worker daily actions on their own actual assignments across jobs.
+// Managers using this view also see only their own assigned work.
+export async function listPersonalCrewWork(s:Omit<Scope,'projectId'|'manager'>){
+ const root={...s,projectId:'',manager:false};
+ return db.transaction(async tx=>{
+  await lock(tx,root);
+  const rows=await tx.execute<{id:string;projectId:string;projectTitle:string;milestoneId:string;milestoneTitle:string;milestoneVersion:number;milestoneStatus:string}>(sql`
+   SELECT dispatch.id,project.id AS "projectId",project.title AS "projectTitle",milestone.id AS "milestoneId",milestone.title AS "milestoneTitle",
+    milestone.version AS "milestoneVersion",milestone.status AS "milestoneStatus"
+   FROM module_workflow_items dispatch
+   JOIN module_workflow_items project ON project.id::text=dispatch.data->>'projectId'
+   JOIN module_workflow_items milestone ON milestone.id::text=dispatch.data->>'milestoneId' AND milestone.data->>'projectId'=project.id::text
+   WHERE dispatch.tenant_id=${s.tenantId} AND dispatch.module_slug=${slug} AND dispatch.item_type=${type} AND dispatch.deleted_at IS NULL
+   AND dispatch.data->>'assigneeId'=${s.actorId} AND dispatch.status IN ('scheduled','acknowledged','field_blocked')
+   AND project.tenant_id=dispatch.tenant_id AND project.module_slug=dispatch.module_slug AND project.item_type='industry_v1:project' AND project.deleted_at IS NULL
+   AND milestone.tenant_id=dispatch.tenant_id AND milestone.module_slug=dispatch.module_slug AND milestone.item_type='industry_v1:crew_milestone' AND milestone.deleted_at IS NULL
+   ORDER BY CASE WHEN dispatch.status='field_blocked' THEN 0 WHEN dispatch.status='acknowledged' THEN 1 ELSE 2 END,dispatch.data->>'startsAt',dispatch.id LIMIT 201`);
+  const result=[];
+  const graphs=new Map<string,Awaited<ReturnType<typeof dependencyGraph>>>();
+  for(const target of rows.rows.slice(0,200)){
+   const scope={...root,projectId:target.projectId},row=await getAppointment(tx,scope,target.id);
+   let dependencyBlocked=false;
+   if(row.status==='scheduled'){
+    let graph=graphs.get(target.projectId);if(!graph){graph=await dependencyGraph(tx,scope);graphs.set(target.projectId,graph);}
+    dependencyBlocked=!(await configuredReadiness(tx,scope,target.milestoneId,graph)).ready;
+   }
+   // Invalid persisted time bounds are visible but not action-enabled from this aggregate.
+   const validWindow=actualInstant(row.data.startsAt)&&actualInstant(row.data.endsAt)&&Date.parse(row.data.endsAt)>Date.parse(row.data.startsAt);
+   const appointment=view(row,scope,dependencyBlocked),workOpen=['scheduled','in_progress'].includes(target.milestoneStatus);
+   result.push({...target,version:row.version,status:row.status,startsAt:validWindow?row.data.startsAt:null,endsAt:validWindow?row.data.endsAt:null,
+    assignmentNote:String(row.data.assignmentNote??''),workArea:String(row.data.workArea??''),crew:String(row.data.crew??''),
+    canAcknowledge:validWindow&&workOpen&&appointment.canAcknowledge,dependencyBlocked,
+    canReportBlocker:validWindow&&workOpen&&appointment.canReportBlocker,canOpenHandoff:validWindow&&row.status==='acknowledged'&&target.milestoneStatus==='in_progress',
+    fieldBlockCode:row.status==='field_blocked'?String(row.data.fieldBlockCode??''):null,fieldBlockReason:row.status==='field_blocked'?String(row.data.fieldBlockReason??''):null});
+  }
+  return {assignments:result,truncated:rows.rows.length>200};
+ });
+}
