@@ -305,6 +305,7 @@ try {
       'e2e/pet-visit-contact-visibility.spec.ts',
       'e2e/pet-owner-homework-v134.spec.ts',
       'e2e/pet-eligibility-exact-window.spec.ts',
+      'e2e/pet-dispatch-reconciliation.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
       'e2e/food-register-availability-find.spec.ts',
       'e2e/food-pilot-landing.spec.ts',
