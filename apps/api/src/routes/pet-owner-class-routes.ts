@@ -13,6 +13,7 @@ import {enforcePetGroupClass} from '../lib/industry/pet-group-class.js';
 const slug='pet-service-manager';
 const grantKind='industry_v1:private_owner_class_grant',requestKind='industry_v1:private_owner_class_request',receiptKind='industry_v1:private_owner_class_receipt';
 const attendanceKind='industry_v1:private_owner_class_attendance_release';
+const offerKind='industry_v1:private_owner_class_offer_release',offerReceiptKind='industry_v1:private_owner_class_offer_receipt';
 const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646),digest=z.string().regex(/^[a-f0-9]{64}$/);
 const wireVersion=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version);
 const iso=z.string().refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s);
@@ -22,11 +23,16 @@ const manage=z.discriminatedUnion('action',[
  pair.extend({action:z.literal('grant'),membershipId:id,accessId:id,sourceDigest:digest,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('revoke'),grantId:id,recipientId:id,classId:id,expectedVersion:version,confirmed:z.literal(true)}).strict(),
  z.object({action:z.literal('review'),grantId:id,requestId:id,requestDigest:digest,decision:z.enum(['seat','waitlist']),confirmed:z.literal(true)}).strict(),
+ z.object({action:z.literal('release_offer'),grantId:id,offerDigest:digest,confirmed:z.literal(true)}).strict(),
 ]);
 const owner=z.object({grantId:id,confirmed:z.literal(true)}).strict();
 const grantSchema=pair.extend({membershipId:id,accessId:id,sourceDigest:digest,issuedAt:iso,expiresAt:iso}).strict();
 const requestSchema=z.object({grantId:id,recipientId:id,membershipId:id,sourceDigest:digest,requestDigest:digest,recordedAt:iso}).strict();
 const receiptSchema=z.object({grantId:id,requestId:id,requestDigest:digest,decision:z.enum(['seat','waitlist']),nativeId:id,recordedAt:iso}).strict();
+const nativeOffer=z.object({classId:id,petId:id,queuePosition:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),offerExpiresAt:iso,enrollmentId:id.optional()}).strict();
+const offerGrant=z.object({grantId:id,requestId:id,recipientId:id,nativeId:id,nativeVersion:version,nativeExpiresAt:iso,offerDigest:digest,issuedAt:iso,expiresAt:iso}).strict();
+const offerResult=z.object({offerId:id,offerDigest:digest,decision:z.enum(['accept','decline']),nativeVersion:version,enrollmentId:id.nullable(),recordedAt:iso}).strict();
+const ownerOffer=z.object({grantId:id,offerId:id,offerDigest:digest,decision:z.enum(['accept','decline']),confirmed:z.literal(true)}).strict();
 const previewSchema=z.object({petName:z.string().trim().min(1).max(160),className:z.string().trim().min(1).max(100),
  date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),time:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),timeZone:z.string().min(1).max(100),
  duration:z.number().int().min(5).max(480),startsAtUtc:iso}).strict();
@@ -173,6 +179,57 @@ async function requestView(tx:Tx,tenant:string,row:Item,g:Grant,manager=false){
  const receipt=result?{id:result.id,decision:result.decision,currentStage:result.currentStage,recordedAt:result.recordedAt,...(manager?{nativeId:result.nativeId}:{})}:null;
  return {id:req.r.id,digest:req.d.requestDigest,recordedAt:req.d.recordedAt,state:receipt?'reviewed':'pending',receipt};
 }
+// A reviewed waitlist request is not permission to claim a seat. Staff must
+// separately release the exact native offer to the same authenticated viewer.
+async function offerContext(tx:Tx,tenant:string,row:Item,g:Grant){
+ const req=await requestFor(tx,tenant,row,g);
+ if(!req)return null;
+ const reviewed=await receiptFor(tx,tenant,row,g,req);
+ if(!reviewed||reviewed.decision!=='waitlist')return null;
+ const [native]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_waitlist'),eq(items.id,reviewed.nativeId))).limit(1);
+ if(!native||native.data.classId!==g.classId||native.data.petId!==g.petId)throw changed();
+ const releases=await tx.select().from(items).where(and(scope(tenant,offerKind),sql`${items.data}->>'grantId'=${row.id}`)).limit(2);
+ if(releases.length>1)throw changed();
+ const release=releases[0],d=release?offerGrant.safeParse(release.data):null;
+ if(release&&(!d?.success||release.status!=='active'||release.version!==1||release.createdByUserId===g.recipientId||
+  d.data.grantId!==row.id||d.data.requestId!==req.r.id||d.data.recipientId!==g.recipientId||d.data.nativeId!==native.id||
+  d.data.issuedAt<g.issuedAt||d.data.expiresAt>g.expiresAt||d.data.expiresAt>d.data.nativeExpiresAt||d.data.issuedAt>=d.data.expiresAt||
+  d.data.offerDigest!==hash([row.id,req.r.id,req.d.requestDigest,g.sourceDigest,g.recipientId,g.membershipId,g.accessId,native.id,d.data.nativeVersion,d.data.nativeExpiresAt,d.data.expiresAt])))throw changed();
+ return {req,native,release,d:d?.success?d.data:null};
+}
+async function offerRead(tx:Tx,tenant:string,row:Item,g:Grant,manager:boolean){
+ const ctx=await offerContext(tx,tenant,row,g);if(!ctx)return null;
+ const {req,native,release,d}=ctx,arrival=await now(tx);
+ const parsed=nativeOffer.safeParse(native.data);
+ if(release&&d){
+  const results=await tx.select().from(items).where(and(scope(tenant,offerReceiptKind),sql`${items.data}->>'offerId'=${release.id}`)).limit(2);
+  if(results.length){
+   const [receipt]=results,r=offerResult.safeParse(receipt.data);
+   if(results.length!==1||receipt.status!=='recorded'||receipt.version!==1||receipt.createdByUserId!==g.recipientId||!r.success||
+    r.data.offerId!==release.id||r.data.offerDigest!==d.offerDigest||r.data.nativeVersion!==d.nativeVersion+1||
+    r.data.recordedAt<d.issuedAt||r.data.recordedAt>=d.expiresAt||native.version!==r.data.nativeVersion||!parsed.success||
+    parsed.data.offerExpiresAt!==d.nativeExpiresAt||native.status!==(r.data.decision==='accept'?'accepted':'withdrawn')||
+    (r.data.decision==='accept'?(!r.data.enrollmentId||parsed.data.enrollmentId!==r.data.enrollmentId):r.data.enrollmentId!==null||parsed.data.enrollmentId!==undefined))throw changed();
+   let enrollmentStage=null;
+   if(r.data.enrollmentId){
+    const [seat]=await tx.select().from(items).where(and(scope(tenant,'industry_v1:class_enrollment'),eq(items.id,r.data.enrollmentId))).limit(1);
+    if(!seat||seat.createdByUserId!==g.recipientId||seat.data.petId!==g.petId||seat.data.classId!==g.classId||
+     !['reserved','attended','no_show','cancelled'].includes(seat.status))throw changed();
+    enrollmentStage=seat.status;
+   }
+   return {state:r.data.decision==='accept'?'accepted' as const:'declined' as const,offerId:release.id,offerDigest:d.offerDigest,
+    expiresAt:d.expiresAt,receiptId:receipt.id,recordedAt:r.data.recordedAt,enrollmentStage};
+  }
+  if(!parsed.success||native.status!=='offered'||native.version!==d.nativeVersion||parsed.data.offerExpiresAt!==d.nativeExpiresAt||
+   parsed.data.enrollmentId!==undefined||arrival>=Date.parse(d.expiresAt))return {state:'unavailable' as const,offerId:release.id,offerDigest:d.offerDigest,expiresAt:d.expiresAt};
+  return {state:'released' as const,offerId:release.id,offerDigest:d.offerDigest,expiresAt:d.expiresAt};
+ }
+ if(!manager||native.status!=='offered'||!parsed.success||parsed.data.enrollmentId!==undefined)return null;
+ const expiresAt=new Date(Math.min(Date.parse(g.expiresAt),Date.parse(parsed.data.offerExpiresAt))).toISOString();
+ if(arrival>=Date.parse(expiresAt))return null;
+ const offerDigest=hash([row.id,req.r.id,req.d.requestDigest,g.sourceDigest,g.recipientId,g.membershipId,g.accessId,native.id,native.version,parsed.data.offerExpiresAt,expiresAt]);
+ return {state:'available' as const,offerId:null,offerDigest,expiresAt};
+}
 async function audit(tx:Tx,tenantId:string,userId:string,action:string,entityType:string,entityId:string){
  await tx.insert(activityFeed).values({tenantId,userId,action,entityType,entityId,metadata:{moduleSlug:slug}});
 }
@@ -193,6 +250,7 @@ function failure(reply:FastifyReply,request:FastifyRequest,error:unknown){
 export function registerPetOwnerClass(app:FastifyInstance,path:string,managerGuards:preHandlerHookHandler[],canManage:(request:unknown)=>boolean,
  lock:(tx:Tx,tenant:string)=>Promise<void>,createNative:(tx:Tx,tenant:string,actor:string,kind:'class_enrollment'|'class_waitlist',data:{petId:string;classId:string})=>Promise<Item>){
  const enabled=process.env.OPERATOROS_PET_OWNER_CLASS_ENABLED==='1'&&id.safeParse(process.env.OPERATOROS_PET_OWNER_CLASS_PILOT_TENANT_ID).success;
+ const offerEnabled=enabled&&process.env.OPERATOROS_PET_OWNER_OFFER_ENABLED==='1';
  const noCache=async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
  const manager={onRequest:noCache,preHandler:managerGuards,bodyLimit:4096},viewer={onRequest:noCache,preHandler:[authenticate],bodyLimit:1024};
  function managerActor(request:FastifyRequest){if(!canManage(request))throw missing();return signed(request,true);}
@@ -263,7 +321,7 @@ export function registerPetOwnerClass(app:FastifyInstance,path:string,managerGua
    const info=prior?{id:prior.row.id,version:prior.row.version,expiresAt:prior.g.expiresAt,classId:prior.g.classId,recipientId:prior.g.recipientId}:null;
    try{const who=await exactRecipient(tx,a.tenantId,p.recipientId),source=await readSource(tx,a.tenantId,p);
     if(prior){const {g}=await currentGrant(tx,a.tenantId,prior.row,who);if(!same(g,p))throw changed();
-     return {...p,tenantId:a.tenantId,state:'granted',grant:info,recipient:who,preview:source.preview,sourceDigest:source.sourceDigest,request:await requestView(tx,a.tenantId,prior.row,g,true)};}
+     return {...p,tenantId:a.tenantId,state:'granted',grant:info,recipient:who,preview:source.preview,sourceDigest:source.sourceDigest,request:await requestView(tx,a.tenantId,prior.row,g,true),...(offerEnabled?{offer:await offerRead(tx,a.tenantId,prior.row,g,true)}:{})};}
     await checkEligibility(tx,a.tenantId,a.userId,p);return {...p,tenantId:a.tenantId,state:'available',grant:null,recipient:who,preview:source.preview,sourceDigest:source.sourceDigest,request:null};
    }catch(e){if(prior&&e instanceof Refusal)return {...p,tenantId:a.tenantId,state:'stale',grant:info};throw e;}
   });}catch(e){return failure(reply,request,e);}
@@ -299,7 +357,23 @@ export function registerPetOwnerClass(app:FastifyInstance,path:string,managerGua
     await tx.update(items).set({status:'revoked',version:row.version+1,updatedAt:new Date()}).where(eq(items.id,row.id));
     await audit(tx,a.tenantId,a.userId,'pet_owner_class_revoked',grantKind,row.id);return {grantId:row.id,state:'revoked'};
    }
-   const {g}=await currentGrant(tx,a.tenantId,row),req=await requestFor(tx,a.tenantId,row,g);
+   const {g}=await currentGrant(tx,a.tenantId,row);
+   if(p.action==='release_offer'){
+    if(!offerEnabled)throw missing();
+    const ctx=await offerContext(tx,a.tenantId,row,g),offer=await offerRead(tx,a.tenantId,row,g,true);
+    if(!ctx||!offer||offer.offerDigest!==p.offerDigest)throw changed();
+    if(offer.state==='released'&&ctx.release?.createdByUserId===a.userId)return {grantId:row.id,offer};
+    if(offer.state!=='available'||ctx.release)throw changed();
+    const native=nativeOffer.parse(ctx.native.data),ms=await now(tx);
+    if(ms>=Date.parse(offer.expiresAt))throw changed();
+    const data=offerGrant.parse({grantId:row.id,requestId:ctx.req.r.id,recipientId:g.recipientId,nativeId:ctx.native.id,nativeVersion:ctx.native.version,
+     nativeExpiresAt:native.offerExpiresAt,offerDigest:offer.offerDigest,issuedAt:new Date(ms).toISOString(),expiresAt:offer.expiresAt});
+    const [release]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:offerKind,status:'active',
+     title:'Private exact waitlist offer release',data,createdByUserId:a.userId}).returning({id:items.id});
+    await audit(tx,a.tenantId,a.userId,'pet_owner_class_offer_released',offerKind,release.id);
+    return {grantId:row.id,offer:await offerRead(tx,a.tenantId,row,g,true)};
+   }
+   const req=await requestFor(tx,a.tenantId,row,g);
    if(!req||req.r.id!==p.requestId||req.d.requestDigest!==p.requestDigest)throw changed();
    const prior=await receiptFor(tx,a.tenantId,row,g,req);
    if(prior){if(prior.actorId!==a.userId||prior.decision!==p.decision)throw changed();return {grantId:row.id,request:await requestView(tx,a.tenantId,row,g,true)};}
@@ -318,14 +392,42 @@ export function registerPetOwnerClass(app:FastifyInstance,path:string,managerGua
     if(rows.length>200)throw changed();const grants=[];
     for(const row of rows)try{const {g,preview}=await currentGrant(tx,a.tenantId,row,who),view=await requestView(tx,a.tenantId,row,g);
      if(!view||view.state==='pending')await checkEligibility(tx,a.tenantId,a.userId,g);
-     grants.push({grantId:row.id,expiresAt:g.expiresAt,preview,request:view});}catch(e){if(!(e instanceof Refusal))throw e;}
+     grants.push({grantId:row.id,expiresAt:g.expiresAt,preview,request:view,...(offerEnabled?{offer:await offerRead(tx,a.tenantId,row,g,false)}:{})});}catch(e){if(!(e instanceof Refusal))throw e;}
     if(q.entry){
      const active=grants.length+(await attendanceReports(tx,a.tenantId,who)).length;if(active>200)throw changed();
-     return {tenantId:a.tenantId,recipientId:a.userId,active,attention:grants.filter(g=>!g.request).length,pending:grants.filter(g=>g.request?.state==='pending').length};
+     return {tenantId:a.tenantId,recipientId:a.userId,active,attention:grants.filter(g=>!g.request||g.offer?.state==='released').length,pending:grants.filter(g=>g.request?.state==='pending').length};
     }
     return {tenantId:a.tenantId,recipientId:a.userId,grants};
    });
   }catch(e){return failure(reply,request,e);}
+ });
+ if(offerEnabled)app.post(path+'/offer',viewer,async(request,reply)=>{
+  try{const a=await viewerActor(request),p=ownerOffer.parse(request.body);return await db.transaction(async tx=>{
+   await lock(tx,a.tenantId);const who=await exactRecipient(tx,a.tenantId,a.userId);
+   const [row]=await tx.select().from(items).where(and(scope(a.tenantId,grantKind),eq(items.id,p.grantId),eq(items.status,'active'),sql`${items.data}->>'recipientId'=${a.userId}`)).limit(1);
+   if(!row)throw missing();
+   const {g}=await currentGrant(tx,a.tenantId,row,who),ctx=await offerContext(tx,a.tenantId,row,g),offer=await offerRead(tx,a.tenantId,row,g,false);
+   if(!ctx?.release||!ctx.d||!offer||offer.offerId!==p.offerId||offer.offerDigest!==p.offerDigest)throw missing();
+   const decided=p.decision==='accept'?'accepted':'declined';
+   if(offer.state==='accepted'||offer.state==='declined'){if(offer.state!==decided)throw changed();return {grantId:row.id,offer};}
+   if(offer.state!=='released'||await now(tx)>=Date.parse(offer.expiresAt))throw changed();
+   // Native transition + seat allocation use the same lock/transaction as the
+   // ordinary manager path. Viewer authority is only this separately released row.
+   const native=ctx.native,d=nativeOffer.parse(native.data),status=p.decision==='accept'?'accepted':'withdrawn';
+   const next={status,data:{...d} as Record<string,string|number|boolean|null>};
+   await enforcePetGroupClass({tx,tenantId:a.tenantId,kind:'class_waitlist',next,current:native,actorId:a.userId,badState,notFound:missing});
+   const saved=nativeOffer.parse(next.data),ms=await now(tx);
+   if(ms>=Date.parse(offer.expiresAt))throw changed();
+   const [updated]=await tx.update(items).set({status,data:saved,version:native.version+1,updatedAt:new Date(ms)})
+    .where(and(scope(a.tenantId,'industry_v1:class_waitlist'),eq(items.id,native.id),eq(items.version,native.version),eq(items.status,'offered'))).returning();
+   if(!updated)throw changed();
+   const data=offerResult.parse({offerId:ctx.release.id,offerDigest:p.offerDigest,decision:p.decision,nativeVersion:updated.version,
+    enrollmentId:saved.enrollmentId??null,recordedAt:new Date(ms).toISOString()});
+   const [receipt]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:offerReceiptKind,status:'recorded',
+    title:'Private waitlist offer response receipt',data,createdByUserId:a.userId}).returning({id:items.id});
+   await audit(tx,a.tenantId,a.userId,'pet_owner_class_offer_'+p.decision,offerReceiptKind,receipt.id);
+   return {grantId:row.id,offer:await offerRead(tx,a.tenantId,row,g,false)};
+  });}catch(e){return failure(reply,request,e);}
  });
  app.post(path,viewer,async(request,reply)=>{
   try{const a=await viewerActor(request),p=owner.parse(request.body);return await db.transaction(async tx=>{

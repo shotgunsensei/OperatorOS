@@ -17,9 +17,10 @@ type Pair={householdId:string;householdVersion:number;petId:string;petVersion:nu
 type Preview={petName:string;className:string;date:string;time:string;timeZone:string;duration:number;startsAtUtc:string};
 type Receipt={id:string;decision:'seat'|'waitlist';currentStage:string;recordedAt:string;nativeId?:string};
 type RequestView={id:string;digest:string;recordedAt:string;state:'pending'|'reviewed';receipt:Receipt|null};
-type Grant={grantId:string;expiresAt:string;preview:Preview;request:RequestView|null};
+type Offer={state:'available'|'released'|'unavailable';offerId:string|null;offerDigest:string;expiresAt:string}|{state:'accepted'|'declined';offerId:string;offerDigest:string;expiresAt:string;receiptId:string;recordedAt:string;enrollmentStage:string|null};
+type Grant={grantId:string;expiresAt:string;preview:Preview;request:RequestView|null;offer?:Offer|null};
 type ManagerView=Pair&{tenantId:string;state:'available'|'granted'|'stale';grant:{id:string;version:number;expiresAt:string;classId:string;recipientId:string}|null;
- recipient?:{userId:string;membershipId:string;accessId:string;name:string;email:string};preview?:Preview;sourceDigest?:string;request?:RequestView|null};
+ recipient?:{userId:string;membershipId:string;accessId:string;name:string;email:string};preview?:Preview;sourceDigest?:string;request?:RequestView|null;offer?:Offer|null};
 const panel={...cardStyle,padding:14,display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'} as const;
 const label={display:'grid',gap:4,minWidth:0} as const;
 const field={width:'100%',minHeight:44,boxSizing:'border-box',padding:8} as const;
@@ -37,8 +38,19 @@ function isRequest(v:unknown,manager=false):v is RequestView|null{
  (rec.decision==='waitlist'&&['queued','offered','accepted','withdrawn','expired','deferred'].includes(rec.currentStage)))&&
  (manager?uuid(rec.nativeId)&&Object.keys(rec).length===5:Object.keys(rec).length===4);
 }
+function isOffer(v:unknown,manager=false):v is Offer|null|undefined{
+ if(v===undefined||v===null)return true;
+ const o=v as Offer;
+ if(!o||typeof o!=='object'||!hex(o.offerDigest)||!iso(o.expiresAt))return false;
+ if(o.state==='available')return manager&&o.offerId===null&&Object.keys(o).length===4;
+ if(!uuid(o.offerId))return false;
+ if(o.state==='released'||o.state==='unavailable')return Object.keys(o).length===4;
+ if(o.state!=='accepted'&&o.state!=='declined')return false;
+ return Object.keys(o).length===7&&uuid(o.receiptId)&&iso(o.recordedAt)&&
+  (o.state==='accepted'?['reserved','attended','no_show','cancelled'].includes(o.enrollmentStage??''):o.enrollmentStage===null);
+}
 function validGrant(v:unknown):v is Grant{
- const g=v as Grant|null;return !!g&&Object.keys(g).length===4&&uuid(g.grantId)&&iso(g.expiresAt)&&isPreview(g.preview)&&isRequest(g.request);
+ const g=v as Grant|null;return !!g&&Object.keys(g).length===(Object.hasOwn(g,'offer')?5:4)&&uuid(g.grantId)&&iso(g.expiresAt)&&isPreview(g.preview)&&isRequest(g.request)&&isOffer(g.offer)&&(!g.offer||g.request?.receipt?.decision==='waitlist');
 }
 function managerView(v:unknown,p:Pair,tenantId:string):ManagerView{
  const r=v as ManagerView|null;
@@ -46,7 +58,7 @@ function managerView(v:unknown,p:Pair,tenantId:string):ManagerView{
  const g=r.grant,valid=!!g&&uuid(g.id)&&g.version===1&&iso(g.expiresAt)&&g.classId===p.classId&&g.recipientId===p.recipientId;
  if(r.state==='stale'){if(!valid)throw Error();return r;}
  if((r.state==='available'?g!==null:!valid)||r.recipient?.userId!==p.recipientId||!uuid(r.recipient.membershipId)||!uuid(r.recipient.accessId)||
-  typeof r.recipient.name!=='string'||typeof r.recipient.email!=='string'||!hex(r.sourceDigest)||!isPreview(r.preview)||!isRequest(r.request,true))throw Error();
+  typeof r.recipient.name!=='string'||typeof r.recipient.email!=='string'||!hex(r.sourceDigest)||!isPreview(r.preview)||!isRequest(r.request,true)||!isOffer(r.offer,true)||r.offer&&r.request?.receipt?.decision!=='waitlist')throw Error();
  return r;
 }
 async function api(tenantId:string,path:string,signal:AbortSignal,body?:object){
@@ -85,10 +97,10 @@ function useScopedProof<T>(tenantId:string,sourceScope:string){
 function Details({preview}:{preview:Preview}){
  return <p><strong>{preview.petName}</strong> · {preview.className}<br/>{preview.date} at {preview.time} ({preview.timeZone}) · {preview.duration} minutes</p>;
 }
-function RequestResult({request}:{request:RequestView}){
+function RequestResult({request,offer}:{request:RequestView;offer?:Offer|null}){
  const rec=request.receipt;
  return <div><p>{!rec?'Pending staff review. No seat, waitlist place, credit or payment is confirmed.':
-  rec.decision==='waitlist'?'Staff recorded a waitlist entry. Current stage: '+rec.currentStage+'. This is not confirmed enrollment.':
+  rec.decision==='waitlist'?'Staff recorded a waitlist entry. Current stage: '+rec.currentStage+(offer?.state==='accepted'?'. Exact household response below.':'. This is not confirmed enrollment.'):
   'Staff recorded a native class reservation. Current stage: '+rec.currentStage+'. No credit or payment confirmed.'}</p>
   <p>Request receipt: {request.id}</p>{rec&&<p>Review receipt: {rec.id}</p>}</div>;
 }
@@ -105,13 +117,14 @@ export function PetOwnerClassDesk({tenantId,session,records,ready,reload}:{tenan
   void api(tenantId,'/admin/availability',c.signal).then(v=>{const x=v as {tenantId:string;enabled:boolean};
    if(!c.signal.aborted&&current()&&getActiveTenantId()===tenantId&&x.tenantId===tenantId)setAvailable(x.enabled===true);}).catch(()=>{});
   return ()=>c.abort();},[tenantId,user,captureIdentity]);
- useEffect(()=>setChecked(false),[selection,view?.state,view?.request?.id,view?.request?.state]);
+ useEffect(()=>setChecked(false),[selection,view?.state,view?.request?.id,view?.request?.state,view?.offer?.offerDigest,view?.offer?.state]);
  if(!available)return null;
- function load(action?:'grant'|'revoke'|'seat'|'waitlist'){
+ function load(action?:'grant'|'revoke'|'seat'|'waitlist'|'release_offer'){
   if(!pair||!ready)return;if(action&&(!checked||!view))return;
   const q='?'+new URLSearchParams(Object.entries(pair).map(([k,v])=>[k,String(v)]));
   const command=action==='grant'&&view?.state==='available'?{action,...pair,membershipId:view.recipient!.membershipId,accessId:view.recipient!.accessId,sourceDigest:view.sourceDigest,confirmed:true}:
     action==='revoke'&&view?.grant?{action,grantId:view.grant.id,classId:view.grant.classId,recipientId:view.grant.recipientId,expectedVersion:view.grant.version,confirmed:true}:
+    action==='release_offer'&&view?.state==='granted'&&view.grant&&view.offer?.state==='available'?{action,grantId:view.grant.id,offerDigest:view.offer.offerDigest,confirmed:true}:
     (action==='seat'||action==='waitlist')&&view?.state==='granted'&&view.grant&&view.request?.state==='pending'?
       {action:'review',grantId:view.grant.id,requestId:view.request.id,requestDigest:view.request.digest,decision:action,confirmed:true}:null;
   if(action&&!command)return;setChecked(false);
@@ -127,6 +140,7 @@ export function PetOwnerClassDesk({tenantId,session,records,ready,reload}:{tenan
    }
    const result=managerView(await api(tenantId,'/admin'+q,signal),pair,tenantId);
    let message:string|undefined;
+   if(action==='release_offer')message=result.offer?.state==='released'&&result.offer.offerDigest===view?.offer?.offerDigest?'Exact seat offer released privately. No message or payment sent.':'Offer release could not be confirmed; reload.';
    if(action==='grant')message=result.state==='granted'?'Exact class request authorization is present. No enrollment recorded.':'Grant could not be confirmed.';
    if(action==='seat'||action==='waitlist'){
     const matches=result.request?.id===view?.request?.id&&result.request?.digest===view?.request?.digest&&result.request?.receipt?.decision===action;
@@ -148,10 +162,12 @@ export function PetOwnerClassDesk({tenantId,session,records,ready,reload}:{tenan
    {view.preview&&<Details preview={view.preview}/>}
    {view.recipient&&<p>Verified viewer: {view.recipient.name} ({view.recipient.email})</p>}
    {view.state==='stale'&&<p>Prior authorization is stale; revoke before releasing a new one.</p>}
-   {view.request&&<RequestResult request={view.request}/>}
+   {view.request&&<RequestResult request={view.request} offer={view.offer}/>}
+   {view.offer&&<OfferDetails offer={view.offer} manager/>}
    {view.request?.receipt&&<button style={button} onClick={reload}>Refresh native class roster</button>}
    {view.grant&&<p>Authorization expires: {view.grant.expiresAt}</p>}
    <label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> Confirm exact selected class, pet, viewer and action</label>
+   {view.offer?.state==='available'&&<button style={button} disabled={!checked||proof.busy} onClick={()=>load('release_offer')}>Release exact waitlist offer to this household</button>}
    {view.state==='available'&&<button style={button} disabled={!checked||proof.busy} onClick={()=>load('grant')}>Release private class request access</button>}
    {view.grant&&<button style={button} disabled={!checked||proof.busy} onClick={()=>load('revoke')}>Revoke class request access</button>}
    {view.state==='granted'&&view.request?.state==='pending'&&<>
@@ -266,26 +282,52 @@ function AttendanceReports({tenantId,activeRole,available}:{tenantId:string;acti
   </article>)}
  </section>;
 }
-function OwnerCard({grant,busy,submit}:{grant:Grant;busy:boolean;submit:()=>void}){
- const [confirmed,setConfirmed]=useState(false);
+function OfferDetails({offer,manager=false}:{offer:Offer;manager?:boolean}){
+ return <div aria-label="Exact waitlist seat offer" style={{display:'grid',gap:6}}>
+  {offer.state==='available'&&manager&&<p>One native seat offer is open. Review the exact household and release before the deadline.</p>}
+  {offer.state==='released'&&<p>Exact seat offer released. Acceptance requires the current offer, capacity and eligibility. No payment or credit confirmed.</p>}
+  {offer.state==='unavailable'&&<p>This offer is no longer available. Do not submit another response.</p>}
+  <p>Offer deadline (UTC): {offer.expiresAt}</p>
+  {(offer.state==='accepted'||offer.state==='declined')&&<>
+   <p>{offer.state==='accepted'?'Household accepted the seat. Native reservation stage: '+offer.enrollmentStage+'. No payment or credit confirmed.':'Household declined the offer. No seat reserved or payment confirmed.'}</p>
+   <p>Response receipt: {offer.receiptId}<br/>Recorded: {offer.recordedAt}</p>
+  </>}
+ </div>;
+}
+function OwnerCard({grant,busy,submit,respond}:{grant:Grant;busy:boolean;submit:()=>void;respond:(decision:'accept'|'decline')=>void}){
+ const [confirmed,setConfirmed]=useState(false),[offerConfirmed,setOfferConfirmed]=useState(false);
+ const offer=grant.offer;
+ useEffect(()=>setOfferConfirmed(false),[offer?.offerId,offer?.offerDigest,offer?.state]);
  return <article aria-label={'Class request for '+grant.preview.petName} style={panel}><Details preview={grant.preview}/>
-  <p>Authorization expires: {grant.expiresAt}</p>{grant.request?<RequestResult request={grant.request}/>:<>
+  <p>Authorization expires: {grant.expiresAt}</p>{grant.request?<RequestResult request={grant.request} offer={offer}/>:<>
    <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Request this class for the exact pet. I understand it is not booked.</label>
    <button style={button} disabled={!confirmed||busy} onClick={submit}>Submit exact class enrollment request</button>
+  </>}
+  {offer&&<OfferDetails offer={offer}/>}
+  {offer?.state==='released'&&<>
+   <label><input type="checkbox" checked={offerConfirmed} disabled={busy} onChange={e=>setOfferConfirmed(e.target.checked)}/> Confirm response to this exact offer for this pet and class</label>
+   <button style={button} disabled={!offerConfirmed||busy||Date.now()>=Date.parse(offer.expiresAt)} onClick={()=>respond('accept')}>Accept exact seat offer</button>
+   <button style={button} disabled={!offerConfirmed||busy||Date.now()>=Date.parse(offer.expiresAt)} onClick={()=>respond('decline')}>Decline exact seat offer</button>
   </>}</article>;
 }
 export default function PetOwnerClassPortal(){
  const {user,loading:authLoading}=useAuth(),{activeTenant,activeRole,loading,tenants,switchTenant}=useTenant(),tenantId=activeTenant?.id??'';
  const proof=useScopedProof<{tenantId:string;recipientId:string;grants:Grant[]}>(tenantId,String(activeRole));
  const shown=proof.shown&&activeRole==='viewer'&&proof.shown.recipientId===user?.id?proof.shown.grants.filter(g=>Date.parse(g.expiresAt)>Date.now()):null;
- function load(grantId?:string){
-  if(!tenantId||!user||activeRole!=='viewer'||grantId&&!shown?.some(g=>g.grantId===grantId&&!g.request))return;
+ function load(grantId?:string,decision?:'accept'|'decline'){
+  const grant=shown?.find(g=>g.grantId===grantId),offer=grant?.offer;
+  if(!tenantId||!user||activeRole!=='viewer'||grantId&&!grant||decision&&(!grantId||offer?.state!=='released'||Date.now()>=Date.parse(offer.expiresAt))||!decision&&grant?.request)return;
   void proof.run(async signal=>{
-   if(grantId)try{await api(tenantId,'',signal,{grantId,confirmed:true});}catch{/* read exact receipt; no retry */}
+   if(grantId)try{
+    if(decision&&offer?.state==='released')await api(tenantId,'/offer',signal,{grantId,offerId:offer.offerId,offerDigest:offer.offerDigest,decision,confirmed:true});
+    else await api(tenantId,'',signal,{grantId,confirmed:true});
+   }catch{/* read exact receipt; no retry */}
    const r=await api(tenantId,'',signal) as {tenantId:string;recipientId:string;grants:Grant[]};
    if(!r||r.tenantId!==tenantId||r.recipientId!==user.id||!Array.isArray(r.grants)||r.grants.length>200||!r.grants.every(validGrant)||
     new Set(r.grants.map(g=>g.grantId)).size!==r.grants.length)throw Error();
-   return {value:r,message:grantId?(r.grants.some(g=>g.grantId===grantId&&g.request)?'Exact request receipt recorded. No seat or payment confirmed.':'Submission could not be confirmed. Reopen the current authorization.'):undefined};
+   const result=r.grants.find(g=>g.grantId===grantId)?.offer;
+   const confirmedOffer=decision&&result?.offerId===offer?.offerId&&result?.offerDigest===offer?.offerDigest&&result?.state===(decision==='accept'?'accepted':'declined');
+   return {value:r,message:decision?(confirmedOffer?'Exact offer response receipt recorded. No credit or payment confirmed.':'Offer response could not be confirmed. Reopen current authorization before retrying.'):grantId?(r.grants.some(g=>g.grantId===grantId&&g.request)?'Exact request receipt recorded. No seat or payment confirmed.':'Submission could not be confirmed. Reopen the current authorization.'):undefined};
   });
  }
  return <main style={{maxWidth:'42rem',margin:'auto',padding:'clamp(12px,3vw,24px)',display:'grid',gap:16,minWidth:0}}>
@@ -296,7 +338,7 @@ export default function PetOwnerClassPortal(){
   {proof.message&&<p role="status">{proof.message}</p>}
   {!shown&&<p style={{color:semantic.textMuted}}>Load to check current access. This view clears after one minute, disconnect or organization change.</p>}
   {shown?.length===0&&<p>No current class authorizations are available for this account.</p>}
-  {shown?.map(grant=><OwnerCard key={grant.grantId+':'+grant.request?.id} grant={grant} busy={proof.busy} submit={()=>load(grant.grantId)}/>)}
+  {shown?.map(grant=><OwnerCard key={grant.grantId+':'+grant.request?.id} grant={grant} busy={proof.busy} submit={()=>load(grant.grantId)} respond={decision=>load(grant.grantId,decision)}/>)}
   <AttendanceReports tenantId={tenantId} activeRole={activeRole} available={!authLoading&&!loading&&!!user}/><PetHouseholdEntry exclude="class"/><Link href="/app">Return to OperatorOS</Link>
  </main>;
 }
