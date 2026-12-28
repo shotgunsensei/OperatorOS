@@ -120,8 +120,9 @@ export async function saveSubmissionDraft(s:Scope,c:{expectedVersion:number;requ
   });
 }
 export async function freezeSubmissionReadiness(s:Scope,c:ReadyInput){
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+  return db.transaction(async tx=>{await lock(tx,s);return freezeSubmissionLocked(tx,s,c);});
+}
+async function freezeSubmissionLocked(tx:Tx,s:Scope,c:ReadyInput){
     const p=await permit(tx,s);
     const [prior]=await tx.select().from(items).where(and(scoped(s,readyType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
     if(prior){
@@ -149,7 +150,6 @@ export async function freezeSubmissionReadiness(s:Scope,c:ReadyInput){
         serial,previousDigest:record.previousDigest,permitVersion:p.version,draftVersion:current.draftVersion,digest,manifest:raw}}).returning();
     await audit(tx,s,saved,'ready');
     return {packet:packet(saved),replayed:false};
-  });
 }
 export async function logActualSubmission(s:Scope,id:string,c:ReceiptInput){
   return db.transaction(async tx=>{
@@ -459,3 +459,74 @@ export async function applyTemplateBatch(s:Scope,input:TemplateBatch,requestId:s
 export async function readTemplateBatch(s:Scope,requestId:string){return db.transaction(async tx=>{
  await permit(tx,s);const [row]=await tx.select().from(items).where(and(bulkScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!row)throw missing();return {receipt:bulkReceipt(row,s)};
 });}
+
+// Freeze a manager-reviewed batch only when every permit already possesses its
+// own current verified source-review receipt. No actual filing is recorded.
+const readyBatchType='construction_submission_readiness_batch_v1';
+type ReadySelection=BatchSelection&{reviewToken:string;sourceReviewId:string;sourceDigest:string};
+type ReadyBatch=TemplateBasis&{permits:ReadySelection[]};
+const readyBatchScope=(s:Scope)=>and(base(s),eq(items.itemType,readyBatchType));
+async function readyFacts(tx:Tx,s:Scope,template:Awaited<ReturnType<typeof exactTemplate>>,target:BatchSelection){
+ const scope={...s,projectId:target.projectId,permitId:target.permitId};
+ const p=await permit(tx,scope),{draft,last}=await latest(tx,scope);
+ if(!draft||draft.data.templateDigest!==template.digest||normalized(String(p.data.authority))!==normalized(template.authority)||!['pending','denied'].includes(p.status)||p.version!==target.permitVersion||draft.version!==target.draftVersion)return null;
+ const current=review(scope,p,draft,last);
+ if(!current.readyForReview||current.alreadyReady||!current.reviewToken)return null;
+ const checked=await currentSourceReview(tx,scope,p,draft,last);
+ if(!checked)return null;
+ return {...target,title:p.title,authority:current.authority,reviewToken:current.reviewToken,sourceReviewId:checked.id,sourceDigest:checked.digest,sourceReviewedAt:checked.recordedAt,requirements:current.requirements,previousDigest:last?.data.digest??null};
+}
+export async function listReadyTemplateCandidates(s:Scope,c:TemplateBasis){return db.transaction(async tx=>{
+ await lock(tx,s);const template=await exactTemplate(tx,s,c);
+ const result=await tx.execute<{projectId:string;projectTitle:string;permitId:string;permitVersion:number;draftVersion:number}>(sql`
+ SELECT project.id AS "projectId",project.title AS "projectTitle",permit.id AS "permitId",permit.version AS "permitVersion",draft.version AS "draftVersion"
+ FROM module_workflow_items draft JOIN module_workflow_items permit ON permit.id::text=draft.data->>'permitId'
+ JOIN module_workflow_items project ON project.id::text=permit.data->>'projectId'
+ WHERE draft.tenant_id=${s.tenantId} AND draft.module_slug=${slug} AND draft.item_type=${draftType} AND draft.deleted_at IS NULL
+ AND draft.data->>'templateDigest'=${template.digest}
+ AND permit.tenant_id=draft.tenant_id AND permit.module_slug=draft.module_slug AND permit.item_type='industry_v1:permit' AND permit.deleted_at IS NULL AND permit.status IN ('pending','denied')
+ AND project.tenant_id=draft.tenant_id AND project.module_slug=draft.module_slug AND project.item_type='industry_v1:project' AND project.deleted_at IS NULL AND project.id::text=draft.data->>'projectId'
+ ORDER BY project.title,permit.title,permit.id LIMIT 201`);
+ const candidates=[];
+ for(const row of result.rows.slice(0,200)){
+  const {projectTitle,...selection}=row;
+  const current=await readyFacts(tx,s,template,selection);if(current)candidates.push({...current,projectTitle});
+ }
+ return {template,candidates,truncated:result.rows.length>200};
+});}
+async function readyBatchPreview(tx:Tx,s:Scope,raw:ReadyBatch){
+ const template=await exactTemplate(tx,s,raw);
+ if(raw.permits.length<2||raw.permits.length>20||new Set(raw.permits.map(p=>p.permitId)).size!==raw.permits.length)throw blocked('Select two to twenty distinct source-reviewed permit drafts.');
+ const selected=[];
+ for(const choice of [...raw.permits].sort((a,b)=>a.permitId.localeCompare(b.permitId))){
+  const {reviewToken,sourceReviewId,sourceDigest,...target}=choice;
+  const current=await readyFacts(tx,s,template,target);
+  if(!current||current.reviewToken!==reviewToken||current.sourceReviewId!==sourceReviewId||current.sourceDigest!==sourceDigest)throw blocked('A permit, checklist or exact reviewed source changed. Review the entire readiness batch.');
+  selected.push(current);
+ }
+ const facts={anchorProjectId:s.projectId,anchorPermitId:s.permitId,template,selected};
+ return {...facts,sha256:checksum(JSON.stringify(facts))};
+}
+export async function previewReadyTemplateBatch(s:Scope,c:ReadyBatch){return db.transaction(async tx=>{await lock(tx,s);return {review:await readyBatchPreview(tx,s,c)};});}
+function readyBatchReceipt(row:Row,s:Scope){
+ if(row.createdByUserId!==s.actorId||row.data.anchorProjectId!==s.projectId||row.data.anchorPermitId!==s.permitId)throw missing();
+ let packets;try{packets=JSON.parse(String(row.data.packets));}catch{throw blocked('Stored readiness batch could not be verified.');}
+ if(!Array.isArray(packets)||checksum(JSON.stringify(packets))!==row.data.receiptDigest)throw blocked('Stored readiness batch could not be verified.');
+ return {id:row.id,requestId:String(row.data.requestId),templateDigest:String(row.data.templateDigest),packets};
+}
+export async function freezeReadyTemplateBatch(s:Scope,input:ReadyBatch,requestId:string,expectedSha256:string){return db.transaction(async tx=>{
+ await lock(tx,s);await permit(tx,s);
+ const c={...input,permits:[...input.permits].sort((a,b)=>a.permitId.localeCompare(b.permitId))},commandHash=checksum(JSON.stringify({c,expectedSha256}));
+ const [prior]=await tx.select().from(items).where(and(readyBatchScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+ if(prior){if(prior.data.commandHash!==commandHash)throw blocked('That readiness request was already used.');return {receipt:readyBatchReceipt(prior,s),replayed:true};}
+ const reviewed=await readyBatchPreview(tx,s,c);if(reviewed.sha256!==expectedSha256)throw blocked('The exact source-reviewed readiness batch changed.');
+ const packets=[];
+ for(const sel of c.permits){
+  const result=await freezeSubmissionLocked(tx,{...s,projectId:sel.projectId,permitId:sel.permitId},{requestId:randomUUID(),reviewToken:sel.reviewToken});
+  packets.push({projectId:sel.projectId,permitId:sel.permitId,packetId:result.packet.id,digest:result.packet.digest,serial:result.packet.serial,sourceReviewId:sel.sourceReviewId});
+ }
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:readyBatchType,status:'recorded',title:'Reviewed internal permit readiness batch',createdByUserId:s.actorId,
+ data:{anchorProjectId:s.projectId,anchorPermitId:s.permitId,requestId,commandHash,templateDigest:c.templateDigest,packets:JSON.stringify(packets),receiptDigest:checksum(JSON.stringify(packets))}}).returning();
+ return {receipt:readyBatchReceipt(saved,s),replayed:false};
+});}
+export async function readReadyTemplateBatch(s:Scope,requestId:string){return db.transaction(async tx=>{await permit(tx,s);const [row]=await tx.select().from(items).where(and(readyBatchScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!row)throw missing();return {receipt:readyBatchReceipt(row,s)};});}
