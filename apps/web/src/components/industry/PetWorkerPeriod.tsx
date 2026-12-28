@@ -12,8 +12,8 @@ const hex=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const integer=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=max;
 const day=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 const tenths=(s:string)=>{if(!/^\d{1,6}(\.\d)?$/.test(s))return null;const [whole,fraction='0']=s.split('.');return Number(whole)*10+Number(fraction);};
-type Mileage={tenantId:string;visitId:string;visitVersion:number;date:string;sourceDigest:string;state:'none'|'pending'|'approved'|'declined';canClaim:boolean;canApprove:boolean;canDecline:boolean;
- claim:{id:string;digest:string;revision:number;mode:'odometer'|'no_travel';meterRef:string|null;startTenths:number|null;endTenths:number|null;milesTenths:number;recordedAt:string}|null;decision:{id:string;recordedAt:string}|null};
+type Mileage={tenantId:string;visitId:string;visitVersion:number;date:string;sourceDigest:string;state:'none'|'pending'|'approved'|'declined';canClaim:boolean;canCorrect?:boolean;canApprove:boolean;canDecline:boolean;
+ claim:{id:string;digest:string;revision:number;mode:'odometer'|'no_travel';meterRef:string|null;startTenths:number|null;endTenths:number|null;milesTenths:number;recordedAt:string}|null;decision:{id:string;recordedAt:string}|null;correction?:{previousClaimId:string;previousMilesTenths:number;reason:string}};
 type Pin={workerId:string;from:string;through:string};
 type Row={visitId:string;visitVersion:number;date:string;observedMilliseconds:number|null;mileageTenths:number|null;mileageClaimId:string|null;approvalId:string|null;state?:string};
 type Preview=Pin&{tenantId:string;rows:Row[];unplaced:number;oversized:boolean;verifiedTime:number;verifiedMileage:number;canSeal:boolean;reviewDigest:string};
@@ -39,20 +39,23 @@ function useExact<T>(tenantId:string,key:string,onClear?:()=>void){
  return {visible,value,busy,message,setMessage,run};
 }
 export function PetVisitMileage({tenantId,visitId,visitVersion,ready}:{tenantId:string;visitId:string;visitVersion:number;ready:boolean}){
- const [mode,setMode]=useState<'no_travel'|'odometer'>('odometer'),[meter,setMeter]=useState(''),[start,setStart]=useState(''),[end,setEnd]=useState(''),[confirm,setConfirm]=useState(false);
+ const [mode,setMode]=useState<'no_travel'|'odometer'>('odometer'),[meter,setMeter]=useState(''),[start,setStart]=useState(''),[end,setEnd]=useState(''),[confirm,setConfirm]=useState(false),[reason,setReason]=useState('odometer_entry_error');
  const state=useExact<Mileage>(tenantId,visitId+':'+visitVersion,()=>{setMeter('');setStart('');setEnd('');setConfirm(false);});
  const key={visitId,visitVersion},path='/mileage',query='?'+new URLSearchParams({visitId,visitVersion:String(visitVersion)}),v=state.value;
  useEffect(()=>{if(!state.value&&!state.busy){setMeter('');setStart('');setEnd('');setConfirm(false);}},[state.value,state.busy]);
  function verify(raw:unknown){const r=raw as Mileage;
   if(!r||r.tenantId!==tenantId||r.visitId!==visitId||r.visitVersion!==visitVersion||!day(r.date)||!hex(r.sourceDigest)||!['none','pending','approved','declined'].includes(r.state)||
-   typeof r.canClaim!=='boolean'||typeof r.canApprove!=='boolean'||typeof r.canDecline!=='boolean'||(r.state==='none'?r.claim!==null:!r.claim||!uuid(r.claim.id)||!hex(r.claim.digest)||!integer(r.claim.milesTenths,5000))||
+   typeof r.canClaim!=='boolean'||(r.canCorrect!==undefined&&(typeof r.canCorrect!=='boolean'||r.canCorrect&&r.state!=='pending'))||typeof r.canApprove!=='boolean'||typeof r.canDecline!=='boolean'||r.correction!==undefined&&(!r.claim||r.claim.revision<2||!uuid(r.correction.previousClaimId)||r.correction.previousClaimId===r.claim.id||!integer(r.correction.previousMilesTenths,5000)||!['odometer_entry_error','wrong_internal_meter','travel_method_correction'].includes(r.correction.reason))||(r.state==='none'?r.claim!==null:!r.claim||!uuid(r.claim.id)||!hex(r.claim.digest)||!integer(r.claim.milesTenths,5000))||
    (r.state==='approved'||r.state==='declined'?(!r.decision||!uuid(r.decision.id)):r.decision!==null))throw Error('Exact mileage receipt unavailable.');return r;}
  const startTenths=tenths(start),endTenths=tenths(end),reviewable=mode==='no_travel'||/^[a-z0-9][a-z0-9-]{1,23}$/.test(meter)&&startTenths!==null&&endTenths!==null&&endTenths>startTenths&&endTenths-startTenths<=5000;
  function submit(){
-  if(!v?.canClaim||!confirm||!ready||!reviewable)return;const body={...key,action:'claim',sourceDigest:v.sourceDigest,mode,meterRef:mode==='odometer'?meter:null,startTenths:mode==='odometer'?startTenths:null,endTenths:mode==='odometer'?endTenths:null,confirmed:true};
+  if(!v||(!v.canClaim&&!v.canCorrect)||!confirm||!ready||!reviewable)return;
+  const prior=v.canCorrect?v.claim:null;
+  if(v.canCorrect&&!prior)return;
+  const body={...key,action:prior?'correct':'claim',...(prior?{claimId:prior.id,claimDigest:prior.digest,reason}:{}),sourceDigest:v.sourceDigest,mode,meterRef:mode==='odometer'?meter:null,startTenths:mode==='odometer'?startTenths:null,endTenths:mode==='odometer'?endTenths:null,confirmed:true};
   setConfirm(false);void state.run(async(call,live,show)=>{try{await call(path,body);}catch{/* Exact read only. */}
-   const r=verify(await call(path+query));if(!r.claim||r.sourceDigest!==v.sourceDigest||r.claim.mode!==body.mode||r.claim.meterRef!==body.meterRef||r.claim.startTenths!==body.startTenths||r.claim.endTenths!==body.endTenths)throw Error('Mileage attestation not confirmed. Reopen before retrying.');
-   show(r);if(live()){setMeter('');setStart('');setEnd('');state.setMessage('Exact business mileage attested; independent manager review required.');}});
+   const r=verify(await call(path+query));if(!r.claim||r.sourceDigest!==v.sourceDigest||r.claim.mode!==body.mode||r.claim.meterRef!==body.meterRef||r.claim.startTenths!==body.startTenths||r.claim.endTenths!==body.endTenths||prior&&(r.claim.id===prior.id||r.claim.revision!==prior.revision+1))throw Error('Mileage attestation not confirmed. Reopen before retrying.');
+   show(r);if(live()){setMeter('');setStart('');setEnd('');state.setMessage(prior?'Original pending claim retained; corrected mileage attested, independent manager review required.':'Exact business mileage attested; independent manager review required.');}});
  }
  function decide(outcome:'approved'|'declined'){if(!v?.claim||!confirm||!ready||!(outcome==='approved'?v.canApprove:v.canDecline))return;const c=v.claim;setConfirm(false);
   void state.run(async(call,live,show)=>{try{await call(path,{...key,action:'decide',claimId:c.id,claimDigest:c.digest,outcome,confirmed:true});}catch{/* Exact read only. */}
@@ -63,12 +66,13 @@ export function PetVisitMileage({tenantId,visitId,visitVersion,ready}:{tenantId:
   <button type="button" style={button} disabled={!ready||state.busy} onClick={()=>{setConfirm(false);void state.run(async(call,_live,show)=>show(verify(await call(path+query))));}}>Open exact mileage review</button>
   {v&&<><p>{v.date} | Mileage {v.state}</p>{v.claim&&<><p>Claim revision {v.claim.revision}: {(v.claim.milesTenths/10).toFixed(1)} miles, {v.claim.mode==='no_travel'?'explicit no business travel':'actual odometer attestation'}</p>
    {v.claim.mode==='odometer'&&<p>Internal meter {v.claim.meterRef} | {(Number(v.claim.startTenths)/10).toFixed(1)} → {(Number(v.claim.endTenths)/10).toFixed(1)} mi</p>}</>}
-   {v.canClaim&&<><label>Recorded mileage method<select style={field} value={mode} onChange={e=>{setMode(e.target.value as typeof mode);setConfirm(false);}}><option value="odometer">Actual odometer readings</option><option value="no_travel">Explicitly no business travel</option></select></label>
+   {v.correction&&<p>Previous pending claim: {(v.correction.previousMilesTenths/10).toFixed(1)} miles; corrected for {v.correction.reason.replaceAll('_',' ')}. The previous attestation remains in history.</p>}
+   {(v.canClaim||v.canCorrect)&&<>{v.canCorrect&&<><p>Correct the exact pending claim before independent review. The previous claim is retained; no approved mileage, other visits, or payroll records change.</p><label>Mileage correction reason<select style={field} value={reason} onChange={e=>{setReason(e.target.value);setConfirm(false);}}><option value="odometer_entry_error">Odometer entry error</option><option value="wrong_internal_meter">Wrong internal meter reference</option><option value="travel_method_correction">Travel method correction</option></select></label></>}<label>Recorded mileage method<select style={field} value={mode} onChange={e=>{setMode(e.target.value as typeof mode);setConfirm(false);}}><option value="odometer">Actual odometer readings</option><option value="no_travel">Explicitly no business travel</option></select></label>
     {mode==='odometer'&&<><label>Internal meter reference<input style={field} maxLength={24} value={meter} onChange={e=>{setMeter(e.target.value.toLowerCase());setConfirm(false);}} placeholder="vehicle-a"/></label><p>Use a stable internal identifier, not a plate, VIN or personal name.</p>
      <label>Actual odometer start (miles)<input style={field} inputMode="decimal" value={start} onChange={e=>{setStart(e.target.value);setConfirm(false);}}/></label><label>Actual odometer end (miles)<input style={field} inputMode="decimal" value={end} onChange={e=>{setEnd(e.target.value);setConfirm(false);}}/></label>
      {reviewable&&<p>Recorded difference: {((endTenths!-startTenths!)/10).toFixed(1)} miles.</p>}</>}
     <label><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/> I attest actual business-only travel allocated once to this visit; no estimated miles.</label>
-    <button type="button" style={button} disabled={!ready||state.busy||!confirm||!reviewable} onClick={submit}>Record mileage attestation</button></>}
+    <button type="button" style={button} disabled={!ready||state.busy||!confirm||!reviewable} onClick={submit}>{v.canCorrect?'Correct pending mileage attestation':'Record mileage attestation'}</button></>}
    {(v.canApprove||v.canDecline)&&<><label><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/> I independently verified these recorded readings or no-travel attestation for this visit.</label>
     {v.canApprove&&<button type="button" style={button} disabled={!ready||state.busy||!confirm} onClick={()=>decide('approved')}>Approve mileage evidence</button>}
     {v.canDecline&&<button type="button" style={button} disabled={!ready||state.busy||!confirm} onClick={()=>decide('declined')}>Decline mileage evidence</button>}</>}

@@ -47,9 +47,21 @@ test('signed exact worker business odometer attestations and independent reviews
    const p={...key(row),action:'claim',sourceDigest:v.sourceDigest,mode,meterRef,startTenths,endTenths,confirmed:true};
    const c=check(await call('POST',mileage,worker,p),201);assert.equal(c.state,'pending');assert.deepEqual(check(await call('POST',mileage,worker,p),200).claim,c.claim);return c;
   };
-  const p1=await claim(first,'odometer','van-a',10000,10035),d1={...key(first),action:'decide',claimId:p1.claim.id,claimDigest:p1.claim.digest,outcome:'approved',confirmed:true};
+  const originalClaim=await claim(first,'odometer','van-a',10000,10030);
+  assert.equal(originalClaim.canCorrect,true);
+  const correction={...key(first),action:'correct',claimId:originalClaim.claim.id,claimDigest:originalClaim.claim.digest,sourceDigest:originalClaim.sourceDigest,reason:'odometer_entry_error',mode:'odometer',meterRef:'van-a',startTenths:10000,endTenths:10035,confirmed:true};
+  check(await call('POST',mileage,manager,correction),404);check(await call('POST',mileage,other,correction),404);
+  check(await call('POST',mileage,worker,{...correction,endTenths:10030}),409);
+  const corrections=await Promise.all([call('POST',mileage,worker,correction),call('POST',mileage,worker,correction)]);
+  assert.deepEqual(corrections.map(x=>x.statusCode).sort(),[200,201]);const p1=corrections[0].json();assert.deepEqual(corrections[1].json(),p1);
+  assert.equal(p1.state,'pending');assert.equal(p1.claim.revision,2);assert.notEqual(p1.claim.id,originalClaim.claim.id);assert.equal(p1.claim.milesTenths,35);assert.equal(p1.correction.previousMilesTenths,30);assert.equal(p1.correction.reason,'odometer_entry_error');
+  const previousNative=(await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,originalClaim.claim.id)))[0];assert.equal(previousNative.version,1);assert.equal(previousNative.data.endTenths,10030);
+  check(await call('POST',mileage,manager,{...key(first),action:'decide',claimId:originalClaim.claim.id,claimDigest:originalClaim.claim.digest,outcome:'approved',confirmed:true}),404);
+  const d1={...key(first),action:'decide',claimId:p1.claim.id,claimDigest:p1.claim.digest,outcome:'approved',confirmed:true};
   check(await call('POST',mileage,worker,d1),404);check(await call('POST',mileage,other,d1),404);
   assert.equal(check(await call('POST',mileage,manager,d1),201).state,'approved');assert.equal(check(await call('POST',mileage,manager,d1),200).state,'approved');
+  check(await call('POST',mileage,worker,{...correction,claimId:p1.claim.id,claimDigest:p1.claim.digest,endTenths:10040}),409);
+
   const p2=await claim(second,'odometer','van-a',10020,10050),d2={...key(second),action:'decide',claimId:p2.claim.id,claimDigest:p2.claim.digest,outcome:'approved',confirmed:true};
   check(await call('POST',mileage,manager,d2),409);check(await call('POST',mileage,manager,{...d2,outcome:'declined'}),201);
   const p2b=await claim(second,'odometer','van-a',10035,10050);assert.equal(p2b.claim.revision,2);
