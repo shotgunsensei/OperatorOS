@@ -2944,6 +2944,30 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',command,manager,{...input,entries:[{...entries[0],soldOut:false},entries[1]]}),409);
     }
 
+    {
+      const priceStation='/stations/'+randomUUID(),priceMenu=randomUUID(),priceDrawer=randomUUID();
+      check(await call('PUT',priceStation,manager,{...setup,label:'Synthetic quick price revision'}),201);
+      check(await call('PUT',priceStation+'/menus/'+priceMenu,manager,definition),201);
+      check(await call('PUT',priceStation+'/drawers/'+priceDrawer,cashier,{floatCents:1000}),201);
+      const oldPath='/drawers/'+priceDrawer+'/orders/'+randomUUID(),oldInput={...orderInput,expectedMenuId:priceMenu};
+      const frozen=check(await call('PUT',oldPath,cashier,oldInput),201);
+      const changes=definition.items.map(i=>({itemId:i.id,variantId:i.variants[0].id,previousCents:i.variants[0].priceCents,priceCents:i.variants[0].priceCents+25})).sort((a,b)=>a.itemId.localeCompare(b.itemId));
+      const revision=randomUUID(),path=priceStation+'/price-revisions/'+revision,input={baseMenuId:priceMenu,reviewed:true,changes};
+      check(await call('PUT',path,cashier,input),403);check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,{...input,changes:[changes[0],{...changes[1],previousCents:changes[1].previousCents+1}]}),409);
+      assert.equal(check(await call('GET',priceStation+'/menus/active',manager),200).id,priceMenu);
+      const saved=check(await call('PUT',path,manager,input),201);
+      const active=check(await call('GET',priceStation+'/menus/active',manager),200);assert.equal(active.id,revision);
+      const expected=structuredClone(definition);
+      for(const c of changes)expected.items.find(i=>i.id===c.itemId)!.variants.find(v=>v.id===c.variantId)!.priceCents=c.priceCents;
+      assert.deepEqual(active.definition,expected);assert.deepEqual(check(await call('GET',oldPath,cashier),200),frozen);
+      const latest=check(await call('PUT','/drawers/'+priceDrawer+'/orders/'+randomUUID(),cashier,{...oldInput,expectedMenuId:revision}),201);
+      assert.equal(latest.quote.subtotalCents-frozen.quote.subtotalCents,50);
+      check(await call('PUT',priceStation+'/price-revisions/'+randomUUID(),manager,input),409);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
+      check(await call('PUT',path,manager,{...input,changes:[{...changes[0],priceCents:changes[0].priceCents+1},changes[1]]}),409);
+    }
+
   } finally {
     await app.close();
     if (tenantId) {

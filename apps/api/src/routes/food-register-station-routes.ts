@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
 } from '../lib/industry/food-register-stations.js';
-import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers } from '../lib/industry/food-register-menu.js';
+import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers,registerPriceRevisionInput,publishRegisterPriceRevision } from '../lib/industry/food-register-menu.js';
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability,setRegisterAvailabilityBatch,registerAvailabilityBatchInput,setFleetAvailability,registerFleetAvailabilityInput } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
@@ -61,6 +61,7 @@ const menuFailures = {
   REGISTER_MENU_BASE_CHANGED: [409,'The active menu changed. Reload it before publishing this draft.'],
   REGISTER_MENU_CONFLICT: [409,'This menu revision was already published with different details.'],
   REGISTER_MENU_TIME_TAKEN: [409,'Another menu already starts at that time at this station.'],
+  REGISTER_PRICE_REVISION_INVALID:[409,'The reviewed variant prices produce an invalid menu. Check the selected prices and modifier limits.'],
   REGISTER_MENU_TIME_IN_PAST: [409,'Schedule a future start or choose to publish now.'],
 } as const satisfies Record<RegisterMenuError['code'], readonly [number, string]>;
 
@@ -280,6 +281,15 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     try{return await reviewRegisterMenuModifiers({tenant:tenantContext.tenantId,actor:user.id,station:path.data.stationId,
       command:path.data.menuId,base:query.data.base==='none'?null:query.data.base},body.data,canWriteQuickPick(request));}
     catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/price-revisions/:menuId',{...write,bodyLimit:16384},async(request,reply)=>{
+    if(!manager(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to publish menu prices.'});
+    const p=menuPath.safeParse(request.params),b=registerPriceRevisionInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user,tenantModuleAccessLevel}=context(request);
+    if(tenantContext.viaPlatformRole)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Native manager access is required.'});
+    try{const result=await publishRegisterPriceRevision(tenantContext.tenantId,user.id,p.data.stationId,p.data.menuId,b.data,canWriteQuickPick(request),tenantModuleAccessLevel==='manager');
+      return reply.code(result.created?201:200).send(result.value);}catch(error){return errorResponse(request,reply,error);}
   });
   app.put(root + '/:stationId/menus/:menuId', { ...write, bodyLimit: 65536 }, async (request, reply) => {
     if (!manager(request)) return reply.code(403).send({ code: 'REGISTER_MANAGER_REQUIRED', error: 'Manager access is required to publish menus.' });
