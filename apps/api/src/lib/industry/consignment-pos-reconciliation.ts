@@ -4,7 +4,7 @@ import {and,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../tenant-auth.js';
-import {decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
+import {decodeConsignmentPosEvidence,CONSIGNMENT_MAPPED_POS_MAPPING} from '@operatoros/sdk/consignment-pos-evidence';
 import {originalUntaxedReturnLine} from './consignment-checkout-line-return.js';
 import {matchesExistingPosReceipt,parseConsignmentPosAssociation,recordConsignmentPosAssociation} from './consignment-pos-association.js';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -102,19 +102,23 @@ export function registerPosSaleBatch(app:FastifyInstance,manager:(r:unknown)=>bo
   const context=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};const tenantId=context.tenantContext.tenantId,actorId=context.user.id;
   let commands:Data[];
   try{
-   const body=exact(request.body,['sourceId','sourceSha256','sourceVersion','selection','reason','reviewed']);
+   const keys=['sourceId','sourceSha256','sourceVersion','selection','reason','reviewed'];
+   const mappedKeys=['mappingSha256','normalizedRowsSha256','sourceProfile'];
+   const raw=request.body as Record<string,unknown>|null;const mapped=!!raw&&mappedKeys.some(k=>Object.hasOwn(raw,k));
+   const body=exact(raw,mapped?[...keys,...mappedKeys]:keys);
+   if(mapped&&(typeof body.mappingSha256!=='string'||!sha.test(body.mappingSha256)||typeof body.normalizedRowsSha256!=='string'||!sha.test(body.normalizedRowsSha256)||!['item_detail','item_lines'].includes(String(body.sourceProfile))))return reply.code(400).send({error:'Reverify the original source mapping and normalized row fingerprints.'});
    if(!id(body.sourceId)||typeof body.sourceSha256!=='string'||!sha.test(body.sourceSha256)||!num(body.sourceVersion,1,2147483647)||body.reviewed!==true||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>20)return reply.code(400).send({error:'Review two to twenty exact sales from one original file.'});
    commands=body.selection.map(raw=>{const row=exact(raw,refund?['rowNumber','returnId','expectedReturnVersion','sourceSku','sourceRefundOn','refundReference','originalReference']:['rowNumber','stockId','expectedVersion','sourceSku','sourceSaleOn','externalReference']);const command={...row,sourceId:body.sourceId,sourceSha256:body.sourceSha256,reason:body.reason,reviewed:true};return refund?parsePosRefundAssociation(command):parseConsignmentPosAssociation(command);});
    if(new Set(commands.map(c=>refund?c.returnId:c.stockId)).size!==commands.length||new Set(commands.map(c=>c.rowNumber)).size!==commands.length)return reply.code(400).send({error:'Choose distinct source rows and stock items.'});
    const result=await db.transaction(async tx=>{
     await lock(tx,tenantId);
     const [source]=await tx.select().from(items).where(and(...lane(tenantId),eq(items.itemType,sourceType),eq(items.id,String(body.sourceId)),eq(items.status,'recorded'))).limit(1);
-    if(!source||source.version!==body.sourceVersion||source.data.sourceSha256!==body.sourceSha256)throw Error('SOURCE_CHANGED');
+    if(!source||source.version!==body.sourceVersion||source.data.sourceSha256!==body.sourceSha256||(source.data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING)!==mapped||(mapped&&(source.data.mappingSha256!==body.mappingSha256||source.data.normalizedRowsSha256!==body.normalizedRowsSha256||source.data.sourceProfile!==body.sourceProfile)))throw Error('SOURCE_CHANGED');
     const results=[];
     for(const command of commands){const record=refund?recordPosRefundAssociation:recordConsignmentPosAssociation;const result=await record(tx,{tenantId,actorId},command,()=>Error('NATIVE_LINE_CHANGED'),()=>Error('NATIVE_LINE_CHANGED'));results.push(result);}
     if(results.some(r=>r.replay)!==results.every(r=>r.replay))throw Error('PARTIAL_REPLAY');
     if(!results.every(r=>r.replay)&&!consignmentPosReconciliationEnabled())throw Error('WRITE_DISABLED');
-    return {sourceId:source.id,sourceSha256:source.data.sourceSha256,sourceVersion:source.version,replay:results.every(r=>r.replay),links:results.map(r=>({id:r.record.id,rowNumber:r.record.data.rowNumber,stockId:r.record.data.stockId,...(refund?{returnId:r.record.data.returnId}:{}),basisCents:r.record.data.basisCents}))};
+    return {sourceId:source.id,sourceSha256:source.data.sourceSha256,sourceVersion:source.version,...(mapped?{mappingSha256:source.data.mappingSha256,normalizedRowsSha256:source.data.normalizedRowsSha256,sourceProfile:source.data.sourceProfile}:{}),replay:results.every(r=>r.replay),links:results.map(r=>({id:r.record.id,rowNumber:r.record.data.rowNumber,stockId:r.record.data.stockId,...(refund?{returnId:r.record.data.returnId}:{}),basisCents:r.record.data.basisCents}))};
    });
    return reply.code(result.replay?200:201).send(result);
   }catch(e){const message=e instanceof Error?e.message:'';return reply.code(message==='CONSIGNMENT_POS_ASSOCIATION_INVALID'||message==='CONSIGNMENT_POS_RECONCILIATION_INVALID'?400:409).send({error:'The reviewed file, existing links or native sale evidence did not match. No new batch associations were recorded.'});}
