@@ -633,3 +633,28 @@ test('390px board assignment fills signed details by exact officer identity and 
   await expect(item.getByRole('region',{name:'Assigned follow-through'})).toContainText('Use manager-approved inspection instructions.');
   expect(writes).toBe(1);
 });
+
+
+test('390px officer acknowledges multiple exact assigned actions with individual notes',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const meetingId=randomUUID(),officerId=randomUUID();
+ const actions=[1,2].map(n=>{const itemId=randomUUID(),sourceDigest=String(n).repeat(64);return {meetingId,meetingTitle:'Officer assignment meeting',revision:1,itemId,topic:'Assigned action '+n,decision:'recorded',sourceOwnerId:officerId,sourceDueOn:'2027-01-02',sourceAction:'Perform internal task '+n,signedAt:'2026-12-28T00:00:00Z',sourceDigest,canAcknowledge:true,timing:'upcoming',followthrough:{id:randomUUID(),meetingId,revision:1,itemId,sourceDigest,officerId,dueOn:'2027-01-02',directive:'Exact assignment '+n,acknowledgment:null as string|null,acknowledgedAt:null as string|null}};});
+ let writes=0,recovered=0;
+ const items=actions.map((a,i)=>({followId:a.followthrough.id,sourceDigest:a.sourceDigest,notes:'Officer reviewed task '+(i+1)}));
+ await installBundle(context,({path,method,body})=>{
+  if(path==='')return {status:200,body:{current:actions,superseded:[],officers:[{id:officerId,name:'Officer'}]}};
+  if(path==='/acknowledge-cohort'&&method==='PUT'){expect(body).toEqual({items,assignmentsReviewedConfirmed:true});writes++;actions.forEach((a,i)=>{a.canAcknowledge=false;a.followthrough.acknowledgment=items[i].notes;a.followthrough.acknowledgedAt='2026-12-28T01:00:00Z';});return {status:0,abort:true};}
+  if(path==='/acknowledge-cohort/recover'&&method==='POST'){expect(body).toEqual({items,assignmentsReviewedConfirmed:true});recovered++;return {status:200,body:{entries:actions.map(a=>a.followthrough)}};}
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByLabel('Include acknowledgment for Assigned action 1').check();await page.getByLabel('Include acknowledgment for Assigned action 2').check();
+ await page.getByLabel('Acknowledgment for Assigned action 1',{exact:true}).fill(items[0].notes);await page.getByLabel('Acknowledgment for Assigned action 2',{exact:true}).fill(items[1].notes);
+ await expect(page.getByRole('button',{name:'Record selected officer acknowledgments'})).toBeDisabled();
+ await page.getByLabel('I reviewed each selected assignment and its individual acknowledgment.').check();
+ await page.getByRole('button',{name:'Record selected officer acknowledgments'}).click();
+ await page.getByRole('button',{name:'Check saved officer acknowledgments without resubmitting'}).click();
+ await expect(page.getByText(/Selected assigned actions acknowledged in one operation/)).toBeVisible();
+ expect(writes).toBe(1);expect(recovered).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
