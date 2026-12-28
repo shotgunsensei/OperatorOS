@@ -185,6 +185,28 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     expectStatus(await call(owner,'GET',open(outside.id,foreignPermit.id,foreignPermit.version)),404);
     expectStatus(await patch(owner,duePermit,'submitted',{nextDate:'2026-12-14'}),200);
     expectStatus(await call(owner,'GET',openPath),409);
+    const visit=expectStatus(await add(owner,'inspection','Unrecorded site visit',{permitId:duePermit.id,date:'2026-12-12',inspector:'',result:''}),201);
+    const hold=expectStatus(await patch(owner,a,'on_hold',{targetDate:'2026-12-13'}),200);
+    const visitRows=expectStatus(await call(owner,'GET',endpoint+'&kind=inspection'),200).rows;
+    assert.deepEqual(visitRows.map((r:{id:string;permitId:string})=>[r.id,r.permitId]),[[visit.id,duePermit.id]]);
+    assert.deepEqual(expectStatus(await call(owner,'GET',endpoint+'&kind=project'),200).rows.map((r:{id:string})=>r.id),[hold.id]);
+    assert.deepEqual(expectStatus(await call(staff,'GET',endpoint+'&kind=inspection'),200).rows,[]);
+    const plan={requestId:randomUUID(),sourceId:visit.id,jobId:b.id,kind:'inspection',version:visit.version,due:'2026-12-12',asOf,action:'contact_authority',note:'Confirm actual inspector attendance'};
+    const triage='/exception-desk/triage';
+    expectStatus(await call(staff,'POST',triage,plan),404);
+    expectStatus(await call(other,'POST',triage,plan),409);
+    const receipt=expectStatus(await call(owner,'POST',triage,plan),200);
+    assert.equal(receipt.note,plan.note);
+    assert.deepEqual(expectStatus(await call(owner,'POST',triage,plan),200),receipt);
+    expectStatus(await call(owner,'POST',triage,{...plan,note:'Different action note'}),409);
+    assert.equal(expectStatus(await call(owner,'GET',triage+'/'+visit.id),200).receipts.length,1);
+    assert.equal(expectStatus(await call(other,'GET',triage+'/'+visit.id),200).receipts.length,0);
+    expectStatus(await call(staff,'GET',triage+'/'+visit.id),404);
+    expectStatus(await patch(owner,visit,'passed',{result:'Confirmed completed on site'}),200);
+    assert.deepEqual(expectStatus(await call(owner,'GET',endpoint+'&kind=inspection'),200).rows,[]);
+    expectStatus(await call(owner,'POST',triage,{...plan,requestId:randomUUID()}),409);
+    assert.equal(expectStatus(await call(owner,'GET',triage),200).receipts[0].id,receipt.id);
+
 
   }finally{
     await app.close();
