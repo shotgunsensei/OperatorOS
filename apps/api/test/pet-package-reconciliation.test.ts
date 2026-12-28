@@ -16,13 +16,13 @@ test('signed package reconciliation uses native recorded history, not visit date
   const create=async()=>{const user=await createTestUser();people.push(user);return user;};
   let moduleId:string|undefined;
   try{
-    const [manager,otherManager,viewer]=await Promise.all([create(),create(),create()]);
+    const [manager,otherManager,viewer,assigned,backup]=await Promise.all([create(),create(),create(),create(),create()]);
     const tenantId=manager.currentTenantId;
     const mod=await createTestModule('pet-service-manager');
     moduleId=mod.id;
     await db.insert(tenantModules).values([tenantId,otherManager.currentTenantId].map(tenantId=>
       ({tenantId,moduleId:mod.id,status:'enabled',source:'admin',allowAllMembers:true})));
-    await db.insert(tenantUsers).values({tenantId,userId:viewer.id,role:'viewer'});
+    await db.insert(tenantUsers).values([{tenantId,userId:viewer.id,role:'viewer'},{tenantId,userId:assigned.id,role:'member'},{tenantId,userId:backup.id,role:'member'}]);
     await app.register(cookie);await registerIndustryOperationsRoutes(app);
     const ops='/v1/modules/pet-service-manager/industry-operations';
     const req=(method:'GET'|'POST'|'PATCH',url:string,actor=manager,payload?:Record<string,unknown>,workspace=tenantId)=>
@@ -85,6 +85,35 @@ test('signed package reconciliation uses native recorded history, not visit date
     const unchanged=await db.select({id:moduleWorkflowItems.id,version:moduleWorkflowItems.version}).from(moduleWorkflowItems)
       .where(inArray(moduleWorkflowItems.id,[used.id,released.id,reserved.id]));
     assert.deepEqual(new Map(unchanged.map(r=>[r.id,r.version])),new Map([[used.id,used.version],[released.id,released.version],[reserved.id,reserved.version]]));
+    // Native manager dispatch changes worker only. Its booking revision must be part of
+    // the package history chain, without introducing another reservation or credit event.
+    const first=await post('worker_qualification','Assigned qualification',{workerId:assigned.id,effectiveFrom:serviceDay,validThrough:serviceDay});
+    const second=await post('worker_qualification','Backup qualification',{workerId:backup.id,effectiveFrom:serviceDay,validThrough:serviceDay});
+    const dispatchPack=await post('visit_package','Dispatch credit package',{petId:pet.id,credits:2,noShowPolicy:'release'});
+    const booked=await post('service_booking','Package-covered appointment',{petId:pet.id,packageId:dispatchPack.id,date:serviceDay,startTime:'12:00',duration:30,staff:assigned.name,
+      workerQualificationId:first.id,location:'PRIVATE dispatch location',instruction:'PRIVATE dispatch instruction',followUp:''});
+    const dispatchUrl=ops+'/package-reconciliation?'+new URLSearchParams({packageId:dispatchPack.id,expectedVersion:String(dispatchPack.version),from:now,through:now});
+    const before=check(await req('GET',dispatchUrl),200);
+    assert.equal(before.complete,true);assert.equal(before.currentUnallocated,1);
+    const incident=await post('visit_dispatch','Coverage incident',{visitId:booked.id,expectedVisitVersion:booked.version,incident:'late',incidentNote:'Assigned worker unavailable.'});
+    const decision={status:'reassigned',data:{resolutionNote:'Qualified backup confirmed.',replacementQualificationId:second.id}};
+    const raced=await Promise.all([req('PATCH',ops+'/'+incident.id,manager,{expectedVersion:incident.version,...decision}),req('PATCH',ops+'/'+incident.id,manager,{expectedVersion:incident.version,...decision})]);
+    assert.deepEqual(raced.map(r=>r.statusCode).sort(),[200,409]);
+    const [current]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,booked.id));
+    assert.equal(current.version,booked.version+1);
+    assert.equal(current.status,'booked');assert.equal(current.data.workerQualificationId,second.id);
+    for(const key of ['petId','date','startTime','duration','packageId','location','instruction'])assert.equal(current.data[key],booked.data[key]);
+    const evidence=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenantId),eq(activityFeed.entityId,booked.id),eq(activityFeed.action,'pet-service-manager_industry_updated')));
+    assert.equal(evidence.length,1);
+    assert.equal(evidence[0].metadata?.version,current.version);assert.equal(evidence[0].metadata?.from,'booked');assert.equal(evidence[0].metadata?.status,'booked');
+    assert.equal(evidence[0].metadata?.source,'backup_dispatch');assert.equal(evidence[0].metadata?.incidentId,incident.id);
+    const after=check(await req('GET',dispatchUrl),200);
+    assert.equal(after.complete,true,JSON.stringify(after));
+    assert.deepEqual(after.period,before.period);assert.deepEqual(after.current,before.current);assert.equal(after.currentUnallocated,before.currentUnallocated);
+    // Historical incomplete dispatch receipts remain withheld, never reconstructed from current state.
+    await db.update(activityFeed).set({metadata:{moduleSlug:'pet-service-manager',status:'booked',source:'backup_dispatch',incidentId:incident.id}}).where(eq(activityFeed.id,evidence[0].id));
+    const oldDispatch=check(await req('GET',dispatchUrl),200);
+    assert.equal(oldDispatch.complete,false);assert.equal(oldDispatch.excludes.visit,1);assert.equal(oldDispatch.currentUnallocated,null);
     const unavailable=t.mock.method(db,'transaction',async()=>{throw new Error('PRIVATE underlying query evidence');});
     try{
       const temporary=await req('GET',url());
