@@ -218,6 +218,28 @@ export function propertyVendorCloseoutService(pool:Pick<Pool,'connect'>){
         return view(result.rows[0]);
       });
     },
+    reviewBatch(actor:PropertyActor,entries:{id:string;digest:string}[]){
+      return managed(actor,async db=>{
+        if(entries.length<2||entries.length>20||new Set(entries.map(e=>e.id)).size!==entries.length)throw conflict();
+        const rows:Row[]=[];
+        for(const e of [...entries].sort((a,b)=>a.id.localeCompare(b.id))){
+          const row=await item(db,actor.tenantId,e.id,true);
+          if(!row)throw missing();
+          if(row.approved_at||!row.invoice_at||digest(row)!==e.digest||!row.quote_by||!row.invoice_by||row.quote_by===actor.userId||row.invoice_by===actor.userId)throw conflict();
+          const work=await job(db,actor.tenantId,row.job_id);
+          if(work.state!=='accepted'||!work.accepted_at||!work.proof||work.revoked_at||work.vendor_id!==row.vendor_key)throw conflict();
+          rows.push(row);
+        }
+        const reviewed:ReturnType<typeof view>[]=[];
+        for(const row of rows){
+          const result=await db.query<Row>(`UPDATE hoa_vendor_closeout_reviews SET approved_by=$3,approved_at=now()
+            WHERE tenant_id=$1 AND review_id=$2 AND approved_at IS NULL RETURNING ${fields}`,[actor.tenantId,row.review_id,actor.userId]);
+          if(result.rows.length!==1)throw conflict();
+          reviewed.push(view(result.rows[0]));
+        }
+        return {reviews:reviewed};
+      });
+    },
     review(actor:PropertyActor,id:string,acceptedDigest:string){
       return managed(actor,async db=>{
         const row=await item(db,actor.tenantId,id,true);

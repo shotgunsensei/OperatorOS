@@ -50,6 +50,13 @@ export function registerPropertyVendorCloseoutRoutes(app:FastifyInstance,service
     try{empty.parse(request.query);return await service.read(actor(request),reviewPath.parse(request.params).reviewId);}
     catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/confirm-batch',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const body=z.object({entries:z.array(z.object({id:uuid,digest:confirm.shape.digest}).strict()).min(2).max(20),internalOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.reviewBatch(actor(request),body.entries);
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:reviewId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);

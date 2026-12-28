@@ -70,6 +70,11 @@ export default function PropertyVendorCloseout({tenantId}:{tenantId:string}){
   return <Desk key={tenantId} tenantId={tenantId}/>;
 }
 function Desk({tenantId}:{tenantId:string}){
+  const [batchIds,setBatchIds]=useState<string[]>([]);
+  const [batch,setBatch]=useState<Review[]|null>(null);
+  const [batchChecked,setBatchChecked]=useState<string[]>([]);
+  const [batchSent,setBatchSent]=useState(false);
+  const clearBatch=()=>{setBatchIds([]);setBatch(null);setBatchChecked([]);setBatchSent(false);};
   const [jobs,setJobs]=useState<Job[]>([]);
   const [reviews,setReviews]=useState<Review[]>([]);
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
@@ -91,7 +96,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof CloseoutError&&[401,403].includes(cause.status)){
-          setSnapshot(null);setJobs([]);setReviews([]);setActual('');setRetry(null);pending.current=null;
+          setSnapshot(null);setJobs([]);setReviews([]);setActual('');setRetry(null);pending.current=null;setBatch(null);setBatchIds([]);setBatchChecked([]);setBatchSent(false);
         }
         setError(cause instanceof CloseoutError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -230,8 +235,59 @@ function Desk({tenantId}:{tenantId:string}){
       }else setError('Could not verify this exact internal review. No review was resent.');
     });
   }
+  function prepareBatch(){
+    if(batchIds.length<2||batchIds.length>20||pending.current)return;
+    const selected=batchIds.map(id=>reviews.find(r=>r.id===id));
+    if(selected.some(r=>!r))return;
+    void run(async signal=>{
+      const loaded:Review[]=[];
+      for(const prior of selected){
+        if(!prior)throw Error();
+        const fresh=await request<Snapshot>(tenantId,ref(prior.id),signal),r=fresh.review;
+        if(!fresh.canReview||!fresh.workAccepted||r.id!==prior.id||r.jobId!==prior.jobId||r.digest!==prior.digest||!validDigest(r.digest)||r.state!=='invoice_recorded'||r.approvedAt!==null)throw new CloseoutError(409);
+        loaded.push(r);
+      }
+      if(!signal.aborted){setBatch(loaded);setBatchChecked([]);setBatchSent(false);setSnapshot(null);}
+    });
+  }
+  function finishBatch(records:Review[]){
+    setReviews(list=>list.map(r=>records.find(x=>x.id===r.id)??r));clearBatch();
+  }
+  function confirmBatch(){
+    if(!batch||batchSent||batchChecked.length!==batch.length||pending.current)return;
+    const expected=batch;
+    void run(async signal=>{
+      setBatchSent(true);
+      try{
+        const result=await request<{reviews:Review[]}>(tenantId,'/confirm-batch',signal,{entries:expected.map(r=>({id:r.id,digest:r.digest})),internalOnlyConfirmed:true});
+        if(signal.aborted)return;
+        const actual=result.reviews;
+        if(!Array.isArray(actual)||actual.length!==expected.length||!expected.every(prior=>actual.some(r=>r.id===prior.id&&r.jobId===prior.jobId&&r.digest===prior.digest&&r.state==='reviewed'&&validClock(r.approvedAt))))throw Error();
+        finishBatch(actual);setNotice('All selected independent internal reviews recorded atomically. No funds were moved.');
+      }catch(cause){
+        if(signal.aborted)return;
+        if(cause instanceof CloseoutError&&[401,403].includes(cause.status))throw cause;
+        setError('Batch review was not confirmed. Check the exact current records without resending this action.');
+      }
+    });
+  }
+  function checkBatch(){
+    if(!batch||!batchSent)return;
+    const expected=batch;
+    void run(async signal=>{
+      const actual:Review[]=[];
+      for(const prior of expected){
+        const fresh=await request<Snapshot>(tenantId,ref(prior.id),signal),r=fresh.review;
+        if(r.id!==prior.id||r.jobId!==prior.jobId||r.digest!==prior.digest)throw new CloseoutError(409);
+        actual.push(r);
+      }
+      if(signal.aborted)return;
+      if(actual.every(r=>r.state==='reviewed'&&validClock(r.approvedAt))){finishBatch(actual);setNotice('All exact records currently show internal review. This check did not resend a write or establish who submitted a batch.');}
+      else setNotice('Not all exact records currently show review. Close this selection and reload before making another independent decision. Nothing was resent.');
+    });
+  }
   const review=snapshot?.review;
-  const locked=busy||Boolean(retry);
+  const locked=busy||Boolean(retry)||Boolean(batch);
   const term=lookup.trim().toLowerCase();
   const matches=reviews.filter(item=>(filter==='all'||item.state===filter)&&
     (!term||[item.quoteReference,item.invoiceReference,item.jobId,item.id].some(value=>value?.trim().toLowerCase()===term)));
@@ -316,6 +372,16 @@ function Desk({tenantId}:{tenantId:string}){
       <small aria-live="polite">{matches.length===0?'No loaded closeouts match your filters.':`${matches.length} of ${reviews.length} loaded closeouts match.`}</small>
       {pinned&&<small>The open closeout stays visible.</small>}
     </div>}
+    {reviews.filter(r=>r.state==='invoice_recorded').length>=2&&!retry&&<section style={card} aria-label="Independent closeout batch">
+      <h3 style={{margin:0}}>Review several vendor closeouts together</h3>
+      <p>Review each exact quote, invoice and variance before recording the selected internal approvals in one transaction. Not payment or posting.</p>
+      {!batch?<><div style={field}>{reviews.filter(r=>r.state==='invoice_recorded').map(r=><label key={r.id} style={wrap}><input type="checkbox" checked={batchIds.includes(r.id)} disabled={busy||(!batchIds.includes(r.id)&&batchIds.length>=20)} onChange={e=>setBatchIds(ids=>e.target.checked?[...ids,r.id]:ids.filter(id=>id!==r.id))}/> Include {r.quoteReference} / {r.invoiceReference} ({r.jobId})</label>)}</div>
+      <button type="button" style={buttonStyles.secondary} disabled={busy||batchIds.length<2} onClick={prepareBatch}>Load exact closeout comparisons</button></>:<>
+      {batch.map(r=><div key={r.id} style={card}><p style={wrap}>{r.quoteReference} / {r.invoiceReference} — Work {r.jobId}</p><p>Quote {centsView(r.quoteCents)}; invoice {centsView(r.invoiceCents??0)}; variance {centsView(r.varianceCents??0)}</p>{r.varianceReason&&<p style={wrap}>{r.varianceReason}</p>}
+        <label><input type="checkbox" checked={batchChecked.includes(r.id)} disabled={busy||batchSent} onChange={e=>setBatchChecked(ids=>e.target.checked?[...ids,r.id]:ids.filter(id=>id!==r.id))}/> Independently verified {r.invoiceReference}</label></div>)}
+      {!batchSent?<button type="button" style={buttonStyles.primary} disabled={busy||batchChecked.length!==batch.length} onClick={confirmBatch}>Record all selected internal reviews</button>:<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={checkBatch}>Check current exact closeout reviews without writing</button>}
+      <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>{clearBatch();loadOverview();}}>Close batch review and reload</button></>}
+    </section>}
     <label style={field}>Open closeout record<select style={{width:"100%",minWidth:0}} value={review?.id??''} disabled={locked}
       onChange={event=>choose(event.target.value)}>
       <option value="">Select a closeout</option>{visible.map(item=><option value={item.id} key={item.id}>{optionLabel(item)}</option>)}
