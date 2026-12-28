@@ -1,10 +1,11 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {createEstimateSuccessor,EstimateRevisionError,listEstimateRevisions} from '../lib/industry/construction-estimate-revisions.js';
+import {createEstimateSuccessor,EstimateRevisionError,listEstimateRevisions,reviewEstimateProposal,listEstimateProposalDocuments,saveEstimateProposal} from '../lib/industry/construction-estimate-revisions.js';
 
 const slug='permit-warranty';
 const path='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/revisions';
+const proposalPath='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/proposal-documents';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
 const scopePath=z.object({projectId:uuid,estimateId:uuid}).strict();
 const query=z.object({}).strict();
@@ -27,6 +28,27 @@ function scope(request:FastifyRequest,p:z.output<typeof scopePath>){
 }
 export function registerConstructionEstimateRevisionRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  const alternateIds=z.array(uuid).max(10);
+  const preview=z.object({alternates:z.string().max(369).optional()}).strict();
+  const command=z.object({requestId:uuid,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),alternateIds}).strict();
+  app.get(proposalPath+'/preview',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=scopePath.safeParse(r.params),q=preview.safeParse(r.query);
+    if(!p.success||!q.success)return invalid(reply);
+    const ids=alternateIds.safeParse(q.data.alternates?q.data.alternates.split(','):[]);if(!ids.success)return invalid(reply);
+    try{return await reviewEstimateProposal(scope(r,p.data),ids.data);}catch(e){return failure(reply,e);}
+  });
+  app.get(proposalPath,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=scopePath.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return await listEstimateProposalDocuments(scope(r,p.data));}catch(e){return failure(reply,e);}
+  });
+  app.post(proposalPath,{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=scopePath.safeParse(r.params),d=command.safeParse(r.body);
+    if(!p.success||!d.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const saved=await saveEstimateProposal(scope(r,p.data),d.data);return reply.code(saved.replayed?200:201).send(saved);}catch(e){return failure(reply,e);}
+  });
   app.get(path,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     if(!manager(r))return hidden(reply);
     const p=scopePath.safeParse(r.params);

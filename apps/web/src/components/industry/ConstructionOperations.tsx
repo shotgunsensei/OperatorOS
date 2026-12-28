@@ -11,6 +11,7 @@ import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
+import { ConstructionEstimateProposal } from './ConstructionEstimateProposal';
 import { ConstructionDeadlineCollisions, ConstructionDeadlineFollowThroughInbox } from './ConstructionDeadlineCollisions';
 import { ConstructionJurisdictionDeadlines } from './ConstructionJurisdictionDeadlines';
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
@@ -342,6 +343,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             {unitEstimate===q.id&&<ConstructionUnitPriceTemplates key={'pricing:'+tenantId+':'+q.id} tenantId={tenantId}
               projectId={selected.id} estimateId={q.id} canWrite={canWrite}
               reopen={()=>{setUnitEstimate('');setJump({id:q.id});void reload();}}/>}
+            {['presented','accepted','declined'].includes(q.status)&&<ConstructionEstimateProposal key={'proposal:'+tenantId+':'+q.id+':'+q.version} tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite} canReview={q.status!=='declined'}/> }
             {q.status==='accepted'&&<button type="button" style={buttonStyles.secondary} aria-expanded={costEstimate===q.id}
               onClick={()=>setCostEstimate(costEstimate===q.id?'':q.id)}>{costEstimate===q.id?'Hide cost controls':'Estimate vs trade costs'}</button>}
             {q.status==='accepted'&&<ConstructionMilestonePreview key={JSON.stringify([tenantId,selected.id,q.id,q.version])} estimateVersion={q.version} canDownload={canManage&&!loading&&!error}/>}
