@@ -12,7 +12,11 @@ test('Phone named producer acknowledges then advances only the exact current cue
   const service={id:'service',title:'Synthetic service',date:'2027-12-05',time:'09:00',version:5};
   const cues=[{id:'cue-a',title:'First cue',time:'09:00',version:7,lead:'Crew A',instruction:'Fixture instruction'},
     {id:'cue-b',title:'Second cue',time:'09:05',version:4,lead:'Crew B',instruction:'Second fixture instruction'}];
-  let version=2,acknowledged=false,complete=0,skipped=0,lastCompletion:string|null=null;
+  let version=2,acknowledged=false,complete=0,skipped=0,lastCompletion:string|null=null,syncUnavailable=false;
+  const snapshot=()=>({service,control:{status:acknowledged?'active':'offered',version},complete,skipped,total:cues.length,
+    syncToken:version.toString(16).repeat(64),canSkip:acknowledged&&complete+skipped<cues.length,
+    ...(lastCompletion&&complete>0?{reopen:{cueId:cues[complete-1].id,cueVersion:cues[complete-1].version,title:cues[complete-1].title,completionReceiptId:lastCompletion}}:{}),
+    current:acknowledged?cues[complete+skipped]??null:null,next:acknowledged?cues[complete+skipped+1]??null:null});
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -27,6 +31,12 @@ test('Phone named producer acknowledges then advances only the exact current cue
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     if(url.pathname===base+'/mine')return route.fulfill({json:{services:[service]}});
+    if(url.pathname===base+'/mine/service/control-sync'){
+      if(syncUnavailable)return route.fulfill({status:404,json:{error:'Control transferred'},headers:{'Cache-Control':'no-store'}});
+      const view=snapshot(),unchanged=url.searchParams.get('syncToken')===view.syncToken;
+      return route.fulfill({json:{serviceId:service.id,serviceRevision:service.version,controlRevision:version,syncToken:view.syncToken,
+        verifiedAt:new Date().toISOString(),unchanged,...(!unchanged?{view}:{})},headers:{'Cache-Control':'no-store'}});
+    }
     if(url.pathname===base+'/mine/service'){
       if(route.request().method()==='POST'){
         const body=route.request().postDataJSON();commands.push(body);
@@ -37,10 +47,7 @@ test('Phone named producer acknowledges then advances only the exact current cue
         version++;
         return route.fulfill({json:{receiptId:'receipt-'+commands.length,action:body.action}});
       }
-      return route.fulfill({json:{service,control:{status:acknowledged?'active':'offered',version},complete,skipped,total:cues.length,canSkip:acknowledged&&complete+skipped<cues.length,
-        ...(lastCompletion&&complete>0?{reopen:{cueId:cues[complete-1].id,cueVersion:cues[complete-1].version,title:cues[complete-1].title,
-          completionReceiptId:lastCompletion}}:{}),
-        current:acknowledged?cues[complete+skipped]??null:null,next:acknowledged?cues[complete+skipped+1]??null:null}});
+      return route.fulfill({json:snapshot()});
     }
     return route.abort();
   });
@@ -79,4 +86,13 @@ test('Phone named producer acknowledges then advances only the exact current cue
   await expect(page.getByRole('heading',{name:'Now: Second cue',exact:true})).toBeVisible();
   await expect(page.getByText(/0 of 2 cues completed; 1 skipped/)).toBeVisible();
   expect(commands[3]).toMatchObject({action:'skip',serviceVersion:5,controlVersion:5,cueId:'cue-a',cueVersion:9,reason:'program-item-cancelled',confirmed:true});
+  await page.getByRole('button',{name:'Follow live controller updates'}).click();
+  // Simulate the same active named account's second device recording its current cue.
+  complete++;version++;lastCompletion=null;
+  await expect(page.getByText(/1 of 2 cues completed; 1 skipped/)).toBeVisible({timeout:10000});
+  await expect(page.getByText('No unfinished cues.')).toBeVisible();
+  expect(commands).toHaveLength(4); // sync never writes
+  syncUnavailable=true;
+  await expect(page.getByText(/Live control changed or could not be verified/)).toBeVisible({timeout:10000});
+  await expect(page.getByRole('region',{name:'Assigned run sheet'})).toHaveCount(0);
 });

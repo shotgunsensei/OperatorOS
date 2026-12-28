@@ -66,6 +66,11 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     check(await api(first,producer,request('advance',offer.version,{cueId:one.id,cueVersion:one.version})),409);
     check(await api(first,producer,request('acknowledge',offer.version)),200);
     const active=check(await api(first,producer),200);
+    const syncPath=producer+'/control-sync?syncToken='+active.syncToken;
+    const unchanged=check(await api(first,syncPath),200);
+    assert.equal(unchanged.unchanged,true);assert.equal(unchanged.syncToken,active.syncToken);
+    assert.equal(Object.hasOwn(unchanged,'view'),false);
+    check(await api(second,syncPath),404);
     assert.equal(active.current.id,one.id);
     assert.equal(active.next.id,two.id);
     const originalHistory=check(await api(owner,manager),200).history;
@@ -82,6 +87,9 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     const race=await Promise.all([api(first,producer,progress),api(first,producer,progress)]);
     assert.deepEqual(check(race[0],200),check(race[1],200));
     const after=check(await api(first,producer),200);
+    const changed=check(await api(first,syncPath),200);
+    assert.equal(changed.unchanged,false);assert.deepEqual(changed.view,after);
+    assert.equal(changed.view.current.id,two.id);assert.notEqual(changed.syncToken,active.syncToken);
     assert.equal(after.current.id,two.id);
     assert.equal(after.complete,1);
     const advancedMonitor=check(await api(first,producer+'/monitor'),200);
@@ -93,6 +101,7 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     const transfer=check(await assign(second,after.control.version),200).control;
     check(await api(first,producer),404);
     check(await api(first,producer+'/monitor'),404);
+    check(await api(first,syncPath),404);
     check(await api(second,producer+'/monitor'),404); // offered successor must accept controlling the service first
     check(await api(first,producer,progress),404);
     assert.deepEqual(check(await api(first,'/mine'),200).services,[]);
