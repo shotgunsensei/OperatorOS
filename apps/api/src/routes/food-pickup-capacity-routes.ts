@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
-import {activateNativePosCap,readNativePosCaps,nativePosCapInput,nativePosCapsEnabled,NativePosCapError} from '../lib/industry/food-native-pos-cap.js';
+import {activateNativePosCap,readNativePosCaps,nativePosCapInput,nativePosCapsEnabled,NativePosCapError,readNativePosCapAdjustment,adjustNativePosCap,nativePosCapAdjustmentInput} from '../lib/industry/food-native-pos-cap.js';
 import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation} from '../lib/industry/food-pickup-allocation.js';
 import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readUpcomingStopMenus,upcomingStopMenuWindow} from '../lib/industry/food-upcoming-stop-menus.js';
@@ -57,6 +57,8 @@ function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
       NATIVE_POS_CAP_PRIOR_ORDERS:'Earlier held tickets or sales need review before enabling this limit.',
       NATIVE_POS_CAP_OFFLINE:'Reconcile all existing offline grants before enabling this limit.',
       NATIVE_POS_CAP_DISABLED:'New native POS limits are not enabled.',
+      NATIVE_POS_CAP_ADJUSTMENT_CHANGED:'This stock allowance or current reviewed window changed. Refresh before adjusting.',
+      NATIVE_POS_CAP_ADJUSTMENT_LIMIT:'Removal cannot consume held or sold units; maximum allowance is 10,000 units.',
       REGISTER_NATIVE_CAP_SCOPE:'Use the exact reviewed stop.',
       REGISTER_NATIVE_CAPACITY:'The native POS limit is reached.',
     };
@@ -137,6 +139,20 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required.'});
     try{const r=await activateNativePosCap(s,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}
     catch(e){return fail(request,reply,e);}
+  });
+  const capPath=path.extend({capId:pickupCapacityId});
+  app.get(root+'/native-stock-limits/:capId/reconciliation',read,async(request,reply)=>{
+    const p=capPath.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required.'});
+    try{return await readNativePosCapAdjustment(s,p.data.capId);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/native-stock-limits/:capId/adjustments/:commandId',write,async(request,reply)=>{
+    const p=capPath.extend({commandId:pickupCapacityId}).safeParse(request.params),b=nativePosCapAdjustmentInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required to adjust native allowance.'});
+    try{const r=await adjustNativePosCap(s,p.data.capId,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}catch(e){return fail(request,reply,e);}
   });
   app.get(root+'/allocations',write,async(request,reply)=>{
     const p=path.safeParse(request.params);
