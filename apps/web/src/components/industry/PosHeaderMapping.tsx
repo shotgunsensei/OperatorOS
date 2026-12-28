@@ -4,7 +4,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {MAX_BYTES} from './pos-reconciliation';
 import {buildMappedPosCommitment,eligiblePosHeader,inspectMappedPos,normalizeMappedPos,suggestPosHeaderMap,type PosHeaderMap} from './pos-header-mapping';
 const pane={...cardStyle,display:'grid',gap:space.sm,padding:space.sm,minWidth:0};
-type Shape=Awaited<ReturnType<typeof buildMappedPosCommitment>>&{profile:PosHeaderMap['profile'];sourceSha256:string};
+export type MappedPosShape=Awaited<ReturnType<typeof buildMappedPosCommitment>>&{profile:PosHeaderMap['profile'];sourceSha256:string};
 type Source=ReturnType<typeof inspectMappedPos>;
 type Field='transaction'|'line'|'sku'|'date'|'amount'|'tax'|'quantity'|'event';
 const fields:ReadonlyArray<[Field,string]>=[['transaction','Opaque transaction reference'],['line','Exact original line reference'],
@@ -14,9 +14,9 @@ async function sourceHash(bytes:ArrayBuffer){
   const hash=await crypto.subtle.digest('SHA-256',bytes);
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
 }
-export default function PosHeaderMapping({disabled,onReset,onPreview}:{disabled:boolean;onReset:()=>void;
-  onPreview:(normalized:Uint8Array,proof:Shape,rowRefusals:Array<string|null>)=>void}){
-  const [profile,setProfile]=useState<PosHeaderMap['profile']>('item_detail'),[source,setSource]=useState<Source|null>(null),
+export default function PosHeaderMapping({disabled,onReset,onPreview,initialProfile='item_detail'}:{disabled:boolean;onReset:()=>void;initialProfile?:PosHeaderMap['profile'];
+  onPreview:(normalized:Uint8Array,proof:MappedPosShape,rowRefusals:Array<string|null>)=>void}){
+  const [profile,setProfile]=useState<PosHeaderMap['profile']>(initialProfile),[source,setSource]=useState<Source|null>(null),
     [mapping,setMapping]=useState<PosHeaderMap|null>(null),[hash,setHash]=useState(''),[verified,setVerified]=useState(false),
     [error,setError]=useState(''),[busy,setBusy]=useState(false);
   const revision=useRef(0);
