@@ -26,6 +26,8 @@ const handoff=z.object({meetingId:uuid,revision:z.number().int().min(1).max(1000
   items:z.array(z.object({followId:uuid,itemId:uuid,sourceDigest:digest}).strict()).min(2).max(8)
     .refine(items=>new Set(items.map(i=>i.followId)).size===items.length&&new Set(items.map(i=>i.itemId)).size===items.length),
   signedAssignmentsConfirmed:z.literal(true)}).strict();
+const reviewCohort=z.object({items:z.array(z.object({followId:uuid,sourceDigest:digest,evidenceDigest:digest,evidenceReviewedConfirmed:z.literal(true)}).strict())
+  .min(2).max(8).refine(items=>new Set(items.map(item=>item.followId)).size===items.length)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -65,6 +67,15 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
   });
   app.post(base+'/signed-handoff/recover',{...read,bodyLimit:8192},async(request,reply)=>{
     try{empty.parse(request.query);return await service.recoverSignedHandoff(actor(request),handoff.parse(request.body));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/review-cohort',write,async(request,reply)=>{
+    try{empty.parse(request.query);const result=await service.reviewCompletionCohort(actor(request),reviewCohort.parse(request.body).items.map(({followId,sourceDigest,evidenceDigest})=>({followId,sourceDigest,evidenceDigest})));
+      return reply.code(result.created?201:200).send(result);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/review-cohort/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.recoverCompletionCohort(actor(request),reviewCohort.parse(request.body).items.map(({followId,sourceDigest,evidenceDigest})=>({followId,sourceDigest,evidenceDigest})));}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:followId',write,async(request,reply)=>{

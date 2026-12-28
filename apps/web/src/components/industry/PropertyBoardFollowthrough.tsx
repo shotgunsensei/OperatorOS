@@ -30,9 +30,12 @@ type AssignmentWitness=Pick<RecordView,'id'|'meetingId'|'revision'|'itemId'|'sou
 type CompletionInput={sourceDigest:string;acknowledgmentDigest:string;reviewerId:string;evidenceReference:string;
   completionSummary:string;workPerformedConfirmed:true;supersedesReturnDigest?:string};
 type HandoffBody={meetingId:string;revision:number;items:Array<{followId:string;itemId:string;sourceDigest:string}>;signedAssignmentsConfirmed:true};
+type ReviewPin={followId:string;sourceDigest:string;evidenceDigest:string;evidenceReviewedConfirmed:true};
+type ReviewReceipt={followId:string;sourceDigest:string;evidenceDigest:string;status:string;reviewedAt:string};
 type Draft={path:string}&(
   {kind:'assign';witness:AssignmentWitness;body:unknown}|
   {kind:'handoff';witnesses:AssignmentWitness[];body:HandoffBody}|
+  {kind:'review-cohort';body:{items:ReviewPin[]}}|
   {kind:'acknowledge';witness:AssignmentWitness;notes:string;body:unknown}|
   {kind:'complete';followId:string;recorderId:string;body:CompletionInput}|
   {kind:'verify';followId:string;expectedEvidenceDigest:string;body:{sourceDigest:string;evidenceDigest:string;evidenceReviewedConfirmed:true}}|
@@ -60,14 +63,19 @@ function sameHandoff(entries:RecordView[]|undefined,witnesses:AssignmentWitness[
   new Set(entries.map(row=>row.assignedAt)).size===1&&entries.every(row=>typeof row.assignedAt==='string'&&Number.isFinite(Date.parse(row.assignedAt)))&&
   witnesses.every(witness=>entries.some(row=>sameAssignment(row,witness)));
 }
+function sameReviewCohort(receipts:ReviewReceipt[]|undefined,pins:ReviewPin[]){
+ return Array.isArray(receipts)&&receipts.length===pins.length&&new Set(receipts.map(row=>row.followId)).size===pins.length&&
+  new Set(receipts.map(row=>row.reviewedAt)).size===1&&receipts.every(row=>row.status==='internally-reviewed'&&typeof row.reviewedAt==='string'&&Number.isFinite(Date.parse(row.reviewedAt)))&&
+  pins.every(pin=>receipts.some(row=>row.followId===pin.followId&&row.sourceDigest===pin.sourceDigest&&row.evidenceDigest===pin.evidenceDigest));
+}
 const trackedCompletion:Record<CompletionStatus,string>={
  none:'Completion not recorded',submitted:'Completion evidence submitted; independent review pending.',
  returned:'Completion evidence returned; correction required.',
  'internally-reviewed':'Completion evidence independently reviewed for internal tracking.',
  unavailable:'Completion evidence could not be verified.',
 };
-const actionLabels:Record<Draft['kind'],string>={assign:'assignment',handoff:'signed action handoff',acknowledge:'acknowledgment',complete:'completion evidence',verify:'completion review',return:'evidence return'};
-const confirmations:Record<Draft['kind'],string>={assign:'Follow-through officer and due date recorded.',handoff:'Selected signed actions assigned in one internal handoff.',acknowledge:'Officer acknowledgment recorded.',
+const actionLabels:Record<Draft['kind'],string>={assign:'assignment',handoff:'signed action handoff','review-cohort':'selected evidence reviews',acknowledge:'acknowledgment',complete:'completion evidence',verify:'completion review',return:'evidence return'};
+const confirmations:Record<Draft['kind'],string>={assign:'Follow-through officer and due date recorded.',handoff:'Selected signed actions assigned in one internal handoff.','review-cohort':'Selected evidence independently reviewed for internal tracking.',acknowledge:'Officer acknowledgment recorded.',
  complete:'Completion evidence recorded for independent review.',verify:'Independent internal review recorded.',
  return:'Evidence returned to the assigned officer for correction.'};
 const timing={overdue:'Overdue',due:'Due today',upcoming:'Upcoming'};
@@ -159,8 +167,9 @@ function Desk({tenantId}:{tenantId:string}){
       try{
         const expected=draft.kind==='complete'?await expectedCompletionDigest(tenantId,draft):draft.kind==='return'?await expectedReturnDigest(tenantId,draft):null;
         if(signal.aborted)return;
-        const response=await request<RecordView&{entries?:RecordView[];evidenceDigest?:string;status?:CompletionStatus;returnDigest?:string;returnedAt?:string}>(tenantId,draft.path,signal,draft.body);
+        const response=await request<RecordView&{entries?:RecordView[];receipts?:ReviewReceipt[];evidenceDigest?:string;status?:CompletionStatus;returnDigest?:string;returnedAt?:string}>(tenantId,draft.path,signal,draft.body);
         if(draft.kind==='handoff'&&!sameHandoff(response.entries,draft.witnesses))throw Error('Unconfirmed signed action handoff');
+        if(draft.kind==='review-cohort'&&!sameReviewCohort(response.receipts,draft.body.items))throw Error('Unconfirmed selected evidence reviews');
         if(draft.kind==='assign'||draft.kind==='acknowledge'){
           if(!sameAssignment(response,draft.witness)||
             (draft.kind==='acknowledge'&&(response.acknowledgment!==draft.notes||
@@ -188,20 +197,20 @@ function Desk({tenantId}:{tenantId:string}){
       await load(view,signal);
     });
   }
-  function checkHandoff(draft:Extract<Draft,{kind:'handoff'}>){
+  function checkGrouped(draft:Extract<Draft,{kind:'handoff'|'review-cohort'}>){
     if(active.current||pending.current!==draft)return;
     void run(async signal=>{
       try{
-        const result=await request<{entries:RecordView[]}>(tenantId,draft.path+'/recover',signal,draft.body,'POST');
-        if(!sameHandoff(result.entries,draft.witnesses))throw Error('Unconfirmed original handoff');
+        const result=await request<{entries?:RecordView[];receipts?:ReviewReceipt[]}>(tenantId,draft.path+'/recover',signal,draft.body,'POST');
+        if(draft.kind==='handoff'?!sameHandoff(result.entries,draft.witnesses):!sameReviewCohort(result.receipts,draft.body.items))throw Error('Unconfirmed original grouped receipts');
       }catch(cause){
         if(signal.aborted)return;
         setQueue(null);
         if(cause instanceof FollowError&&[401,403].includes(cause.status)){pending.current=null;setRetry(null);setError('Current manager access is no longer available.');return;}
-        setError('The exact original handoff could not be confirmed. No assignment was repeated.');return;
+        setError(draft.kind==='handoff'?'The exact original handoff could not be confirmed. No assignment was repeated.':'The exact selected reviews could not be confirmed. No review was repeated.');return;
       }
       if(signal.aborted||getActiveTenantId()!==tenantId)return;
-      pending.current=null;setRetry(null);setQueue(null);setMessage(confirmations.handoff+' Confirmed by exact retained receipts; no write repeated.');
+      pending.current=null;setRetry(null);setQueue(null);setMessage(confirmations[draft.kind]+' Confirmed by exact retained receipts; no write repeated.');
       await load(view,signal);
     });
   }
@@ -305,7 +314,8 @@ function Desk({tenantId}:{tenantId:string}){
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {retry&&(retry.kind==='complete'||retry.kind==='verify'||retry.kind==='return')&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}}
       disabled={busy} onClick={()=>checkCompletion(retry)}>Check saved {actionLabels[retry.kind]} without resubmitting</button>}
-    {retry?.kind==='handoff'&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={busy} onClick={()=>checkHandoff(retry)}>Check saved signed handoff without resubmitting</button>}
+    {retry?.kind==='handoff'&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={busy} onClick={()=>checkGrouped(retry)}>Check saved signed handoff without resubmitting</button>}
+    {retry?.kind==='review-cohort'&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={busy} onClick={()=>checkGrouped(retry)}>Check saved evidence reviews without resubmitting</button>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
       Retry the same {actionLabels[retry.kind]}</button>}
     <div role="group" aria-label="Board follow-through views" style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
@@ -322,6 +332,7 @@ function Desk({tenantId}:{tenantId:string}){
       {checklist?.partial&&<p role="status">Only part of the current action queue is loaded.</p>}
     </div>}
     {view==='actions'&&queue&&<SignedHandoff queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
+    {view==='assigned-reviews'&&queue&&<SelectedEvidenceReviews queue={queue} locked={locked} onSave={draft=>{if(!pending.current)save(draft);}}/>}
     {view==='actions'&&<label style={field}>Action timing<select value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
       <option value="all">All current signed actions</option><option value="overdue">Overdue</option><option value="due">Due today</option>
       <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
@@ -402,6 +413,38 @@ function Desk({tenantId}:{tenantId:string}){
         {old.completionStatus&&' · '+trackedCompletion[old.completionStatus]}</p>)}
     </section>}
   </section>;
+}
+
+function SelectedEvidenceReviews({queue,locked,onSave}:{queue:Queue;locked:boolean;onSave:(draft:Extract<Draft,{kind:'review-cohort'}>)=>void}){
+ const [open,setOpen]=useState(false),[confirmed,setConfirmed]=useState<string[]>([]);
+ const eligible=queue.current.flatMap(action=>{
+  const completion=action.completion,follow=action.followthrough;
+  if(!follow||completion?.status!=='submitted'||!completion.canVerify||!completion.evidenceReference||!completion.completionSummary||
+    !completion.evidenceDigest||!/^[a-f0-9]{64}$/.test(completion.evidenceDigest))return [];
+  const pin:ReviewPin={followId:follow.id,sourceDigest:action.sourceDigest,evidenceDigest:completion.evidenceDigest,evidenceReviewedConfirmed:true};
+  return [{action,completion,pin,key:JSON.stringify(pin)}];
+ });
+ if(eligible.length<2)return null;
+ const selected=eligible.filter(row=>confirmed.includes(row.key));
+ function toggle(key:string){setConfirmed(rows=>rows.includes(key)?rows.filter(row=>row!==key):rows.length<8?[...rows,key]:rows);}
+ function submit(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();if(locked||selected.length<2||selected.length!==confirmed.length)return;
+  onSave({kind:'review-cohort',path:'/review-cohort',body:{items:selected.map(row=>row.pin)}});
+ }
+ return <section aria-label="Review selected assigned evidence" style={card}>
+  <button type="button" style={buttonStyles.secondary} aria-expanded={open} disabled={locked} onClick={()=>setOpen(value=>!value)}>Review several assigned actions</button>
+  {open&&<form style={field} onSubmit={submit}>
+   <p>Review the exact evidence for each action separately. Check only those you have independently reviewed for internal tracking. Select 2-8; this does not certify legal compliance.</p>
+   {eligible.map(({action,completion,key})=><section key={key} style={relationCard} aria-label={'Evidence for '+action.topic}>
+    <strong>{action.topic}</strong><small>{action.meetingTitle} / Signed version {action.revision}</small>
+    <span>Signed action: {action.sourceAction}</span><span>Assigned follow-through: {action.followthrough?.directive}</span>
+    <span>Evidence reference: {completion.evidenceReference}</span><span>Recorded work: {completion.completionSummary}</span>
+    <label><input type="checkbox" checked={confirmed.includes(key)} disabled={locked||confirmed.length>=8&&!confirmed.includes(key)} onChange={()=>toggle(key)}/> I reviewed the exact evidence for {action.topic}.</label>
+   </section>)}
+   <p>{selected.length} individual reviews confirmed</p>
+   <button style={buttonStyles.primary} disabled={locked||selected.length<2||selected.length!==confirmed.length}>Record selected independent reviews</button>
+  </form>}
+ </section>;
 }
 
 function SignedHandoff({queue,locked,onSave}:{queue:Queue;locked:boolean;onSave:(draft:Extract<Draft,{kind:'handoff'}>)=>void}){
