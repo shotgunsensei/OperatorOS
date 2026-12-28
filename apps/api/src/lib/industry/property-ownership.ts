@@ -5,6 +5,9 @@ import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 type Query=Pick<PoolClient,'query'>;
 type Event={transfer_id:string;unit_id:string|null;owner_user_id:string|null;effective_on:string;recorded_at:Date;prior_transfer_id:string|null};
 type HistoryRow=Event & {until_on:string|null};
+type ImportRow={transferId:string;unitId:string;ownerAccountId:string;effectiveOn:string};
+type ReviewedImportRow=ImportRow & {expectedPriorId:string|null};
+type ActorBoundEvent=Event & {recorded_by:string|null};
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
@@ -78,20 +81,94 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
     finally{db.release();}
   }
   async function unit(db:Query,tenant:string,id:string,write=false){
-    const result=await db.query(`
-      SELECT 1 FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management'
+    const result=await db.query<{name:string}>(`
+      SELECT concat_ws(' · ',data->>'propertyName',data->>'unitCode') AS name FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management'
         AND item_type='industry_v1:unit' ${write?"AND deleted_at IS NULL AND status='active' FOR UPDATE":"FOR SHARE"}
     `,[id,tenant]);
     if(result.rows.length!==1)throw missing();
+    return result.rows[0].name;
   }
   async function targetAccount(db:Query,tenant:string,id:string){
-    const result=await db.query(`
-      SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id
+    const result=await db.query<{name:string}>(`
+      SELECT u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
       WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR SHARE OF m,u
     `,[tenant,id]);
     if(result.rows.length!==1)throw missing();
+    return result.rows[0].name;
+  }
+  function importShape(rows:ImportRow[]){
+    if(rows.length<1||rows.length>20||new Set(rows.map(row=>row.unitId)).size!==rows.length||
+      new Set(rows.map(row=>row.transferId)).size!==rows.length)throw conflict();
+  }
+  async function importUnits(db:PoolClient,tenant:string,rows:ImportRow[]){
+    const names=new Map<string,string>();
+    // Every writer takes the same unit lock as a single transfer. Acquire distinct
+    // unit locks in ascending order so opposing imports cannot deadlock each other.
+    for(const id of rows.map(row=>row.unitId).sort())names.set(id,await unit(db,tenant,id,true));
+    return names;
+  }
+  async function reviewLockedImport(db:PoolClient,tenant:string,rows:ImportRow[],units:Map<string,string>){
+    const names=new Map<string,string>();
+    for(const id of [...new Set(rows.map(row=>row.ownerAccountId))].sort())names.set(id,await targetAccount(db,tenant,id));
+    const reviews=[];
+    for(const row of rows){
+      const previous=await db.query<Event>(`
+        SELECT ${columns} FROM hoa_unit_ownership_events WHERE tenant_id=$1 AND unit_key=$2
+        ORDER BY effective_on DESC LIMIT 1
+      `,[tenant,row.unitId]);
+      const last=previous.rows[0];
+      if(last&&(last.effective_on>=row.effectiveOn||last.owner_user_id===row.ownerAccountId))throw conflict();
+      reviews.push({...row,unitName:units.get(row.unitId)!,ownerName:names.get(row.ownerAccountId)!,
+        expectedPriorId:last?.transfer_id??null,priorEffectiveOn:last?.effective_on??null});
+    }
+    return reviews;
   }
   return{
+    previewImport(actor:PropertyActor,rows:ImportRow[]){
+      return managed(actor,async db=>{
+        importShape(rows);
+        const units=await importUnits(db,actor.tenantId,rows);
+        const used=await db.query(`SELECT 1 FROM hoa_unit_ownership_events WHERE tenant_id=$1 AND transfer_id=ANY($2::uuid[]) LIMIT 1`,
+          [actor.tenantId,rows.map(row=>row.transferId)]);
+        if(used.rowCount)throw conflict();
+        return {rows:await reviewLockedImport(db,actor.tenantId,rows,units)};
+      });
+    },
+    recordImport(actor:PropertyActor,rows:ReviewedImportRow[]){
+      return managed(actor,async db=>{
+        importShape(rows);
+        const units=await importUnits(db,actor.tenantId,rows);
+        const existing=await db.query<ActorBoundEvent>(`
+          SELECT ${columns},recorded_by FROM hoa_unit_ownership_events
+          WHERE tenant_id=$1 AND transfer_id=ANY($2::uuid[]) FOR SHARE
+        `,[actor.tenantId,rows.map(row=>row.transferId)]);
+        if(existing.rows.length){
+          // Never commit only the missing tail of an ambiguous batch. Every exact
+          // receipt must already exist and belong to the original manager.
+          const byId=new Map(existing.rows.map(event=>[event.transfer_id,event]));
+          const exact=rows.map(row=>{
+            const event=byId.get(row.transferId);
+            if(!event||event.recorded_by!==actor.userId||event.unit_id!==row.unitId||
+              event.owner_user_id!==row.ownerAccountId||event.effective_on!==row.effectiveOn||
+              event.prior_transfer_id!==row.expectedPriorId)throw conflict();
+            return eventView(event);
+          });
+          return {created:false,events:exact};
+        }
+        const reviews=await reviewLockedImport(db,actor.tenantId,rows,units);
+        if(reviews.some((review,index)=>review.expectedPriorId!==rows[index].expectedPriorId))throw conflict();
+        const events=[];
+        for(const row of rows){
+          const inserted=await db.query<Event>(`
+            INSERT INTO hoa_unit_ownership_events(tenant_id,transfer_id,unit_key,unit_id,owner_user_id,recorded_by,effective_on,prior_transfer_id)
+            VALUES($1,$2,$3,$3,$4,$5,$6::date,$7) ON CONFLICT DO NOTHING RETURNING ${columns}
+          `,[actor.tenantId,row.transferId,row.unitId,row.ownerAccountId,actor.userId,row.effectiveOn,row.expectedPriorId]);
+          if(!inserted.rows[0])throw conflict();
+          events.push(eventView(inserted.rows[0]));
+        }
+        return {created:true,events};
+      });
+    },
     record(actor:PropertyActor,unitId:string,transferId:string,ownerAccountId:string,effectiveOn:string,expectedPriorId:string|null){
       return managed(actor,async db=>{
         // One row lock serializes a unit's entire primary designation history even if it is empty.

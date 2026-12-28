@@ -65,7 +65,7 @@ test('manager-only effective ownership history remains non-overlapping under con
       authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
       'x-tenant-id':tenantId,
     });
-    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+    const call=(method:'GET'|'PUT'|'POST',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
     const restriction=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
@@ -116,6 +116,55 @@ test('manager-only effective ownership history remains non-overlapping under con
     assert.equal(final.json().timeline.length,3);
     assert.deepEqual(final.json().timeline.map((item:{effectiveOn:string;untilOnExclusive:string|null})=>
       [item.effectiveOn,item.untilOnExclusive]),[['2026-09-01',null],['2026-07-01','2026-09-01'],['2026-01-01','2026-07-01']]);
+    // A later import from source records previews an actual pair of units and
+    // never creates a partially recorded batch, even when a prior changes.
+    const [otherUnit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic second unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-2'},
+    }).returning();
+    const rows=[
+      {transferId:randomUUID(),unitId:unit.id,ownerAccountId:vendor.id,effectiveOn:'2026-11-01'},
+      {transferId:randomUUID(),unitId:otherUnit.id,ownerAccountId:reviewer.id,effectiveOn:'2026-11-01'},
+    ];
+    const preview=()=>call('POST','/imports/preview',manager,{rows});
+    assert.equal((await call('POST','/imports/preview',vendor,{rows})).statusCode,403);
+    assert.equal((await call('POST','/imports/preview',manager,{rows:[rows[0],{...rows[1],ownerAccountId:outsider.id}]})).statusCode,404);
+    assert.equal((await call('POST','/imports/preview',manager,{rows:[rows[0],{...rows[1],unitId:unit.id}]})).statusCode,409);
+    const initialReview=await preview();
+    assert.equal(initialReview.statusCode,200,initialReview.body);
+    assert.equal(initialReview.headers['cache-control'],'no-store');
+    assert.equal(initialReview.json().rows[0].expectedPriorId,final.json().timeline[0].id);
+    assert.equal(initialReview.json().rows[1].expectedPriorId,null);
+    assert.equal((await call('GET','/'+otherUnit.id+'?asOf=2026-11-01',manager)).json().primary,null);
+    const newPrior=randomUUID();
+    const competing=await call('PUT','/'+otherUnit.id+'/transfers/'+newPrior,manager,{
+      ownerAccountId:resident.id,effectiveOn:'2026-10-01',expectedPriorId:null,sourceConfirmed:true,
+    });
+    assert.equal(competing.statusCode,201,competing.body);
+    const reviewed=(review:typeof initialReview)=>review.json().rows.map((row:{transferId:string;unitId:string;ownerAccountId:string;effectiveOn:string;expectedPriorId:string|null})=>
+      ({transferId:row.transferId,unitId:row.unitId,ownerAccountId:row.ownerAccountId,effectiveOn:row.effectiveOn,expectedPriorId:row.expectedPriorId}));
+    const save=(review:typeof initialReview,user=manager)=>call('PUT','/imports',user,{rows:reviewed(review),sourceConfirmed:true});
+    assert.equal((await save(initialReview)).statusCode,409);
+    assert.equal((await call('GET',path+'?asOf=2026-11-01',manager)).json().timeline.length,3);
+    const refreshed=await preview();
+    assert.equal(refreshed.statusCode,200,refreshed.body);
+    assert.equal(refreshed.json().rows[1].expectedPriorId,newPrior);
+    assert.equal((await call('PUT','/imports',manager,{rows:reviewed(refreshed),sourceConfirmed:false})).statusCode,400);
+    const imported=await save(refreshed);
+    assert.equal(imported.statusCode,201,imported.body);
+    assert.equal(imported.json().events.length,2);
+    const replay=await save(refreshed);
+    assert.equal(replay.statusCode,200,replay.body);
+    assert.deepEqual(replay.json(),imported.json());
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,reviewer.id]);
+    assert.equal((await save(refreshed,reviewer)).statusCode,409);
+    assert.equal((await call('PUT','/imports',manager,{rows:[reviewed(refreshed)[0],{...reviewed(refreshed)[1],transferId:randomUUID()}],sourceConfirmed:true})).statusCode,409);
+    const afterImport=await call('GET',path+'?asOf=2026-11-01',manager);
+    assert.equal(afterImport.json().timeline.length,4);
+    assert.equal(afterImport.json().primary.id,rows[0].transferId);
+    const afterOther=await call('GET','/'+otherUnit.id+'?asOf=2026-11-01',manager);
+    assert.equal(afterOther.json().timeline.length,2);
+    assert.equal(afterOther.json().primary.id,rows[1].transferId);
   } finally {
     await app?.close();
     if(tenants.length){
