@@ -26,3 +26,33 @@ test('390px cross-job punch desk submits own recorded proof and independently re
  await page.getByRole('button',{name:'Review completed work'}).click();await page.getByLabel('Independent decision').selectOption('accept');await page.getByLabel('Review findings').fill('Independently reviewed exact proof');await page.getByRole('button',{name:'Save native punch action'}).click();await expect(page.getByRole('status')).toContainText('independently accepted');expect(writes).toBe(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
+
+
+test('390px assigned worker captures actual after-work reference and recovers exact submission',async({page})=>{
+ const tenant='synthetic-tenant',origin='https://punch-agenda.invalid',base='/api/modules/permit-warranty';
+ const initial=[{id:'one',projectId:'job-a',jobTitle:'First site',title:'Replace cover',version:2,status:'rework',location:'East stairs',trade:'Electrical',assigneeId:'me',instructions:'Secure cover',beforeReference:'BEFORE-A',reviewNote:'Return for correction',canSubmit:true,canReview:false},
+ {id:'two',projectId:'job-b',jobTitle:'Second site',title:'Repair joint',version:4,status:'ready',location:'West hall',trade:'Trim',assigneeId:'other',instructions:'Repair joint',beforeReference:'BEFORE-B',afterReference:'AFTER-B',canSubmit:false,canReview:true}];
+ let rows=[...initial],writes=0;
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
+ import {createRoot} from 'react-dom/client';import {ConstructionPunchAgenda} from './src/components/industry/ConstructionPunchAgenda';localStorage.setItem('activeTenantId','${tenant}');
+ createRoot(document.getElementById('root')!).render(<ConstructionPunchAgenda tenantId="${tenant}" canWrite openJob={()=>{}}/>);
+ `},write:false,bundle:true,outfile:'agenda-fixture.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ let receipt:Record<string,unknown>|undefined,reads=0;
+ await page.route('**/*',async route=>{const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();
+  if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  if(u.pathname===base+'/punch-agenda')return route.fulfill({json:{rows,truncated:false}});
+  if(u.pathname===base+'/projects/job-a/punch-list/one/agenda-proof')return route.fulfill({json:{id:'one',version:2,proofs:[]}});
+  if(u.pathname===base+'/projects/job-a/punch-list/one/capture-after-work'){writes++;const c=r.postDataJSON();expect(c).toMatchObject({expectedVersion:2,observed:'2026-12-28',category:'report_reference',reference:'AFTER-A',confirmedActualReference:true});receipt={id:'receipt',requestId:c.requestId,projectId:'job-a',punchId:'one',version:3,afterEvidenceId:'captured',reference:'AFTER-A',observed:c.observed,status:'ready'};rows=rows.map(x=>x.id==='one'?{...x,status:'ready',version:3,canSubmit:false}:x);return route.abort('connectionreset');}
+  if(u.pathname===base+'/projects/job-a/punch-list/one/capture-receipts/'+receipt?.requestId){reads++;return route.fulfill({json:{receipt}});}return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+ await page.getByRole('button',{name:'Submit after-work proof'}).click();
+ await page.getByRole('button',{name:'Record actual after-work evidence here'}).click();
+ await page.getByLabel('Actual after-work title').fill('Repaired cover');
+ await page.getByLabel('Actual observed date').fill('2026-12-28');
+ await page.getByLabel('After-work evidence category').selectOption('report_reference');
+ await page.getByLabel('Actual after-work reference').fill('AFTER-A');await page.getByLabel('Actual after-work findings').fill('Actual repair confirmed');
+ await page.getByLabel(/I recorded an actual later observation/).check();await page.getByRole('button',{name:'Record actual proof and submit for review'}).click();
+ await expect(page.getByRole('status')).toContainText('Actual after-work reference recorded and submitted');expect(writes).toBe(1);expect(reads).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

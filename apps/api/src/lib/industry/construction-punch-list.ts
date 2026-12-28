@@ -3,6 +3,7 @@ import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {constructionContract} from './construction.js';
 
 const slug='permit-warranty';
 const kind='construction_field_punch_v1';
@@ -222,6 +223,63 @@ async function changePunchLocked(tx:Tx,s:Scope,id:string,c:Action){
     return display(updated,s);
 }
 
+const captureType='construction_punch_worker_capture_v1';
+export type PunchCapture={requestId:string;expectedVersion:number;observed:string;category:'photo_reference'|'report_reference'|'correction';title:string;reference:string;observation:string};
+function capturedReceipt(r:Row,s:Scope,id:string,requestId:string,inputSha256?:string){
+ let facts;try{facts=JSON.parse(String(r.data.facts));}catch{throw blocked('The original captured punch proof could not be verified.');}
+ if(r.createdByUserId!==s.actorId||r.data.punchId!==id||r.data.projectId!==s.projectId||r.data.requestId!==requestId||(inputSha256!==undefined&&r.data.inputSha256!==inputSha256)||
+  !facts||facts.projectId!==s.projectId||facts.punchId!==id||facts.status!=='ready'||hash(facts)!==r.data.sha256)throw blocked('The original captured punch proof could not be verified.');
+ return {id:r.id,requestId,...facts as {projectId:string;punchId:string;afterEvidenceId:string;reference:string;observed:string;version:number;status:'ready'}};
+}
+/** Assigned worker records an actual opaque after-work reference in the same native inspection as the pinned before proof. */
+export async function capturePunchAfterWork(s:Scope,id:string,c:PunchCapture){
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,s);await project(tx,s);
+  const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
+   .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+  if(!member||member.role==='viewer')throw missing();
+  const prior=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,captureType),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(2);
+  if(prior.length){if(prior.length!==1)throw blocked('The original captured punch proof could not be verified.');return {receipt:capturedReceipt(prior[0],s,id,c.requestId,hash(c)),replayed:true};}
+  const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,id))).limit(1);
+  if(!row||row.data.assigneeId!==s.actorId)throw missing();
+  if(row.version!==c.expectedVersion||!['open','rework'].includes(row.status))throw blocked('The assigned punch item changed. Refresh before recording new proof.');
+  const before=await resolveProof(tx,s,String(row.data.beforeEvidenceId));
+  const actualDate=new Date(c.observed+'T00:00:00Z');
+  if(!Number.isFinite(+actualDate)||actualDate.toISOString().slice(0,10)!==c.observed||c.observed>new Date().toISOString().slice(0,10)||c.observed<before.observed||
+   c.reference.trim().toLowerCase()===before.reference.trim().toLowerCase())throw blocked('Enter the actual later observation and a distinct after-work reference.');
+  if(row.data.lastReturnedEvidenceId){
+   const previous=await resolveProof(tx,s,String(row.data.lastReturnedEvidenceId));
+   if(previous.reference.trim().toLowerCase()===c.reference.trim().toLowerCase())throw blocked('Enter a distinct fresh reference after the prior return.');
+  }
+  const [original]=await tx.select({data:items.data}).from(items).where(and(privateRows(s),eq(items.itemType,'industry_v1:inspection_evidence'),eq(items.id,before.id))).limit(1);
+  if(typeof original?.data.inspectionId!=='string')throw missing();
+  const contract=constructionContract.inspection_evidence;
+  let data:ReturnType<typeof contract.parse>;
+  try{data=contract.parse({inspectionId:original.data.inspectionId,observed:c.observed,category:c.category,reference:c.reference,observation:c.observation});contract.validateState({status:contract.initial,data},undefined);}
+  catch{throw blocked('Check the actual after-work observation and reference.');}
+  const [made]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:'industry_v1:inspection_evidence',status:contract.initial,title:c.title,createdByUserId:s.actorId,data}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:made.itemType,entityId:made.id,action:slug+'_industry_created',metadata:{moduleSlug:slug,status:made.status}});
+  const changed=await changePunchLocked(tx,s,id,{action:'submit',expectedVersion:c.expectedVersion,afterEvidenceId:made.id});
+  if(changed.status!=='ready'||changed.version!==c.expectedVersion+1||changed.data.afterEvidenceId!==made.id)throw blocked('The exact native punch submission was not confirmed.');
+  const facts={projectId:s.projectId,punchId:id,afterEvidenceId:made.id,reference:c.reference,observed:c.observed,version:changed.version,status:'ready' as const};
+  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:captureType,status:'recorded',title:'Actual after-work punch capture',createdByUserId:s.actorId,
+   data:{projectId:s.projectId,punchId:id,requestId:c.requestId,inputSha256:hash(c),facts:JSON.stringify(facts),sha256:hash(facts)}}).returning();
+  return {receipt:capturedReceipt(saved,s,id,c.requestId,hash(c)),replayed:false};
+ });
+}
+
+export async function readPunchCapture(s:Scope,id:string,requestId:string){
+ const access=await resolveTenantModuleAccess(s.actorId,s.tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{
+  await project(tx,s);
+  const [row]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,captureType),eq(items.createdByUserId,s.actorId),
+    sql`${items.data}->>'projectId'=${s.projectId} AND ${items.data}->>'punchId'=${id} AND ${items.data}->>'requestId'=${requestId}`)).limit(1);
+  if(!row)throw missing();return {receipt:capturedReceipt(row,s,id,requestId)};
+ });
+}
 const workerBatchType='construction_punch_worker_batch_v1';
 type WorkerBatch={requestId:string;items:{projectId:string;id:string;expectedVersion:number;afterEvidenceId:string}[]};
 export async function submitPunchWorkerBatch(s:AgendaScope,input:WorkerBatch){
