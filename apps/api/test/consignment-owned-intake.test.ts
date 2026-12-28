@@ -31,7 +31,8 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await call('POST',403,'',owned('OWN-REF-1'),clerk);await call('POST',404,'',owned('OWN-REF-1'),other,tenant);
     const party=await call('POST',201,'',post('consignor',{reference:'SYN-CONSIGNOR'}));
     const stock=(sku:string)=>post('stock_item',{consignorId:party.id,sku,askingPriceCents:1500,consignorShareBps:6000,saleCents:null,saleDate:null,settledDate:null,settlementReference:null});
-    await call('POST',201,'',stock('CONSIGNED-A'));
+    const consigned=await call('POST',201,'',stock('CONSIGNED-A'));
+    const floor=await call('PATCH',200,'/'+consigned.id,{expectedVersion:consigned.version,status:'on_floor'});
     await call('POST',409,'',owned('COLLISION',[line('OWN-WOULD-BE-NEW'),line('CONSIGNED-A')]));
     assert.equal((await call('GET',200)).records.filter((r:{kind:string})=>r.kind.startsWith('owned_')).length,0);
     const created=await call('POST',201,'',owned('OWN-REF-1'));
@@ -50,9 +51,12 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     assert.deepEqual(custodyTag,{id:first.id,version:1,sku:'OWN-A',title:first.title,ownership:'shop_owned',bin:'RECV/A1',condition:'good',checkoutAllowed:false});
     await call('POST',403,tagPath,firstTag,clerk);await call('POST',409,tagPath,firstTag,other,other.currentTenantId);
     await call('POST',409,'/tag-reprint',firstTag);await call('POST',409,tagPath,tag(first,2));
+    const mixed={format:'thermal',reviewed:true,selection:[{...tag(floor),ownership:'consigned',askingCents:1500},{...firstTag,ownership:'shop_owned'}]};
+    const mixedTags=await call('POST',200,'/mixed-tag-print-batch',mixed);assert.equal(mixedTags.lines.length,2);assert.equal(mixedTags.lines[0].askingCents,1500);assert.equal(mixedTags.lines[0].ownership,'consigned');assert.deepEqual(mixedTags.lines[1],custodyTag);
+    await call('POST',403,'/mixed-tag-print-batch',mixed,clerk);await call('POST',409,'/mixed-tag-print-batch',mixed,other,other.currentTenantId);await call('POST',400,'/mixed-tag-print-batch',{...mixed,selection:[mixed.selection[0],{...mixed.selection[1],askingCents:2000}]});await call('POST',409,'/mixed-tag-print-batch',{...mixed,selection:[{...mixed.selection[0],askingCents:1499},mixed.selection[1]]});
     const duplicate=await db.insert(moduleWorkflowItems).values({id:randomUUID(),tenantId:tenant,createdByUserId:owner.id,moduleSlug:'consignment',itemType:'industry_v1:stock_item',status:'on_floor',
       title:'Synthetic ambiguous consignment',data:{...stock('OWN-A').data,sku:' own-a '}}).returning();
-    await call('POST',409,tagPath,firstTag);await call('POST',409,'/tag-reprint',{id:duplicate[0].id,version:1,sku:' own-a '});
+    await call('POST',409,tagPath,firstTag);await call('POST',409,'/tag-reprint',{id:duplicate[0].id,version:1,sku:' own-a '});await call('POST',409,'/mixed-tag-print-batch',mixed);
     await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,duplicate[0].id));
     const [originalAcquisition]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,created.id));
     await db.update(moduleWorkflowItems).set({data:{...originalAcquisition.data,receiptRows:'[]'}}).where(eq(moduleWorkflowItems.id,created.id));

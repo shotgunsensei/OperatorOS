@@ -94,6 +94,26 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
     const result=await db.transaction(tx=>resolveOwnedTag(tx,tenantId,input),{isolationLevel:'repeatable read',accessMode:'read only'});
     return result??reply.code(409).send({error:'No unique current owned custody tag. Refresh and verify acquisition and location.'});
   });
+  // One physical print station can handle mixed ownership without making owned stock saleable.
+  app.post('/v1/modules/consignment/industry-operations/mixed-tag-print-batch',{
+    preHandler:[requireTenantMember,requireTenantModuleAccess(moduleSlug),requireTenantModuleWriteAccess],bodyLimit:4096,
+  },async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    if(!hasManagerAccess(request))return reply.code(403).send({error:'A manager must review mixed custody and floor tags.'});
+    const body=request.body as Record<string,unknown>|null;
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==3||body.reviewed!==true||!['thermal','standard'].includes(String(body.format))||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return reply.code(400).send({error:'Review two to eight exact floor or custody tags.'});
+    const chosen:Array<{input:Input;ownership:'consigned'|'shop_owned';askingCents?:number}>=[];
+    for(const raw of body.selection){if(!raw||typeof raw!=='object'||Array.isArray(raw))return reply.code(400).send({error:'Choose exact original labels.'});const {ownership,askingCents,...tag}=raw as Record<string,unknown>,input=parseStockTagSnapshot(tag),priced=Object.hasOwn(raw,'askingCents');
+      if(!input||input.markdownApplicationId||!(body.format==='thermal'?/^[A-Z0-9. $/+%\-]{1,20}$/:/^[A-Z0-9. $/+%\-]{1,32}$/).test(input.sku.trim().toUpperCase())||!['consigned','shop_owned'].includes(String(ownership))||(ownership==='shop_owned'&&priced)||(ownership==='consigned'&&(!priced||typeof askingCents!=='number'||!Number.isSafeInteger(askingCents)||askingCents<1||askingCents>99_999_999)))return reply.code(400).send({error:'Match each original ownership and current floor price; custody tags carry no sale price.'});
+      chosen.push({input,ownership:ownership as 'consigned'|'shop_owned',...(typeof askingCents==='number'?{askingCents}:{})});}
+    if(new Set(chosen.map(c=>c.input.id)).size!==chosen.length||new Set(chosen.map(c=>c.input.sku.trim().toUpperCase())).size!==chosen.length||!chosen.some(c=>c.ownership==='consigned')||!chosen.some(c=>c.ownership==='shop_owned'))return reply.code(400).send({error:'Choose distinct original tags including both ownership types.'});
+    const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext,scope=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
+    const lines=await db.transaction(async tx=>{const result=[];for(const c of chosen){if(c.ownership==='shop_owned'){const tag=await resolveOwnedTag(tx,tenantId,c.input);if(!tag)return null;result.push(tag);continue;}
+      const key=c.input.sku.trim().toUpperCase(),rows=await tx.select().from(items).where(and(...scope,inArray(items.itemType,[stockType,ownedType]),sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g')) = ${key}`)).limit(2);
+      const tag=validateStockTagSnapshot(c.input,rows);if(!tag||rows[0].itemType!==stockType||rows[0].status!=='on_floor'||tag.askingCents!==c.askingCents)return null;
+      result.push({...tag,ownership:'consigned',checkoutAllowed:true});}return result;},{isolationLevel:'repeatable read',accessMode:'read only'});
+    return lines?{lines}:reply.code(409).send({error:'At least one original floor tag, price or owned custody basis changed or is ambiguous. Nothing was prepared for printing.'});
+  });
   // Original acquisition cohort, all current custody tags proven together in one read snapshot.
   app.post('/v1/modules/consignment/industry-operations/owned-tag-print-batch',{
     preHandler:[requireTenantMember,requireTenantModuleAccess(moduleSlug),requireTenantModuleWriteAccess],bodyLimit:4096,
