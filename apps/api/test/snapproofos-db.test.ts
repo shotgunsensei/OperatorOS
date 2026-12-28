@@ -409,6 +409,13 @@ test('SnapProofOS replaces only the reviewed job guide revision', async () => {
   assert.equal(current.version, version + 1);
   assert.deepEqual(current.sourceContext.templateSections, saved.sourceContext.templateSections);
   assert.equal(current.sourceContext.templateSections.length, 3);
+  const industry=await apply('builtin-sp-food-shift-close-1',current.version);assert.equal(industry.statusCode,200,industry.body);
+  assert.equal(industry.json().job.templateId,'builtin-sp-food-shift-close-1');
+  const industryRead=await app.inject({method:'GET',url:`${base}/jobs/${jobId}`,headers:requestHeaders});
+  assert.equal(industryRead.statusCode,200,industryRead.body);
+  assert.equal(industryRead.json().job.sourceContext.templateSections[1].label,'Stock and cleanup exceptions');
+  assert.match(industryRead.json().job.sourceContext.templateSections[2].guidance,/native register close/i);
+
 });
 
 test('organization administrator creates and reuses exact private capture guide, without cross-tenant or viewer writes', async () => {

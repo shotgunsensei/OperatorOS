@@ -93,7 +93,7 @@ test.beforeAll(async () => {
             },
             applyTemplate:async (jobId,templateId,expectedVersion)=>{
               window.applications=(window.applications??0)+1;
-              if(jobId!=='boiler'||templateId!==(location.hash==='#custom-guide'?templates.find(t=>t.name==='Warehouse handoff custom')?.id:location.hash==='#delivery-guide'?'builtin-sp-delivery-condition-1':location.hash==='#network-guide'?'builtin-sp-network-closet-1':'builtin-sp-warranty-1'))throw Error('Wrong fixture selection');
+              if(jobId!=='boiler'||templateId!==(location.hash==='#food-close-guide'?'builtin-sp-food-shift-close-1':location.hash==='#custom-guide'?templates.find(t=>t.name==='Warehouse handoff custom')?.id:location.hash==='#delivery-guide'?'builtin-sp-delivery-condition-1':location.hash==='#network-guide'?'builtin-sp-network-closet-1':'builtin-sp-warranty-1'))throw Error('Wrong fixture selection');
               if(location.hash==='#replacement'&&expectedVersion!==7)throw Error('Wrong reviewed revision');
               window.guideSubmission={jobId,templateId,expectedVersion};
               const template=templates.find(item=>item.id===templateId);
@@ -305,12 +305,12 @@ test('phone guide search clears an excluded selection and attaches one exact del
   await page.getByRole('button',{name:/Warranty repair/}).click();
   await page.getByLabel('Job to update').selectOption('boiler');
   await search.fill('delivery packaging');
-  await expect(page.getByRole('status').filter({hasText:'1 of 16 capture guides'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'1 of 23 capture guides'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Apply template'})).toHaveCount(0);
   await search.fill('no matching synthetic result');
   await expect(page.getByText('No capture guides match this search.')).toBeVisible();
   await page.getByRole('button',{name:'Clear search'}).click();
-  await expect(page.getByRole('status').filter({hasText:'16 of 16 capture guides'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'23 of 23 capture guides'})).toBeVisible();
   await search.fill('delivery packaging');
   await page.getByRole('button',{name:/Delivery condition/}).click();
   await expect(page.getByRole('button',{name:'Apply template'})).toBeDisabled();
@@ -328,7 +328,7 @@ test('new network closet guide stays searchable and follows the exact selected j
   await mount(page, '#network-guide');
   const search = page.getByRole('textbox', { name: 'Search capture guides' });
   await search.fill('network closet');
-  await expect(page.getByRole('status').filter({ hasText: '1 of 16 capture guides' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '1 of 23 capture guides' })).toBeVisible();
   await page.getByRole('button', { name: /Network closet audit/ }).click();
   await expect(page.getByRole('button', { name: 'Apply template' })).toBeDisabled();
   await page.getByLabel('Job to update').selectOption('boiler');
@@ -364,4 +364,18 @@ test('administrator authors a reusable guide at 390px, recovers lost save respon
   await expect(page.getByText('Record checked items and remaining exceptions')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   expect(await page.evaluate(()=>(window as any).customGuideWrites)).toBe(1);
+});
+
+test('industry category and search lead to the exact food-truck shift close guide and persisted Mobile Capture steps',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'#food-close-guide');
+ await page.getByRole('button',{name:'Daily business operations',exact:true}).click();
+ await expect(page.getByRole('button',{name:/Warranty repair/})).toHaveCount(0);
+ await page.getByRole('textbox',{name:'Search capture guides'}).fill('stock cleanup');
+ await page.getByRole('button',{name:/Food truck shift close evidence/}).click();
+ await expect(page.getByRole('button',{name:'Apply template'})).toBeDisabled();
+ await page.getByLabel('Job to update').selectOption('boiler');await page.getByRole('button',{name:'Apply template'}).click();
+ await expect(page.getByRole('status').filter({hasText:'Guide attached'})).toContainText('Food truck shift close evidence');
+ await page.getByRole('button',{name:'Open this job in Mobile Capture'}).click();await page.getByText('What to capture for this job',{exact:true}).click();
+ const guide=page.getByTestId('snapproof-capture-guide');await expect(guide).toContainText('Stock and cleanup exceptions');await expect(guide).toContainText('native register close and inventory records');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
