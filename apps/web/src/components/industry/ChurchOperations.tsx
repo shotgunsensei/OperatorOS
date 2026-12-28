@@ -61,6 +61,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true}|null>(null);
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
+  // A required fresh read temporarily removes every private role desk. Keep
+  // the user's disclosure choice only for the exact role/tenant revision.
+  const [openNoShowScopes,setOpenNoShowScopes]=useState<ReadonlySet<string>>(()=>new Set());
+  useEffect(()=>{setOpenNoShowScopes(previous=>previous.size?new Set():previous);},[tenantId]);
+  useEffect(()=>{if(!loading&&(!canManage||!canWrite||error))setOpenNoShowScopes(previous=>previous.size?new Set():previous);},[loading,canManage,canWrite,error]);
   const [localError, setLocalError] = useState('');
   const [cueNotice,setCueNotice]=useState<{tenantId:string;serviceId:string;text:string}|null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -537,6 +542,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             const roleReasons=assessment?.reasons.get(slot.id)??[];
             const showRole=replacementJump?.roleId===slot.id||coverageWorklistMatches(slot.status,roleReasons.length>0,roleMode);
             const requests=records.filter(row=>row.kind==='coverage_substitution'&&row.data.coverageId===slot.id);
+            const noShowScope=JSON.stringify([tenantId,selected.id,selected.version,slot.id,slot.version]);
             // Only show an observed-arrival guard from this exact loaded role,
             // service and roster revision. The server decides even if a desk is stale.
             const arrivalLocked=slot.status==='confirmed'&&records.some(row=>row.tenantId===tenantId&&row.kind==='volunteer_attendance'&&
@@ -576,7 +582,10 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <ManagerSubstitutionOffer key={slot.id+':'+slot.version} tenantId={tenantId} slot={slot} service={selected}
                 roster={activeVolunteers} disabled={disabled||!!error} arrivalLocked={arrivalLocked} reload={reload}/>}
             {canWrite&&canManage&&<ChurchNoShowReview service={selected} coverage={slot} records={records} disabled={disabled||!!error}
-              create={create} update={update} run={handle} reload={reload}/>}
+              open={openNoShowScopes.has(noShowScope)} onOpenChange={open=>setOpenNoShowScopes(previous=>{
+                if(previous.has(noShowScope)===open)return previous;
+                const next=new Set(previous);if(open)next.add(noShowScope);else next.delete(noShowScope);return next;
+              })} create={create} update={update} run={handle} reload={reload}/>}
             {slot.data.handoff && <p style={muted}>{String(slot.data.handoff)}</p>}
             {conflict && <p><strong>{conflictLabel[conflict]}.</strong> Review this assignment before the service.</p>}
             {canWrite && selected.status === 'planned' && !arrivalLocked && <div style={line}>

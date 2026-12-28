@@ -2,7 +2,7 @@ import React from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
-import { lanePricingLabel, lanePricingPath, type AudienceLane } from '@/lib/audience-lanes';
+import { lanePricingLabel, lanePricingPath, publicInquiry, type AudienceLane } from '@/lib/audience-lanes';
 import { withCampaign } from '@/lib/campaign-query';
 import type { BillingCatalog } from '@/lib/pricing-catalog';
 import { V2_PUBLIC_CHECKOUT_NOTICE, V2_PUBLIC_PLAN_SCOPE } from '@/lib/public-pricing-mode';
@@ -15,6 +15,7 @@ export default function AudienceDetail({ lane, catalog, campaign = '', v2Pricing
 }) {
   const pricingPath = withCampaign(lanePricingPath(lane), campaign);
   const pricingLabel = lanePricingLabel(lane, v2Pricing);
+  const inquiry = publicInquiry(lane.productKey);
   return (
     <div className={styles.root} style={{ '--lane-accent': lane.accent } as React.CSSProperties} data-lane={lane.productKey} data-testid={`audience-page-${lane.slug}`}>
       <section className={`${styles.container} ${styles.detailHero}`}>
@@ -25,9 +26,10 @@ export default function AudienceDetail({ lane, catalog, campaign = '', v2Pricing
           <p className={styles.lead}>{lane.intro}</p>
           <div className={styles.actions}>
             <Link href={pricingPath} className={styles.primaryButton} data-testid="lane-pricing-cta">{pricingLabel} <ArrowRight size={18} aria-hidden="true" /></Link>
+            {v2Pricing && <a href={inquiry.href} className={styles.secondaryButton} data-testid="lane-inquiry-cta">Ask about {inquiry.product} (email)</a>}
           </div>
           <p className={styles.detailFit}>{lane.examples}</p>
-          <p className={styles.purchaseNote}>{v2Pricing ? 'Review current OperatorOS plans and availability.' : 'One monthly flagship for your organization. Five seats and one eligible companion included.'}</p>
+          <p className={styles.purchaseNote}>{v2Pricing ? 'Review current plans or email us about availability. No purchase is created.' : 'One monthly flagship for your organization. Five seats and one eligible companion included.'}</p>
         </div>
         <div className={styles.detailVisual}>
           <Image src={lane.image} alt={lane.imageAlt} fill priority sizes="(max-width: 800px) 100vw, 42vw" className={styles.detailImage} />

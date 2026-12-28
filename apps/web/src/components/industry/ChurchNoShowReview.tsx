@@ -3,7 +3,7 @@
 import { useState,type FormEvent } from 'react';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 type W=ReturnType<typeof useIndustryRecords>;
-type Props={service:IndustryRecord;coverage:IndustryRecord;records:IndustryRecord[];disabled:boolean;
+type Props={service:IndustryRecord;coverage:IndustryRecord;records:IndustryRecord[];disabled:boolean;open:boolean;onOpenChange:(open:boolean)=>void;
   create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;reload:()=>void};
 type Decision={id:string;tenant:string;caseVersion:number}&(
   {status:'dismissed'}|{status:'backup-assigned';serviceId:string;serviceVersion:number;coverageId:string;coverageVersion:number;
@@ -11,7 +11,7 @@ type Decision={id:string;tenant:string;caseVersion:number}&(
 const val=(row:IndustryRecord,key:string)=>String(row.data[key]??'');
 const statusLabels:Record<string,string>={reported:'Reported; backup review pending','backup-assigned':'Backup assigned; awaiting confirmation',dismissed:'Dismissed'};
 
-export default function ChurchNoShowReview({service,coverage,records,disabled,create,update,run,reload}:Props){
+export default function ChurchNoShowReview({service,coverage,records,disabled,open,onOpenChange,create,update,run,reload}:Props){
   const [confirm,setConfirm]=useState<Decision|null>(null);
   const [picker,setPicker]=useState<{key:string;choice:string;search:string}|null>(null);
   const cases=records.filter(row=>row.kind==='church_no_show_case'&&row.tenantId===coverage.tenantId&&
@@ -34,8 +34,8 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
     }),()=>form.reset());
   }
   if(!ready&&!cases.length)return null;
-  return <details>
-    <summary>Private no-show and backup review</summary>
+  return <details open={open}>
+    <summary onClick={event=>{event.preventDefault();onOpenChange(!open);}}>Private no-show and backup review</summary>
     <p>Coordinator-only. Report an adult volunteer’s availability issue without changing their assignment or notifying anyone.</p>
     {arrived&&<p role="status">A verified arrival exists for this exact role. Dismiss any no-arrival case; use unavailable to serve only if separately observed.</p>}
     {ready&&!exists&&<form key={String(arrived)} aria-label="Report exact no-show" onSubmit={report}>
