@@ -4,6 +4,7 @@ import {forwardRef,useEffect,useImperativeHandle,useRef,useState,type CSSPropert
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {verifiesPetDispatchOpening} from './pet-dispatch-opening-receipt';
+import {PetPackageReconciliation} from './PetPackageReconciliation';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -36,6 +37,34 @@ export function exactOpenCoverageIncident(records:Row[],target:CoverageDispatchT
 const visitChoice=(row:Row)=>JSON.stringify([row.tenantId,row.id,row.version,row.data.workerQualificationId]);
 const incidentScope=['visitId','originalBookingVersion','originalQualificationId','originalWorkerId','visitDate','visitTime','incident','incidentNote'] as const;
 type DecisionAttempt={incident:Row;decision:'reassigned'|'closed_no_change';resolutionNote:string;replacementQualificationId:string|null};
+// Do not jump to the first wallet package or infer an assignment from a name.
+// A changed appointment or incomplete loaded evidence requires normal wallet review.
+function exactReassignedPackage(incident:Row,records:Row[]){
+  if(incident.kind!=='visit_dispatch'||incident.status!=='reassigned'||!Number.isSafeInteger(incident.data.reassignedBookingVersion)||
+    typeof incident.data.replacementQualificationId!=='string')return;
+  const visits=records.filter(row=>row.tenantId===incident.tenantId&&row.kind==='service_booking'&&row.id===incident.data.visitId);
+  const visit=visits[0];
+  if(visits.length!==1||visit.status!=='booked'||visit.version!==incident.data.reassignedBookingVersion||
+    visit.data.workerQualificationId!==incident.data.replacementQualificationId||visit.data.date!==incident.data.visitDate||
+    visit.data.startTime!==incident.data.visitTime||typeof visit.data.packageId!=='string')return;
+  const packages=records.filter(row=>row.tenantId===incident.tenantId&&row.kind==='visit_package'&&row.id===visit.data.packageId&&row.data.petId===visit.data.petId);
+  if(packages.length===1&&Number.isSafeInteger(packages[0].version)&&packages[0].version>0)return {visit,pack:packages[0]};
+}
+
+function DispatchPackageReview({incident,store,ready}:{incident:Row;store:Store;ready:boolean}){
+  const [expanded,setExpanded]=useState(false);
+  const exact=exactReassignedPackage(incident,store.records);
+  if(!ready||!store.canManage||store.refreshRequired||store.error||getActiveTenantId()!==incident.tenantId||!exact)return null;
+  return <section style={{display:'grid',gap:8,minWidth:0}} aria-label="Reassigned visit package review">
+    <button type="button" style={buttonStyles.secondary} aria-expanded={expanded} onClick={()=>setExpanded(value=>!value)}>
+      {expanded?'Close package review':'Review this visit’s package credits'}
+    </button>
+    {expanded&&<>
+      <p style={css.quiet}>The exact reassigned booking still identifies this package. Review its recorded credit history without changing the visit or issuing credits. A missing historical audit remains unverified.</p>
+      <PetPackageReconciliation key={`${exact.visit.id}:${exact.visit.version}:${exact.pack.id}:${exact.pack.version}`} tenantId={incident.tenantId} packages={[exact.pack]} ready={ready}/>
+    </>}
+  </section>;
+}
 function sameIncident(record:Row,original:Row){
   return record.tenantId===original.tenantId&&record.id===original.id&&record.kind==='visit_dispatch'&&
     incidentScope.every(key=>record.data[key]===original.data[key]);
@@ -237,6 +266,7 @@ function PetVisitDispatch({store,canWrite,ready},ref){
       <p style={css.quiet}>Original worker: {incident.data.originalStaff}</p>
       <p style={css.quiet}>{incident.data.incidentNote}</p>
       {incident.status==='reassigned'&&<p role="status">Reassigned to {incident.data.replacementStaff}</p>}
+      {incident.status==='reassigned'&&<DispatchPackageReview incident={incident} store={store} ready={ready}/>}
       {incident.status==='closed_no_change'&&<p>Closed without changing visit.</p>}
       {incident.status!=='open'&&<p style={css.quiet}>{incident.data.resolutionNote}</p>}
       {incident.status==='open'&&canWrite&&<DispatchDecision incident={incident} workers={workers} store={store} ready={ready&&!store.refreshRequired&&!recovery} onUnconfirmed={attempt=>setRecovery({...attempt,checking:false})}/>}
