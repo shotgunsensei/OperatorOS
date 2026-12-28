@@ -18,3 +18,31 @@ test('390px independent manager reviews required native scheduled-inspection evi
  const review=page.getByRole('region',{name:'Exact scheduled inspection plan'});await expect(review.getByText(/PANEL-REF/)).toBeVisible();await expect(review.getByText(/REPORT-REF/)).toBeVisible();await page.getByLabel('Independent review findings').fill('Reviewed both separate native references');await expect(page.getByRole('button',{name:'Record independent preparation decision'})).toBeDisabled();await page.getByLabel(/I independently reviewed each/).check();await page.getByRole('button',{name:'Record independent preparation decision'}).click();
  await expect(page.getByText('Independent internal readiness accepted. No official result changed.')).toBeVisible();await expect(review.getByText(/Internal preparation accepted/)).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
+
+test('390px manager records one actual missing native reference and submits exact preparation with lost response recovery',async({page})=>{
+ const tenant='synthetic-tenant',origin='https://preinspection.invalid',path='/api/modules/permit-warranty/projects/job/inspections/inspection/preinspection-plan';
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import {createRoot} from 'react-dom/client';import {ConstructionPreinspectionPlan} from './src/components/industry/ConstructionPreinspectionPlan';localStorage.setItem('activeTenantId','${tenant}');createRoot(document.getElementById('root')!).render(<ConstructionPreinspectionPlan tenantId="${tenant}" projectId="job" inspectionId="inspection" canWrite nativeRevision="1:2"/>);`},write:false,bundle:true,outfile:'preinspection-fixture.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ const head={inspectionId:'inspection',inspectionVersion:1,title:'Electrical inspection',status:'scheduled',scheduledDate:'2026-12-29',permitId:'permit',permitVersion:2,projectId:'job',canPrepare:true,reason:'Scheduled inspection with no recorded result for this date.'};
+ const template={id:'template',version:1,title:'Electrical readiness',trade:'Electrical',sha256:'a'.repeat(64),requirements:[{label:'Panel proof',category:'photo_reference'},{label:'Test report',category:'report_reference'}]};
+ const plan={id:'plan',requestId:'plan-request',sha256:'b'.repeat(64),facts:{projectId:'job',inspectionId:'inspection',head,template,previousPlanId:null,recordedBy:'manager-a'},recordedAt:'2026-12-28T12:00:00Z'};
+ const evidence=[{id:'photo',version:2,title:'Panel record',category:'photo_reference',reference:'PANEL-REF',observed:'2026-12-28',creator:'worker'},{id:'report',version:1,title:'Test report record',category:'report_reference',reference:'REPORT-REF',observed:'2026-12-28',creator:'worker'}];
+ const prep={id:'prep',requestId:'prep-request',sha256:'c'.repeat(64),recordedAt:'2026-12-28T13:00:00Z',facts:{projectId:'job',inspectionId:'inspection',planId:plan.id,planSha256:plan.sha256,evidence:evidence.map((e,i)=>({requirementIndex:i,label:template.requirements[i].label,category:e.category,source:e})),note:'Prepared exact evidence',recordedBy:'manager-a'}};
+ let committed:typeof prep|null=null,writes=0;
+ await page.route('**/*',async route=>{const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  if(u.pathname===path)return route.fulfill({json:{head,templates:[template],evidence:committed?evidence:[evidence[0]],plans:[plan],preparations:committed?[committed]:[],decisions:[],current:{plan,preparation:committed,decision:null,current:true,canPrepare:!committed,canReview:false}}});
+  expect(u.pathname).toBe(path+'/capture-and-prepare');writes++;const c=r.postDataJSON();expect(c).toMatchObject({planId:plan.id,planSha256:plan.sha256,evidence:[{requirementIndex:0,evidenceId:'photo',evidenceVersion:2}],capture:{requirementIndex:1,title:'Test report record',observed:'2026-12-28',reference:'REPORT-REF',observation:'Actual report inspected'},confirmedActualReference:true});
+  committed={...prep,requestId:c.requestId,facts:{...prep.facts,note:c.note}};return route.fulfill({status:503,json:{error:'Response lost'}});
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});await page.getByRole('button',{name:'Prepare scheduled site inspection'}).click();
+ await page.getByLabel(/Panel proof/).selectOption('photo');await page.getByLabel('Preparation note').fill('Prepared exact evidence');
+ await page.getByText('Record an actual missing field reference and submit',{exact:true}).click();
+ await page.getByLabel('Missing checklist line').selectOption('1');
+ await page.getByLabel('Actual evidence title').fill('Test report record');
+ await page.getByLabel('Actual observed date').fill('2026-12-28');
+ await page.getByLabel('Actual document or field reference').fill('REPORT-REF');
+ await page.getByLabel('Observed findings').fill('Actual report inspected');
+ await page.getByLabel(/I recorded a real observed reference/).check();
+ await page.getByRole('button',{name:'Record actual reference and submit preparation'}).click();
+ await expect(page.getByText('Actual native field reference recorded and exact preparation submitted for independent review.')).toBeVisible();expect(writes).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

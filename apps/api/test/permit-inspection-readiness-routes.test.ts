@@ -307,8 +307,15 @@ test('signed internal readiness distinguishes supervisor review from actual insp
       const initial=expectStatus(await call(owner,'GET',path),200);
       const plan=expectStatus(await call(owner,'POST',path,{...planInput,requestId:randomUUID(),expectedInspectionVersion:initial.head.inspectionVersion,expectedPermitVersion:initial.head.permitVersion}),201).plan;
       const photo=expectStatus(await add('inspection_evidence',title+' photo',{inspectionId:native.id,observed:scheduledDay,category:'photo_reference',observation:'Actual recorded reference',reference:'SYN-PHOTO-'+title}),201);
-      const report=expectStatus(await add('inspection_evidence',title+' report',{inspectionId:native.id,observed:scheduledDay,category:'report_reference',observation:'Actual recorded report',reference:'SYN-REPORT-'+title}),201);
-      const prepared=expectStatus(await call(owner,'POST',path+'/prepare',{...prep,requestId:randomUUID(),planId:plan.id,planSha256:plan.sha256,evidence:[source(0,photo),source(1,report)]}),201).preparation;
+      const capture={requestId:randomUUID(),planId:plan.id,planSha256:plan.sha256,note:prep.note,evidence:[source(0,photo)],
+       capture:{requirementIndex:1,title:title+' report',observed:scheduledDay,reference:'SYN-REPORT-'+title,observation:'Actual recorded report'},confirmedActualReference:true};
+      expectStatus(await call(staff,'POST',path+'/capture-and-prepare',capture),404);
+      expectStatus(await call(owner,'POST',path+'/capture-and-prepare',{...capture,evidence:[source(0,originalProof)]}),409);
+      assert.equal(expectStatus(await call(owner,'GET',path),200).evidence.length,1);
+      const prepared=expectStatus(await call(owner,'POST',path+'/capture-and-prepare',capture),201).preparation;
+      assert.equal(prepared.facts.evidence[1].source.reference,capture.capture.reference);
+      assert.deepEqual(expectStatus(await call(owner,'POST',path+'/capture-and-prepare',capture),200).preparation,prepared);
+      assert.equal(expectStatus(await call(owner,'GET',path),200).evidence.length,2);
       return {jobId,native,path,plan,prepared,photo};
     }
     const dailyOne=await setupDaily(project.id,permit.id,'Daily one'),dailyTwo=await setupDaily(neighborJob.id,secondPermit.id,'Daily two');
