@@ -16,6 +16,7 @@ type Line={
 type StockReport={
   asOf:string;range:{start:string;end:string};agingCounts:Record<string,number>;
   counts:{cohortIntake:number;verifiedSold:number;reversed:number;unsoldActive:number;unsoldExited:number;unresolved:number;unknownCohort:number};
+  proofDigest?:string;proofTotals?:{nativeSales:number;nativeReturns:number;manualSalesOrReturns:number;unresolvedNative:number};
   lines:Line[];sellThrough:{sold:number;intake:number}|null;
 };
 const outcomeOptions=['All sources','Current aging','Floor items 60+ days','Intake cohort','Unresolved'] as const;
@@ -32,7 +33,7 @@ const dateOnly=(day:unknown):day is string=>typeof day==='string'&&/^20[0-9]{2}-
 
 function verifiedReport(value:unknown,start:string,end:string):value is StockReport{
   if(!value||typeof value!=='object')return false;
-  const {asOf,range,agingCounts,counts,lines,sellThrough}=value as StockReport;
+  const {asOf,range,agingCounts,counts,lines,sellThrough,proofDigest,proofTotals}=value as StockReport;
   if(!dateOnly(start)||!dateOnly(end)||start>end||range?.start!==start||range.end!==end||
     typeof asOf!=='string'||!Number.isFinite(Date.parse(asOf))||new Date(asOf).toISOString()!==asOf||
     !agingCounts||typeof agingCounts!=='object'||!counts||!Array.isArray(lines)||lines.length>2000)return false;
@@ -67,6 +68,7 @@ function verifiedReport(value:unknown,start:string,end:string):value is StockRep
   if(Object.entries(totals).some(([key,total])=>counts[key as keyof typeof totals]!==total)||
     Object.entries(agingCounts).some(([key,total])=>!(bucketNames as readonly string[]).includes(key)||!count(total)||total!==(aging.get(key)??0))||
     [...aging].some(([key,total])=>agingCounts[key]!==total))return false;
+  if(proofDigest!==undefined||proofTotals!==undefined){if(typeof proofDigest!=='string'||! /^[a-f0-9]{64}$/.test(proofDigest)||!proofTotals||Object.keys(proofTotals).length!==4||Object.values(proofTotals).some(v=>!count(v))||proofTotals.nativeSales+proofTotals.nativeReturns+proofTotals.manualSalesOrReturns!==totals.verifiedSold+totals.reversed||proofTotals.unresolvedNative>totals.unresolved)return false;}
   if(!totals.cohortIntake||totals.unknownCohort||totals.unresolved)return sellThrough===null;
   return sellThrough?.sold===totals.verifiedSold&&sellThrough.intake===totals.cohortIntake;
 }
@@ -134,6 +136,20 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
     }catch{if(!ctl.signal.aborted)setError('This floor item changed or could not be verified. Rerun the report and refresh inventory before opening it.');}
     finally{if(!ctl.signal.aborted)setBusy(false);}
   }
+  async function exportExact(){
+    if(!report?.proofDigest||! /^[a-f0-9]{64}$/.test(report.proofDigest)||busy||getActiveTenantId()!==tenantId)return;
+    const p=report;request.current?.abort();const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
+    try{
+      const q=new URLSearchParams({from:p.range.start,through:p.range.end,digest:p.proofDigest!});
+      const res=await fetch('/api/modules/consignment/industry-operations/stock-report.csv?'+q,{credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal});
+      if(!res.ok)throw Error('The original stock report changed. Run a fresh report before exporting.');
+      const text=await res.text(),lines=text.trimEnd().split('\r\n'),prefix='"'+p.proofDigest+'","'+p.range.start+'","'+p.range.end+'",';
+      if(!res.headers.get('content-type')?.startsWith('text/csv')||res.headers.get('x-consignment-stock-report-digest')!==p.proofDigest||!lines[0]?.startsWith('"report_sha256","cohort_from_utc","cohort_through_utc",')||lines.length!==p.lines.length+1||!lines.slice(1).every(l=>l.startsWith(prefix)))throw Error('The export does not match the exact reviewed inventory report.');
+      if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
+      const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='verified-stock-'+p.range.start+'-'+p.range.end+'.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),0);
+    }catch(e){if(!ctl.signal.aborted){setReport(null);setError(e instanceof Error?e.message:'The exact stock report export could not be verified.');}}
+    finally{if(!ctl.signal.aborted)setBusy(false);}
+  }
   const search=lookup.trim().toLowerCase();
   const rows=report?.lines??[];
   const bins=Array.from(new Set(rows.flatMap(row=>row.bin?[row.bin]:[]))).sort((a,b)=>a.localeCompare(b,'en-US'));
@@ -157,6 +173,7 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
     {busy&&<p role="status">Reading current stock records.</p>}
     {error&&<p role="alert">{error}</p>}
     {report&&<>
+      {report.proofDigest&&report.proofTotals&&Object.values(report.proofTotals).every(count)&&<section style={panel} aria-label="Reconciled native stock evidence"><strong>Original source reconciliation</strong><span>{report.proofTotals.nativeSales} verified native sales · {report.proofTotals.nativeReturns} verified native returns</span><span>{report.proofTotals.manualSalesOrReturns} manually recorded sale/reversal facts (not provider verified) · {report.proofTotals.unresolvedNative} unresolved native sources</span><p>Exact original checkout and return evidence checked against current stock. A mismatched native source withholds the cohort ratio. CSV excludes tender references and private notes.</p><button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>void exportExact()}>Download exact reconciled stock report</button></section>}
       <p>Snapshot {report.asOf.replace('T',' ').slice(0,19)} UTC · Intake cohort {report.range.start} through {report.range.end}</p>
       <section aria-label="Aging totals" style={panel}>
         <h3>Current aging</h3>

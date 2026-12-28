@@ -276,6 +276,12 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     return r.fulfill({contentType:'text/csv; charset=utf-8',
       body:'"stock_id","recorded_sale_cents","return_state"\r\n"fixture-source",2001,"full_return_recorded"\r\n'});
   }
+  if(path==='stock-proof-phone'&&u.pathname.endsWith('/industry-operations/stock-report.csv')){
+    const from=u.searchParams.get('from'),through=u.searchParams.get('through'),digest=u.searchParams.get('digest');expect(digest).toBe('a'.repeat(64));return r.fulfill({contentType:'text/csv',headers:{'x-consignment-stock-report-digest':digest!},body:'\"report_sha256\",\"cohort_from_utc\",\"cohort_through_utc\",\"stock_id\"\r\n'+[digest,from,through,'proved-stock'].map(v=>'\"'+v+'\"').join(',')+'\r\n'});
+  }
+  if(path==='stock-proof-phone'&&u.pathname.endsWith('/industry-operations/stock-report')){
+    const from=u.searchParams.get('from')!,through=u.searchParams.get('through')!,asOf=new Date().toISOString(),day=asOf.slice(0,10);return r.fulfill({json:{asOf,range:{start:from,end:through},agingCounts:{'0 to 29 days':0,'30 to 59 days':0,'60 to 89 days':0,'90+ days':0,'Unknown intake date':0},counts:{cohortIntake:1,verifiedSold:1,reversed:0,unsoldActive:0,unsoldExited:0,unresolved:0,unknownCohort:0},sellThrough:{sold:1,intake:1},proofDigest:'a'.repeat(64),proofTotals:{nativeSales:1,nativeReturns:0,manualSalesOrReturns:0,unresolvedNative:0},lines:[{id:'proved-stock',title:'Proved lamp',sku:'PROOF-A',version:4,stage:'sold',bin:'SHOP/A1',intake:day,ageDays:null,ageBucket:null,inCohort:true,outcome:'Verified sold',evidence:'Exact retained native checkout line and recorded sale cents verified.',saleOn:day,saleCents:1500,checkoutReceiptId:'proved-receipt',tenderReference:null,refundReference:null}]}});
+  }
   if(u.pathname.endsWith('/industry-operations/stock-report')){
     expect(r.request().method()).toBe('GET');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -3192,5 +3198,14 @@ test('manager prepares minimum payout review and an independent bookkeeper unloc
  rows.find(r=>r.kind==='payout_approval_request')!.data.recordedByMe=false;await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});await open();await panel.getByText(/Draft · no payout recorded · 2020-01/).click();
  await approval.getByLabel('Independent decision').selectOption('approved');await approval.getByLabel('Unique approval evidence reference').fill('APPROVAL-DECISION');await approval.getByLabel('Review reason').fill('Independent bookkeeper verified exact worksheet');await approval.getByRole('checkbox').check();await approval.getByRole('button',{name:'Record independent payout decision'}).click();
  await panel.getByText(/Draft · no payout recorded · 2020-01/).click();await expect(approval.getByText(/Approved independently/)).toBeVisible();await expect(panel.getByRole('button',{name:'Record completed payout'})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});
+
+
+test('manager exports exact reconciled stock sources from phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await start(page,'stock-proof-phone',[]);await page.getByRole('button',{name:'Stock report',exact:true}).click();
+ const desk=page.getByRole('region',{name:'Stock aging and sell-through'});await desk.getByRole('button',{name:'Run stock report'}).click();const proof=desk.getByRole('region',{name:'Reconciled native stock evidence'});await expect(proof.getByText('1 verified native sales · 0 verified native returns')).toBeVisible();
+ const saved=page.waitForEvent('download');await proof.getByRole('button',{name:'Download exact reconciled stock report'}).click();expect((await saved).suggestedFilename()).toMatch(/^verified-stock-.*\.csv$/);
+ await page.route('**/industry-operations/stock-report.csv?*',r=>r.fulfill({status:409,json:{error:'changed'}}),{times:1});await proof.getByRole('button',{name:'Download exact reconciled stock report'}).click();await expect(desk.getByRole('alert')).toContainText('original stock report changed');await expect(proof).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });
