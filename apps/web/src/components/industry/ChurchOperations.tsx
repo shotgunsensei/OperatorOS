@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import ChurchStaffingCloseout from './ChurchStaffingCloseout';
 import ChurchServiceDay,{serviceDayTarget} from './ChurchServiceDay';
+import ChurchRoleTemplate from './ChurchRoleTemplate';
 import ChurchGivingCountCheck from './ChurchGivingCountCheck';
 import ChurchPrivateCare from './ChurchPrivateCare';
 import { ChurchGivingLedgerEntry } from './ChurchGivingLedger';
@@ -569,6 +570,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 return true;
               }}/>}
           {slots.length === 0 && <p>Add the roles this service needs to start tracking coverage.</p>}
+          {canWrite&&canManage&&selected.status==='planned'&&selected.data.recurringSeriesId&&<ChurchRoleTemplate key={tenantId+':'+selected.id} tenantId={tenantId} target={selected} records={records} disabled={disabled||!!error} reload={reload}/>}
           {selected.status==='planned' && slots.length>0 && <p style={muted}>Availability checks use recorded date blocks and staffing windows. Known campuses use their time zones; services without a campus clock use recorded local times. An unset duration covers only the start.</p>}
           {conflictedSlots.length>0 && <p role="status">{conflictedSlots.length} existing {conflictedSlots.length===1?'assignment needs':'assignments need'} roster, availability or qualification review.</p>}
           {slots.length>0&&<div role="group" aria-label="Coverage role worklist" style={line}>
