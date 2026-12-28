@@ -20,6 +20,15 @@ async function caseFollowups(client:PoolClient,tenant:string,caseId:string){
     WHERE tenant_id=$1 AND case_id=$2 ORDER BY received_at,followup_id LIMIT 51
   `,[tenant,caseId])).rows;
 }
+export const repairProgressUpdates={
+  assessing:'The reviewer is assessing the work required.',
+  visit_planning:'The reviewer is working on a suitable visit window.',
+  parts_pending:'The reviewer is checking materials or parts needed for the repair.',
+  work_in_progress:'The reported repair work is in progress.',
+  verification_pending:'The repair is awaiting follow-up verification.',
+  clarification_needed:'The reviewer needs further clarification before progressing the report.',
+} as const;
+export type RepairProgressStage=keyof typeof repairProgressUpdates;
 type Event = 'resident_granted' | 'resident_revoked' | 'submitted' | 'reviewer_assigned' | 'reviewer_removed' | 'review_updated';
 
 export class PropertyCaseError extends Error {
@@ -517,6 +526,29 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
+    async updateRepairProgress(actor:PropertyActor,entries:{id:string;expectedVersion:number;stage:RepairProgressStage}[]){
+      if(entries.length<1||entries.length>20||new Set(entries.map(e=>e.id)).size!==entries.length)throw conflict();
+      return transaction(actor,async client=>{
+        const reviewerGrant=await client.query(`SELECT 1 FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+          WHERE a.tenant_id=$1 AND a.user_id=$2 AND m.slug=$3 AND m.archived_at IS NULL AND a.access_level IN ('user','manager') FOR SHARE OF a,m`,[actor.tenantId,actor.userId,propertyModuleSlug]);
+        if(reviewerGrant.rows.length!==1)throw absent();
+        const checked=[];
+        for(const entry of [...entries].sort((a,b)=>a.id.localeCompare(b.id))){
+          const row=await find(client,actor.tenantId,entry.id,true),update=repairProgressUpdates[entry.stage];
+          if(!await canReview(client,actor,row))throw absent();
+          if(row.status!=='under_review'||row.version!==entry.expectedVersion||!update||row.public_note===update||!row.reporter_id||!await activeUnit(client,actor.tenantId,row.unit_id,true)||!await resident(client,actor.tenantId,row.unit_id,row.reporter_id))throw conflict();
+          checked.push({row,update});
+        }
+        const reports=[];
+        for(const {row,update} of checked){
+          const saved=await client.query<Row>(`UPDATE hoa_private_cases SET public_note=$3,version=version+1,updated_at=now()
+            WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,status,version,public_note`,[actor.tenantId,row.case_id,update]);
+          if(!saved.rows[0])throw conflict();
+          await log(client,actor,'review_updated',row.unit_id,saved.rows[0]);reports.push(receipt(saved.rows[0]));
+        }
+        return {reports};
+      });
+    },
     async readReview(actor: PropertyActor, id: string) {
       return transaction(actor,async client=>{
         const row = await find(client,actor.tenantId,id);

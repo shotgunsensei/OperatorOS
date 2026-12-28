@@ -34,6 +34,8 @@ type RoutingBatch={requestId:string;reviewerId:string;entries:{id:string;expecte
 type RoutingBatchReceipt={requestId:string;reviewerId:string;assignments:{id:string;version:number}[]};
 type ReviewStartBatch={requestId:string;entries:{id:string;expectedVersion:number}[]};
 type ReviewStartReceipt={requestId:string;reviews:Receipt[]};
+const progressStages={assessing:'The reviewer is assessing the work required.',visit_planning:'The reviewer is working on a suitable visit window.',parts_pending:'The reviewer is checking materials or parts needed for the repair.',work_in_progress:'The reported repair work is in progress.',verification_pending:'The repair is awaiting follow-up verification.',clarification_needed:'The reviewer needs further clarification before progressing the report.'} as const;
+type ProgressStage=keyof typeof progressStages;
 const startReviewUpdate='A reviewer has begun reviewing your report.';
 type ReturnDraft={id:string;version:number};
 type ReturnReceipt={id:string;version:number;returnedToRouting:true};
@@ -565,6 +567,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     {overview&&mode==='reviewer'&&<div style={split}>
       <section style={card} aria-label="Assigned reports">
         {!overview.assigned?.length&&<p>No private cases are assigned to you.</p>}
+        {!selected&&!returnRetry&&!reviewStartRetry&&<RepairProgressDesk tenantId={tenantId} assigned={overview.assigned??[]} disabled={busy} onChanged={refresh}/>}
         {!selected&&!returnRetry&&((overview.assigned?.filter(row=>row.status==='received'&&row.update===null).length??0)>=2||reviewStartRetry)&&
           <form style={card} aria-label="Begin selected private reviews" onSubmit={startReviewBatch}>
             <h3 style={{margin:0}}>Start reviewing several new reports</h3>
@@ -771,4 +774,29 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {view==='dispatch'&&access.canDispatchVendorWork&&<VendorWorkWithOffers tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;
+}
+
+
+function RepairProgressDesk({tenantId,assigned,disabled,onChanged}:{tenantId:string;assigned:Receipt[];disabled:boolean;onChanged:()=>void}){
+ const [selected,setSelected]=useState<string[]>([]),[loaded,setLoaded]=useState<{row:Receipt;description:string}[]|null>(null),[stages,setStages]=useState<Record<string,ProgressStage|''>>({}),[confirmed,setConfirmed]=useState(false),[sent,setSent]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const running=useRef<AbortController|null>(null);
+ useEffect(()=>{const clear=()=>{running.current?.abort();running.current=null;setSelected([]);setLoaded(null);setStages({});setConfirmed(false);setSent(false);setBusy(false);setMessage('');};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('storage',clear);window.addEventListener('offline',clear);document.addEventListener('visibilitychange',hide);return()=>{running.current?.abort();running.current=null;window.removeEventListener('storage',clear);window.removeEventListener('offline',clear);document.removeEventListener('visibilitychange',hide);};},[tenantId]);
+ const available=assigned.filter(r=>r.status==='under_review');
+ async function run(op:(s:AbortSignal)=>Promise<void>){if(disabled||running.current||getActiveTenantId()!==tenantId||!navigator.onLine)return;const c=new AbortController();running.current=c;setBusy(true);setMessage('');try{await op(c.signal);}catch{if(!c.signal.aborted)setMessage('The exact progress changes could not be confirmed. Check current assigned reports or reload before another action.');}finally{if(running.current===c){running.current=null;setBusy(false);}}}
+ function load(){if(!selected.length||sent)return;const chosen=available.filter(r=>selected.includes(r.id));if(chosen.length!==selected.length)return;
+  void run(async signal=>{const next=[];for(const row of chosen){const r=await request<Review>(tenantId,reference(row.id)+'/review',signal);if(r.id!==row.id||r.version!==row.version||r.status!=='under_review'||r.update!==row.update||typeof r.description!=='string')throw Error();next.push({row,description:r.description});}if(!signal.aborted){setLoaded(next);setStages({});setConfirmed(false);}});}
+ function entries(){return loaded?.map(({row})=>({id:row.id,expectedVersion:row.version,stage:stages[row.id]}))??[];}
+ const valid=!!loaded&&loaded.length>0&&loaded.every(({row})=>{const stage=stages[row.id];return !!stage&&progressStages[stage]!==row.update;});
+ const exact=(reports:Receipt[],p:ReturnType<typeof entries>)=>p.every(e=>!!e.stage&&reports.some(r=>r.id===e.id&&r.version===e.expectedVersion+1&&r.status==='under_review'&&r.update===progressStages[e.stage as ProgressStage]));
+ function save(){if(!valid||!confirmed||sent)return;const p=entries();void run(async signal=>{setSent(true);try{const r=await request<{reports:Receipt[]}>(tenantId,'/review-progress',signal,'PUT',{entries:p,confirmed:true});if(signal.aborted)return;if(!Array.isArray(r.reports)||r.reports.length!==p.length||!exact(r.reports,p))throw Error();setMessage('Current resident-visible repair progress updated. No report was closed and no notifications were sent.');setLoaded(null);setSelected([]);setSent(false);onChanged();}catch{if(!signal.aborted)setMessage('Progress was not confirmed. Check the exact currently assigned reports without resending.');}});}
+ function check(){if(!sent)return;const p=entries();void run(async signal=>{const current=await request<Overview>(tenantId,'/assigned',signal);if(signal.aborted)return;if(!Array.isArray(current.assigned)||!exact(current.assigned,p))throw Error();setMessage('Exact resident-visible progress is currently recorded; no write was repeated.');setLoaded(null);setSelected([]);setSent(false);onChanged();});}
+ if(!available.length&&!loaded)return null;
+ return <details style={card}><summary>Update resident repair progress</summary><section aria-label="Resident repair progress desk" style={card}>
+ <p>Choose current reports assigned to you and record their actual operational stage. Private staff notes, closure and external communications are unchanged.</p>
+ {!loaded&&<>{available.map(row=><label key={row.id} style={wrap}><input type="checkbox" checked={selected.includes(row.id)} disabled={disabled||busy||(!selected.includes(row.id)&&selected.length>=20)} onChange={e=>setSelected(ids=>e.target.checked?[...ids,row.id]:ids.filter(id=>id!==row.id))}/> Load report {row.id} — {row.update??'Under review'}</label>)}<button type="button" style={buttonStyles.secondary} disabled={disabled||busy||!selected.length} onClick={load}>Load exact repair report context</button></>}
+ {loaded&&<>{loaded.map(({row,description})=><article key={row.id} style={card}><strong style={wrap}>{row.id}</strong><p style={wrap}>{description}</p><small style={wrap}>Current resident update: {row.update??'None'}</small><label style={label}>Progress stage for {row.id}<select style={{maxWidth:'100%',minWidth:0}} disabled={busy||disabled||sent} value={stages[row.id]??''} onChange={e=>{setConfirmed(false);setStages(prior=>({...prior,[row.id]:e.target.value as ProgressStage|''}));}}><option value="">Select actual current stage</option>{Object.entries(progressStages).map(([stage,update])=><option key={stage} value={stage} disabled={update===row.update}>{update}</option>)}</select></label></article>)}
+ {!sent?<><label><input type="checkbox" checked={confirmed} disabled={busy||disabled||!valid} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed each report and selected its actual current progress.</label><button type="button" style={buttonStyles.primary} disabled={busy||disabled||!valid||!confirmed} onClick={save}>Record selected resident progress stages</button></>:<button type="button" style={buttonStyles.secondary} disabled={busy||disabled} onClick={check}>Check current exact repair progress without writing</button>}
+ <button type="button" disabled={busy} style={buttonStyles.secondary} onClick={()=>{setLoaded(null);setSent(false);setSelected([]);setStages({});setConfirmed(false);onChanged();}}>Close progress review and reload</button></>}
+ {message&&<p role="status">{message}</p>}
+ </section></details>;
 }

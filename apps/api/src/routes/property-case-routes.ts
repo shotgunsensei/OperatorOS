@@ -169,6 +169,12 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       return await service.beginReviewBatch(actor(request),requestId,entries);
     }catch(error){return respond(reply,request,error);}
   });
+  app.put(base+'/review-progress',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {entries}=z.object({confirmed:z.literal(true),entries:z.array(z.object({id:uuid,expectedVersion:version,
+      stage:z.enum(['assessing','visit_planning','parts_pending','work_in_progress','verification_pending','clarification_needed'])}).strict()).min(1).max(20)}).strict().parse(request.body);
+      return await service.updateRepairProgress(actor(request),entries);
+    }catch(error){return respond(reply,request,error);}
+  });
   app.put(base+'/:caseId/reviewer',write,async(request,reply)=>{
     try {
       empty.parse(request.query);
