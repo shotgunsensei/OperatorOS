@@ -194,4 +194,117 @@ export function registerChurchGroupScheduleChangeRoutes(app:FastifyInstance,hasM
    });
   }catch(e){return fail(reply,e);}
  });
+ // Assigned leaders may propose a new dated adult meeting; the existing manager
+ // gate, not the leader, creates the native planned record.
+ const creationKind='church_group_meeting_proposal';
+ const creation=z.object({groupId:id,groupVersion:version,requestId:id,date:day,time:clock,confirmed:z.literal(true)}).strict();
+ const choice=z.object({proposalId:id,proposalVersion:version,requestId:id,action:z.enum(['approve','reject','withdraw']),confirmed:z.literal(true)}).strict();
+ const creationView=(row:Row)=>({id:row.id,version:row.version,status:row.status,groupId:row.data.groupId,
+   groupVersion:row.data.groupVersion,date:row.data.date,time:row.data.time,requestId:row.data.requestId,
+   meetingId:row.data.meetingId??null,decisionRequestId:row.data.decisionRequestId??null,action:row.data.action??null});
+ async function currentGroup(tx:Tx,actor:Actor,groupId:string){
+   const group=await find(tx,actor,'church_small_group',groupId);
+   if(!group||group.status!=='active')throw missing();return group;
+ }
+ async function newDate(tx:Tx,actor:Actor,groupId:string,date:string,time:string){
+   if(!safelyFuture(date,time))throw new Refusal(409,'Choose a future recorded local date and time, even at the earliest possible UTC occurrence.');
+   const rows=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,'church_group_meeting'),
+     eq(field('groupId'),groupId),eq(field('date'),date),eq(field('time'),time))).limit(1);
+   if(rows.length)throw new Refusal(409,'This group already has a meeting at that exact recorded date and time.');
+ }
+ app.get(base+'/new-meeting/leader/:groupId',opts,async(request,reply)=>{
+  try {
+   const actor=await auth(request),{groupId}=z.object({groupId:id}).strict().parse(request.params);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const memberId=await membership(tx,actor),group=await currentGroup(tx,actor,groupId);
+    if(group.data.leaderUserId!==actor.userId)throw missing();
+    const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,creationKind),
+      eq(items.createdByUserId,actor.userId),eq(field('leaderMembershipId'),memberId),eq(field('groupId'),group.id)))
+      .orderBy(desc(items.createdAt),desc(items.id)).limit(101);
+    if(rows.length>100)throw new Refusal(409,'Meeting proposal history exceeds this review limit.');
+    return {groupId:group.id,groupVersion:group.version,proposals:rows.map(creationView)};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ app.post(base+'/new-meeting/leader/request',opts,async(request,reply)=>{
+  try {
+   const actor=await auth(request),input=creation.parse(request.body);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const memberId=await membership(tx,actor),group=await currentGroup(tx,actor,input.groupId);
+    if(group.data.leaderUserId!==actor.userId)throw missing();
+    const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,creationKind),
+      eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(2);
+    if(rows.length){
+      if(rows.length!==1||rows[0].data.leaderMembershipId!==memberId||Object.entries(input).some(([key,v])=>rows[0].data[key]!==v))throw stale();
+      return {proposal:creationView(rows[0])};
+    }
+    if(group.version!==input.groupVersion)throw stale();
+    await newDate(tx,actor,group.id,input.date,input.time);
+    const pending=await tx.select({id:items.id,data:items.data}).from(items).where(and(...churchScope(actor.tenantId,creationKind),
+       eq(items.status,'pending'),eq(field('groupId'),group.id))).limit(51);
+    if(pending.length>=50||pending.some(row=>row.data.date===input.date&&row.data.time===input.time))throw new Refusal(409,'A matching date is pending or this group reached its open proposal limit.');
+    const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+      itemType:'industry_v1:'+creationKind,title:'Private new group meeting proposal',status:'pending',data:{...input,leaderMembershipId:memberId}}).returning();
+    return {proposal:creationView(saved)};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ app.get(base+'/new-meeting/manager',managerOpts,async(request,reply)=>{
+  try {
+   const actor=await auth(request,true);
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);await membership(tx,actor);
+    const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,creationKind),eq(items.status,'pending')))
+      .orderBy(desc(items.createdAt),desc(items.id)).limit(101);
+    if(rows.length>100)throw new Refusal(409,'Too many pending new meeting proposals.');
+    const proposals=[];
+    for(const row of rows){
+      const group=await find(tx,actor,'church_small_group',String(row.data.groupId));
+      let canApprove=false;
+      if(group?.status==='active'&&group.version===row.data.groupVersion&&group.data.leaderUserId===row.createdByUserId&&row.createdByUserId!==actor.userId){
+        try{canApprove=!!row.createdByUserId&&await membership(tx,actor,row.createdByUserId)===row.data.leaderMembershipId;
+          if(canApprove)await newDate(tx,actor,group.id,String(row.data.date),String(row.data.time));}
+        catch(error){if(!(error instanceof Refusal))throw error;canApprove=false;}
+      }
+      proposals.push({...creationView(row),group:group?.title??'Unavailable group',canApprove,canReview:row.createdByUserId!==actor.userId});
+    }
+    return {proposals};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+ for(const manager of [false,true])app.post(base+'/new-meeting/'+(manager?'manager':'leader')+'/decision',manager?managerOpts:opts,async(request,reply)=>{
+  try{
+   const actor=await auth(request,manager),input=choice.parse(request.body);
+   if(manager&&input.action==='withdraw'||!manager&&input.action!=='withdraw')throw missing();
+   return await db.transaction(async tx=>{
+    await lock(tx,actor.tenantId);const memberId=await membership(tx,actor),row=await find(tx,actor,creationKind,input.proposalId);
+    if(!row)throw missing();
+    if(manager?row.createdByUserId===actor.userId:
+      row.createdByUserId!==actor.userId||row.data.leaderMembershipId!==memberId||
+      (await currentGroup(tx,actor,String(row.data.groupId))).data.leaderUserId!==actor.userId)throw missing();
+    if(row.data.decisionRequestId===input.requestId&&row.data.decisionMembershipId===memberId&&row.data.decisionActor===actor.userId&&
+      row.data.action===input.action&&row.version===input.proposalVersion+1)return {proposal:creationView(row)};
+    const used=await tx.select({id:items.id}).from(items).where(and(...churchScope(actor.tenantId,creationKind),
+      eq(field('decisionRequestId'),input.requestId),eq(field('decisionActor'),actor.userId))).limit(1);
+    if(used.length||row.status!=='pending'||row.version!==input.proposalVersion)throw stale();
+    let meetingId:string|null=null;
+    if(input.action==='approve'){
+      const group=await currentGroup(tx,actor,String(row.data.groupId));
+      if(group.version!==row.data.groupVersion||group.data.leaderUserId!==row.createdByUserId||!row.createdByUserId||
+        await membership(tx,actor,row.createdByUserId)!==row.data.leaderMembershipId)throw stale();
+      const data=churchContract.church_group_meeting.parse({groupId:group.id,date:row.data.date,time:row.data.time});
+      await newDate(tx,actor,group.id,String(row.data.date),String(row.data.time));
+      const [meeting]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+        itemType:'industry_v1:church_group_meeting',title:'Group meeting - '+String(row.data.date),status:'planned',data}).returning({id:items.id});
+      meetingId=meeting.id;
+    }
+    const status=input.action==='approve'?'approved':input.action==='reject'?'rejected':'withdrawn';
+    const [saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:new Date(),data:{...row.data,meetingId,
+      decisionRequestId:input.requestId,decisionActor:actor.userId,decisionMembershipId:memberId,action:input.action}})
+      .where(and(...churchScope(actor.tenantId,creationKind),eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'pending'))).returning();
+    if(!saved)throw stale();return {proposal:creationView(saved)};
+   });
+  }catch(e){return fail(reply,e);}
+ });
+
 }

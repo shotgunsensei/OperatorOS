@@ -62,3 +62,54 @@ test('Phone leader proposes an exact date change; independent coordinator approv
   expect(await manager.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
  }finally{await manager.close();}
 });
+
+test('Phone leader requests new meeting; independent manager creates exact planned meeting and retries only the same decision',async({page,browser})=>{
+ const origin='http://127.0.0.1:41894',tenant='11111111-1111-1111-1111-111111111111',groupId='22222222-2222-2222-2222-222222222222';
+ const path='/api/modules/church-ops/industry-operations/small-group-schedule-changes/new-meeting';
+ let proposal:any=null,decision:any=null,created=0;
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:
+  "import React from 'react';import {createRoot} from 'react-dom/client';import {ChurchNewMeetingLeader as Leader,ChurchNewMeetingManager as Manager} from './src/components/industry/ChurchGroupScheduleChange';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')).render(location.pathname==='/manager'?<Manager disabled={false} onChanged={()=>{}}/>:<Leader tenant={"+JSON.stringify(tenant)+"} groupId={"+JSON.stringify(groupId)+"} disabled={false} onRefresh={()=>{}}/>);"},
+  bundle:true,write:false,outfile:'church-new-meeting.js',format:'iife',platform:'browser',jsx:'automatic',
+  define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+  alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const manager=await browser.newPage({viewport:{width:390,height:844}});
+ async function setup(target:typeof page,role:string){
+  await target.route('**/*',async route=>{
+   const req=route.request(),url=new URL(req.url()),answer=(json:unknown)=>route.fulfill({json,headers:{'Cache-Control':'private, no-store'}});
+   if(url.origin!==origin)return route.abort();
+   if(url.pathname==='/leader'||url.pathname==='/manager')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+   expect(req.headers()['x-tenant-id']).toBe(tenant);
+   if(url.pathname===path+'/leader/'+groupId)return answer({groupId,groupVersion:1,proposals:proposal?[proposal]:[]});
+   if(url.pathname===path+'/leader/request'){
+    expect(role).toBe('leader');const body=req.postDataJSON();expect(body).toEqual({groupId,groupVersion:1,requestId:expect.any(String),date:'2027-01-24',time:'15:30',confirmed:true});
+    proposal={...body,id:'44444444-4444-4444-4444-444444444444',status:'pending',version:1,meetingId:null,action:null,decisionRequestId:null};
+    return answer({proposal});
+   }
+   if(url.pathname===path+'/manager')return answer({proposals:proposal?.status==='pending'?[{...proposal,group:'Adult fixture group',canApprove:true,canReview:true}]:[]});
+   if(url.pathname===path+'/manager/decision'){
+    expect(role).toBe('manager');const body=req.postDataJSON();
+    if(decision){expect(body).toEqual(decision);return answer({proposal});}
+    expect(body).toEqual({proposalId:proposal.id,proposalVersion:1,requestId:expect.any(String),action:'approve',confirmed:true});
+    decision=body;created++;proposal={...proposal,version:2,status:'approved',action:'approve',decisionRequestId:body.requestId,meetingId:'33333333-3333-3333-3333-333333333333'};
+    return route.abort('failed');
+   }
+   return route.abort();
+  });
+  await target.goto(origin+'/'+role);await target.addScriptTag({content:bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+ }
+ try{
+  await page.setViewportSize({width:390,height:844});await setup(page,'leader');await setup(manager,'manager');
+  await page.getByText('Propose a new group meeting',{exact:true}).click();await page.getByRole('button',{name:'Load new meeting proposals'}).click();
+  await page.getByLabel('New meeting date').fill('2027-01-24');await page.getByLabel('New meeting local start').fill('15:30');
+  await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Request new meeting'}).click();
+  await expect(page.getByRole('status')).toContainText('A coordinator must approve');expect(created).toBe(0);
+  await manager.getByText('New meeting proposals from group leaders',{exact:true}).click();
+  await manager.getByRole('button',{name:'Load new meeting approval queue'}).click();await manager.getByRole('button',{name:'Review new meeting proposal'}).click();
+  await manager.getByRole('checkbox').check();await manager.getByRole('button',{name:'Approve and create meeting'}).click();
+  await manager.getByRole('button',{name:'Retry exact new meeting decision'}).click();await expect(manager.getByRole('status')).toContainText('New planned group meeting created');
+  expect(created).toBe(1);await page.getByRole('button',{name:'Load new meeting proposals'}).click();
+  await expect(page.getByRole('button',{name:'Refresh scheduled meetings'})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  expect(await manager.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ }finally{await manager.close();}
+});
