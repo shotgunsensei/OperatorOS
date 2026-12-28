@@ -72,7 +72,7 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
     }
     if (url.pathname === '/api/modules/' + slug + '/industry-operations' && route.request().method() === 'GET') {
       expect(route.request().headers()['x-tenant-id']).toBe('fictional-industry-tenant');
-      return route.fulfill({ json: { records: [], nextCursor: null } });
+      return route.fulfill({ json: { records: [], nextCursor: null, ...(slug==='consignment'?{capabilities:{manager:true,consignmentOwnedIntake:true}}:{}) } });
     }
     return route.abort();
   });
@@ -95,6 +95,17 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
   await expect.poll(() => hero.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(220);
   await page.screenshot({ path: info.outputPath(slug + '-mobile.png'), fullPage: true });
+  if(slug==='consignment'){
+    const queue=page.getByRole('region',{name:'Stock queue',exact:true});
+    await expect(queue.getByRole('heading',{name:'Stock queue',exact:true})).toBeVisible();
+    await expect(queue.getByText('Consigned inventory only.',{exact:false})).toBeVisible();
+    await queue.getByRole('button',{name:'Shop-owned intake and inventory (0)',exact:true}).click();
+    await expect(page.getByRole('region',{name:'Shop-owned inventory intake'}).getByRole('heading',{name:'Shop-owned inventory',exact:true})).toBeVisible();
+    await expect(queue).toHaveCount(0);
+    await page.getByRole('button',{name:'Inventory',exact:true}).click();
+    await expect(queue.getByRole('heading',{name:'Stock queue',exact:true})).toBeVisible();
+  }
+
   await page.getByText('Earlier v2 records', { exact: true }).click();
   await expect(page.getByText('Earlier record fixture')).toBeVisible();
   expect(failures).toEqual([]);
