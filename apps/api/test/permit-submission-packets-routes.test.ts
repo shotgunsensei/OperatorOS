@@ -249,6 +249,42 @@ test('signed permit submission packet freezes checklist versions and records sep
     expectStatus(await call(verifier,'GET',library+'/batch-receipts/'+requestBatch.requestId),404);
     for(const [path,ref] of [[p1,'EXTRA-ONE'],[p2,'SECOND-PLAN']]){const desk=expectStatus(await call(owner,'GET',path),200);assert.equal(desk.review.template.digest,successor.digest);assert.ok(desk.review.requirements.some((d:{reference:string})=>d.reference===ref));assert.equal(desk.review.readyForReview,false);assert.deepEqual(desk.packets,[]);}
 
+    const readyCandidates=library+'/readiness-candidates',readyReviewPath=library+'/readiness-review',readyFreeze=library+'/readiness-freeze';
+    expectStatus(await call(staff,'POST',readyCandidates,basis),404);
+    const beforeChecks=expectStatus(await call(owner,'POST',readyCandidates,basis),200).candidates;
+    assert.ok(!beforeChecks.some((r:{permitId:string})=>r.permitId===bulkOne.id||r.permitId===bulkTwo.id));
+    async function completeSources(path:string,suffix:string){
+      const current=expectStatus(await call(owner,'GET',path),200).review;
+      const requirements=current.requirements.map((r:{label:string;reference:string},i:number)=>({...r,reference:r.reference||suffix+'-'+i}));
+      const saved=expectStatus(await app.inject({method:'PUT',url:base+path+'/draft',headers:auth(owner),payload:{expectedVersion:current.draftVersion,requirements}}),200).review;
+      const checks=requirements.map((r:{label:string;reference:string})=>({...r,kind:'reviewed_external_reference',evidenceId:null,evidenceVersion:null,reviewed:true}));
+      return expectStatus(await call(owner,'POST',path+'/source-review',{requestId:randomUUID(),reviewToken:saved.reviewToken,checks}),201).sourceReview;
+    }
+    await completeSources(p1,'BATCH-ONE');await completeSources(p2,'BATCH-TWO');
+    const candidatesReady=expectStatus(await call(owner,'POST',readyCandidates,basis),200).candidates;
+    const chooseReady=(r:{projectId:string;permitId:string;permitVersion:number;draftVersion:number;reviewToken:string;sourceReviewId:string;sourceDigest:string})=>({projectId:r.projectId,permitId:r.permitId,permitVersion:r.permitVersion,draftVersion:r.draftVersion,reviewToken:r.reviewToken,sourceReviewId:r.sourceReviewId,sourceDigest:r.sourceDigest});
+    const inputReady={...basis,permits:candidatesReady.filter((r:{permitId:string})=>r.permitId===bulkOne.id||r.permitId===bulkTwo.id).map(chooseReady)};
+    assert.equal(inputReady.permits.length,2);
+    const reviewReady=expectStatus(await call(owner,'POST',readyReviewPath,inputReady),200).review;
+    const staleReady={input:inputReady,requestId:randomUUID(),expectedSha256:reviewReady.sha256,confirmedInternalReadiness:true};
+    const changedDraft=expectStatus(await call(owner,'GET',p2),200).review;
+    expectStatus(await app.inject({method:'PUT',url:base+p2+'/draft',headers:auth(owner),payload:{expectedVersion:changedDraft.draftVersion,requirements:changedDraft.requirements.map((r:{label:string;reference:string},i:number)=>i===0?{...r,reference:'CHANGED-SOURCE'}:r)}}),200);
+    expectStatus(await call(owner,'POST',readyFreeze,staleReady),409);
+    assert.deepEqual(expectStatus(await call(owner,'GET',p1),200).packets,[]);
+    assert.deepEqual(expectStatus(await call(owner,'GET',p2),200).packets,[]);
+    await completeSources(p2,'BATCH-NEW');
+    const refreshedReady=expectStatus(await call(owner,'POST',readyCandidates,basis),200).candidates;
+    const exactReady={...basis,permits:refreshedReady.filter((r:{permitId:string})=>r.permitId===bulkOne.id||r.permitId===bulkTwo.id).map(chooseReady)};
+    const exactReadyReview=expectStatus(await call(owner,'POST',readyReviewPath,exactReady),200).review;
+    const requestReady={...staleReady,input:exactReady,requestId:randomUUID(),expectedSha256:exactReadyReview.sha256};
+    const readyRaces=await Promise.all([call(owner,'POST',readyFreeze,requestReady),call(owner,'POST',readyFreeze,requestReady)]);
+    assert.deepEqual(readyRaces.map(r=>r.statusCode).sort(),[200,201]);
+    const readyReceipt=readyRaces[0].json().receipt;assert.deepEqual(readyRaces[1].json().receipt,readyReceipt);
+    assert.equal(readyReceipt.packets.length,2);
+    assert.deepEqual(expectStatus(await call(owner,'GET',library+'/readiness-receipts/'+requestReady.requestId),200).receipt,readyReceipt);
+    expectStatus(await call(verifier,'GET',library+'/readiness-receipts/'+requestReady.requestId),404);
+    for(const path of [p1,p2]){const desk=expectStatus(await call(owner,'GET',path),200);assert.equal(desk.packets.length,1);assert.equal(desk.packets[0].receipt,null);assert.ok(readyReceipt.packets.some((r:{packetId:string;digest:string;sourceReviewId:string})=>r.packetId===desk.packets[0].id&&r.digest===desk.packets[0].digest&&r.sourceReviewId===desk.packets[0].manifest.sourceDocumentReview.id));}
+
   }finally{
     await app.close();
     if(verifierMembership){
