@@ -169,6 +169,44 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
    assert.equal(order.data.scheduledDate,today);assert.equal(order.status,'scheduled');
    check(await patch(manager,order,'awaiting_acceptance',{resolution:'Bypass blocked'}),409);
   }
+  // Native acceptance cohort: explicit per-order evidence and independent manager.
+  const submittedBulk=[];
+  for(const b of [bulkOne,bulkTwo]){
+   const boundNow=batchReceipt.assigned.find((r:any)=>r.workId===b.work.id);
+   const current=update(b,{nativeWorkVersion:boundNow.workVersion,nativeStatus:'scheduled'});
+   check(await call(staff,'POST',current.url,command(current,boundNow.taskId,'acknowledge',1)),201);
+   const resolution='Synthetic cohort completion '+b.work.id;
+   const done=check(await call(staff,'POST',current.url,command(current,boundNow.taskId,'submit',2,resolution)),201).receipt;
+   submittedBulk.push({...update(current,done),completion:resolution,taskId:boundNow.taskId});
+  }
+  const closeInput={orders:submittedBulk.map(b=>({...b.source,workId:b.work.id}))};
+  const closeReview=internal+'/accept-batch-review',close=internal+'/accept-batch';
+  check(await call(staff,'POST',closeReview,closeInput),404);
+  check(await call(portal,'POST',closeReview,closeInput),403);
+  const reviewedClose=check(await call(reviewer,'POST',closeReview,closeInput),200).review;
+  assert.equal(reviewedClose.selected.length,2);
+  for(const b of submittedBulk)assert.equal(reviewedClose.selected.find((r:any)=>r.workId===b.work.id).resolution,b.completion);
+  const acceptInput={...closeInput,requestId:randomUUID(),expectedDigest:reviewedClose.digest,
+   reviewedWorkIds:submittedBulk.map(b=>b.work.id),independentlyReviewed:true};
+  check(await call(reviewer,'POST',close,{...acceptInput,expectedDigest:'0'.repeat(64)}),409);
+  check(await call(reviewer,'POST',close,{...acceptInput,reviewedWorkIds:[acceptInput.reviewedWorkIds[0],acceptInput.reviewedWorkIds[0]]}),409);
+  for(const b of submittedBulk)assert.equal(check(await view(reviewer,b),200).task.status,'submitted');
+  const closed=await Promise.all([call(reviewer,'POST',close,acceptInput),call(reviewer,'POST',close,acceptInput)]);
+  assert.deepEqual(closed.map(r=>r.statusCode).sort(),[200,201]);
+  const cohort=closed[0].json().receipt;assert.deepEqual(closed[1].json().receipt,cohort);
+  assert.equal(cohort.accepted.length,2);
+  assert.equal(JSON.stringify(cohort).includes('Synthetic cohort completion'),false);
+  assert.deepEqual(check(await call(reviewer,'GET',internal+'/accept-batch-receipts/'+acceptInput.requestId),200).receipt,cohort);
+  check(await call(manager,'GET',internal+'/accept-batch-receipts/'+acceptInput.requestId),404);
+  for(const b of submittedBulk){
+   const evidence=cohort.accepted.find((r:any)=>r.workId===b.work.id);
+   const next=update(b,{nativeWorkVersion:evidence.workVersion,nativeStatus:'accepted'});
+   assert.equal(check(await view(reviewer,next),200).task.acceptance.receiptId,evidence.receiptId);
+   const [actual]=await db.select().from(items).where(eq(items.id,b.work.id));
+   assert.equal(actual.status,'accepted');assert.equal(actual.data.resolution,b.completion);
+   const changes=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,b.work.id),eq(activityFeed.action,slug+'_industry_updated')));
+   assert.equal(changes.filter(e=>e.metadata?.status==='accepted'&&e.userId===reviewer.id).length,1);
+  }
   await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,staff.id)));
   check(await call(staff,'GET',w.url+'/receipt/'+resubmit.requestId),404);
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
