@@ -3017,7 +3017,27 @@ test('Pet manager explicitly applies one exact reviewed timing option on a phone
     date:'2027-06-12',startTime:'14:00',applyRequestReviewId:'review',applyRequestReviewVersion:1}}}]);
   expect(records.find(row=>row.id==='booking')).toMatchObject({status:'booked',version:2,data:{date:'2027-06-12',startTime:'14:00'}});
   expect(records.find(row=>row.id==='intake')).toMatchObject({status:'pending',version:1});
+  await expect(desk.getByLabel('Review staff-recorded request')).toHaveCount(0);
+  await check.getByRole('button',{name:'Close applied request'}).click();
+  const closure=check.getByRole('form',{name:'Confirm internal appointment move outcome'});
+  await expect(closure).toContainText('Does not contact the household');
+  await closure.getByRole('checkbox').check();
+  await closure.getByRole('button',{name:'Record applied outcome'}).click();
+  await expect(check.getByText(/Applied request closed: 2027-06-12 at 14:00/)).toBeVisible();
+  await expect(check.getByRole('button',{name:'Close applied request'})).toHaveCount(0);
+  expect(actions).toEqual([{method:'PATCH',data:{expectedVersion:1,data:{
+    date:'2027-06-12',startTime:'14:00',applyRequestReviewId:'review',applyRequestReviewVersion:1}}},
+    {method:'PATCH',data:{expectedVersion:1,status:'closed_stale',data:{reviewReason:'booking_changed',
+      timingAppliedReceiptId:'new-apply-receipt',timingAppliedReceiptVersion:1,timingAppliedVerified:true}}}]);
+  expect(records.find(row=>row.id==='booking')).toMatchObject({status:'booked',version:2,data:{date:'2027-06-12',startTime:'14:00'}});
+  expect(records.find(row=>row.id==='intake')).toMatchObject({status:'closed_stale',version:2});
   expect(await check.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.reload();
+  await page.addScriptTag({content:bundle});
+  await desk.getByText('Staff-recorded visit requests',{exact:true}).click();
+  await expect(desk.getByText(/Closed: reviewed appointment move recorded/)).toBeVisible();
+  await expect(check.getByText(/Applied request closed: 2027-06-12 at 14:00/)).toBeVisible();
+  expect(actions).toHaveLength(2);
 });
 
 
