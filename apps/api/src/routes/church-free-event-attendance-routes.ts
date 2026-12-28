@@ -2,8 +2,9 @@ import type { FastifyInstance,FastifyReply } from 'fastify';
 import { and,asc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
+import {churchRegistrationSeatCount} from '../lib/industry/church-free-event-seats.js';
 import {churchEventCloseoutBasis} from '../lib/industry/church-free-event-closeout.js';
-import { moduleWorkflowItems as items,tenantUsers } from '../schema.js';
+import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/free-event-attendance';
@@ -59,6 +60,15 @@ async function rosterMap(tx:Tx,actor:Actor,userIds:string[]) {
   }
   return result;
 }
+async function cohortObservationAllowed(tx:Tx,actor:Actor,seat:Row,rosterId:string){
+ if(churchRegistrationSeatCount(seat.data)===1)return true;
+ if(!seat.createdByUserId||seat.data.adultLeadAttested!==true||typeof seat.data.membershipId!=='string'||typeof seat.data.identityLinkId!=='string')return false;
+ const [membership]=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,actor.tenantId),eq(tenantUsers.userId,seat.createdByUserId),eq(tenantUsers.id,seat.data.membershipId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1);
+ if(!membership)return false;
+ const links=await tx.select().from(items).where(and(...scope(actor,'volunteer_identity_link'),eq(items.status,'active'),eq(field('userId'),seat.createdByUserId))).limit(2);
+ const aliases=await tx.select({id:items.id}).from(items).where(and(...scope(actor,'volunteer_identity_link'),eq(items.status,'active'),eq(field('volunteerId'),rosterId))).limit(2);
+ return links.length===1&&aliases.length===1&&aliases[0].id===links[0].id&&links[0].id===seat.data.identityLinkId&&links[0].data.membershipId===membership.id&&links[0].data.volunteerId===rosterId;
+}
 function project(row:Row) {
   return {id:row.id,registrationId:row.data.registrationId,registrationVersion:row.data.registrationVersion,
     eventVersion:row.data.eventVersion,date:row.data.eventDate,rosterId:row.data.rosterId,outcome:row.data.outcome,recordedAt:row.createdAt};
@@ -106,7 +116,7 @@ async function originalObservation(tx:Tx,actor:Actor,eventId:string,originalId:s
   const [seat]=await tx.select().from(items).where(and(...scope(actor,'church_free_registration'),
     eq(items.id,String(original.data.registrationId)),eq(field('eventId'),eventId),eq(items.status,'confirmed'))).limit(1);
   if(!seat?.createdByUserId||seat.version!==original.data.registrationVersion||
-    (await rosterMap(tx,actor,[seat.createdByUserId])).get(seat.createdByUserId)?.id!==original.data.rosterId)
+    (await rosterMap(tx,actor,[seat.createdByUserId])).get(seat.createdByUserId)?.id!==original.data.rosterId||!await cohortObservationAllowed(tx,actor,seat,String(original.data.rosterId)))
     throw conflict('The exact confirmed adult roster link or registration changed.');
   return original;
 }
@@ -119,7 +129,7 @@ const closeoutCounts=z.object({confirmed:z.number().int().min(0).max(200),attend
 async function closeoutBasis(tx:Tx,actor:Actor,eventId:string){
   const selected=await event(tx,actor,eventId),date=String(selected.data.date);
   if(selected.status!=='closed'||date>new Date().toISOString().slice(0,10))throw conflict('Review attendance only after the event date has arrived and registration is closed.');
-  const seats=await tx.select({id:items.id,version:items.version}).from(items).where(and(...scope(actor,'church_free_registration'),
+  const seats=await tx.select({id:items.id,version:items.version,data:items.data}).from(items).where(and(...scope(actor,'church_free_registration'),
     eq(field('eventId'),eventId),eq(items.status,'confirmed'))).limit(201);
   const rows=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(field('eventId'),eventId),eq(items.status,'recorded'))).limit(401);
   if(seats.length>200||rows.length>400)throw conflict('The complete attendance evidence cannot be reviewed within the event limits.');
@@ -134,7 +144,7 @@ async function closeoutBasis(tx:Tx,actor:Actor,eventId:string){
       revision:view.effective.revision,openReviews:view.corrections.filter(c=>c.status==='proposed').length};
   });
   const exact={id:selected.id,version:selected.version,date};
-  try{return {event:exact,...churchEventCloseoutBasis(exact,seats,observations)};}
+  try{return {event:exact,...churchEventCloseoutBasis(exact,seats.map(({data,...seat})=>({...seat,seatCount:churchRegistrationSeatCount(data)})),observations)};}
   catch{throw conflict('Exact attendance evidence is duplicated or incomplete. Review it before sealing.');}
 }
 function closeoutReceipt(row:Row,digest?:string){
@@ -171,11 +181,11 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
         const receipts=previous.map(project);
         const correctionLedger=previous.map(row=>({originalId:row.id,...correctionView(row,history,actor)}));
         return {event:{id:existing.id,title:existing.title,date:existing.data.date,status:existing.status,version:existing.version},
-          candidates:registrations.flatMap(row=>{
+          candidates:(await Promise.all(registrations.map(async row=>{
             const person=row.createdByUserId?approved.get(row.createdByUserId):undefined;
-            return person?[{registrationId:row.id,registrationVersion:row.version,rosterId:person.id,name:person.title,
-              alreadyRecorded:receipts.some(entry=>entry.registrationId===row.id)}]:[];
-          }),confirmedCount:registrations.length,receipts,correctionLedger};
+            return person&&await cohortObservationAllowed(tx,actor,row,person.id)?[{registrationId:row.id,registrationVersion:row.version,rosterId:person.id,name:person.title,
+              alreadyRecorded:receipts.some(entry=>entry.registrationId===row.id),...(churchRegistrationSeatCount(row.data)>1?{seatCount:churchRegistrationSeatCount(row.data)}:{})}]:[];
+          }))).flat(),confirmedCount:registrations.reduce((sum,row)=>sum+churchRegistrationSeatCount(row.data),0),receipts,correctionLedger};
       });
     }catch(e){return fail(reply,e);}
   });
@@ -245,7 +255,7 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
         if(!seat?.createdByUserId)throw missing();
         if(seat.version!==input.registrationVersion)throw conflict('The confirmed registration changed. Reload the attendance roster.');
         const linked=(await rosterMap(tx,actor,[seat.createdByUserId])).get(seat.createdByUserId);
-        if(linked?.id!==input.rosterId)throw conflict('The exact verified adult roster link is missing or changed.');
+        if(linked?.id!==input.rosterId||!await cohortObservationAllowed(tx,actor,seat,input.rosterId))throw conflict('The exact verified adult roster link is missing or changed.');
         const [old]=await tx.select({id:items.id}).from(items).where(and(...scope(actor,receiptKind),
           eq(field('eventId'),eventId),eq(field('registrationId'),seat.id))).limit(1);
         if(old)throw conflict('This exact registration already has an immutable attendance receipt.');
