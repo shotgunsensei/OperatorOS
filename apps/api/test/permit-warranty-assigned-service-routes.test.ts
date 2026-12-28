@@ -68,6 +68,49 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     const separate=expectStatus(await claim(neighbor.id,'Other warranty issue'),201);
     const path=(p:string,c:string)=>'/projects/'+p+'/warranty/'+c+'/service-dispatch';
     const scope=path(job.id,original.id),outside=path(neighbor.id,separate.id);
+    const crewPath='/projects/'+neighbor.id+'/crew-dispatch';
+    const milestone=async(title:string)=>expectStatus(await add('crew_milestone',title,{projectId:neighbor.id,crew:'Fixture team',
+      workArea:'Synthetic work area',start:today,due:target,blocker:'',completed:'',completionNote:'',proofRef:''}),201);
+    const cancelCrew=(row:{id:string;version:number})=>call(owner,'PATCH',crewPath+'/'+row.id,{
+      action:'cancel',expectedVersion:row.version,reason:'Synthetic schedule opened for warranty work.'});
+    {
+      const crossClaim=expectStatus(await claim(job.id,'Cross-calendar callback'),201),cross=path(job.id,crossClaim.id);
+      const crewMilestone=await milestone('Crew first cross-calendar appointment');
+      const start=offset(5*24*h),end=new Date(Date.parse(start)+h).toISOString();
+      const timing={assigneeId:staff.id,startsAt:start,endsAt:end};
+      const work={requestId:randomUUID(),milestoneId:crewMilestone.id,...timing,assignmentNote:''};
+      const crew=expectStatus(await call(owner,'POST',crewPath,work),201).appointment;
+      const warranty={requestId:randomUUID(),...timing,workNote:'Synthetic callback.'};
+      const conflict=expectStatus(await call(owner,'POST',cross,warranty),409);
+      assert.match(conflict.error,/scheduled crew assignment/);
+      assert.deepEqual(expectStatus(await call(owner,'GET',cross),200).visits,[]);
+      expectStatus(await cancelCrew(crew),200);
+      const service=expectStatus(await call(owner,'POST',cross,warranty),201).visit;
+      const second=await milestone('Warranty first cross-calendar appointment');
+      const blockedCrew=expectStatus(await call(owner,'POST',crewPath,{...work,requestId:randomUUID(),milestoneId:second.id}),409);
+      assert.match(blockedCrew.error,/warranty visit/);
+      // Half-open exact adjacent windows remain possible.
+      const adjacent=expectStatus(await call(owner,'POST',crewPath,{...work,requestId:randomUUID(),milestoneId:second.id,
+        startsAt:end,endsAt:new Date(Date.parse(end)+h).toISOString()}),201).appointment;
+      assert.equal(service.data.endsAt,adjacent.data.startsAt);
+      expectStatus(await cancelCrew(adjacent),200);
+      // Cross-module writes use the same tenant lock: only one winner.
+      const racingClaim=expectStatus(await claim(job.id,'Competing warranty callback'),201),racingPath=path(job.id,racingClaim.id);
+      const raceMilestone=await milestone('Competing crew appointment');
+      const start2=offset(6*24*h),end2=new Date(Date.parse(start2)+h).toISOString();
+      const [crewRace,warrantyRace]=await Promise.all([
+        call(owner,'POST',crewPath,{...work,requestId:randomUUID(),milestoneId:raceMilestone.id,startsAt:start2,endsAt:end2}),
+        call(owner,'POST',racingPath,{...warranty,requestId:randomUUID(),startsAt:start2,endsAt:end2})
+      ]);
+      assert.deepEqual([crewRace.statusCode,warrantyRace.statusCode].sort(),[201,409]);
+      const visits=expectStatus(await call(owner,'GET',racingPath),200).visits;
+      assert.equal(visits.length,warrantyRace.statusCode===201?1:0);
+      assert.equal(expectStatus(await call(owner,'GET',crewPath),200).appointments.filter((v:{data:{milestoneId:string}})=>
+        v.data.milestoneId===raceMilestone.id).length,crewRace.statusCode===201?1:0);
+      // Retrying an already recorded exact request never changes its visit.
+      assert.equal(expectStatus(await call(owner,'POST',cross,warranty),200).visit.id,service.id);
+    }
+
     {
       const replacementClaim=expectStatus(await claim(job.id,'Synthetic unstarted visit'),201);
       const p=path(job.id,replacementClaim.id);
@@ -175,6 +218,13 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
       reason:'A separate concern needs a follow-up.',expectedVersion:accepted.version};
     expectStatus(await call(staff,'POST',firstPath+'/reopen',reopen),403);
     expectStatus(await call(owner,'POST',firstPath+'/reopen',{...reopen,expectedVersion:proof.version}),409);
+    const reopeningMilestone=await milestone('Crew conflict with reopened warranty');
+    const reopeningCrew=expectStatus(await call(owner,'POST',crewPath,{requestId:randomUUID(),milestoneId:reopeningMilestone.id,
+      assigneeId:reopen.assigneeId,startsAt:reopen.startsAt,endsAt:reopen.endsAt,assignmentNote:''}),201).appointment;
+    assert.match(expectStatus(await call(owner,'POST',firstPath+'/reopen',reopen),409).error,/scheduled crew assignment/);
+    const unchanged=expectStatus(await call(owner,'GET',scope),200).visits.find((row:{id:string})=>row.id===accepted.id);
+    assert.equal(unchanged.status,'accepted');assert.equal(unchanged.version,accepted.version);
+    expectStatus(await cancelCrew(reopeningCrew),200);
     const simultaneous=await Promise.all([call(owner,'POST',firstPath+'/reopen',reopen),call(owner,'POST',firstPath+'/reopen',reopen)]);
     assert.deepEqual(simultaneous.map(r=>r.statusCode).sort(),[200,201],simultaneous.map(r=>r.body).join(' / '));
     const followUp=simultaneous[0].json().visit;
