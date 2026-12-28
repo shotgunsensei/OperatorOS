@@ -1,3 +1,4 @@
+import {registerPetMultipetBooking} from './pet-multipet-booking-routes.js';
 import {registerConsignmentPickupFollowupBatch} from '../lib/industry/consignment-pickup-followup-batch.js';
 import {registerConsignmentBinBatch} from '../lib/industry/consignment-bin-batch.js';
 import {registerConsignmentAgreementBatch} from '../lib/industry/consignment-agreement-batch.js';
@@ -515,6 +516,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
           }
+        });
+      registerPetMultipetBooking(app,path+'/household-booking',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next)=>{
+          try{await enforce(tx,tenantId,slug,'service_booking',kinds.service_booking,next,actorId,undefined,true);}
+          catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetDayMove(app,path+'/day-move',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next,current)=>{
