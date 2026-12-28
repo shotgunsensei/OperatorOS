@@ -57,6 +57,7 @@ import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-ro
 import { registerChurchGroupAvailability } from './church-group-availability-routes.js';
 import {registerChurchGroupMeetingIntent} from './church-group-meeting-intent-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
+import {registerChurchResourceSeriesRoutes} from './church-resource-series-routes.js';
 import {registerChurchResourceTurnoverRoutes} from './church-resource-turnover-routes.js';
 import {registerChurchBlockerWorkRoutes} from './church-blocker-work-routes.js';
 import { registerChurchNewcomerFollowupRoutes } from './church-newcomer-followup-routes.js';
@@ -340,6 +341,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchNewcomerFollowupRoutes(app,hasManagerAccess);
   registerChurchBlockerWorkRoutes(app,hasManagerAccess);
   registerChurchResourceTurnoverRoutes(app,hasManagerAccess);
+  registerChurchResourceSeriesRoutes(app,hasManagerAccess);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
   registerChurchCueBatchRoutes(app,hasManagerAccess);

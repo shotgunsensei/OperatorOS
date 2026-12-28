@@ -332,6 +332,7 @@ try {
       'e2e/church-readiness-filters.spec.ts',
       'e2e/church-blocker-work.spec.ts',
       'e2e/church-resource-turnover.spec.ts',
+      'e2e/church-resource-series.spec.ts',
       'e2e/church-campus-schedule.spec.ts',
       'e2e/church-cue-batch.spec.ts',
       'e2e/church-cross-campus-duration.spec.ts',
