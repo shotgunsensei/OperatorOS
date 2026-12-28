@@ -6,6 +6,7 @@ import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-sha
 import {prepPlanInput,readFoodPrepPlan} from '../lib/industry/food-prep-ingredient-plan.js';
 import {createPrepRun,listPrepRuns,prepRunCreate,prepRunMeasurement,recordPrepRunMeasured} from '../lib/industry/food-prep-runs.js';
 import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount} from '../lib/industry/food-stock-exception-recount.js';
+import {stockWasteBatchInput,recordStockWasteBatch} from '../lib/industry/food-stock-waste-batch.js';
 import {paidWasteInput,readPaidWaste,recordPaidWaste} from '../lib/industry/food-paid-waste.js';
 import {loadModifierRecipe,modifierRecipeInput,modifierRecipeQuery,publishModifierRecipe} from '../lib/industry/food-modifier-recipes.js';
 import {
@@ -165,6 +166,12 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       const out=await recordStockMovement(scope(request,stationId),ingredientId,movementId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
+  });
+  app.put(root+'/waste-batches/:commandId',guard,async(request,reply)=>{
+    const p=station.extend({commandId:stockId}).safeParse(request.params),b=stockWasteBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const out=await recordStockWasteBatch(scope(request,p.data.stationId),p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.get(root+'/waste-review',guard,async(request,reply)=>{
     const path=station.safeParse(request.params);
