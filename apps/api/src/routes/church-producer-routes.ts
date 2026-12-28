@@ -31,6 +31,8 @@ const stepKeys={serviceVersion:version,controlVersion:version,requestKey:id};
 const step=z.discriminatedUnion('action',[
   z.object({...stepKeys,action:z.literal('acknowledge')}).strict(),
   z.object({...stepKeys,action:z.literal('advance'),cueId:id,cueVersion:version}).strict(),
+  z.object({...stepKeys,action:z.literal('skip'),cueId:id,cueVersion:version,
+    reason:z.enum(['program-item-cancelled','planned-segment-omitted','duplicate-program-item']),confirmed:z.literal(true)}).strict(),
   z.object({...stepKeys,action:z.literal('reopen'),cueId:id,cueVersion:version,completionReceiptId:id,
     reason:z.enum(['accidental-completion','cue-still-in-progress']),confirmed:z.literal(true)}).strict(),
   z.object({...stepKeys,action:z.literal('hold'),cueId:id,cueVersion:version,reason:holdReasons}).strict(),
@@ -67,7 +69,7 @@ async function requireControl(tx:Tx,actor:Actor,serviceId:string) {
 const cmp=(a:string,b:string)=>a<b?-1:a>b?1:0;
 async function cuesFor(tx:Tx,actor:Actor,serviceId:string) {
   const cues=await tx.select().from(items).where(and(...producerScope(actor.tenantId,'service_cue'),
-    eq(producerField('serviceId'),serviceId),inArray(items.status,['waiting','done']))).limit(1001);
+    eq(producerField('serviceId'),serviceId),inArray(items.status,['waiting','done','skipped']))).limit(1001);
   if(cues.length>1000)throw conflict('The run sheet is too large to verify exact cue order.');
   return cues.sort((a,b)=>cmp(String(a.data.time),String(b.data.time))||cmp(a.title,b.title)||cmp(a.id,b.id));
 }
@@ -118,9 +120,9 @@ async function sheet(tx:Tx,actor:Actor,serviceId:string){
  if(planned.status!=='planned'||control.status!=='active')throw missing();if(storedHold(control))throw conflict('A current hold must be cleared using the existing exact hold process before retiming the remaining run sheet.');
  const cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(c=>c.status==='waiting'),done=cues.filter(c=>c.status==='done');
  if(!waiting.length||waiting.length>60)throw conflict('Live retiming supports 1 to 60 unfinished cues. Contact the coordinator for a larger or complete sheet.');
- const earliest=done.reduce((n,c)=>Math.max(n,minute(c.data.time)+(duration(c)??0)),0);
+ const earliest=cues.filter(c=>c.status!=='waiting').reduce((n,c)=>Math.max(n,minute(c.data.time)+(duration(c)??0)),0);
  const facts={tenantId:actor.tenantId,actorId:actor.userId,serviceId,serviceTitle:planned.title,serviceVersion:planned.version,controlVersion:control.version,
-  earliestMinute:earliest,completed:done.length,entries:waiting.map(c=>({id:c.id,version:c.version,title:c.title,time:String(c.data.time),durationMinutes:duration(c),lead:String(c.data.owner)}))};
+  earliestMinute:earliest,completed:done.length,...(cues.some(c=>c.status==='skipped')?{skipped:cues.filter(c=>c.status==='skipped').length}:{}),entries:waiting.map(c=>({id:c.id,version:c.version,title:c.title,time:String(c.data.time),durationMinutes:duration(c),lead:String(c.data.owner)}))};
  const sheetDigest=sha([facts,control.data.controlEra,cues.map(c=>[c.id,c.version,c.status,c.title,c.data])]);return {control,planned,cues,waiting,facts,sheetDigest};
 }
 function receiptView(row:Row){const d=planReceipt.parse(JSON.parse(String(row.data.plan)));return {id:row.id,recordedAt:row.createdAt.toISOString(),...d};}
@@ -184,7 +186,7 @@ async function reversibleAdvance(tx:Tx,actor:Actor,planned:Row,control:Row,cues:
   original.data.operatorUserId!==actor.userId||original.data.cueToStatus!=='done')return null;
  const index=cues.findIndex(row=>row.id===original.data.cueId),row=cues[index];
  if(!row||row.status!=='done'||row.version!==original.data.cueResultVersion||
-  !cues.slice(0,index).every(c=>c.status==='done')||!cues.slice(index+1).every(c=>c.status==='waiting')||
+  !cues.slice(0,index).every(c=>['done','skipped'].includes(c.status))||!cues.slice(index+1).every(c=>c.status==='waiting')||
   await currentPin(tx,actor,planned.id,row.id))return null;
  return {row,original};
 }
@@ -297,10 +299,12 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
         const cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(row=>row.status==='waiting');
         const correction=await reversibleAdvance(tx,actor,planned,control,cues);
         return {service:{id:planned.id,title:planned.title,version:planned.version,date:planned.data.date,time:planned.data.time},
+          ...(control.status==='active'&&waiting[0]&&!held&&!await currentPin(tx,actor,serviceId,waiting[0].id)?{canSkip:true}:{}),
           ...(correction?{reopen:{cueId:correction.row.id,cueVersion:correction.row.version,title:correction.row.title,
             completionReceiptId:correction.original.id}}:{}),
           control:{status:control.status,version:control.version,hold:holdView(held),
-            holdReceipt:await activeHoldReceipt(tx,actor,serviceId,control,held,waiting[0])},complete:cues.length-waiting.length,total:cues.length,
+            holdReceipt:await activeHoldReceipt(tx,actor,serviceId,control,held,waiting[0])},complete:cues.filter(row=>row.status==='done').length,total:cues.length,
+          ...(cues.some(row=>row.status==='skipped')?{skipped:cues.filter(row=>row.status==='skipped').length}:{}),
           current:control.status==='active'?cue(waiting[0]):null,next:control.status==='active'?cue(waiting[1]):null};
       });
     }catch(e){return fail(reply,e);}
@@ -462,6 +466,13 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
             if(held.reason==='safety-check')throw conflict('This safety hold requires a different authorized manager to verify clearance.');
             controlData=clearData(control.data);
             cueEvidence={...facts,priorHoldReason:held.reason,cueToStatus:'waiting',cueResultVersion:current.version};
+          }else if(input.action==='skip'){
+            if(held||await currentPin(tx,actor,serviceId,current.id))
+              throw conflict('Held or resource-bound cues cannot be omitted by the producer. Ask the authorized manager.');
+            const [saved]=await tx.update(items).set({status:'skipped',version:current.version+1,updatedAt:new Date()}).where(and(
+              ...producerScope(actor.tenantId,'service_cue'),eq(items.id,current.id),eq(items.version,current.version),eq(items.status,'waiting'))).returning({id:items.id});
+            if(!saved)throw conflict('The exact current cue changed.');
+            cueEvidence={...facts,cueToStatus:'skipped',cueResultVersion:current.version+1};
           }else{
             if(held)throw conflict('The cue is held. Clear or resume the exact hold before completing it.');
             const pin=await currentPin(tx,actor,serviceId,current.id);

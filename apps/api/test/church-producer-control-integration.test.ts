@@ -125,7 +125,20 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     assert.equal(finalAgain.complete,2);
     const correctedHistory=check(await api(owner,manager),200).history;
     assert.ok(correctedHistory.some((r:any)=>r.id===corrected.receiptId&&r.action==='reopen'&&r.reason==='accidental-completion'));
-    check(await api(owner,manager,{action:'release',expectedVersion:finalAgain.control.version}),200);
+    const last={cueId:finalAgain.reopen.cueId,cueVersion:finalAgain.reopen.cueVersion,completionReceiptId:finalAgain.reopen.completionReceiptId};
+    check(await api(second,producer,request('reopen',finalAgain.control.version,{...last,reason:'cue-still-in-progress',confirmed:true})),200);
+    const beforeSkip=check(await api(second,producer),200);
+    assert.equal(beforeSkip.canSkip,true);
+    const skip=request('skip',beforeSkip.control.version,{cueId:beforeSkip.current.id,cueVersion:beforeSkip.current.version,
+      reason:'program-item-cancelled',confirmed:true});
+    check(await api(second,producer,{...skip,cueId:one.id}),409);
+    const omitted=check(await api(second,producer,skip),200);
+    assert.deepEqual(check(await api(second,producer,skip),200),omitted);
+    const finalOmitted=check(await api(second,producer),200);
+    assert.equal(finalOmitted.complete,1);assert.equal(finalOmitted.skipped,1);assert.equal(finalOmitted.total,2);
+    assert.equal(finalOmitted.current,null);assert.equal(finalOmitted.reopen,undefined);
+    assert.ok(check(await api(owner,manager),200).history.some((row:any)=>row.id===omitted.receiptId&&row.action==='skip'));
+    check(await api(owner,manager,{action:'release',expectedVersion:finalOmitted.control.version}),200);
     check(await api(second,producer),404);
     check(await cue('Normal edits available again','09:15'),201);
     assert.equal(check(await api(owner,manager),200).history.filter((row:{action:string})=>row.action==='advance').length,3);
@@ -156,6 +169,8 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     const operator=check(await api(first,pr),200);
     check(await api(second,pr+'/resources'),404);check(await api(outsider,pr+'/resources'),404);
     const review=check(await api(first,pr+'/resources'),200);assert.equal(review.binding.current,true);assert.equal(review.binding.acknowledgement,null);
+    check(await api(first,pr,command('skip',operator.control.version,{cueId:exactCue.id,cueVersion:exactCue.version,
+      reason:'program-item-cancelled',confirmed:true})),409);
     const move=command('advance',operator.control.version,{cueId:exactCue.id,cueVersion:exactCue.version});check(await api(first,pr,move),409);
     const ack={serviceVersion:exactService.version,controlVersion:operator.control.version,cueId:exactCue.id,cueVersion:exactCue.version,bindingId:review.binding.id,bindingVersion:review.binding.version,requestKey:randomUUID(),confirmed:true};
     const receipt=check(await api(first,pr+'/resources',ack),200);assert.deepEqual(check(await api(first,pr+'/resources',ack),200),receipt);

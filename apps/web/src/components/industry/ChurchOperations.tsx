@@ -522,18 +522,18 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 <strong>Now: {currentCue.title}</strong>
                 <p>{String(currentCue.data.time)} local · Lead: {String(currentCue.data.owner)}</p>
                 <p>{String(currentCue.data.instruction)}</p>{currentCue.data.durationMinutes&&<p>{String(currentCue.data.durationMinutes)} planned minutes</p>}
-              </div> : <p>{selected.status !== 'planned' ? 'This service plan is closed. Review its cue history below.' : cues.length ? 'All scheduled cues are complete.' : 'No cues added to this service yet.'}</p>}
+              </div> : <p>{selected.status !== 'planned' ? 'This service plan is closed. Review its cue history below.' : cues.length ? activeRun?.skipped ? 'No unfinished cues. Skipped cues were not completed.' : 'All scheduled cues are complete.' : 'No cues added to this service yet.'}</p>}
             </div>
             {!refreshRequired && !error && nextCue && <p><strong>Up next:</strong> {String(nextCue.data.time)} · {nextCue.title} · Lead: {String(nextCue.data.owner)}</p>}
             {canWrite && currentCue && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error}
               onClick={()=>changeCue(selected,currentCue,'done')}>Complete current cue</button>}
           </section>}
           <details className={bench.history}>
-            <summary>Service-day cue sheet ({activeRun?.completed ?? 0}/{cues.length} done)</summary>
+            <summary>Service-day cue sheet ({activeRun?.completed ?? 0}/{cues.length} done{activeRun?.skipped?'; '+activeRun.skipped+' skipped':''})</summary>
             <p>Run the service in order. Assign each cue a lead and write what needs to happen.</p>
-            {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : 'Waiting'}
+            {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : c.status==='skipped'?'Skipped (not completed)':'Waiting'}
               <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
-              {canWrite && selected.status === 'planned' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
+              {canWrite && selected.status === 'planned' && c.status!=='skipped' && <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error} onClick={()=>changeCue(selected,c,c.status==='done'?'waiting':'done')}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
             </li>)}</ol> : <p>No cues scheduled.</p>}
             {canManage&&canWrite&&<ChurchCueBatch key={tenantId+':'+selected.id+':'+selected.version} service={selected} disabled={disabled||!!error||refreshRequired} onSaved={()=>void reload()}/>}
             {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e=>createCue(e,selected)}>

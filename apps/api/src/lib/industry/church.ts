@@ -398,7 +398,10 @@ export const churchContract = {
   },
   service_cue: {
     parse: serviceCue,
-    initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting']},
+    initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting'],skipped:[]},
+    validateState(next,current) {
+      if(current?.status==='skipped'||next.status==='skipped')throw new Error('Reviewed skipped cue evidence is locked. Add a separate new cue if needed.');
+    },
   },
   service: {
     parse: service, initial: 'planned',
