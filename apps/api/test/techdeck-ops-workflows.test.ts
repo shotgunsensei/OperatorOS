@@ -3,7 +3,8 @@ process.env.SESSION_SECRET ||= 'operatoros-techdeck-ops-test-v1';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import {randomUUID} from 'node:crypto';
 import { db } from '../src/db.js';
 import {
   activityFeed,
@@ -217,4 +218,41 @@ test('TechDeck runbooks require tenant-admin approval and never expose an execut
     payload: { expectedVersion: 2 },
   });
   assert.equal(execute.statusCode, 404);
+});
+
+
+test('native TechDeck reviewed dispatch assigns exact eligible technician without changing SLA or status',async()=>{
+ const tenant=ownerA.currentTenantId,root='/v1/modules/techdeck';
+ const call=(method:string,path:string,actor:any,payload?:unknown)=>app.inject({method,url:root+path,headers:headers(actor,actor===ownerB?ownerB.currentTenantId:tenant),...(payload===undefined?{}:{payload})});
+ const check=(r:any,status:number)=>{assert.equal(r.statusCode,status,r.body);return r.json();};
+ const ticket=check(await call('POST','/tickets',ownerA,{title:'Synthetic service dispatch',priority:'high',responseDeadline:'2090-01-01T10:00:00.000Z',resolutionDeadline:'2090-01-01T18:00:00.000Z'}),201);
+ try{
+  const response=await call('GET','/dispatch/assignees',ownerA),roster=check(response,200);
+  assert.equal(response.headers['cache-control'],'private, no-store');assert.equal(roster.tenantId,tenant);
+  assert.ok(roster.assignees.some((r:any)=>r.id===member.id));assert.ok(!roster.assignees.some((r:any)=>[viewer.id,ownerB.id].includes(r.id)));
+  check(await call('GET','/dispatch/assignees',member),403);check(await call('GET','/dispatch/assignees',viewer),403);
+  const foreign=check(await call('GET','/dispatch/assignees',ownerB),200);assert.ok(!foreign.assignees.some((r:any)=>r.id===member.id));
+  const command=randomUUID(),path='/tickets/'+ticket.id+'/dispatch/'+command,input={expectedVersion:ticket.version,expectedAssigneeId:null,assignedToUserId:member.id,reason:'Assign available support technician',reviewed:true};
+  check(await call('PUT',path,member,input),403);check(await call('PUT',path,ownerB,input),404);
+  check(await call('PUT',path,ownerA,{...input,assignedToUserId:viewer.id}),409);
+  check(await call('PUT',path,ownerA,{...input,assignedToUserId:ownerB.id}),409);
+  check(await call('PUT',path,ownerA,{...input,expectedVersion:2}),409);
+  const saved=check(await call('PUT',path,ownerA,input),201);
+  assert.equal(saved.commandId,command);assert.equal(saved.actorId,ownerA.id);assert.equal(saved.version,ticket.version+1);assert.deepEqual(saved.input,input);
+  const current=check(await call('GET','/tickets/'+ticket.id,ownerA),200);
+  assert.equal(current.assignedToUserId,member.id);assert.equal(current.status,ticket.status);assert.equal(current.priority,ticket.priority);
+  assert.equal(current.responseDeadline,ticket.responseDeadline);assert.equal(current.resolutionDeadline,ticket.resolutionDeadline);
+  assert.deepEqual(check(await call('PUT',path,ownerA,input),200),saved);
+  check(await call('PUT',path,ownerA,{...input,reason:'Different decision'}),409);
+  check(await call('PUT','/tickets/'+ticket.id+'/dispatch/'+randomUUID(),ownerA,input),409);
+  const updated=check(await call('PATCH','/tickets/'+ticket.id+'/status',member,{status:'in_progress'}),200);
+  assert.equal(updated.version,ticket.version+2);
+  assert.deepEqual(check(await call('PUT',path,ownerA,input),200),saved);
+  const latest=check(await call('GET','/tickets/'+ticket.id,ownerA),200);assert.equal(latest.status,'in_progress');assert.equal(latest.assignedToUserId,member.id);
+  const audit=(await db.execute(sql`SELECT count(*)::int n FROM activity_feed WHERE tenant_id=${tenant} AND entity_id=${ticket.id} AND metadata->>'dispatchCommandId'=${command}`)).rows[0];
+  assert.equal(audit.n,1);
+ }finally{
+  await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${tenant} AND item_type='private_techdeck_ticket_dispatch_v1' AND data->>'ticketId'=${ticket.id}`);
+  await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${tenant} AND id=${ticket.id}`);
+ }
 });
