@@ -20,7 +20,7 @@ test('signed preferred published workflow route and reviewed external ticket que
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:staff.id,moduleId:cc.id,accessLevel:'user'});
   await app.register(cookie);await registerCallCommandPhase35Routes(app);registerCallCommandTicketRoutingRoutes(app);await app.ready();
   const base='/v1/modules/callcommand-ai/product',route='/ticket-routing';
-  const call=(method:'GET'|'POST'|'PUT',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
+  const call=(method:'GET'|'POST'|'PUT'|'PATCH',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
   const profile=(await call('POST','/profiles',201,{name:'Synthetic ticket receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',intakeSchema:[],escalationRules:[]})).profile.id;
   const channel=(await call('POST','/channels',201,{name:'Synthetic ticket line',phone:'+15550007731',profileId:profile,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
   const flowId=String((await db.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,product_mode,status,active_version) VALUES (${tenant},${owner.id},'Synthetic published flow','general','active',1) RETURNING id`)).rows[0].id);
@@ -52,5 +52,28 @@ test('signed preferred published workflow route and reviewed external ticket que
   await db.execute(sql`UPDATE shared_webhook_deliveries SET status='processing',lease_owner='synthetic-worker' WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`);
   const processed=await processOutboundWebhook({...delivery,status:'processing',lease_owner:'synthetic-worker'},db,{APP_ENV:'test',NODE_ENV:'test'});assert.equal(processed.status,'dead_letter');assert.equal(processed.externalDelivery,false);
   assert.equal((await db.execute(sql`SELECT last_error_code FROM shared_webhook_deliveries WHERE tenant_id=${tenant} AND id=${wr.deliveryId}`)).rows[0].last_error_code,'WEBHOOK_TICKET_ENDPOINT_CHANGED');
+
+  // Archive only unbound general records; the exact previous call's route and delivery receipt remain intact.
+  await call('PATCH','/channels/'+channel,200,{activeFlowId:flowId});
+  await call('POST','/profiles/'+profile+'/archive',409,{});
+  await call('POST','/flows/'+flowId+'/archive',409,{});
+  await call('POST','/profiles/'+profile+'/archive',403,{},staff);
+  await call('POST','/flows/'+flowId+'/archive',404,{},foreign,foreign.currentTenantId);
+  const replacement=(await call('POST','/profiles',201,{name:'Synthetic replacement',mode:'receptionist',productMode:'general',greeting:'Replacement greeting'})).profile.id;
+  const another=(await call('POST','/flows',201,{name:'Replacement workflow',productMode:'general',graph:{start:'follow',nodes:[{key:'follow',type:'action',config:{actionType:'task',title:'Follow up'}}]}})).flow.id;
+  await call('POST','/flows/'+another+'/publish',200,{});
+  const lastLine=(await call('GET','/workspace',200)).channels.find((x:any)=>x.id===channel);
+  await call('PATCH','/channels/'+channel,409,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version-1});
+  await call('PATCH','/channels/'+channel,200,{profileId:replacement,activeFlowId:another,expectedVersion:lastLine.version});
+  assert.equal((await call('POST','/profiles/'+profile+'/archive',200,{})).archived,true);
+  assert.equal((await call('POST','/flows/'+flowId+'/archive',200,{})).archived,true);
+  await call('PATCH','/channels/'+channel,409,{profileId:profile});
+  await call('PATCH','/channels/'+channel,409,{activeFlowId:flowId});
+  await call('POST','/flows/'+flowId+'/publish',404,{});
+  await call('GET',f,404);
+  assert.equal((await call('GET',c,200)).destination,'webhook');
+  assert.deepEqual(await call('GET',c+'/receipt',200),saved);
+  assert.equal((await db.execute(sql`SELECT status FROM callcommand_profiles WHERE tenant_id=${tenant} AND id=${profile}`)).rows[0].status,'archived');
+  assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
  }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_calls','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
