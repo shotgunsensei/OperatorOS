@@ -4,6 +4,7 @@ import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetClassCloseout} from './PetClassCloseout';
+import {PetClassTransfer} from './PetClassTransfer';
 import {PetClassStaffing} from './PetClassStaffing';
 import {PetClassReadiness} from './PetClassReadiness';
 import {PetOwnerClassDesk,PetAttendanceReleaseDesk} from './PetOwnerClass';
@@ -258,6 +259,8 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             <span>{petInRoster(row)?.title??'Pet unavailable'} · {attendance[row.status]}{row.title==='Same-day drop-in'?' · Drop-in':''}</span>
             {(namedReservations.get(rosterWords(petInRoster(row)?.title??''))??0)>1&&
               <small style={css.help}>{householdOf(row)||'Household unavailable'} · Confirm the pet before recording attendance.</small>}
+            {tenantId&&store.canManage&&canWrite&&['reserved','cancelled'].includes(row.status)&&
+              <PetClassTransfer key={tenantId+':transfer:'+row.id+':'+row.version} tenantId={tenantId} seat={row} session={session} sessions={sessions} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
             {canWrite&&session.status==='open'&&row.status==='reserved'&&<>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'attended')}>Mark attended</button>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Record a no-show for this seat?'))change(row,'no_show');}}>Mark no-show</button>

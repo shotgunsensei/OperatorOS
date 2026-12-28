@@ -499,7 +499,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               {refreshRequired || error ? <p>Refresh the service plan before acting on these cues.</p> : currentCue ? <div>
                 <strong>Now: {currentCue.title}</strong>
                 <p>{String(currentCue.data.time)} local · Lead: {String(currentCue.data.owner)}</p>
-                <p>{String(currentCue.data.instruction)}</p>
+                <p>{String(currentCue.data.instruction)}</p>{currentCue.data.durationMinutes&&<p>{String(currentCue.data.durationMinutes)} planned minutes</p>}
               </div> : <p>{selected.status !== 'planned' ? 'This service plan is closed. Review its cue history below.' : cues.length ? 'All scheduled cues are complete.' : 'No cues added to this service yet.'}</p>}
             </div>
             {!refreshRequired && !error && nextCue && <p><strong>Up next:</strong> {String(nextCue.data.time)} · {nextCue.title} · Lead: {String(nextCue.data.owner)}</p>}

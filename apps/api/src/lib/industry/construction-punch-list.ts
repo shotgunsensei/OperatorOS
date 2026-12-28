@@ -118,8 +118,9 @@ export async function changePunch(s:Scope,id:string,c:Action){
     const access=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug,{requireTenantGrants:true});
     if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a team member with Permit & Warranty write access.');
   }
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+  return db.transaction(async tx=>{await lock(tx,s);return changePunchLocked(tx,s,id,c);});
+}
+async function changePunchLocked(tx:Tx,s:Scope,id:string,c:Action){
     const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,id))).limit(1);
     if(!row||(!s.manager&&row.data.assigneeId!==s.actorId))throw missing();
     if(row.version!==c.expectedVersion)throw blocked('The punch item changed. Reload before retrying.');
@@ -219,5 +220,95 @@ export async function changePunch(s:Scope,id:string,c:Action){
     if(!updated)throw blocked('The punch item changed. Reload before retrying.');
     await audit(tx,s,updated,c.action==='reassign'?'reassigned':c.action==='reopen'?'reopened':status);
     return display(updated,s);
+}
+
+const batchType='construction_punch_batch_v1';
+type BulkSelection={id:string;expectedVersion:number;expectedAssigneeId:string};
+export type PunchBatch={action:'reassign';items:BulkSelection[];assigneeId:string;note:string}|{action:'accept';items:BulkSelection[];note:string};
+const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v),'utf8').digest('hex');
+const batchScope=(s:Scope)=>and(privateRows(s),eq(items.itemType,batchType),sql`${items.data}->>'projectId'=${s.projectId}`);
+const normalizeBatch=(input:PunchBatch):PunchBatch=>({...input,items:[...input.items].sort((a,b)=>a.id.localeCompare(b.id))});
+async function verifyBatchTarget(s:Scope,c:PunchBatch){
+  if(!s.manager)throw new PunchError(403,'An independent manager reviews bulk punch work.');
+  if(c.action==='reassign'){
+    const access=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug,{requireTenantGrants:true});
+    if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a team member with Permit & Warranty write access.');
+  }
+}
+async function batchFacts(tx:Tx,s:Scope,c:PunchBatch){
+  await project(tx,s);
+  if(new Set(c.items.map(i=>i.id)).size!==c.items.length||c.items.length<2||c.items.length>20)throw blocked('Select two to twenty distinct punch items.');
+  if(c.action==='reassign'){
+    const [worker]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,c.assigneeId),eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+    if(!worker||worker.role==='viewer')throw blocked('Choose an active tenant worker with Permit & Warranty write access.');
+  }
+  const selected=[];
+  for(const input of c.items){
+    const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,input.id))).limit(1);
+    if(!row)throw missing();
+    if(row.version!==input.expectedVersion||row.data.assigneeId!==input.expectedAssigneeId)throw blocked('A selected punch item or owner changed. Review the whole batch again.');
+    const before=await resolveProof(tx,s,String(row.data.beforeEvidenceId));
+    if(before.reference!==row.data.beforeReference||before.observed!==row.data.beforeObserved)throw blocked('The before-work evidence changed. Review the job.');
+    let after:Proof|null=null;
+    if(c.action==='reassign'){
+      if(!['open','rework'].includes(row.status)||row.data.assigneeId===c.assigneeId)throw blocked('Reassign only current open or returned items owned by a different worker.');
+      if(row.status==='rework')after=await resolveProof(tx,s,String(row.data.lastReturnedEvidenceId));
+    }else{
+      if(row.status!=='ready'||row.data.assigneeId===s.actorId||row.data.submittedBy===s.actorId)throw blocked('Select only ready items submitted by a different worker.');
+      after=await resolveProof(tx,s,String(row.data.afterEvidenceId));
+      if(after.reference!==row.data.afterReference||after.observed!==row.data.afterObserved||after.creator!==row.data.submittedBy||after.creator!==row.data.assigneeId||after.id===before.id||after.recordedAt<=before.recordedAt)throw blocked('The exact before and after proof could not be verified.');
+    }
+    selected.push({id:row.id,version:row.version,status:row.status,title:row.title,location:String(row.data.location),trade:String(row.data.trade),assigneeId:String(row.data.assigneeId),before,after});
+  }
+  const facts={projectId:s.projectId,action:c.action,assigneeId:c.action==='reassign'?c.assigneeId:null,note:c.note,selected};
+  return {...facts,sha256:hash(facts)};
+}
+export async function reviewPunchBatch(s:Scope,input:PunchBatch){
+  const c=normalizeBatch(input);await verifyBatchTarget(s,c);
+  return db.transaction(async tx=>{await lock(tx,s);return {review:await batchFacts(tx,s,c)};});
+}
+function batchReceipt(row:Row){
+  let review,changes;try{review=JSON.parse(String(row.data.review));changes=JSON.parse(String(row.data.changes));}catch{throw blocked('The stored batch receipt could not be verified.');}
+  if(!review||review.projectId!==row.data.projectId||!Array.isArray(changes)||changes.length!==review.selected?.length||hash({review,changes})!==row.data.receiptSha256)throw blocked('The stored batch receipt could not be verified.');
+  return {id:row.id,requestId:String(row.data.requestId),recordedAt:row.createdAt.toISOString(),review,changes,receiptSha256:String(row.data.receiptSha256)};
+}
+export async function listPunchBatchReceipts(s:Scope){
+  if(!s.manager)throw new PunchError(403,'A manager reads batch punch receipts.');
+  return db.transaction(async tx=>{await project(tx,s);const rows=await tx.select().from(items).where(batchScope(s)).orderBy(sql`${items.createdAt} DESC`,items.id).limit(20);return {receipts:rows.map(batchReceipt)};});
+}
+export async function readPunchBatchReceipt(s:Scope,requestId:string){
+  if(!s.manager)throw new PunchError(403,'A manager reads batch punch receipts.');
+  return db.transaction(async tx=>{await project(tx,s);const [record]=await tx.select().from(items).where(and(batchScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!record)throw missing();return {receipt:batchReceipt(record)};});
+}
+export async function applyPunchBatch(s:Scope,input:PunchBatch,requestId:string,expectedSha256:string){
+  const c=normalizeBatch(input);if(!s.manager)throw new PunchError(403,'A manager applies a reviewed punch batch.');
+  const commandHash=hash({c,expectedSha256});
+  // A prior committed request remains recoverable even if a worker's access was later revoked.
+  const [prior]=await db.select().from(items).where(and(batchScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+  if(prior){if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==commandHash)throw blocked('That batch request was already used.');return {receipt:batchReceipt(prior),replayed:true};}
+  await verifyBatchTarget(s,c);
+  return db.transaction(async tx=>{
+    await lock(tx,s);await project(tx,s);
+    const [again]=await tx.select().from(items).where(and(batchScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+    if(again){if(again.createdByUserId!==s.actorId||again.data.commandHash!==commandHash)throw blocked('That batch request was already used.');return {receipt:batchReceipt(again),replayed:true};}
+    const review=await batchFacts(tx,s,c);
+    if(review.sha256!==expectedSha256)throw blocked('The exact reviewed punch batch changed. Review the selection again.');
+    const count=await tx.select({id:items.id}).from(items).where(batchScope(s)).limit(100);
+    if(count.length>=100)throw blocked('This job reached the batch history limit.');
+    const changes=[];
+    for(const row of review.selected){
+      const next=await changePunchLocked(tx,s,row.id,c.action==='reassign'?{action:'reassign',expectedVersion:row.version,expectedAssigneeId:row.assigneeId,assigneeId:c.assigneeId,reason:c.note}:
+        {action:'accept',expectedVersion:row.version,acceptance:c.note});
+      const [witness]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,c.action==='reassign'?handoffType:decisionType),
+        sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'punchId'=${row.id}`,
+        c.action==='reassign'?eq(items.id,String(next.data.lastHandoffId)):and(eq(items.status,'accepted'),sql`(${items.data}->>'reviewedVersion')::integer=${row.version}`))).limit(1);
+      if(!witness)throw blocked('The native punch receipt could not be verified.');
+      changes.push({id:next.id,version:next.version,status:next.status,assigneeId:next.data.assigneeId,witnessId:witness.id});
+    }
+    const receiptSha256=hash({review,changes});
+    const [record]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:batchType,title:'Reviewed native punch batch',status:'recorded',createdByUserId:s.actorId,
+      data:{projectId:s.projectId,requestId,commandHash,review:JSON.stringify(review),changes:JSON.stringify(changes),receiptSha256}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:batchType,entityId:record.id,action:'permit_punch_batch_'+c.action,metadata:{projectId:s.projectId,count:changes.length,receiptSha256}});
+    return {receipt:batchReceipt(record),replayed:false};
   });
 }

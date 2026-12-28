@@ -3301,7 +3301,7 @@ export interface IndustryRecord {
 export interface IndustryCreate { kind: string; title: string; status?: string; data: IndustryData }
 export interface IndustryPatch { title?: string; status?: string; data?: IndustryData }
 export const industryOperationsApi = {
-  list(slug: IndustrySlug, tenantId: string, after?: string, signal?: AbortSignal): Promise<{ records: IndustryRecord[]; nextCursor: string | null; capabilities?: { manager: boolean;consignmentPricingReview?:boolean;consignmentOwnedIntake?:boolean } }> {
+  list(slug: IndustrySlug, tenantId: string, after?: string, signal?: AbortSignal): Promise<{ records: IndustryRecord[]; nextCursor: string | null; capabilities?: { manager: boolean;consignmentPricingReview?:boolean;consignmentOwnedIntake?:boolean;consignmentLocationCount?:boolean;consignmentPosReconciliation?:boolean } }> {
     return apiFetch(`/modules/${slug}/industry-operations${after ? '?after=' + encodeURIComponent(after) : ''}`,
       { headers: { 'X-Tenant-Id': tenantId }, cache: 'no-store', signal });
   },
@@ -3417,6 +3417,13 @@ export type FoodPrepPlanLine={itemId:string;variantId:string;quantity:number};
 export type FoodPrepIngredientPlan={stationId:string;menuId:string;observedAt:string;status:'coverage_unknown'|'balance_unknown'|'recorded_balances';
   lines:(FoodPrepPlanLine & {name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'})[];
   ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;required:number;onHand:number|null;revision:number|null;shortage:number|null}[]};
+export type FoodPaidWasteMeasurement={ingredientId:string;unit:FoodStockUnit;revision:number;quantity:number};
+export type FoodPaidWasteInput={basis:string;reason:string;additionalOnly:true;measurements:FoodPaidWasteMeasurement[]};
+export type FoodPaidWasteSaved=Omit<FoodPaidWasteInput,'additionalOnly'|'measurements'>&{commandId:string;stationId:string;drawerId:string;receiptId:string;orderId:string;actorId:string;recordedAt:string;
+  measurements:(FoodPaidWasteMeasurement&{name:string;movementId:string;originalQuantity:number;priorOnHand:number;onHand:number})[]};
+export type FoodPaidWasteReview={state:'unavailable';receiptId:string;usageStatus:string}|{state:'recorded';receiptId:string;saved:FoodPaidWasteSaved}|{
+  state:'ready';stationId:string;drawerId:string;receiptId:string;orderId:string;paidAt:string;basis:string;
+  ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;originalQuantity:number;saleMovementId:string;saleRevision:number;saleOnHand:number;onHand:number|null;revision:number}[]};
 export type FoodPurchaseCostEvidence={commandId:string;unit:FoodStockUnit;purchaseDate:string;sourceRef:string;netCents:number;netQuantity:number};
 export type FoodPurchaseCostEstimate={status:'untracked'|'missing_evidence'|'complete';estimatedCents:string|null;reason?:string;
   components:{ingredientId:string;name:string;unit:FoodStockUnit;quantity:number;estimatedCents:string|null;
@@ -3489,6 +3496,12 @@ export type FoodKitchenCursor = {drawerId:string;orderId:string};
 export type FoodKitchenAssignment = {staffId:string|null;revision:number};
 export type FoodKitchenState = 'active'|'ready'|'offline-review';
 export type FoodKitchenCommand = {action:'ready'|'recall'|'send-offline-to-prep'|'mark-offline-fulfilled';revision:number;commandId:string;expectedActorId?:string};
+export type FoodExpoLine={name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[]};
+export type FoodExpoAssembly={id:string;stationId:string;drawerId:string;orderId:string;receiptId:string;basis:string;actorId:string;assembledAt:string;
+  lanes:{lane:FoodRegisterPrepLane;revision:number;readyAt:string}[]};
+export type FoodExpoOrder={stationId:string;drawerId:string;orderId:string;receiptId:string;paidAt:string;channel:string;basis:string|null;
+  status:'preparing'|'review-required'|'refunded'|'pickup-ended'|'assembled'|'ready-to-assemble';previous:FoodExpoAssembly|null;
+  lanes:{lane:FoodRegisterPrepLane;lines:FoodExpoLine[];revision:number|null;readyAt:string|null;state:'review-required'|'offline-review'|'preparing'|'ready'}[];counterItems:FoodExpoLine[]};
 export type FoodKitchenActionReceipt = FoodKitchenCursor & Pick<FoodKitchenTicket,'revision'|'readyAt'>
   & Pick<FoodKitchenCommand,'action'|'commandId'> & {stationId:string;lane:FoodRegisterPrepLane;actorId?:string};
 export type FoodKitchenReceiptState=(FoodKitchenActionReceipt & {actorId:string;state:'recorded'})| (Omit<FoodKitchenActionReceipt,'readyAt'> & {actorId:string;state:'not_recorded'});
@@ -3579,6 +3592,11 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodKitchenExpedite>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/expedite'),
   changeKitchenExpedite:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenExpediteInput)=>
     foodRegisterFetch<FoodKitchenExpediteEvent>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/expedite','PUT',command),
+  kitchenExpo:(tenant:string,station:string,after?:string,signal?:AbortSignal)=>foodRegisterFetch<{stationId:string;orders:FoodExpoOrder[];nextCursor:string|null}>(tenant,
+    '/stations/'+encodeURIComponent(station)+'/expo'+registerParams(after),'GET',undefined,signal),
+  assembleExpo:(tenant:string,station:string,drawer:string,order:string,commandId:string,basis:string)=>
+    foodRegisterFetch<FoodExpoAssembly>(tenant,'/stations/'+encodeURIComponent(station)+'/expo/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(order)+'/'+encodeURIComponent(commandId),
+      'PUT',{basis,observed:true}),
   kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal)=>
     foodRegisterFetch<{tickets:FoodKitchenTicket[];next:FoodKitchenCursor|null}>(tenant,kitchenPath(station,lane)+
       '?'+new URLSearchParams({state,...after}),'GET',undefined,signal),
@@ -3605,6 +3623,10 @@ export const foodRegisterApi = {
       '/reviews/'+encodeURIComponent(reviewId),'PUT',input),
   stockWasteReview:(tenant:string,station:string)=>
     foodRegisterFetch<FoodWasteReview>(tenant,stockPath(station)+'/waste-review'),
+  paidWasteReview:(tenant:string,station:string,drawer:string,receipt:string)=>
+    foodRegisterFetch<FoodPaidWasteReview>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste'),
+  recordPaidWaste:(tenant:string,station:string,drawer:string,receipt:string,commandId:string,input:FoodPaidWasteInput)=>
+    foodRegisterFetch<FoodPaidWasteSaved>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste/'+encodeURIComponent(commandId),'PUT',input),
   receiptCostEstimate:(tenant:string,station:string,drawer:string,receipt:string)=>
     foodRegisterFetch<FoodPurchaseCostEstimate>(tenant,stockCost(station,drawer,receipt)),
   recordReceiptCost:(tenant:string,station:string,drawer:string,receipt:string,id:string,evidence:FoodPurchaseCostEvidence)=>

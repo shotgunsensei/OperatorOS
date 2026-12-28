@@ -1,0 +1,100 @@
+import {createHash} from 'node:crypto';
+import type {FastifyInstance} from 'fastify';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
+import {db} from '../../db.js';
+import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
+import {normalizeConsignmentBin} from './consignment-bin-transfer.js';
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Data=Record<string,string|number|boolean|null>;
+type Row={id:string;version:number;sku:string;title:string;status:string;binCode:string};
+type Observation={id:string;version:number;sku:string;outcome:'seen'|'missing'|'misplaced';observedBin:string|null};
+const slug='consignment',stock='industry_v1:stock_item',count='industry_v1:location_cycle_count',reviewKind='industry_v1:location_count_review';
+const lane=(tenant:string)=>[eq(items.tenantId,tenant),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,hash=/^[a-f0-9]{64}$/;
+const id=(v:unknown):v is string=>typeof v==='string'&&uuid.test(v);
+const version=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0&&v<=2147483647;
+const invalid=():never=>{throw new Error('CONSIGNMENT_LOCATION_COUNT_INVALID');};
+const status=(v:unknown):v is 'received'|'on_floor'=>v==='received'||v==='on_floor';
+function exact(raw:unknown,keys:string[]){if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==keys.length||keys.some(k=>!Object.hasOwn(raw,k)))return invalid();return raw as Record<string,unknown>;}
+function text(raw:unknown,min:number,max:number){if(typeof raw!=='string')return invalid();const v=raw.trim();return v.length>=min&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v)?v:invalid();}
+function ref(v:unknown){const r=text(v,3,80).toUpperCase();return /^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(r)?r:invalid();}
+export const consignmentLocationCountEnabled=()=>process.env.OPERATOROS_CONSIGNMENT_LOCATION_COUNT==='1';
+const digest=(tenant:string,bin:string,stage:string,rows:Row[])=>createHash('sha256').update(JSON.stringify({tenant,bin,stage,rows})).digest('hex');
+/** Complete server-owned cohort for one named bin and physical stock state; no client-selected subset can masquerade as a full location count. */
+export async function readLocationCount(tx:Tx,tenant:string,bin:string,stage:'received'|'on_floor'){
+  const scope=lane(tenant),matches=await tx.select().from(items).where(and(...scope,eq(items.itemType,stock),eq(items.status,stage),sql`${items.data}->>'binCode'=${bin}`)).orderBy(items.id).limit(13);
+  if(matches.length>12)return {state:'over_limit' as const};
+  if(!matches.length)return {state:'empty' as const};
+  const rows:Row[]=matches.map(r=>({id:r.id,version:r.version,sku:String(r.data.sku??''),title:r.title,status:r.status,binCode:bin}));
+  const tags=rows.map(r=>r.sku.trim().toUpperCase());
+  if(tags.some(t=>!t||t.length>48)||new Set(tags).size!==tags.length)return {state:'ambiguous' as const};
+  const unique=await tx.select({id:items.id,sku:sql<string>`upper(btrim(${items.data}->>'sku'))`}).from(items).where(and(...scope,inArray(items.itemType,[stock,'industry_v1:owned_stock_item']),inArray(sql<string>`upper(btrim(${items.data}->>'sku'))`,tags)));
+  if(rows.some((r,i)=>unique.filter(x=>x.sku===tags[i]).length!==1||!unique.some(x=>x.id===r.id&&x.sku===tags[i])))return {state:'ambiguous' as const};
+  return {state:'ready' as const,tenantId:tenant,bin,stage,rows,digest:digest(tenant,bin,stage,rows)};
+}
+export function parseLocationCount(raw:unknown):Data{
+  const d=exact(raw,['bin','stage','cohortDigest','reference','reason','observations','verified']),bin=normalizeConsignmentBin(d.bin);
+  if(!status(d.stage)||typeof d.cohortDigest!=='string'||!hash.test(d.cohortDigest)||d.verified!==true||typeof d.observations!=='string'||d.observations.length>2000)return invalid();
+  let input:unknown;try{input=JSON.parse(d.observations);}catch{return invalid();}
+  if(!Array.isArray(input)||!input.length||input.length>12)return invalid();
+  const seen=new Set<string>();
+  const observations:Observation[]=input.map(value=>{
+    if(!Array.isArray(value)||value.length!==5)return invalid();
+    const [idValue,versionValue,skuValue,outcomeValue,binValue]=value;
+    const line={id:idValue,version:versionValue,sku:skuValue,outcome:outcomeValue,observedBin:binValue};
+    if(!id(line.id)||!version(line.version)||seen.has(line.id)||!['seen','missing','misplaced'].includes(String(line.outcome)))return invalid();
+    const sku=text(line.sku,1,48),observedBin=line.observedBin===null?null:normalizeConsignmentBin(line.observedBin),outcome=line.outcome as Observation['outcome'];
+    if(outcome==='seen'&&observedBin!==bin||outcome==='missing'&&observedBin!==null||outcome==='misplaced'&&(!observedBin||observedBin===bin))return invalid();
+    seen.add(line.id);return {id:line.id,version:line.version,sku,outcome,observedBin};
+  }).sort((a,b)=>a.id.localeCompare(b.id));
+  const reason=text(d.reason,observations.some(o=>o.outcome!=='seen')?8:0,240);
+  if(observations.every(o=>o.outcome==='seen')&&reason!=='')return invalid();
+  return {bin,stage:d.stage,cohortDigest:d.cohortDigest,reference:ref(d.reference),reason,observations:JSON.stringify(observations.map(o=>[o.id,o.version,o.sku,o.outcome,o.observedBin]))};
+}
+export async function recordLocationCount(tx:Tx,{tenantId,actorId}:{tenantId:string;actorId:string},data:Data,conflict:(s:string)=>Error){
+  const scope=lane(tenantId);
+  const [prior]=await tx.select().from(items).where(and(...scope,eq(items.itemType,count),sql`${items.data}->>'reference'=${data.reference}`)).limit(1);
+  if(prior){if(prior.createdByUserId===actorId&&Object.entries(data).every(([k,v])=>prior.data[k]===v))return {record:prior,replay:true};throw conflict('Count reference already records a different cohort.');}
+  if(!consignmentLocationCountEnabled())throw conflict('Location counts are not enabled.');
+  const cohort=await readLocationCount(tx,tenantId,String(data.bin),data.stage as 'received'|'on_floor'),observations=(JSON.parse(String(data.observations)) as Array<[string,number,string,Observation['outcome'],string|null]>).map(([id,version,sku,outcome,observedBin])=>({id,version,sku,outcome,observedBin}));
+  if(cohort.state!=='ready'||cohort.digest!==data.cohortDigest||cohort.rows.length!==observations.length||!cohort.rows.every(r=>observations.some(o=>o.id===r.id&&o.version===r.version&&o.sku===r.sku)))throw conflict('Complete location cohort changed or a tag is unconfirmed. Reload and recount before sealing.');
+  const lines=cohort.rows.map(row=>({...row,...observations.find(o=>o.id===row.id)!})),missingCount=lines.filter(l=>l.outcome==='missing').length,misplacedCount=lines.filter(l=>l.outcome==='misplaced').length;
+  const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:count,status:'recorded',title:'Reviewed full location cohort count',data:{...data,lines:JSON.stringify(lines),expectedCount:lines.length,seenCount:lines.length-missingCount-misplacedCount,missingCount,misplacedCount,recordedOn:new Date().toISOString().slice(0,10)}}).returning();
+  await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_location_count_recorded',entityType:count,entityId:record.id,metadata:{moduleSlug:slug,bin:data.bin,stage:data.stage,missingCount,misplacedCount}});return {record,replay:false};
+}
+export function parseLocationReview(raw:unknown):Data{
+  const d=exact(raw,['countId','stockId','expectedVersion','reference','outcome','observedBin','reason','verified']);
+  if(!id(d.countId)||!id(d.stockId)||!version(d.expectedVersion)||!['located_in_expected_bin','still_missing','located_elsewhere','physically_quarantined'].includes(String(d.outcome))||d.verified!==true)return invalid();
+  const outcome=String(d.outcome),observedBin=d.observedBin===null?null:normalizeConsignmentBin(d.observedBin);
+  if((outcome==='still_missing')!==(observedBin===null))return invalid();
+  return {countId:d.countId,stockId:d.stockId,expectedVersion:d.expectedVersion,reference:ref(d.reference),outcome,observedBin,reason:text(d.reason,8,240)};
+}
+export async function recordLocationReview(tx:Tx,{tenantId,actorId}:{tenantId:string;actorId:string},data:Data,conflict:(s:string)=>Error,notFound:()=>Error){
+  const scope=lane(tenantId),[source]=await tx.select().from(items).where(and(...scope,eq(items.itemType,count),eq(items.id,String(data.countId)),eq(items.status,'recorded'))).limit(1);
+  if(!source)throw notFound();
+  if(source.createdByUserId===actorId)throw conflict('A different manager must independently investigate this sealed count.');
+  const [prior]=await tx.select().from(items).where(and(...scope,eq(items.itemType,reviewKind),sql`(${items.data}->>'reference'=${data.reference} OR (${items.data}->>'countId'=${data.countId} AND ${items.data}->>'stockId'=${data.stockId}))`)).limit(1);
+  if(prior){if(prior.createdByUserId===actorId&&Object.entries(data).every(([k,v])=>prior.data[k]===v))return {record:prior,replay:true};throw conflict('A review already records this variance or reference.');}
+  if(!consignmentLocationCountEnabled())throw conflict('Location count reviews are not enabled.');
+  let line:Row&Observation|undefined;
+  try{const lines=JSON.parse(String(source.data.lines));if(Array.isArray(lines)&&lines.length===source.data.expectedCount&&new Set(lines.map(r=>r.id)).size===lines.length)line=lines.find(r=>r.id===data.stockId);}catch{/* Invalid retained evidence. */}
+  if(!line||!['missing','misplaced'].includes(line.outcome)||line.version!==data.expectedVersion||source.data.bin!==line.binCode||source.data.stage!==line.status)throw conflict('Choose an exact original location discrepancy.');
+  const [item]=await tx.select().from(items).where(and(...scope,eq(items.itemType,stock),eq(items.id,line.id))).limit(1);
+  if(!item)throw notFound();
+  const tags=await tx.select({id:items.id}).from(items).where(and(...scope,inArray(items.itemType,[stock,'industry_v1:owned_stock_item']),sql`upper(btrim(${items.data}->>'sku'))=${line.sku.trim().toUpperCase()}`)).limit(2);
+  if(item.version!==line.version||item.status!==line.status||item.data.binCode!==line.binCode||item.data.sku!==line.sku||tags.length!==1||tags[0].id!==item.id)throw conflict('Stock changed or its tag is ambiguous; recount before drawing a conclusion.');
+  if(data.outcome==='located_in_expected_bin'&&data.observedBin!==line.binCode||['located_elsewhere','physically_quarantined'].includes(String(data.outcome))&&data.observedBin===line.binCode)throw conflict('Observed physical location does not match the selected finding.');
+  const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:reviewKind,status:'reviewed',title:'Independent location variance review',data:{...data,sku:line.sku,expectedBin:line.binCode,expectedStatus:line.status,originalOutcome:line.outcome,recordedOn:new Date().toISOString().slice(0,10)}}).returning();
+  await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:reviewKind,entityId:record.id,action:'consignment_location_variance_reviewed',metadata:{moduleSlug:slug,countId:source.id,stockId:item.id,outcome:data.outcome}});return {record,replay:false};
+}
+export function registerConsignmentLocationCount(app:FastifyInstance,manager:(r:unknown)=>boolean){
+ app.get('/v1/modules/consignment/industry-operations/location-count-preview',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
+  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});
+  if(!consignmentLocationCountEnabled())return {state:'disabled'};
+  let bin:string,stage:'received'|'on_floor';try{const q=exact(request.query,['bin','stage']);bin=normalizeConsignmentBin(q.bin);if(!status(q.stage))return invalid();stage=q.stage;}catch{return reply.code(400).send({error:'Choose an exact named bin and stock stage.'});}
+  const tenant=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext.tenantId;
+  return db.transaction(tx=>readLocationCount(tx,tenant,bin,stage),{isolationLevel:'repeatable read',accessMode:'read only'});
+ });
+}

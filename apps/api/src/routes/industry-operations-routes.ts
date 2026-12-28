@@ -1,3 +1,7 @@
+import {registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
+import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
+import {registerConsignmentLocationCount,recordLocationCount,recordLocationReview,consignmentLocationCountEnabled} from '../lib/industry/consignment-location-count.js';
+import {registerPetTrainingFollowup} from './pet-training-followup-routes.js';
 import {recordOwnedMovement} from '../lib/industry/consignment-owned-movement.js';
 import {registerPetNativeImport} from './pet-native-import-routes.js';
 import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib/industry/consignment-owned-intake.js';
@@ -156,7 +160,7 @@ const typeName = (kind: string) => typePrefix + kind;
 type Item = typeof items.$inferSelect;
 const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) => {
   let visible=data;
-  if(itemType===typeName('checkout_line_return')||itemType===typeName('markdown_batch_application')) visible={...data,recordedByMe:Boolean(actorId&&actorId===createdByUserId)};
+  if(itemType===typeName('checkout_line_return')||itemType===typeName('markdown_batch_application')||itemType===typeName('location_cycle_count')||itemType===typeName('location_count_review')) visible={...data,recordedByMe:Boolean(actorId&&actorId===createdByUserId)};
   if(itemType===typeName('cycle_count')) visible={...data,sealedByMe:Boolean(actorId&&actorId===createdByUserId)};
   if(itemType===typeName('cycle_discrepancy_review')&&data.outcome==='still_missing')
     visible={...data,reviewedByMe:Boolean(actorId&&actorId===createdByUserId)};
@@ -335,6 +339,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchFreeEventAttendanceRoutes(app,hasManagerAccess);
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
+  registerConsignmentLocationCount(app,hasManagerAccess);
+  registerPosReconciliation(app,hasManagerAccess);
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
   registerConsignmentPickupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -383,6 +389,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const path = `/v1/modules/${slug}/industry-operations`;
     if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
+      registerPetTrainingFollowup(app,path+'/training-followup',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetNativeImport(app,path+'/native-import',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
@@ -439,6 +446,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             // would alter another field, require a separate ordinary edit.
             const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
             if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This occurrence requires an independent ordinary cancellation.');
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
+      registerPetClassTransfer(app,path+'/class-transfer',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.class_enrollment,data=parseRecordData(contract,next.data);
+            if(current&&!contract.transitions[current.status]?.includes(next.status))throw badState('The exact reservation stage changed.');
+            await enforce(tx,tenantId,slug,'class_enrollment',contract,{status:next.status,data},actorId,current,true);
           }catch(error){
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
@@ -728,7 +746,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       )).orderBy(asc(items.id)).limit(pageSize + 1);
       const page = rows.slice(0, pageSize);
       reply.header('Cache-Control', 'no-store');
-      return { records: page.map(row => represent(row, actorId)), capabilities: { manager,...(slug==='consignment'?{consignmentPricingReview:manager&&consignmentManagerPricingEnabled(),consignmentOwnedIntake:manager&&consignmentOwnedIntakeEnabled()}:{}) }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
+      return { records: page.map(row => represent(row, actorId)), capabilities: { manager,...(slug==='consignment'?{consignmentPricingReview:manager&&consignmentManagerPricingEnabled(),consignmentOwnedIntake:manager&&consignmentOwnedIntakeEnabled(),consignmentLocationCount:manager&&consignmentLocationCountEnabled(),consignmentPosReconciliation:manager&&consignmentPosReconciliationEnabled()}:{}) }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
     });
     app.post(path, { preHandler: writeGuards, bodyLimit: 16384 }, async (request, reply) => {
       try {
@@ -792,6 +810,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='return_medium_review')return recordReturnMediumReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='checkout_line_return')return recordConsignmentCheckoutLineReturn(tx,{tenantId,actorId:userId},data,
             async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
+          if(slug==='consignment'&&input.kind==='location_cycle_count')return recordLocationCount(tx,{tenantId,actorId:userId},data,badState);
+          if(slug==='consignment'&&input.kind==='location_count_review')return recordLocationReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='owned_stock_movement')return recordOwnedMovement(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='owned_intake')return recordConsignmentOwnedIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
@@ -800,6 +820,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='intake_review')return recordConsignmentIntakeReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='stock_item')await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,null,badState);
           if(slug==='consignment'&&input.kind==='pos_unknown_resolution')return recordConsignmentPosUnknownResolution(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='pos_refund_association')return recordPosRefundAssociation(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='pos_reconciliation_receipt')return recordPosReconciliationReceipt(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='pos_sale_association')return recordConsignmentPosAssociation(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='pickup_queue_review')return recordConsignmentPickupReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_discrepancy_review')return recordConsignmentDiscrepancyReview(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -958,9 +980,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Reviewed batch intake facts cannot be changed on a stock record.');
           if(slug==='consignment'&&kind==='pos_unknown_resolution')throw badState('An unknown-SKU evidence resolution cannot be rewritten.');
+          if(slug==='consignment'&&['pos_refund_association','pos_reconciliation_receipt'].includes(kind))throw badState('A recorded POS reconciliation cannot be rewritten.');
           if(slug==='consignment'&&kind==='pos_sale_association')throw badState('A recorded POS sale association cannot be rewritten.');
           if(slug==='consignment'&&kind==='pickup_queue_review')throw badState('A recorded pickup follow-up cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_discrepancy_review')throw badState('A recorded count review cannot be rewritten.');
+          if(slug==='consignment'&&['location_cycle_count','location_count_review'].includes(kind))throw badState('Sealed location count evidence cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;

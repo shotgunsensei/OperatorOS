@@ -220,6 +220,45 @@ test('signed field punch list preserves before and after references with indepen
     assert.equal(selfSubmitted.canAccept,false);
     expectStatus(await call(owner,'PATCH',punch+'/'+own.id,{...accept,expectedVersion:selfSubmitted.version}),409);
     expectStatus(await call(owner,'PATCH',punch+'/'+own.id,{...needsRework,expectedVersion:selfSubmitted.version}),409);
+    const firstBatch=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Batch north correction'}),201).record;
+    const secondBatch=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Batch south correction',location:'South hall'}),201).record;
+    const selection=(r:{id:string;version:number;data:{assigneeId:string}})=>({id:r.id,expectedVersion:r.version,expectedAssigneeId:r.data.assigneeId});
+    const batchReview=punch+'/batch-review',batchApply=punch+'/batch-apply';
+    const batch={action:'reassign',items:[selection(firstBatch),selection(secondBatch)],assigneeId:unassigned.id,note:'Move both rooms to available worker'};
+    expectStatus(await call(staff,'POST',batchReview,batch),403);
+    expectStatus(await call(other,'POST',batchReview,batch),409);
+    const reviewedBatch=expectStatus(await call(owner,'POST',batchReview,batch),200).review;
+    assert.equal(reviewedBatch.selected.length,2);
+    const temporary=expectStatus(await call(owner,'PATCH',punch+'/'+firstBatch.id,{action:'reassign',expectedVersion:firstBatch.version,expectedAssigneeId:staff.id,assigneeId:unassigned.id,reason:'Temporary manual change'}),200).record;
+    const stale={batch,requestId:randomUUID(),expectedSha256:reviewedBatch.sha256};
+    expectStatus(await call(owner,'POST',batchApply,stale),409);
+    assert.equal(expectStatus(await call(owner,'GET',punch),200).records.find((r:{id:string})=>r.id===secondBatch.id).version,secondBatch.version);
+    const restored=expectStatus(await call(owner,'PATCH',punch+'/'+firstBatch.id,{action:'reassign',expectedVersion:temporary.version,expectedAssigneeId:unassigned.id,assigneeId:staff.id,reason:'Return to original owner for exact batch'}),200).record;
+    const exactBatch={...batch,items:[selection(restored),selection(secondBatch)]};
+    const exactReview=expectStatus(await call(owner,'POST',batchReview,exactBatch),200).review;
+    const request={batch:exactBatch,requestId:randomUUID(),expectedSha256:exactReview.sha256};
+    const applied=await Promise.all([call(owner,'POST',batchApply,request),call(owner,'POST',batchApply,request)]);
+    assert.deepEqual(applied.map(r=>r.statusCode).sort(),[200,201]);
+    const handoff=applied[0].json().receipt;assert.deepEqual(applied[1].json().receipt,handoff);
+    const assigned=expectStatus(await call(unassigned,'GET',punch),200).records.filter((r:{id:string})=>[firstBatch.id,secondBatch.id].includes(r.id));
+    assert.equal(assigned.length,2);assert.ok(assigned.every((r:{needsFreshProof:boolean})=>r.needsFreshProof));
+    expectStatus(await call(unassigned,'PATCH',punch+'/'+assigned[0].id,submit(beforeReopen.id,assigned[0].version)),409);
+    const readyBatch=[];
+    for(const row of assigned){const proof=expectStatus(await evidence(unassigned,inspectionId,'SYN-BATCH-'+row.id,'2026-12-07'),201);readyBatch.push(expectStatus(await call(unassigned,'PATCH',punch+'/'+row.id,submit(proof.id,row.version)),200).record);}
+    const complete={action:'accept',items:readyBatch.map(selection),note:'Independently reviewed both exact room references'};
+    expectStatus(await call(owner,'POST',batchReview,{...complete,items:[selection(selfSubmitted),selection(readyBatch[0])]}),409);
+    const completion=expectStatus(await call(owner,'POST',batchReview,complete),200).review;
+    assert.ok(completion.selected.every((r:{after:{id:string};before:{id:string}})=>r.after.id!==r.before.id));
+    const completeRequest={batch:complete,requestId:randomUUID(),expectedSha256:completion.sha256};
+    const done=expectStatus(await call(owner,'POST',batchApply,completeRequest),201).receipt;
+    assert.equal(done.changes.length,2);assert.ok(done.changes.every((r:{status:string;witnessId:string})=>r.status==='accepted'&&!!r.witnessId));
+    const final=expectStatus(await call(owner,'GET',punch),200).records.filter((r:{id:string})=>[firstBatch.id,secondBatch.id].includes(r.id));
+    assert.ok(final.every((r:{status:string;reviewHistory:{id:string;status:string}[]})=>r.status==='accepted'&&r.reviewHistory.some(h=>h.status==='accepted'&&done.changes.some((x:{witnessId:string})=>x.witnessId===h.id))));
+    assert.deepEqual(expectStatus(await call(owner,'GET',punch+'/batch-receipts/'+completeRequest.requestId),200).receipt,done);
+    expectStatus(await call(unassigned,'GET',punch+'/batch-receipts/'+completeRequest.requestId),403);
+    assert.equal(expectStatus(await call(owner,'GET',punch+'/batch-receipts'),200).receipts.length,2);
+    expectStatus(await call(owner,'POST',batchApply,{...completeRequest,batch:{...complete,note:'Different review note'}}),409);
+
   }finally{
     await app.close();
     for(const membership of memberships){

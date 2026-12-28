@@ -1,0 +1,124 @@
+import {createHash} from 'node:crypto';
+import {sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../../db.js';
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Scope={tenant:string;station:string;actor:string};
+const kind='private_food_expo_assembly_v1';
+const id=z.string().uuid();
+const lane=z.enum(['hot','cold']);
+const text=z.string().min(1).max(100);
+const line=z.object({name:text,variantName:text,quantity:z.number().int().min(1).max(999),allergyNotes:z.string().max(300),modifiers:z.array(z.string().min(1).max(100)).max(64)}).strict();
+const soldLine=line.extend({modifiers:z.array(z.object({name:text}).passthrough()).max(64),prepLane:lane.optional()}).passthrough();
+const soldQuote=z.object({lines:z.array(soldLine).min(1).max(50)}).passthrough();
+const prepRow=z.object({lane,revision:z.number().int().min(0).max(2147483647),readyAt:z.string().nullable(),recovery:z.enum(['pending','sent','fulfilled']).nullable(),lines:z.array(line).min(1).max(50)}).strict();
+const basisHash=z.string().regex(/^[a-f0-9]{64}$/);
+export const expoAssemblyInput=z.object({basis:basisHash,observed:z.literal(true)}).strict();
+const assemblyData=z.object({stationId:id,drawerId:id,orderId:id,receiptId:id,basis:basisHash,actorId:id,assembledAt:z.string().datetime(),
+  lanes:z.array(z.object({lane,revision:z.number().int().min(1),readyAt:z.string().datetime()}).strict()).min(1).max(2)}).strict();
+type AssemblyData=z.infer<typeof assemblyData>;
+type RecordRow={id:string;actorId:string;data:unknown;status:string;version:number};
+type Source={receiptId:string;orderId:string;drawerId:string;paidAt:Date|string;channel:string;quote:unknown;quoteMatches:boolean;refunded:boolean;terminal:boolean;prep:unknown;latest:RecordRow|null};
+export class FoodExpoError extends Error{constructor(readonly code:'EXPO_NOT_FOUND'|'EXPO_CHANGED'|'EXPO_ALREADY_ASSEMBLED'|'EXPO_CONFLICT'){super(code);}}
+const missing=()=>new FoodExpoError('EXPO_NOT_FOUND');
+const changed=()=>new FoodExpoError('EXPO_CHANGED');
+const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+function savedRecord(row:RecordRow|null|undefined){
+  if(!row)return null;
+  const d=assemblyData.safeParse(row.data);
+  if(!d.success||!id.safeParse(row.id).success||row.status!=='assembled'||row.version!==1||row.actorId!==d.data.actorId)throw changed();
+  return {id:row.id,...d.data};
+}
+const privateScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${kind} AND deleted_at IS NULL`;
+async function authorize(tx:Tx,s:Scope,write:boolean){
+  const selected=(await tx.execute<{role:string}>(sql`SELECT m.role FROM food_register_stations st
+    JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actor}
+    JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+    WHERE st.tenant_id=${s.tenant} AND st.id=${s.station} AND m.role IN ('owner','admin','member')
+    ${write?sql`FOR NO KEY UPDATE OF st FOR SHARE OF m,u`:sql`FOR SHARE OF st,m,u`}`)).rows[0];
+  if(!selected)throw missing();
+  if(selected.role==='member'&&!(await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+    WHERE a.tenant_id=${s.tenant} AND a.user_id=${s.actor} AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL
+    AND a.access_level IN ('manager','module_admin') FOR SHARE OF a`)).rows.length)throw missing();
+}
+const sourceScope=(s:Scope)=>sql`d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND o.station_id=d.station_id
+  AND o.remaining_cents=0 AND o.voided_at IS NULL AND o.menu_id IS NOT NULL AND p.receipt_id IS NOT NULL
+  AND p.posted_at>statement_timestamp()-interval '24 hours'
+  AND (jsonb_path_exists(p.receipt_quote, '$.lines[*] ? (@.prepLane == "hot" || @.prepLane == "cold")') OR EXISTS(SELECT 1 FROM food_register_kitchen_tickets k WHERE k.tenant_id=d.tenant_id AND k.station_id=d.station_id AND k.drawer_id=d.id AND k.order_id=o.id))`;
+const from=sql`FROM food_register_drawers d JOIN food_register_cash_postings p ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id
+  JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id`;
+function sourceFields(s:Scope){return sql`p.receipt_id AS "receiptId",o.id AS "orderId",d.id AS "drawerId",p.posted_at AS "paidAt",
+  o.create_request->>'channel' AS channel,p.receipt_quote AS quote,(p.receipt_quote=o.quote) AS "quoteMatches",
+  EXISTS(SELECT 1 FROM food_register_cash_refunds f WHERE f.tenant_id=p.tenant_id AND f.drawer_id=p.drawer_id AND f.receipt_id=p.receipt_id) AS refunded,
+  EXISTS(SELECT 1 FROM food_register_pickup_display e WHERE e.tenant_id=p.tenant_id AND e.station_id=d.station_id AND e.receipt_id=p.receipt_id AND e.terminal_action IS NOT NULL) AS terminal,
+  (SELECT coalesce(jsonb_agg(jsonb_build_object('lane',k.lane,'revision',k.revision,'readyAt',k.ready_at,'recovery',k.offline_recovery_state,'lines',k.lines) ORDER BY k.lane),'[]'::jsonb)
+    FROM food_register_kitchen_tickets k WHERE k.tenant_id=d.tenant_id AND k.station_id=d.station_id AND k.drawer_id=d.id AND k.order_id=o.id) AS prep,
+  (SELECT jsonb_build_object('id',a.id,'actorId',a.created_by_user_id,'status',a.status,'version',a.version,'data',a.data)
+    FROM module_workflow_items a WHERE a.tenant_id=${s.tenant} AND a.module_slug='food-truck-ops' AND a.item_type=${kind} AND a.deleted_at IS NULL
+    AND a.data->>'stationId'=d.station_id AND a.data->>'drawerId'=d.id AND a.data->>'orderId'=o.id AND a.data->>'receiptId'=p.receipt_id
+    ORDER BY a.created_at DESC,a.id DESC LIMIT 1) AS latest`;}
+function project(s:Scope,row:Source){
+  const paidAt=new Date(row.paidAt).toISOString(),saved=savedRecord(row.latest);
+  const quote=soldQuote.safeParse(row.quote),prep=z.array(prepRow).max(2).safeParse(row.prep);
+  const base={stationId:s.station,drawerId:row.drawerId,orderId:row.orderId,receiptId:row.receiptId,paidAt,previous:saved};
+  if(!row.quoteMatches||!quote.success||!prep.success||!['walk-up','pickup'].includes(row.channel))
+    return {...base,channel:row.channel,lanes:[],counterItems:[],basis:null,status:'review-required' as const};
+  const expected=quote.data.lines.map(l=>({prepLane:l.prepLane,line:{name:l.name,variantName:l.variantName,quantity:l.quantity,allergyNotes:l.allergyNotes,modifiers:l.modifiers.map(m=>m.name)}}));
+  const lanes=(['hot','cold'] as const).flatMap(l=>{
+    const lines=expected.filter(x=>x.prepLane===l).map(x=>x.line),actual=prep.data.find(p=>p.lane===l);
+    if(!lines.length&&!actual)return [];
+    const verified=!!actual&&lines.length>0&&same(actual.lines,lines);
+    const readyAt=actual?.readyAt&&Number.isFinite(Date.parse(actual.readyAt))?new Date(actual.readyAt).toISOString():null;
+    return [{lane:l,lines,revision:actual?.revision??null,readyAt,state:!verified?'review-required' as const:actual.recovery!==null?'offline-review' as const:
+      readyAt&&actual.revision>0?'ready' as const:'preparing' as const}];
+  });
+  const counterItems=expected.filter(x=>!x.prepLane).map(x=>x.line);
+  const complete=lanes.length>0&&lanes.every(l=>l.state==='ready');
+  const basis=complete&&!row.refunded&&!row.terminal?createHash('sha256').update(JSON.stringify({stationId:s.station,drawerId:row.drawerId,orderId:row.orderId,
+    receiptId:row.receiptId,paidAt,channel:row.channel,lanes,counterItems})).digest('hex'):null;
+  const status=row.refunded?'refunded' as const:row.terminal?'pickup-ended' as const:lanes.some(l=>l.state==='review-required'||l.state==='offline-review')?'review-required' as const:
+    !basis?'preparing' as const:saved?.basis===basis?'assembled' as const:'ready-to-assemble' as const;
+  return {...base,channel:row.channel,lanes,counterItems,basis,status};
+}
+export async function readFoodExpo(s:Scope,after?:string){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,false);
+    const scope=sourceScope(s);
+    const page=await tx.execute<Source&{cursorValid:boolean}>(sql`WITH anchor AS (SELECT p.posted_at,p.receipt_id ${from} WHERE ${scope} AND p.receipt_id=${after??null}),
+      page AS (SELECT ${sourceFields(s)} ${from} WHERE ${scope} AND (${after??null}::varchar IS NULL OR
+        (p.posted_at,p.receipt_id)<(SELECT posted_at,receipt_id FROM anchor)) ORDER BY p.posted_at DESC,p.receipt_id DESC LIMIT 26)
+      SELECT page.*,(${after??null}::varchar IS NULL OR EXISTS(SELECT 1 FROM anchor)) AS "cursorValid"
+      FROM (SELECT 1) seed LEFT JOIN page ON true ORDER BY page."paidAt" DESC,page."receiptId" DESC`);
+    if(!page.rows[0]?.cursorValid)throw missing();
+    const rows=page.rows.filter(r=>r.receiptId).slice(0,25).map(row=>project(s,row));
+    return {stationId:s.station,orders:rows,nextCursor:page.rows.length>25?rows.at(-1)?.receiptId??null:null};
+  });
+}
+export async function assembleFoodExpo(s:Scope,drawer:string,order:string,commandId:string,input:z.infer<typeof expoAssemblyInput>){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);
+    const previous=savedRecord((await tx.execute<RecordRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data FROM module_workflow_items
+      WHERE ${privateScope(s)} AND id=${commandId}`)).rows[0]);
+    if(previous){
+      if(previous.actorId!==s.actor||previous.stationId!==s.station||previous.drawerId!==drawer||previous.orderId!==order||previous.basis!==input.basis)
+        throw new FoodExpoError('EXPO_CONFLICT');
+      return {created:false,value:previous};
+    }
+    // Station fencing serializes kitchen Ready/Recall; drawer fencing serializes final cash/refund.
+    const locked=await tx.execute(sql`SELECT id FROM food_register_drawers WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND id=${drawer} FOR SHARE`);
+    if(locked.rows.length!==1)throw missing();
+    const rows=(await tx.execute<Source>(sql`SELECT ${sourceFields(s)} ${from} WHERE ${sourceScope(s)} AND d.id=${drawer} AND o.id=${order} LIMIT 2`)).rows;
+    if(rows.length!==1)throw missing();
+    const current=project(s,rows[0]);
+    if(current.basis!==input.basis||!current.basis)throw changed();
+    if(current.status==='assembled')throw new FoodExpoError('EXPO_ALREADY_ASSEMBLED');
+    if(current.status!=='ready-to-assemble')throw changed();
+    const data:AssemblyData={stationId:s.station,drawerId:drawer,orderId:order,receiptId:current.receiptId,basis:input.basis,actorId:s.actor,
+      assembledAt:new Date().toISOString(),lanes:current.lanes.map(l=>({lane:l.lane,revision:l.revision!,readyAt:l.readyAt!}))};
+    const saved=savedRecord((await tx.execute<RecordRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES (${commandId},${s.tenant},${s.actor},'food-truck-ops',${kind},'Private expo assembly','assembled',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT(id) DO NOTHING RETURNING id,created_by_user_id AS "actorId",status,version,data`)).rows[0]);
+    if(!saved)throw new FoodExpoError('EXPO_CONFLICT');return {created:true,value:saved};
+  });
+}

@@ -46,7 +46,7 @@ export default function PosHeaderMapping({disabled,onReset,onPreview}:{disabled:
   }
   return <details style={{...pane,overflowWrap:'anywhere'}}>
     <summary>Map headers from another register</summary>
-    <p>Read a one-item-per-row sales export on this device. Nothing posts. Refunds, multi-unit rows, signed amounts, unsupported time zones and conflicting source lines stay out of review totals.</p>
+    <p>Read a one-item-per-row sales export on this device. Nothing posts. Multi-unit rows, signed amounts, unsupported time zones and conflicting source lines stay out of review totals. Refunds require a distinct event and exact original transaction and line references.</p>
     <label>Sales export profile <select disabled={busy||disabled} value={profile} onChange={e=>{
       const next=e.target.value as PosHeaderMap['profile'];setProfile(next);if(source){setMapping(suggestPosHeaderMap(source,next));setVerified(false);onReset();}
     }}>
@@ -64,6 +64,7 @@ export default function PosHeaderMapping({disabled,onReset,onPreview}:{disabled:
       </label>)}
       <label>Exact value for a sale <input value={mapping.saleEvent} maxLength={32} disabled={busy||disabled} required
         onChange={e=>change({saleEvent:e.target.value})}/></label>
+      {profile==='item_lines'&&<details style={pane}><summary>Optional explicit refund mapping</summary><label>Exact refund event value<input value={mapping.refundEvent??''} maxLength={32} disabled={busy||disabled} onChange={e=>change({refundEvent:e.target.value,originalTransaction:null,originalLine:null})}/></label>{mapping.refundEvent&&<>{(['originalTransaction','originalLine'] as const).map(field=><label key={field}>{field==='originalTransaction'?'Original sale transaction reference':'Original sale line reference'}<select required disabled={busy||disabled} value={mapping[field]??''} onChange={e=>change({[field]:e.target.value===''?null:Number(e.target.value)})}><option value="">Choose exact original reference column</option>{source.headers.map((header,index)=>eligiblePosHeader(header)?<option key={index} value={index}>{header}</option>:null)}</select></label>)}<small>Use unsigned one-item amounts only. The original sale must appear in the same reviewed export. No refund is posted.</small></>}</details>}
       <label>Source date format <select value={mapping.dateFormat} disabled={busy||disabled}
         onChange={e=>change({dateFormat:e.target.value as PosHeaderMap['dateFormat']})}>
         <option value="utc_date">UTC calendar date: YYYY-MM-DD</option><option value="offset">Timestamp with explicit UTC offset</option>

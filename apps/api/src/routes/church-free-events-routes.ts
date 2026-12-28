@@ -1,3 +1,4 @@
+import {churchRegistrationSeatCount} from '../lib/industry/church-free-event-seats.js';
 import { registerChurchFreeEventReadinessRoutes } from './church-free-event-readiness-routes.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -12,8 +13,12 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Actor={tenantId:string;userId:string};
 type Row=typeof items.$inferSelect;
 const uuid=z.string().uuid();
-const payload=z.object({eventId:uuid,eventVersion:z.number().int().positive().max(2_147_483_647),
-  action:z.enum(['register','cancel']),requestId:uuid}).strict();
+const requestBase=z.object({eventId:uuid,eventVersion:z.number().int().positive().max(2_147_483_647),requestId:uuid}).strict();
+const payload=z.discriminatedUnion('action',[
+ requestBase.extend({action:z.literal('register')}),requestBase.extend({action:z.literal('cancel')}),
+ requestBase.extend({action:z.literal('register-cohort'),seatCount:z.number().int().min(2).max(6),adultLeadAttested:z.literal(true),confirmed:z.literal(true)}),
+ requestBase.extend({action:z.literal('cancel-cohort'),registrationId:uuid,registrationVersion:z.number().int().positive(),expectedStatus:z.enum(['confirmed','waitlisted']),seatCount:z.number().int().min(2).max(6),confirmed:z.literal(true)}),
+]);
 const params=z.object({eventId:uuid}).strict();
 const capacityChangeKind='church_free_event_capacity_increase';
 const increase=z.object({eventVersion:z.number().int().positive().max(2_147_483_646),
@@ -39,10 +44,21 @@ function fail(reply:FastifyReply,e:unknown) {
   throw e;
 }
 async function member(tx:Tx,actor:Actor) {
-  const [row]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
-    eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']))).limit(1);
-  if(!row)throw missing();
+  const [row]=await tx.select({membershipId:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+    eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+  if(!row)throw missing();return row.membershipId;
 }
+async function cohortLink(tx:Tx,actor:Actor,membershipId?:string){
+ const membership=membershipId??await member(tx,actor);
+ const links=await tx.select().from(items).where(and(...scope(actor.tenantId,'volunteer_identity_link'),eq(items.status,'active'),sql`${items.data}->>'userId'=${actor.userId}`)).limit(2);
+ if(links.length!==1||links[0].data.membershipId!==membership||!uuid.safeParse(links[0].data.volunteerId).success)return null;
+ const link=links[0],rosterId=String(link.data.volunteerId);
+ const aliases=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer_identity_link'),eq(items.status,'active'),sql`${items.data}->>'volunteerId'=${rosterId}`)).limit(2);
+ if(aliases.length!==1||aliases[0].id!==link.id)return null;
+ const [roster]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer'),eq(items.id,rosterId),eq(items.status,'active'))).limit(1);
+ return roster?{membershipId:membership,identityLinkId:link.id}:null;
+}
+const countSeats=(data:Row['data'])=>{try{return churchRegistrationSeatCount(data);}catch{throw new Refusal(409,'Recorded seat count requires coordinator review.');}};
 async function event(tx:Tx,actor:Actor,eventId:string) {
   const [row]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event'),eq(items.id,eventId))).limit(1);
   if(!row||row.status==='draft')throw missing();
@@ -50,9 +66,9 @@ async function event(tx:Tx,actor:Actor,eventId:string) {
 }
 const registration=(actor:Actor,eventId:string)=>[...scope(actor.tenantId,'church_free_registration'),eq(field('eventId'),eventId)];
 async function reserved(tx:Tx,actor:Actor,eventId:string) {
-  const [row]=await tx.select({total:sql<number>`count(*)::int`}).from(items)
-    .where(and(...registration(actor,eventId),eq(items.status,'confirmed')));
-  return row?.total??0;
+  const rows=await tx.select({data:items.data}).from(items).where(and(...registration(actor,eventId),eq(items.status,'confirmed'))).limit(201);
+  const count=rows.reduce((n,row)=>n+countSeats(row.data),0);
+  if(rows.length>200||count>200)throw new Refusal(409,'Recorded confirmed capacity requires coordinator review.');return count;
 }
 async function audit(tx:Tx,actor:Actor,row:Row,action:string) {
   await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action,entityType:row.itemType,entityId:row.id,
@@ -60,29 +76,32 @@ async function audit(tx:Tx,actor:Actor,row:Row,action:string) {
 }
 /** Called only with the Church advisory lock. Former members never receive promotions. Existing seats
  * of former members remain reserved until cancelled by a coordinator, never implicitly overbooked. */
-async function promote(tx:Tx,actor:Actor,selected:Row,maximum=1) {
+async function promote(tx:Tx,actor:Actor,selected:Row,maximum=200) {
   if(selected.status!=='open')return 0;
-  const available=Math.min(maximum,Number(selected.data.capacity)-await reserved(tx,actor,selected.id));
+  let available=Math.min(maximum,Number(selected.data.capacity)-await reserved(tx,actor,selected.id));
   if(!Number.isSafeInteger(available)||available<=0)return 0;
   const allowed=tx.select({id:tenantUsers.userId}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
-    .where(and(eq(tenantUsers.tenantId,actor.tenantId),inArray(tenantUsers.role,['owner','admin','member']),
-      eq(users.status,'active'),isNull(users.deletedAt))).for('share');
-  const next=await tx.select({id:items.id}).from(items).where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'),
-    inArray(items.createdByUserId,allowed))).orderBy(asc(items.createdAt),asc(items.id)).limit(available);
+    .where(and(eq(tenantUsers.tenantId,actor.tenantId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).for('share');
+  const queue=await tx.select().from(items).where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'),inArray(items.createdByUserId,allowed))).orderBy(asc(items.createdAt),asc(items.id)).limit(201);
+  if(queue.length>200)throw new Refusal(409,'Waitlist requires coordinator review.');
+  const next:Row[]=[];
+  for(const row of queue){const seats=countSeats(row.data);
+   if(seats>1){if(!row.createdByUserId)continue;const original=await cohortLink(tx,{tenantId:actor.tenantId,userId:row.createdByUserId});if(!original||row.data.membershipId!==original.membershipId||row.data.identityLinkId!==original.identityLinkId||row.data.adultLeadAttested!==true)continue;}
+   // Strict FIFO for eligible parties: do not split a household or allow a later single seat to leapfrog it.
+   if(seats>available)break;next.push(row);available-=seats;if(!available)break;
+  }
   if(!next.length)return 0;
   const saved=await tx.update(items).set({status:'confirmed',version:sql`${items.version}+1`,updatedAt:new Date()})
     .where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'),inArray(items.id,next.map(row=>row.id)))).returning();
   if(saved.length!==next.length)throw new Refusal(409,'The exact queue changed before approval.');
-  await tx.insert(activityFeed).values(saved.map(row=>({tenantId:actor.tenantId,userId:actor.userId,
-    action:'church_free_event_waitlist_promoted',entityType:row.itemType,entityId:row.id,
-    metadata:{moduleSlug:slug,eventId:row.data.eventId,status:row.status}})));
+  await tx.insert(activityFeed).values(saved.map(row=>({tenantId:actor.tenantId,userId:actor.userId,action:'church_free_event_waitlist_promoted',entityType:row.itemType,entityId:row.id,metadata:{moduleSlug:slug,eventId:row.data.eventId,status:row.status,seatCount:countSeats(row.data)}})));
   return saved.length;
 }
 async function cancelRegistration(tx:Tx,actor:Actor,selected:Row,row:Row) {
   const [closed]=await tx.update(items).set({status:'cancelled',version:row.version+1,updatedAt:new Date()})
     .where(eq(items.id,row.id)).returning();
   await audit(tx,actor,closed,'church_free_event_registration_cancelled');
-  if(row.status==='confirmed')await promote(tx,actor,selected);
+  await promote(tx,actor,selected);
   return closed;
 }
 
@@ -108,7 +127,7 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
     try {
       const actor=auth(request);
       return await db.transaction(async tx=>{
-        await lock(tx,actor.tenantId);await member(tx,actor);
+        await lock(tx,actor.tenantId);const membership=await member(tx,actor);const cohortAvailable=!!await cohortLink(tx,actor,membership);
         const active=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_registration'),
           eq(items.createdByUserId,actor.userId),inArray(items.status,['confirmed','waitlisted']))).limit(201);
         if(active.length>200)throw new Refusal(409,'Too many active registrations. Ask a coordinator to review your registrations.');
@@ -117,9 +136,9 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
         if(open.length>200)throw new Refusal(409,'Too many open events. Ask a coordinator to close completed registrations.');
         const closed=activeIds.length?await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event'),
           eq(items.status,'closed'),inArray(items.id,activeIds))):[];
-        return {events:[...open,...closed].map(row=>{const mine=active.find(item=>item.data.eventId===row.id);
+        return {cohortAvailable,events:[...open,...closed].map(row=>{const mine=active.find(item=>item.data.eventId===row.id);
           return {id:row.id,title:row.title,date:row.data.date,time:row.data.time,location:row.data.location,
-            version:row.version,status:row.status,registrationStatus:mine?.status??null,registrationId:mine?.id??null};
+            version:row.version,status:row.status,registrationStatus:mine?.status??null,registrationId:mine?.id??null,...(cohortAvailable||mine&&countSeats(mine.data)>1?{registrationVersion:mine?.version??null,seatCount:mine?countSeats(mine.data):null,capacity:Number(row.data.capacity)}:{})};
         }).sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.time).localeCompare(String(b.time)))};
       });
     } catch(e) {return fail(reply,e);}
@@ -128,21 +147,26 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
   app.post(base+'/request',members,async(request,reply)=>{
     try {
       const actor=auth(request),input=payload.parse(request.body);
+      if(input.action==='register-cohort'||input.action==='cancel-cohort'){const r=request as unknown as {tenantContext:{viaPlatformRole?:boolean;status:string};authTokenFingerprint?:string};if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active')throw missing();}
       return await db.transaction(async tx=>{
-        await lock(tx,actor.tenantId);await member(tx,actor);
+        await lock(tx,actor.tenantId);const membership=await member(tx,actor);
         const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event_receipt'),
           eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
         if(prior) {
           if(Object.entries(input).some(([key,value])=>prior.data[key]!==value))throw new Refusal(409,'This request reference was already used.');
-          return {receiptId:prior.id,status:prior.data.status};
+          if((input.action==='register-cohort'||input.action==='cancel-cohort')&&prior.data.membershipId!==membership)throw missing();
+          return {receiptId:prior.id,status:prior.data.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'?{seatCount:prior.data.seatCount}:{})};
         }
         const selected=await event(tx,actor,input.eventId);
         if(selected.version!==input.eventVersion)throw new Refusal(409,'This event changed. Refresh before continuing.');
         const [mine]=await tx.select().from(items).where(and(...registration(actor,selected.id),eq(items.createdByUserId,actor.userId),
           inArray(items.status,['confirmed','waitlisted']))).limit(1);
         let result:Row;
-        if(input.action==='cancel') {
+        if(input.action==='cancel'||input.action==='cancel-cohort') {
           if(!mine)throw missing();
+          if(input.action==='cancel'&&countSeats(mine.data)>1)throw new Refusal(409,'Review the exact household cancellation and current queue status.');
+          if(input.action==='cancel-cohort'&&(mine.id!==input.registrationId||mine.version!==input.registrationVersion||mine.status!==input.expectedStatus||countSeats(mine.data)!==input.seatCount))throw new Refusal(409,'This household or its queue status changed. Review the current status before cancellation.');
+          if(input.action==='cancel-cohort'&&mine.data.membershipId!==membership)throw missing();
           result=await cancelRegistration(tx,actor,selected,mine);
         } else {
           if(selected.status!=='open')throw new Refusal(409,'Registration is closed.');
@@ -150,9 +174,15 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
           const [waiting]=await tx.select({total:sql<number>`count(*)::int`}).from(items).where(and(...registration(actor,selected.id),
             eq(items.status,'waitlisted')));
           if((waiting?.total??0)>=200)throw new Refusal(409,'The waitlist has reached its 200-account limit.');
-          const status=!!waiting?.total||await reserved(tx,actor,selected.id)>=Number(selected.data.capacity)?'waitlisted':'confirmed';
+          const seats=input.action==='register-cohort'?input.seatCount:1;
+          let cohort:Awaited<ReturnType<typeof cohortLink>>=null;
+          if(input.action==='register-cohort'){
+           cohort=await cohortLink(tx,actor,membership);if(!cohort)throw missing();
+           if(seats>Number(selected.data.capacity))throw new Refusal(409,'The household size exceeds this event capacity.');
+          }
+          const status=!!waiting?.total||await reserved(tx,actor,selected.id)+seats>Number(selected.data.capacity)?'waitlisted':'confirmed';
           [result]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
-            itemType:'industry_v1:church_free_registration',title:'Free event registration',status,data:{eventId:selected.id}}).returning();
+            itemType:'industry_v1:church_free_registration',title:'Free event registration',status,data:{eventId:selected.id,...(cohort?{seatCount:seats,adultLeadAttested:true,...cohort}:{})}}).returning();
           if(status==='waitlisted')await promote(tx,actor,selected);
           const [updated]=await tx.select().from(items).where(eq(items.id,result.id)).limit(1);
           result=updated;
@@ -160,10 +190,18 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
         }
         const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:church_free_event_receipt',title:'Free event request receipt',status:'recorded',
-          data:{...input,status:result.status,registrationId:result.id}}).returning();
-        return {receiptId:receipt.id,status:result.status};
+          data:{...input,status:result.status,registrationId:result.id,...(input.action==='register-cohort'||input.action==='cancel-cohort'?{membershipId:membership}:{})}}).returning();
+        return {receiptId:receipt.id,status:result.status,...(input.action==='register-cohort'||input.action==='cancel-cohort'?{seatCount:countSeats(result.data)}:{})};
       });
     } catch(e) {return fail(reply,e);}
+  });
+
+  app.get(base+'/household-receipt/:requestId',members,async(request,reply)=>{
+    try{const actor=auth(request),p=z.object({requestId:uuid}).strict().parse(request.params);return await db.transaction(async tx=>{
+      await lock(tx,actor.tenantId);const membership=await member(tx,actor);const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_free_event_receipt'),eq(items.createdByUserId,actor.userId),eq(field('requestId'),p.requestId))).limit(2);
+      if(rows.length!==1||rows[0].data.membershipId!==membership||!['register-cohort','cancel-cohort'].includes(String(rows[0].data.action)))throw missing();const d=rows[0].data;
+      return {receiptId:rows[0].id,requestId:p.requestId,eventId:d.eventId,eventVersion:d.eventVersion,action:d.action,status:d.status,seatCount:d.seatCount};
+    });}catch(e){return fail(reply,e);}
   });
 
   app.get(base+'/:eventId/coordinator',managers,async(request,reply)=>{
@@ -172,10 +210,10 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
       const actor=auth(request),{eventId}=params.parse(request.params);
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);const selected=await event(tx,actor,eventId);
-        const rows=await tx.select({id:items.id,version:items.version,status:items.status,userId:items.createdByUserId}).from(items)
+        const rows=await tx.select({id:items.id,version:items.version,status:items.status,userId:items.createdByUserId,data:items.data}).from(items)
           .where(and(...registration(actor,eventId),inArray(items.status,['confirmed','waitlisted']))).orderBy(asc(items.createdAt),asc(items.id)).limit(401);
         if(rows.length>400)throw new Refusal(409,'This queue exceeds the coordinator view limit.');
-        return {eventId,eventVersion:selected.version,registrations:rows};
+        return {eventId,eventVersion:selected.version,registrations:rows.map(({data,...row})=>({...row,...(countSeats(data)>1?{seatCount:countSeats(data)}:{})}))};
       });
     } catch(e) {return fail(reply,e);}
   });
