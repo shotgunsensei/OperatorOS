@@ -1,0 +1,131 @@
+import {createHash} from 'node:crypto';
+import {sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {db} from '../../db.js';
+import {drawerHasOfflineHold} from './food-register-offline-hold.js';
+import {exactStopRefundCategories} from './food-stop-refund-evidence.js';
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Scope={tenant:string;station:string;drawer:string;actor:string;manager:boolean};
+const kind='private_food_shift_journal_v1';
+const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),at=z.string().datetime();
+const cents=z.number().int().min(0).max(999_999_999),total=z.number().int().min(0).max(500_000_000_000),signed=z.number().int().min(-500_000_000_000).max(500_000_000_000);
+const quote=z.object({subtotalCents:cents,discountCents:cents,taxableCents:cents,taxCents:cents,tipCents:cents,totalCents:cents});
+const sale=quote.extend({receiptId:id,orderId:id,issuedAt:at});
+const posting=z.object({operationId:z.string().min(1).max(96),orderId:id,receiptId:id.nullable(),receivedCents:cents,appliedCents:cents,remainingCents:cents,version:z.number().int().min(1),postedAt:at});
+const refund=z.object({refundId:id,receiptId:id,amountCents:cents,recordedAt:at});
+const movement=z.object({movementId:id,kind:z.enum(['pay-in','pay-out','drop']),amountCents:cents,movedAt:at});
+const category=z.object({itemsCents:total,taxCents:total,tipCents:total,refundCount:z.number().int().min(1).max(500),digest});
+const snapshot=z.object({stationId:id,drawerId:id,openedAt:at,closedAt:at,openingFloatCents:cents,countedCents:cents,
+  appliedCashCents:total,movementNetCents:signed,refundedCashCents:total,expectedCents:total,varianceCents:signed,
+  subtotalCents:total,discountCents:total,taxableCents:total,taxCents:total,tipCents:total,receivedCents:total,changeCents:total,
+  sales:z.array(sale).max(500),postings:z.array(posting).max(500),refunds:z.array(refund).max(500),movements:z.array(movement).max(500),
+  refundCategories:category.nullable(),externalCardFeesCents:z.null(),externalCardTenderCents:z.null(),pendingNativeOrders:z.literal(0)}).strict();
+export type ShiftJournalSnapshot=z.infer<typeof snapshot>;
+export const shiftJournalInput=z.object({basis:digest,previousId:id.nullable(),status:z.enum(['external-followup-pending','no-external-tender-observed']),
+  note:z.string().trim().min(5).max(240),reviewed:z.literal(true)}).strict();
+type Input=z.infer<typeof shiftJournalInput>;
+const record=z.object({stationId:id,drawerId:id,basis:digest,previousId:id.nullable(),status:shiftJournalInput.shape.status,note:shiftJournalInput.shape.note,
+  actorId:id,reviewedAt:at,snapshot}).strict();
+type Saved=z.infer<typeof record>&{id:string};
+type Row={id:string;actorId:string;status:string;version:number;data:unknown};
+export class ShiftJournalError extends Error{constructor(readonly code:'SHIFT_JOURNAL_NOT_FOUND'|'SHIFT_JOURNAL_UNVERIFIED'|'SHIFT_JOURNAL_CHANGED'|'SHIFT_JOURNAL_INDEPENDENT'|'SHIFT_JOURNAL_CONFLICT'){super(code);}}
+const fail=(code:ShiftJournalError['code'])=>new ShiftJournalError(code);
+const iso=(value:string|Date)=>new Date(value).toISOString();
+const hash=(value:ShiftJournalSnapshot)=>createHash('sha256').update(JSON.stringify(snapshot.parse(value))).digest('hex');
+const privateScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${kind} AND deleted_at IS NULL`;
+const currentScope=(s:Scope)=>sql`${privateScope(s)} AND data->>'stationId'=${s.station} AND data->>'drawerId'=${s.drawer}`;
+const fields=sql`id,created_by_user_id AS "actorId",status,version,data`;
+function saved(row:Row):Saved{
+  const parsed=record.safeParse(row.data);
+  if(!parsed.success||row.status!=='reviewed'||row.version!==1||row.actorId!==parsed.data.actorId||hash(parsed.data.snapshot)!==parsed.data.basis||
+    parsed.data.stationId!==parsed.data.snapshot.stationId||parsed.data.drawerId!==parsed.data.snapshot.drawerId)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  return {id:row.id,...parsed.data};
+}
+async function authorization(tx:Tx,s:Scope,write:boolean){
+  if(!s.manager)throw fail('SHIFT_JOURNAL_NOT_FOUND');
+  const close=(await tx.execute<{role:string;cashierId:string|null;openedAt:Date|string;closedAt:Date|string;openingFloatCents:number;countedCents:number;
+    appliedCashCents:string;movementNetCents:string;refundedCashCents:string;expectedCents:string;varianceCents:string}>(sql`
+      SELECT m.role,d.cashier_id AS "cashierId",d.opened_at AS "openedAt",c.closed_at AS "closedAt",c.opening_float_cents AS "openingFloatCents",c.counted_cents AS "countedCents",
+        c.applied_cash_cents::text AS "appliedCashCents",c.movement_net_cents::text AS "movementNetCents",c.refunded_cash_cents::text AS "refundedCashCents",
+        (c.expected_cents+c.movement_net_cents-c.refunded_cash_cents)::text AS "expectedCents",(c.variance_cents-c.movement_net_cents+c.refunded_cash_cents)::text AS "varianceCents"
+      FROM food_register_drawers d JOIN food_register_closes c ON c.tenant_id=d.tenant_id AND c.drawer_id=d.id
+      JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=${s.actor} JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+      WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND d.id=${s.drawer} AND d.closed_at=c.closed_at AND d.opened_at<=c.closed_at
+        AND d.cashier_id IS NOT DISTINCT FROM c.cashier_id AND d.float_cents=c.opening_float_cents AND m.role IN ('owner','admin','member')
+      ${write?sql`FOR UPDATE OF d FOR SHARE OF c,m,u`:sql`FOR SHARE OF d,c,m,u`}`)).rows[0];
+  if(!close)throw fail('SHIFT_JOURNAL_NOT_FOUND');
+  if(close.role==='member'&&!(await tx.execute(sql`SELECT 1 FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+      WHERE a.tenant_id=${s.tenant} AND a.user_id=${s.actor} AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL
+        AND a.access_level IN ('manager','module_admin') FOR SHARE OF a`)).rows.length)throw fail('SHIFT_JOURNAL_NOT_FOUND');
+  if(write&&(!close.cashierId||close.cashierId===s.actor))throw fail('SHIFT_JOURNAL_INDEPENDENT');
+  return close;
+}
+async function source(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorization>>){
+  if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  const scoped=sql`tenant_id=${s.tenant} AND drawer_id=${s.drawer}`;
+  if((await tx.execute(sql`SELECT 1 FROM food_register_orders WHERE ${scoped} AND remaining_cents>0 AND voided_at IS NULL LIMIT 1`)).rows.length)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  const sales=(await tx.execute<{receiptId:string;orderId:string;issuedAt:Date|string;quote:unknown;matches:boolean;total:number}>(sql`
+    SELECT p.receipt_id AS "receiptId",o.id AS "orderId",p.posted_at AS "issuedAt",p.receipt_quote AS quote,o.total_cents AS total,
+      (p.receipt_quote=o.quote AND o.remaining_cents=0 AND o.voided_at IS NULL AND o.station_id=${s.station} AND o.menu_id IS NOT NULL)::boolean AS matches
+    FROM food_register_cash_postings p JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id
+    WHERE p.tenant_id=${s.tenant} AND p.drawer_id=${s.drawer} AND p.receipt_id IS NOT NULL ORDER BY p.receipt_id LIMIT 501`)).rows;
+  const postings=(await tx.execute<z.infer<typeof posting>>(sql`SELECT operation_id AS "operationId",order_id AS "orderId",receipt_id AS "receiptId",received_cents AS "receivedCents",
+    applied_cents AS "appliedCents",remaining_cents AS "remainingCents",expected_version AS version,posted_at AS "postedAt"
+    FROM food_register_cash_postings WHERE ${scoped} ORDER BY order_id,expected_version LIMIT 501`)).rows.map(p=>({...p,postedAt:iso(p.postedAt)}));
+  const refunds=(await tx.execute<z.infer<typeof refund>>(sql`SELECT operation_id AS "refundId",receipt_id AS "receiptId",amount_cents AS "amountCents",recorded_at AS "recordedAt"
+    FROM food_register_cash_refunds WHERE ${scoped} ORDER BY operation_id LIMIT 501`)).rows.map(r=>({...r,recordedAt:iso(r.recordedAt)}));
+  const movements=(await tx.execute<z.infer<typeof movement>>(sql`SELECT operation_id AS "movementId",kind,amount_cents AS "amountCents",moved_at AS "movedAt"
+    FROM food_register_movements WHERE ${scoped} ORDER BY operation_id LIMIT 501`)).rows.map(m=>({...m,movedAt:iso(m.movedAt)}));
+  if([sales,postings,refunds,movements].some(rows=>rows.length>500))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  const openedAt=iso(close.openedAt),closedAt=iso(close.closedAt),timely=(v:string)=>v>=openedAt&&v<=closedAt;
+  const exactSales=sales.map(r=>{
+    const q=quote.safeParse(r.quote),issuedAt=iso(r.issuedAt);
+    if(!q.success||r.matches!==true||!timely(issuedAt)||q.data.totalCents!==r.total||q.data.subtotalCents-q.data.discountCents!==q.data.taxableCents||
+      q.data.taxableCents+q.data.taxCents+q.data.tipCents!==r.total)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+    const paid=postings.filter(p=>p.orderId===r.orderId);
+    let remainder=r.total;
+    for(const p of paid){remainder-=p.appliedCents;if(remainder!==p.remainingCents||p.receivedCents<p.appliedCents||p.appliedCents<=0)throw fail('SHIFT_JOURNAL_UNVERIFIED');}
+    if(remainder!==0||paid.at(-1)?.receiptId!==r.receiptId||paid.at(-1)?.postedAt!==issuedAt||paid.filter(p=>p.receiptId!==null).length!==1)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+    const refunded=refunds.filter(f=>f.receiptId===r.receiptId);
+    if(refunded.some(f=>f.recordedAt<issuedAt||f.amountCents<1)||refunded.reduce((n,f)=>n+f.amountCents,0)>r.total)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+    return {receiptId:r.receiptId,orderId:r.orderId,issuedAt,...q.data};
+  });
+  if(postings.some(p=>!timely(p.postedAt)||!exactSales.some(r=>r.orderId===p.orderId))||refunds.some(f=>!timely(f.recordedAt)||!exactSales.some(r=>r.receiptId===f.receiptId))||
+    movements.some(m=>!timely(m.movedAt)||m.amountCents<1))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  const appliedCashCents=postings.reduce((n,p)=>n+p.appliedCents,0),receivedCents=postings.reduce((n,p)=>n+p.receivedCents,0),refundedCashCents=refunds.reduce((n,r)=>n+r.amountCents,0),
+    movementNetCents=movements.reduce((n,m)=>n+(m.kind==='pay-in'?m.amountCents:-m.amountCents),0),expectedCents=close.openingFloatCents+appliedCashCents+movementNetCents-refundedCashCents,
+    varianceCents=close.countedCents-expectedCents;
+  if([['appliedCashCents',appliedCashCents],['refundedCashCents',refundedCashCents],['movementNetCents',movementNetCents],['expectedCents',expectedCents],['varianceCents',varianceCents]].some(([k,v])=>String(v)!==close[k as keyof typeof close]))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  const refundCategories=process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED==='1'?await exactStopRefundCategories(tx,s.tenant,[s.drawer],refundedCashCents):null;
+  const amounts=exactSales.reduce((n,r)=>({subtotalCents:n.subtotalCents+r.subtotalCents,discountCents:n.discountCents+r.discountCents,taxableCents:n.taxableCents+r.taxableCents,
+    taxCents:n.taxCents+r.taxCents,tipCents:n.tipCents+r.tipCents}),{subtotalCents:0,discountCents:0,taxableCents:0,taxCents:0,tipCents:0});
+  const value=snapshot.safeParse({stationId:s.station,drawerId:s.drawer,openedAt,closedAt,openingFloatCents:close.openingFloatCents,countedCents:close.countedCents,
+    appliedCashCents,movementNetCents,refundedCashCents,expectedCents,varianceCents,...amounts,receivedCents,changeCents:receivedCents-appliedCashCents,
+    sales:exactSales,postings,refunds,movements,refundCategories,externalCardFeesCents:null,externalCardTenderCents:null,pendingNativeOrders:0});
+  if(!value.success)throw fail('SHIFT_JOURNAL_UNVERIFIED');return value.data;
+}
+const history=async(tx:Tx,s:Scope,after?:string)=>{
+  if(after&&!(await tx.execute(sql`SELECT id FROM module_workflow_items WHERE ${currentScope(s)} AND id=${after}`)).rows.length)throw fail('SHIFT_JOURNAL_NOT_FOUND');
+  const rows=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${currentScope(s)} AND
+    (${after??null}::varchar IS NULL OR (created_at,id)<(SELECT created_at,id FROM module_workflow_items WHERE ${currentScope(s)} AND id=${after??null}))
+    ORDER BY created_at DESC,id DESC LIMIT 11`)).rows.map(saved);
+  return {reviews:rows.slice(0,10),nextCursor:rows.length>10?rows[9].id:null};
+};
+export async function readShiftJournal(s:Scope,after?:string){return db.transaction(async tx=>{
+  const close=await authorization(tx,s,false),value=await source(tx,s,close),page=await history(tx,s,after);
+  return {snapshot:value,basis:hash(value),canReview:!!close.cashierId&&close.cashierId!==s.actor,...page};
+});}
+export async function recordShiftJournal(s:Scope,commandId:string,input:Input){return db.transaction(async tx=>{
+  const close=await authorization(tx,s,true);
+  const prior=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${privateScope(s)} AND id=${commandId}`)).rows[0];
+  if(prior){const p=saved(prior);if(p.stationId!==s.station||p.drawerId!==s.drawer||p.actorId!==s.actor||p.basis!==input.basis||p.previousId!==input.previousId||p.status!==input.status||p.note!==input.note)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:false,value:p};}
+  const value=await source(tx,s,close),{reviews}=await history(tx,s);
+  if(hash(value)!==input.basis||(reviews[0]?.id??null)!==input.previousId)throw fail('SHIFT_JOURNAL_CHANGED');
+  if(reviews[0]?.basis===input.basis&&reviews[0].status===input.status&&reviews[0].note===input.note)throw fail('SHIFT_JOURNAL_CONFLICT');
+  const data={stationId:s.station,drawerId:s.drawer,basis:input.basis,previousId:input.previousId,status:input.status,note:input.note,actorId:s.actor,reviewedAt:new Date().toISOString(),snapshot:value};
+  const inserted=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${kind},'Private sealed shift journal','reviewed',${JSON.stringify(data)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
+  if(!inserted)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:true,value:saved(inserted)};
+});}

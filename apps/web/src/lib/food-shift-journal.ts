@@ -1,0 +1,11 @@
+export type FoodShiftJournalSnapshot={stationId:string;drawerId:string;openedAt:string;closedAt:string;openingFloatCents:number;countedCents:number;
+  appliedCashCents:number;movementNetCents:number;refundedCashCents:number;expectedCents:number;varianceCents:number;subtotalCents:number;discountCents:number;
+  taxableCents:number;taxCents:number;tipCents:number;receivedCents:number;changeCents:number;externalCardFeesCents:null;externalCardTenderCents:null;pendingNativeOrders:0;
+  sales:{receiptId:string;orderId:string;issuedAt:string;subtotalCents:number;discountCents:number;taxableCents:number;taxCents:number;tipCents:number;totalCents:number}[];
+  postings:{operationId:string;orderId:string;receiptId:string|null;receivedCents:number;appliedCents:number;remainingCents:number;version:number;postedAt:string}[];
+  refunds:{refundId:string;receiptId:string;amountCents:number;recordedAt:string}[];
+  movements:{movementId:string;kind:'pay-in'|'pay-out'|'drop';amountCents:number;movedAt:string}[];
+  refundCategories:{itemsCents:number;taxCents:number;tipCents:number;refundCount:number;digest:string}|null};
+export type FoodShiftJournalInput={basis:string;previousId:string|null;status:'external-followup-pending'|'no-external-tender-observed';note:string;reviewed:true};
+export type FoodShiftJournalReview=Omit<FoodShiftJournalInput,'reviewed'>&{id:string;stationId:string;drawerId:string;actorId:string;reviewedAt:string;snapshot:FoodShiftJournalSnapshot};
+export type FoodShiftJournal={snapshot:FoodShiftJournalSnapshot;basis:string;canReview:boolean;reviews:FoodShiftJournalReview[];nextCursor:string|null};

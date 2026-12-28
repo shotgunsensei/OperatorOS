@@ -3844,6 +3844,10 @@ export const foodRegisterApi = {
   acceptSafeDrop:(tenant:string,station:string,drawer:string,movement:string,command:string,input:FoodSafeDropInput)=>
     foodRegisterFetch<NonNullable<FoodSafeDrop['evidence']>>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
       '/safe-drops/'+encodeURIComponent(movement)+'/'+encodeURIComponent(command),'PUT',input),
+  shiftJournal:(tenant:string,station:string,drawer:string,after?:string)=>
+    foodRegisterFetch<import('./food-shift-journal').FoodShiftJournal>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/journal'+registerParams(after)),
+  recordShiftJournal:(tenant:string,station:string,drawer:string,command:string,input:import('./food-shift-journal').FoodShiftJournalInput)=>
+    foodRegisterFetch<import('./food-shift-journal').FoodShiftJournalReview>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/journal/'+encodeURIComponent(command),'PUT',input),
   shiftDiscrepancy:(tenant:string,station:string,drawer:string)=>
     foodRegisterFetch<FoodShiftDiscrepancy>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/discrepancy'),
   reviewShiftDiscrepancy:(tenant:string,station:string,drawer:string,command:string,input:FoodShiftDiscrepancyInput)=>
