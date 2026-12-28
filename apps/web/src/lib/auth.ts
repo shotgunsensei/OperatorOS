@@ -3452,7 +3452,10 @@ export type FoodReorderDeliveryInput={basis:string;stockRevision:number;quantity
 export type FoodReorderDelivery=Omit<FoodReorderDeliveryInput,'witnessed'>&{id:string;worksheetId:string;reviewId:string;stationId:string;ingredientId:string;actorId:string;
   unit:'g'|'mL'|'each';plannedQuantity:number;receivedBefore:number;receivedAfter:number;remaining:number;movementId:string;receivedAt:string;onHand:number;movementRevision:number};
 export type FoodReorderDeliveryDesk={worksheetId:string;reviewId:string;basis:string;unit:'g'|'mL'|'each';plannedQuantity:number;currentRevision:number;currentOnHand:number|null;
-  canReceive:boolean;receipts:FoodReorderDelivery[];received:number;remaining:number};
+  canReceive:boolean;receipts:FoodReorderDelivery[];received:number;remaining:number;cancellation:FoodReorderDeliveryCancellation|null};
+export type FoodReorderDeliveryCancellationInput={basis:string;expectedReceived:number;expectedRemaining:number;reason:string;confirmed:true};
+export type FoodReorderDeliveryCancellation=Omit<FoodReorderDeliveryCancellationInput,'confirmed'>&{id:string;worksheetId:string;reviewId:string;stationId:string;ingredientId:string;actorId:string;
+  unit:'g'|'mL'|'each';plannedQuantity:number;cancelledAt:string;deliveryIds:string[]};
 export type FoodReorderDesk={current:{unit:FoodStockUnit;name:string;onHand:number|null;lowStockAt:number|null;revision:number};
   eligible:boolean;basis:{id:string;countedAt:string;countedQuantity:number}|null;more:boolean;worksheets:FoodReorderWorksheet[]};
 export type FoodStockIngredientInput={name:string;unit:FoodStockUnit;lowStockAt:number|null};
@@ -3663,6 +3666,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodReorderDeliveryDesk>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets/'+encodeURIComponent(worksheet)+'/deliveries'),
   receiveReorderDelivery:(tenant:string,station:string,ingredient:string,worksheet:string,id:string,input:FoodReorderDeliveryInput)=>
     foodRegisterFetch<FoodReorderDelivery>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets/'+encodeURIComponent(worksheet)+'/deliveries/'+encodeURIComponent(id),'PUT',input),
+  cancelReorderRemainder:(tenant:string,station:string,ingredient:string,worksheet:string,id:string,input:FoodReorderDeliveryCancellationInput)=>
+    foodRegisterFetch<FoodReorderDeliveryCancellation>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets/'+encodeURIComponent(worksheet)+'/delivery-cancellations/'+encodeURIComponent(id),'PUT',input),
   draftReorder:(tenant:string,station:string,ingredient:string,id:string,draft:FoodReorderDraft)=>
     foodRegisterFetch<FoodReorderWorksheet>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets/'+encodeURIComponent(id),'PUT',draft),
   reviewReorder:(tenant:string,station:string,ingredient:string,id:string,reviewId:string,input:{reason:string;reviewed:true})=>

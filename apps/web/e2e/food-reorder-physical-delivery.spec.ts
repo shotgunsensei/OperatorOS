@@ -65,6 +65,34 @@ test('manager receives actual partial reorder goods and exact net invoice cost o
     await expect(desk).toContainText('remaining 0');await expect(desk).toContainText('6 each received - $1.80');
     const final=await call('GET',delivery);expect(final.wire).toMatchObject({received:16,remaining:0,currentOnHand:20,currentRevision:3,canReceive:false});
     expect(final.wire.receipts).toHaveLength(2);expect(final.wire.receipts[0]).toEqual(lost);
+    // A second real plan is partially delivered and the remaining units are
+    // explicitly abandoned internally, preserving the receive and invoice.
+    expect((await call('PUT',root+'/movements/'+randomUUID(),{kind:'count',revision:3,quantity:4,reason:'New physical count'})).status).toBe(201);
+    const second=randomUUID(),secondDelivery=plans+'/'+second+'/deliveries',cancelPath=plans+'/'+second+'/delivery-cancellations/';
+    expect((await call('PUT',plans+'/'+second,{stockRevision:4,targetQuantity:10,sourceRef:'PLAN-2',note:'Replenish cups again'})).status).toBe(201);
+    expect((await call('PUT',plans+'/'+second+'/reviews/'+randomUUID(),{reason:'Reviewed new measured need',reviewed:true})).status).toBe(201);
+    const secondDesk=await call('GET',secondDelivery),secondInput={basis:secondDesk.wire.basis,stockRevision:4,quantity:2,netCents:60,purchaseDate:date,sourceRef:'INV-003',witnessed:true};
+    const secondReceipt=await call('PUT',secondDelivery+'/'+randomUUID(),secondInput);expect(secondReceipt.status).toBe(201);
+    const cancelBody={basis:secondDesk.wire.basis,expectedReceived:2,expectedRemaining:4,reason:'Supplier quantity unavailable; abandon internal remainder',confirmed:true};
+    expect((await call('PUT',cancelPath+randomUUID(),cancelBody,f.session)).status).toBe(403);
+    expect((await call('PUT',cancelPath+randomUUID(),{...cancelBody,expectedReceived:0})).status).toBe(409);
+    await page.getByRole('button',{name:'Refresh reorder worksheets'}).click();
+    const secondArticle=page.getByRole('article').filter({hasText:'Source PLAN-2'});
+    await secondArticle.getByText('Receive physical reorder delivery',{exact:true}).click();
+    const secondMobile=secondArticle.getByRole('region',{name:'Receive physical reorder delivery'});
+    await secondMobile.getByRole('button',{name:'Review remaining delivery quantity'}).click();
+    await expect(secondMobile).toContainText('remaining 4');
+    await secondMobile.getByText('Cancel unreceived plan remainder',{exact:true}).click();
+    await secondMobile.getByLabel('Reason for cancelling unreceived remainder').fill(cancelBody.reason);
+    await secondMobile.getByLabel(/I verified this remaining quantity/).check();
+    const cancelResponse=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/delivery-cancellations/'));
+    await secondMobile.getByRole('button',{name:'Record unreceived remainder cancellation'}).click();
+    const cancelled=await cancelResponse;expect(cancelled.status()).toBe(201);const cancelledWire=await cancelled.json();
+    await expect(secondMobile).toContainText('Unreceived remainder cancelled: 4 each');
+    const closed=await call('GET',secondDelivery);expect(closed.wire).toMatchObject({received:2,remaining:4,currentOnHand:6,currentRevision:5,canReceive:false,cancellation:cancelledWire});
+    expect(closed.wire.receipts).toEqual([secondReceipt.wire]);
+    expect((await call('PUT',secondDelivery+'/'+randomUUID(),{...secondInput,stockRevision:5,quantity:4,sourceRef:'INV-004'})).status).toBe(409);
+    expect(await call('PUT',cancelPath+cancelledWire.id,cancelBody)).toEqual({status:200,wire:cancelledWire});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });
