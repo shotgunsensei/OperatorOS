@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof} from '../lib/industry/construction-punch-list.js';
+import {changePunch,createPunch,listPunch,PunchError,reviewPunchBatch,applyPunchBatch,readPunchBatchReceipt,listPunchBatchReceipts,reviewPunchWalkthrough,applyPunchWalkthrough,readPunchWalkthrough,listPunchAgenda,listPunchAgendaProof,submitPunchWorkerBatch} from '../lib/industry/construction-punch-list.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/punch-list';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase());
@@ -33,6 +33,12 @@ export function registerConstructionPunchRoutes(app:FastifyInstance,hasManager:(
   app.get('/v1/modules/permit-warranty/punch-agenda',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     if(!queries.safeParse(r.query).success)return invalid(reply);
     return await listPunchAgenda(scope(r,''));
+  });
+  app.post('/v1/modules/permit-warranty/punch-agenda/worker-batch',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+    if((r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned punch work not available.'});
+    const b=z.object({requestId:uuid,items:z.array(item.extend({expectedVersion:revision,afterEvidenceId:uuid}).strict()).min(2).max(20)}).strict().safeParse(r.body);
+    if(!b.success||!queries.safeParse(r.query).success)return invalid(reply);
+    try{const result=await submitPunchWorkerBatch(scope(r,''),b.data);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
   app.get(base+'/:id/agenda-proof',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=item.safeParse(r.params),q=z.object({version:z.coerce.number().int().positive().max(2147483647)}).strict().safeParse(r.query);

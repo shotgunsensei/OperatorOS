@@ -222,6 +222,50 @@ async function changePunchLocked(tx:Tx,s:Scope,id:string,c:Action){
     return display(updated,s);
 }
 
+const workerBatchType='construction_punch_worker_batch_v1';
+type WorkerBatch={requestId:string;items:{projectId:string;id:string;expectedVersion:number;afterEvidenceId:string}[]};
+export async function submitPunchWorkerBatch(s:AgendaScope,input:WorkerBatch){
+ const root={...s,projectId:'',manager:false};
+ if(input.items.length<2||input.items.length>20||new Set(input.items.map(r=>r.id)).size!==input.items.length||
+  new Set(input.items.map(r=>r.afterEvidenceId)).size!==input.items.length)throw blocked('Choose two to twenty distinct assigned items with distinct actual after-work references.');
+ const access=await resolveTenantModuleAccess(root.actorId,root.tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,root);
+  const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
+   .where(and(eq(tenantUsers.tenantId,root.tenantId),eq(tenantUsers.userId,root.actorId),eq(users.status,'active'),isNull(users.deletedAt),eq(users.platformRole,'user'))).limit(1).for('share');
+  if(!member||member.role==='viewer')throw missing();
+  const inputSha256=hash(input);
+  const prior=await tx.select().from(items).where(and(privateRows(root),eq(items.itemType,workerBatchType),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+  if(prior.length){
+   const r=prior[0],payload=r.data.payload;
+   if(prior.length!==1||r.createdByUserId!==root.actorId||r.data.inputSha256!==inputSha256||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==r.data.sha256)
+    throw blocked('The exact original punch submission batch could not be verified.');
+   const receipt=JSON.parse(payload);
+   if(receipt.requestId!==input.requestId||receipt.inputSha256!==inputSha256||!Array.isArray(receipt.items)||receipt.items.length!==input.items.length)
+    throw blocked('The exact original punch submission batch could not be verified.');
+   // Original worker's receipt is proof of their submission, not authority to inspect a later assignee.
+   return {receipt:{...receipt,id:r.id},replayed:true};
+  }
+  const receipts=[];
+  for(const r of input.items){
+   const scope={...root,projectId:r.projectId};
+   await project(tx,scope);
+   const changed=await changePunchLocked(tx,scope,r.id,{action:'submit',expectedVersion:r.expectedVersion,afterEvidenceId:r.afterEvidenceId});
+   if(changed.status!=='ready'||changed.version!==r.expectedVersion+1||changed.data.afterEvidenceId!==r.afterEvidenceId||
+    changed.data.assigneeId!==root.actorId)throw blocked('The exact native punch submission could not be verified.');
+   receipts.push({projectId:r.projectId,id:r.id,previousVersion:r.expectedVersion,version:changed.version,status:'ready',
+    beforeEvidenceId:changed.data.beforeEvidenceId,beforeReference:changed.data.beforeReference,afterEvidenceId:r.afterEvidenceId,afterReference:changed.data.afterReference,
+    location:changed.data.location,trade:changed.data.trade});
+  }
+  const receipt={requestId:input.requestId,inputSha256,items:receipts},payload=JSON.stringify(receipt);
+  const [saved]=await tx.insert(items).values({tenantId:root.tenantId,moduleSlug:slug,itemType:workerBatchType,title:'Assigned worker punch submission batch',status:'recorded',createdByUserId:root.actorId,
+    data:{requestId:input.requestId,inputSha256,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+  if(!saved)throw blocked('The native punch submission receipt was not confirmed.');
+  return {receipt:{...receipt,id:saved.id},replayed:false};
+ });
+}
+
 const batchType='construction_punch_batch_v1';
 type BulkSelection={id:string;expectedVersion:number;expectedAssigneeId:string};
 export type PunchBatch={action:'reassign';items:BulkSelection[];assigneeId:string;note:string}|{action:'accept';items:BulkSelection[];note:string};

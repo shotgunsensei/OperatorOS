@@ -303,6 +303,26 @@ test('signed field punch list preserves before and after references with indepen
     assert.ok(!expectStatus(await call(owner,'GET',desk),200).rows.some((r:{id:string})=>r.id===work.id));
     assert.deepEqual(expectStatus(await call(other,'GET',desk),200).rows,[]);
 
+    const batchBeforeA=expectStatus(await evidence(owner,inspectionId,'BATCH-PUNCH-BEFORE-A'),201);
+    const batchBeforeB=expectStatus(await evidence(owner,adjacentId,'BATCH-PUNCH-BEFORE-B'),201);
+    const otherPunch='/projects/'+neighboring.id+'/punch-list';
+    const batchA=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),title:'Batch panel A',location:'East room',beforeEvidenceId:batchBeforeA.id}),201).record;
+    const batchB=expectStatus(await call(owner,'POST',otherPunch,{...input,requestId:randomUUID(),title:'Batch panel B',location:'West room',beforeEvidenceId:batchBeforeB.id}),201).record;
+    const proofA=expectStatus(await evidence(staff,inspectionId,'BATCH-PUNCH-AFTER-A','2026-12-08'),201);
+    const proofB=expectStatus(await evidence(staff,adjacentId,'BATCH-PUNCH-AFTER-B','2026-12-08'),201);
+    const submissions={requestId:randomUUID(),items:[{id:batchA.id,projectId:project.id,expectedVersion:batchA.version,afterEvidenceId:proofA.id},{id:batchB.id,projectId:neighboring.id,expectedVersion:batchB.version,afterEvidenceId:proofB.id}]};
+    const workerBatchPath=desk+'/worker-batch';
+    expectStatus(await call(unassigned,'POST',workerBatchPath,submissions),404);
+    expectStatus(await call(staff,'POST',workerBatchPath,{...submissions,items:[submissions.items[0],{...submissions.items[1],afterEvidenceId:proofA.id}]}),409);
+    expectStatus(await call(staff,'POST',workerBatchPath,{...submissions,items:[submissions.items[0],{...submissions.items[1],expectedVersion:batchB.version+1}]}),409);
+    assert.equal(expectStatus(await call(staff,'GET',punch),200).records.find((r:any)=>r.id===batchA.id).status,'open');
+    const submittedBatch=expectStatus(await call(staff,'POST',workerBatchPath,submissions),201);
+    const recoveredBatch=expectStatus(await call(staff,'POST',workerBatchPath,submissions),200);
+    assert.deepEqual(recoveredBatch.receipt,submittedBatch.receipt);
+    assert.deepEqual(submittedBatch.receipt.items.map((r:any)=>[r.id,r.status,r.afterEvidenceId]),[[batchA.id,'ready',proofA.id],[batchB.id,'ready',proofB.id]]);
+    expectStatus(await call(owner,'POST',workerBatchPath,submissions),409);
+    const reviewedQueue=expectStatus(await call(owner,'GET',desk),200).rows;
+    assert.ok([batchA.id,batchB.id].every(id=>reviewedQueue.some((r:any)=>r.id===id&&r.canReview)));
   }finally{
     await app.close();
     for(const membership of memberships){

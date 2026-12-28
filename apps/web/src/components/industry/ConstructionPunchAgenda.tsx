@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {ConstructionPunchWorkerBatch} from './ConstructionPunchWorkerBatch';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Task={id:string;projectId:string;jobTitle:string;title:string;version:number;status:string;location:string;trade:string;assigneeId:string;instructions:string;beforeReference:string;afterReference:string|null;reviewNote:string|null;canSubmit:boolean;canReview:boolean};
@@ -57,7 +58,7 @@ export function ConstructionPunchAgenda({tenantId,canWrite,openJob}:{tenantId:st
   }
   const visible=rows.filter(r=>filter==='all'||(filter==='actionable'?(r.canSubmit||r.canReview):r.status===filter));
   return <section aria-label="Daily punch desk across jobs" style={{...cardStyle,padding:space.md,display:'grid',gap:space.sm}}>
-    <h3>Daily punch desk across jobs</h3><p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job.</p>
+    <h3>Daily punch desk across jobs</h3>{canWrite&&<ConstructionPunchWorkerBatch tenantId={tenantId} openJob={openJob}/>}<p>Returned work first, then independent reviews and open assignments. Work from the desk without opening every job; recorded references remain in the original job.</p>
     <div style={{display:'flex',flexWrap:'wrap',gap:space.sm}}><button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void run(refresh)}>Refresh daily punch desk</button>
       <label>Work queue<select style={field} value={filter} onChange={e=>setFilter(e.target.value)}><option value="actionable">My actionable work</option><option value="all">All visible work</option><option value="rework">Returned for correction</option><option value="ready">Awaiting independent review</option><option value="open">Open assignments</option></select></label></div>
     {truncated&&<p>Showing the first 200 prioritized items. Refresh after completing work; this is not a complete count.</p>}
