@@ -444,6 +444,7 @@ export default function SnapProofFieldWorkspace({
           mutate={(task) => void mutate(task, { keepWorkspace: true })}
           onOpenCapture={onOpenCapture && captureScope ? (id) => { if (bindCapture()?.current()) onOpenCapture(id); } : undefined}
           canWrite={canWrite}
+          canManage={canManage}
         />
       )}{' '}
       {tab === 'team' && <Team rows={team} />} {tab === 'activity' && <Activity rows={events} />}{' '}
@@ -1318,6 +1319,7 @@ function Templates({
   mutate,
   onOpenCapture,
   canWrite,
+  canManage,
   ownsWorkspace,
 }: {
   jobs: Row[];
@@ -1326,6 +1328,7 @@ function Templates({
   mutate: (task: () => Promise<unknown>) => void;
   onOpenCapture?: (id: string) => void;
   canWrite: boolean;
+  canManage: boolean;
   ownsWorkspace: () => boolean;
 }) {
   const [templateId, setTemplateId] = useState('');
@@ -1366,6 +1369,7 @@ function Templates({
       description="Choose the proof your crew should collect, then attach the guide to a job."
     >
       <SnapProofTemplateHelp />
+      {canManage && canWrite && <CaptureGuideEditor selected={template} saving={saving} mutate={mutate} ownsWorkspace={ownsWorkspace} />}
       <h3>1. Choose a capture guide</h3>
       <label style={{ display: 'grid', gap: 6 }}>
         Search capture guides
@@ -1456,6 +1460,51 @@ function Templates({
       )}
     </Section>
   );
+}
+type GuideStep = { key: string; label: string; guidance: string };
+type GuideDraft = { templateId: string; name: string; description: string; defaultJobType: string; icon: string; sections: GuideStep[] };
+function CaptureGuideEditor({ selected, saving, mutate, ownsWorkspace }: { selected?: Row; saving: boolean; mutate: (task: () => Promise<unknown>) => void; ownsWorkspace: () => boolean }) {
+  const [draft, setDraft] = useState<GuideDraft | null>(null), [review, setReview] = useState(false), [attempted, setAttempted] = useState(false), [notice,setNotice] = useState('');
+  const start = (source?: Row) => {
+    const sections = Array.isArray(source?.sections) ? source.sections.filter((x: unknown): x is GuideStep => !!x && typeof x === 'object' && 'label' in x && 'guidance' in x && typeof x.label === 'string' && typeof x.guidance === 'string').slice(0,12).map((x: GuideStep, n: number) => ({key:'step-'+(n+1),label:x.label,guidance:x.guidance})) : [];
+    setDraft({templateId:crypto.randomUUID(),name:source ? String(source.name).slice(0,144)+' - Custom' : '',description:source?.description || '',defaultJobType:source?.defaultJobType || 'field_service',icon:source?.icon || 'clipboard',sections:sections.length ? sections : [{key:'step-1',label:'',guidance:''}]});setReview(false);setAttempted(false);setNotice('');
+  };
+  function change(next: GuideDraft) { if(!attempted){setDraft(next);setReview(false);} }
+  const valid = !!draft?.name.trim() && !!draft.sections.length && draft.sections.every(s=>s.label.trim()&&s.guidance.trim());
+  function save() {
+    if (!draft || !valid || !review || saving || !ownsWorkspace()) return;
+    const exact = {...draft,name:draft.name.trim(),description:draft.description.trim(),defaultJobType:draft.defaultJobType.trim(),sections:draft.sections.map(s=>({...s,label:s.label.trim(),guidance:s.guidance.trim()}))};
+    setAttempted(true);setNotice('Checking the exact saved guide.');
+    mutate(async()=>{
+      if(!ownsWorkspace())throw Error('Workspace changed.');
+      try { await moduleShellApi.snapproofos.createTemplate(exact); } catch { /* Recover by exact ID, never generate a second ID. */ }
+      if(!ownsWorkspace())throw Error('Workspace changed.');
+      const {templates}=await moduleShellApi.snapproofos.templates();
+      if(!ownsWorkspace())return;
+      const verified=templates.find(t=>t.id===exact.templateId&&!t.isSystem&&t.name===exact.name&&(t.description||'')===exact.description&&t.defaultJobType===exact.defaultJobType&&t.icon===exact.icon&&JSON.stringify(t.sections?.map((s:GuideStep)=>({key:s.key,label:s.label,guidance:s.guidance})))===JSON.stringify(exact.sections));
+      if(!verified){setNotice('Save not confirmed. Retry the same reviewed guide; no new command is created.');throw Error('Custom guide not confirmed.');}
+      setDraft(null);setReview(false);setAttempted(false);setNotice('Reusable guide saved to this organization. Choose it from the capture guides below and attach it to a job.');
+    });
+  }
+  return <section style={{...card,display:'grid',gap:10,minWidth:0}} aria-label="Organization capture guide editor">
+    <h3 style={{margin:0}}>Your organization's capture guides</h3>
+    <p style={{color:colors.muted,margin:0}}>Create reusable instructions for your crew. Keep customer data, passwords, actual evidence and private job details out of templates.</p>
+    {!draft && <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" style={quiet} disabled={saving} onClick={()=>start()}>Build a custom capture guide</button>{selected&&<button type="button" style={quiet} disabled={saving} onClick={()=>start(selected)}>Customize selected guide</button>}</div>}
+    {draft&&<>
+      <fieldset disabled={saving||attempted} style={{display:'grid',gap:10,minWidth:0,border:0,padding:0}}>
+        <label>Guide name<input style={input} maxLength={160} value={draft.name} onChange={e=>change({...draft,name:e.target.value})}/></label>
+        <label>Guide description<textarea style={{...input,width:'100%'}} maxLength={5000} value={draft.description} onChange={e=>change({...draft,description:e.target.value})}/></label>
+        <label>Job type<input style={input} maxLength={80} value={draft.defaultJobType} onChange={e=>change({...draft,defaultJobType:e.target.value})}/></label>
+        {draft.sections.map((step,n)=><fieldset key={step.key} style={{...card,display:'grid',gap:8,minWidth:0}}><legend>Capture step {n+1}</legend><label>Step {n+1} title<input style={input} maxLength={160} value={step.label} onChange={e=>change({...draft,sections:draft.sections.map(s=>s.key===step.key?{...s,label:e.target.value}:s)})}/></label><label>Step {n+1} instructions<textarea style={{...input,width:'100%'}} maxLength={2000} value={step.guidance} onChange={e=>change({...draft,sections:draft.sections.map(s=>s.key===step.key?{...s,guidance:e.target.value}:s)})}/></label>
+          <button type="button" style={quiet} disabled={draft.sections.length===1} onClick={()=>change({...draft,sections:draft.sections.filter(s=>s.key!==step.key)})}>Remove step {n+1}</button></fieldset>)}
+        <button type="button" style={quiet} disabled={draft.sections.length>=12} onClick={()=>change({...draft,sections:[...draft.sections,{key:crypto.randomUUID(),label:'',guidance:''}]})}>Add capture step</button>
+      </fieldset>
+      {!review&&<button type="button" style={button} disabled={!valid||!draft.defaultJobType.trim()||saving} onClick={()=>setReview(true)}>Review reusable guide</button>}
+      {review&&<section aria-label="Review custom capture guide" style={card}><strong>{draft.name}</strong><TemplateSteps sections={draft.sections}/><button type="button" style={button} disabled={saving} onClick={save}>{attempted?'Retry exact guide save':'Save organization capture guide'}</button></section>}
+      {!attempted&&<button type="button" style={quiet} disabled={saving} onClick={()=>{setDraft(null);setReview(false);}}>Cancel guide editor</button>}
+    </>}
+    {notice&&<p role="status">{notice}</p>}
+  </section>;
 }
 function TemplateSteps({ sections }: { sections: unknown }) {
   const steps = Array.isArray(sections) ? sections.filter(
