@@ -60,6 +60,8 @@ import { publishConfiguredCallWorkflows } from '../lib/cross-module-data-fabric.
 import {firstContactChannelEnabled} from '../lib/callcommand-first-contact.js';
 import { safeFailureCode } from '../lib/shared-service-safety.js';
 
+import {buildSecurityConfirmationTwiml} from '../lib/callcommand-security-confirmation.js';
+import {beginSecurityConfirmation,answerSecurityConfirmation,securityUuid} from '../lib/callcommand-security-confirmation-service.js';
 const MODULE_SLUG = 'callcommand-ai';
 const base = '/v1/modules/callcommand-ai/product';
 const reads = [requireTenantModuleAccess(MODULE_SLUG)];
@@ -70,6 +72,7 @@ const CALLCOMMAND_PROFILE_VOICES = new Set(['alloy', 'ash', 'ballad', 'coral', '
 const CALLCOMMAND_PROFILE_FALLBACKS = new Set(['voicemail', 'transfer', 'callback', 'end_call']);
 type Row = Record<string, any>;
 type Executor = Pick<typeof db, 'execute'>;
+const securityCall=(r:Row)=>({id:String(r.id),tenant_id:String(r.tenant_id),channel_id:String(r.channel_id),provider_call_sid:String(r.provider_call_sid),phone_fingerprint:String(r.phone_fingerprint),status:String(r.status),direction:String(r.direction)});
 
 const tenant = (request: FastifyRequest) => String((request as any).tenantContext.tenantId);
 const actor = (request: FastifyRequest) => String((request as any).user.id);
@@ -1117,10 +1120,8 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
     } catch (error) { return fail(reply,error); }
   });
 
-  app.post('/v1/modules/callcommand-ai/twilio/voice/incoming', async (request, reply) => {
-    try {
-      const value = await signedTwilio(request); const sid = parseTwilioCallSid(value.CallSid); const to = normalizeE164(value.To,'To'); const from = normalizeE164(value.From,'From');
-      const configured = await db.execute(sql`
+  async function loadSecurityVoiceChannel(to:string) {
+    return db.execute(sql`
         SELECT c.*,p.greeting,p.intake_fields,p.id resolved_profile_id,
           p.status AS profile_status,p.recording_policy,p.transcription_policy,
           settings.realtime_enabled,
@@ -1152,6 +1153,86 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
           AND c.product_mode<>'msp' AND c.routing_mode<>'msp'
         LIMIT 1
       `);
+  }
+
+  async function continueGeneralInbound(reply:FastifyReply,channel:Row,call:Row,sid:string,duplicate:boolean) {
+      const realtimeEligible=channel.commercial_realtime_ready===true && isRealtimeCallEligible(channel);
+      const requiresConsent=realtimeEligible?realtimeConsentRequired(channel):Boolean(channel.recording_enabled&&channel.require_recording_consent);
+      const recordingEnabledForCall=realtimeEligible?realtimeRecordingEnabled(channel):channel.recording_enabled===true;
+      const consent = `/v1/modules/callcommand-ai/twilio/voice/consent?call_id=${encodeURIComponent(String(call.id))}`; const gather = `/v1/modules/callcommand-ai/twilio/voice/gather?call_id=${encodeURIComponent(String(call.id))}`; const recording = `/v1/modules/callcommand-ai/twilio/voice/recording?call_id=${encodeURIComponent(String(call.id))}`;
+      if (realtimeEligible) {
+        if (requiresConsent && !call.consent_id) {
+          return sendTwiml(reply,buildIncomingTwiml({
+            greeting:String(channel.greeting),consentRequired:true,consentAction:consent,gatherAction:gather,
+            behavior:String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording,
+          }));
+        }
+        if (!duplicate && recordingEnabledForCall) {
+          const started = await startTwilioCallRecording({ callSid:sid,recordingStatusCallbackUrl:recording });
+          await db.execute(sql`
+            UPDATE callcommand_calls SET recording_status=${started.ok ? 'pending' : 'failed'},
+              recording_sid=${started.recordingSid ?? null},error_code=${started.ok ? null : 'RECORDING_PROVIDER_UNAVAILABLE'},updated_at=NOW()
+            WHERE tenant_id=${channel.tenant_id} AND id=${call.id}
+          `);
+          if (!started.ok) {
+            await failRealtimeSipSetup(channel,call,'CALLCOMMAND_REALTIME_RECORDING_UNAVAILABLE');
+            return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This call cannot continue safely right now. Please try again later.</Say><Hangup/></Response>');
+          }
+        }
+        try {
+          const sipTwiml = await buildRealtimeSipForCall(channel,call,sid);
+          await markRealtimeSipPending(channel,call);
+          return sendTwiml(reply,sipTwiml);
+        } catch (error) {
+          await failRealtimeSipSetup(channel,call,safeFailureCode(error,'CALLCOMMAND_REALTIME_NOT_CONFIGURED'));
+          return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line is temporarily unavailable.</Say><Hangup/></Response>');
+        }
+      }
+      let recordingUnavailable = false;
+      if (!duplicate && channel.recording_enabled && !channel.require_recording_consent) {
+        const started = await startTwilioCallRecording({ callSid: sid, recordingStatusCallbackUrl: recording });
+        await db.execute(sql`UPDATE callcommand_calls SET recording_status=${started.ok ? 'pending' : 'failed'},recording_sid=${started.recordingSid ?? null},error_code=${started.ok ? null : 'RECORDING_PROVIDER_UNAVAILABLE'},updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id}`);
+        recordingUnavailable = !started.ok;
+        if (!started.ok) await releaseCallCommandLane({ tenantId:String(channel.tenant_id), callId:String(call.id), reason:'recording_start_failed' });
+      }
+      if (recordingUnavailable) {
+        await db.execute(sql`UPDATE callcommand_calls SET status='failed',completed_at=NOW(),ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id}`);
+        await db.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
+        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This call cannot continue safely right now. Please try again later.</Say><Hangup/></Response>');
+      }
+      const open = isWithinBusinessHours(channel.business_hours,new Date(),String(channel.timezone));
+      const twiml = open
+        ? buildIncomingTwiml({ greeting:`${channel.greeting}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:Boolean(channel.recording_enabled&&channel.require_recording_consent),consentAction:consent,gatherAction:gather,behavior:String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording })
+        : buildAfterHoursTwiml({ behavior:String(channel.after_hours_behavior),greeting:`${channel.greeting} We are currently closed.`,forwardPhone:channel.forward_phone_e164,gatherAction:gather,recordingCallback:recording });
+      return sendTwiml(reply,twiml);
+  }
+
+  app.post('/v1/modules/callcommand-ai/twilio/voice/security-confirmation',async(request,reply)=>{
+    const unavailable='<?xml version="1.0" encoding="UTF-8"?><Response><Say>This request is unavailable.</Say><Hangup/></Response>';
+    try{
+      const query=request.query as Row;const callId=String(query?.call_id??'');const attempt=Number(query?.attempt);
+      if(!securityUuid(callId)||![1,2].includes(attempt))return sendTwiml(reply,unavailable);
+      const value=await signedTwilio(request,callId);const sid=parseTwilioCallSid(value.CallSid);
+      const call=await loadProviderCall(sid,callId);if(!call||call.direction!=='inbound'||call.status!=='in_progress')return sendTwiml(reply,unavailable);
+      const from=normalizeE164(value.From,'From'),to=normalizeE164(value.To,'To');if(phoneFingerprint(from)!==call.phone_fingerprint)return sendTwiml(reply,unavailable);
+      const loaded=await loadSecurityVoiceChannel(to);const channel=loaded.rows[0] as Row|undefined;
+      if(!channel||channel.tenant_id!==call.tenant_id||channel.id!==call.channel_id||channel.resolved_profile_id!==call.profile_id||isProviderManagedCommercialLine(channel)&&channel.commercial_realtime_ready!==true)return sendTwiml(reply,unavailable);
+      const lease=await db.execute(sql`SELECT id FROM callcommand_lane_leases WHERE tenant_id=${call.tenant_id} AND call_id=${call.id} AND provider_call_sid=${sid} AND status='active' AND expires_at>NOW() LIMIT 1`);
+      if(!lease.rows[0])return sendTwiml(reply,unavailable);
+      const result=await answerSecurityConfirmation(securityCall(call),attempt,value.Digits);if(!result)return sendTwiml(reply,unavailable);
+      if(result.state.outcome==='pending')return sendTwiml(reply,buildSecurityConfirmationTwiml(callId,result.state.attempt));
+      const realtimeEligible=channel.commercial_realtime_ready===true&&isRealtimeCallEligible(channel);
+      const needsConsent=realtimeEligible?realtimeConsentRequired(channel):Boolean(channel.recording_enabled&&channel.require_recording_consent);
+      const needsRecording=realtimeEligible?realtimeRecordingEnabled(channel):channel.recording_enabled===true;
+      if(!result.firstTerminal&&needsRecording&&!needsConsent&&!call.recording_sid)return sendTwiml(reply,unavailable);
+      // The result contains only an opaque binding; raw keypad input is never forwarded or persisted.
+      return continueGeneralInbound(reply,channel,call,sid,!result.firstTerminal);
+    }catch(error){return (error as Row)?.statusCode===403?reply.code(403).send({error:'Invalid signature',code:'CALLCOMMAND_SIGNATURE_INVALID'}):sendTwiml(reply,unavailable);}
+  });
+  app.post('/v1/modules/callcommand-ai/twilio/voice/incoming', async (request, reply) => {
+    try {
+      const value = await signedTwilio(request); const sid = parseTwilioCallSid(value.CallSid); const to = normalizeE164(value.To,'To'); const from = normalizeE164(value.From,'From');
+      const configured = await loadSecurityVoiceChannel(to);
       if (!configured.rows[0]) return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line is unavailable.</Say><Hangup/></Response>');
       const channel = configured.rows[0] as Row;
       if (isProviderManagedCommercialLine(channel) && channel.commercial_realtime_ready !== true) {
@@ -1220,52 +1301,9 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         `);
         return sendTwiml(reply, overflow.twiml);
       }
-      const consent = `/v1/modules/callcommand-ai/twilio/voice/consent?call_id=${encodeURIComponent(String(call.id))}`; const gather = `/v1/modules/callcommand-ai/twilio/voice/gather?call_id=${encodeURIComponent(String(call.id))}`; const recording = `/v1/modules/callcommand-ai/twilio/voice/recording?call_id=${encodeURIComponent(String(call.id))}`;
-      if (realtimeEligible) {
-        if (requiresConsent && !call.consent_id) {
-          return sendTwiml(reply,buildIncomingTwiml({
-            greeting:String(channel.greeting),consentRequired:true,consentAction:consent,gatherAction:gather,
-            behavior:String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording,
-          }));
-        }
-        if (!created.duplicate && recordingEnabledForCall) {
-          const started = await startTwilioCallRecording({ callSid:sid,recordingStatusCallbackUrl:recording });
-          await db.execute(sql`
-            UPDATE callcommand_calls SET recording_status=${started.ok ? 'pending' : 'failed'},
-              recording_sid=${started.recordingSid ?? null},error_code=${started.ok ? null : 'RECORDING_PROVIDER_UNAVAILABLE'},updated_at=NOW()
-            WHERE tenant_id=${channel.tenant_id} AND id=${call.id}
-          `);
-          if (!started.ok) {
-            await failRealtimeSipSetup(channel,call,'CALLCOMMAND_REALTIME_RECORDING_UNAVAILABLE');
-            return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This call cannot continue safely right now. Please try again later.</Say><Hangup/></Response>');
-          }
-        }
-        try {
-          const sipTwiml = await buildRealtimeSipForCall(channel,call,sid);
-          await markRealtimeSipPending(channel,call);
-          return sendTwiml(reply,sipTwiml);
-        } catch (error) {
-          await failRealtimeSipSetup(channel,call,safeFailureCode(error,'CALLCOMMAND_REALTIME_NOT_CONFIGURED'));
-          return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This line is temporarily unavailable.</Say><Hangup/></Response>');
-        }
-      }
-      let recordingUnavailable = false;
-      if (!created.duplicate && channel.recording_enabled && !channel.require_recording_consent) {
-        const started = await startTwilioCallRecording({ callSid: sid, recordingStatusCallbackUrl: recording });
-        await db.execute(sql`UPDATE callcommand_calls SET recording_status=${started.ok ? 'pending' : 'failed'},recording_sid=${started.recordingSid ?? null},error_code=${started.ok ? null : 'RECORDING_PROVIDER_UNAVAILABLE'},updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id}`);
-        recordingUnavailable = !started.ok;
-        if (!started.ok) await releaseCallCommandLane({ tenantId:String(channel.tenant_id), callId:String(call.id), reason:'recording_start_failed' });
-      }
-      if (recordingUnavailable) {
-        await db.execute(sql`UPDATE callcommand_calls SET status='failed',completed_at=NOW(),ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND id=${call.id}`);
-        await db.execute(sql`UPDATE callcommand_live_sessions SET state='failed',ended_at=NOW(),updated_at=NOW() WHERE tenant_id=${channel.tenant_id} AND call_id=${call.id} AND ended_at IS NULL`);
-        return sendTwiml(reply,'<?xml version="1.0" encoding="UTF-8"?><Response><Say>This call cannot continue safely right now. Please try again later.</Say><Hangup/></Response>');
-      }
-      const open = isWithinBusinessHours(channel.business_hours,new Date(),String(channel.timezone));
-      const twiml = open
-        ? buildIncomingTwiml({ greeting:`${channel.greeting}${recordingUnavailable ? ' Recording is currently unavailable; this call will continue without recording.' : ''}`,consentRequired:Boolean(channel.recording_enabled&&channel.require_recording_consent),consentAction:consent,gatherAction:gather,behavior:String(channel.live_behavior),forwardPhone:channel.forward_phone_e164,recordingCallback:recording })
-        : buildAfterHoursTwiml({ behavior:String(channel.after_hours_behavior),greeting:`${channel.greeting} We are currently closed.`,forwardPhone:channel.forward_phone_e164,gatherAction:gather,recordingCallback:recording });
-      return sendTwiml(reply,twiml);
+      const security = await beginSecurityConfirmation(securityCall(call));
+      if(security?.outcome==='pending')return sendTwiml(reply,buildSecurityConfirmationTwiml(String(call.id),security.attempt));
+      return continueGeneralInbound(reply,channel,call,sid,created.duplicate);
     } catch (error) {
       if ((error as any)?.statusCode === 403) return reply.code(403).send({ error:'Invalid signature',code:'CALLCOMMAND_SIGNATURE_INVALID' });
       if ((error as any)?.code === 'CALLCOMMAND_INGESTION_PAYLOAD_CONFLICT') return reply.code(409).send({ error:'Webhook replay conflicts with the original event',code:'CALLCOMMAND_INGESTION_PAYLOAD_CONFLICT' });

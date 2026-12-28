@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { CustomerWorkspaceError, reuseQualifiedSnapProofCustomer } from './customer-workspace.js';
 import { db } from '../db.js';
 import { createAttachment } from './shared-attachments.js';
+import { securityIdentityForCall,securityIdentityText } from './callcommand-security-confirmation-service.js';
 import {
   faultlineContentHash,
   parseFaultlineChallengeContent,
@@ -630,16 +631,19 @@ async function callAnalysisToDestination(
     fabricError('FABRIC_SIMULATION_SOURCE_REJECTED', 'CallCommand simulations cannot create production follow-up records');
   }
   assertExpectedSourceVersion(context, call.version ?? call.updated_at ?? call.analyzed_at, 'The CallCommand call');
-  const summary = bounded(call.summary, 'Analyzed CallCommand call', 8_000);
-  const customerName = bounded(call.customer_name ?? call.subject_name, 'Inbound caller', 160);
+  const identity = call.direction==='inbound'&&call.provider==='twilio'?await securityIdentityForCall(context.executor,context.tenantId,context.aggregateId):null;
+  const identityText=securityIdentityText(identity);
+  const summary = (identityText?`${identityText}\n\n`:'')+bounded(call.summary, 'Analyzed CallCommand call', 8_000);
+  const matched=identity?.outcome==='code_matched'?identity:null;
+  const customerName = bounded(matched?.name??call.customer_name??call.subject_name, 'Inbound caller', 160);
   const destinationType = String(context.payload.destinationType ?? '') as CallWorkflowDestination;
   if (!allowedDestinations.includes(destinationType)) {
     fabricError('FABRIC_DESTINATION_TYPE_UNSUPPORTED', 'CallCommand destination type does not match the authorized workflow');
   }
   if (destinationType === 'tradeflowkit_lead') {
     const inserted = await context.executor.execute(sql`
-      INSERT INTO tradeflowkit_leads(tenant_id,created_by_user_id,source,status,name,phone,service_type,description,urgency,source_id)
-      VALUES (${context.tenantId},${context.actorUserId},'phone','new',${customerName},${call.phone_masked ?? null},
+      INSERT INTO tradeflowkit_leads(tenant_id,created_by_user_id,source,status,name,phone,email,service_type,description,urgency,source_id)
+      VALUES (${context.tenantId},${context.actorUserId},'phone','new',${customerName},${call.phone_masked ?? null},${matched?.email??null},
         ${bounded(call.intent, 'CallCommand inquiry', 200)},${summary},${call.priority === 'urgent' ? 'urgent' : 'normal'},${`fabric:call:${call.id}`})
       ON CONFLICT (tenant_id,source_id) WHERE source_id IS NOT NULL DO NOTHING
       RETURNING id,deleted_at
@@ -672,8 +676,8 @@ async function callAnalysisToDestination(
   }
   if (destinationType === 'tradeflowkit_job') {
     const insertedCustomer = await context.executor.execute(sql`
-      INSERT INTO tradeflowkit_customers(tenant_id,created_by_user_id,name,phone,notes,source_id)
-      VALUES (${context.tenantId},${context.actorUserId},${customerName},${call.phone_masked ?? null},${'Created from analyzed CallCommand call.'},${`fabric:call:${call.id}`})
+      INSERT INTO tradeflowkit_customers(tenant_id,created_by_user_id,name,phone,email,notes,source_id)
+      VALUES (${context.tenantId},${context.actorUserId},${customerName},${call.phone_masked ?? null},${matched?.email??null},${identityText||'Created from analyzed CallCommand call.'},${`fabric:call:${call.id}`})
       ON CONFLICT (tenant_id,source_id) WHERE source_id IS NOT NULL DO NOTHING
       RETURNING id,deleted_at
     `);
