@@ -42,6 +42,7 @@ test('Phone punch walkthrough reuses only room, trade and worker after exact ass
   });
   await page.setViewportSize({width:390,height:844});await page.goto(origin);
   await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await expect(page.getByRole('region',{name:'Room walkthrough punch assignment'})).toHaveCount(0);
   await page.getByText('Add a punch item',{exact:true}).click();
   await page.getByRole('button',{name:'Electrical',exact:true}).click({timeout:2000});
   await expect(page.getByLabel('Trade',{exact:true})).toHaveValue('Electrical');

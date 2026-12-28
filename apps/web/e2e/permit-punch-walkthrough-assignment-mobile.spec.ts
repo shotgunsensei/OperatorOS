@@ -21,9 +21,12 @@ test('390px manager assigns all room issues with distinct native proof and recov
    return route.abort();
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
- await page.getByText('Assign a complete room walkthrough',{exact:true}).click();
+ await expect(page.getByRole('group',{name:'Issue 1',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Assign a complete room walkthrough',exact:true}).click();
  await page.getByLabel('Walkthrough room or location').fill('East stairwell');
- for(let i=0;i<2;i++){const group=page.getByRole('group',{name:'Issue '+(i+1),exact:true});await group.getByLabel('Issue title').fill(i?'Repair joint':'Replace cover');await group.getByLabel('Trade').fill(i?'Trim':'Electrical');await group.getByLabel('Worker',{exact:true}).selectOption(team[i].id);await group.getByLabel('Before-work evidence').selectOption(evidence[i].id);await group.getByLabel('Work instructions').fill('Complete exact defect.');}
+ for(let i=0;i<2;i++){const group=page.getByRole('group',{name:'Issue '+(i+1),exact:true});await group.getByLabel('Issue title').fill(i?'Repair joint':'Replace cover');await group.getByLabel('Issue '+(i+1)+' trade',{exact:true}).fill(i?'Trim':'Electrical');await group.getByLabel('Issue '+(i+1)+' worker',{exact:true}).selectOption(team[i].id);await group.getByLabel('Issue '+(i+1)+' before-work evidence',{exact:true}).selectOption(evidence[i].id);await group.getByLabel('Work instructions').fill('Complete exact defect.');}
+ await page.getByRole('button',{name:'Assign a complete room walkthrough',exact:true}).click();await expect(page.getByRole('group',{name:'Issue 1',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Assign a complete room walkthrough',exact:true}).click();await expect(page.getByLabel('Issue 1 worker',{exact:true})).toHaveValue('worker-a');
  await page.getByRole('button',{name:'Review room assignments'}).click();await expect(page.getByRole('region',{name:'Reviewed room assignments'}).getByText(/BEFORE-B/)).toBeVisible();
  await page.getByRole('button',{name:'Assign all reviewed room issues'}).click();await expect(page.getByRole('status')).toContainText('2 native punch items assigned');expect(writes).toBe(1);expect(reads).toBe(1);await expect(page.locator('body')).toHaveAttribute('data-refreshed','true');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
