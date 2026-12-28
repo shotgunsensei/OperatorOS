@@ -3371,6 +3371,8 @@ export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
   drawerId:string; stationId:string; issuedAt:string; channel:'walk-up'|'pickup';
   quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
 }
+export type FoodReceiptHistoryQuery={from:string;through:string;item?:string;drawerId?:string};
+export type FoodReceiptHistorySummary=FoodRegisterDrawerReceiptSummary&{closed:boolean;channel:'walk-up'|'pickup'};
 export type FoodStationReceiptLookup={receipt:FoodRegisterReceipt;cashRefund:{status:'none'|'partial'|'full';refundedCents:number;recordedCashAfterRefundsCents:number}|null};
 export type FoodVoidReviewInput={basis:string;outcome:'confirmed_unpaid'|'followup_required';sourceRef:string;internalOnly:true};
 export type FoodVoidReview={id:string;reason:string|null;voidedAt:string;basis:string|null;status:'awaiting_review'|'reviewed'|'mismatched';
@@ -3819,6 +3821,9 @@ export const foodRegisterApi = {
     foodRegisterFetch<import('./food-refund-acknowledgment').RefundAcknowledgment>(tenant,'/stations/'+encodeURIComponent(station)+
       '/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(refund)+
       '/acknowledgment','GET',undefined,signal),
+  stationReceiptHistory:(tenant:string,station:string,query:FoodReceiptHistoryQuery,after?:string)=>
+    foodRegisterFetch<{receipts:FoodReceiptHistorySummary[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/receipt-history?'+
+      new URLSearchParams({...query,...(after?{after}:{})}).toString()),
   stationReceipt:(tenant:string,station:string,kind:'receiptId'|'orderId',reference:string)=>
     foodRegisterFetch<FoodStationReceiptLookup>(tenant,'/stations/'+encodeURIComponent(station)+'/receipt-lookup?'+kind+'='+encodeURIComponent(reference)+'&cashRefund=1'),
   closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>
