@@ -1,5 +1,6 @@
 'use client';
 import ChurchFreeEventReadiness from './ChurchFreeEventReadiness';
+import ChurchEventCapacityReduction from './ChurchEventCapacityReduction';
 
 import Link from 'next/link';
 import ChurchFreeEventAttendance from './ChurchFreeEventAttendance';
@@ -101,6 +102,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
         <button type="submit" disabled={disabled||queueWorking||capacityReview.version!==row.version}>Confirm registration limit increase</button>
         <button type="button" disabled={queueWorking} onClick={()=>setCapacityReview(null)}>Keep current limit</button>
       </form>}
+      {row.status!=='draft'&&<ChurchEventCapacityReduction key={'reduce:'+tenantId+':'+row.id} tenantId={tenantId} event={row} disabled={disabled||queueWorking} reload={reload}/>}
       {(row.status==='draft'||row.status==='open')&&row.tenantId===tenantId&&!reviewing&&
         <button type="button" disabled={disabled||queueWorking} onClick={()=>{
           if(getActiveTenantId()!==tenantId||!Number.isSafeInteger(row.version)||row.version<1||
