@@ -94,6 +94,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
       }
       if (recordId && !next.calls.some(call => call.id === recordId)) {
         const record = await moduleShellApi.outcall.callRecord(recordId) as { call: Row };
+        if(getActiveTenantId()!==requestedTenant||pendingOwnerKey.current!==ownerKey||record.call?.id!==recordId)throw Error('Exact call ownership changed. Reopen the workspace.');
         setOlderCalls([record.call]);
       }
       if(ownerKey){
@@ -220,8 +221,10 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
   async function loadOlderCalls() {
     if (loadingOlder || !calls.length) return;
     setLoadingOlder(true);
+    const tenant=getActiveTenantId(),owner=pendingOwnerKey.current;
     try {
       const page = await moduleShellApi.outcall.callsPage(String(calls.at(-1)!.id)) as { calls: Row[]; hasMore: boolean };
+      if(getActiveTenantId()!==tenant||pendingOwnerKey.current!==owner)return;
       setOlderCalls(previous => [...previous, ...page.calls.filter(row => !previous.some(current => current.id === row.id))]);
       setOlderHasMore(page.hasMore);
     } catch (e) { setError(errorMessage(e)); }
@@ -497,7 +500,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
             }, 'Durable call request scheduled.')}>
             {runAt ? <CalendarClock size={16} /> : <PhoneCall size={16} />} {scheduleUnresolved ? 'Retry same call request' : runAt ? 'Schedule call' : 'Call me now'}
           </button></>}
-          {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it.</small></article>}
+          {selectedCall && <article data-testid="outcall-call-record" style={{ ...cardStyle, marginTop: 12 }}><strong>{selectedCall.destinationMasked}</strong><p style={{ color: semantic.textMuted }}>{callStatus(selectedCall)} · scheduled {new Date(selectedCall.scheduledAt).toLocaleString()}</p><small>Delivery status: {callStatus(selectedCall)}. A call appears as completed only after the calling service confirms it. Test-adapter records are labeled separately.</small></article>}
           <ActionList rows={calls} empty="No call requests yet." render={row => `${row.destinationMasked} · ${callStatus(row)} · ${new Date(row.scheduledAt).toLocaleString()}`}
             secondaryActionLabel="Open call record" onSecondaryAction={row => router.push(hrefFor(`/calls/${row.id}`))}
             actionLabel="Cancel call" actionWhen={row => row.status === 'scheduled' && row.id !== uncheckedCancellation}
@@ -538,7 +541,7 @@ export default function OutCallWorkspace({ view, recordId, hrefFor = path => pat
 function callStatus(call: Row): string {
   return call.failureCode === 'OUTCALL_PROVIDER_OUTCOME_UNKNOWN'
     ? 'Outcome unconfirmed — do not place a replacement call; contact support'
-    : String(call.providerStatus || call.status).replaceAll('_', ' ');
+    : call.provider==='test'&&call.status==='completed'?'Test completed (no real phone call)':String(call.providerStatus || call.status).replaceAll('_', ' ');
 }
 
 function Status({ ok, text }: { ok: boolean; text: string }) {
