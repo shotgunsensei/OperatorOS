@@ -7,7 +7,7 @@ const panel:CSSProperties={...cardStyle,padding:space.sm,display:'grid',gap:spac
 const field:CSSProperties={minHeight:44,boxSizing:'border-box',width:'100%',minWidth:0};
 const money=(n:number)=>(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'}),reference=/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/;
 function amount(s:string){if(!/^\d{1,8}(?:\.\d{1,2})?$/.test(s))return null;const [a,b='']=s.split('.'),n=Number(a)*100+Number(b.padEnd(2,'0'));return n<=2_399_999_976?n:null;}
-function evidence(draft:IndustryRecord,records:IndustryRecord[]){
+export function payoutApprovalEvidence(draft:IndustryRecord,records:IndustryRecord[]){
  const requests=records.filter(r=>r.kind==='payout_approval_request'&&r.tenantId===draft.tenantId&&r.data.worksheetId===draft.id);
  if(!requests.length)return {state:'none' as const};if(requests.length!==1)return {state:'conflict' as const};
  const request=requests[0];if(request.status!=='recorded'||request.version!==1||request.data.fingerprint!==draft.data.fingerprint||request.data.expectedCents!==draft.data.totalCents||request.data.statementId!==draft.data.statementId||request.data.consignorId!==draft.data.consignorId||typeof request.data.minimumCents!=='number'||request.data.eligible!==(Number(request.data.expectedCents)>=request.data.minimumCents))return {state:'conflict' as const};
@@ -16,10 +16,10 @@ function evidence(draft:IndustryRecord,records:IndustryRecord[]){
  const d=decisions[0];if(d.data.requestId!==request.id||d.status!=='recorded'||d.version!==1||d.data.worksheetId!==draft.id||d.data.expectedCents!==request.data.expectedCents||d.data.minimumCents!==request.data.minimumCents||d.data.fingerprint!==request.data.fingerprint||typeof d.data.requestedBy!=='string'||typeof d.data.reviewedBy!=='string'||d.data.requestedBy===d.data.reviewedBy)return {state:'conflict' as const};
  return d.data.decision==='approved'&&request.data.eligible===true?{state:'approved' as const,request,decision:d}:{state:'deferred' as const,request,decision:d};
 }
-export function payoutApprovalAllowsRecording(draft:IndustryRecord,ops:ReturnType<typeof useIndustryRecords>){const state=evidence(draft,ops.records);return ops.consignmentPayoutApproval?state.state==='approved':state.state==='none';}
+export function payoutApprovalAllowsRecording(draft:IndustryRecord,ops:ReturnType<typeof useIndustryRecords>){const state=payoutApprovalEvidence(draft,ops.records);return ops.consignmentPayoutApproval?state.state==='approved':state.state==='none';}
 export default function ConsignmentPayoutApproval({draft,ops,canEdit}:{draft:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean}){
  const [minimum,setMinimum]=useState(''),[policy,setPolicy]=useState(''),[ref,setRef]=useState(''),[reason,setReason]=useState(''),[verified,setVerified]=useState(false),[decision,setDecision]=useState(''),[error,setError]=useState('');
- const state=evidence(draft,ops.records),enabled=canEdit&&ops.canManage&&ops.consignmentPayoutApproval&&getActiveTenantId()===draft.tenantId,minimumCents=amount(minimum),expectedCents=Number(draft.data.totalCents),refValue=ref.trim().toUpperCase(),policyRef=policy.trim().toUpperCase();
+ const state=payoutApprovalEvidence(draft,ops.records),enabled=canEdit&&ops.canManage&&ops.consignmentPayoutApproval&&getActiveTenantId()===draft.tenantId,minimumCents=amount(minimum),expectedCents=Number(draft.data.totalCents),refValue=ref.trim().toUpperCase(),policyRef=policy.trim().toUpperCase();
  const change=()=>{setVerified(false);setError('');};
  async function submit(){
   if(!enabled||!verified)return;try{
