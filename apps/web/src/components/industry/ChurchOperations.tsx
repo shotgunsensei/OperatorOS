@@ -67,7 +67,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [serviceId, setServiceId] = useState('');
   const [roleWorklist,setRoleWorklist]=useState<{tenantId:string;serviceId:string;mode:CoverageWorklist}>({tenantId:'',serviceId:'',mode:'all'});
   const [blockerJump,setBlockerJump]=useState<ChurchBlockerTarget|null>(null);
-  const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true}|null>(null);
+  const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true;candidate?:{id:string;version:number}}|null>(null);
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   // A required fresh read temporarily removes every private role desk. Keep
@@ -182,6 +182,15 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   };
   const conflictedSlots=assessment?.review??[];
   const roleMode=roleWorklist.tenantId===tenantId&&roleWorklist.serviceId===selected?.id?roleWorklist.mode:'all';
+  const nextOpenRole=slots.find(slot=>slot.status==='open'&&!slot.data.volunteerId);
+  function startRoleReview(role:IndustryRecord,candidate?:IndustryRecord){
+    if(!canWrite||!canManage||disabled||error||getActiveTenantId()!==tenantId||!selected||selected.tenantId!==tenantId||
+      selected.status!=='planned'||typeof selected.data.recurringCampusId!=='string'||role.tenantId!==tenantId||role.data.serviceId!==selected.id||
+      role.status!=='open'||role.data.volunteerId||candidate&&(candidate.tenantId!==tenantId||candidate.status!=='active'))return;
+    setRoleWorklist({tenantId,serviceId:selected.id,mode:'attention'});
+    setReplacementJump({tenantId,roleId:role.id,roleVersion:role.version,serviceVersion:selected.version,requestId:crypto.randomUUID(),
+      reviewedVacancy:true,...(candidate?{candidate:{id:candidate.id,version:candidate.version}}:{})});
+  }
   const roleAttention=slots.filter(slot=>coverageWorklistMatches(slot.status,!!assessment?.reasons.has(slot.id),'attention')).length;
   const activeRun = selected ? getChurchRunOfShow(selected, records) : undefined;
   const cues = activeRun?.cues ?? [];
@@ -579,6 +588,10 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 disabled={disabled||!!error} onClick={()=>setRoleWorklist({tenantId,serviceId:selected.id,mode})}>{label}</button>)}
           </div>}
           {roleMode==='attention'&&!roleAttention&&<p>No loaded roles need attention in this view.</p>}
+          {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&nextOpenRole&&
+            <div style={{...line,marginBlock:space.sm}}><button type="button" style={buttonStyles.primary} disabled={disabled||!!error}
+              onClick={()=>startRoleReview(nextOpenRole)}>Staff next open role: {nextOpenRole.title}</button>
+              <small>Opens the existing exact candidate check for the next unfilled role. No assignment is made automatically.</small></div>}
           {slots.map(slot => {
             const conflict=conflictFor(slot.data.volunteerId);
             const roleReasons=assessment?.reasons.get(slot.id)??[];
@@ -617,7 +630,9 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                   replacementJump.roleVersion===slot.version&&replacementJump.serviceVersion===selected.version&&
                   (replacementJump.reviewedVacancy?slot.tenantId===tenantId&&!slot.data.volunteerId:
                     selectedDeclines.some(role=>role.id===slot.id))?replacementJump.requestId:undefined}
-                onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});reload();}}/>}
+                prefillCandidate={replacementJump?.tenantId===tenantId&&replacementJump.roleId===slot.id&&
+                  replacementJump.roleVersion===slot.version&&replacementJump.serviceVersion===selected.version?replacementJump.candidate:undefined}
+                onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});setReplacementJump(null);reload();}}/>}
             {canWrite&&canManage&&shortlistReceipt?.slot===slot.id&&<p role="status">Assignment saved, awaiting volunteer confirmation. Receipt {shortlistReceipt.receiptId}.</p>}
             {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
               (slot.status==='confirmed'||slot.status==='assigned')&&!!slot.data.volunteerId&&
@@ -640,6 +655,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                   const person = chosenVolunteer(assignments[slot.id],slot.data.qualificationCode);
                   if (person) void handle(() => update(slot, { status: 'assigned', data: { ...slot.data, assignment: person.title, volunteerId: person.id } }), reload);
                 }}>Assign role</button>
+                {canManage&&typeof selected.data.recurringCampusId==='string'&&<button type="button" style={buttonStyles.primary}
+                  disabled={disabled||!!error||!chosenVolunteer(assignments[slot.id],slot.data.qualificationCode)} onClick={()=>{
+                    const person=chosenVolunteer(assignments[slot.id],slot.data.qualificationCode);
+                    if(person)startRoleReview(slot,person);
+                  }}>Review selected adult before assigning</button>}
               </> : <>
                 {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error || !!conflict || !!rosterReview(slot,records,tenantId) || needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
                 <form style={form} onSubmit={e => {
