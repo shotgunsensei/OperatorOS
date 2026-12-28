@@ -47,6 +47,68 @@ function parsePreview(raw:unknown,confirm:boolean){if(!exact(raw,confirm?['text'
  if(confirm&&(raw.confirmed!==true||typeof raw.previewDigest!=='string'||!/^[a-f0-9]{64}$/.test(raw.previewDigest)))return null;return {text:raw.text,sourceVersion:raw.sourceVersion,previewDigest:confirm?String(raw.previewDigest):'',...(raw.includeIdentity===true?{includeIdentity:true}:{})};}
 function historic(row:Row|undefined,actor:string,id:string){if(!row||row.status!=='recorded'||row.createdByUserId!==actor||row.data.callId!==id||!uuid(row.data.deliveryId)||!external(row.data.destination)||typeof row.data.previewDigest!=='string'||!['queued','suppressed'].includes(String(row.data.outcome)))return null;return {receiptId:row.id,callId:id,deliveryId:row.data.deliveryId,destination:row.data.destination,outcome:row.data.outcome,previewDigest:row.data.previewDigest};}
 export function registerCallCommandTicketRoutingRoutes(app:FastifyInstance){const read=[requireTenantModuleAccess(slug)],admin=[...read,requireTenantModuleWriteAccess,requireTenantAdmin];
+
+ // Account-level live readiness is not evidence for the exact business number.
+ // Read only persisted native call/trace and current route configuration, with no
+ // provider probe, caller identifiers, transcript, destination address or secret.
+ app.get(root+'/lines/:id/evidence',{preHandler:admin},async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store');
+  const {tenant,actor,params}=authority(req);if(!uuid(params.id))return reply.code(404).send({error:'General phone line not available.'});
+  const r=await db.execute(sql`SELECT ch.id,ch.version,ch.profile_id,ch.active_flow_id,
+    p.version AS profile_version,p.status AS profile_status,p.deleted_at AS profile_deleted_at,p.product_mode AS profile_mode,
+    f.active_version AS flow_version,f.status AS flow_status,f.deleted_at AS flow_deleted_at,f.product_mode AS flow_mode
+    FROM callcommand_channels ch
+    LEFT JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
+    LEFT JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id
+    WHERE ch.tenant_id=${tenant} AND ch.id=${params.id} AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp' LIMIT 1`);
+  const line=r.rows[0];if(!line)return reply.code(404).send({error:'General phone line not available.'});
+  const profileId=uuid(line.profile_id)?String(line.profile_id):null,flowId=uuid(line.active_flow_id)?String(line.active_flow_id):null;
+  const profileReady=!!profileId&&line.profile_status==='active'&&line.profile_mode==='general'&&!line.profile_deleted_at;
+  const flowVersion=version(line.flow_version)?Number(line.flow_version):null;
+  const flowReady=!!flowId&&!!flowVersion&&line.flow_status==='active'&&line.flow_mode==='general'&&!line.flow_deleted_at&&await flow(db,tenant,flowId,flowVersion);
+  const route=flowReady&&flowId&&flowVersion?await config(db,tenant,flowId,flowVersion):undefined,choice=configView(route);
+  const destination=destinations.includes(choice.destination as Destination)?choice.destination:null;
+  let destinationState=flowReady?'manual':'no-published-flow';
+  if(flowReady&&destination==='email')destinationState=validEmail(choice.email)?'review-required':'configuration-incomplete';
+  else if(flowReady&&destination==='webhook')destinationState=(await endpointOptions(db,tenant)).some(e=>e.id===choice.endpointId&&e.version===choice.endpointVersion)?'review-required':'configuration-incomplete';
+  else if(flowReady&&destination&&destination!=='none'){const access=await resolveTenantModuleAccess(actor,tenant,destination);
+    destinationState=access.hasAccess&&['user','manager'].includes(String(access.accessLevel))?'review-required':'native-write-access-unavailable';}
+  else if(flowReady&&!destination)destinationState='configuration-incomplete';
+  const callResult=await db.execute(sql`SELECT c.id,c.profile_id,c.flow_id,c.flow_version,c.status,c.created_at,c.completed_at,c.ended_at,
+    c.realtime_status,c.realtime_connected_at,c.realtime_error_code,c.terminal_reconciled_at,c.provider_outcome,
+    EXISTS(SELECT 1 FROM callcommand_flow_traces t WHERE t.tenant_id=c.tenant_id AND t.call_id=c.id AND t.flow_id=c.flow_id AND t.flow_version=c.flow_version) AS flow_trace
+    FROM callcommand_calls c WHERE c.tenant_id=${tenant} AND c.channel_id=${params.id} AND c.provider='twilio' AND c.direction='inbound'
+    AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM callcommand_msp_call_contexts ctx WHERE ctx.tenant_id=c.tenant_id AND ctx.call_id=c.id)
+    ORDER BY c.created_at DESC,c.id DESC LIMIT 1`);
+  const c=callResult.rows[0];
+  const safe=(v:unknown,allowed:string[])=>typeof v==='string'&&allowed.includes(v)?v:null;
+  const ts=(v:unknown)=>{if(!v)return null;const t=new Date(String(v));return Number.isFinite(t.getTime())?t.toISOString():null;};
+  const knownErrors=['CALLCOMMAND_REALTIME_ACCEPT_DECLINED','CALLCOMMAND_REALTIME_ACCEPT_FAILED','CALLCOMMAND_REALTIME_ACCEPT_OUTCOME_UNKNOWN','CALLCOMMAND_REALTIME_CONFIGURATION_INACTIVE',
+    'CALLCOMMAND_REALTIME_POLICY_UNSATISFIED','CALLCOMMAND_REALTIME_CAPACITY_UNAVAILABLE','CALLCOMMAND_REALTIME_CUSTODIAN_MISSING','CALLCOMMAND_REALTIME_NOT_CONFIGURED',
+    'CALLCOMMAND_REALTIME_RECORDING_UNAVAILABLE','CALLCOMMAND_REALTIME_SETUP_FAILED','CALLCOMMAND_REALTIME_OWNER_EXPIRED','CALLCOMMAND_REALTIME_TIMEOUT',
+    'CALLCOMMAND_REALTIME_PROVIDER_ERROR','CALLCOMMAND_REALTIME_SOCKET_CLOSED','CALLCOMMAND_REALTIME_RECOVERY_EXHAUSTED','CALLCOMMAND_REALTIME_RECOVERY_OPEN_FAILED',
+    'CALLCOMMAND_REALTIME_PROCESS_STOPPED','CALLCOMMAND_REALTIME_CALLBACK_FAILED','CALLCOMMAND_REALTIME_CALL_CONFLICT','CALLCOMMAND_REALTIME_WEBHOOK_CONFLICT',
+    'CALLCOMMAND_COMMERCIAL_LINE_NOT_READY','CALLCOMMAND_SIP_FAILED','CALLCOMMAND_SIP_BUSY','CALLCOMMAND_SIP_NO_ANSWER','CALLCOMMAND_SIP_CANCELED','CALLCOMMAND_SIP_AI_UNCONFIRMED'];
+  // Recheck the original line and current flow revision before presenting the evidence.
+  const current=await db.execute(sql`SELECT ch.version,ch.profile_id,ch.active_flow_id,p.version AS profile_version,p.status AS profile_status,f.active_version,f.status AS flow_status FROM callcommand_channels ch
+    LEFT JOIN callcommand_profiles p ON p.tenant_id=ch.tenant_id AND p.id=ch.profile_id
+    LEFT JOIN callcommand_flows f ON f.tenant_id=ch.tenant_id AND f.id=ch.active_flow_id
+    WHERE ch.tenant_id=${tenant} AND ch.id=${params.id} AND ch.deleted_at IS NULL AND ch.product_mode='general' AND ch.routing_mode<>'msp' LIMIT 1`);
+  const latest=current.rows[0];if(!latest||latest.version!==line.version||latest.profile_id!==line.profile_id||latest.active_flow_id!==line.active_flow_id||latest.active_version!==line.flow_version||latest.profile_version!==line.profile_version||latest.profile_status!==line.profile_status||latest.flow_status!==line.flow_status)
+    return reply.code(409).send({error:'The saved phone line assignment changed; reload and check again.'});
+  const latestRoute=flowReady&&flowId&&flowVersion?await config(db,tenant,flowId,flowVersion):undefined;
+  if(latestRoute?.id!==route?.id||latestRoute?.version!==route?.version)return reply.code(409).send({error:'The preferred destination changed; reload and check again.'});
+  return {lineId:params.id,lineVersion:Number(line.version),profileId,profileReady,profileVersion:version(line.profile_version)?line.profile_version:null,
+    flowId,flowVersion,flowReady,ticketDestination:flowReady?destination:null,ticketRouteRevision:flowReady?choice.revision:null,ticketDestinationState:destinationState,
+    checkedAt:new Date().toISOString(),lastInbound:c&&uuid(c.id)?{callId:String(c.id),createdAt:ts(c.created_at),completedAt:ts(c.completed_at),endedAt:ts(c.ended_at),
+      status:safe(c.status,['ringing','in_progress','answered','connected','completed','failed','canceled','blocked','pending','queued']),
+      realtimeStatus:safe(c.realtime_status,['pending','connecting','connected','completed','failed','disabled']),realtimeConnectedAt:ts(c.realtime_connected_at),
+      realtimeErrorCode:safe(c.realtime_error_code,knownErrors),terminalReconciledAt:ts(c.terminal_reconciled_at),
+      providerOutcome:safe(c.provider_outcome,['completed','failed','busy','no_answer','canceled','refused','voicemail','transferred']),
+      profileMatch:profileReady&&uuid(c.profile_id)?c.profile_id===profileId?'matches-id':'different-id':'unconfirmed',
+      workflowTrace:flowReady&&c.flow_trace===true&&uuid(c.flow_id)&&version(c.flow_version)?c.flow_id===flowId&&c.flow_version===flowVersion?'matches-revision':'different-revision':'unconfirmed'
+    }:null};
+ });
  app.get(root+'/flows/:id/:version',{preHandler:admin},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,params}=authority(req),v=Number(params.version);if(!uuid(params.id)||!version(v)||!await flow(db,tenant,params.id,v))return reply.code(404).send({error:'Published general workflow revision not available.'});
   return {flowId:params.id,flowVersion:v,configuration:configView(await config(db,tenant,params.id,v)),endpoints:(await endpointOptions(db,tenant)).map(({id,label,host,version})=>({id,label,host,version})),eventType};});
  app.put(root+'/flows/:id/:version',{preHandler:admin,bodyLimit:2000},async(req,reply)=>{reply.header('Cache-Control','private, no-store');const {tenant,actor,params}=authority(req),v=Number(params.version),raw=req.body;
