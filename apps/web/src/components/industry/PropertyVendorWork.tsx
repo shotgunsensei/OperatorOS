@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {selectVendorWorkQueue,vendorWorkQueues,type VendorWorkQueue} from './property-vendor-work-queue';
+import PropertyVendorDirectory from './PropertyVendorDirectory';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -270,6 +271,11 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
       {[...pendingAcceptance.values()].map(row=><button key={row.id} type="button" style={buttonStyles.secondary}
         disabled={busy} onClick={()=>void run(signal=>readAcceptance(row,signal))}>Check saved acceptance for {row.id}</button>)}
     </section>}
+    {mode==='manager'&&directory&&<PropertyVendorDirectory tenantId={tenantId} vendors={directory.vendors} onChoose={id=>{
+      if(busy||retry)return;
+      const selector=form.current?.elements.namedItem('vendor');
+      if(selector instanceof HTMLSelectElement){selector.value=id;selector.focus();}
+    }}/>}
     {mode==='manager'&&directory&&<form ref={form} style={card} onSubmit={dispatch}>
       <label style={field}>Property unit<select name="unit" required defaultValue="" disabled={busy||retry}>
         <option value="" disabled>Select a unit</option>
