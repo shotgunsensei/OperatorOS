@@ -7,8 +7,8 @@ import {authenticate} from '../lib/auth.js';
 import {resolveTenantContext,type TenantContext} from '../lib/tenant-auth.js';
 import {petContract} from '../lib/industry/pet.js';
 import {enforcePetStaffRequestIntake} from '../lib/industry/pet-staff-request-intake.js';
-import {slug,granted,requested,verified,staffKind,id,query,manageCommand,ownerCommand,day,grantLife,Refusal,missing,conflict,scope,
- now,exactRecipient,verifyCurrentManager,readSource,samePair,exactGrant,matchingActive,currentGrant,requestDigest,getRequest,getVerification,requestView,
+import {slug,granted,requested,verified,withdrawn,staffKind,id,query,manageCommand,ownerCommand,withdrawCommand,day,grantLife,Refusal,missing,conflict,scope,
+ now,exactRecipient,verifyCurrentManager,readSource,samePair,exactGrant,matchingActive,currentGrant,requestDigest,getRequest,getWithdrawal,getVerification,requestView,
  type Tx,type Item,type Grant,type Recipient,type Preview} from '../lib/industry/pet-owner-timing-proof.js';
 import {timingResultEnabled,reviewTimingResult,releaseTimingResult,releaseTimingCommand,readTimingResults} from '../lib/industry/pet-owner-timing-outcome.js';
 
@@ -113,6 +113,7 @@ export function registerPetOwnerTiming(app:FastifyInstance,path:string,managerGu
           const {g}=await currentGrant(tx,actor.tenantId,row);
           const req=await getRequest(tx,actor.tenantId,row,g);
           if(!req||req.row.id!==input.requestId||req.data.requestDigest!==input.requestDigest)throw conflict();
+          if(await getWithdrawal(tx,actor.tenantId,row.id,req,g))throw conflict();
           const prior=await getVerification(tx,actor.tenantId,row.id,req,g);
           if(prior)return {grantId:row.id,requestId:req.row.id,requestDigest:req.data.requestDigest,state:'verified_for_staff',...prior};
           const data=petContract.staff_request_intake.parse({householdId:g.householdId,petId:g.petId,visitId:g.visitId,visitVersion:g.visitVersion,
@@ -173,6 +174,37 @@ export function registerPetOwnerTiming(app:FastifyInstance,path:string,managerGu
       });
     }catch(error){return failure(reply,request,error);}
   });
+  app.post(path+'/withdraw',viewer,async(request,reply)=>{
+    try{
+      const actor=await viewerActor(request),input=withdrawCommand.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);const who=await exactRecipient(tx,actor.tenantId,actor.userId);
+        const [row]=await tx.select().from(items).where(and(scope(actor.tenantId,granted),eq(items.id,input.grantId),eq(items.status,'active'),
+          sql`${items.data}->>'recipientId'=${actor.userId}`)).limit(1);
+        if(!row)throw missing();
+        const {g}=await currentGrant(tx,actor.tenantId,row,who);
+        const req=await getRequest(tx,actor.tenantId,row,g);
+        if(!req||req.row.id!==input.requestId||req.data.requestDigest!==input.requestDigest)throw conflict();
+        const prior=await getWithdrawal(tx,actor.tenantId,row.id,req,g);
+        // The same lock serializes manager verification and owner withdrawal.
+        // Once verified into staff intake, no household cancellation is implied.
+        if(await getVerification(tx,actor.tenantId,row.id,req,g))throw conflict();
+        if(!prior){
+          const recordedAt=new Date(await now(tx)).toISOString();
+          if(recordedAt>=g.expiresAt)throw missing();
+          const [closed]=await tx.update(items).set({status:'withdrawn',version:2,updatedAt:new Date(recordedAt)})
+            .where(and(scope(actor.tenantId,requested),eq(items.id,req.row.id),eq(items.status,'pending'),eq(items.version,1)))
+            .returning({id:items.id});
+          if(!closed)throw conflict();
+          const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:withdrawn,
+            title:'Private household timing request withdrawal',status:'recorded',createdByUserId:actor.userId,
+            data:{grantId:row.id,requestId:req.row.id,requestDigest:req.data.requestDigest,recordedAt}}).returning({id:items.id});
+          await audit(tx,actor.tenantId,actor.userId,'pet_owner_timing_withdrawn',withdrawn,receipt.id);
+        }
+        return {grantId:row.id,request:await requestView(tx,actor.tenantId,row,g)};
+      });
+    }catch(error){return failure(reply,request,error);}
+  });
   app.post(path,viewer,async(request,reply)=>{
     try{
       const actor=await viewerActor(request),input=ownerCommand.parse(request.body);
@@ -186,7 +218,7 @@ export function registerPetOwnerTiming(app:FastifyInstance,path:string,managerGu
           throw new Refusal(400,'Choose a preferred date within 14 days of the original visit.');
         const expected=requestDigest(row.id,g,input.preferredDate,input.preferredWindow),prior=await getRequest(tx,actor.tenantId,row,g);
         if(prior){
-          if(prior.data.requestDigest!==expected)throw conflict();
+          if(prior.row.status!=='pending'||prior.data.requestDigest!==expected||await getWithdrawal(tx,actor.tenantId,row.id,prior,g))throw conflict();
           return {grantId:row.id,request:await requestView(tx,actor.tenantId,row,g)};
         }
         const recordedAt=new Date(await now(tx)).toISOString();if(recordedAt>=g.expiresAt)throw missing();
