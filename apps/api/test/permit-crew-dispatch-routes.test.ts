@@ -417,6 +417,29 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
     const blockedA=expectStatus(await call(staff,'PATCH',a+'/'+workA.id,{action:'report_blocker',expectedVersion:ackA.version,expectedMilestoneVersion:dailyA.version,reasonCode:'materials_required',reason:'Confirmed materials missing'}),200).appointment;
     const afterBlock=expectStatus(await call(staff,'GET','/my-crew-work'),200).assignments.find((r:{id:string})=>r.id===workA.id);assert.equal(afterBlock.version,blockedA.version);assert.equal(afterBlock.fieldBlockReason,'Confirmed materials missing');assert.equal(afterBlock.status,'field_blocked');assert.equal(afterBlock.canAcknowledge,false);
 
+    const futureDay=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+    const batchMilestone=(projectId:string,title:string)=>add('crew_milestone',title,{projectId,crew:'Synthetic crew',workArea:'Sample site',start:futureDay,due:futureDay,blocker:'',completed:'',completionNote:'',proofRef:''});
+    const batchA=expectStatus(await batchMilestone(jobA.id,'Batch visit A'),201),batchB=expectStatus(await batchMilestone(jobB.id,'Batch visit B'),201);
+    const batchPath='/crew-batch-dispatch';
+    const candidates=expectStatus(await call(owner,'GET',batchPath),200);assert.ok(candidates.milestones.some((r:any)=>r.milestoneId===batchA.id));assert.ok(candidates.team.some((r:any)=>r.id===staff.id));
+    expectStatus(await call(staff,'GET',batchPath),404);
+    const batch={batchId:randomUUID(),items:[{projectId:jobA.id,expectedMilestoneVersion:batchA.version,appointment:personal(batchA.id,staff.id,futureDay+'T09:00:00.000Z',futureDay+'T10:00:00.000Z')},
+     {projectId:jobB.id,expectedMilestoneVersion:batchB.version,appointment:personal(batchB.id,staff.id,futureDay+'T10:00:00.000Z',futureDay+'T11:00:00.000Z')}]};
+    expectStatus(await call(owner,'POST',batchPath+'/review',{...batch,items:[batch.items[0],{...batch.items[1],appointment:{...batch.items[1].appointment,startsAt:futureDay+'T09:30:00.000Z'}}]}),409);
+    expectStatus(await call(staff,'POST',batchPath+'/review',batch),404);
+    const beforeBatch=expectStatus(await call(owner,'POST',batchPath+'/review',batch),200);
+    expectStatus(await call(owner,'POST',batchPath+'/apply',{body:batch,reviewSha256:'0'.repeat(64)}),409);
+    const blocker=expectStatus(await batchMilestone(jobB.id,'Independent conflicting visit'),201);
+    const clash=expectStatus(await call(owner,'POST',b,personal(blocker.id,staff.id,futureDay+'T10:30:00.000Z',futureDay+'T11:30:00.000Z')),201).appointment;
+    expectStatus(await call(owner,'POST',batchPath+'/apply',{body:batch,reviewSha256:beforeBatch.reviewSha256}),409);
+    assert.ok(!expectStatus(await call(owner,'GET',a),200).appointments.some((r:any)=>r.data.milestoneId===batchA.id));
+    expectStatus(await call(owner,'PATCH',b+'/'+clash.id,{action:'cancel',expectedVersion:clash.version,reason:'Synthetic conflicting visit cancelled'}),200);
+    const afterBatch=expectStatus(await call(owner,'POST',batchPath+'/review',batch),200);
+    const savedBatch=expectStatus(await call(owner,'POST',batchPath+'/apply',{body:batch,reviewSha256:afterBatch.reviewSha256}),201);
+    const replayBatch=expectStatus(await call(owner,'POST',batchPath+'/apply',{body:batch,reviewSha256:afterBatch.reviewSha256}),200);
+    assert.deepEqual(replayBatch.receipt,savedBatch.receipt);assert.equal(savedBatch.receipt.appointments.length,2);
+    const workerBatch=expectStatus(await call(staff,'GET','/my-crew-work'),200).assignments;
+    assert.ok(savedBatch.receipt.appointments.every((r:any)=>workerBatch.some((w:any)=>w.id===r.id&&w.status==='scheduled'&&w.canAcknowledge)));
   }finally{
     await app.close();
     for(const membership of memberships){

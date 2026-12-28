@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {applyCrewScheduleMove,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {applyCrewScheduleMove,listBatchDispatchCandidates,reviewBatchDispatch,applyBatchDispatch,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,listCrewCompletionReviewWork,recordBatchCrewReviews,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -77,6 +77,24 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     try{const result=await recordBatchCrewReviews({tenantId:tenantContext.tenantId,actorId:user.id},parsed.data.items);
       return reply.code(result.replayed?200:201).send(result);
     }catch(e){return failure(reply,e);}
+  });
+  const batchDispatch=z.object({batchId:uuid,items:z.array(project.extend({expectedMilestoneVersion:version,appointment}).strict()).min(2).max(10)}).strict();
+  const batchScope=(r:FastifyRequest)=>r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+  const batchBase='/v1/modules/'+slug+'/crew-batch-dispatch';
+  app.get(batchBase,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+   const {tenantContext,user}=batchScope(r);if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Batch dispatch unavailable.'});
+   if(!query.safeParse(r.query).success)return invalid(reply);
+   try{return await listBatchDispatchCandidates(tenantContext.tenantId,user.id);}catch(e){return failure(reply,e);}
+  });
+  app.post(batchBase+'/review',{onRequest:noStore,preHandler:read,bodyLimit:32768},async(r,reply)=>{
+   const {tenantContext,user}=batchScope(r);if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Batch dispatch unavailable.'});
+   const p=batchDispatch.safeParse(r.body);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{return await reviewBatchDispatch(tenantContext.tenantId,user.id,p.data);}catch(e){return failure(reply,e);}
+  });
+  app.post(batchBase+'/apply',{onRequest:noStore,preHandler:write,bodyLimit:32768},async(r,reply)=>{
+   const {tenantContext,user}=batchScope(r);if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Batch dispatch unavailable.'});
+   const p=z.object({body:batchDispatch,reviewSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(r.body);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+   try{const result=await applyBatchDispatch(tenantContext.tenantId,user.id,p.data.body,p.data.reviewSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
   });
   app.get('/v1/modules/'+slug+'/my-crew-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const {tenantContext,user}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
