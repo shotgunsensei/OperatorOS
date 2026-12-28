@@ -21,7 +21,7 @@ function exactApproval(saved:FoodRegisterDiscountAudit,attempt:Attempt){
   if(!original||!discounted||saved.id!==attempt.id||saved.orderId!==attempt.orderId||
     saved.expectedVersion!==command.expectedVersion||saved.version!==command.expectedVersion+1||
     saved.reason!==command.reason||saved.amountCents!==amountCents||discounted.discountCents!==amountCents||
-    discounted.compLineIndex!==compIndex||original.totalCents!==attempt.originalTotalCents||
+    discounted.compLineIndex!==compIndex||discounted.discountRequestId!==('requestId' in command?command.requestId:undefined)||original.totalCents!==attempt.originalTotalCents||
     original.taxCents!==attempt.originalTaxCents||original.tipCents!==discounted.tipCents||
     !Number.isSafeInteger(discounted.taxCents)||discounted.taxCents<0||discounted.taxCents>original.taxCents||
     original.totalCents!==subtotalCents+original.taxCents+original.tipCents||
@@ -44,6 +44,8 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
   const lock=useRef(false);
   const chosen=page?.tickets.find(ticket=>ticket.orderId===orderId);
   const disabled=busy||!!pending;
+  const requested=chosen?.discountRequest;
+  const [declineReason,setDeclineReason]=useState('');
 
   async function run(work:()=>Promise<void>){
     if(lock.current)return;
@@ -65,13 +67,14 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
     const reason=String(form.get('reason')??'').trim();
     const compRef=String(form.get('compLine')??'');
     const compLine=/^\d{1,2}$/.test(compRef)?chosen?.compLines?.find(line=>line.index===Number(compRef)):undefined;
-    if(!pending&&(!chosen||!reason||(approvalType==='comp'?!compLine:amountCents<=0||amountCents>chosen.limitCents))){
+    if(!pending&&!requested&&(!chosen||!reason||(approvalType==='comp'?!compLine:amountCents<=0||amountCents>chosen.limitCents))){
       setError(approvalType==='comp'?'Choose one eligible item and enter a reason.':'Enter a positive discount within the ticket limit and a reason.');return;
     }
-    const request=pending??(chosen?{id:crypto.randomUUID(),orderId:chosen.orderId,
-      amountCents:compLine?.amountCents??amountCents,subtotalCents:chosen.subtotalCents,
+    if(!pending&&requested&&(!chosen||!requested.canReview||requested.drawerId!==drawer||requested.orderId!==chosen.orderId||requested.expectedVersion!==chosen.version))return;
+    const request=pending??(chosen?{id:requested?.id??crypto.randomUUID(),orderId:chosen.orderId,
+      amountCents:requested?.amountCents??compLine?.amountCents??amountCents,subtotalCents:chosen.subtotalCents,
       originalTaxCents:chosen.taxCents,originalTotalCents:chosen.totalCents,
-      command:{...(compLine?{compLineIndex:compLine.index}:{amountCents}),expectedVersion:chosen.version,reason}}:null);
+      command:{...(requested?{requestId:requested.id,amountCents:requested.amountCents}:compLine?{compLineIndex:compLine.index}:{amountCents}),expectedVersion:chosen.version,reason:requested?.reason??reason}}:null);
     if(!request)return;
     void run(async()=>{
       setPending(request);setApproved(null);
@@ -84,6 +87,14 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
     });
   }
 
+  function decline(){
+    if(!requested?.canReview||!declineReason.trim()||getActiveTenantId()!==tenant)return;
+    void run(async()=>{
+      const saved=await api.declineDiscountRequest(tenant,drawer,requested.orderId,requested.id,{expectedVersion:requested.expectedVersion,reason:declineReason.trim()});
+      if(getActiveTenantId()!==tenant||saved.id!==requested.id||saved.orderId!==requested.orderId||saved.drawerId!==drawer||saved.status!=='declined'||saved.declineReason!==declineReason.trim())throw new Error('Could not verify this exact discount approval.');
+      setPage(p=>p?{...p,tickets:p.tickets.map(t=>t.orderId===requested.orderId?{...t,discountRequest:undefined}:t)}:p);setDeclineReason('');setOrderId('');
+    });
+  }
   return <details>
     <summary>Manager discounts</summary>
     <section aria-label="Manager discounts" style={panel}>
@@ -96,10 +107,20 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
         {pending?<p>Retry this original approval without entering another discount.</p>:<>
           <label>Unpaid ticket<select style={field} value={orderId} required disabled={disabled} onChange={e=>{setOrderId(e.currentTarget.value);setApprovalType('discount');}}>
             <option value="">Choose a ticket</option>
-            {page?.tickets.map(t=><option key={t.orderId} value={t.orderId}>Ticket {t.orderId.slice(-6).toUpperCase()} · {money(t.totalCents)}</option>)}
+            {page?.tickets.map(t=><option key={t.orderId} value={t.orderId}>Ticket {t.orderId.slice(-6).toUpperCase()} - {money(t.totalCents)}{t.discountRequest?' - Discount requested':''}</option>)}
           </select></label>
           {chosen&&<>
             <p>Pre-tax subtotal {money(chosen.subtotalCents)} · Maximum discount {money(chosen.limitCents)}</p>
+            {requested?<section aria-label="Review cashier discount request" style={{display:'grid',gap:8,overflowWrap:'anywhere'}}>
+              <strong>Requested by {requested.requesterName||requested.requesterId}</strong>
+              <p>Discount {money(requested.amountCents)} · Original total {money(requested.totalCents)} · Original tax {money(requested.taxCents)}</p>
+              <p>Reason: {requested.reason}</p>
+              <p>Exact ticket revision {requested.expectedVersion}. Review this request before the cashier takes money; tax is recalculated on approval.</p>
+              {!requested.canReview?<p>A different authorized manager must review this request.</p>:<>
+                <label>Decline reason<input style={field} maxLength={240} value={declineReason} onChange={e=>setDeclineReason(e.currentTarget.value)}/></label>
+                <button type="button" style={button} disabled={busy||!declineReason.trim()} onClick={decline}>Decline discount request</button>
+              </>}
+            </section>:<>
             {!!chosen.compLines?.length&&<label>Approval type<select style={field} value={approvalType} disabled={disabled}
               onChange={e=>setApprovalType(e.currentTarget.value==='comp'?'comp':'discount')}>
               <option value="discount">Standard discount</option><option value="comp">Comp one item</option>
@@ -111,9 +132,10 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
               </option>)}
             </select></label>:<label>Discount amount<input name="amount" style={field} inputMode="decimal" maxLength={5} required disabled={disabled}/></label>}
             <label>Approval reason<input name="reason" style={field} maxLength={240} required disabled={disabled} placeholder="No personal details"/></label>
+            </>}
           </>}
         </>}
-        <button style={button} disabled={busy||(!chosen&&!pending)}>{pending?'Retry original discount approval':approvalType==='comp'?'Approve item comp':'Approve discount'}</button>
+        <button style={button} disabled={busy||(!chosen&&!pending)||!!requested&&!requested.canReview}>{pending?'Retry original discount approval':requested?'Approve requested discount':approvalType==='comp'?'Approve item comp':'Approve discount'}</button>
       </form>}
       {page?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>load(page.nextCursor??undefined)}>More unpaid tickets</button>}
     </section>
@@ -139,6 +161,7 @@ export function FoodTruckDiscountAudit({tenant,drawer,order}:{tenant:string;draw
       <p>{audit.discountedQuote.compLineIndex===undefined?'Approved discount':'Approved item comp'} {money(audit.amountCents)} · Original {money(audit.originalQuote.totalCents)} · {audit.discountedQuote.compLineIndex===undefined?'After discount':'After comp'} {money(audit.discountedQuote.totalCents)}</p>
       {audit.discountedQuote.compLineIndex!==undefined&&<p>Comped item: {audit.originalQuote.lines[audit.discountedQuote.compLineIndex]?.name}</p>}
       <p>Approval reason: {audit.reason}</p>
+      {audit.discountedQuote.discountRequestId&&<p>Original cashier request: {audit.discountedQuote.discountRequestId}</p>}
       <time dateTime={audit.approvedAt}>{new Date(audit.approvedAt).toLocaleString()}</time>
     </>}
   </section>;

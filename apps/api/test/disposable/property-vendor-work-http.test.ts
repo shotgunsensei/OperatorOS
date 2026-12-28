@@ -79,12 +79,29 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.equal((await getAccess(manager)).json().canDispatchVendorWork,true);
     assert.equal((await getAccess(vendor)).json().canVendorWork,undefined);
     const id=randomUUID(), instructions='Check the exterior stair latch during authorized access.';
+    const directoryPath='/directory/'+vendor.id;
+    const profile={company:'Synthetic latch services',trades:'Doors and hardware',contact:'Fixture coordinator',
+      phone:'555-0100',email:'fixture@example.test',privateNote:'Private dispatch planning only',sourceConfirmed:true};
+    assert.equal((await apiCall('GET',directoryPath,vendor)).statusCode,403);
+    assert.equal((await apiCall('GET','/directory/'+resident.id,manager)).statusCode,404);
+    assert.equal((await apiCall('GET',directoryPath,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await apiCall('GET',directoryPath,manager)).json().version,0);
+    const saved=await apiCall('PUT',directoryPath,manager,{expectedVersion:0,profile});
+    assert.equal(saved.statusCode,200,saved.body);assert.equal(saved.json().version,1);
+    assert.deepEqual((await apiCall('PUT',directoryPath,manager,{expectedVersion:0,profile})).json(),saved.json());
+    const revised={...profile,trades:'Doors, locks and exterior fixtures'};
+    assert.equal((await apiCall('PUT',directoryPath,manager,{expectedVersion:0,profile:revised})).statusCode,409);
+    assert.equal((await apiCall('PUT',directoryPath,manager,{expectedVersion:1,profile:revised})).json().version,2);
+    assert.deepEqual((await apiCall('GET',directoryPath,manager)).json().profile,revised);
+    const internal=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
+    assert.ok(!internal.body.includes(profile.privateNote));
     const details={unitId:unit.id,vendorId:vendor.id,instructions};
     assert.equal((await apiCall('PUT','/'+id,vendor,details)).statusCode,403);
     assert.equal((await apiCall('PUT','/'+id,manager,{...details,vendorId:resident.id})).statusCode,404);
     const opened=await apiCall('PUT','/'+id,manager,details);
     assert.equal(opened.statusCode,201,opened.body);
     assert.equal(opened.headers['cache-control'],'no-store');
+    assert.deepEqual((await apiCall('GET',directoryPath,manager)).json().counts,{open:1,awaiting:0,accepted:0});
     const dispatchReadback=await apiCall('GET','/routing',manager);
     assert.equal(dispatchReadback.statusCode,200,dispatchReadback.body);
     assert.equal(dispatchReadback.headers['cache-control'],'no-store');
@@ -98,6 +115,7 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     const mine=await apiCall('GET','/mine',vendor);
     assert.equal(mine.statusCode,200,mine.body);
     assert.equal(mine.json().work.length,1);
+    assert.ok(!mine.body.includes(profile.privateNote));
     assert.equal((await getAccess(vendor)).json().canVendorWork,true);
     assert.deepEqual(Object.keys(mine.json().work[0]).sort(),['acceptedAt','dispatchedAt','id','instructions','proof','proofAt','state']);
     assert.deepEqual((await apiCall('GET','/mine',reviewer)).json(),{work:[]});
@@ -139,6 +157,7 @@ test('manager dispatch to fenced vendor, one completion and managed signed-off a
     assert.equal((await apiCall('PUT','/'+id+'/revoke',manager,{})).statusCode,200);
     assert.equal((await apiCall('PUT','/'+id+'/accept',manager,strict)).statusCode,409);
     assert.deepEqual((await apiCall('GET','/mine',vendor)).json(),{work:[]});
+    assert.deepEqual((await apiCall('GET',directoryPath,manager)).json().counts,{open:0,awaiting:0,accepted:0});
     const revokedAccess=(await getAccess(vendor)).json();
     assert.equal(revokedAccess.canVendorWork,undefined);
     assert.equal(revokedAccess.portalOnly,true);

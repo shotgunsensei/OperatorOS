@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {and,desc,eq,isNull,ne,sql} from 'drizzle-orm';
+import {and,desc,eq,inArray,isNull,ne,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {attachConsignmentCustodyTermsAtIntake} from './consignment-custody-terms.js';
@@ -52,8 +52,8 @@ export function parseConsignmentBatchIntake(raw:unknown):Data{
 const lane=(tenantId:string)=>[eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt)];
 /** Existing single intake can retain old duplicate cases but cannot duplicate a protected batch SKU. */
 export async function assertConsignmentBatchSkuAvailable(tx:Tx,tenantId:string,sku:unknown,exceptId:string|null,badState:Failure){
-  const [prior]=await tx.select({id:items.id}).from(items).where(and(...lane(tenantId),eq(items.itemType,stockType),
-    sql`(${items.data} ? 'batchIntakeId' OR ${items.data} ? 'intakeSplitExceptionId')`,sql`lower(${items.data}->>'sku') = lower(${String(sku)})`,exceptId?ne(items.id,exceptId):undefined)).limit(1);
+  const [prior]=await tx.select({id:items.id}).from(items).where(and(...lane(tenantId),inArray(items.itemType,[stockType,'industry_v1:owned_stock_item']),
+    sql`(${items.itemType} = 'industry_v1:owned_stock_item' OR ${items.data} ? 'batchIntakeId' OR ${items.data} ? 'intakeSplitExceptionId')`,sql`lower(btrim(${items.data}->>'sku')) = lower(btrim(${String(sku)}))`,exceptId?ne(items.id,exceptId):undefined)).limit(1);
   if(prior)throw badState('This SKU belongs to reviewed intake and cannot be duplicated.');
 }
 export async function recordConsignmentBatchIntake(
@@ -68,8 +68,8 @@ export async function recordConsignmentBatchIntake(
   }
   const lines=JSON.parse(String(data.requestedRows)) as IntakeLine[];
   for(const line of lines){
-    const [taken]=await tx.select({id:items.id}).from(items).where(and(...scope,eq(items.itemType,stockType),
-      sql`lower(${items.data}->>'sku') = lower(${line.sku})`)).limit(1);
+    const [taken]=await tx.select({id:items.id}).from(items).where(and(...scope,inArray(items.itemType,[stockType,'industry_v1:owned_stock_item']),
+      sql`lower(btrim(${items.data}->>'sku')) = lower(${line.sku})`)).limit(1);
     if(taken)throw badState('A reviewed SKU is already in this shop. No batch item was received.');
   }
   const today=new Date().toISOString().slice(0,10);

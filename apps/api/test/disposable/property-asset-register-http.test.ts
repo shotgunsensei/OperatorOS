@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {inArray} from 'drizzle-orm';
+import type {FastifyInstance} from 'fastify';
+import {databasePool,db} from '../../src/db.js';
+import {moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess} from '../../src/schema.js';
+import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from '../_setup.js';
+import {applyPropertyCasesSchema} from '../../src/lib/industry/property-cases-db.js';
+
+const slug='hoa-property-management',base='/v1/modules/'+slug+'/industry-operations';
+type User=Awaited<ReturnType<typeof createTestUser>>;
+test('signed manager registers and retires a verified shared-area asset after actual native work',async()=>{
+  const target=new URL(databasePool.options.connectionString??'');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(target.hostname));
+  assert.ok(/(?:^|[-_])(?:test|disposable)(?:[-_]|$)/i.test(target.pathname.slice(1))&&!target.search&&!target.hash);
+  const safety=await databasePool.query<{safe:boolean}>(`SELECT current_database()=$1 AND
+    (inet_server_addr()<<='127.0.0.0/8' OR inet_server_addr()='::1') AS safe`,[target.pathname.slice(1)]);
+  assert.equal(safety.rows[0]?.safe,true);
+  await ensureSchemaReady();await applyPropertyCasesSchema(databasePool);
+  const users:User[]=[],tenants:string[]=[],modules:string[]=[];
+  let app:FastifyInstance|undefined;
+  try{
+    for(let i=0;i<4;i++)users.push(await createTestUser());
+    const [manager,staff,portal,outsider]=users,tenant=manager.currentTenantId;
+    tenants.push(tenant,outsider.currentTenantId);
+    const module=await createTestModule(slug);modules.push(module.id);
+    await db.insert(tenantUsers).values([staff,portal].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
+    await db.insert(tenantModules).values(tenants.map(tenantId=>({tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true})));
+    await db.insert(tenantUserModuleAccess).values([staff,portal].map(user=>({tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const})));
+    const [area,unit,foreign]=await db.insert(moduleWorkflowItems).values([
+      {tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Pool equipment room',status:'active',data:{propertyName:'Synthetic association',unitCode:'COMMON POOL'}},
+      {tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Other unit',status:'active',data:{propertyName:'Synthetic association',unitCode:'TEST-2'}},
+      {tenantId:outsider.currentTenantId,createdByUserId:outsider.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Foreign unit',status:'active',data:{propertyName:'Other association',unitCode:'FOREIGN'}},
+    ]).returning();
+    const Fastify=(await import('fastify')).default,cookie=(await import('@fastify/cookie')).default;
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerModuleShellRoutes}=await import('../../src/routes/module-shell-routes.js');
+    app=Fastify();await app.register(cookie);await registerModuleShellRoutes(app);await app.ready();
+    const api=app;
+    const signed=(user:User,tenantId=tenant)=>({authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':tenantId});
+    const call=(method:'GET'|'POST'|'PATCH',path:string,user:User,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
+    const restriction=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+portal.id,headers:signed(manager),payload:{}});
+    assert.equal(restriction.statusCode,200,restriction.body);
+    const payload={kind:'property_asset',title:'Pool circulation pump',status:'active',data:{
+      unitId:area.id,assetTag:'pump-01',locationKind:'common_area',locationDetail:'Pool equipment room',category:'plumbing',
+      manufacturer:'Synthetic manufacturer',model:'Model Z',serialNumber:'PRIVATE-SERIAL-123',installedOn:'2026-01-01',
+      condition:'attention',conditionNote:'Seal requires inspection',retiredReason:null,sourceConfirmed:true,
+    }};
+    assert.equal((await call('POST','',staff,payload)).statusCode,403);
+    assert.equal((await call('POST','',manager,{...payload,data:{...payload.data,sourceConfirmed:false}})).statusCode,400);
+    assert.equal((await call('POST','',manager,{...payload,data:{...payload.data,unitId:foreign.id}})).statusCode,404);
+    const registered=await call('POST','',manager,payload);
+    assert.equal(registered.statusCode,201,registered.body);
+    const asset=registered.json();
+    assert.equal(asset.data.assetTag,'PUMP-01');
+    assert.equal((await call('POST','',manager,{...payload,data:{...payload.data,unitId:unit.id,assetTag:'PUMP-01'}})).statusCode,409);
+    const visible=await call('GET','',staff);
+    assert.equal(visible.statusCode,200,visible.body);
+    assert.ok(visible.json().records.every((row:{kind:string})=>row.kind!=='property_asset'));
+    assert.ok(!visible.body.includes('PRIVATE-SERIAL-123'));
+    assert.equal((await call('GET','',portal)).statusCode,403);
+    assert.equal((await call('PATCH','/'+asset.id,staff,{expectedVersion:asset.version,data:{condition:'good'}})).statusCode,404);
+    assert.equal((await call('PATCH','/'+asset.id,manager,{expectedVersion:asset.version,data:{assetTag:'OTHER'}})).statusCode,409);
+    const observed=await call('PATCH','/'+asset.id,manager,{expectedVersion:asset.version,data:{condition:'out_of_service',conditionNote:'Seal leaking during inspection'}});
+    assert.equal(observed.statusCode,200,observed.body);const updated=observed.json();
+    const workPayload={kind:'maintenance',title:'Replace physical seal',status:'reported',data:{unitId:area.id,
+      assetId:asset.id,assetVersion:asset.version,assetReviewConfirmed:true,category:'plumbing',priority:'planned',description:'Replace seal after isolation; manager reviewed actual need.',
+      dueDate:'2026-12-30',assignee:null,scheduledDate:null,resolution:null,reviewNote:null}};
+    assert.equal((await call('POST','',manager,workPayload)).statusCode,409);
+    const exact={...workPayload,data:{...workPayload.data,assetVersion:updated.version}};
+    assert.equal((await call('POST','',manager,{...exact,data:{...exact.data,assetReviewConfirmed:false}})).statusCode,400);
+    assert.equal((await call('POST','',staff,exact)).statusCode,403);
+    assert.equal((await call('POST','',manager,{...exact,data:{...exact.data,unitId:unit.id}})).statusCode,409);
+    assert.equal((await call('POST','',outsider,{...exact,data:{...exact.data,unitId:foreign.id}},outsider.currentTenantId)).statusCode,404);
+    const record=await call('POST','',manager,exact);
+    assert.equal(record.statusCode,201,record.body);let order=record.json();
+    assert.equal(order.data.assetVersion,updated.version);
+    assert.equal((await call('POST','',manager,exact)).statusCode,409);
+    const retirement={expectedVersion:updated.version,status:'retired',data:{retiredReason:'Replaced with verified new pump'}};
+    assert.equal((await call('PATCH','/'+asset.id,manager,retirement)).statusCode,409);
+    assert.equal((await call('PATCH','/'+order.id,manager,{expectedVersion:order.version,data:{assetVersion:asset.version}})).statusCode,409);
+    for(const [status,data] of [
+      ['assigned',{assignee:'Verified maintenance staff'}],
+      ['scheduled',{scheduledDate:'2026-12-30'}],
+      ['awaiting_acceptance',{resolution:'Seal replaced and verified by staff'}],
+      ['accepted',{reviewNote:'Independent manager reviewed completed work'}],
+    ] as const){
+      const changed=await call('PATCH','/'+order.id,status==='accepted'?manager:staff,{expectedVersion:order.version,status,data});
+      assert.equal(changed.statusCode,200,changed.body);order=changed.json();
+      assert.equal(order.data.assetId,asset.id);assert.equal(order.data.assetVersion,updated.version);
+    }
+    const retired=await call('PATCH','/'+asset.id,manager,retirement);
+    assert.equal(retired.statusCode,200,retired.body);
+    assert.equal((await call('POST','',manager,{...exact,data:{...exact.data,assetVersion:retired.json().version}})).statusCode,409);
+    const history=await call('GET','',manager);assert.equal(history.statusCode,200,history.body);
+    const rows=history.json().records as Array<{id:string;status:string;data:Record<string,unknown>}>;
+    assert.equal(rows.find(row=>row.id===asset.id)?.status,'retired');
+    assert.equal(rows.find(row=>row.id===order.id)?.data.assetId,asset.id);
+    assert.equal(rows.find(row=>row.id===order.id)?.status,'accepted');
+    assert.equal((await call('PATCH','/'+asset.id,manager,{expectedVersion:retired.json().version,title:'Rewritten retirement'})).statusCode,409);
+  }finally{
+    await app?.close();
+    if(tenants.length){
+      await databasePool.query('DELETE FROM hoa_case_portal_principals WHERE tenant_id=ANY($1)',[tenants]);
+      await databasePool.query("DELETE FROM activity_feed WHERE tenant_id=ANY($1) AND entity_type IN ('industry_v1:maintenance','industry_v1:property_asset')",[tenants]);
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
+    }
+    for(const user of users.reverse())await cleanupUser(user.id);
+    for(const id of modules.reverse())await cleanupModule(id);
+  }
+});

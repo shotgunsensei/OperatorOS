@@ -13,11 +13,12 @@ const evidence=z.object({
 export const registerDiscountInput=z.union([
   evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)}),
   evidence.extend({compLineIndex:z.number().int().min(0).max(49)}),
+  evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS),requestId:z.string().uuid()}),
 ]);
 type Command=z.infer<typeof registerDiscountInput>;
 type ErrorCode='REGISTER_DISCOUNT_NOT_FOUND'|'REGISTER_DISCOUNT_CONFLICT'|'REGISTER_DISCOUNT_TENDER_PRESENT'|
   'REGISTER_DISCOUNT_OFFLINE_PENDING'|'REGISTER_DISCOUNT_DRAWER_CLOSED'|'REGISTER_DISCOUNT_VOIDED'|
-  'REGISTER_DISCOUNT_ALREADY_APPROVED'|'REGISTER_DISCOUNT_PRICE_CHANGED'|'REGISTER_DISCOUNT_LIMIT'|'REGISTER_DISCOUNT_QUOTE_INVALID'|'REGISTER_COMP_LINE_INVALID';
+  'REGISTER_DISCOUNT_ALREADY_APPROVED'|'REGISTER_DISCOUNT_PRICE_CHANGED'|'REGISTER_DISCOUNT_LIMIT'|'REGISTER_DISCOUNT_QUOTE_INVALID'|'REGISTER_COMP_LINE_INVALID'|'REGISTER_DISCOUNT_REQUEST_CHANGED'|'REGISTER_DISCOUNT_REQUEST_PENDING';
 export class RegisterDiscountError extends Error {
   constructor(readonly code:ErrorCode){super(code);}
 }
@@ -56,6 +57,7 @@ export async function approveRegisterDiscount(s:Scope,order:string,id:string,inp
     const prior=(await tx.execute<Audit>(sql`SELECT ${auditColumns} FROM food_register_order_discounts
       WHERE ${forDrawer(s)} AND operation_id=${id}::uuid`)).rows[0];
     if(prior){
+      if(('requestId' in input?input.requestId:null)!==requestIdOf(prior.discountedQuote))throw new RegisterDiscountError('REGISTER_DISCOUNT_CONFLICT');
       if(prior.orderId!==order||prior.actorId!==s.actor||prior.expectedVersion!==input.expectedVersion||
         prior.reason!==input.reason||('compLineIndex' in input
           ?frozenCompIndex(prior.discountedQuote)!==input.compLineIndex
@@ -78,10 +80,13 @@ export async function approveRegisterDiscount(s:Scope,order:string,id:string,inp
     if(current.version!==input.expectedVersion)throw new RegisterDiscountError('REGISTER_DISCOUNT_PRICE_CHANGED');
     const initial=readDiscountableRegisterQuote(current.quote);
     if(!initial||initial.totalCents!==current.totalCents)throw new RegisterDiscountError('REGISTER_DISCOUNT_QUOTE_INVALID');
+    const request='requestId' in input ? await matchingRequest(tx,s,drawer.stationId,order,id,input) : null;
+    if(request&&(request.data.subtotalCents!==initial.subtotalCents||request.data.taxCents!==initial.taxCents||request.data.totalCents!==initial.totalCents))throw requestChanged();
+    if(!request&&(await latestRequest(tx,s,order))?.status==='pending')throw new RegisterDiscountError('REGISTER_DISCOUNT_REQUEST_PENDING');
     const comp='compLineIndex' in input;
     const adjusted=comp?frozenRegisterComp(initial,input.compLineIndex):frozenRegisterDiscount(initial,input.amountCents);
     if(!adjusted)throw new RegisterDiscountError(comp?'REGISTER_COMP_LINE_INVALID':'REGISTER_DISCOUNT_LIMIT');
-    const immutable=JSON.stringify(current.quote), sale=JSON.stringify(adjusted);
+    const immutable=JSON.stringify(current.quote), sale=JSON.stringify(request?{...adjusted,discountRequestId:request.id}:adjusted);
     const recorded=(await tx.execute<Audit>(sql`INSERT INTO food_register_order_discounts
       (tenant_id,drawer_id,station_id,order_id,operation_id,actor_id,original_version,amount_cents,reason,original_quote,discounted_quote)
       VALUES (${s.tenant},${s.drawer},${drawer.stationId},${order},${id}::uuid,${s.actor},${input.expectedVersion},
@@ -92,6 +97,12 @@ export async function approveRegisterDiscount(s:Scope,order:string,id:string,inp
       WHERE ${forDrawer(s)} AND id=${order} AND version=${input.expectedVersion} AND voided_at IS NULL
         AND remaining_cents=total_cents RETURNING id`);
     if(changed.rows.length!==1)throw new RegisterDiscountError('REGISTER_DISCOUNT_PRICE_CHANGED');
+    if(request){
+      const decision=await tx.execute(sql`UPDATE module_workflow_items SET status='approved',version=2,
+        data=data||jsonb_build_object('managerId',${s.actor}::text,'decidedAt',statement_timestamp()::text),updated_at=statement_timestamp()
+        WHERE ${requestScope(s,order)} AND id=${request.id} AND status='pending' AND version=1 RETURNING id`);
+      if(decision.rows.length!==1)throw new RegisterDiscountError('REGISTER_DISCOUNT_REQUEST_CHANGED');
+    }
     return {created:true,value:auditValue(recorded)};
   });
 }
@@ -127,6 +138,126 @@ export async function listDiscountCandidates(s:Scope,after?:string){
       return [{orderId:row.orderId,version:row.version,subtotalCents:q.subtotalCents,taxCents:q.taxCents,
         totalCents:q.totalCents,limitCents:discountLimit(q.subtotalCents),...(compLines.length?{compLines}:{})}];
     });
-    return {tickets,nextCursor:rows.length>25?selected.at(-1)?.orderId??null:null};
+    const requestRows=tickets.length?(await tx.execute<RequestRow>(sql`SELECT DISTINCT ON (data->>'orderId') ${requestColumns}
+      FROM module_workflow_items WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${REQUEST_KIND}
+      AND deleted_at IS NULL AND data->>'drawerId'=${s.drawer} AND data->>'orderId' IN (${sql.join(tickets.map(t=>sql`${t.orderId}`),sql`,`)})
+      ORDER BY data->>'orderId',created_at DESC,id DESC`)).rows:[];
+    const requests=new Map(requestRows.map(row=>{const item=parseRequest(row)!;return [item.data.orderId,item];}));
+    const reviewed=tickets.map(ticket=>{
+      const request=requests.get(ticket.orderId);
+      return request?.status==='pending'&&request.data.expectedVersion===ticket.version&&request.data.amountCents<=ticket.limitCents
+        &&request.data.subtotalCents===ticket.subtotalCents&&request.data.totalCents===ticket.totalCents&&request.data.taxCents===ticket.taxCents
+        ?{...ticket,discountRequest:requestView(request,s.actor)}:ticket;
+    });
+    return {tickets:reviewed,nextCursor:rows.length>25?selected.at(-1)?.orderId??null:null};
+  });
+}
+
+// Private request intent: no generic workflow route exposes this record. The
+// original tender journal remains the sole authority for price changes.
+const REQUEST_KIND='private_food_discount_request_v1';
+const uuid=z.string().uuid();
+const requestData=evidence.extend({stationId:uuid,drawerId:uuid,orderId:uuid,amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS),
+  subtotalCents:z.number().int().positive(),taxCents:z.number().int().nonnegative(),totalCents:z.number().int().positive(),requesterName:z.string().max(200),
+  managerId:uuid.optional(),decidedAt:z.string().optional(),declineReason:z.string().max(240).optional()}).strict();
+export const registerDiscountRequestInput=evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)});
+export const registerDiscountDeclineInput=evidence;
+type RequestInput=z.infer<typeof registerDiscountRequestInput>;
+type RequestRow={id:string;actorId:string;status:string;version:number;data:unknown;createdAt:Date|string};
+type RequestRecord=Omit<RequestRow,'data'>&{data:z.infer<typeof requestData>};
+const requestColumns=sql`id,created_by_user_id AS "actorId",status,version,data,created_at AS "createdAt"`;
+const requestScope=(s:Scope,order:string)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${REQUEST_KIND}
+  AND deleted_at IS NULL AND data->>'drawerId'=${s.drawer} AND data->>'orderId'=${order}`;
+const requestChanged=()=>new RegisterDiscountError('REGISTER_DISCOUNT_REQUEST_CHANGED');
+function parseRequest(row:RequestRow|undefined):RequestRecord|null{
+  if(!row)return null;
+  const data=requestData.safeParse(row.data);
+  if(!data.success||!uuid.safeParse(row.id).success||!uuid.safeParse(row.actorId).success||!Number.isFinite(Date.parse(String(row.createdAt)))||
+    !(row.status==='pending'&&row.version===1&&!data.data.managerId&&!data.data.decidedAt||
+      ['approved','declined'].includes(row.status)&&row.version===2&&data.data.managerId&&data.data.decidedAt&&
+      Number.isFinite(Date.parse(data.data.decidedAt))))throw requestChanged();
+  return {...row,data:data.data};
+}
+function requestIdOf(quote:unknown):string|null{
+  return quote&&typeof quote==='object'&&'discountRequestId' in quote&&typeof quote.discountRequestId==='string'?quote.discountRequestId:null;
+}
+function requestView(r:RequestRecord,actor:string){return {id:r.id,requesterId:r.actorId,status:r.status as 'pending'|'approved'|'declined',
+  canReview:r.status==='pending'&&r.actorId!==actor,requestedAt:new Date(r.createdAt).toISOString(),...r.data};}
+async function latestRequest(tx:Tx,s:Scope,order:string,actorOnly=false){
+  const rows=await tx.execute<RequestRow>(sql`SELECT ${requestColumns} FROM module_workflow_items WHERE ${requestScope(s,order)}
+    AND (${actorOnly?sql`created_by_user_id=${s.actor}`:sql`true`}) ORDER BY created_at DESC,id DESC LIMIT 1`);
+  return parseRequest(rows.rows[0]);
+}
+async function requestById(tx:Tx,s:Scope,order:string,id:string){
+  const rows=await tx.execute<RequestRow>(sql`SELECT ${requestColumns} FROM module_workflow_items WHERE ${requestScope(s,order)} AND id=${id} FOR UPDATE`);
+  return parseRequest(rows.rows[0]);
+}
+async function matchingRequest(tx:Tx,s:Scope,station:string,order:string,id:string,input:RequestInput&{requestId:string}){
+  const request=await requestById(tx,s,order,input.requestId);
+  if(!request||request.id!==id||request.status!=='pending'||request.actorId===s.actor||request.data.stationId!==station||
+    request.data.expectedVersion!==input.expectedVersion||request.data.amountCents!==input.amountCents||request.data.reason!==input.reason)throw requestChanged();
+  return request;
+}
+async function requestCashier(tx:Tx,s:Scope,write:boolean){
+  const row=(await tx.execute<{stationId:string;closed:boolean;requesterName:string}>(sql`SELECT d.station_id AS "stationId",d.closed_at IS NOT NULL AS closed,u.name AS "requesterName"
+    FROM food_register_drawers d JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=d.cashier_id
+    JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
+    WHERE d.tenant_id=${s.tenant} AND d.id=${s.drawer} AND d.cashier_id=${s.actor} AND d.station_id IS NOT NULL
+      AND m.role IN ('owner','admin','member') ${write?sql`FOR UPDATE OF d FOR SHARE OF m,u`:sql`FOR SHARE OF d,m,u`}`)).rows[0];
+  if(!row)throw unavailable();return row;
+}
+export async function createRegisterDiscountRequest(s:Scope,order:string,id:string,input:RequestInput){
+  return db.transaction(async tx=>{
+    const drawer=await requestCashier(tx,s,true);
+    const prior=await requestById(tx,s,order,id);
+    if(prior){
+      if(prior.actorId!==s.actor||prior.data.expectedVersion!==input.expectedVersion||prior.data.amountCents!==input.amountCents||prior.data.reason!==input.reason)throw requestChanged();
+      return {created:false,value:requestView(prior,s.actor)};
+    }
+    if(drawer.closed)throw new RegisterDiscountError('REGISTER_DISCOUNT_DRAWER_CLOSED');
+    if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw new RegisterDiscountError('REGISTER_DISCOUNT_OFFLINE_PENDING');
+    const held=(await tx.execute<Held>(sql`SELECT id AS "orderId",version,quote,remaining_cents AS "remainingCents",total_cents AS "totalCents",
+      voided_at IS NOT NULL AS voided FROM food_register_orders WHERE ${forDrawer(s)} AND id=${order} AND station_id=${drawer.stationId} AND menu_id IS NOT NULL FOR SHARE`)).rows[0];
+    if(!held)throw unavailable();
+    if(held.voided||held.version!==input.expectedVersion)throw requestChanged();
+    if(held.remainingCents!==held.totalCents||await tx.execute(sql`SELECT 1 FROM food_register_cash_postings WHERE ${forDrawer(s)} AND order_id=${order} LIMIT 1`).then(r=>r.rows.length>0))
+      throw new RegisterDiscountError('REGISTER_DISCOUNT_TENDER_PRESENT');
+    const quote=readDiscountableRegisterQuote(held.quote);
+    if(!quote||quote.totalCents!==held.totalCents)throw requestChanged();
+    if(input.amountCents>discountLimit(quote.subtotalCents))throw new RegisterDiscountError('REGISTER_DISCOUNT_LIMIT');
+    const existing=await latestRequest(tx,s,order);
+    if(existing?.status==='pending')throw new RegisterDiscountError('REGISTER_DISCOUNT_REQUEST_PENDING');
+    const data={...input,requesterName:drawer.requesterName.slice(0,200),stationId:drawer.stationId,drawerId:s.drawer,orderId:order,subtotalCents:quote.subtotalCents,taxCents:quote.taxCents,totalCents:quote.totalCents};
+    const row=(await tx.execute<RequestRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES (${id},${s.tenant},${s.actor},'food-truck-ops',${REQUEST_KIND},'Private register discount request','pending',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT(id) DO NOTHING RETURNING ${requestColumns}`)).rows[0];
+    const request=parseRequest(row);if(!request)throw requestChanged();
+    return {created:true,value:requestView(request,s.actor)};
+  });
+}
+export async function readRegisterDiscountRequest(s:Scope,order:string){
+  return db.transaction(async tx=>{
+    const drawer=await requestCashier(tx,s,false);
+    const request=await latestRequest(tx,s,order,true);
+    if(request&&request.data.stationId!==drawer.stationId)throw requestChanged();
+    const current=request?.status==='pending'?(await tx.execute<{version:number;payable:boolean}>(sql`SELECT version,
+      (voided_at IS NULL AND remaining_cents=total_cents AND total_cents>0) AS payable FROM food_register_orders
+      WHERE ${forDrawer(s)} AND id=${order}`)).rows[0]:null;
+    const view=request?requestView(request,s.actor):null;
+    return {request:view&&request?.status==='pending'&&(drawer.closed||!current?.payable||current.version!==request.data.expectedVersion)
+      ?{...view,status:'stale' as const}:view};
+  });
+}
+export async function declineRegisterDiscountRequest(s:Scope,order:string,id:string,input:z.infer<typeof registerDiscountDeclineInput>){
+  return db.transaction(async tx=>{
+    const drawer=await authorize(tx,s,true);
+    const request=await requestById(tx,s,order,id);
+    if(!request||request.actorId===s.actor||request.data.stationId!==drawer.stationId||request.data.expectedVersion!==input.expectedVersion)throw requestChanged();
+    if(request.status==='declined'&&request.data.managerId===s.actor&&request.data.declineReason===input.reason)return requestView(request,s.actor);
+    if(request.status!=='pending')throw requestChanged();
+    const updated=(await tx.execute<RequestRow>(sql`UPDATE module_workflow_items SET status='declined',version=2,
+      data=data||jsonb_build_object('managerId',${s.actor}::text,'decidedAt',statement_timestamp()::text,'declineReason',${input.reason}::text),updated_at=statement_timestamp()
+      WHERE ${requestScope(s,order)} AND id=${id} AND version=1 AND status='pending' RETURNING ${requestColumns}`)).rows[0];
+    const saved=parseRequest(updated);if(!saved)throw requestChanged();return requestView(saved,s.actor);
   });
 }

@@ -1,6 +1,7 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { getEcosystemModule, getV2PlanQuote, isIndependentToolModuleSlug, V2_PLAN_KEYS } from '@operatoros/sdk';
-import { db } from '../db.js';
+import { db,databasePool } from '../db.js';
+import {V2_OWNER_TEST_SUB_MARKER,ownerTestDatabaseName} from './v2-owner-test-checkout-policy.js';
 import { subscriptions, subscriptionPlans, tenantUsers, type TenantRow } from '../schema.js';
 
 const v2NativeSlugs = new Set([
@@ -29,7 +30,7 @@ export async function getTenantV2Subscription(tenant: Pick<TenantRow, 'id' | 'ow
   const rows = await reader.select({
     planSlug: subscriptionPlans.slug, interval: subscriptionPlans.interval,
     amountCents: subscriptionPlans.price, currentPeriodEnd: subscriptions.currentPeriodEnd,
-    cancelAtPeriodEnd: subscriptions.cancelAtPeriodEnd,
+    cancelAtPeriodEnd: subscriptions.cancelAtPeriodEnd, providerMarker: subscriptions.stripeSubscriptionId,
   }).from(subscriptions).innerJoin(subscriptionPlans, eq(subscriptionPlans.id, subscriptions.planId))
     .where(and(
       eq(subscriptions.tenantId, tenant.id), eq(subscriptions.userId, tenant.ownerUserId),
@@ -42,6 +43,7 @@ export async function getTenantV2Subscription(tenant: Pick<TenantRow, 'id' | 'ow
     )).limit(2);
   if (rows.length !== 1) return null;
   const row = rows[0];
+  if (row.providerMarker?.startsWith(V2_OWNER_TEST_SUB_MARKER) && !ownerTestDatabaseName(process.env,databasePool.options.connectionString)) return null;
   if (!v2Slugs.includes(row.planSlug)) return null;
   for (const key of V2_PLAN_KEYS) {
     if (row.planSlug !== v2SubscriptionScope + '-' + key + '-' + row.interval) continue;

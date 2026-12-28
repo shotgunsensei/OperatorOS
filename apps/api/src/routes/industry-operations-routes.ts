@@ -1,3 +1,6 @@
+import {recordOwnedMovement} from '../lib/industry/consignment-owned-movement.js';
+import {registerPetNativeImport} from './pet-native-import-routes.js';
+import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib/industry/consignment-owned-intake.js';
 import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-report-routes.js';
 import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
 import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
@@ -232,6 +235,8 @@ async function enforce(
       ...scope(tenantId, slug), eq(items.id, link), eq(items.itemType, typeName(contract.parent.kind)),
     )).limit(1);
     if (!parent) throw notFound();
+    if(slug==='hoa-property-management'&&(kind==='property_asset'||(kind==='maintenance'&&!current&&next.data.assetId))&&
+      parent.status!=='active')throw badState('Select an active property location.');
     if (slug === 'permit-warranty' && kind === 'change_order_plan') {
       try { checkConstructionChangeOrderBaseline(parent, next); }
       catch (error) {
@@ -245,6 +250,33 @@ async function enforce(
     if (slug === 'food-truck-ops' && kind === 'prep_item' && !['planned', 'prepping'].includes(parent.status)) {
       throw badState('Prep is editable only while the event is planned or preparing.');
     }
+  }
+  if(slug==='hoa-property-management'&&kind==='property_asset'){
+    if(!current){
+      const [prior]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+        eq(items.itemType,typeName('property_asset')),sql`lower(${items.data}->>'assetTag')=lower(${String(next.data.assetTag)})`)).limit(1);
+      if(prior)throw badState('This asset tag is already registered. Refresh and open the existing asset.');
+    }
+    if(current&&current.status==='active'&&next.status==='retired'){
+      const [openWork]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+        eq(items.itemType,typeName('maintenance')),sql`${items.data}->>'assetId'=${current.id}`,sql`${items.status}<>'accepted'`)).limit(1);
+      if(openWork)throw badState('Complete and accept the linked open work order before retiring this asset.');
+    }
+  }
+  if(slug==='hoa-property-management'&&kind==='maintenance'&&!current&&next.data.assetId){
+    if(!manager)throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can link a registered asset to new work.');
+    const [asset]=await tx.select().from(items).where(and(...scope(tenantId,slug),eq(items.itemType,typeName('property_asset')),
+      eq(items.id,String(next.data.assetId)))).limit(1);
+    if(!asset)throw notFound();
+    if(asset.status!=='active'||asset.version!==next.data.assetVersion||asset.data.unitId!==next.data.unitId)
+      throw badState('The asset or property location changed. Reopen the current active asset before creating work.');
+    // A repeated submit for the same open maintenance intent never creates a
+    // second matching order. A different real issue can still be recorded.
+    const [matching]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+      eq(items.itemType,typeName('maintenance')),sql`${items.status}<>'accepted'`,
+      sql`${items.data}->>'assetId'=${asset.id}`,sql`${items.data}->>'dueDate'=${String(next.data.dueDate)}`,
+      sql`${items.data}->>'category'=${String(next.data.category)}`,sql`${items.data}->>'description'=${String(next.data.description)}`)).limit(1);
+    if(matching)throw badState('This matching open asset work is already recorded. Refresh and open the existing order.');
   }
   if (slug === 'food-truck-ops' && kind === 'service_event' && current && ['serving', 'closed'].includes(next.status)) {
     const prep = await tx.select({ status: items.status }).from(items).where(and(
@@ -351,6 +383,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const path = `/v1/modules/${slug}/industry-operations`;
     if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
+      registerPetNativeImport(app,path+'/native-import',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/worker-coverage', {preHandler:writeGuards}, async(request,reply)=>{
@@ -695,7 +728,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       )).orderBy(asc(items.id)).limit(pageSize + 1);
       const page = rows.slice(0, pageSize);
       reply.header('Cache-Control', 'no-store');
-      return { records: page.map(row => represent(row, actorId)), capabilities: { manager,...(slug==='consignment'?{consignmentPricingReview:manager&&consignmentManagerPricingEnabled()}:{}) }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
+      return { records: page.map(row => represent(row, actorId)), capabilities: { manager,...(slug==='consignment'?{consignmentPricingReview:manager&&consignmentManagerPricingEnabled(),consignmentOwnedIntake:manager&&consignmentOwnedIntakeEnabled()}:{}) }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
     });
     app.post(path, { preHandler: writeGuards, bodyLimit: 16384 }, async (request, reply) => {
       try {
@@ -759,6 +792,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='return_medium_review')return recordReturnMediumReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='checkout_line_return')return recordConsignmentCheckoutLineReturn(tx,{tenantId,actorId:userId},data,
             async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
+          if(slug==='consignment'&&input.kind==='owned_stock_movement')return recordOwnedMovement(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='owned_intake')return recordConsignmentOwnedIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='intake_split_exception')return recordConsignmentSplitException(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='intake_floor_resolution')return recordConsignmentIntakeFloorResolution(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -895,6 +930,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can decide or revise maintenance acceptance.');
           if(slug==='hoa-property-management'&&kind==='maintenance'&&current.status==='accepted'&&input.title!==undefined&&input.title!==current.title)
             throw badState('Accepted work details cannot be altered.');
+          if(slug==='hoa-property-management'&&kind==='property_asset'&&current.status==='retired'&&
+            input.title!==undefined&&input.title!==current.title)throw badState('Retired asset details cannot be changed.');
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
@@ -916,6 +953,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw invalid('This stock link is frozen by reviewed exception intake.');
           if(slug==='consignment'&&kind==='intake_floor_resolution')throw badState('An intake floor resolution is immutable.');
           if(slug==='consignment'&&kind==='intake_review')throw badState('Intake handoff review is immutable.');
+          if(slug==='consignment'&&['owned_stock_item','owned_intake','owned_stock_movement'].includes(kind))throw badState('Original shop-owned intake cannot be rewritten.');
           if(slug==='consignment'&&kind==='batch_intake')throw badState('A reviewed batch intake receipt cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Reviewed batch intake facts cannot be changed on a stock record.');

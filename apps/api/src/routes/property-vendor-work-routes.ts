@@ -4,7 +4,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
-import {propertyVendorWorkService} from '../lib/industry/property-vendor-work.js';
+import {propertyVendorWorkService,vendorDirectoryInput} from '../lib/industry/property-vendor-work.js';
 
 const base='/v1/modules/'+slug+'/vendor-work';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -52,6 +52,17 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
   });
   app.get(base+'/routing',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.queue(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/directory/:vendorId',read,async(request,reply)=>{
+    try{empty.parse(request.query);const {vendorId}=z.object({vendorId:uuid}).strict().parse(request.params);
+      return await service.directory(actor(request),vendorId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/directory/:vendorId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {vendorId}=z.object({vendorId:uuid}).strict().parse(request.params);
+      const {expectedVersion,profile}=z.object({expectedVersion:z.number().int().min(0).max(2147483646),profile:vendorDirectoryInput}).strict().parse(request.body);
+      return await service.saveDirectory(actor(request),vendorId,expectedVersion,profile);}
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:jobId',write,async(request,reply)=>{

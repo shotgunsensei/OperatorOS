@@ -5,6 +5,7 @@ import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {checkConstructionChangeOrderBaseline} from './construction-change-order.js';
+import {constructionContract} from './construction.js';
 
 const slug='permit-warranty';
 const approvalType='construction_cost_change_approval_v1';
@@ -500,5 +501,70 @@ export function recordConstructionBidReview(s:Scope,input:BidReviewInput){
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:bidReviewType,title:'Internal trade bid comparison',
       status:'recorded',createdByUserId:s.actorId,data:{...facts,requestId:input.requestId,inputDigest}}).returning();
     return {review:bidReviewDto(saved),replayed:false};
+  });
+}
+
+// An approved cost delta is already in the cost ledger. Applying its explicitly reviewed day offset
+// moves only the native internal turnover date, never a crew appointment or authority booking.
+const turnoverType='construction_change_turnover_application_v1';
+const turnoverScope=(s:Scope,approvalId:string)=>and(base(s),eq(items.itemType,turnoverType),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,sql`${items.data}->>'approvalId'=${approvalId}`);
+async function turnoverSource(tx:Tx,s:Scope,approvalId:string){
+  const {estimate}=await accepted(tx,s);
+  const [project]=await tx.select().from(items).where(and(base(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
+  const [approval]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,approvalType),eq(items.id,approvalId))).limit(1);
+  if(!project||!approval)throw missing();
+  const rows=await tx.select().from(items).where(turnoverScope(s,approvalId)).limit(2);
+  if(rows.length>1)throw blocked('The exact turnover application history could not be verified.');
+  const receipt=rows[0];
+  const target=field(project,'targetDate');if(!validDay(target))throw blocked('The native project turnover date is missing or invalid.');
+  const current={projectId:project.id,title:project.title,version:project.version,targetDate:target,status:project.status};
+  if(receipt){
+    const result=turnoverReceipt(receipt);if(result.facts.approval.id!==approval.id||result.facts.estimate.id!==estimate.id||result.facts.project.projectId!==project.id)throw blocked('The retained turnover application could not be verified.');
+    return {project,approval,current,receipt:result,review:null};
+  }
+  const {reviewedComparison,comparisonSha256,planId,planVersion,scheduleDeltaDays,costDeltaCents,beforeAuthorizedCents,afterAuthorizedCents}=approval.data;
+  if(approval.status!=='recorded'||typeof reviewedComparison!=='string'||Buffer.byteLength(reviewedComparison)>98304||
+    createHash('sha256').update(reviewedComparison).digest('hex')!==comparisonSha256||typeof planId!=='string'||!safe(planVersion)||!safe(scheduleDeltaDays)||
+    Math.abs(Number(scheduleDeltaDays))>730||!safe(costDeltaCents)||!safe(beforeAuthorizedCents)||!safe(afterAuthorizedCents))throw blocked('The exact written approval could not be verified.');
+  let facts:ReturnType<typeof changeComparison>['facts'];try{facts=JSON.parse(reviewedComparison);}catch{throw blocked('The exact written approval could not be verified.');}
+  if(facts?.projectId!==project.id||facts.estimate?.id!==estimate.id||facts.estimate.version!==estimate.version||facts.proposal?.id!==planId||facts.proposal.version!==planVersion||
+    facts.proposal.scheduleDeltaDays!==scheduleDeltaDays||facts.proposal.costDeltaCents!==costDeltaCents||facts.beforeAuthorizedCents!==beforeAuthorizedCents||facts.projectedAuthorizedCents!==afterAuthorizedCents||
+    Number(beforeAuthorizedCents)+Number(costDeltaCents)!==afterAuthorizedCents)throw blocked('The approval no longer matches its retained estimate and comparison.');
+  const plan=await findChangePlan(tx,s,planId);
+  if(plan.status!=='ready_for_review'||plan.version!==planVersion||plan.data.scheduleDeltaDays!==String(scheduleDeltaDays)||plan.data.costDeltaCents!==String(costDeltaCents))throw blocked('The exact approved change plan is no longer current.');
+  const afterDate=new Date(Date.parse(target+'T00:00:00Z')+Number(scheduleDeltaDays)*86400000).toISOString().slice(0,10);
+  if(!validDay(afterDate))throw blocked('The proposed turnover date is outside the supported calendar range.');
+  const review={project:current,estimate:{id:estimate.id,version:estimate.version,title:estimate.title},
+    approval:{id:approval.id,version:approval.version,planId,planVersion:Number(planVersion),reference:field(approval,'approvalReference'),comparisonSha256:String(comparisonSha256),
+      approvedOn:field(approval,'occurredOn'),scheduleDeltaDays:Number(scheduleDeltaDays),costDeltaCents:Number(costDeltaCents),beforeAuthorizedCents:Number(beforeAuthorizedCents),afterAuthorizedCents:Number(afterAuthorizedCents)},
+    newTargetDate:afterDate,canApply:Number(scheduleDeltaDays)!==0&&['active','on_hold'].includes(project.status)};
+  return {project,approval,current,receipt:null,review:{...review,sha256:digest(review)}};
+}
+type TurnoverFacts={project:{projectId:string;title:string;version:number;targetDate:string;status:string};estimate:{id:string;version:number;title:string};approval:{id:string;version:number;planId:string;planVersion:number;reference:string;comparisonSha256:string;approvedOn:string;scheduleDeltaDays:number;costDeltaCents:number;beforeAuthorizedCents:number;afterAuthorizedCents:number};newTargetDate:string;canApply:boolean;sha256:string};
+function turnoverReceipt(row:Row){
+  let facts:TurnoverFacts;try{facts=JSON.parse(String(row.data.facts));}catch{throw blocked('The exact turnover receipt could not be verified.');}
+  if(!facts?.project||!facts.estimate||!facts.approval)throw blocked('The exact turnover receipt could not be verified.');
+  const {sha256,...review}=facts;
+  if(sha256!==digest(review)||facts.project.projectId!==row.data.projectId||facts.estimate.id!==row.data.estimateId||facts.approval.id!==row.data.approvalId||
+    row.data.projectVersionAfter!==facts.project.version+1||digest({facts,reason:row.data.reason,projectVersionAfter:row.data.projectVersionAfter})!==row.data.receiptSha256)throw blocked('The exact turnover receipt could not be verified.');
+  return {id:row.id,requestId:String(row.data.requestId),recordedAt:row.createdAt.toISOString(),reason:String(row.data.reason),projectVersionAfter:Number(row.data.projectVersionAfter),facts,receiptSha256:String(row.data.receiptSha256)};
+}
+export async function inspectApprovedTurnover(s:Scope,approvalId:string){return db.transaction(async tx=>{await lock(tx,s);const source=await turnoverSource(tx,s,approvalId);return {current:source.current,review:source.review,receipt:source.receipt};});}
+export async function applyApprovedTurnover(s:Scope,approvalId:string,c:{requestId:string;expectedSha256:string;reason:string;confirmApply:true}){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const source=await turnoverSource(tx,s,approvalId),key=digest(c);
+    if(source.receipt){const [row]=await tx.select().from(items).where(turnoverScope(s,approvalId)).limit(1);
+      if(row?.createdByUserId===s.actorId&&row.data.commandHash===key)return {receipt:source.receipt,replayed:true};
+      throw blocked('This written change has already been applied to the internal turnover target.');}
+    const facts=source.review;if(!facts?.canApply||facts.sha256!==c.expectedSha256)throw blocked('The exact project target or approval changed. Review the current date before applying.');
+    const data=constructionContract.project.parse({...source.project.data,targetDate:facts.newTargetDate});
+    const [updated]=await tx.update(items).set({data,version:source.project.version+1,updatedAt:new Date()}).where(and(base(s),eq(items.id,source.project.id),eq(items.itemType,'industry_v1:project'),eq(items.version,source.project.version))).returning();
+    if(!updated)throw blocked('The native project changed. Review again.');
+    const receiptSha256=digest({facts,reason:c.reason,projectVersionAfter:updated.version});
+    const [record]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:turnoverType,title:'Applied approved internal turnover date change',status:'recorded',createdByUserId:s.actorId,
+      data:{...scopes(s),approvalId,requestId:c.requestId,commandHash:key,facts:JSON.stringify(facts),reason:c.reason,projectVersionAfter:updated.version,receiptSha256}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:turnoverType,entityId:record.id,action:'permit_approved_turnover_date_applied',metadata:{projectId:s.projectId,estimateId:s.estimateId,approvalId,beforeDate:facts.project.targetDate,afterDate:facts.newTargetDate,projectVersion:updated.version}});
+    return {receipt:turnoverReceipt(record),replayed:false};
   });
 }

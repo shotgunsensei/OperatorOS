@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import {registerChurchPrivateCalendarSubscription} from './church-volunteer-private-calendar-routes.js';
 import { registerChurchVolunteerSubstitutionOfferRoutes } from './church-volunteer-substitution-offer-routes.js';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -85,6 +86,7 @@ async function originalResponse(tx:Tx,actor:Actor,identity:LinkedIdentity,input:
 }
 export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   await registerChurchSelfAvailabilityRoutes(app);
+  registerChurchPrivateCalendarSubscription(app,linkedIdentity);
   await registerChurchVolunteerSubstitutionOfferRoutes(app,hasManagerAccess);
   const noCache=async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
   const sameModule=async (request:unknown,reply:FastifyReply)=>{

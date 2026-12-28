@@ -1,6 +1,6 @@
 type Data=Record<string,unknown>;
 type Order={tenantId:string;id:string;kind:string;title:string;status:string;version:number;data:Data};
-const fields=['unitId','dueDate','scheduledDate','assignee','priority','category','description','resolution','reviewNote'] as const;
+const fields=['unitId','dueDate','scheduledDate','assignee','priority','category','description','resolution','reviewNote','assetId','assetVersion','assetReviewConfirmed'] as const;
 const same=(a:Data,b:Data)=>fields.every(k=>(a[k]??null)===(b[k]??null));
 export function currentMaintenanceOrder(before:Order,current:Order|undefined,tenantId:string):boolean{
  return !!current&&before.kind==='maintenance'&&before.tenantId===tenantId&&current.kind===before.kind&&
