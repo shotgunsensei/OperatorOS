@@ -1,4 +1,5 @@
 'use client';
+import ConsignmentIntakeCsv from './ConsignmentIntakeCsv';
 import ConsignmentOwnedTagDesk from './ConsignmentOwnedTagDesk';
 import ConsignmentOwnedTagBatch from './ConsignmentOwnedTagBatch';
 import ConsignmentOwnedMovement from './ConsignmentOwnedMovement';
@@ -58,6 +59,7 @@ export default function ConsignmentOwnedIntake({tenantId,ops,canEdit}:{tenantId:
       <label>Acquisition evidence reference<input required maxLength={80} style={inputStyle} value={ref} disabled={!enabled} onChange={e=>{change();setRef(e.target.value);}}/></label>
       <label>Already acquired on (UTC)<input required type="date" max={today} style={inputStyle} value={acquiredOn} disabled={!enabled} onChange={e=>{change();setAcquiredOn(e.target.value);}}/></label>
       <label>Ownership basis<select required style={inputStyle} value={basis} disabled={!enabled} onChange={e=>{change();setBasis(e.target.value);}}><option value="">Select confirmed basis</option><option value="purchased">Purchased by shop</option><option value="donated_to_shop">Donated to shop (ownership transferred)</option><option value="existing_shop_stock">Previously held shop-owned stock</option></select></label>
+      <ConsignmentIntakeCsv mode="owned" tenantId={tenantId} enabled={enabled} existingTags={ops.records.filter(r=>r.kind==="stock_item"||r.kind==="owned_stock_item").map(r=>String(r.data.sku??""))} hasDraft={rows.some(r=>!!(r.title||r.sku||r.condition||r.binCode||r.asking||r.cost))} onStage={staged=>{change();setRows(staged);}}/>
       {rows.map((r,i)=><fieldset key={i} style={{...panel,margin:0}}><legend>Owned item {i+1}</legend>
         <label>Item title<input required style={inputStyle} maxLength={96} value={r.title} disabled={!enabled} onChange={e=>update(i,'title',e.target.value)}/></label>
         <label>Unique SKU / tag<input required style={inputStyle} maxLength={48} value={r.sku} disabled={!enabled} onChange={e=>update(i,'sku',e.target.value)}/></label>
