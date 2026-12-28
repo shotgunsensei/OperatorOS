@@ -72,6 +72,7 @@ test('Multi-campus batch creates exact selected recurring services with independ
     assert.equal(locate(preview,early.id,first).review.versionId,v1.id);assert.equal(locate(preview,early.id,second).review.versionId,secondVersion.id);assert.equal(locate(preview,early.id,second).review.exceptionId,override.id);assert.equal(locate(preview,early.id,second).review.time,'10:30');assert.match(locate(preview,early.id,third).reason,/skips/);assert.equal(locate(preview,westSeries.id,first).existingServiceId,existing.serviceId);assert.equal(locate(preview,westSeries.id,second).review.timeZone,'America/Phoenix');
     const selected=[{seriesId:early.id,date:second},{seriesId:westSeries.id,date:second},{seriesId:early.id,date:fourth}];
     const command={...draft,requestId:randomUUID(),digest:preview.digest,selected,confirmed:true};
+    check(await call('/batch/closure/confirm',{...command,selected:[{seriesId:early.id,date:first},{seriesId:early.id,date:second}]}),409);
     check(await call('/batch/confirm',{...command,selected:[{seriesId:early.id,date:third}]}),409);
     const changed=check(await version(early.id,fourth,'11:00','New effective service'),201);
     check(await call('/batch/confirm',command),409);
@@ -83,6 +84,25 @@ test('Multi-campus batch creates exact selected recurring services with independ
     const current=check(await list(),200).records;assert.equal(current.filter((r:any)=>r.kind==='service').length,4);assert(current.some((r:any)=>r.id===existing.serviceId&&r.status==='planned'));assert(!current.some((r:any)=>r.id===receipt.id));
     const target=receipt.entries[0];const targetRow=current.find((r:any)=>r.id===target.serviceId);check(await patch(targetRow,'cancelled'),200);
     const reloaded=check(await get('/batch/history'),200).receipts[0];assert.equal(reloaded.entries.find((e:any)=>e.serviceId===target.serviceId).currentStatus,'cancelled');assert.equal(reloaded.entries.length,3);
+    const closurePreview=check(await call('/batch/review',draft),200).review;
+    const closure={...draft,requestId:randomUUID(),digest:closurePreview.digest,selected:[{seriesId:early.id,date:first},{seriesId:westSeries.id,date:third}],confirmed:true};
+    check(await call('/batch/closure/confirm',closure,staff),403);
+    check(await call('/batch/closure/confirm',{...closure,selected:[{seriesId:early.id,date:second}]}),409);
+    check(await call('/batch/closure/confirm',{...closure,digest:preview.digest}),409);
+    const [c1,c2]=await Promise.all([call('/batch/closure/confirm',closure),call('/batch/closure/confirm',closure)]);
+    const closed=check(c1,200).receipt;assert.deepEqual(check(c2,200).receipt,closed);
+    assert.equal(closed.entries.length,2);assert(closed.entries.every((e:any)=>e.currentStatus==='recorded'));
+    check(await call('/batch/closure/confirm',{...closure,selected:closure.selected.slice(0,1)}),409);
+    check(await call('/batch/confirm',closure),409);
+    check(await get('/batch/closure/receipt/'+closure.requestId,outsider),404);
+    check(await get('/batch/closure/history',staff),403);
+    check(await call('/preview',{seriesId:early.id,date:first}),409);
+    const after=check(await list(),200).records;
+    assert.equal(after.filter((r:any)=>r.kind==='service').length,4);assert(after.some((r:any)=>r.id===existing.serviceId&&r.status==='planned'));assert(after.some((r:any)=>r.id===override.id&&r.status==='recorded'));
+    const exceptionRow=after.find((r:any)=>r.id===closed.entries[0].exceptionId);assert.equal(exceptionRow.data.mode,'skip');
+    check(await patch(exceptionRow,'withdrawn'),200);
+    const restored=check(await get('/batch/closure/history'),200).receipts[0];
+    assert.equal(restored.entries[0].currentStatus,'withdrawn');assert.equal(restored.entries[1].currentStatus,'recorded');
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

@@ -20,9 +20,9 @@ async function api<T>(tenant:string,path:string,body:unknown):Promise<T>{
   return result as T;
 }
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-export default function ChurchCampusSchedule({tenantId,records,disabled,create,update,run,onCreated}:{
+export default function ChurchCampusSchedule({tenantId,records,disabled,create,update,run,onCreated,onClosure}:{
   tenantId:string;records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];
-  run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onCreated:(id:string)=>void;
+  run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;onCreated:(id:string)=>void;onClosure?:()=>void;
 }) {
   const [campusId,setCampusId]=useState(''),[seriesId,setSeriesId]=useState(''),[date,setDate]=useState('');
   const [review,setReview]=useState<CampusReview|null>(null),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
@@ -51,7 +51,7 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
   }
   return <details>
     <summary>Campus schedules and one-date exceptions</summary>
-    <ChurchCampusBatch tenantId={tenantId} records={records} disabled={disabled||working} onCreated={onCreated}/>
+    <ChurchCampusBatch tenantId={tenantId} records={records} disabled={disabled||working} onCreated={onCreated} onClosure={()=>{setReview(null);onClosure?.();}}/>
     <p>Services follow the campus’s local clock. Review each date before creating it. New versions and exceptions never rewrite a saved service, roster or receipt. Volunteer overlap is checked when staffing the service; room availability is not checked here.</p>
     <form aria-label="Add campus" onSubmit={e=>form(e,'church_campus','active',f=>field(f,'title'),f=>({
       code:field(f,'code').trim().toUpperCase(),timeZone:field(f,'timeZone'),

@@ -339,7 +339,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         </button>
       </div>
       {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
-        create={create} update={update} run={handle} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
+        create={create} update={update} run={handle} onClosure={reload} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
       {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
         <h3>Saved service templates</h3>
         <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>
