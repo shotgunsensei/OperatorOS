@@ -17,3 +17,40 @@ test('Staff phone escalates and desktop coordinator hands off the exact blocker;
  await work.getByRole('button',{name:'Load exact blocker work'}).click();await expect(work.getByRole('button',{name:'Report operational work complete'})).toHaveCount(0);const incoming=await ctx.newPage();await fixture(incoming,'successor');const handoff=incoming.getByRole('region',{name:'Assigned operational blocker work'});await handoff.getByRole('button',{name:'Load exact blocker work'}).click();await expect(handoff.getByText(/Handed off from prior task/)).toBeVisible();await confirm(handoff,'Acknowledge assigned work');await expect(handoff.getByText(/Current task: acknowledged/)).toBeVisible();expect(actions).toEqual(['escalate','handoff','acknowledge']);expect(await incoming.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
  }finally{await ctx.close();}
 });
+
+test('An escalated staff task is held until independent coordinator clears that exact dependency, not the native blocker',async({page,browser})=>{
+ const origin='http://127.0.0.1:42687',tenant='11111111-1111-1111-1111-111111111111',manager='22222222-2222-2222-2222-222222222222',staff='33333333-3333-3333-3333-333333333333',serviceId='55555555-5555-5555-5555-555555555555',blockerId='66666666-6666-6666-6666-666666666666',taskId='77777777-7777-7777-7777-777777777777',stamp='2027-01-01T12:00:00.000Z',due='2027-01-01';
+ const path='/api/modules/church-ops/industry-operations/blocker-work/'+blockerId;
+ const service={id:serviceId,tenantId:tenant,title:'Sunday service',kind:'service',version:1,status:'planned',data:{date:'2027-01-02'},updatedAt:stamp},blocker={id:blockerId,tenantId:tenant,title:'Power check',kind:'service_blocker',version:1,status:'open',data:{serviceId,owner:'AV',due,detail:'Check equipment',decision:''},updatedAt:stamp};
+ let task:any={id:taskId,version:3,status:'acknowledged',ownerUserId:staff,sourceCurrent:true,escalation:{reason:'cross-team-dependency',recordedAt:stamp}};let receipt:any=null,writes=0;
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:"import React from 'react';import {createRoot} from 'react-dom/client';import Work from './src/components/industry/ChurchBlockerWork';localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')).render(<Work service={"+JSON.stringify(service)+"} blocker={"+JSON.stringify(blocker)+"} canManage={location.pathname==='/manager'} disabled={false} onResolved={()=>{throw Error('Unexpected native resolution')}}/>);"},bundle:true,write:false,outfile:'church-dependency-fixture.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},plugins:[{name:'synthetic-auth',setup(b){b.onResolve({filter:/components\/AuthProvider$/},()=>({path:'auth',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({loader:'js',contents:"const state={user:{id:location.pathname==='/manager'?"+JSON.stringify(manager)+":"+JSON.stringify(staff)+"},captureIdentity:()=>()=>true};export function useAuth(){return state};"}));}}]});
+ const ctx=await browser.newContext({viewport:{width:390,height:844}});
+ async function fixture(target:typeof page,role:string){
+  await target.route('**/*',route=>{const req=route.request(),url=new URL(req.url()),answer=(body:unknown)=>route.fulfill({json:body,headers:{'Cache-Control':'private, no-store'}});
+   if(url.origin!==origin)return route.abort();if(url.pathname==='/manager'||url.pathname==='/staff')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+   if(url.pathname===path&&req.method()==='GET')return answer({tenantId:tenant,serviceId,serviceVersion:1,blockerId,blockerVersion:1,blockerStatus:'open',manager:role==='manager',task:{...task,canWork:role==='staff',canReview:role==='manager'&&task.status==='submitted',...(role==='manager'?{ownerName:'Verified staff',ownerCurrent:true}:{})}});
+   if(url.pathname===path&&req.method()==='POST'){
+    const c=req.postDataJSON();writes++;expect(c.confirmed).toBe(true);
+    if(c.action==='clear-escalation'){
+      expect(role).toBe('manager');expect(c).toMatchObject({taskId,taskVersion:3,expectedStatus:'acknowledged',reason:'cross-team-dependency',escalatedAt:stamp,resolution:'dependency-resolved'});
+      task={...task,version:4,escalation:undefined,lastEscalationResolution:{reason:c.reason,resolution:c.resolution,recordedAt:stamp}};
+    }else{expect(role).toBe('staff');expect(c.action).toBe('submit');expect(c.taskVersion).toBe(4);task={...task,version:5,status:'submitted'};}
+    receipt={id:crypto.randomUUID(),blockerId,serviceId,serviceVersion:1,blockerVersion:1,requestId:c.requestId,taskId,taskVersion:task.version,action:c.action,taskStatus:task.status,nativeBlockerVersion:1,recordedAt:stamp,...(c.action==='clear-escalation'?{reason:c.reason,escalatedAt:stamp,resolution:c.resolution,due}:{})};return route.abort('failed');
+   }
+   if(url.pathname===path+'/receipt/'+receipt?.requestId)return answer({receipt});return route.abort();
+  });await target.goto(origin+'/'+role);await target.addScriptTag({content:bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+ }
+ try{
+  const phone=await ctx.newPage();await fixture(phone,'staff');await fixture(page,'manager');
+  const ownerDesk=phone.getByRole('region',{name:'Assigned operational blocker work'}),managerDesk=page.getByRole('region',{name:'Assigned operational blocker work'});
+  await ownerDesk.getByRole('button',{name:'Load exact blocker work'}).click();await expect(ownerDesk.getByText(/Awaiting independent coordinator confirmation/)).toBeVisible();
+  await expect(ownerDesk.getByRole('button',{name:'Report operational work complete'})).toHaveCount(0);await expect(ownerDesk.getByRole('button',{name:'Review and clear exact internal escalation'})).toHaveCount(0);
+  await managerDesk.getByRole('button',{name:'Load exact blocker work'}).click();await managerDesk.getByRole('button',{name:'Review and clear exact internal escalation'}).click();
+  await managerDesk.getByRole('checkbox').check();await managerDesk.getByRole('button',{name:'Confirm operational action'}).click();
+  await expect(managerDesk.getByText(/Exact escalation cleared/)).toBeVisible();await ownerDesk.getByRole('button',{name:'Load exact blocker work'}).click();
+  await expect(ownerDesk.getByText(/Cross-team dependency independently resolved/)).toBeVisible();await ownerDesk.getByRole('button',{name:'Report operational work complete'}).click();
+  await ownerDesk.getByRole('checkbox').check();await ownerDesk.getByRole('button',{name:'Confirm operational action'}).click();
+  await expect(ownerDesk.getByText(/Blocker remains open until separate manager resolution/)).toBeVisible();expect(writes).toBe(2);
+  expect(await phone.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ }finally{await ctx.close();}
+});
