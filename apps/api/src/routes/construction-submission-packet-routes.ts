@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {freezeSubmissionReadiness,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency,verifySubmissionResponse,getJurisdictionLibrary,saveJurisdictionTemplate,applyJurisdictionTemplate,recordSubmissionSourceReview,listTemplateBatchCandidates,previewTemplateBatch,applyTemplateBatch,readTemplateBatch,listReadyTemplateCandidates,previewReadyTemplateBatch,freezeReadyTemplateBatch,readReadyTemplateBatch} from '../lib/industry/construction-submission-packets.js';
+import {freezeSubmissionReadiness,listMissingReferenceWork,reviewMissingReferences,applyMissingReferences,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency,verifySubmissionResponse,getJurisdictionLibrary,saveJurisdictionTemplate,applyJurisdictionTemplate,recordSubmissionSourceReview,listTemplateBatchCandidates,previewTemplateBatch,applyTemplateBatch,readTemplateBatch,listReadyTemplateCandidates,previewReadyTemplateBatch,freezeReadyTemplateBatch,readReadyTemplateBatch} from '../lib/industry/construction-submission-packets.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/permits/:permitId/submission-packets';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
@@ -35,6 +35,18 @@ export function registerConstructionSubmissionRoutes(app:FastifyInstance,manager
   const templateBasis=z.object({templateId:uuid,templateVersion:version.min(1),templateDigest:sha}).strict();
   const templateBatch=templateBasis.extend({permits:z.array(z.object({projectId:uuid,permitId:uuid,permitVersion:version.min(1),draftVersion:version}).strict()).min(2).max(20)}).strict();
   const readyBatch=templateBasis.extend({permits:z.array(z.object({projectId:uuid,permitId:uuid,permitVersion:version.min(1),draftVersion:version.min(1),reviewToken:sha,sourceReviewId:uuid,sourceDigest:sha}).strict()).min(2).max(20)}).strict();
+  const missingBase='/v1/modules/permit-warranty/packet-missing-reference-work';
+  const missingInput=z.object({requestId:uuid,permits:z.array(path.extend({permitVersion:version.min(1),draftVersion:version.min(1),bindings:z.array(z.object({label:z.string().trim().min(1).max(160),evidenceId:uuid,evidenceVersion:version.min(1)}).strict()).min(1).max(14)}).strict()).min(1).max(20)}).strict();
+  const currentManager=(r:FastifyRequest)=>manager(r)&&!(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole;
+  app.get(missingBase,{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!currentManager(r))return hidden(reply);if(!empty.safeParse(r.query).success)return invalid(reply);
+   try{return await listMissingReferenceWork(scope(r,{projectId:'',permitId:''}));}catch(e){return failure(reply,e);}
+  });
+  app.post(missingBase+'/review',{onRequest:noStore,preHandler:read,bodyLimit:65536},async(r,reply)=>{if(!currentManager(r))return hidden(reply);const b=missingInput.safeParse(r.body);if(!b.success||!empty.safeParse(r.query).success)return invalid(reply);
+   try{return await reviewMissingReferences(scope(r,{projectId:'',permitId:''}),b.data);}catch(e){return failure(reply,e);}
+  });
+  app.post(missingBase+'/apply',{onRequest:noStore,preHandler:write,bodyLimit:65536},async(r,reply)=>{if(!currentManager(r))return hidden(reply);const b=z.object({input:missingInput,expectedSha256:sha}).strict().safeParse(r.body);if(!b.success||!empty.safeParse(r.query).success)return invalid(reply);
+   try{const result=await applyMissingReferences(scope(r,{projectId:'',permitId:''}),b.data.input,b.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}
+  });
   app.post(base+'/jurisdiction-library/readiness-candidates',{onRequest:noStore,preHandler:read,bodyLimit:2048},async(r,reply)=>{if(!manager(r))return hidden(reply);const p=path.safeParse(r.params),c=templateBasis.safeParse(r.body);if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);try{return await listReadyTemplateCandidates(scope(r,p.data),c.data);}catch(e){return failure(reply,e);}});
   app.post(base+'/jurisdiction-library/readiness-review',{onRequest:noStore,preHandler:read,bodyLimit:16384},async(r,reply)=>{if(!manager(r))return hidden(reply);const p=path.safeParse(r.params),c=readyBatch.safeParse(r.body);if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);try{return await previewReadyTemplateBatch(scope(r,p.data),c.data);}catch(e){return failure(reply,e);}});
   app.post(base+'/jurisdiction-library/readiness-freeze',{onRequest:noStore,preHandler:write,bodyLimit:16384},async(r,reply)=>{if(!manager(r))return hidden(reply);const p=path.safeParse(r.params),c=z.object({input:readyBatch,requestId:uuid,expectedSha256:sha,confirmedInternalReadiness:z.literal(true)}).strict().safeParse(r.body);if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);try{const result=await freezeReadyTemplateBatch(scope(r,p.data),c.data.input,c.data.requestId,c.data.expectedSha256);return reply.code(result.replayed?200:201).send(result);}catch(e){return failure(reply,e);}});

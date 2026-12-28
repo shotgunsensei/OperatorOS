@@ -285,6 +285,33 @@ test('signed permit submission packet freezes checklist versions and records sep
     expectStatus(await call(verifier,'GET',library+'/readiness-receipts/'+requestReady.requestId),404);
     for(const path of [p1,p2]){const desk=expectStatus(await call(owner,'GET',path),200);assert.equal(desk.packets.length,1);assert.equal(desk.packets[0].receipt,null);assert.ok(readyReceipt.packets.some((r:{packetId:string;digest:string;sourceReviewId:string})=>r.packetId===desk.packets[0].id&&r.digest===desk.packets[0].digest&&r.sourceReviewId===desk.packets[0].manifest.sourceDocumentReview.id));}
 
+    const missingA=expectStatus(await add('permit','Missing source A',{projectId:job.id,authority:'Synthetic jurisdiction',number:'',nextDate:'2026-12-06',note:''}),201);
+    const missingB=expectStatus(await add('permit','Missing source B',{projectId:neighbor.id,authority:'Synthetic jurisdiction',number:'',nextDate:'2026-12-07',note:''}),201);
+    const missingPaths=[{p:missingA,jobId:job.id},{p:missingB,jobId:neighbor.id}].map(r=>({...r,endpoint:'/projects/'+r.jobId+'/permits/'+r.p.id+'/submission-packets'}));
+    const drafts=[],evidenceRows=[];
+    for(const [i,x] of missingPaths.entries()){
+     drafts.push(expectStatus(await app.inject({method:'PUT',url:base+x.endpoint+'/draft',headers:auth(owner),payload:{expectedVersion:0,requirements:[{label:'Existing plan',reference:'RETAINED-'+i},{label:'Missing report',reference:''}]}}),200).review);
+     const inspection=expectStatus(await add('inspection','Actual source register',{permitId:x.p.id,date:'2026-12-03',inspector:'',result:''}),201);
+     evidenceRows.push(expectStatus(await add('inspection_evidence','Recorded actual report',{inspectionId:inspection.id,observed:'2026-12-03',category:'report_reference',observation:'Actual source recorded',reference:'MISSING-SOURCE-'+i}),201));
+    }
+    const missingWork='/packet-missing-reference-work',missingDesk=await call(owner,'GET',missingWork);
+    assert.equal(missingDesk.headers['cache-control'],'private, no-store');
+    const found=expectStatus(missingDesk,200).work;assert.ok(found.some((r:any)=>r.permitId===missingA.id&&r.evidence.some((e:any)=>e.id===evidenceRows[0].id)));
+    expectStatus(await call(staff,'GET',missingWork),404);assert.deepEqual(expectStatus(await call(other,'GET',missingWork),200).work,[]);
+    const refInput={requestId:randomUUID(),permits:missingPaths.map((x,i)=>({projectId:x.jobId,permitId:x.p.id,permitVersion:x.p.version,draftVersion:drafts[i].draftVersion,
+     bindings:[{label:'Missing report',evidenceId:evidenceRows[i].id,evidenceVersion:evidenceRows[i].version}]}))};
+    expectStatus(await call(owner,'POST',missingWork+'/review',{...refInput,permits:[refInput.permits[0],{...refInput.permits[1],bindings:[{...refInput.permits[1].bindings[0],evidenceId:evidenceRows[0].id}]}]}),409);
+    const refsReviewed=expectStatus(await call(owner,'POST',missingWork+'/review',refInput),200);
+    expectStatus(await call(owner,'POST',missingWork+'/apply',{input:refInput,expectedSha256:'0'.repeat(64)}),409);
+    assert.equal(expectStatus(await call(owner,'GET',missingPaths[0].endpoint),200).review.draftVersion,drafts[0].draftVersion);
+    const refsSaved=expectStatus(await call(owner,'POST',missingWork+'/apply',{input:refInput,expectedSha256:refsReviewed.sha256}),201);
+    const refsReplay=expectStatus(await call(owner,'POST',missingWork+'/apply',{input:refInput,expectedSha256:refsReviewed.sha256}),200);
+    assert.deepEqual(refsSaved.receipt,refsReplay.receipt);
+    for(const [i,x] of missingPaths.entries()){
+     const desk=expectStatus(await call(owner,'GET',x.endpoint),200);
+     assert.deepEqual(desk.review.requirements,[{label:'Existing plan',reference:'RETAINED-'+i},{label:'Missing report',reference:'MISSING-SOURCE-'+i}]);
+     assert.deepEqual(desk.packets,[]);
+    }
   }finally{
     await app.close();
     if(verifierMembership){
