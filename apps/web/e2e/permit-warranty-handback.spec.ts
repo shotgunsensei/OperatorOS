@@ -283,3 +283,29 @@ test('390px warranty dispatch keeps the chosen worker after a crew overlap and r
  expect(writes).toHaveLength(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px manager records actual warranty recurrence and recovers one ambiguous dispatch',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';
+ const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionWarrantyAssignedService} from './src/components/industry/ConstructionWarrantyAssignedService';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionWarrantyAssignedService tenantId="lab-org" projectId="job-a" claimId="claim-syn" claimVersion={7} claimStatus="resolved" canManage canWrite/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-recur.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const today=new Date().toISOString().slice(0,10);
+ const original={id:'visit-syn',version:4,status:'accepted',canReopen:true,reviewActorId:'manager',data:{projectId:'job-a',claimId:'claim-syn',assigneeId:'worker',startsAt:'2020-01-01T10:00:00Z',endsAt:'2020-01-01T11:00:00Z',proofReference:'OLD-PROOF',ackReference:'OLD-ACK',ackDate:today}};
+ let writes=0,next:Record<string,unknown>|undefined;
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width, initial-scale=1"><main></main>'});
+  if(url.pathname.endsWith('/inspection-corrections/team'))return route.fulfill({json:{team:[{id:'worker',name:'Original technician'}]}});
+  if(url.pathname===api)return route.fulfill({json:{visits:next?[next,{...original,status:'reopened',version:5,data:{...original.data,successorId:'visit-new',reopenReason:'Leak returned'}}]:[original]}});
+  if(url.pathname===api+'/visit-syn/recur'&&req.method()==='POST'){
+    writes++;const b=req.postDataJSON();expect(b).toMatchObject({expectedVersion:4,expectedClaimVersion:7,reason:'Leak returned',reportReference:'CALL-2',reportDate:today,assigneeId:'worker'});
+    next={id:'visit-new',version:1,status:'assigned',data:{projectId:'job-a',claimId:'claim-syn',reopensVisitId:'visit-syn',assigneeId:'worker',startsAt:b.startsAt,endsAt:b.endsAt,workNote:b.workNote,dispatchBy:'manager',recurrenceReference:b.reportReference,recurrenceDate:b.reportDate,recurrenceFromClaimVersion:7,recurrenceClaimVersion:8,priorResolutionReceiptId:'closure-original'}};
+    return route.fulfill({status:503,json:{error:'Synthetic response lost'}});
+  }return route.abort();
+ });
+ await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});await page.getByText('Record recurring repair concern',{exact:true}).click();
+ await page.locator('[name=start]').fill('2040-01-01T10:00');await page.locator('[name=end]').fill('2040-01-01T11:00');
+ await page.getByLabel('Reason for reopening').fill('Leak returned');await page.getByLabel('Recurrence report reference').fill('CALL-2');await page.getByLabel('Actual recurrence report date').fill(today);
+ await page.getByLabel('I verified the recurrence was actually reported.').check();await page.getByRole('button',{name:'Reopen recurring callback and assign'}).click();
+ await expect(page.getByRole('status')).toContainText('Verified the original recurrence and successor visit');await expect(page.getByText('Recurring report: CALL-2',{exact:false})).toBeVisible();expect(writes).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

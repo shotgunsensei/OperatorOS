@@ -11,7 +11,7 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;claimId:string;actorId:string;manager:boolean};
 type Dispatch={requestId:string;assigneeId:string;startsAt:string;endsAt:string;workNote:string};
-type Reopen={id:string;expectedVersion:number;reason:string;replaceUnstarted?:{expectedAssigneeId:string;expectedClaimVersion:number}};
+type Reopen={id:string;expectedVersion:number;reason:string;replaceUnstarted?:{expectedAssigneeId:string;expectedClaimVersion:number}; recurrence?:{expectedClaimVersion:number;reportReference:string;reportDate:string}};
 export const handbackReasons=['access_unavailable','parts_required','unsafe_to_continue','outside_assigned_scope','scheduled_window_missed'] as const;
 type HandbackReason=typeof handbackReasons[number];
 type Update={action:'hand_back';expectedVersion:number;reasonCode:HandbackReason;detail:string}|{action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
@@ -98,7 +98,7 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
   const commandDigest=createHash('sha256').update(JSON.stringify({c,reopen:reopen??null})).digest('hex');
   return db.transaction(async tx=>{
     await lock(tx,s);
-    const source=await claim(tx,s),replacement=reopen?.replaceUnstarted;
+    const source=await claim(tx,s),replacement=reopen?.replaceUnstarted,recurrence=reopen?.recurrence;
     const [retry]=await tx.select().from(items).where(and(visitScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
     if(retry){
       if(retry.createdByUserId!==s.actorId||retry.data.commandDigest!==commandDigest)throw blocked('That service dispatch request was already used.');
@@ -119,6 +119,17 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
         .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
       if(latest?.id!==prior.id)throw blocked('Reopen the latest recorded service visit.');
     }
+    let recurrenceReceipt: ReturnType<typeof storedResolution>|undefined;
+    if(recurrence){
+      if(!prior||prior.status!=='accepted'||source.status!=='resolved'||source.version!==recurrence.expectedClaimVersion||
+        Date.parse(c.startsAt)<Date.now()||recurrence.reportDate<String(prior.data.ackDate)||recurrence.reportDate>new Date().toISOString().slice(0,10))
+        throw blocked('Review the exact resolved callback and accepted repair, with an actual recurrence report date and future visit window.');
+      const closures=await tx.select().from(items).where(and(resolutionScope(s),sql`${items.data}->>'visitId'=${prior.id}`)).limit(2);
+      if(closures.length!==1)throw blocked('The original native closure receipt is unavailable. Review reported concern manually.');
+      recurrenceReceipt=storedResolution(closures[0]);
+      if(recurrenceReceipt.claimVersion!==source.version||!String(source.data.resolution).includes(recurrenceReceipt.id))
+        throw blocked('The closure receipt no longer matches this exact resolved callback.');
+    }else if(source.status==='resolved')throw blocked('Record the actual recurrence using the resolved callback and original native closure receipt.');
     if(prior?.status==='handed_back'&&currentHold(await holds(tx,s),prior)?.action==='hold')
       throw blocked('Release the current manager hold before assigning a follow-up visit.');
     if(prior?.data.assigneeId===s.actorId)throw blocked('A manager other than the technician must review this visit.');
@@ -145,7 +156,16 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
     if(sameWorker)throw blocked('The technician already has a warranty visit during that time.');
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:'Private warranty service visit',status:'assigned',
       createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,...c,commandDigest,dispatchBy:s.actorId,
-        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(replacement?{replacesUnstarted:true}:{})}}).returning();
+        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(replacement?{replacesUnstarted:true}:{}),
+        ...(recurrence&&recurrenceReceipt?{recurrenceReference:recurrence.reportReference,recurrenceDate:recurrence.reportDate,
+          priorResolutionReceiptId:recurrenceReceipt.id,recurrenceFromClaimVersion:source.version,recurrenceClaimVersion:source.version+1}: {})}}).returning();
+    if(recurrence&&recurrenceReceipt){
+      const {resolution:_,...openData}=source.data;
+      const [opened]=await tx.update(items).set({status:'reported',version:source.version+1,updatedAt:new Date(),data:openData})
+        .where(and(rootScope(s),eq(items.id,source.id),eq(items.version,source.version),eq(items.status,'resolved'))).returning();
+      if(!opened)throw blocked('The resolved callback changed before recurrence could be recorded.');
+      await audit(tx,s,saved,'recurrence_reopened');
+    }
     if(prior&&reopen){
       const [old]=await tx.update(items).set({status:'reopened',version:prior.version+1,updatedAt:new Date(),data:{...prior.data,
         reopenReason:reopen.reason,reopenedBy:s.actorId,reopenedAt:new Date().toISOString(),successorId:saved.id,
