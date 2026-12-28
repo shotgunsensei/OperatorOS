@@ -531,7 +531,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {ops.loading && <p role="status">Loading shop records.</p>}
     {!ops.loading && !ops.error && tab==='Inventory' && <div style={grid}>
       <section style={panel} aria-label="Stock queue">
-        <h2 style={{margin:0}}>Consigned stock queue</h2>
+        <h2 style={{margin:0}}>Stock queue</h2>
+        <p style={{margin:0}}>Consigned inventory only. Shop-owned items have a separate inventory workspace.</p>
           {ops.canManage&&<button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Batch intake')}>Shop-owned intake and inventory ({ops.records.filter(r=>r.kind==='owned_stock_item').length})</button>}
         {tagPrintError&&<p role="alert">{tagPrintError}</p>}
         <form className="cs-scan-row" style={row} onSubmit={event=>{event.preventDefault();const candidate=scan.trim();if(!candidate)return;
