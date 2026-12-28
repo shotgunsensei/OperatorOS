@@ -347,6 +347,8 @@ try {
       'e2e/industry-operations-component.spec.ts',
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
+      'e2e/tradeflowkit-dispatch-desk.spec.ts',
+      'e2e/torqueshed-phase49-routes.spec.ts',
       'e2e/tradeflowkit-exact-job-focus-component.spec.ts',
       'e2e/fieldnode-management-recovery-component.spec.ts',
       'e2e/operational-search-ordering-component.spec.ts',
