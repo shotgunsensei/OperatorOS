@@ -3417,6 +3417,13 @@ export type FoodPrepPlanLine={itemId:string;variantId:string;quantity:number};
 export type FoodPrepIngredientPlan={stationId:string;menuId:string;observedAt:string;status:'coverage_unknown'|'balance_unknown'|'recorded_balances';
   lines:(FoodPrepPlanLine & {name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'})[];
   ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;required:number;onHand:number|null;revision:number|null;shortage:number|null}[]};
+export type FoodPaidWasteMeasurement={ingredientId:string;unit:FoodStockUnit;revision:number;quantity:number};
+export type FoodPaidWasteInput={basis:string;reason:string;additionalOnly:true;measurements:FoodPaidWasteMeasurement[]};
+export type FoodPaidWasteSaved=Omit<FoodPaidWasteInput,'additionalOnly'|'measurements'>&{commandId:string;stationId:string;drawerId:string;receiptId:string;orderId:string;actorId:string;recordedAt:string;
+  measurements:(FoodPaidWasteMeasurement&{name:string;movementId:string;originalQuantity:number;priorOnHand:number;onHand:number})[]};
+export type FoodPaidWasteReview={state:'unavailable';receiptId:string;usageStatus:string}|{state:'recorded';receiptId:string;saved:FoodPaidWasteSaved}|{
+  state:'ready';stationId:string;drawerId:string;receiptId:string;orderId:string;paidAt:string;basis:string;
+  ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;originalQuantity:number;saleMovementId:string;saleRevision:number;saleOnHand:number;onHand:number|null;revision:number}[]};
 export type FoodPurchaseCostEvidence={commandId:string;unit:FoodStockUnit;purchaseDate:string;sourceRef:string;netCents:number;netQuantity:number};
 export type FoodPurchaseCostEstimate={status:'untracked'|'missing_evidence'|'complete';estimatedCents:string|null;reason?:string;
   components:{ingredientId:string;name:string;unit:FoodStockUnit;quantity:number;estimatedCents:string|null;
@@ -3616,6 +3623,10 @@ export const foodRegisterApi = {
       '/reviews/'+encodeURIComponent(reviewId),'PUT',input),
   stockWasteReview:(tenant:string,station:string)=>
     foodRegisterFetch<FoodWasteReview>(tenant,stockPath(station)+'/waste-review'),
+  paidWasteReview:(tenant:string,station:string,drawer:string,receipt:string)=>
+    foodRegisterFetch<FoodPaidWasteReview>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste'),
+  recordPaidWaste:(tenant:string,station:string,drawer:string,receipt:string,commandId:string,input:FoodPaidWasteInput)=>
+    foodRegisterFetch<FoodPaidWasteSaved>(tenant,'/stations/'+encodeURIComponent(station)+'/stock/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/extra-waste/'+encodeURIComponent(commandId),'PUT',input),
   receiptCostEstimate:(tenant:string,station:string,drawer:string,receipt:string)=>
     foodRegisterFetch<FoodPurchaseCostEstimate>(tenant,stockCost(station,drawer,receipt)),
   recordReceiptCost:(tenant:string,station:string,drawer:string,receipt:string,id:string,evidence:FoodPurchaseCostEvidence)=>

@@ -15,6 +15,7 @@ import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
 import CashDenominationCounter from './CashDenominationCounter';
 import FoodTruckReceiptCost from './FoodTruckReceiptCost';
+import FoodTruckPaidWaste from './FoodTruckPaidWaste';
 import FoodTruckVoidReviews from './FoodTruckVoidReviews';
 import FoodTruckStationDayClose from './FoodTruckStationDayClose';
 import FoodTruckSafeDrops from './FoodTruckSafeDrops';
@@ -339,6 +340,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         {canManage&&!closedReceipt&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
         {canManage&&!closedReceipt&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
+        {canManage&&<FoodTruckPaidWaste key={'waste-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
         <FoodTruckCashRefunds key={station+':'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id} manager={canManage&&!closedReceipt} onRecorded={refreshRefundStatus}/>
       </article>}
       <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>
@@ -1257,6 +1259,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
       <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button>
       <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
+      {canManage&&<FoodTruckPaidWaste key={'waste-'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id}/>}
       {!voidBlocked&&<FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>}
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}

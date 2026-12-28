@@ -5,6 +5,7 @@ import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError} fr
 import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-shape.js';
 import {prepPlanInput,readFoodPrepPlan} from '../lib/industry/food-prep-ingredient-plan.js';
 import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount} from '../lib/industry/food-stock-exception-recount.js';
+import {paidWasteInput,readPaidWaste,recordPaidWaste} from '../lib/industry/food-paid-waste.js';
 import {
   createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
@@ -24,6 +25,8 @@ const reorderPath=ingredientPath+'/:ingredientId/reorder-worksheets';
 const receiptCost=station.extend({drawerId:stockId,receiptId:stockId});
 const componentCost=receiptCost.extend({ingredientId:stockId});
 const costRoute=root+'/drawers/:drawerId/receipts/:receiptId/cost-evidence';
+const paidWasteRoute=root+'/drawers/:drawerId/receipts/:receiptId/extra-waste';
+const paidWasteCommand=receiptCost.extend({commandId:stockId});
 const menu=station.extend({menuId:stockId});
 const recipe=menu.extend({recipeId:stockId});
 const page=z.object({after:stockId.optional()}).strict();
@@ -43,6 +46,8 @@ const failures={
   REGISTER_RECOUNT_UNAVAILABLE:[409,'The exact paid exception and complete ingredient mapping are required. Reopen the count from the current receipt.'],
   REGISTER_STOCK_INITIAL_COUNT_REQUIRED:[409,'Record a physical count before a delivery or waste entry.'],
   REGISTER_STOCK_TOO_LOW:[409,'Waste cannot exceed recorded stock. Do a physical count first if needed.'],
+  REGISTER_PAID_WASTE_UNAVAILABLE:[409,'A fully deducted exact paid recipe is required for extra measured waste.'],
+  REGISTER_PAID_WASTE_CONFLICT:[409,'This original receipt already has a saved extra-waste batch or the original reference changed. Reopen the saved evidence.'],
   REGISTER_COST_CONFLICT:[409,'Existing purchase evidence is immutable. Reload the saved source.'],
   REGISTER_COST_SOURCE_MISMATCH:[409,'Use the consumed ingredient unit and a purchase date no later than the paid date (UTC).'],
   REGISTER_STOCK_LIMIT:[409,'Stock quantity exceeds the allowed limit.'],
@@ -146,6 +151,21 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     const path=station.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{return await readRegisterWasteReview(scope(request,path.data.stationId));}
+    catch(error){return fail(request,reply,error);}
+  });
+  const isPlatform=(request:FastifyRequest)=>(request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole;
+  app.get(paidWasteRoute,guard,async(request,reply)=>{
+    const p=receiptCost.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    const {stationId,drawerId,receiptId}=p.data;
+    try{return await readPaidWaste({...scope(request,stationId),drawer:drawerId,receipt:receiptId});}catch(error){return fail(request,reply,error);}
+  });
+  app.put(paidWasteRoute+'/:commandId',guard,async(request,reply)=>{
+    const p=paidWasteCommand.safeParse(request.params),b=paidWasteInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(isPlatform(request))return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    const {stationId,drawerId,receiptId,commandId}=p.data;
+    try{const result=await recordPaidWaste({...scope(request,stationId),drawer:drawerId,receipt:receiptId},commandId,b.data);return reply.code(result.created?201:200).send(result.value);}
     catch(error){return fail(request,reply,error);}
   });
   app.get(costRoute,guard,async(request,reply)=>{
