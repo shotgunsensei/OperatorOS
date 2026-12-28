@@ -121,3 +121,25 @@ test('different manager seals received quarantine handoff on phone',async({page}
  expect([posts,reads]).toEqual([5,readsBeforeRejection+2]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('390px records exact independent quarantine placement and recovers lost reply',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:
+ `import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentReturnQuarantine';
+ localStorage.setItem('activeTenantId','shop-fixture');createRoot(document.getElementById('root')).render(<C tenantId='shop-fixture' returnId='fixture-return' canEdit={true}/>);`},write:false,bundle:true,outfile:'quarantine-storage.js',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ const day=new Date().toISOString().slice(0,10),ref='00000000-0000-4000-8000-000000000011',id='00000000-0000-4000-8000-000000000012';
+ let saved=false,posts=0;const response=()=>({returnId:'fixture-return',returnVersion:1,stockVersion:2,returnedOn:day,canRecord:true,handoff:null,storage:{canRecord:true,history:saved?[{id,sequence:1,destination:'BACK/Q1',previousBin:null,condition:'inspection_pending',movedOn:day,reference:ref,recordedByCurrentManager:true}]:[]}});
+ await page.route('**/*',async route=>{const url=new URL(route.request().url());if(url.origin!=='https://desk.invalid')return route.abort();
+  if(url.pathname==='/fixture')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  if(url.pathname.endsWith('/return-quarantine/fixture-return/storage')){posts++;expect(route.request().postDataJSON()).toEqual({returnVersion:1,stockVersion:2,priorId:null,destination:'BACK/Q1',condition:'inspection_pending',movedOn:day,reference:ref,reviewed:true});saved=true;return route.abort();}
+  if(url.pathname.endsWith('/return-quarantine/fixture-return'))return route.fulfill({json:response()});return route.abort();});
+ await page.goto('https://desk.invalid/fixture');await page.addScriptTag({content:built.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+ await page.getByText('Complete quarantine custody record',{exact:true}).click();await page.getByRole('button',{name:'Load quarantine custody'}).click();
+ const region=page.getByRole('region',{name:'Quarantine placement evidence'});await region.getByLabel('Named quarantine bin').fill('back/q1');
+ await region.getByLabel('Physical condition').selectOption('inspection_pending');await region.getByLabel('Actual placement date (UTC)').fill(day);await region.getByLabel('Placement evidence UUID').fill(ref);
+ await region.getByRole('checkbox').check();await region.getByRole('button',{name:'Record actual quarantine placement'}).click();
+ await expect(region.getByRole('alert')).toContainText('Placement not confirmed');await expect(page.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
+ await region.getByRole('button',{name:'Check original quarantine placement'}).click();
+ await expect(region.getByText('Current recorded quarantine location: BACK/Q1',{exact:false})).toBeVisible();await expect(page.getByRole('button',{name:'Seal verified handoff'})).toBeVisible();
+ expect(posts).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

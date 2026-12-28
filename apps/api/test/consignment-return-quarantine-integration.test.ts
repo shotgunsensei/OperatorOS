@@ -10,7 +10,7 @@ test('signed quarantine completion records one witnessed handoff and preserves n
   await ensureSchemaReady();
   process.env.SESSION_SECRET||='return-quarantine-disposable-only';
   const people:Awaited<ReturnType<typeof createTestUser>>[]=[];
-  let app:import('fastify').FastifyInstance|undefined,moduleId:string|undefined;
+  let app:import('fastify').FastifyInstance|undefined,moduleId:string|undefined;const old=process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;
   try{
     for(let i=0;i<4;i++)people.push(await createTestUser());
     const [owner,reviewer,staff,outsider]=people,tenant=owner.currentTenantId;
@@ -53,7 +53,26 @@ test('signed quarantine completion records one witnessed handoff and preserves n
     const before=await originalRows();
     assert.equal((await call('GET',path,undefined,staff)).statusCode,403);
     assert.equal((await call('GET',path,undefined,outsider,outsider.currentTenantId)).statusCode,404);
-    const command={returnVersion:original.version,stockVersion:2,handoffOn:today,reference,reviewed:true};
+    const storagePath=path+'/storage',placement={returnVersion:original.version,stockVersion:2,priorId:null,destination:'BACK/Q1',condition:'inspection_pending',movedOn:today,reference:'00000000-0000-4000-8000-000000000011',reviewed:true};
+    delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;
+    assert.equal((await call('POST',storagePath,placement,reviewer)).statusCode,409);
+    process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE='1';
+    assert.equal((await call('POST',storagePath,placement,staff)).statusCode,403);
+    assert.equal((await call('POST',storagePath,placement,outsider,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('POST',storagePath,placement)).statusCode,409);
+    assert.equal((await call('POST',storagePath,{...placement,stockVersion:3},reviewer)).statusCode,409);
+    const first=await call('POST',storagePath,placement,reviewer);assert.equal(first.statusCode,201,first.body);
+    const firstReceipt=first.json().storage.history[0];assert.equal(firstReceipt.destination,'BACK/Q1');
+    assert.equal((await call('POST',storagePath,placement,reviewer)).statusCode,200);
+    const move={...placement,priorId:firstReceipt.id,destination:'BACK/Q2',condition:'ready_for_consignor',reference:'00000000-0000-4000-8000-000000000012'};
+    assert.equal((await call('POST',storagePath,{...move,priorId:null},reviewer)).statusCode,409);
+    const second=await call('POST',storagePath,move,reviewer);assert.equal(second.statusCode,201,second.body);
+    const secondReceipt=second.json().storage.history[1];assert.equal(secondReceipt.previousBin,'BACK/Q1');
+    assert.equal((await call('POST',path,{returnVersion:original.version,stockVersion:2,handoffOn:today,reference,reviewed:true,storageId:firstReceipt.id},reviewer)).statusCode,409);
+    delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;
+    assert.equal((await call('GET',path,undefined,reviewer)).json().storage.history.length,2);
+    assert.equal((await call('POST',storagePath,move,reviewer)).statusCode,200);
+    const command={returnVersion:original.version,stockVersion:2,handoffOn:today,reference,reviewed:true,storageId:secondReceipt.id};
     assert.equal((await call('POST',path,command)).statusCode,409);
     assert.equal((await call('POST',path,{...command,stockVersion:3},reviewer)).statusCode,409);
     assert.equal((await call('POST',path,{...command,handoffOn:'2020-01-01'},reviewer)).statusCode,409);
@@ -61,13 +80,15 @@ test('signed quarantine completion records one witnessed handoff and preserves n
     assert.deepEqual(pair.map(r=>r.statusCode).sort(),[200,201],pair.map(r=>r.body).join(' '));
     const get=await call('GET',path);assert.equal(get.headers['cache-control'],'private, no-store');
     assert.equal(get.json().handoff.reference,reference);
-    assert.equal(get.json().returnId,original.id);
+    assert.equal(get.json().returnId,original.id);assert.equal(get.json().storage.canRecord,false);
+    process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE='1';assert.equal((await call('POST',storagePath,{...move,priorId:secondReceipt.id,destination:'BACK/Q3',reference:'00000000-0000-4000-8000-000000000013'},reviewer)).statusCode,409);
     assert.equal(get.json().handoff.recordedByCurrentManager,false);
     assert.equal((await call('GET',path,undefined,reviewer)).json().handoff.recordedByCurrentManager,true);
     assert.equal((await call('POST',path,{...command,reference:'00000000-0000-4000-8000-000000000004'},reviewer)).statusCode,409);
     assert.equal((await call('PATCH',scope+'/'+get.json().handoff.id,{expectedVersion:1,title:'Rewrite'},reviewer)).statusCode,404);
     assert.deepEqual(await originalRows(),before);
   }finally{
+    if(old===undefined)delete process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE;else process.env.OPERATOROS_CONSIGNMENT_QUARANTINE_STORAGE=old;
     await app?.close();
     const ids=people.map(u=>u.currentTenantId);
     if(ids.length){
