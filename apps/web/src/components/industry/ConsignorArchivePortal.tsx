@@ -1,4 +1,5 @@
 'use client';
+import ConsignorSelfWithdrawal from './ConsignorSelfWithdrawal';
 import Link from 'next/link';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
@@ -111,4 +112,4 @@ function useArchiveAccess(entry:boolean){
  return eligible&&saved?.current()&&Date.now()<saved.expires?saved.value:null;
 }
 export function ConsignorArchiveEntry(){const access=useArchiveAccess(true);if(access!==true)return null;return <section aria-label="My archived statement history" style={panel}><h2 style={{margin:0,fontSize:18}}>My archived statement history</h2><p>One or more immutable archived statements are specifically shared with this account.</p><Link href="/app/consignor-statements" prefetch={false} style={button}>Open my archived statements</Link></section>;}
-export function ConsignorArchiveHistory(){const access=useArchiveAccess(false);if(!Array.isArray(access))return null;return <section aria-label="Shared archived statement history" style={panel}><h2>My archived statement history</h2><p>Only separately released, verified historical statements. No current stock, balance or payment authority is implied.</p>{access.filter(g=>Date.parse(g.expiresAt)>Date.now()).map(g=><div key={g.grantId}><Archived doc={g.document}/><small>Authorization expires: {g.expiresAt}</small></div>)}</section>;}
+export function ConsignorArchiveHistory(){const access=useArchiveAccess(false);if(!Array.isArray(access))return null;return <section aria-label="Shared archived statement history" style={panel}><h2>My archived statement history</h2><p>Only separately released, verified historical statements. No current stock, balance or payment authority is implied.</p>{access.filter(g=>Date.parse(g.expiresAt)>Date.now()).map(g=><div key={g.grantId}><ConsignorSelfWithdrawal scope="archive" grantId={g.grantId}><Archived doc={g.document}/><small>Authorization expires: {g.expiresAt}</small></ConsignorSelfWithdrawal></div>)}</section>;}

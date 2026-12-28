@@ -6,6 +6,7 @@ import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import ConsignorSelfWithdrawal from './ConsignorSelfWithdrawal';
 import {ConsignorPayoutEntry,ConsignorPayoutHistory} from './ConsignorPayoutPortal';
 import {ConsignorArchiveEntry,ConsignorArchiveHistory} from './ConsignorArchivePortal';
 import type {IndustryRecord} from './useIndustryRecords';
@@ -243,10 +244,10 @@ export default function ConsignorPortal(){
   <button type="button" style={buttonStyles.primary} disabled={!portal.eligible||portal.busy} onClick={portal.load}>Check my current document</button>
   {!grant&&<p role="status">{portal.checked?'No current consignor document is available. Ask the shop to review access.':'Check access to the selected shop.'}</p>}
   {grant&&Date.parse(grant.expiresAt)>Date.now()&&<article aria-label="Shared consignor document" style={panel}>
-   <DocumentView value={grant.document}/><div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+   <ConsignorSelfWithdrawal key={grant.grantId} scope="document" grantId={grant.grantId}><DocumentView value={grant.document}/><div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
     {grant.document.inventory.offset>0&&<button type="button" style={secondary} disabled={portal.busy} onClick={()=>portal.goPage(grant.document.inventory.offset-pageSize)}>Previous stock page</button>}
     {grant.document.inventory.nextOffset!==null&&<button type="button" style={secondary} disabled={portal.busy} onClick={()=>portal.goPage(grant.document.inventory.nextOffset!)}>Next stock page</button>}
-   </div><p>Authorization expires: {grant.expiresAt}</p>
+   </div><p>Authorization expires: {grant.expiresAt}</p></ConsignorSelfWithdrawal>
   </article>}
   <p style={{color:semantic.textMuted}}>This page refreshes current access while visible, clears on disconnection or organization change, and does not store the document offline.</p>
   <ConsignorPayoutHistory/><ConsignorArchiveHistory/>

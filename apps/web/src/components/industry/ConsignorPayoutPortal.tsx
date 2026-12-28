@@ -1,4 +1,5 @@
 'use client';
+import ConsignorSelfWithdrawal from './ConsignorSelfWithdrawal';
 import Link from 'next/link';
 import {useEffect,useRef,useState} from 'react';
 import {useAuth} from '@/components/AuthProvider';
@@ -98,4 +99,4 @@ function usePayoutAccess(entry:boolean){
  return eligible&&saved?.current()&&Date.now()<saved.expires?saved.value:null;
 }
 export function ConsignorPayoutEntry(){const access=usePayoutAccess(true);if(access!==true)return null;return <section aria-label="My recorded payout history" style={panel}><h2 style={{margin:0,fontSize:18}}>My recorded payout history</h2><p>One or more historical payout records are specifically shared with this account.</p><Link href="/app/consignor-statements" prefetch={false} style={button}>Open my recorded payouts</Link></section>;}
-export function ConsignorPayoutHistory(){const access=usePayoutAccess(false);if(!Array.isArray(access))return null;return <section aria-label="Shared recorded payout history" style={panel}><h2>My recorded payout history</h2><p>Only separately released, verified historical shop records. No current balance or new payment is implied.</p>{access.filter(g=>Date.parse(g.expiresAt)>Date.now()).map(g=><div key={g.grantId}><Recorded doc={g.document}/><small>Authorization expires: {g.expiresAt}</small></div>)}</section>;}
+export function ConsignorPayoutHistory(){const access=usePayoutAccess(false);if(!Array.isArray(access))return null;return <section aria-label="Shared recorded payout history" style={panel}><h2>My recorded payout history</h2><p>Only separately released, verified historical shop records. No current balance or new payment is implied.</p>{access.filter(g=>Date.parse(g.expiresAt)>Date.now()).map(g=><div key={g.grantId}><ConsignorSelfWithdrawal scope="payout" grantId={g.grantId}><Recorded doc={g.document}/><small>Authorization expires: {g.expiresAt}</small></ConsignorSelfWithdrawal></div>)}</section>;}
