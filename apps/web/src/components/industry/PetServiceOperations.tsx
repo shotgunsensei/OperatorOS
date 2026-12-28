@@ -48,6 +48,7 @@ import { PetVisitTimeReview } from './PetVisitTimeReview';
 import {PetVisitMileage} from './PetWorkerPeriod';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
+import {PetMyClassAssignments} from './PetMyClassAssignments';
 import {PetWorkerAbsence} from './PetWorkerAbsence';
 import { PetHomeworkHandoff } from './PetHomeworkHandoff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
@@ -1011,6 +1012,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassGraduationDesk key={'graduation:'+tenantId} store={store} ready={ready} canWrite={canWrite}/>
       <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
+      {canWrite&&<PetMyClassAssignments key={'my-classes:'+tenantId} tenantId={tenantId} defaultDay={day} ready={ready&&!store.refreshRequired}/>}
       <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
