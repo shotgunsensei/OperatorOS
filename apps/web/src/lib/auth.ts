@@ -3350,6 +3350,12 @@ export type FoodRegisterReviewedStop=FoodRegisterStopBinding&{title:string;menuI
 export interface FoodRegisterOrderInput {
   expectedMenuId: string; stopMenu?:FoodRegisterStopBinding; channel: 'walk-up' | 'pickup'; note: string; tipCents: number; lines: FoodRegisterSelection[];
 }
+export type FoodHeldCorrectionInput={expectedVersion:number;reason:string;expectedTotalCents:number;replacement:FoodRegisterOrderInput};
+export type FoodHeldCorrectionIdentity={originalId:string;stationId:string;drawerId:string;actorId:string;expectedVersion:number};
+export type FoodHeldCorrectionRecorded=FoodHeldCorrectionIdentity&{state:'replaced';replacementId:string;replacementTotalCents:number;inputHash:string;reason:string;voidedAt:string};
+export type FoodHeldCorrectionCancelled=FoodHeldCorrectionIdentity&{state:'cancelled';commandId:string};
+export type FoodHeldCorrection=FoodHeldCorrectionRecorded|FoodHeldCorrectionCancelled|{state:'unavailable';originalId:string;stationId:string;drawerId:string}|{
+  state:'ready';originalId:string;stationId:string;drawerId:string;version:number;input:FoodRegisterOrderInput;quote:FoodRegisterQuote};
 export interface FoodRegisterQuote {
   totalCents: number; taxCents: number; tipCents: number; discountCents?:number; compLineIndex?:number; discountRequestId?:string;
   lines: { name: string; quantity: number; lineCents: number; variantName?: string;
@@ -3799,6 +3805,12 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterOrder&{drawerId:string;stationId:string;menuId:string;note:string}>(tenant,registerOrder(drawer,order),'GET',undefined,signal),
   orders: (tenant: string,drawer: string,after?: string,signal?: AbortSignal) =>
     foodRegisterFetch<{orders:FoodRegisterOrder[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/orders'+registerParams(after),'GET',undefined,signal),
+  heldCorrection:(tenant:string,drawer:string,order:string,commandId?:string)=>foodRegisterFetch<FoodHeldCorrection>(tenant,
+    registerOrder(drawer,order)+'/correction'+(commandId?'?commandId='+encodeURIComponent(commandId):'')),
+  replaceHeld:(tenant:string,drawer:string,order:string,commandId:string,input:FoodHeldCorrectionInput)=>
+    foodRegisterFetch<FoodHeldCorrectionRecorded>(tenant,registerOrder(drawer,order)+'/correction/'+encodeURIComponent(commandId),'PUT',input),
+  cancelHeldCorrection:(tenant:string,drawer:string,order:string,commandId:string,expectedVersion:number)=>
+    foodRegisterFetch<FoodHeldCorrectionRecorded|FoodHeldCorrectionCancelled>(tenant,registerOrder(drawer,order)+'/correction/'+encodeURIComponent(commandId)+'/cancel','PUT',{expectedVersion}),
   create: (tenant: string, drawer: string, id: string, order: FoodRegisterOrderInput) =>
     foodRegisterFetch<FoodRegisterOrder>(tenant,registerOrder(drawer,id),'PUT',order),
   cash: (tenant: string, drawer: string, id: string, command: FoodRegisterCashCommand) =>
