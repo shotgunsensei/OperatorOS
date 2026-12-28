@@ -28,10 +28,11 @@ export const exceptionRecountReasonPrefix='Physical recount for paid stock excep
 export const paidWasteReasonPrefix='Extra measured waste for paid receipt ';
 export const reorderDeliveryReasonPrefix='Physical delivery for reviewed reorder ';
 export const wasteBatchReasonPrefix='Measured spoilage batch ';
+export const countBatchReasonPrefix='Measured physical count batch ';
 export const stockMovementInput=z.object({
   kind:z.enum(['count','receive','waste']),quantity:z.number().int().min(0).max(max),
   revision:z.number().int().min(0).max(2_147_483_646),reason:bounded(200),
-}).strict().refine(command=>(command.kind==='count'||command.quantity>0)&&!command.reason.startsWith(exceptionRecountReasonPrefix)&&!command.reason.startsWith(paidWasteReasonPrefix)&&!command.reason.startsWith(reorderDeliveryReasonPrefix)&&!command.reason.startsWith(wasteBatchReasonPrefix));
+}).strict().refine(command=>(command.kind==='count'||command.quantity>0)&&!command.reason.startsWith(exceptionRecountReasonPrefix)&&!command.reason.startsWith(paidWasteReasonPrefix)&&!command.reason.startsWith(reorderDeliveryReasonPrefix)&&!command.reason.startsWith(wasteBatchReasonPrefix)&&!command.reason.startsWith(countBatchReasonPrefix));
 export const recipeInput=z.object({
   baseRecipeId:stockId.nullable(),itemId:recipeKey,variantId:recipeKey,
   batchYield:z.number().int().min(1).max(1000).default(1),

@@ -2691,6 +2691,27 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',spoilagePath,manager,measuredSpoilage),200),spoilageSaved);
     check(await call('PUT',spoilagePath,manager,{...measuredSpoilage,reason:'Different loss'}),409);
     assert.deepEqual(check(await call('GET',stock+'/ingredients/'+spoilageIds[0]+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[1,-2,10]);
+    // Count multiple measured shelf amounts in one station-locked transaction.
+    // A blank ingredient is never submitted; a zero is an explicit business measurement.
+    const countedIds=[randomUUID(),randomUUID()].sort();
+    for(const id of countedIds)check(await call('PUT',stock+'/ingredients/'+id,manager,{name:'Count sheet '+id.slice(0,8),unit:'each',lowStockAt:null}),201);
+    const firstCount=stock+'/ingredients/'+countedIds[0],secondCount=stock+'/ingredients/'+countedIds[1];
+    check(await call('PUT',move(firstCount),manager,{...countStock,quantity:7}),201);
+    const countBatchPath=stock+'/count-batches/'+randomUUID();
+    const sheet={reason:'End of shift count',physicallyCounted:true,measurements:[
+      {ingredientId:countedIds[0],unit:'each',revision:1,priorOnHand:7,quantity:0},
+      {ingredientId:countedIds[1],unit:'each',revision:0,priorOnHand:null,quantity:4}]};
+    check(await call('PUT',countBatchPath,cashier,sheet),403);
+    check(await call('PUT',countBatchPath,outsider,sheet,outsider.currentTenantId),404);
+    check(await call('PUT',countBatchPath,manager,{...sheet,measurements:[sheet.measurements[0],{...sheet.measurements[1],priorOnHand:0}]}),409);
+    assert.deepEqual(check(await call('GET',firstCount+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[7]);
+    assert.deepEqual(check(await call('GET',secondCount+'/movements',manager),200).movements,[]);
+    const countBatchSaved=check(await call('PUT',countBatchPath,manager,sheet),201);
+    assert.deepEqual(countBatchSaved.movements.map((m:{onHand:number;delta:number})=>[m.onHand,m.delta]),[[0,-7],[4,4]]);
+    check(await call('PUT',move(firstCount),manager,{...receive,revision:2,quantity:1}),201);
+    assert.deepEqual(check(await call('PUT',countBatchPath,manager,sheet),200),countBatchSaved);
+    check(await call('PUT',countBatchPath,manager,{...sheet,reason:'Changed count'}),409);
+    assert.deepEqual(check(await call('GET',firstCount+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[1,-7,7]);
 
   } finally {
     await app.close();
