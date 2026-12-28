@@ -25,6 +25,7 @@ import { ConstructionCrewReviewWork } from './ConstructionCrewReviewWork';
 import { ConstructionPersonalCrewWork } from './ConstructionPersonalCrewWork';
 import { ConstructionCrewAgenda } from './ConstructionCrewAgenda';
 import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
+import { ConstructionMissingPacketWork } from './ConstructionMissingPacketWork';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
 import { ConstructionPunchAgenda } from './ConstructionPunchAgenda';
 import { ConstructionPunchList } from './ConstructionPunchList';
@@ -71,6 +72,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showCallbackDaily,setShowCallbackDaily]=useState(false);
   const [showWarrantyResolution,setShowWarrantyResolution]=useState(false);
   const [showExceptions,setShowExceptions]=useState(false);
+  const [showMissingPacketWork,setShowMissingPacketWork]=useState(false);
   const [showCrewAgenda,setShowCrewAgenda]=useState(false);
   const [showPersonalCrew,setShowPersonalCrew]=useState(false);
   const [showCrewReview,setShowCrewReview]=useState(false);
@@ -222,6 +224,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </select></label>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
           onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showMissingPacketWork} onClick={()=>setShowMissingPacketWork(v=>!v)}>{showMissingPacketWork?'Hide missing packet references':'Complete missing permit packet references'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionDaily} onClick={()=>setShowPreinspectionDaily(v=>!v)}>{showPreinspectionDaily?'Hide inspection review queue':'Inspection preparation across jobs'}</button>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showPunchAgenda} onClick={()=>setShowPunchAgenda(v=>!v)}>{showPunchAgenda?'Hide daily punch desk':'Punch work across jobs'}</button>
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCorrectionReviews} onClick={()=>setShowCorrectionReviews(v=>!v)}>{showCorrectionReviews?'Hide correction reviews':'Review submitted corrections across jobs'}</button>}
@@ -254,6 +257,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
       openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowWarrantyResolution(false);setJump({id});setActiveServiceClaim(id);}}/>}
     {showCallbackDaily&&canManage&&<ConstructionCallbackDaily key={'callback-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id)=>{setProjectId(job);setTab('warranty');setShowCallbackDaily(false);setJump({id});}}/>}
     {showEquipmentWorkbench&&canManage&&<EquipmentExpiryWorkbench key={"equipment-work:"+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
+    {showMissingPacketWork&&canManage&&<ConstructionMissingPacketWork key={'missing-packet:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      openPermit={(job,id)=>{setProjectId(job);setSelectedPermit(id);setPacketPermit(id);setTab('field');setShowMissingPacketWork(false);setJump({id});}}/>}
     {showPreinspectionDaily&&canManage&&<ConstructionPreinspectionDailyReview key={'prep-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id,permit)=>{setProjectId(job);setSelectedPermit(permit);setPacketPermit('');setTab('field');setShowPreinspectionDaily(false);setJump({id});}}/>}
     {showPunchAgenda&&<ConstructionPunchAgenda key={'punch-agenda:'+tenantId} tenantId={tenantId} canWrite={canWrite} canManage={canManage}

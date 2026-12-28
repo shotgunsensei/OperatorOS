@@ -97,10 +97,11 @@ export async function getSubmissionDesk(s:Scope,before?:number){
   });
 }
 export async function saveSubmissionDraft(s:Scope,c:{expectedVersion:number;requirements:Requirement[]}){
-  const unique=new Set(c.requirements.map(d=>d.label.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim()));
-  if(unique.size!==c.requirements.length)throw blocked('Each required document must have a distinct checklist label.');
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+ return db.transaction(async tx=>{await lock(tx,s);return saveSubmissionDraftLocked(tx,s,c);});
+}
+async function saveSubmissionDraftLocked(tx:Tx,s:Scope,c:{expectedVersion:number;requirements:Requirement[]}){
+ const unique=new Set(c.requirements.map(d=>d.label.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim()));
+ if(unique.size!==c.requirements.length)throw blocked('Each required document must have a distinct checklist label.');
     const p=await permit(tx,s),{draft,last}=await latest(tx,s);
     if((draft?.version??0)!==c.expectedVersion)throw blocked('This checklist changed. Reload before replacing it.');
     if(draft?.data.templateDigest){
@@ -117,7 +118,6 @@ export async function saveSubmissionDraft(s:Scope,c:{expectedVersion:number;requ
     if(!saved)throw blocked('This checklist changed. Reload before replacing it.');
     await audit(tx,s,saved,'checklist_saved');
     return review(s,p,saved,last);
-  });
 }
 export async function freezeSubmissionReadiness(s:Scope,c:ReadyInput){
   return db.transaction(async tx=>{await lock(tx,s);return freezeSubmissionLocked(tx,s,c);});
@@ -386,6 +386,78 @@ export async function recordSubmissionSourceReview(s:Scope,c:{requestId:string;r
  const facts={...strand(s),draftVersion:draft.version,permitVersion:p.version,templateDigest:draft.data.templateDigest,reviewToken:c.reviewToken,checks:c.checks,statement:'Recorded references and internal manager checks only. No original bytes or external acceptance verified.'};
  const digest=checksum(JSON.stringify(facts));const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:sourceReviewType,title:'Reviewed checklist document references',status:'recorded',createdByUserId:s.actorId,data:{...strand(s),requestId:c.requestId,commandHash,reviewToken:c.reviewToken,facts:JSON.stringify(facts),digest}}).returning();
  await audit(tx,s,row,'source_reviewed');return {sourceReview:sourceReceipt(row),replayed:false};});}
+
+type MissingReferenceInput={requestId:string;permits:{projectId:string;permitId:string;permitVersion:number;draftVersion:number;bindings:{label:string;evidenceId:string;evidenceVersion:number}[]}[]};
+const missingBatchType='construction_submission_missing_reference_batch_v1';
+export async function listMissingReferenceWork(s:Scope){return db.transaction(async tx=>{
+ await lock(tx,s);
+ const rows=await tx.execute<{projectId:string;projectTitle:string;permitId:string}>(sql`
+ SELECT p.id AS "projectId",p.title AS "projectTitle",permit.id AS "permitId"
+ FROM module_workflow_items draft JOIN module_workflow_items permit ON permit.id::text=draft.data->>'permitId'
+ JOIN module_workflow_items p ON p.id::text=permit.data->>'projectId'
+ WHERE draft.tenant_id=${s.tenantId} AND draft.module_slug=${slug} AND draft.item_type=${draftType} AND draft.deleted_at IS NULL
+  AND permit.tenant_id=draft.tenant_id AND permit.module_slug=draft.module_slug AND permit.item_type='industry_v1:permit' AND permit.deleted_at IS NULL AND permit.status IN ('pending','denied')
+  AND p.tenant_id=draft.tenant_id AND p.module_slug=draft.module_slug AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL AND p.id::text=draft.data->>'projectId'
+ ORDER BY permit.data->>'nextDate',permit.id LIMIT 101`);
+ const work=[];let unverified=0;
+ for(const row of rows.rows.slice(0,100)){try{
+  const scope={...s,projectId:row.projectId,permitId:row.permitId},p=await permit(tx,scope),{draft,last}=await latest(tx,scope);
+  if(!draft||!['pending','denied'].includes(p.status))continue;
+  if(draft.data.templateDigest)await boundTemplate(tx,scope,draft,p);
+  const current=review(scope,p,draft,last);if(!current.missing.length||current.alreadyReady)continue;
+  const evidence=await jobEvidence(tx,scope);
+  work.push({...row,permitTitle:p.title,permitVersion:p.version,draftVersion:draft.version,authority:current.authority,due:p.data.nextDate,
+   requirements:current.requirements,evidence:evidence.map(e=>({id:e.id,version:e.version,reference:e.reference}))});
+ }catch(e){if(!(e instanceof SubmissionPacketError))throw e;unverified++;}}
+ return {work,truncated:rows.rows.length>100,unverified};
+});}
+async function missingReferenceFacts(tx:Tx,s:Scope,input:MissingReferenceInput){
+ if(input.permits.length<1||input.permits.length>20||new Set(input.permits.map(r=>r.permitId)).size!==input.permits.length)throw blocked('Choose one to twenty distinct incomplete permit drafts.');
+ const selected=[];
+ for(const x of input.permits){
+  const scope={...s,permitId:x.permitId,projectId:x.projectId},p=await permit(tx,scope),{draft,last}=await latest(tx,scope);
+  if(!draft||!['pending','denied'].includes(p.status)||p.version!==x.permitVersion||draft.version!==x.draftVersion)throw blocked('One current permit or draft version changed.');
+  if(draft.data.templateDigest)await boundTemplate(tx,scope,draft,p);
+  const current=review(scope,p,draft,last);
+  if(current.alreadyReady||!x.bindings.length||x.bindings.length>14||new Set(x.bindings.map(b=>b.label)).size!==x.bindings.length||
+   new Set(x.bindings.map(b=>b.evidenceId)).size!==x.bindings.length)throw blocked('Choose distinct actual same-permit sources for currently missing checklist rows.');
+  const evidence=await jobEvidence(tx,scope),bindings=[];
+  for(const b of x.bindings){
+   const target=current.requirements.find(d=>d.label===b.label&&!d.reference);
+   const source=evidence.find(e=>e.id===b.evidenceId&&e.version===b.evidenceVersion);
+   if(!target||!source||!source.reference)throw blocked('A selected requirement or exact same-permit recorded source changed.');
+   bindings.push({...b,reference:source.reference});
+  }
+  const requirements=current.requirements.map(r=>({...r,reference:bindings.find(b=>b.label===r.label)?.reference??r.reference}));
+  selected.push({projectId:x.projectId,permitId:x.permitId,permitVersion:p.version,draftVersion:draft.version,permitTitle:p.title,reviewToken:current.reviewToken,
+   priorRequirements:current.requirements,requirements,bindings,templateDigest:draft.data.templateDigest??null});
+ }
+ return {selected,sha256:checksum(JSON.stringify({input,selected}))};
+}
+export async function reviewMissingReferences(s:Scope,input:MissingReferenceInput){return db.transaction(async tx=>{await lock(tx,s);return missingReferenceFacts(tx,s,input);});}
+export async function applyMissingReferences(s:Scope,input:MissingReferenceInput,expectedSha256:string){return db.transaction(async tx=>{
+ await lock(tx,s);const inputSha256=checksum(JSON.stringify({input,expectedSha256}));
+ const prior=await tx.select().from(items).where(and(base(s),eq(items.itemType,missingBatchType),sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+ if(prior.length){
+  const r=prior[0],payload=r.data.payload;
+  if(prior.length!==1||r.createdByUserId!==s.actorId||r.data.inputSha256!==inputSha256||typeof payload!=='string'||checksum(payload)!==r.data.sha256)throw blocked('The exact original reference batch could not be verified.');
+  const receipt=JSON.parse(payload);
+  if(receipt.requestId!==input.requestId||receipt.expectedSha256!==expectedSha256||receipt.inputSha256!==inputSha256||!Array.isArray(receipt.items)||receipt.items.length!==input.permits.length)throw blocked('The exact original reference batch could not be verified.');
+  return {receipt:{...receipt,id:r.id},replayed:true};
+ }
+ const current=await missingReferenceFacts(tx,s,input);if(current.sha256!==expectedSha256)throw blocked('The exact reviewed missing references changed.');
+ const applied=[];
+ for(const item of current.selected){
+  const result=await saveSubmissionDraftLocked(tx,{...s,projectId:item.projectId,permitId:item.permitId},{expectedVersion:item.draftVersion,requirements:item.requirements});
+  if(result.draftVersion!==item.draftVersion+1||JSON.stringify(result.requirements)!==JSON.stringify(item.requirements))throw blocked('The exact saved reference changes could not be verified.');
+  applied.push({projectId:item.projectId,permitId:item.permitId,priorDraftVersion:item.draftVersion,draftVersion:result.draftVersion,bindings:item.bindings,requirements:result.requirements,missing:result.missing});
+ }
+ const receipt={requestId:input.requestId,inputSha256,expectedSha256,items:applied},payload=JSON.stringify(receipt);
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:missingBatchType,status:'recorded',title:'Native missing checklist reference completion',createdByUserId:s.actorId,
+  data:{requestId:input.requestId,inputSha256,payload,sha256:checksum(payload)}}).returning();
+ if(!saved)throw blocked('The exact checklist reference receipt could not be verified.');
+ return {receipt:{...receipt,id:saved.id},replayed:false};
+});}
 
 // Manager's actual pre-filing setup across projects sharing a recorded jurisdiction.
 const batchType='construction_jurisdiction_checklist_batch_v1';

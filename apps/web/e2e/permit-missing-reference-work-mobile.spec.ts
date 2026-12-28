@@ -1,0 +1,23 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+test('390px manager fills missing checklist references from exact recorded same-permit evidence without freezing packet',async({page})=>{
+ const tenant='synthetic-tenant',origin='https://missing-packet.invalid',base='/api/modules/permit-warranty/packet-missing-reference-work';
+ const rows=[{projectId:'job-a',projectTitle:'East job',permitId:'permit-a',permitTitle:'Permit A',permitVersion:1,draftVersion:1,authority:'Synthetic jurisdiction',due:'2026-12-28',requirements:[{label:'Plan',reference:'KEEP-A'},{label:'Report',reference:''}],evidence:[{id:'evidence-a',version:1,reference:'REPORT-A'}]},{projectId:'job-b',projectTitle:'West job',permitId:'permit-b',permitTitle:'Permit B',permitVersion:2,draftVersion:2,authority:'Synthetic jurisdiction',due:'2026-12-29',requirements:[{label:'Plan',reference:'KEEP-B'},{label:'Report',reference:''}],evidence:[{id:'evidence-b',version:1,reference:'REPORT-B'}]}];
+ let writes=0,original:unknown;const sha='a'.repeat(64);
+ const facts=(q:any,i:number)=>({...q,priorRequirements:rows[i].requirements,requirements:[rows[i].requirements[0],{label:'Report',reference:rows[i].evidence[0].reference}],bindings:q.bindings.map((b:any)=>({...b,reference:rows[i].evidence[0].reference}))});
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`import {createRoot} from 'react-dom/client';import {ConstructionMissingPacketWork} from './src/components/industry/ConstructionMissingPacketWork';localStorage.setItem('activeTenantId','${tenant}');createRoot(document.getElementById('root')!).render(<ConstructionMissingPacketWork tenantId="${tenant}" canWrite openPermit={()=>{}}/>);`},write:false,bundle:true,outfile:'missing-packet.js',format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ await page.route('**/*',async route=>{const r=route.request(),u=new URL(r.url());if(u.origin!==origin)return route.abort();if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  expect(r.headers()['x-tenant-id']).toBe(tenant);
+  if(u.pathname===base)return route.fulfill({headers:{'cache-control':'private, no-store'},json:{work:rows,truncated:false,unverified:0}});
+  if(u.pathname===base+'/review'){const c=r.postDataJSON();expect(c.permits.map((x:any)=>[x.permitId,x.bindings[0].evidenceId])).toEqual([['permit-a','evidence-a'],['permit-b','evidence-b']]);return route.fulfill({headers:{'cache-control':'private, no-store'},json:{sha256:sha,selected:c.permits.map(facts)}});}
+  if(u.pathname===base+'/apply'){writes++;const c=r.postDataJSON();expect(c.expectedSha256).toBe(sha);if(writes===1){original=c;return route.fulfill({status:503,headers:{'cache-control':'private, no-store'},json:{error:'Response lost'}});}
+   expect(c).toEqual(original);return route.fulfill({headers:{'cache-control':'private, no-store'},json:{receipt:{id:'reference-batch',requestId:c.input.requestId,expectedSha256:sha,items:c.input.permits.map((x:any,i:number)=>({...facts(x,i),priorDraftVersion:x.draftVersion,draftVersion:x.draftVersion+1,missing:[]}))},replayed:true}});
+  }return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+ await page.getByRole('button',{name:'Load incomplete permit checklist drafts'}).click();await page.getByLabel('Recorded source for Permit A: Report').selectOption('evidence-a');await page.getByLabel('Recorded source for Permit B: Report').selectOption('evidence-b');
+ await page.getByRole('button',{name:'Review exact missing document references'}).click();await page.getByLabel('I reviewed each actual same-permit reference').check();await page.getByRole('button',{name:'Record or recover exact missing references'}).click();await expect(page.getByRole('alert')).toContainText('Recover only the original batch');
+ await page.getByRole('button',{name:'Record or recover exact missing references'}).click();await expect(page.getByRole('status')).toContainText('Confirmed missing reference updates on 2 native drafts');expect(writes).toBe(2);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
