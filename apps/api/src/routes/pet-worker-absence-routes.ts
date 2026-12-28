@@ -17,7 +17,10 @@ const windowValid=(p:z.infer<z.ZodObject<typeof windowFields>>)=>p.from<=p.throu
  ((p.fromTime===null&&p.throughTime===null)||(p.from===p.through&&p.fromTime!==null&&p.throughTime!==null&&p.fromTime<p.throughTime));
 const submit=z.object({action:z.literal('submit'),commandId:id,...windowFields,confirmed:z.literal(true)}).strict();
 const decide=z.object({action:z.enum(['withdraw','decline','prepare']),requestId:id,expectedVersion:ver,confirmed:z.literal(true)}).strict();
-const command=z.union([submit,decide]);
+const acknowledge=z.object({action:z.literal('acknowledge'),requestId:id,expectedVersion:ver,nativeVersion:ver,confirmed:z.literal(true)}).strict();
+const command=z.union([submit,decide,acknowledge]);
+const acknowledgmentKind='private_worker_absence_acknowledgment';
+const acknowledgmentSchema=z.object({requestId:id,requestVersion:ver,nativeDraftId:id,nativeVersion:ver,workerId:id,recordedAt:z.string().datetime()}).strict();
 const stored=z.object({commandId:id,...windowFields,workerId:id,membershipId:id,qualificationId:id,qualificationVersion:ver,recordedAt:z.string().datetime(),
  nativeDraftId:id.nullable(),decidedBy:id.nullable(),decidedAt:z.string().datetime().nullable()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Item=typeof items.$inferSelect;type Data=Record<string,string|number|boolean|null>;
@@ -46,14 +49,26 @@ async function nativeState(tx:Tx,t:string,p:z.infer<typeof stored>){
  const [r]=await tx.select().from(items).where(and(scope(t,'worker_time_off'),eq(items.id,p.nativeDraftId))).limit(1).for('share');
  if(!r||!['draft','active','withdrawn'].includes(r.status)||r.data.workerId!==p.workerId||r.data.qualificationId!==p.qualificationId||
   r.data.from!==p.from||r.data.through!==p.through||(r.data.fromTime??null)!==p.fromTime||(r.data.throughTime??null)!==p.throughTime)throw changed('Native time-off record no longer matches the request.');
- return r.status;
+ return r;
+}
+async function readAcknowledgment(tx:Tx,t:string,row:Item,p:z.infer<typeof stored>){
+ const entries=await tx.select().from(items).where(and(scope(t,acknowledgmentKind),sql`${items.data}->>'requestId'=${row.id}`)).limit(2).for('share');
+ if(!entries.length)return null;
+ const [entry]=entries,d=acknowledgmentSchema.safeParse(entry.data);
+ if(entries.length!==1||!d.success||entry.version!==1||entry.status!=='recorded'||entry.createdByUserId!==p.workerId||
+  row.status!=='prepared'||d.data.requestVersion!==row.version||d.data.nativeDraftId!==p.nativeDraftId||d.data.workerId!==p.workerId||
+  !p.decidedAt||d.data.recordedAt<p.decidedAt)throw changed('Exact worker acknowledgment evidence unavailable.');
+ return d.data;
 }
 async function view(tx:Tx,a:Actor,row:Item){
  const p=checked(row);
  if(!a.manager&&p.workerId!==a.userId)throw missing();
+ const native=await nativeState(tx,a.tenantId,p),ack=await readAcknowledgment(tx,a.tenantId,row,p);
+ const own=p.workerId===a.userId&&native?.status==='active'&&!ack?await worker(tx,a.tenantId,a.userId):null;
  return {id:row.id,version:row.version,commandId:p.commandId,workerId:p.workerId,from:p.from,through:p.through,fromTime:p.fromTime,throughTime:p.throughTime,
- status:row.status,nativeDraftId:a.manager?p.nativeDraftId:null,nativeStatus:await nativeState(tx,a.tenantId,p),recordedAt:p.recordedAt,decidedAt:p.decidedAt,
- canWithdraw:p.workerId===a.userId&&row.status==='pending',canReview:a.manager&&p.workerId!==a.userId&&row.status==='pending'};
+ status:row.status,nativeDraftId:a.manager?p.nativeDraftId:null,nativeStatus:native?.status??null,nativeVersion:native?.version??null,recordedAt:p.recordedAt,decidedAt:p.decidedAt,
+ acknowledgedAt:ack?.recordedAt??null,acknowledgedNativeVersion:ack?.nativeVersion??null,
+ canAcknowledge:!!own&&own.membershipId===p.membershipId&&own.q.id===p.qualificationId&&own.q.version===p.qualificationVersion,canWithdraw:p.workerId===a.userId&&row.status==='pending',canReview:a.manager&&p.workerId!==a.userId&&row.status==='pending'};
 }
 export function registerPetWorkerAbsence(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],canManage:(r:unknown)=>boolean,lock:(tx:Tx,t:string)=>Promise<void>,guard:Guard){
  const opts={preHandler:guards,bodyLimit:2048,onRequest:async(_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');}};
@@ -84,8 +99,13 @@ export function registerPetWorkerAbsence(app:FastifyInstance,path:string,guards:
    const previous=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.createdByUserId,a.userId),sql`${items.data}->>'commandId'=${p.commandId}`)).limit(2);
    if(previous.length){if(previous.length!==1)throw changed();const v=checked(previous[0]);if(['from','through','fromTime','throughTime'].some(k=>v[k as keyof typeof v]!==p[k as keyof typeof p]))throw changed();return {tenantId:a.tenantId,request:await view(tx,a,previous[0])};}
    if(!windowValid(p)||p.from<=w.today||p.through>String(w.q.data.validThrough))throw changed('Choose future dates within your current qualification, up to 30 days.');
-   const [pending]=await tx.select({id:items.id}).from(items).where(and(scope(a.tenantId,kind),eq(items.createdByUserId,a.userId),eq(items.status,'pending'),sql`${items.data}->>'from'<=${p.through} and ${items.data}->>'through'>=${p.from}`)).limit(1);
-   if(pending)throw changed('An unresolved request already overlaps these dates.');
+   const overlaps=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.createdByUserId,a.userId),sql`${items.status} in ('pending','prepared') and ${items.data}->>'from'<=${p.through} and ${items.data}->>'through'>=${p.from}`)).limit(51);
+   if(overlaps.length>50)throw changed('Too many previous overlapping requests to safely submit.');
+   for(const previous of overlaps){
+    const v=checked(previous),native=await nativeState(tx,a.tenantId,v);
+    const intersects=v.fromTime===null||p.fromTime===null||v.from!==p.from||v.fromTime<p.throughTime!&&p.fromTime<v.throughTime!;
+    if(intersects&&(previous.status==='pending'||native?.status==='draft'||native?.status==='active'))throw changed('An unresolved or active request already overlaps this local interval.');
+   }
    const data=stored.parse({commandId:p.commandId,from:p.from,through:p.through,fromTime:p.fromTime,throughTime:p.throughTime,
     workerId:a.userId,membershipId:w.membershipId,qualificationId:w.q.id,qualificationVersion:w.q.version,recordedAt:new Date().toISOString(),nativeDraftId:null,decidedBy:null,decidedAt:null});
    const [r]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+kind,createdByUserId:a.userId,status:'pending',title:'Private worker scheduling request',data}).returning();
@@ -93,7 +113,19 @@ export function registerPetWorkerAbsence(app:FastifyInstance,path:string,guards:
    return {tenantId:a.tenantId,request:await view(tx,a,r)};
   }
   const [r]=await tx.select().from(items).where(and(scope(a.tenantId,kind),eq(items.id,p.requestId))).limit(1).for('update');if(!r)throw missing();
-  const v=checked(r),status=p.action==='prepare'?'prepared':p.action==='decline'?'declined':'withdrawn';
+  const v=checked(r);
+  if(p.action==='acknowledge'){
+   if(!w||v.workerId!==a.userId||w.membershipId!==v.membershipId||w.q.id!==v.qualificationId||w.q.version!==v.qualificationVersion)throw missing();
+   const native=await nativeState(tx,a.tenantId,v);
+   if(r.status!=='prepared'||r.version!==p.expectedVersion||!native||native.status!=='active'||native.version!==p.nativeVersion)throw changed('Only the exact current active time-off record can be acknowledged.');
+   const previous=await readAcknowledgment(tx,a.tenantId,r,v);
+   if(previous){if(previous.nativeVersion!==native.version)throw changed();return {tenantId:a.tenantId,request:await view(tx,a,r)};}
+   const [ack]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:prefix+acknowledgmentKind,createdByUserId:a.userId,status:'recorded',title:'Private worker time-off acknowledgment',
+    data:acknowledgmentSchema.parse({requestId:r.id,requestVersion:r.version,nativeDraftId:native.id,nativeVersion:native.version,workerId:a.userId,recordedAt:new Date().toISOString()})}).returning();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'pet_worker_absence_acknowledged',entityType:ack.itemType,entityId:ack.id,metadata:{moduleSlug:slug,requestId:r.id}});
+   return {tenantId:a.tenantId,request:await view(tx,a,r)};
+  }
+  const status=p.action==='prepare'?'prepared':p.action==='decline'?'declined':'withdrawn';
   if(p.action==='withdraw'){if(!w||v.workerId!==a.userId)throw missing();}else if(!a.manager||v.workerId===a.userId)throw missing();
   if(r.status===status&&r.version===p.expectedVersion+1&&v.decidedBy===a.userId)return {tenantId:a.tenantId,request:await view(tx,a,r)};
   if(r.status!=='pending'||r.version!==p.expectedVersion)throw changed();
