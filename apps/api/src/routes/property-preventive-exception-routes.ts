@@ -12,6 +12,12 @@ const path=z.object({planId:uuid}).strict();
 const occurrence=z.object({planId:uuid,dueOn:dateOnly()}).strict();
 const empty=z.object({}).strict();
 const reviewBasis=z.object({unitId:uuid,dueOn:dateOnly(),asOf:dateOnly(),reviewDue:z.union([z.literal('none'),dateOnly()])}).strict();
+const cohortRow=z.object({planId:uuid,unitId:uuid,dueOn:dateOnly()}).strict();
+const distinct=(rows:{planId:string}[])=>new Set(rows.map(row=>row.planId)).size===rows.length;
+const cohortReview=z.object({asOf:dateOnly(),rows:z.array(cohortRow).min(2).max(8).refine(distinct)}).strict();
+const cohortWrite=z.object({asOf:dateOnly(),reviewDue:dateOnly(),reason:z.string().trim().min(8).max(500),
+ rows:z.array(cohortRow.extend({sourceDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).min(2).max(8).refine(distinct),
+ internalFollowupsConfirmed:z.literal(true)}).strict();
 function dateOnly(){
   return z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
     const parsed=new Date(value+'T00:00:00Z');
@@ -51,6 +57,18 @@ export function registerPropertyPreventiveExceptionRoutes(app:FastifyInstance,en
  });
  app.get(base+'/missed-exceptions/queue',read,async(request,reply)=>{
   try{empty.parse(request.query);return await service.queue(actor(request));}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.post(base+'/missed-exceptions/cohorts/review',{...read,bodyLimit:8192},async(request,reply)=>{
+  try{empty.parse(request.query);const input=cohortReview.parse(request.body);return await service.reviewCohort(actor(request),input.asOf,input.rows);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.put(base+'/missed-exceptions/cohorts',write,async(request,reply)=>{
+  try{empty.parse(request.query);const result=await service.scheduleCohort(actor(request),cohortWrite.parse(request.body));return reply.code(result.created?201:200).send(result);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.post(base+'/missed-exceptions/cohorts/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+  try{empty.parse(request.query);return await service.recoverCohort(actor(request),cohortWrite.parse(request.body));}
   catch(error){return sendError(reply,request,error);}
  });
  app.get(base+'/:planId/missed-exceptions',read,async(request,reply)=>{

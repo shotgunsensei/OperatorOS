@@ -136,6 +136,8 @@ The Pet visit agenda uses the existing scoped worker links to filter appointment
 
 HOA preventive work orders support a manager-only origin check from an exact native work revision, even after the original preventive cadence advances. An unavailable active unit or stale work revision withholds the result. An opted-in manager can also record an actual inspection from a still-current overdue review. The original follow-up is preserved; an exact same-observation retry recovers one native receipt and does not create a work order. HOA-05 remains partial.
 
+HOA-05 additionally supports native cross-unit overdue cohort follow-up scheduling. Managers select 2–8 current unscheduled overdue occurrences across original dates, review exact active unit/version, plan and cadence, then record a common future internal review date/reason atomically. A changed, completed, held or inactive member prevents all new follow-ups. Exact retained receipts can be verified without writing again; original cadence, native completions and work order states stay unchanged. The existing opt-in exception desk and schema remain unchanged; no asset-register relation is inferred, no billing or provider notice.
+
 ## 2026-12-14 - Permit scoped deadline windows
 
 Permit exception triage supports the three deadline windows with scoped stable paging. Signed workers still see only assigned corrections and can open the original job. PW-18 remains partial; this is internal triage, not an authority deadline or reminder.
