@@ -11,6 +11,7 @@ import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
 import {registerConsignmentLocationCount,recordLocationCount,recordLocationReview,consignmentLocationCountEnabled} from '../lib/industry/consignment-location-count.js';
 import {registerPetTrainingFollowup} from './pet-training-followup-routes.js';
 import {recordOwnedMovement} from '../lib/industry/consignment-owned-movement.js';
+import {registerPetIntakeCorrection} from './pet-intake-correction-routes.js';
 import {registerPetNativeImport} from './pet-native-import-routes.js';
 import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib/industry/consignment-owned-intake.js';
 import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-report-routes.js';
@@ -413,6 +414,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetWorkerPeriod(app,path+'/worker-period',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetIntakeCorrection(app,path+'/intake-correction',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.household_intake,data=parseRecordData(contract,next.data);
+            if(current&&!contract.transitions[current.status]?.includes(next.status))throw badState('Exact intake stage changed.');
+            await enforce(tx,tenantId,slug,'household_intake',contract,{status:next.status,data},actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
       registerPetNativeImport(app,path+'/native-import',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
