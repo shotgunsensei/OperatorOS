@@ -3,6 +3,7 @@ import type {} from '@fastify/websocket';
 import { fieldNodeManagementPath, type FieldNodeManagementPath } from '../../../../packages/modules/fieldnode-management-paths.js';
 import type { FieldNodeIdentityResponse } from '../../../../packages/sdk/src/fieldnode-identity.js';
 import { runtimeTrustsProxy } from '../lib/proxy-trust.js';
+import {fieldNodeFleetStatusHtml} from '../lib/fieldnode-fleet-status.js';
 import { FIELDNODE_RECOVERY_CSP, fieldNodeAcceptsRecoveryHtml, fieldNodeRecoveryHtml } from '../lib/fieldnode-management-recovery.js';
 import {
   FieldNodeGatewayError, fieldNodeBoundedHttps, fieldNodeGatewayConfig, fieldNodeGatewayCookies,
@@ -161,7 +162,7 @@ export async function registerFieldNodeManagementGatewayRoutes(
       // Only the exact registered management document on its canonical host
       // negotiates HTML. JSON fetches, assets, device paths and unknown hosts
       // retain their existing response contract and status.
-      if (['GET','HEAD'].includes(request.method) && [prefix,`${prefix}/`].includes(request.url)
+      if (['GET','HEAD'].includes(request.method) && [prefix,`${prefix}/`,`${prefix}/device-status`].includes(request.url)
         && publicRequestAllowed(request,{publicOrigin:'https://fieldnode.operatoros.net'},dependencies.trustProxy)) {
         reply.header('Vary','Accept');
         if (fieldNodeAcceptsRecoveryHtml(request.headers.accept)) {
@@ -240,13 +241,20 @@ export async function registerFieldNodeManagementGatewayRoutes(
         }
         const result = await dependencies.transport({
           url: new URL(path.upstreamPath, config.upstreamOrigin), method: request.method as typeof methods[number], headers, body,
-          timeoutMs: Math.min(3000, remaining), maxBytes: path.kind === 'portal' ? 65536 : 4 * 1024 * 1024, signal: lifetime.signal,
+          timeoutMs: Math.min(3000, remaining), maxBytes: path.kind === 'portal'||path.kind==='fleet_status' ? 65536 : 4 * 1024 * 1024, signal: lifetime.signal,
         });
         if (lifetime.signal.aborted) throw new FieldNodeGatewayError(503, 'FIELDNODE_UPSTREAM_UNAVAILABLE');
         if (result.statusCode < 200 || result.statusCode >= 500 || result.statusCode >= 300 && result.statusCode < 400) {
           let signInRequired = false;
           try { signInRequired = (json(result, 65536) as { sign_in_required?: unknown }).sign_in_required === true; } catch { /* fixed error below */ }
           throw new FieldNodeGatewayError(502, 'FIELDNODE_UPSTREAM_INVALID', signInRequired);
+        }
+        if(path.kind==='fleet_status'){
+          if(result.statusCode!==200||result.setCookies.length)throw new FieldNodeGatewayError(result.statusCode===401||result.statusCode===403?result.statusCode:502,'FIELDNODE_UPSTREAM_INVALID');
+          const checked=await readIdentity(config,cookies,lifetime.signal);
+          if(lifetime.signal.aborted||fingerprint(checked)!==fingerprint(identity))throw new FieldNodeGatewayError(401,'FIELDNODE_IDENTITY_REJECTED',true);
+          const html=fieldNodeFleetStatusHtml(json(result,65536),dependencies.now());
+          return reply.header('Content-Security-Policy',FIELDNODE_RECOVERY_CSP).header('X-Frame-Options','DENY').type('text/html; charset=utf-8').send(html);
         }
         const outgoingCookies = fieldNodeResponseCookies(result.setCookies);
         const payload = path.kind === 'portal' ? json(result, 65536) : undefined;

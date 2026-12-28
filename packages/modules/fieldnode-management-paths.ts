@@ -28,7 +28,7 @@ export function fieldNodeAllowedConsolePath(path: string): boolean {
 }
 
 export interface FieldNodeManagementPath {
-  readonly kind: 'html' | 'asset' | 'portal' | 'console' | 'serial';
+  readonly kind: 'html' | 'fleet_status' | 'asset' | 'portal' | 'console' | 'serial';
   readonly upstreamPath: string;
   readonly bodyLimit: number;
   readonly nodeId?: string;
@@ -41,6 +41,8 @@ export function fieldNodeManagementPath(method: string, raw: string, websocket =
   if (raw === '/manage' || raw === '/manage/') {
     return !websocket && ['GET', 'HEAD'].includes(method) ? { kind: 'html', upstreamPath: '/manage', bodyLimit: 0 } : null;
   }
+  // Central read-only document; only the existing authorized consumer node-list GET crosses upstream.
+  if(raw==='/manage/device-status')return !websocket&&method==='GET'?{kind:'fleet_status',upstreamPath:'/portal/nodes',bodyLimit:0}:null;
   if (FIELDNODE_MANAGED_ASSETS.some(file => raw === `/manage/assets/${file}`)) {
     return !websocket && ['GET', 'HEAD'].includes(method) ? { kind: 'asset', upstreamPath: raw.slice(7), bodyLimit: 0 } : null;
   }

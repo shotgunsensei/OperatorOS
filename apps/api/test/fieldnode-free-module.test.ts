@@ -311,8 +311,9 @@ test('the real management shell reports unavailable pairing rather than inventin
   const Shell = loadWebComponent<Record<string, never>>('src/components/module-shells/FieldNodeShell.tsx');
   const html = renderToStaticMarkup(createElement(Shell, {}));
   assert.match(html, /Manage my FieldNodes/);
-  assert.match(html, /Remote management is not connected yet/);
-  assert.match(html, /approved pairing service verifies ownership for your organization/);
+  assert.match(html, /This workspace has not verified remote management/);
+  assert.match(html, /No appliance state is confirmed on this screen/);
+  assert.match(html, /https:\/\/fieldnode\.operatoros\.net\/manage\/device-status/);
   assert.match(html, /application is available to free and paid OperatorOS accounts/);
   assert.match(html, /paid plan or software license does not replace device pairing and access grants/);
   assert.match(html, /data-testid="fieldnode-management-unavailable"/);

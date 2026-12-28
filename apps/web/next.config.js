@@ -131,7 +131,7 @@ const nextConfig = {
           // Frozen PR19 path families only. The central gateway independently
           // checks methods, UUIDs, exact assets and appliance allowed_path.
           ...[
-            '/manage', '/manage/',
+            '/manage', '/manage/', '/manage/device-status',
             '/manage/assets/index-B5aEKOjw.css', '/manage/assets/index-BWuDwhpj.js',
             '/manage/api/auth/operatoros/status', '/manage/api/auth/operatoros/signup',
             '/manage/api/auth/operatoros/setup/confirm', '/manage/api/auth/operatoros/link',

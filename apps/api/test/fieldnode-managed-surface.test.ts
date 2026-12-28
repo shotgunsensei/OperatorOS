@@ -453,3 +453,28 @@ test(`actual serial receiver rejects ${mode} 4097 bytes before relay delivery, w
   assert.equal(fieldNodeLimitClientSocket(fakeSocket()), false);
 });
 }
+
+
+test('central read-only status document uses only exact authorized portal inventory and discloses no raw device data',async t=>{
+ const another='22345678-1234-4123-8123-123456789012';
+ const nodes=[{id:nodeId,name:'Paired <script>unsafe</script>',site:'Workshop',paired:true,online:true,revoked:false,last_seen:1700000000,connection_state:'connected',effective_role:'readonly',pairing_expires:null,reported:{private:'hidden-device-secret'}},
+  {id:another,name:'Pending appliance',site:'Storage',paired:false,online:false,revoked:false,last_seen:null,connection_state:'awaiting_pairing',effective_role:null,pairing_expires:1700000100,reported:{}}];
+ const f=await fixture(t,{upstream:json(nodes)});
+ const path=base+'/device-status';
+ const response=await f.app.inject({method:'GET',url:path,headers:{...headers,accept:'text/html'}});
+ assert.equal(response.statusCode,200,response.body);assert.equal(response.headers['cache-control'],'no-store');
+ assert.match(String(response.headers['content-security-policy']),/default-src 'none'/);
+ assert.match(response.body,/Registered device status/);assert.match(response.body,/Awaiting pairing/);assert.match(response.body,/Paired in portal/);
+ assert.match(response.body,/Paired &lt;script&gt;unsafe&lt;\/script&gt;/);
+ assert.doesNotMatch(response.body,/hidden-device-secret|<script>|<form|<button/);
+ assert.deepEqual(f.calls.map(c=>[c.method,c.url.pathname]),[['GET','/v1/modules/fieldnode/identity'],['GET','/portal/nodes'],['GET','/v1/modules/fieldnode/identity']]);
+ assert.equal((await f.app.inject({method:'POST',url:path,headers,payload:{}})).statusCode,404);
+ assert.equal((await f.app.inject({method:'GET',url:path+'?anything=1',headers})).statusCode,404);
+ assert.equal((await f.app.inject({method:'GET',url:path,headers:{...headers,host:'foreign.invalid'}})).statusCode,403);
+ const malformed=await fixture(t,{upstream:json([{...nodes[1],online:true}])});
+ const withheld=await malformed.app.inject({method:'GET',url:path,headers:{...headers,accept:'text/html'}});
+ assert.equal(withheld.statusCode,502);assert.doesNotMatch(withheld.body,/Pending appliance/);
+ const denied=await fixture(t,{upstream:json({error:'private portal reply'},401)});
+ const unavailable=await denied.app.inject({method:'GET',url:path,headers:{...headers,accept:'text/html'}});
+ assert.equal(unavailable.statusCode,401);assert.doesNotMatch(unavailable.body,/private portal reply/);
+});
