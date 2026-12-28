@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import ChurchStaffingCloseout from './ChurchStaffingCloseout';
+import ChurchServiceDay,{serviceDayTarget} from './ChurchServiceDay';
 import ChurchGivingCountCheck from './ChurchGivingCountCheck';
 import ChurchPrivateCare from './ChurchPrivateCare';
 import { ChurchGivingLedgerEntry } from './ChurchGivingLedger';
@@ -479,21 +480,33 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             setSavedDefaults(null);setTemplateId(selected.id);setShowCreate(true);
             requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
           }}>Use as starting point</button>}
+          <ChurchServiceDay key={tenantId+':day:'+selected.id} tenantId={tenantId} service={selected} records={records} canWrite={canWrite}
+            canManage={canManage} coverageReviewCount={conflictedSlots.length} disabled={disabled||!!error} closeService={async(action,row)=>{
+              const exact=records.find(r=>r.tenantId===tenantId&&r.id===row.id&&r.status==='planned'&&r.version===row.version);
+              if(!canWrite||disabled||error||getActiveTenantId()!==tenantId||!exact||exact.id!==selected.id)throw Error('Refresh the exact service before closing.');
+              await update(exact,{status:action},saved=>saved.tenantId===tenantId&&saved.id===exact.id&&saved.kind==='service'&&
+                saved.status===action&&saved.version===exact.version+1);
+              setMode('all');setServiceId(exact.id);setServiceLocation('');setRoleWorklist({tenantId,serviceId:exact.id,mode:'all'});
+            }}/>
+          <div id={serviceDayTarget(selected.id,'readiness')} tabIndex={-1} style={{scrollMarginTop:16}}>
           <ChurchReadiness service={selected} records={records} canWrite={canWrite} canManage={canManage}
             disabled={disabled||!!error} create={create} update={update} run={handle} reload={reload}
-            target={canManage&&blockerJump?.tenantId===tenantId&&blockerJump.serviceId===selected.id?blockerJump:null}/>
+            target={canManage&&blockerJump?.tenantId===tenantId&&blockerJump.serviceId===selected.id?blockerJump:null}/></div>
+          <div id={serviceDayTarget(selected.id,'arrival')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&<ChurchAdultAttendance key={selected.id} service={selected} records={records}
             disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&<ChurchAdultServiceDoor key={tenantId+'-'+selected.id} tenantId={tenantId} serviceId={selected.id}
+            disabled={disabled||!!error}/>}</div>
+          <div id={serviceDayTarget(selected.id,'after-action')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&selected.status==='completed'&&<ChurchStaffingCloseout key={tenantId+':'+selected.id+':'+selected.version}
             tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
           {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
-            records={records} disabled={disabled||!!error} create={create} run={handle}/>}
+            records={records} disabled={disabled||!!error} create={create} run={handle}/>}</div>
+          <div id={serviceDayTarget(selected.id,'cues')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&selected.status==='planned'&&<ChurchProducerResourceManager key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} serviceId={selected.id} serviceVersion={selected.version} disabled={disabled||!!error} reload={reload}/>}
           {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}
             service={{id:selected.id,title:selected.title,status:selected.status,date:String(selected.data.date),time:String(selected.data.time)}}
             disabled={disabled||!!error} reload={reload}/>}
-          {canWrite&&canManage&&<ChurchAdultServiceDoor key={tenantId+'-'+selected.id} tenantId={tenantId} serviceId={selected.id}
-            disabled={disabled||!!error}/>}
           {selected.data.handoff && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Handoff:</strong> {String(selected.data.handoff)}</p>}
           {canWrite && selected.status === 'planned' && <>
             <button type="button" style={buttonStyles.secondary} aria-expanded={editingService === selected.id} onClick={() => setEditingService(editingService === selected.id ? '' : selected.id)}>
@@ -545,7 +558,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <label>Instructions <textarea name="instruction" required maxLength={450} /></label>
               <button type="submit" style={buttonStyles.secondary} disabled={disabled||!!error}>Add cue to run sheet</button>
             </form>}
-          </details>
+          </details></div>
+          <div id={serviceDayTarget(selected.id,'coverage')} tabIndex={-1} style={{scrollMarginTop:16}}>
           {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
             <ChurchCoverageReview key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} service={selected}
               disabled={disabled||!!error} openShortlist={(roleId,roleVersion)=>{
@@ -683,11 +697,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               {canManage&&<label>Required adult qualification code (optional) <input name="qualificationCode" maxLength={32} placeholder="AUDIO-DESK"/></label>}
               <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add role slot</button>
             </form>
-            <div style={{ ...line, marginTop: space.md }}>
-              <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(selected, { status: 'completed' }))}>Record service held</button>
-              <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(selected, { status: 'cancelled' }))}>Cancel service</button>
-            </div>
-          </>}
+          </>}</div>
         </section>}
       </div>
     </>}
