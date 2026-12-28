@@ -1,0 +1,80 @@
+import {expect,test} from '@playwright/test';
+import {build} from 'esbuild';
+import {spawn} from 'node:child_process';
+import {createInterface} from 'node:readline';
+import {once} from 'node:events';
+import {randomUUID} from 'node:crypto';
+import {resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'),origin='https://food-stop-contribution.invalid';
+test('manager drills into exact reviewed stop receipt and documented item refund, with ingredient cost evidence',async({page,context,request})=>{
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+  import React from 'react';import {createRoot} from 'react-dom/client';import Trace from './src/components/industry/FoodTruckStopItemTrace';
+  import {setActiveTenantId} from '@/lib/auth';const {tenant,stop}=document.documentElement.dataset;setActiveTenantId(tenant);
+  createRoot(document.getElementById('root')).render(<Trace tenant={tenant} stop={stop}/>);
+ `},bundle:true,write:false,outfile:'food-stop-contribution.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+  define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},alias:{'@':resolve(web,'src')}});
+ const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--pickup-disposition'],{cwd:resolve(web,'../api'),
+  env:{...process.env,OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED:'1'},stdio:['ignore','pipe','pipe']});
+ try{
+  const f=await new Promise<{url:string;tenant:string;station:string;menu:string;session:string;managerSession:string;foreignSession:string;foreignTenant:string;cookieName:string;completedReleaseSteps:number}>((ready,reject)=>{
+   let errors='';server.stderr?.on('data',d=>errors+=String(d));server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code+': '+errors.slice(-1500))));
+   createInterface({input:server.stdout!}).on('line',l=>{if(l.startsWith('register-fixture-ready '))ready(JSON.parse(l.slice('register-fixture-ready '.length)));});
+  });
+  expect(new URL(f.url).hostname).toBe('127.0.0.1');expect(f.completedReleaseSteps).toBeGreaterThanOrEqual(138);
+  const base='/v1/modules/food-truck-ops',root=base+'/register',station=root+'/stations/'+f.station,stock=station+'/stock';
+  const call=async(method:string,path:string,data?:object,session=f.managerSession,tenant=f.tenant)=>{const r=await request.fetch(f.url+path,{method,data,headers:{cookie:f.cookieName+'='+session,'x-tenant-id':tenant}});return {status:r.status(),wire:await r.json()};};
+  const tea=randomUUID(),cups=randomUUID();for(const [id,name,unit,qty] of [[tea,'Tea leaf','g',100],[cups,'Drink cup','each',10]] as const){
+   expect((await call('PUT',stock+'/ingredients/'+id,{name,unit,lowStockAt:null})).status).toBe(201);expect((await call('PUT',stock+'/ingredients/'+id+'/movements/'+randomUUID(),{kind:'count',quantity:qty,revision:0,reason:'Initial stock'})).status).toBe(201);
+  }
+  expect((await call('PUT',stock+'/menus/'+f.menu+'/recipes/'+randomUUID(),{baseRecipeId:null,itemId:'tea',variantId:'regular',batchYield:1,ingredients:[{ingredientId:tea,quantity:25},{ingredientId:cups,quantity:1}]})).status).toBe(201);
+  const drawer=randomUUID(),d=root+'/drawers/'+drawer;expect((await call('PUT',station+'/drawers/'+drawer,{floatCents:5000},f.session)).status).toBe(201);
+  const teaLine={itemId:'tea',variantId:'regular',quantity:1,modifierIds:[]};
+  async function sell(lines:object[],amount:number){const order=randomUUID(),path=d+'/orders/'+order;
+   expect((await call('PUT',path,{expectedMenuId:f.menu,channel:'walk-up',note:'',tipCents:0,lines},f.session)).status).toBe(201);
+   const paid=await call('POST',path+'/cash',{operationId:randomUUID(),expectedVersion:1,receivedCents:amount},f.session);expect(paid.status).toBe(200);return {order,receipt:paid.wire.receiptId as string};}
+  const single=await sell([teaLine],300),mixed=await sell([teaLine,{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}],800);
+  const day=new Date().toISOString().slice(0,10),cost=stock+'/drawers/'+drawer+'/receipts/'+single.receipt+'/cost-evidence/';
+  expect((await call('PUT',cost+tea,{commandId:randomUUID(),unit:'g',purchaseDate:day,sourceRef:'TEA-PURCHASE-01',netCents:400,netQuantity:100})).status).toBe(201);
+  expect((await call('PUT',cost+cups,{commandId:randomUUID(),unit:'each',purchaseDate:day,sourceRef:'CUP-PURCHASE-01',netCents:50,netQuantity:5})).status).toBe(201);
+  for(const [r,amount,items,tax] of [[single,55,50,5],[mixed,50,50,0]] as const){const refund=randomUUID();
+   expect((await call('PUT',d+'/receipts/'+r.receipt+'/cash-refunds/'+refund,{amountCents:amount,reason:'Synthetic documented refund'})).status).toBe(201);
+   const split=station+'/drawers/'+drawer+'/receipts/'+r.receipt+'/cash-refunds/'+refund+'/split-evidence/'+randomUUID();
+   expect((await call('PUT',split,{expectedRefundCents:amount,itemsCents:items,taxCents:tax,tipCents:0,sourceDate:day,sourceRef:'RETURN-001',evidenceConfirmed:true})).status).toBe(201);
+  }
+  expect((await call('PUT',d+'/close',{countedCents:5894},f.session)).wire).toMatchObject({expectedCents:5894,varianceCents:0});
+  const data={date:day,startTime:'10:00',location:'Synthetic stop',lead:'Fixture employee',brief:'',ordersServed:null,closeout:''};
+  async function closedStop(title:string){const record=await call('POST',base+'/industry-operations',{kind:'service_event',title,data});expect(record.status).toBe(201);const p=base+'/industry-operations/'+record.wire.id;
+   expect((await call('PATCH',p,{expectedVersion:1,status:'prepping'})).status).toBe(200);
+   const prep=await call('POST',base+'/industry-operations',{kind:'prep_item',title:'Fixture prep',data:{eventId:record.wire.id,quantity:1,unit:'batch',assignedTo:'Fixture staff',handoff:''}});expect(prep.status).toBe(201);
+   expect((await call('PATCH',base+'/industry-operations/'+prep.wire.id,{expectedVersion:1,status:'ready'})).status).toBe(200);
+   expect((await call('PATCH',p,{expectedVersion:2,status:'serving'})).status).toBe(200);
+   expect((await call('PATCH',p,{expectedVersion:3,status:'closed',data:{...data,ordersServed:2,closeout:'Verified close'}})).status).toBe(200);return record.wire.id as string;}
+  const stop=await closedStop('Contribution test stop'),other=await closedStop('Unlinked stop');
+  expect((await call('POST',base+'/industry-operations',{kind:'event_actuals',title:'Direct cost actuals',data:{eventId:stop,salesCents:null,foodCents:110,laborCents:0,feesCents:0}})).status).toBe(201);
+  const ledger=root+'/stop-ledgers/'+stop;expect((await call('PUT',ledger+'/drawers/'+drawer+'/'+randomUUID(),{action:'link',revision:0,reason:'Exact closed drawer'})).status).toBe(201);
+  const report=(await call('GET',ledger)).wire;expect(report).toMatchObject({state:'needs_review',cash:{grossCents:999,refundCents:105,varianceDrawers:0}});
+  const key={stationId:f.station,menuId:f.menu,itemId:'tea',variantId:'regular'},query='?'+new URLSearchParams(key),detail=ledger+'/item-trace/evidence/';
+  const before=await call('GET',detail+single.receipt+query);expect(before.status,JSON.stringify(before.wire)).toBe(200);expect(before.wire.item.contributionCents).toBeNull();
+  expect((await call('PUT',ledger+'/reviews/'+randomUUID(),{basisDigest:report.basisDigest,allCashDrawers:true,reason:'Physical cash and direct costs reviewed'})).status).toBe(201);
+  const verified=await call('GET',detail+single.receipt+query);expect(verified.status,JSON.stringify(verified.wire)).toBe(200);
+  expect(verified.wire).toMatchObject({stopId:stop,key,reviewed:true,receipt:{id:single.receipt,totalCents:216,tenders:[{receivedCents:300,appliedCents:216,changeCents:84}]},
+   item:{originalCents:'200',itemRefundCents:50,netCents:'150',ingredientCents:'110',contributionCents:'40',components:expect.arrayContaining([
+    expect.objectContaining({ingredientId:tea,quantity:25,costCents:'100',sourceRef:'TEA-PURCHASE-01'}),expect.objectContaining({ingredientId:cups,quantity:1,costCents:'10',sourceRef:'CUP-PURCHASE-01'})])}});
+  expect((await call('GET',detail+mixed.receipt+query)).wire.item).toMatchObject({itemRefundCents:null,netCents:null,contributionCents:null});
+  expect((await call('GET',root+'/stop-ledgers/'+other+'/item-trace/evidence/'+single.receipt+query)).status).toBe(404);
+  expect((await call('GET',detail+single.receipt+'?'+new URLSearchParams({...key,itemId:'taco'}))).status).toBe(404);
+  expect((await call('GET',detail+single.receipt+query,undefined,f.session)).status).toBe(403);
+  expect((await call('GET',detail+single.receipt+query,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
+  await context.addCookies([{name:f.cookieName,value:f.managerSession,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);await page.setViewportSize({width:390,height:844});
+  await page.route('**/*',async route=>{const u=new URL(route.request().url());if(u.origin!==origin)return route.abort();
+   if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:`<!doctype html><html data-tenant="${f.tenant}" data-stop="${stop}"><meta name="viewport" content="width=device-width,initial-scale=1"><main id="root"></main>`});
+   if(!u.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();return route.fulfill({response:await route.fetch({url:f.url+u.pathname.replace(/^\/api\//,'/v1/')+u.search,maxRedirects:0})});});
+  await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});await page.getByRole('button',{name:'Load item trace'}).click();
+  const item=page.getByRole('article').filter({has:page.getByRole('heading',{name:/Synthetic tea/})});await item.getByRole('button',{name:'Inspect original receipt evidence'}).click();
+  const panel=page.getByRole('region',{name:'Open original receipt '+single.receipt});await panel.getByRole('button',{name:'Open original receipt and costs'}).click();
+  const exact=panel.getByRole('article',{name:'Verified stop receipt and costs'});await expect(exact).toContainText('Original total $2.16');await expect(exact).toContainText('TEA-PURCHASE-01');await expect(exact).toContainText('Original ingredient use: 25 g; allocated cost $1.00');
+  await expect(exact.getByText('$0.40',{exact:true})).toBeVisible();
+  const download=page.waitForEvent('download');await exact.getByRole('button',{name:'Download original receipt'}).click();expect((await download).suggestedFilename()).toBe('receipt-'+single.receipt+'.txt');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+ }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
+});

@@ -3472,6 +3472,10 @@ export type FoodStopItemTraceKey=Pick<FoodStopItemTrace['rows'][number],'station
 export type FoodStopItemEvidence={stopId:string;state:FoodStopItemTrace['state'];evidence:null|{
   key:FoodStopItemTraceKey;receiptCount:number;rows:{receiptId:string;quantity:number;beforeTaxTipsCents:string|null;
     ingredientCents:string|null;contributionCents:string|null}[]}};
+export type FoodStopItemReceiptDetail={stopId:string;key:FoodStopItemTraceKey;receipt:FoodRegisterReceipt&{menuId:string};
+  refunds:{id:string;amountCents:number;recordedAt:string}[];refundCategoryEvidence:{itemsCents:number;taxCents:number;tipCents:number}|null;reviewed:boolean;reviewBasis:string;
+  item:{name:string;variantName:string;quantity:number;originalCents:string|null;itemRefundCents:number|null;netCents:string|null;ingredientCents:string|null;contributionCents:string|null;
+    components:{ingredientId:string;currentName:string|null;unit:string;quantity:number;costCents:string;netCents:number;netQuantity:number;sourceRef:string;purchaseDate:string}[]|null}};
 export type FoodStationPairInput={left:string;right:string;from:string;through:string};
 export type FoodStationPair={state:'choose_stops'|'reviewed'|'withheld';window:{from:string;through:string};
   identityFailure:'identity_conflict'|'receipt_limit'|null;left:FoodStationPairColumn;right:FoodStationPairColumn};
@@ -3708,6 +3712,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodStockIngredient>(tenant,stockIngredient(station,id),'PUT',command),
   stopItemTrace:(tenant:string,stop:string)=>
     foodRegisterFetch<FoodStopItemTrace>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace'),
+  stopItemReceiptDetail:(tenant:string,stop:string,key:FoodStopItemTraceKey,receipt:string)=>
+    foodRegisterFetch<FoodStopItemReceiptDetail>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace/evidence/'+encodeURIComponent(receipt)+'?'+new URLSearchParams(key)),
   stopItemEvidence:(tenant:string,stop:string,key:FoodStopItemTraceKey)=>
     foodRegisterFetch<FoodStopItemEvidence>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace/evidence?'+
       new URLSearchParams(key).toString()),
