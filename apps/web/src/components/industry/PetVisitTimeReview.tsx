@@ -4,6 +4,7 @@ import {useMemo,useState,type CSSProperties} from 'react';
 import {cardStyle,semantic} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {PetObservedTimeExport} from './PetObservedTimeExport';
+import {PetWorkerPeriodDesk} from './PetWorkerPeriod';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 type Row=IndustryRecord;
@@ -106,6 +107,7 @@ export function PetVisitTimeReview({store,defaultDay,canWrite,tenantId}:{store:S
     {/* The export desk owns its recovery state; stale preview data must not hide its read-only check. */}
     <div hidden={!inTenant||!store.canManage||Boolean(dateIssue)||(current&&Boolean(workerIssue))}>
       <PetObservedTimeExport tenantId={tenantId} store={store} canWrite={canWrite} from={from} through={through} worker={worker}/>
+      {canWrite&&<PetWorkerPeriodDesk tenantId={tenantId} worker={worker} from={from} through={through} ready={current&&!store.working}/> }
     </div>
     {issue?<p role="status">{issue}</p>:<>
     <h3>Observed total: {elapsed(total)}</h3><p>{verified.length} verified · {review.length} need review</p>
