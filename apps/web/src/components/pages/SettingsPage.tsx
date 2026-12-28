@@ -2,14 +2,21 @@
 
 import { useEffect, useState } from 'react';
 import AccountSessions from './AccountSessions';
+import AccountSetupOverview from './AccountSetupOverview';
+import {useTenant} from '../TenantProvider';
 import { useAuth } from '../AuthProvider';
 import { authApi } from '@/lib/auth';
 import { colors } from '../SaasLayout';
 import { useToast } from '../Toast';
 import { FieldMessage, PageHeader } from '../ExperiencePrimitives';
 
-export default function SettingsPage() {
-  const { user, refresh, logout, logoutEverywhere } = useAuth();
+export default function SettingsPage({onNavigate}:{onNavigate:(page:string)=>void}) {
+  const {user}=useAuth();
+  return <AccountSettings key={user?.id??'signed-out'} onNavigate={onNavigate}/>;
+}
+function AccountSettings({onNavigate}:{onNavigate:(page:string)=>void}) {
+  const { user, refresh, logout, logoutEverywhere, captureIdentity } = useAuth();
+  const {activeTenant,activeRole,loading:organizationLoading}=useTenant();
   const { toast } = useToast();
   const [name, setName] = useState(user?.name || '');
   const [saving, setSaving] = useState(false);
@@ -34,6 +41,8 @@ export default function SettingsPage() {
   const [globalLogoutMessage, setGlobalLogoutMessage] = useState('');
   const [globalLogoutSaving, setGlobalLogoutSaving] = useState(false);
 
+  const [mfaStatusFailed,setMfaStatusFailed]=useState(false);
+  const [mfaStatusLoading,setMfaStatusLoading]=useState(true);
   const [mfaStatus, setMfaStatus] = useState<{ enabled: boolean; enabledAt: string | null; pendingSetup: boolean; recoveryCodesRemaining: number } | null>(null);
   const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauthUrl: string; qrDataUrl: string } | null>(null);
   const [mfaCode, setMfaCode] = useState('');
@@ -44,17 +53,22 @@ export default function SettingsPage() {
   const [mfaSaving, setMfaSaving] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    void authApi.mfaStatus().then(status => {
-      if (!cancelled) setMfaStatus(status);
-    }).catch(() => {
-      if (!cancelled) setMfaMessage('MFA status is temporarily unavailable. Your current sign-in settings are unchanged.');
-    });
-    return () => { cancelled = true; };
-  }, []);
+    let cancelled=false;const owns=captureIdentity(user);
+    setMfaStatus(null);setMfaStatusLoading(true);setMfaStatusFailed(false);
+    void authApi.mfaStatus().then(status=>{
+      if(!cancelled&&owns())setMfaStatus(status);
+    }).catch(()=>{
+      if(!cancelled&&owns())setMfaStatusFailed(true);
+    }).finally(()=>{if(!cancelled&&owns())setMfaStatusLoading(false);});
+    return()=>{cancelled=true;};
+  },[user,captureIdentity]);
 
   const refreshMfa = async () => {
-    setMfaStatus(await authApi.mfaStatus());
+    const owns=captureIdentity(user);
+    setMfaStatus(null);setMfaStatusLoading(true);setMfaStatusFailed(false);
+    try{const status=await authApi.mfaStatus();if(owns())setMfaStatus(status);}
+    catch(error){if(owns())setMfaStatusFailed(true);throw error;}
+    finally{if(owns())setMfaStatusLoading(false);}
   };
 
   const beginMfa = async () => {
@@ -210,8 +224,11 @@ export default function SettingsPage() {
         description="Update your personal details, sign-in information, and active OperatorOS sessions. Organization settings are managed separately."
       />
 
+      <AccountSetupOverview name={user?.name??''} email={user?.email??''} organization={activeTenant?{name:activeTenant.name,role:activeRole}:null}
+        organizationLoading={organizationLoading} protection={mfaStatus} protectionFailed={mfaStatusFailed} protectionBusy={mfaStatusLoading||mfaSaving}
+        onRefreshProtection={()=>{if(!mfaStatusLoading&&!mfaSaving)void refreshMfa().catch(()=>{});}} onNavigate={onNavigate}/>
       <section style={cardStyle} aria-labelledby="profile-heading">
-        <h2 id="profile-heading" style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 6px' }}>Personal details</h2>
+        <h2 id="profile-heading" tabIndex={-1} style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 6px' }}>Personal details</h2>
         <p style={{ fontSize: 13, color: colors.textMuted, margin: '0 0 18px' }}>This name appears to teammates in OperatorOS activity and assignments.</p>
         <div style={{ marginBottom: 16 }}>
           <label htmlFor="settings-current-email" style={labelStyle}>Current email</label>
@@ -234,7 +251,7 @@ export default function SettingsPage() {
         <input id="settings-security-code" value={securityCode} maxLength={80} autoComplete="one-time-code" onChange={event => setSecurityCode(event.target.value)} style={inputStyle} />
       </section>}
       <section style={cardStyle} aria-labelledby="password-heading">
-        <h2 id="password-heading" style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 6px' }}>Password</h2>
+        <h2 id="password-heading" tabIndex={-1} style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 6px' }}>Password</h2>
         <p id="password-guidance" style={{ fontSize: 13, color: colors.textMuted, margin: '0 0 18px' }}>Use at least 8 characters. Changing your password signs out other sessions.</p>
         <div style={{ marginBottom: 16 }}>
           <label htmlFor="settings-current-password" style={labelStyle}>Current password</label>
@@ -251,12 +268,12 @@ export default function SettingsPage() {
       </section>
 
       <section style={cardStyle} aria-labelledby="mfa-heading" data-testid="settings-mfa-section">
-        <h2 id="mfa-heading" style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 6px' }}>Authenticator app</h2>
+        <h2 id="mfa-heading" tabIndex={-1} style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 6px' }}>Authenticator app</h2>
         <p style={{ fontSize: 13, color: colors.textMuted, margin: '0 0 18px', lineHeight: 1.6 }}>
           Use an authenticator app to protect your account. Save your recovery codes in case you lose access to your device.
         </p>
         {!mfaStatus ? (
-          <p style={{ color: colors.textMuted, fontSize: 13 }}>Loading sign-in protection…</p>
+          <p role="status" style={{ color: colors.textMuted, fontSize: 13 }}>{mfaStatusFailed?'Sign-in protection is temporarily unavailable. Refresh status above; account settings are unchanged.':'Loading sign-in protection…'}</p>
         ) : !mfaStatus.enabled ? (
           <>
             {!mfaSetup ? (
@@ -265,7 +282,7 @@ export default function SettingsPage() {
               </button>
             ) : (
               <div style={{ display: 'grid', gap: 16 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 240px) minmax(0, 1fr)', gap: 18, alignItems: 'center' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,180px),1fr))', gap: 18, alignItems: 'center' }}>
                   <img src={mfaSetup.qrDataUrl} alt="OperatorOS authenticator enrollment QR code" width={240} height={240} style={{ width: '100%', maxWidth: 240, borderRadius: 10, background: '#fff' }} />
                   <div>
                     <p style={{ color: colors.textMuted, fontSize: 13, lineHeight: 1.55 }}>Scan this code with your authenticator app. If scanning is unavailable, enter this secret manually:</p>
@@ -318,7 +335,7 @@ export default function SettingsPage() {
       </section>
 
       <section style={cardStyle} aria-labelledby="email-heading">
-        <h2 id="email-heading" style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 6px' }}>Sign-in email</h2>
+        <h2 id="email-heading" tabIndex={-1} style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 6px' }}>Sign-in email</h2>
         <p style={{ fontSize: 13, color: colors.textMuted, margin: '0 0 16px' }}>Confirm your password and verify the new address before your sign-in email changes.</p>
         <div style={{ marginBottom: 16 }}>
           <label htmlFor="settings-new-email" style={labelStyle}>New email</label>
@@ -344,7 +361,7 @@ export default function SettingsPage() {
       </section>
 
       <section style={cardStyle} aria-labelledby="sessions-heading">
-        <h2 id="sessions-heading" style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 8px' }}>Active sessions</h2>
+        <h2 id="sessions-heading" tabIndex={-1} style={{ fontSize: 16, fontWeight: 600, color: '#fff', margin: '0 0 8px' }}>Active sessions</h2>
         <p style={{ fontSize: 13, color: colors.textMuted, margin: '0 0 16px', lineHeight: 1.6 }}>
           Sign out everywhere closes this account&apos;s OperatorOS and module sessions. Other tabs and modules will ask you to sign in again on their next secure request.
         </p>
