@@ -36,6 +36,7 @@ import ConsignmentQuarantineHandoffBatch from './ConsignmentQuarantineHandoffBat
 import ConsignmentQuarantinePlacementBatch from './ConsignmentQuarantinePlacementBatch';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
+import ConsignmentDayDesk from './ConsignmentDayDesk';
 import ConsignmentUnpaidHoldRelease from './ConsignmentUnpaidHoldRelease';
 import ConsignmentCheckoutTagScanner from './ConsignmentCheckoutTagScanner';
 import ConsignmentStoreCredit from './ConsignmentStoreCredit';
@@ -60,7 +61,7 @@ const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexW
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
 const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',sale_returned:'Sale reversed',returned:'Returned to consignor',withdrawn:'Awaiting pickup',picked_up:'Pickup completed',donated:'Authorized donation recorded'};
-const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue','Batch intake','Drawer reviews','Period journal','Store credit','Override reviews'] as const;
+const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue','Batch intake','Drawer reviews','Period journal','Store credit','Override reviews','Day desk'] as const;
 type Tab = typeof tabs[number];
 type PricingDraft={quote:string;enabled:boolean;rate:string;reason:string;discounts:Record<string,string>};
 function amount(value: string, maximum: number, minimum: number) {
@@ -300,6 +301,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       const link=document.createElement('a'); link.href=url; link.download=format==='thermal'?'consignment-stock-tag-4x2.html':'consignment-stock-tag.html';
       document.body.append(link);
       try {link.click();} finally {link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);}
+      return true;
     }catch(err){
       setTagPrintError(controller.signal.aborted?'Tag validation timed out. Try again with a connection.':
         err instanceof Error?err.message:'Could not verify the exact tag.');
@@ -460,8 +462,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     try { await ops.update(record,{status}); }
     catch(e) { setFormError(e instanceof Error ? e.message : 'This change was not saved.'); }
   }
-  const primaryTabs=['Inventory','Checkout'] as const;
-  const availableTabs=tabs.filter(name=>ops.canManage||name==='Inventory'||name==='Checkout'||name==='Consignors'||name==='Settlements');
+  const primaryTabs=['Inventory','Checkout','Day desk'] as const;
+  const availableTabs=tabs.filter(name=>ops.canManage||name==='Inventory'||name==='Checkout'||name==='Consignors'||name==='Settlements'||name==='Day desk');
   const workTab=(name:typeof tabs[number],ref?:typeof phoneTools,focusDesk=false)=><button ref={ref} key={name} type="button" aria-pressed={tab===name}
     style={tab===name?buttonStyles.primary:buttonStyles.secondary} disabled={basketCancelling}
     onClick={()=>{setTab(name);setFormError('');setSelected(null);setAgedMarkdown(null);if(focusDesk)counterHeading.current?.focus();}}>{name}</button>;
@@ -502,6 +504,31 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <button type="button" style={buttonStyles.secondary} onClick={()=>phoneTools.current?.focus()}>More shop tools</button>
       {!primaryTabs.some(name=>name===tab)&&<small>Open: {tab}</small>}
     </nav>
+    {!ops.loading&&!ops.error&&tab==='Day desk'&&<ConsignmentDayDesk key={tenantId} tenantId={tenantId} records={ops.records} manager={ops.canManage} canEdit={canEdit&&getActiveTenantId()===tenantId} checkoutPending={checkoutBlocked||Boolean(restoreBasket)} basketCount={basketIds.length} onOpen={job=>{
+      if(getActiveTenantId()!==tenantId||basketCancelling)return;
+      if(job==='receive'){goCounter('receive');return;}
+      if(job!=='checkout'&&!ops.canManage)return;
+      setSelected(null);setFormError('');setAgedMarkdown(null);
+      setTab(job==='checkout'?'Checkout':job==='batch'?'Batch intake':job==='pickup'?'Pickup queue':job==='markdown'?'Markdowns':'Drawer reviews');
+    }} onAction={async(record,action)=>{
+      if(!canEdit||getActiveTenantId()!==tenantId||record.tenantId!==tenantId)return false;
+      if(action==='tag')return (await downloadStockTag(record))===true;
+      if(action==='review'){const tag=String(record.data.sku);setScan(tag);setScannedSku(tag);setSelected(record.id);setFormError('');setTab('Inventory');return true;}
+      if(action==='stage'){
+        if(restoreBasket){setTab('Checkout');return false;}
+        if(basketIds.includes(record.id)){setTab('Checkout');return true;}
+        const accepted=await addToCheckout(record);
+        if(accepted&&getActiveTenantId()===tenantId)setTab('Checkout');
+        return accepted;
+      }
+      if(!holdExpired(record)||basketIds.includes(record.id)||restoreBasket)return false;
+      await ops.update(record,{status:'on_floor'},saved=>{
+        if(saved.id!==record.id||saved.tenantId!==tenantId||saved.version!==record.version+1||saved.kind!=='stock_item'||saved.status!=='on_floor'||saved.title!==record.title||saved.data.sku!==record.data.sku||saved.data.askingPriceCents!==record.data.askingPriceCents||Object.hasOwn(saved.data,'holdUntil')||Object.hasOwn(saved.data,'holdBy')||Object.hasOwn(saved.data,'heldByMe'))throw Error('Could not confirm exact expired hold release. Refresh before continuing.');
+        return true;
+      });
+      return getActiveTenantId()===tenantId;
+    }}/>}
+    {tagPrintError&&tab==='Day desk'&&<p role="alert">{tagPrintError}</p>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Override reviews'&&<ConsignmentOverrideReview key={tenantId} tenantId={tenantId} records={ops.records} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Period journal'&&<ConsignmentPeriodJournal key={tenantId} tenantId={tenantId}/>}
