@@ -54,6 +54,8 @@ The volunteer shortlist shows eligibility only when the response matches every s
 
 HOA-04 remains partial. A property manager can check an uncertain dispatch in the current private work list without assigning it again. The read must match the original work reference, unit, vendor and instructions. An unrelated or missing response leaves the original draft in place; a confirmed revoked assignment is shown as revoked, not active. The existing exact retry remains separate. Phone and signed disposable database verified; not deployed.
 
+HOA-04 additionally supports exact manager replacement of an open, nonrevoked vendor assignment without requiring a fabricated decline. Native reassignment history identifies both vendors and the internal reason, preserves original work, removes the old assignment access, and requires fresh acknowledgment before visit planning. Vendor-specific quote evidence prevents replacement of the underlying record; quote entry after replacement is pinned to the exact current assignment. This remains inside the existing opt-in scoped offer workflow, with no provider notice, payment or schema change.
+
 ## 2026-12-17 - Food Truck drawer reconciliation recovery
 
 A cashier who receives an unconfirmed drawer close can read the saved count without submitting it again. Both the write response and readback must match the original drawer and count, including the opening float and exact-cent arithmetic. Wrong drawer or inconsistent totals leave the register unconfirmed. The existing exact-count retry remains available if no close was saved. Signed-in phone and disposable PostgreSQL verified; not deployed.

@@ -14,11 +14,11 @@ type Offer={id:string;instructions:string;canRespond:boolean;revision?:number;di
 type Job={id:string;offerStatus:string;state:string};
 type Management={jobs:Job[];vendors:Array<{id:string;name:string}>};
 type Detail={id:string;vendorId:string|null;instructions:string;history:Array<Entry&{vendorId:string;nextVendorId:string|null;reason:string|null}>;
-  canReassign:boolean;revision:number;declineHash:string|null};
+  canReassign:boolean;revision:number;declineHash:string|null;activeReassignDigest?:string|null;reassignmentBlockedByQuote?:boolean};
 type Mode='vendor'|'manager';
 type Pending={id:string;path:string;eventId:string}&(
   {kind:'acknowledged'|'declined';body:{revision:number;offerDigest:string;decision:'acknowledged'|'declined';reason:string|null}}|
-  {kind:'reassigned';priorVendorId:string|null;body:{revision:number;declineHash:string;nextVendorId:string;reason:string;internalOnlyConfirmed:true}});
+  {kind:'reassigned';priorVendorId:string|null;body:{revision:number;nextVendorId:string;reason:string;internalOnlyConfirmed:true}&({declineHash:string}|{activeOfferDigest:string})});
 const exactReceipt=(result:(Entry&{vendorId?:string;nextVendorId?:string;reason?:string})|null,draft:Pending):result is Entry=>
   !!result&&result.jobId===draft.id&&result.eventId===draft.eventId&&result.kind===draft.kind&&
   result.revision===draft.body.revision+1&&typeof result.receiptHash==='string'&&/^[a-f0-9]{64}$/.test(result.receiptHash)&&
@@ -136,12 +136,14 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
     }});
   }
   function reassign(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(!detail?.canReassign||!detail.declineHash||pending.current)return;
+    event.preventDefault();if(!detail||pending.current)return;
+    const basis=detail.canReassign&&detail.declineHash?{declineHash:detail.declineHash}:detail.activeReassignDigest?{activeOfferDigest:detail.activeReassignDigest}:null;
+    if(!basis)return;
     const fields=new FormData(event.currentTarget);
     if(fields.get('verified')!=='on')return;
     const eventId=crypto.randomUUID();
     send({id:detail.id,eventId,path:'/management'+ref(detail.id)+'/reassign'+ref(eventId),kind:'reassigned',priorVendorId:detail.vendorId,body:{
-      revision:detail.revision,declineHash:detail.declineHash,nextVendorId:String(fields.get('vendor')??''),reason:String(fields.get('reason')??'').trim(),internalOnlyConfirmed:true,
+      revision:detail.revision,...basis,nextVendorId:String(fields.get('vendor')??''),reason:String(fields.get('reason')??'').trim(),internalOnlyConfirmed:true,
     }});
   }
   const term=reference.trim().toLowerCase();
@@ -149,6 +151,7 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
   const matches=loaded.filter(job=>(offerFilter==='all'||offerFilter===job.offerStatus)&&job.id.toLowerCase().includes(term));
   const pinned=detail&&!matches.some(job=>job.id===detail.id)?detail.id:null;
   const replacements=management?.vendors.filter(v=>v.id!==detail?.vendorId)??[];
+  const replacementAllowed=Boolean(detail?.canReassign||detail?.activeReassignDigest);
   const person=(id:string|null)=>management?.vendors.find(v=>v.id===id)?.name??id??'Unavailable';
   return <section style={card} aria-label={mode==='vendor'?'My scoped vendor offers':'Internal vendor offer routing'}>
     <h2 style={{margin:0}}>{mode==='vendor'?'My maintenance offers':'Vendor offer responses and reassignment'}</h2>
@@ -203,15 +206,16 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
           <p>Receipt: {row.receiptHash}</p>
         </li>)}</ol>}
         <PropertyVendorVisitPilot tenantId={tenantId} jobId={detail.id}/>
-        {detail.canReassign&&replacements.length===0&&<p role="status">No eligible replacement vendor is available in this workspace. Refresh after a manager verifies vendor access. The declined offer stays closed.</p>}
-        {detail.canReassign&&replacements.length>0&&<form style={field} onSubmit={reassign}>
+        {detail.reassignmentBlockedByQuote&&<p role="status">This work already has vendor-specific quote evidence. Keep that original record; route a separate work record if needed.</p>}
+        {replacementAllowed&&replacements.length===0&&<p role="status">No eligible replacement vendor is available in this workspace. Refresh after a manager verifies vendor access.</p>}
+        {replacementAllowed&&replacements.length>0&&<form style={field} onSubmit={reassign}>
           <label style={field}>Replacement vendor<select name="vendor" defaultValue="" required disabled={locked}>
             <option value="">Select a different eligible fenced vendor</option>
             {replacements.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}
           </select></label>
           <label style={field}>Reassignment reason<textarea name="reason" rows={3} required minLength={5} maxLength={400} disabled={locked}/></label>
-          <label><input name="verified" type="checkbox" required disabled={locked}/> I verified the decline and replacement. This keeps the original work history.</label>
-          <button style={buttonStyles.primary} disabled={locked}>Reassign declined work</button>
+          <label><input name="verified" type="checkbox" required disabled={locked}/> {detail.canReassign?'I verified the decline and replacement. This keeps the original work history.':'I verified the current open assignment and replacement. Prior access and visit confirmations stop being current; no appointment or notice is sent.'}</label>
+          <button style={buttonStyles.primary} disabled={locked}>{detail.canReassign?'Reassign declined work':'Replace current vendor'}</button>
         </form>}
       </section>}
     </>}
