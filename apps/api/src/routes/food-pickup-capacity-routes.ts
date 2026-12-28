@@ -1,8 +1,9 @@
+import {RegisterOrderError} from '../lib/industry/food-register-orders.js';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {activateNativePosCap,readNativePosCaps,nativePosCapInput,nativePosCapsEnabled,NativePosCapError,readNativePosCapAdjustment,adjustNativePosCap,nativePosCapAdjustmentInput,activateNativePosCapBatch,adjustNativePosCapBatch,nativePosCapBatchInput,nativePosAdjustmentBatchInput} from '../lib/industry/food-native-pos-cap.js';
-import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation,recordPickupAllocationBatch,pickupAllocationBatchInput} from '../lib/industry/food-pickup-allocation.js';
+import {createPickupPreorder,pickupPreorderInput,PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation,recordPickupAllocationBatch,pickupAllocationBatchInput} from '../lib/industry/food-pickup-allocation.js';
 import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readUpcomingStopMenus,upcomingStopMenuWindow} from '../lib/industry/food-upcoming-stop-menus.js';
 import {readPickupMenuBoard,readPickupMenuPreview} from '../lib/industry/food-pickup-menu-board.js';
@@ -69,6 +70,10 @@ function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
       STOP_STOCK_CONFLICT:[409,'This review or operation already belongs to different evidence.'],STOP_STOCK_TENDER:[409,'A tendered ticket cannot change a planning claim.'],
       STOP_STOCK_CAPACITY:[409,'Not enough reviewed units remain for this planning claim.']} as const;
     const [status,message]=map[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
+  if(error instanceof RegisterOrderError){
+    return reply.code(error.code==='REGISTER_ORDER_NOT_FOUND'?404:error.code==='REGISTER_INVALID_ORDER'?400:409)
+      .send({code:error.code,error:'The original native ticket could not be held. Refresh the exact menu, drawer, or capacity before retrying.'});
   }
   if(error instanceof PickupAllocationError){const [status,message]=allocationErrors[error.code];return reply.code(status).send({code:error.code,error:message});}
   if(error instanceof PickupMenuError){const [status,message]=menuErrors[error.code];return reply.code(status).send({code:error.code,error:message});}
@@ -186,6 +191,13 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
       const out=await recordPickupAllocation(s,p.data.drawerId,p.data.orderId,p.data.commandId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/preorders/:drawerId/:commandId',{...write,bodyLimit:32768},async(request,reply)=>{
+    const p=command.extend({drawerId:pickupCapacityId}).safeParse(request.params),b=pickupPreorderInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s)return fail(request,reply,new PickupAllocationError('PICKUP_ALLOCATION_NOT_FOUND'));
+    try{const out=await createPickupPreorder(s,p.data.drawerId,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/allocation-batches/:commandId',write,async(request,reply)=>{
     const p=command.safeParse(request.params),b=pickupAllocationBatchInput.safeParse(request.body);

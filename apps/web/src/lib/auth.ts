@@ -3632,6 +3632,8 @@ export type FoodPickupAllocationAction={revision:number;orderVersion:number}&
   ({action:'allocate';planRevision:number;slotStart:string}|{action:'release'});
 export type FoodPickupAllocation={revision:number;planRevision:number;action:'allocate'|'release';localStart:string;
   slotStart:string;slotEnd:string;recordedAt:string};
+export type FoodPickupPreorderInput={order:FoodRegisterOrderInput;planRevision:number;slotStart:string;reviewed:true};
+export type FoodPickupPreorderReceipt={commandId:string;stationId:string;drawerId:string;stopId:string;actorId:string;orderId:string;input:FoodPickupPreorderInput;allocation:FoodPickupAllocation};
 export type FoodPickupAllocationBatchEntry={drawerId:string;orderId:string;operationId:string;input:FoodPickupAllocationAction};
 export type FoodPickupAllocationBatchReceipt={id:string;stopId:string;stationId:string;actorId:string;entries:FoodPickupAllocationBatchEntry[];
   results:{drawerId:string;orderId:string;operationId:string;value:FoodPickupAllocation}[]};
@@ -3749,6 +3751,8 @@ export const foodRegisterApi = {
   recordPickupAllocation:(tenant:string,stop:string,station:string,drawer:string,ticket:string,command:string,input:FoodPickupAllocationAction)=>
     foodRegisterFetch<FoodPickupAllocation>(tenant,pickupCapacityPath(stop,station)+'/allocations/'+encodeURIComponent(drawer)+'/'+
       encodeURIComponent(ticket)+'/'+encodeURIComponent(command),'PUT',input),
+  createPickupPreorder:(tenant:string,stop:string,station:string,drawer:string,id:string,input:FoodPickupPreorderInput)=>
+    foodRegisterFetch<FoodPickupPreorderReceipt>(tenant,pickupCapacityPath(stop,station)+'/preorders/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(id),'PUT',input),
   recordPickupAllocationBatch:(tenant:string,stop:string,station:string,id:string,entries:FoodPickupAllocationBatchEntry[])=>
     foodRegisterFetch<FoodPickupAllocationBatchReceipt>(tenant,pickupCapacityPath(stop,station)+'/allocation-batches/'+encodeURIComponent(id),'PUT',{entries,reviewed:true}),
   pickupMenuPreview:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>

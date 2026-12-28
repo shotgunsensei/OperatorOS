@@ -694,7 +694,13 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [channel,setChannel]=useState<FoodRegisterOrderInput['channel']>('walk-up');
   const [note,setNote]=useState('');
   const [cashTip,setCashTip]=useState('');
-  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(null);
+  const scheduledKey='food-native-pickup-hold:'+tenant+':'+stationId+':'+drawer.id;
+  const [scheduledUnreadable,setScheduledUnreadable]=useState(false);
+  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(()=>{if(typeof window==='undefined')return null;try{const raw=sessionStorage.getItem(scheduledKey);if(!raw)return null;const m=JSON.parse(raw) as HeldAttempt;if(!m.pickup||!m.order||!m.quote||!(/^[a-f0-9-]{36}$/i).test(m.id)||m.order.channel!=='pickup')return null;return m;}catch{return null;}});
+  useEffect(()=>{try{const raw=sessionStorage.getItem(scheduledKey);if(raw){const m=JSON.parse(raw) as HeldAttempt;if(!m.pickup||!m.order||!m.quote||!(/^[a-f0-9-]{36}$/i).test(m.id)||m.order.channel!=='pickup')setScheduledUnreadable(true);else setSaveAttempt(m);}}catch{setScheduledUnreadable(true);}},[scheduledKey]);
+  const [pickupChoices,setPickupChoices]=useState<{planRevision:number;choices:{start:string;end:string;limit:number}[]}|null>(null);
+  const [pickupSlot,setPickupSlot]=useState('');
+  useEffect(()=>{setPickupChoices(null);setPickupSlot('');},[stopContext?.stopId,stopContext?.planRevision]);
   const [recovery,setRecovery]=useState<Recovery>(()=>loadCash(tenant,drawer.id));
   const [retryCashReference,setRetryCashReference]=useState<string|null>(null);
   const [voidRecovery,setVoidRecovery]=useState<VoidRecovery>(()=>loadVoidRecovery(tenant,stationId,drawer.id));
@@ -805,10 +811,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     return true;
   }
   function clearHeldDraft() {
+    if(saveAttempt?.pickup){try{sessionStorage.removeItem(scheduledKey);}catch{setScheduledUnreadable(true);}}
     setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
   }
   function checkOriginalHold() {
     const attempt=saveAttempt;
+    if(attempt?.pickup){void hold();return;}
     if(!attempt||operation.current||recovery.command||recovery.unreadable||voidBlocked||closing||closePending!==null)return;
     setNotice('');
     void run(async()=>{
@@ -840,37 +848,54 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       const uuid=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
       if(!uuid(s.stopId)||!uuid(s.menuId)||!Number.isSafeInteger(s.planRevision)||s.planRevision<1||typeof s.title!=='string'||
         !Number.isFinite(Date.parse(s.windowStart))||!Number.isFinite(Date.parse(s.windowEnd))||s.windowStart>=s.windowEnd)throw Error('Could not verify the exact reviewed stop.');
-      setStopContext(s);setStopInvalid(false);setNotice('Reviewed stop selected. New tickets are checked against its exact scheduled menu; pickup slots are still assigned separately.');
+      setStopContext(s);setStopInvalid(false);setNotice('Reviewed stop selected. New tickets are checked against its exact scheduled menu; choose a pickup slot when holding a scheduled pickup ticket.');
       if(menu?.id!==s.menuId)refreshMenu();
     });
   }
-  async function hold(cashTrigger?:HTMLButtonElement) {
-    if(!menu||!cart.length||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
+  async function loadPickupChoices(){
+    if(!stopContext||stopMenuMismatch||saveAttempt)return;
+    await run(async()=>{const desk=await api.pickupAllocations(tenant,stopContext.stopId,stationId);
+      if(getActiveTenantId()!==tenant||!desk.canAllocate||desk.planRevision!==stopContext.planRevision)throw Error('The exact reviewed pickup plan changed. Reload the stop.');
+      setPickupChoices({planRevision:desk.planRevision,choices:desk.choices});setPickupSlot('');});
+  }
+  async function hold(cashTrigger?:HTMLButtonElement,slot?:string) {
+    if(scheduledUnreadable||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(!menu||!cart.length||unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
+    if(slot&&(!stopContext||!pickupChoices||channel!=='pickup'||pickupChoices.planRevision!==stopContext.planRevision||!pickupChoices.choices.some(c=>c.start===slot)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
     let attempt=saveAttempt;
     if(!attempt){
+      if(!menu)return;
       const order:FoodRegisterOrderInput={expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line),...(stopContext?{stopMenu:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,windowStart:stopContext.windowStart,windowEnd:stopContext.windowEnd}}:{})};
-      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order)};}
+      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order),...(slot&&stopContext?{pickup:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,slotStart:slot}}:{})};if(attempt.pickup)sessionStorage.setItem(scheduledKey,JSON.stringify(attempt));}
       catch{setFault('Could not price this exact ticket. Review the menu and item choices before holding it.');return;}
     }
     const original=attempt;
-    const directCash=!!cashTrigger&&!saveAttempt;
+    const directCash=!!cashTrigger&&!saveAttempt&&!original.pickup;
     await run(async()=>{
       setNotice('');setSaveAttempt(original);
       let held:FoodRegisterOrder|null=null;
       try {
-        const order=await api.create(tenant,drawer.id,original.id,original.order);
+        if(original.pickup){
+          const p=original.pickup,r=await api.createPickupPreorder(tenant,p.stopId,stationId,drawer.id,original.id,{order:original.order,planRevision:p.planRevision,slotStart:p.slotStart,reviewed:true});
+          if(getActiveTenantId()!==tenant||r.commandId!==original.id||r.orderId!==original.id||r.stationId!==stationId||r.drawerId!==drawer.id||r.stopId!==p.stopId||
+            r.allocation.action!=='allocate'||r.allocation.revision!==1||r.allocation.planRevision!==p.planRevision||r.allocation.localStart!==p.slotStart)throw Error('Original held pickup slot not confirmed. Retry the same reference.');
+        }
+        const order=original.pickup?await api.order(tenant,drawer.id,original.id):await api.create(tenant,drawer.id,original.id,original.order);
         if(getActiveTenantId()!==tenant||!exactHeldQuote(order,original,stationId,drawer.id))
           throw new Error('Could not verify this exact held ticket. Keep the original draft and check again.');
         const stillHeld=!order.voidedAt&&order.remainingCents>0;
         setOrders(value=>stillHeld?[order,...value.filter(o=>o.id!==original.id)]:value.filter(o=>o.id!==original.id));
+        if(original.pickup){sessionStorage.removeItem(scheduledKey);setNotice('Held pickup ticket and reviewed slot saved together. No cash recorded.');}
         clearHeldDraft();
         if(stillHeld)held=order;
         if(!stillHeld)setNotice('The original ticket is no longer payable. Checking it did not record cash.');
       } catch(error) {
         const reason=code(error);
-        if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT'||reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_NATIVE_CAPACITY'||reason==='REGISTER_NATIVE_CAP_SCOPE')setSaveAttempt(null);
+        if(['REGISTER_MENU_CHANGED','REGISTER_INVALID_ORDER','REGISTER_ITEM_SOLD_OUT','REGISTER_STOP_MENU_CHANGED','REGISTER_NATIVE_CAPACITY','REGISTER_NATIVE_CAP_SCOPE','PICKUP_ALLOCATION_FULL','PICKUP_ALLOCATION_PLAN','PICKUP_ALLOCATION_MENU','PICKUP_ALLOCATION_OFFLINE'].includes(String(reason))){
+          if(original.pickup){sessionStorage.removeItem(scheduledKey);setPickupChoices(null);setPickupSlot('');}
+          setSaveAttempt(null);
+        }
         if(reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_NATIVE_CAP_SCOPE'&&stopContext||reason==='REGISTER_MENU_CHANGED'&&stopContext)setStopInvalid(true);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_ITEM_SOLD_OUT')refreshMenu();
         throw error;
@@ -1490,6 +1515,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           value={cashTip} disabled={busy||!!saveAttempt} onChange={e=>setCashTip(e.currentTarget.value)}/></label>
         <p>Enter a cash tip only if the customer requests it. Leave blank for no tip. The tip is separate from tax; holding the ticket does not record cash.</p>
         <label>Ticket note<input style={input} maxLength={300} value={note} disabled={busy||!!saveAttempt} onChange={e=>setNote(e.target.value)}/></label>
+        {channel==='pickup'&&stopContext&&!saveAttempt&&<section aria-label="Scheduled pickup hold" style={section}>
+          <p>Hold this exact pickup ticket and one reviewed pickup window together. No cash or kitchen admission is recorded.</p>
+          <button type="button" style={button} disabled={busy||stopMenuMismatch} onClick={()=>void loadPickupChoices()}>Load reviewed pickup windows</button>
+          {pickupChoices&&<><label>Reviewed pickup window<select style={input} value={pickupSlot} disabled={busy} onChange={e=>setPickupSlot(e.target.value)}><option value="">Choose a window</option>{pickupChoices.choices.map(c=><option key={c.start} value={c.start}>{c.start} to {c.end}</option>)}</select></label>
+            <button type="button" style={primary} disabled={busy||!pickupSlot||!!choice||!pendingLoaded||unavailableInCart||outdatedDraft||stopMenuMismatch||scheduledUnreadable} onClick={()=>void hold(undefined,pickupSlot)}>Hold pickup and reserve reviewed window</button></>}
+        </section>}
         {saveAttempt&&<p role="status">The hold is unconfirmed. Check for the original ticket before ringing it again.</p>}
         <div style={row}>
           {saveAttempt&&<button type="button" style={button} disabled={busy} onClick={checkOriginalHold}>Check original hold</button>}
@@ -1499,6 +1530,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         </div>
       </section>}
     </div>}
+    {scheduledUnreadable&&<p role="alert">Saved scheduled pickup reference cannot be verified. Reopen the drawer and reconcile before holding another ticket.</p>}
+    {saveAttempt?.pickup&&cart.length===0&&<section aria-label="Scheduled pickup recovery" style={section}><p>Original scheduled pickup hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry original scheduled pickup hold</button></section>}
     {!closing&&closePending===null&&<section aria-label="Held tickets" style={section}>
       <h3 ref={heldHeading} tabIndex={-1} style={{margin:0}}>Held tickets</h3>
       {heldRead==='loading'&&<p role="status">Checking this drawer’s held tickets…</p>}

@@ -62,7 +62,7 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 export async function createRegisterOrder(scope: Scope, order: string, input: Input) {
   return db.transaction(tx=>createOrderInTransaction(tx,scope,order,input));
 }
-async function createOrderInTransaction(tx:Tx,scope: Scope, order: string, input: Input) {
+export async function createOrderInTransaction(tx:Tx,scope: Scope, order: string, input: Input) {
     // Stop-bound commands take the shared industry lock before drawer/station;
     // capacity/stop revisions take its exclusive counterpart. Normal tickets are unchanged.
     if(input.stopMenu)await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${'industry-v1:'+scope.tenant+':food-truck-ops'},0))`);
