@@ -632,3 +632,57 @@ test('390px HOA issue quick picks preserve custom input, exclude inactive units 
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect(writes).toBe(1);
 });
+
+
+test('390px Church service day joins exact native desks and keeps the completed service open for follow-up',async({page})=>{
+  const slug='church-ops',tenantId='fictional-industry-tenant',base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const service=(id:string,location:string)=>({...base,id,title:'Sunday service',kind:'service',status:'planned',
+    data:{date:'2026-12-06',time:'09:00',location,handoff:''}});
+  const records=[service('north','North Hall'),service('south','South Hall'),
+    {...base,id:'north-blocker',kind:'service_blocker',status:'open',title:'North door staffing',data:{serviceId:'north',due:'2026-12-06',owner:'Welcome',detail:'Open',decision:''}},
+    {...base,id:'south-cue',kind:'service_cue',status:'waiting',title:'South welcome',data:{serviceId:'south',time:'09:15',owner:'Welcome',instruction:'Welcome'}}];
+  const writes:unknown[]=[];
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    const basePath='/api/modules/'+slug+'/industry-operations';
+    if(url.pathname===basePath)return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
+    if(url.pathname===basePath+'/south'&&route.request().method()==='PATCH'){
+      const body=route.request().postDataJSON();writes.push(body);
+      const row=records[1];row.status='completed';row.version++;
+      return route.fulfill({json:row});
+    }
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  const desk=page.getByRole('region',{name:'Service day desk'}),schedule=page.getByRole('region',{name:'Service schedule'});
+  const select=page.getByRole('combobox',{name:'Service location',exact:true});
+  await select.selectOption('North Hall');
+  await expect(desk.getByRole('button',{name:'Record service held',exact:true})).toBeDisabled();
+  await desk.getByRole('button',{name:/1\. Readiness/}).click();
+  await expect(page.locator('#church-day-north-readiness')).toBeFocused();
+  await expect(page.locator('#church-day-north-readiness').getByText('North door staffing',{exact:true})).toBeVisible();
+  // Moving to another service must not operate on this blocker or its old review.
+  await select.selectOption('South Hall');
+  await desk.getByRole('button',{name:/4\. Run of show/}).click();
+  await expect(page.locator('#church-day-south-cues')).toBeFocused();
+  await expect(page.getByText('Now: South welcome',{exact:true})).toBeVisible();
+  await desk.getByRole('button',{name:'Record service held',exact:true}).click();
+  const review=desk.getByRole('region',{name:'Review exact service outcome'});
+  await expect(review).toContainText('South Hall');await expect(review).toContainText('0/1 cues done');
+  await expect(review.getByRole('button',{name:'Confirm service held'})).toBeDisabled();expect(writes).toEqual([]);
+  await review.getByRole('checkbox').check();
+  await review.getByRole('button',{name:'Confirm service held'}).click();
+  await expect(page.getByRole('region',{name:'Coverage and handoff'})).toContainText('Service held');
+  await expect(schedule.getByRole('button',{name:/Sunday service/})).toHaveCount(2);
+  await expect(desk.getByRole('button',{name:/5\. After-action/})).toBeEnabled();
+  await desk.getByRole('button',{name:/5\. After-action/}).click();
+  await expect(page.locator('#church-day-south-after-action')).toBeFocused();
+  expect(writes).toEqual([{status:'completed',expectedVersion:1}]);
+  expect(records[3].status).toBe('waiting');
+});
