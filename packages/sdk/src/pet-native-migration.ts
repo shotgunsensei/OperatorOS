@@ -19,7 +19,7 @@ export type PetImportReceiptRow={ref:string;kind:'household'|'pet';nativeId:stri
 export type PetImportReceipt={requestId:string;namespace:string;sourceDigest:string;previewDigest:string;recordedAt:string;receiptId:string;
  households:number;pets:number;repeated:number;created:number;linked:number;existing:number;rows:PetImportReceiptRow[]};
 
-function csv(input:string):Csv[]{
+export function parseBoundedPetCsv(input:string):Csv[]{
  if(new TextEncoder().encode(input).length>PET_NATIVE_IMPORT_MAX_BYTES)throw Error('Use no more than 64 KiB of native intake CSV.');
  const text=input.replace(/^\uFEFF/,'');const rows:Csv[]=[];
  let row:string[]=[],field='',line=1,start=1,quoted=false,closed=false;
@@ -40,7 +40,7 @@ function csv(input:string):Csv[]{
 }
 const validName=(s:string)=>s.length>0&&s.length<=100&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s)&&!/^[=+@-]/.test(s);
 export function parsePetNativeImport(input:string){
- const [header,...raw]=csv(input);
+ const [header,...raw]=parseBoundedPetCsv(input);
  if(!header||!raw.length)throw Error('Add a supported header and at least one household or pet row.');
  const fields=header.fields.map(name=>name.trim().toLowerCase()),mapped=new Map<Column,number>();
  for(const [i,name] of fields.entries()){

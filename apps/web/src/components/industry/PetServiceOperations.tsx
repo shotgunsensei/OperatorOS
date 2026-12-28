@@ -31,6 +31,7 @@ import { usePetCareDraft } from './usePetCareDraft';
 import { PetCareChecklist,careChecklistSubmission,careChecklistText,type CareObservations } from './PetCareChecklist';
 import { PetMigrationPreview } from './PetMigrationPreview';
 import PetNativeImport from './PetNativeImport';
+import PetCreditReviewDesk from './PetCreditReviewDesk';
 import { PetReminderReview } from './PetReminderReview';
 import { PetRoomUsageReport } from './PetRoomUsageReport';
 import { PetVisitTimeReview } from './PetVisitTimeReview';
@@ -986,6 +987,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
+      <PetCreditReviewDesk key={'credit-review:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records}/>
       <PetNativeImport key={'native-import:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>
       <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
       <PetRoomUsageReport key={'room-usage:'+tenantId} store={store} defaultDay={day} onInspect={editingVisible?undefined:inspectRoomBooking}/>
