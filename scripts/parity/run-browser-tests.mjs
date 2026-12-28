@@ -357,6 +357,7 @@ try {
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
       'e2e/tradeflowkit-dispatch-desk.spec.ts',
+      'e2e/tradeflowkit-reviewed-closeout.spec.ts',
       'e2e/workspace-taskbar-component.spec.ts',
       'e2e/tool-products.spec.ts',
       'e2e/pulsedesk-ticket-attachments-component.spec.ts',
