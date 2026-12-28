@@ -16,12 +16,13 @@ type TimelineBasis={unitId:Row['unitId'];revision?:number};
 type AppealDisposition={issueId:string;unitId:string;revision:number;appealEvidenceId:string;appealEvidenceDigest:string;reviewDigest:string;
   resolutionHash:string;outcome:'cure_recorded'|'insufficient_evidence'};
 type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true};
-type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
+type InvestigatorReplacement={issueId:string;unitId:string;oldInvestigatorId:string;newInvestigatorId:string;reviewerId:string;fromRevision:number;revision:number;reason:string;sourceDigest?:string};
+type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;canReplaceInvestigator?:true;investigatorReplacements?:InvestigatorReplacement[];recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse';expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
+type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse'|'replace-investigator';investigatorReplacement?:InvestigatorReplacement;expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
   evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
-type IssueWriteResult=Row|{issue:Row;evidence?:Evidence;appealDisposition?:AppealDisposition};
+type IssueWriteResult=Row|{issue:Row;evidence?:Evidence;appealDisposition?:AppealDisposition;investigatorReplacement?:InvestigatorReplacement};
 function matchesEvidence(draft:Pending,issue:Row|undefined,entry:Evidence|undefined){
   const expected=draft.evidenceReceipt;
   return Boolean(expected&&issue&&entry&&issue.id===draft.id&&issue.unitId===draft.expectedUnitId&&
@@ -117,6 +118,11 @@ function Desk({tenantId}:{tenantId:string}){
           if(receipt.id!==draft.id||receipt.unitId!==draft.expectedUnitId||receipt.revision!==(draft.recusalRevision??0)+1||receipt.reviewerRecused!==true)
             throw Error('Unconfirmed reviewer recusal');
         }
+        if(draft.kind==='replace-investigator'){
+          const expected=draft.investigatorReplacement,receipt='issue' in result?result.investigatorReplacement:null,item='issue' in result?result.issue:null;
+          if(!expected||!receipt||!item||item.id!==expected.issueId||item.unitId!==expected.unitId||item.revision!==expected.revision||
+            Object.entries(expected).some(([key,value])=>receipt[key as keyof InvestigatorReplacement]!==value))throw Error('Unconfirmed investigator replacement');
+        }
         if(draft.kind==='evidence'&&(!result||!('issue' in result)||!matchesEvidence(draft,result.issue,result.evidence)))
           throw Error('Unconfirmed evidence receipt');
         if(draft.kind==='appeal'){
@@ -165,7 +171,7 @@ function Desk({tenantId}:{tenantId:string}){
       const safe={id:item.id,unitId:item.unitId,title:item.title,dueOn:item.dueOn,revision:item.revision,status:item.status};
       setList(rows=>rows.some(row=>row.id===item.id)?rows.map(row=>row.id===item.id?safe:row):[safe,...rows].slice(0,100));
       setNote(({open:'Internal issue opened.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
-        resolve:'Independent internal resolution recorded.',appeal:'Independent internal appeal disposition recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
+        'replace-investigator':'Replacement investigator assigned; retained evidence and existing independent reviewer unchanged.',resolve:'Independent internal resolution recorded.',appeal:'Independent internal appeal disposition recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
       await read(draft.kind==='reinspection'?item.id:draft.id,signal);
     });
   }
@@ -234,6 +240,13 @@ function Desk({tenantId}:{tenantId:string}){
     const draft={id:current.id,expectedUnitId:current.unitId,recusalRevision:current.revision,path:ref(current.id)+'/recuse-reviewer',kind:'recuse' as const,
       body:{revision:current.revision,reason,confirmed:true}};
     setDetails(null);save(draft);
+  }
+  function replaceInvestigator(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.unitId||!current.investigatorId||!current.reviewerId||!current.digest||!details?.canReplaceInvestigator||pending.current)return;
+    const fields=new FormData(event.currentTarget),newInvestigatorId=String(fields.get('investigator')??''),reason=String(fields.get('reason')??'').trim();
+    if(fields.get('confirmed')!=='on'||!newInvestigatorId||reason.length<8)return;
+    const body={revision:current.revision,digest:current.digest,oldInvestigatorId:current.investigatorId,newInvestigatorId,reason,confirmed:true};
+    save({id:current.id,path:ref(current.id)+'/replace-investigator',kind:'replace-investigator',body,investigatorReplacement:{issueId:current.id,unitId:current.unitId,oldInvestigatorId:current.investigatorId,newInvestigatorId,reviewerId:current.reviewerId,fromRevision:current.revision,revision:current.revision+1,sourceDigest:current.digest,reason}});
   }
   function disposeAppeal(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!current?.unitId||!current.digest||!details?.canResolve||pending.current||active.current)return;
@@ -308,12 +321,19 @@ function Desk({tenantId}:{tenantId:string}){
       {current.summary&&<p style={wrap}>{current.summary}</p>}
       {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}
       {details.recusals?.map(r=><p key={r.returnedRevision} style={wrap}>Prior reviewer recusal: {r.reason}</p>)}
+      {details.investigatorReplacements?.map(r=><p key={r.revision} style={wrap}>Prior investigator replacement at revision {r.revision}: {r.reason}</p>)}
+      {details.canReplaceInvestigator&&<form style={field} aria-label="Replace existing investigator" onSubmit={replaceInvestigator}>
+        <p>Current investigator: {choices?.officers.find(p=>p.id===current.investigatorId)?.name??'Previously assigned officer'}. The existing independent reviewer and all original proof remain unchanged.</p>
+        <label style={field}>Replacement investigator<select name="investigator" required defaultValue="" disabled={locked}><option value="">Choose another eligible officer</option>{choices?.officers.filter(p=>p.id!==current.investigatorId&&p.id!==current.reviewerId&&!details.recusals?.some(r=>r.reviewerId===p.id)&&!details.investigatorReplacements?.some(r=>r.oldInvestigatorId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label style={field}>Reason for investigator replacement<textarea name="reason" minLength={8} maxLength={500} required rows={3} disabled={locked}/></label>
+        <label><input type="checkbox" name="confirmed" required disabled={locked}/> Replace this exact investigator without changing the evidence or independent reviewer.</label><button style={buttonStyles.secondary} disabled={locked}>Assign replacement investigator</button>
+      </form>}
       {details.canRoute&&<form style={field} onSubmit={e=>command(e,'route')}>
         {current.investigatorId?<p>Existing investigator retained: {choices?.officers.find(p=>p.id===current.investigatorId)?.name??'Previously assigned officer'}</p>:
           <label style={field}>Investigator<select name="investigator" defaultValue="" required disabled={locked}>
-          <option value="">Choose an officer</option>{choices?.officers.filter(p=>!details.recusals?.some(r=>r.reviewerId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
+          <option value="">Choose an officer</option>{choices?.officers.filter(p=>!details.recusals?.some(r=>r.reviewerId===p.id)&&!details.investigatorReplacements?.some(r=>r.oldInvestigatorId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
         <label style={field}>Independent reviewer<select name="reviewer" defaultValue="" required disabled={locked}>
-          <option value="">Choose a different officer</option>{choices?.officers.filter(p=>p.id!==current.investigatorId&&!details.recusals?.some(r=>r.reviewerId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+          <option value="">Choose a different officer</option>{choices?.officers.filter(p=>p.id!==current.investigatorId&&!details.recusals?.some(r=>r.reviewerId===p.id)&&!details.investigatorReplacements?.some(r=>r.oldInvestigatorId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <button style={buttonStyles.secondary} disabled={locked}>{current.investigatorId?'Assign replacement reviewer':'Assign both officers'}</button>
       </form>}
       {details.canRecuse&&<form style={field} onSubmit={recuse} aria-label="Reviewer recusal">
