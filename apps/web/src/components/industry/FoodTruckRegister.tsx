@@ -39,6 +39,7 @@ import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruc
 import FoodTruckCustomerPickupGrant from './FoodTruckCustomerPickupGrant';
 import { stageWorkspaceOfflineSetup } from './food-offline-workspace';
 import { readWorkspaceOfflineStatus, resumeWorkspaceOfflineDrawer } from './food-offline-recovery';
+import FoodTruckOfflineRecovery from './FoodTruckOfflineRecovery';
 import {drawerOpeningMarkerKey,readDrawerOpeningMarker,exactDrawerOpeningReceipt,type DrawerOpeningMarker} from './food-exact-drawer-opening';
 import {drawerCloseMarkerKey,readDrawerCloseMarker,exactDrawerCloseReceipt,type DrawerCloseMarker} from './food-exact-drawer-close';
 import {foodVoidMarkerKey,readFoodVoidMarker,exactFoodVoidReceipt,currentFoodVoidOutcome,type FoodVoidBasis} from './food-exact-ticket-void';
@@ -537,7 +538,7 @@ function Station({tenant,station,menuEpoch,canManage,closeRecovery,openingRecove
 }
 
 function OfflinePilotLink({tenant,drawer,actor,station}:{tenant:string;drawer:string;actor:string;station:string}) {
-  const [offered,setOffered]=useState<'ready'|'pending'|null>(null);
+  const [offered,setOffered]=useState<'ready'|'pending'|'used'|null>(null);
   const [busy,setBusy]=useState(false);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
@@ -548,6 +549,7 @@ function OfflinePilotLink({tenant,drawer,actor,station}:{tenant:string;drawer:st
     return()=>abort.abort();
   },[tenant,drawer]);
   if(!offered)return null;
+  if(offered==='used')return <FoodTruckOfflineRecovery tenant={tenant} drawer={drawer} actor={actor} station={station}/>;
   if(offered==='pending')return <div>
     <p role="status">An offline test drawer is already pending. Return to the original browser to reconcile it. Do not collect cash again or clear browser storage.</p>
     <button type="button" style={button} disabled={busy} onClick={async()=>{
@@ -557,6 +559,7 @@ function OfflinePilotLink({tenant,drawer,actor,station}:{tenant:string;drawer:st
       catch{setBusy(false);setFailed(true);}
     }}>Resume original offline test drawer</button>
     {failed&&<p role="alert">The original local drawer could not be verified. Ask a manager to reconcile it; do not collect cash again or open another drawer.</p>}
+    <FoodTruckOfflineRecovery tenant={tenant} drawer={drawer} actor={actor} station={station}/>
   </div>;
   const open=async()=>{
     if(busy)return;
