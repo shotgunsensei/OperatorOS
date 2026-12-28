@@ -7,6 +7,7 @@ import {PetCareCorrection} from './PetCareCorrection';
 import {PetStaffSummaryRevision} from './PetSummaryRevision';
 import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetBookedHandoff} from './PetBookedHandoff';
+import {PetDailyHandoff} from './PetDailyHandoff';
 import {PetTrainingFollowup} from './PetTrainingFollowup';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
@@ -757,6 +758,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {onlyUnlinkedStaff && 'Name-only, unverified and unassigned visits are shown. This does not confirm staffing.'}
         </p>}
         {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match these agenda filters.</p>}
+        {canWrite&&!store.canManage&&!editingVisible&&agendaRange==='day'&&agendaMode==='ordinary'&&(()=>{const dayHandoffs=agenda.filter(row=>row.data.date===day&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&typeof row.data.instruction==='string'&&row.data.instruction.trim());return <PetDailyHandoff key={JSON.stringify([tenantId,day,dayHandoffs.map(v=>[v.id,v.version])])} tenantId={tenantId} date={day} visits={dayHandoffs} ready={ready&&!store.refreshRequired}/>;})()}
         {days.map(date => <div style={css.day} key={date}><h3 style={{ margin: 0 }}>{date}</h3>
           {agenda.filter(row => row.data.date === date).map(row => {
             const profile = profiles.find(profile => profile.id === row.data.petId);
