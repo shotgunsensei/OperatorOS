@@ -8,6 +8,7 @@ import {
 } from '@/lib/design-tokens';
 import { meApi, sharedPlatformApi, tenantApi } from '@/lib/auth';
 import V2SandboxCheckoutPanel from '@/components/pages/V2SandboxCheckoutPanel';
+import V2OwnerTestCheckoutPanel from '@/components/pages/V2OwnerTestCheckoutPanel';
 import { useTenant } from '@/components/TenantProvider';
 
 interface TenantRow {
@@ -220,6 +221,7 @@ export default function TenantSettingsPage() {
       </section>
 
       {tenant && isOwner && !isSuspended && <V2SandboxCheckoutPanel key={tenant.id} tenantId={tenant.id} />}
+      {tenant && isOwner && !isSuspended && <V2OwnerTestCheckoutPanel key={'owner-test:'+tenant.id} tenantId={tenant.id} />}
 
       {isSuspended && (
         <div
