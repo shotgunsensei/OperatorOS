@@ -61,6 +61,7 @@ import { registerChurchNewcomerFollowupRoutes } from './church-newcomer-followup
 import { enforceChurchNewcomerIntake } from '../lib/industry/church-newcomer-intake.js';
 import { archiveChurchConcludedService,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
 import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
+import {assertNoCurrentCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
@@ -917,6 +918,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;
+          if(slug==='permit-warranty'&&kind==='crew_milestone'&&(status==='complete'||status===current.status))await assertNoCurrentCrewCompletionHandoff(tx,tenantId,current,badState);
           if(slug==='permit-warranty'&&kind==='warranty'&&status==='resolved'&&current.status!=='resolved'){
             const [declined]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
               eq(items.itemType,'construction_warranty_service_v1'),sql`${items.data}->>'claimId'=${current.id}`,

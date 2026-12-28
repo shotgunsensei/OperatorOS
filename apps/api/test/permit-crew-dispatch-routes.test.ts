@@ -200,6 +200,21 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
       expectStatus(await call(owner,'POST',completePath,{...completion,note:''}),400);
       expectStatus(await call(owner,'POST',completePath,{...completion,reference:'DIFFERENT-REF'}),409);
       expectStatus(await call(owner,'POST',completePath,{...completion,reviewSha256:'0'.repeat(64)}),409);
+      expectStatus(await call(owner,'PATCH','/industry-operations/'+newMilestone.id,{expectedVersion:started.version,status:'complete',data:{completed:utcDay,completionNote:'Generic bypass.',proofRef:'WRONG'}}),409);
+      expectStatus(await call(owner,'PATCH','/industry-operations/'+newMilestone.id,{expectedVersion:started.version,title:'Generic version bypass'}),409);
+      const staffGrant=and(eq(tenantUserModuleAccess.tenantId,owner.currentTenantId),eq(tenantUserModuleAccess.userId,handoffStaff.id),eq(tenantUserModuleAccess.moduleId,fixtureModule!.id));
+      await db.update(tenantUserModuleAccess).set({accessLevel:'none'}).where(staffGrant);
+      try{
+        assert.equal(expectStatus(await call(owner,'GET',handoff),200).canComplete,false);
+        expectStatus(await call(owner,'POST',completePath,completion),409);
+      }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(staffGrant);}
+      const staffMember=and(eq(tenantUsers.tenantId,owner.currentTenantId),eq(tenantUsers.userId,handoffStaff.id));
+      const [oldMembership]=await db.select({joinedAt:tenantUsers.joinedAt}).from(tenantUsers).where(staffMember);
+      await db.update(tenantUsers).set({joinedAt:new Date(Date.now()+1000)}).where(staffMember);
+      try{
+        assert.equal(expectStatus(await call(owner,'GET',handoff),200).canComplete,false);
+        expectStatus(await call(owner,'POST',completePath,completion),409);
+      }finally{await db.update(tenantUsers).set({joinedAt:oldMembership!.joinedAt}).where(staffMember);}
       const completionRace=await Promise.all([call(owner,'POST',completePath,completion),call(owner,'POST',completePath,completion)]);
       assert.deepEqual(completionRace.map(r=>r.statusCode).sort(),[200,201],completionRace.map(r=>r.body).join(' / '));
       const exact=completionRace[0].json().completion;

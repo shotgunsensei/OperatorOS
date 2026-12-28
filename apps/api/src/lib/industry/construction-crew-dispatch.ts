@@ -494,6 +494,29 @@ async function handoffRows(tx:Tx,s:Scope,row:Row,m:Row){
 type VerifiedHandoff=Awaited<ReturnType<typeof handoffRows>>[number];
 const handoffReceipt=(row:VerifiedHandoff)=>({id:row.id,sha256:row.sha256,recordedAt:row.recordedAt,status:row.fact.status,
   appointmentVersion:row.fact.appointmentVersion,milestoneVersion:row.fact.milestoneVersion});
+export async function assertNoCurrentCrewCompletionHandoff(tx:Tx,tenantId:string,m:Row,badState:(message:string)=>Error){
+ if(m.status!=='in_progress'||typeof m.data.projectId!=='string')return;
+ const s={tenantId,projectId:m.data.projectId,actorId:'',manager:true};
+ const activeRows=await tx.select().from(items).where(and(matchDispatch(s),eq(items.status,'acknowledged'),
+  sql`${items.data}->>'milestoneId'=${m.id}`)).limit(2);
+ if(activeRows.length>1)throw badState('More than one active appointment requires manager review before completion.');
+ for(const row of activeRows){
+  try{
+   const history=await handoffRows(tx,s,row,m);
+   if(history.some(r=>r.fact.appointmentVersion===row.version&&r.fact.milestoneVersion===m.version))
+    throw new DispatchError(409,'Finish the exact field-work handoff review before editing or completing the native milestone.');
+  }catch(e){if(e instanceof DispatchError)throw badState(e.message);throw e;}
+ }
+}
+async function currentHandoffParticipant(tx:Tx,s:Scope,userId:string,manager:boolean,recordedAt?:string){
+  const [member]=await tx.select({role:tenantUsers.role,joinedAt:tenantUsers.joinedAt}).from(tenantUsers)
+    .innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,userId),
+    eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+  if(!member||member.role==='viewer'||(recordedAt&&(!actualInstant(recordedAt)||member.joinedAt.getTime()>Date.parse(recordedAt))))return false;
+  const access=await resolveTenantModuleAccess(userId,s.tenantId,slug,{requireTenantGrants:true});
+  return access.hasAccess&&!access.viaPlatformRole&&['user','manager'].includes(access.accessLevel)&&
+    (!manager||access.accessLevel==='manager'||['owner','admin'].includes(member.role));
+}
 async function handoffContext(tx:Tx,s:Scope,id:string){
   await lock(tx,s);
   const row=await getAppointment(tx,s,id);
@@ -501,8 +524,7 @@ async function handoffContext(tx:Tx,s:Scope,id:string){
   const [project]=await tx.select({status:items.status}).from(items).where(and(matchTenant(s),eq(items.id,s.projectId),
     eq(items.itemType,'industry_v1:project'))).limit(1);
   if(!m||!project)throw missing();
-  const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
-    .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,String(row.data.assigneeId)),eq(users.status,'active'),isNull(users.deletedAt))).limit(1);
+
   const signed=typeof row.data.assigneeId==='string'&&row.data.assigneeId===row.data.acknowledgedBy&&actualInstant(row.data.acknowledgedAt);
   const dependency=await configuredReadiness(tx,s,m.id,await dependencyGraph(tx,s));
   const first=dependency.completion[0];
@@ -510,7 +532,8 @@ async function handoffContext(tx:Tx,s:Scope,id:string){
     first.predecessorVersion===row.data.predecessorVersion&&first.completionSha256===row.data.predecessorCompletionSha256&&
     proofDigest(dependency.completion)===row.data.predecessorChainSha256:
     row.data.dependencyLinkId==null&&row.data.predecessorChainSha256==null);
-  const current=project.status==='active'&&row.status==='acknowledged'&&m.status==='in_progress'&&signed&&!!member&&member.role!=='viewer'&&bound;
+  const eligible=await currentHandoffParticipant(tx,s,String(row.data.assigneeId),false,String(row.data.acknowledgedAt));
+  const activeBasis=eligible&&project.status==='active'&&row.status==='acknowledged'&&m.status==='in_progress'&&signed&&bound;
   const rows=await handoffRows(tx,s,row,m);
   const basis=rows.filter(r=>r.fact.appointmentVersion===row.version&&r.fact.milestoneVersion===m.version);
   const offers=basis.filter(r=>r.fact.status==='submitted'),reviews=basis.filter(r=>r.fact.status!=='submitted');
@@ -522,6 +545,9 @@ async function handoffContext(tx:Tx,s:Scope,id:string){
   if(live.length>1)throw blocked('The internal completion receipt chain could not be verified.');
   const offer=live[0]??null;
   const review=offer?reviews.find(r=>r.fact.offerId===offer.id)??null:reviews.filter(r=>r.fact.status==='returned').at(-1)??null;
+  const continuousOffer=!offer||await currentHandoffParticipant(tx,s,offer.fact.actorId,false,offer.recordedAt);
+  const continuousReview=!review||await currentHandoffParticipant(tx,s,review.fact.actorId,true,review.recordedAt);
+  const current=activeBasis&&continuousOffer&&continuousReview;
   return {m,row,current,rows,offer,review,canOffer:current&&row.data.assigneeId===s.actorId&&!offer,
     canReview:current&&s.manager&&row.data.assigneeId!==s.actorId&&!!offer&&!review};
 }
@@ -567,6 +593,7 @@ export async function completeReviewedCrewMilestone(s:Scope,id:string,c:Reviewed
   if(!s.manager)throw new DispatchError(403,'An independent current manager completes reviewed field work.');
   return db.transaction(async tx=>{
     const b=await handoffContext(tx,s,id);
+    if(!await currentHandoffParticipant(tx,s,s.actorId,true))throw new DispatchError(403,'An independent current tenant manager completes reviewed field work.');
     if(b.row.data.assigneeId===s.actorId)throw new DispatchError(403,'A different manager must complete the reviewed work.');
     const inputSha256=proofDigest(c);
     const prior=await completedMilestone(tx,s,b);
