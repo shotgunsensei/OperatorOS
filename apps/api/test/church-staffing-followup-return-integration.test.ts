@@ -56,7 +56,23 @@ test('One independent return preserves the original completed staffing follow-up
       serviceVersion:String(service.version),coverageId:slot.id,coverageVersion:String(slot.version),volunteerId:person.id});
     const observed=check(await arrival(first),201);
     const earlier=check(await arrival(stale),201);
-    check(await patch(stale.slot,'open',owner,{assignment:'',volunteerId:''}),200);
+    // A real arrival cannot be undone by routine release. An observed inability
+    // permits the coordinator's reviewed replacement without rewriting the prior receipt.
+    assert.match(check(await patch(stale.slot,'open',owner,{assignment:'',volunteerId:''}),409).error,/verified arrival/i);
+    const replacement=check(await post('volunteer','Synthetic emergency backup',{team:'AV',roleNotes:''}),201);
+    const inability=check(await post('church_no_show_case','Private staffed no-show review',{
+      serviceId:service.id,serviceVersion:String(service.version),coverageId:stale.slot.id,coverageVersion:String(stale.slot.version),
+      absentVolunteerId:stale.person.id,reason:'unable-to-serve',backupVolunteerId:'',
+    }),201);
+    const reviewedBackup=check(await patch(inability,'reported',owner,{backupVolunteerId:replacement.id}),200);
+    assert.equal(check(await patch(reviewedBackup,'backup-assigned'),200).status,'backup-assigned');
+    const replacementRecords=check(await list(),200).records as typeof earlier[];
+    const replaced= replacementRecords.find(row=>row.id===stale.slot.id);
+    assert.equal(replaced?.status,'assigned');
+    assert.equal(replaced?.data.volunteerId,replacement.id);
+    assert.equal(replaced?.version,stale.slot.version+1);
+    assert.deepEqual(replacementRecords.find(row=>row.id===earlier.id),earlier);
+    assert.ok(!replacementRecords.some(row=>row.kind==='volunteer_attendance'&&row.data.volunteerId===replacement.id));
     const route=base+'/staffing-closeout/'+service.id;
     const read=(record=service,user=owner)=>app.inject({method:'GET',url:route+'?serviceVersion='+record.version,headers:headers(user)});
     check(await read(),409);

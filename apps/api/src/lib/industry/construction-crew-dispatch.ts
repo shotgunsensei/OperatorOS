@@ -92,7 +92,7 @@ export async function scheduleCrew(s:Scope,c:Appointment,replacing?:Replacement)
       throw blocked('This appointment changed. Reload before replacing it.');
     if(replacing?.expectedMilestoneVersion!==undefined&&Date.parse(c.startsAt)<Date.now())
       throw blocked('Choose a future successor visit.');
-    if(replacing?.expectedMilestoneVersion!==undefined){
+    {
       const [warranty]=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.itemType,'construction_warranty_service_v1'),
         sql`${items.status} in ('assigned','arrived','proof_submitted')`,sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
         sql`(${items.data}->>'startsAt') < ${c.endsAt} AND (${items.data}->>'endsAt') > ${c.startsAt}`)).limit(1);

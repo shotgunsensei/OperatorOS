@@ -49,7 +49,7 @@ export async function enforceChurchNoShow({tx,tenantId,slug,kind,actorId,next,cu
   if(!backup)throw notFound();
   const replacement={...coverage.data,volunteerId:backup.id,assignment:backup.title};
   await enforceChurchScheduling({tx,tenantId,slug,kind:'coverage',next:{status:'assigned',data:replacement},
-    current:coverage,badState,notFound});
+    current:coverage,...(data.reason==='unable-to-serve'?{reviewedUnableToServe:true as const}:{}),badState,notFound});
   if(next.status!=='backup-assigned')return;
   const [saved]=await tx.update(items).set({status:'assigned',data:replacement,version:coverage.version+1,updatedAt:new Date()}).where(and(
     ...scope(tenantId,'coverage'),eq(items.id,coverage.id),eq(items.version,coverage.version))).returning();
