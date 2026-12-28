@@ -22,6 +22,7 @@ import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
+import FoodTruckDiscountRequest from './FoodTruckDiscountRequest';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
 import {orderedFoodQuickPicks} from './food-quick-pick-order';
@@ -1282,6 +1283,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           <button type="button" style={button} disabled={busy} onClick={()=>{setTicket(null);setCashValue('');}}>Return to held tickets</button></div>
       </form>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>refreshHeldOrder(ticket.id))}>Refresh ticket price</button>
+      {ticket.remainingCents===ticket.quote.totalCents&&(ticket.quote.discountCents??0)===0&&
+        <FoodTruckDiscountRequest key={ticket.id+':'+ticket.version} tenant={tenant} drawer={drawer.id} order={ticket} refresh={()=>void run(()=>refreshHeldOrder(ticket.id))}/>}
       {ticket.remainingCents===ticket.quote.totalCents&&<details><summary>Void unpaid ticket</summary>
         <form onSubmit={e=>void voidTicket(e)} style={{display:'grid',gap:8}}>
           <label>Void reason<input name="voidReason" style={input} required maxLength={240}/></label>

@@ -3351,7 +3351,7 @@ export interface FoodRegisterOrderInput {
   expectedMenuId: string; stopMenu?:FoodRegisterStopBinding; channel: 'walk-up' | 'pickup'; note: string; tipCents: number; lines: FoodRegisterSelection[];
 }
 export interface FoodRegisterQuote {
-  totalCents: number; taxCents: number; tipCents: number; discountCents?:number; compLineIndex?:number;
+  totalCents: number; taxCents: number; tipCents: number; discountCents?:number; compLineIndex?:number; discountRequestId?:string;
   lines: { name: string; quantity: number; lineCents: number; variantName?: string;
     modifiers?: { name: string; cents: number }[] }[];
 }
@@ -3359,10 +3359,13 @@ export interface FoodRegisterOrder {
   id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null; stopMenu?:FoodRegisterStopBinding;
 }
 export interface FoodRegisterCashCommand { operationId: string; expectedVersion: number; receivedCents: number }
+export type FoodRegisterDiscountRequest={id:string;requesterId:string;requesterName:string;status:'pending'|'approved'|'declined'|'stale';canReview:boolean;requestedAt:string;
+  stationId:string;drawerId:string;orderId:string;expectedVersion:number;amountCents:number;subtotalCents:number;taxCents:number;totalCents:number;
+  reason:string;managerId?:string;decidedAt?:string;declineReason?:string};
 export type FoodRegisterDiscountCandidate={orderId:string;version:number;subtotalCents:number;taxCents:number;totalCents:number;limitCents:number;
-  compLines?:{index:number;name:string;variantName:string|null;amountCents:number}[]};
+  compLines?:{index:number;name:string;variantName:string|null;amountCents:number}[];discountRequest?:FoodRegisterDiscountRequest};
 type FoodRegisterApprovalBase={reason:string;expectedVersion:number};
-export type FoodRegisterDiscountCommand=FoodRegisterApprovalBase & ({amountCents:number}|{compLineIndex:number});
+export type FoodRegisterDiscountCommand=FoodRegisterApprovalBase & ({amountCents:number;requestId?:string}|{compLineIndex:number});
 export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:number;id:string;orderId:string;actorId:string|null;approvedAt:string;
   version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
 export interface FoodRegisterCashResult { drawerId:string; orderId:string; operationId:string; receiptId:string|null;
@@ -3760,6 +3763,12 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterDrawer>(tenant,'/stations/'+encodeURIComponent(station)+registerDrawer(drawer),'PUT',{floatCents}),
   discountCandidates:(tenant:string,drawer:string,after?:string)=>
     foodRegisterFetch<{tickets:FoodRegisterDiscountCandidate[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/discount-candidates'+registerParams(after)),
+  discountRequest:(tenant:string,drawer:string,order:string)=>
+    foodRegisterFetch<{request:FoodRegisterDiscountRequest|null}>(tenant,registerOrder(drawer,order)+'/discount-request'),
+  createDiscountRequest:(tenant:string,drawer:string,order:string,id:string,command:{expectedVersion:number;amountCents:number;reason:string})=>
+    foodRegisterFetch<FoodRegisterDiscountRequest>(tenant,registerOrder(drawer,order)+'/discount-request/'+encodeURIComponent(id),'PUT',command),
+  declineDiscountRequest:(tenant:string,drawer:string,order:string,id:string,command:{expectedVersion:number;reason:string})=>
+    foodRegisterFetch<FoodRegisterDiscountRequest>(tenant,registerOrder(drawer,order)+'/discount-request/'+encodeURIComponent(id)+'/decline','PUT',command),
   approveDiscount:(tenant:string,drawer:string,order:string,id:string,command:FoodRegisterDiscountCommand)=>
     foodRegisterFetch<FoodRegisterDiscountAudit>(tenant,registerOrder(drawer,order)+'/discount/'+encodeURIComponent(id),'PUT',command),
   discountAudit:(tenant:string,drawer:string,order:string)=>

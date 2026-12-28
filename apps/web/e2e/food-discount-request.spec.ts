@@ -1,0 +1,115 @@
+import {test,expect,type BrowserContext,type Page} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createInterface} from 'node:readline';
+
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+const {build}=req('esbuild') as typeof import('esbuild');
+const origin='https://food-discount-request.invalid';
+type Fixture={url:string;tenant:string;station:string;session:string;managerSession:string;cookieName:string;foreignSession:string;foreignTenant:string};
+
+test('cashier requests, separate manager declines then approves exact discount, original receipt remains correct',async({browser})=>{
+  const compiled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Register from './src/components/industry/FoodTruckRegister';
+    import {setActiveTenantId} from '@/lib/auth';
+    const tenant=document.documentElement.dataset.tenant;setActiveTenantId(tenant);
+    createRoot(document.getElementById('root')).render(<Register tenantId={tenant} canWrite={true} canManage={document.documentElement.dataset.manager==='yes'}/>);
+  `},bundle:true,write:false,outfile:'food-discount-request.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--cash-readback'],{cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
+  const contexts:BrowserContext[]=[];
+  try{
+    const fixture=await new Promise<Fixture>((ready,reject)=>{
+      let errors='';server.stderr?.on('data',data=>{errors+=String(data);});
+      server.once('error',reject);server.once('exit',code=>reject(new Error('Fixture exited '+code+': '+errors.slice(-2000))));
+      createInterface({input:server.stdout!}).on('line',line=>{
+        if(line.startsWith('register-fixture-ready '))ready(JSON.parse(line.slice('register-fixture-ready '.length)));
+      });
+    });
+    expect(new URL(fixture.url).hostname).toBe('127.0.0.1');
+    async function open(page:Page){await page.goto(origin);await page.addScriptTag({content:compiled.outputFiles[0].text});}
+    async function makePage(manager:boolean,width:number){
+      const ctx=await browser.newContext({viewport:{width,height:844}});contexts.push(ctx);
+      await ctx.addCookies([{name:fixture.cookieName,value:manager?fixture.managerSession:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
+      const page=await ctx.newPage();page.setDefaultTimeout(10_000);
+      await page.route('**/*',async route=>{
+        const request=route.request(),url=new URL(request.url());if(url.origin!==origin)return route.abort();
+        if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:`<!doctype html><html data-tenant="${fixture.tenant}" data-manager="${manager?'yes':'no'}"><meta name="viewport" content="width=device-width, initial-scale=1"><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><main id="root"></main></body></html>`});
+        if(!url.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();
+        return route.fulfill({response:await route.fetch({url:fixture.url+url.pathname.replace(/^\/api\//,'/v1/')+url.search,maxRedirects:0})});
+      });
+      await open(page);return page;
+    }
+    const cashier=await makePage(false,390);
+    await cashier.getByLabel('Opening cash').fill('50.00');
+    await cashier.getByRole('button',{name:'Open drawer'}).click();
+    await cashier.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Quick pick 7.*Synthetic tea/}).click();
+    await cashier.getByRole('button',{name:'Hold ticket',exact:true}).click();
+    await cashier.getByRole('button',{name:/Resume Synthetic tea/}).click();
+    await expect(cashier.getByRole('heading',{name:'Balance due $2.16'})).toBeVisible();
+    await cashier.getByText('Request manager discount',{exact:true}).click();
+    let request=cashier.getByRole('region',{name:'Cashier discount request'});
+    await request.getByRole('button',{name:'Check for existing request'}).click();
+    const send=async(amount:string,reason:string)=>{
+      await request.getByLabel('Requested discount amount').fill(amount);
+      await request.getByLabel('Discount request reason').fill(reason);
+      const wire=cashier.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/discount-request/'));
+      await request.getByRole('button',{name:'Send discount request'}).click();
+      const response=await wire;expect(response.status()).toBe(201);return response.json();
+    };
+    const first=await send('0.50','First customer request');
+    await expect(request).toContainText('Requested $0.50 on original $2.16');
+    await expect(cashier.getByRole('heading',{name:'Balance due $2.16'})).toBeVisible();
+    const mgr=await makePage(true,390);await mgr.getByText('Manager discounts',{exact:true}).click();
+    const desk=mgr.getByRole('region',{name:'Manager discounts'});
+    await desk.getByRole('button',{name:'Find eligible unpaid tickets'}).click();
+    await desk.getByLabel('Unpaid ticket').selectOption(first.orderId);
+    const review=desk.getByRole('region',{name:'Review cashier discount request'});
+    await expect(review).toContainText('First customer request');
+    await review.getByLabel('Decline reason').fill('Not eligible for first discount');
+    await review.getByRole('button',{name:'Decline discount request'}).click();
+    await expect(review).toHaveCount(0);
+    await request.getByRole('button',{name:'Refresh request status'}).click();
+    await expect(request).toContainText('Not eligible for first discount');
+    const second=await send('0.75','Approved customer service correction');
+    expect(second.id).not.toBe(first.id);
+    expect(second.orderId).toBe(first.orderId);
+    const path='/api/modules/food-truck-ops/register/drawers/'+second.drawerId+'/orders/'+second.orderId+'/discount/'+second.id;
+    const approval={amountCents:second.amountCents,expectedVersion:second.expectedVersion,reason:second.reason,requestId:second.id};
+    const put=(page:Page,url:string,body:object)=>page.evaluate(async({url,body,tenant})=>fetch(url,{method:'PUT',headers:{'Content-Type':'application/json','x-tenant-id':tenant},body:JSON.stringify(body)}).then(r=>r.status),{url,body,tenant:fixture.tenant});
+    expect(await put(cashier,path,approval)).toBe(403);
+    expect(await put(mgr,path,{...approval,amountCents:60})).toBe(409);
+    const direct={amountCents:60,expectedVersion:second.expectedVersion,reason:'Bypass review'};
+    expect(await put(mgr,path.replace(second.id,crypto.randomUUID()),direct)).toBe(409);
+    await desk.getByRole('button',{name:'Refresh unpaid tickets'}).click();
+    await desk.getByLabel('Unpaid ticket').selectOption(second.orderId);
+    await expect(review).toContainText('Approved customer service correction');
+    await desk.getByRole('button',{name:'Approve requested discount'}).click();
+    await expect(desk.getByRole('status')).toContainText('Discount approved: $0.75');
+    // Reopen the original ticket in a fresh render, then fetch its exact approved request.
+    await request.getByRole('button',{name:'Refresh request status'}).click();
+    await expect(request).toContainText('approved');
+    await request.getByRole('button',{name:'Refresh approved ticket price'}).click();
+    await expect(cashier.getByRole('heading',{name:'Balance due $1.35'})).toBeVisible();
+    await expect(cashier.getByText(/Manager discount.*One cash tender required/)).toBeVisible();
+    await cashier.getByLabel('Cash received').fill('2.00');
+    const payment=cashier.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/cash'));
+    await cashier.getByRole('button',{name:'Record cash',exact:true}).click();
+    const posted=await payment;expect(posted.status()).toBe(200);
+    const value=await posted.json();expect(value.remainingCents).toBe(0);
+    const receipt=cashier.getByRole('article',{name:'Receipt',exact:true});
+    await expect(receipt).toContainText('$1.35');await expect(receipt).toContainText('$0.65');
+    const original=await cashier.evaluate(async({tenant,drawer,id})=>fetch('/api/modules/food-truck-ops/register/drawers/'+drawer+'/receipts/'+id,{headers:{'x-tenant-id':tenant}}).then(r=>r.json()),{tenant:fixture.tenant,drawer:second.drawerId,id:value.receiptId});
+    expect(original.quote).toMatchObject({discountRequestId:second.id,discountCents:75,taxCents:10,totalCents:135});
+    expect(original.tenders).toHaveLength(1);
+    expect(await cashier.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    expect(await mgr.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  }finally{
+    for(const ctx of contexts)await ctx.close().catch(()=>undefined);
+    if(server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}
+  }
+});
