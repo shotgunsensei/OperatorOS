@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyReply} from 'fastify';
 import {and,desc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
@@ -87,6 +87,40 @@ function fail(reply:FastifyReply,e:unknown){
  if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the exact operational action and confirmation.'});
  throw e;
 }
+const batchKind='church_blocker_assignment_batch';
+const batchSource=source.extend({blockerId:id}).strict();
+const batchDraft=z.object({ownerUserId:id,ownerMembershipId:id,blockers:z.array(batchSource).min(1).max(12).refine(v=>new Set(v.map(x=>x.blockerId)).size===v.length)}).strict();
+const batchConfirm=batchDraft.extend({requestId:id,digest:z.string().regex(/^[a-f0-9]{64}$/),selectedBlockerIds:z.array(id).min(1).max(12).refine(v=>new Set(v).size===v.length),confirmed:z.literal(true)}).strict();
+type BatchDraft=z.infer<typeof batchDraft>;type Manager=Actor&{membershipId:string};
+const ordered=(v:BatchDraft['blockers'])=>[...v].sort((a,b)=>a.blockerId.localeCompare(b.blockerId));
+async function assignmentBatchReview(tx:Tx,a:Manager,d:BatchDraft){
+ if(!a.manager||d.ownerUserId===a.userId)throw missing();
+ const owner=await participant(tx,a.tenantId,{userId:d.ownerUserId});if(owner.membershipId!==d.ownerMembershipId)throw missing();
+ const entries=[];
+ for(const p of ordered(d.blockers)){
+  const {service,blocker}=await readSource(tx,a.tenantId,p.blockerId,p),active=await activeTask(tx,a.tenantId,p.blockerId);
+  if(service.status!=='planned'||blocker.status!=='open')throw stale();
+  const blocked=!!active;
+  entries.push({...p,serviceTitle:service.title,blockerTitle:blocker.title,team:String(blocker.data.owner??''),due:String(blocker.data.due??''),location:String(service.data.location??''),existingTaskId:active?.id??null,existingTaskVersion:active?.version??null,existingTaskStatus:active?.status??null,eligible:!blocked});
+ }
+ const facts={ownerUserId:d.ownerUserId,ownerMembershipId:d.ownerMembershipId,ownerName:owner.name,blockers:ordered(d.blockers),entries};
+ return {facts,digest:digest({tenantId:a.tenantId,userId:a.userId,membershipId:a.membershipId,...facts})};
+}
+const batchEntry=batchSource.extend({taskId:id,taskVersion:ver,receiptId:id,serviceTitle:z.string(),blockerTitle:z.string(),team:z.string(),due:z.string(),location:z.string()}).strict();
+const batchReceipt=z.object({requestId:id,actorId:id,actorMembershipId:id,ownerUserId:id,ownerMembershipId:id,ownerName:z.string(),digest:z.string(),commandDigest:z.string(),recordedAt:z.string().datetime(),entries:z.array(batchEntry).min(1).max(12)}).strict();
+async function batchView(tx:Tx,a:Manager,r:Row){
+ const d=batchReceipt.parse(JSON.parse(String(r.data.receipt))),entries=[];
+ for(const e of d.entries){
+  const [task]=await tx.select().from(items).where(and(...taskScope(a.tenantId,e.blockerId),eq(items.id,e.taskId))).limit(1);
+  const [service]=await tx.select().from(items).where(and(...scope(a.tenantId,'service'),eq(items.id,e.serviceId))).limit(1);
+  const [blocker]=await tx.select().from(items).where(and(...scope(a.tenantId,'service_blocker'),eq(items.id,e.blockerId))).limit(1);
+  const current=!!task&&task.data.ownerUserId===d.ownerUserId&&task.data.ownerMembershipId===d.ownerMembershipId&&task.data.blockerVersion===e.blockerVersion&&task.data.serviceVersion===e.serviceVersion;
+  entries.push({...e,currentTaskStatus:current?task.status:'unavailable',currentTaskVersion:current?task.version:null,sourceCurrent:!!current&&service?.version===e.serviceVersion&&service.status==='planned'&&blocker?.version===e.blockerVersion&&blocker.status==='open'});
+ }
+ const {commandDigest:_,actorMembershipId:__,...visible}=d;
+ return {id:r.id,...visible,entries};
+}
+async function findBatch(tx:Tx,a:Manager,requestId:string){const rows=await tx.select().from(items).where(and(...scope(a.tenantId,batchKind),eq(items.status,'recorded'),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length>1)throw stale();return rows[0];}
 export function registerChurchBlockerWorkRoutes(app:FastifyInstance,canManage:(r:unknown)=>boolean){
  const opts={onRequest:async(_:unknown,r:FastifyReply)=>{r.header('Cache-Control','private, no-store');},preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
@@ -108,6 +142,29 @@ export function registerChurchBlockerWorkRoutes(app:FastifyInstance,canManage:(r
    return {tenantId:a.tenantId,rows,truncated:tasks.length>100};
   });}catch(e){return fail(reply,e);}
  });
+ app.post(base+'/batch/review',opts,async(req,r)=>{try{const d=batchDraft.parse(req.body);return await db.transaction(async tx=>{const a=await actorOf(tx,req,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);const v=await assignmentBatchReview(tx,a,d);return {review:{...v.facts,digest:v.digest}};});}catch(e){return fail(r,e);}});
+ app.post(base+'/batch/assign',opts,async(req,r)=>{try{const p=batchConfirm.parse(req.body);return await db.transaction(async tx=>{
+  const a=await actorOf(tx,req,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
+  const commandDigest=digest({ownerUserId:p.ownerUserId,ownerMembershipId:p.ownerMembershipId,blockers:ordered(p.blockers),selectedBlockerIds:[...p.selectedBlockerIds].sort(),digest:p.digest});
+  const previous=await findBatch(tx,a,p.requestId);if(previous){const v=batchReceipt.parse(JSON.parse(String(previous.data.receipt)));if(v.actorId!==a.userId||v.actorMembershipId!==a.membershipId||v.commandDigest!==commandDigest)throw stale();return {receipt:await batchView(tx,a,previous)};}
+  const checked=await assignmentBatchReview(tx,a,p);if(checked.digest!==p.digest)throw stale();
+  const chosen=checked.facts.entries.filter(e=>p.selectedBlockerIds.includes(e.blockerId));if(chosen.length!==p.selectedBlockerIds.length||chosen.some(e=>!e.eligible))throw stale();
+  const entries=[];
+  for(const e of chosen){
+   const data=taskData.parse({serviceId:e.serviceId,serviceVersion:e.serviceVersion,blockerVersion:e.blockerVersion,blockerId:e.blockerId,ownerUserId:p.ownerUserId,ownerMembershipId:p.ownerMembershipId});
+   const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+blockerTaskKind,title:'Assigned operational blocker work',status:'assigned',data,createdByUserId:a.userId}).returning();
+   const single=command.parse({action:'assign',serviceId:e.serviceId,serviceVersion:e.serviceVersion,blockerVersion:e.blockerVersion,ownerUserId:p.ownerUserId,ownerMembershipId:p.ownerMembershipId,requestId:randomUUID(),confirmed:true});
+   const individual=receiptData.parse({blockerId:e.blockerId,serviceId:e.serviceId,serviceVersion:e.serviceVersion,blockerVersion:e.blockerVersion,requestId:single.requestId,taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:'assign',taskStatus:'assigned',nativeBlockerVersion:e.blockerVersion,commandDigest:digest(single),recordedAt:new Date().toISOString()});
+   const [log]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+eventKind,title:'Operational blocker work receipt',status:'recorded',data:individual,createdByUserId:a.userId}).returning();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'church_blocker_work_assign',entityType:log.itemType,entityId:log.id,metadata:{moduleSlug:slug}});
+   entries.push({serviceId:e.serviceId,serviceVersion:e.serviceVersion,blockerId:e.blockerId,blockerVersion:e.blockerVersion,taskId:saved.id,taskVersion:saved.version,receiptId:log.id,serviceTitle:e.serviceTitle,blockerTitle:e.blockerTitle,team:e.team,due:e.due,location:e.location});
+  }
+  const v=batchReceipt.parse({requestId:p.requestId,actorId:a.userId,actorMembershipId:a.membershipId,ownerUserId:p.ownerUserId,ownerMembershipId:p.ownerMembershipId,ownerName:checked.facts.ownerName,digest:p.digest,commandDigest,recordedAt:new Date().toISOString(),entries});
+  const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+batchKind,title:'Reviewed operational readiness assignment batch',status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,receipt:JSON.stringify(v)}}).returning();
+  return {receipt:await batchView(tx,a,saved)};
+ });}catch(e){return fail(r,e);}});
+ app.get(base+'/batch/receipt/:requestId',opts,async(req,r)=>{try{const p=z.object({requestId:id}).parse(req.params);return await db.transaction(async tx=>{const a=await actorOf(tx,req,canManage);if(!a.manager)throw missing();const found=await findBatch(tx,a,p.requestId);if(!found)throw missing();return {receipt:await batchView(tx,a,found)};});}catch(e){return fail(r,e);}});
+ app.get(base+'/batch/history',opts,async(req,r)=>{try{return await db.transaction(async tx=>{const a=await actorOf(tx,req,canManage);if(!a.manager)throw missing();const rows=await tx.select().from(items).where(and(...scope(a.tenantId,batchKind),eq(items.status,'recorded'))).orderBy(desc(items.createdAt),desc(items.id)).limit(21);return {receipts:await Promise.all(rows.slice(0,20).map(row=>batchView(tx,a,row))),truncated:rows.length>20};});}catch(e){return fail(r,e);}});
  app.get(base+'/:blockerId/handoffs',opts,async(request,reply)=>{
   try{const {blockerId}=z.object({blockerId:id}).parse(request.params);return await db.transaction(async tx=>{const a=await actorOf(tx,request,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
    const [blocker]=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,'service_blocker'),eq(items.id,blockerId))).limit(1);if(!blocker)throw missing();
