@@ -277,6 +277,41 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const historical=expectStatus(await call(owner,'GET',planPath),200);assert.equal(historical.head.canPrepare,false);assert.equal(historical.current.current,false);assert.equal(historical.current.decision.id,acceptedPlan.id);
     assert.deepEqual(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===real.id),real);
 
+    const secondPermit=expectStatus(await add('permit','Synthetic second job permit',{projectId:neighborJob.id,authority:'Synthetic jurisdiction',number:'',nextDate:scheduledDay,note:''}),201);
+    const secondSent=expectStatus(await step(secondPermit.id,secondPermit.version,'submitted'),200);
+    expectStatus(await step(secondPermit.id,secondSent.version,'issued',{number:'SYN-SECOND'}),200);
+    async function setupDaily(jobId:string,permitId:string,title:string){
+      const native=expectStatus(await add('inspection',title,{permitId,date:scheduledDay,inspector:'',result:''}),201);
+      const path='/projects/'+jobId+'/inspections/'+native.id+'/preinspection-plan';
+      const initial=expectStatus(await call(owner,'GET',path),200);
+      const plan=expectStatus(await call(owner,'POST',path,{...planInput,requestId:randomUUID(),expectedInspectionVersion:initial.head.inspectionVersion,expectedPermitVersion:initial.head.permitVersion}),201).plan;
+      const photo=expectStatus(await add('inspection_evidence',title+' photo',{inspectionId:native.id,observed:scheduledDay,category:'photo_reference',observation:'Actual recorded reference',reference:'SYN-PHOTO-'+title}),201);
+      const report=expectStatus(await add('inspection_evidence',title+' report',{inspectionId:native.id,observed:scheduledDay,category:'report_reference',observation:'Actual recorded report',reference:'SYN-REPORT-'+title}),201);
+      const prepared=expectStatus(await call(owner,'POST',path+'/prepare',{...prep,requestId:randomUUID(),planId:plan.id,planSha256:plan.sha256,evidence:[source(0,photo),source(1,report)]}),201).preparation;
+      return {jobId,native,path,plan,prepared,photo};
+    }
+    const dailyOne=await setupDaily(project.id,permit.id,'Daily one'),dailyTwo=await setupDaily(neighborJob.id,secondPermit.id,'Daily two');
+    const daily='/preinspection-daily-review';
+    expectStatus(await call(staff,'GET',daily),404);
+    assert.ok(!expectStatus(await call(owner,'GET',daily),200).candidates.some((r:{inspectionId:string})=>[dailyOne.native.id,dailyTwo.native.id].includes(r.inspectionId)));
+    const queue=expectStatus(await call(nextWorker,'GET',daily),200).candidates;assert.ok(queue.some((r:{inspectionId:string})=>r.inspectionId===dailyOne.native.id));assert.ok(queue.some((r:{inspectionId:string})=>r.inspectionId===dailyTwo.native.id));
+    const selections=[dailyOne,dailyTwo].map((d,i)=>({projectId:d.jobId,inspectionId:d.native.id,planId:d.plan.id,planSha256:d.plan.sha256,preparationId:d.prepared.id,preparationSha256:d.prepared.sha256,decision:i?'return':'accept',note:i?'Return for corrected field evidence':'Independent evidence verified'}));
+    expectStatus(await call(owner,'POST',daily+'/review',{selections}),409);
+    const reviewedDaily=expectStatus(await call(nextWorker,'POST',daily+'/review',{selections}),200).review;
+    const dailyRequest={selections,requestId:randomUUID(),expectedSha256:reviewedDaily.sha256,confirmedInternalOnly:true};
+    await db.update(moduleWorkflowItems).set({version:dailyTwo.photo.version+1}).where(eq(moduleWorkflowItems.id,dailyTwo.photo.id));
+    expectStatus(await call(nextWorker,'POST',daily+'/apply',dailyRequest),409);
+    assert.equal(expectStatus(await call(nextWorker,'GET',dailyOne.path),200).current.decision,null);
+    await db.update(moduleWorkflowItems).set({version:dailyTwo.photo.version}).where(eq(moduleWorkflowItems.id,dailyTwo.photo.id));
+    const dailyRaces=await Promise.all([call(nextWorker,'POST',daily+'/apply',dailyRequest),call(nextWorker,'POST',daily+'/apply',dailyRequest)]);
+    assert.deepEqual(dailyRaces.map(r=>r.statusCode).sort(),[200,201]);
+    const dailyReceipt=dailyRaces[0].json().receipt;assert.deepEqual(dailyRaces[1].json().receipt,dailyReceipt);assert.equal(dailyReceipt.decisions.length,2);
+    assert.deepEqual(expectStatus(await call(nextWorker,'GET',daily+'/receipts/'+dailyRequest.requestId),200).receipt,dailyReceipt);
+    expectStatus(await call(owner,'GET',daily+'/receipts/'+dailyRequest.requestId),404);
+    for(const [d,outcome] of [[dailyOne,'accept'],[dailyTwo,'return']] as const){const current=expectStatus(await call(nextWorker,'GET',d.path),200).current;assert.equal(current.decision.facts.decision,outcome);assert.ok(dailyReceipt.decisions.some((r:{decisionId:string})=>r.decisionId===current.decision.id));}
+    const realNative=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
+    assert.deepEqual(realNative.find((r:{id:string})=>r.id===dailyOne.native.id),dailyOne.native);assert.deepEqual(realNative.find((r:{id:string})=>r.id===dailyTwo.native.id),dailyTwo.native);
+
   }finally{
     await app.close();
     if(membership){

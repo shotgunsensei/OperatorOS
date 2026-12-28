@@ -65,8 +65,78 @@ export async function preparePreinspection(s:Scope,c:PrepCommand){return db.tran
  const selected=await resolvePrep(tx,s,plan,c.evidence);
  const previous=rows.map(record).find(r=>r.facts.planId===plan.facts.previousPlanId);if(previous){const returned=(await history(tx,s,decisionType)).map(record).some(r=>r.facts.preparationId===previous.id&&r.facts.decision==='return');if(returned&&hash(previous.facts.evidence)===hash(selected))throw blocked('The prior preparation was returned. Choose fresh or corrected evidence before resubmitting.');}
  const facts={projectId:s.projectId,inspectionId:s.inspectionId,planId:plan.id,planSha256:plan.sha256,evidence:selected,note:c.note,recordedBy:s.actorId};return {preparation:await write(tx,s,prepType,'Prepared exact inspection evidence references',c,facts),replayed:false};});}
-export async function decidePreinspection(s:Scope,c:DecisionCommand){return db.transaction(async tx=>{await lock(tx,s);const h=await head(tx,s),rows=await history(tx,s,decisionType),prior=retry(rows,s,c);if(prior)return {decision:prior,replayed:true};
+export async function decidePreinspection(s:Scope,c:DecisionCommand){return db.transaction(async tx=>{await lock(tx,s);return decidePreinspectionLocked(tx,s,c);});}
+async function decidePreinspectionLocked(tx:Tx,s:Scope,c:DecisionCommand){const h=await head(tx,s),rows=await history(tx,s,decisionType),prior=retry(rows,s,c);if(prior)return {decision:prior,replayed:true};
  const plans=await history(tx,s,planType),plan=plans[0]?record(plans[0]):null;if(!plan||plan.id!==c.planId||!planCurrent(plan,h))throw blocked('The exact current scheduled inspection or plan changed.');
  const prep=(await history(tx,s,prepType)).map(record).find(r=>r.id===c.preparationId&&r.facts.planId===plan.id);if(!prep||prep.sha256!==c.preparationSha256||rows.some(r=>record(r).facts.preparationId===prep.id)||rows.length>=100)throw blocked('Choose the exact prepared evidence with no prior decision.');
  const selected=await verifyPrepared(tx,s,plan,prep);if(prep.facts.recordedBy===s.actorId||selected.some(e=>e.source.creator===s.actorId))throw blocked('A manager other than the preparer and evidence authors must independently review.');
- const facts={projectId:s.projectId,inspectionId:s.inspectionId,planId:plan.id,planSha256:plan.sha256,preparationId:prep.id,preparationSha256:prep.sha256,decision:c.decision,note:c.note,recordedBy:s.actorId,statement:'Internal inspection preparation only. Recorded evidence references, not original bytes. No authority result, booking or legal acceptance is implied.'};return {decision:await write(tx,s,decisionType,'Independent internal preinspection decision',c,facts),replayed:false};});}
+ const facts={projectId:s.projectId,inspectionId:s.inspectionId,planId:plan.id,planSha256:plan.sha256,preparationId:prep.id,preparationSha256:prep.sha256,decision:c.decision,note:c.note,recordedBy:s.actorId,statement:'Internal inspection preparation only. Recorded evidence references, not original bytes. No authority result, booking or legal acceptance is implied.'};return {decision:await write(tx,s,decisionType,'Independent internal preinspection decision',c,facts),replayed:false};}
+
+// Daily independent readiness review across projects. Native inspection results
+// and appointment records are never changed by these internal decisions.
+const dailyBatchType='construction_preinspection_daily_review_batch_v1';
+type DailyScope=Omit<Scope,'projectId'|'inspectionId'>;
+type DailySelection={projectId:string;inspectionId:string;planId:string;planSha256:string;preparationId:string;preparationSha256:string;decision:'accept'|'return';note:string};
+function dailyScope(s:DailyScope):Scope{return {...s,projectId:'',inspectionId:''};}
+const dailyRows=(s:DailyScope)=>and(base(dailyScope(s)),eq(items.itemType,dailyBatchType));
+async function dailyCandidate(tx:Tx,s:Scope){
+ const h=await head(tx,s);if(!h.canPrepare)return null;
+ const plans=await history(tx,s,planType),plan=plans[0]?record(plans[0]):null;
+ if(!plan||!planCurrent(plan,h))return null;
+ const preparations=await history(tx,s,prepType),prep=preparations.map(record).find(r=>r.facts.planId===plan.id);
+ if(!prep||prep.facts.recordedBy===s.actorId)return null;
+ const decisions=await history(tx,s,decisionType);
+ if(decisions.map(record).some(r=>r.facts.preparationId===prep.id))return null;
+ let selected;try{selected=await verifyPrepared(tx,s,plan,prep);}catch(e){if(e instanceof PreinspectionError)return null;throw e;}
+ if(selected.some(e=>e.source.creator===s.actorId))return null;
+ return {projectId:s.projectId,inspectionId:s.inspectionId,head:headFacts(h),planId:plan.id,planSha256:plan.sha256,preparationId:prep.id,preparationSha256:prep.sha256,
+  templateTitle:String(plan.facts.template.title),trade:String(plan.facts.template.trade),preparationNote:String(prep.facts.note),evidence:selected.map(e=>({label:e.label,category:e.category,sourceId:e.source.id,sourceVersion:e.source.version,title:e.source.title,reference:e.source.reference,observed:e.source.observed}))};
+}
+export async function listDailyPreinspectionReviews(s:DailyScope){return db.transaction(async tx=>{
+ await lock(tx,dailyScope(s));
+ const rows=await tx.execute<{projectId:string;projectTitle:string;inspectionId:string}>(sql`
+ SELECT project.id AS "projectId",project.title AS "projectTitle",inspection.id AS "inspectionId"
+ FROM module_workflow_items inspection JOIN module_workflow_items permit ON permit.id::text=inspection.data->>'permitId'
+ JOIN module_workflow_items project ON project.id::text=permit.data->>'projectId'
+ WHERE inspection.tenant_id=${s.tenantId} AND inspection.module_slug=${slug} AND inspection.item_type='industry_v1:inspection' AND inspection.status='scheduled' AND inspection.deleted_at IS NULL
+ AND permit.tenant_id=inspection.tenant_id AND permit.module_slug=inspection.module_slug AND permit.item_type='industry_v1:permit' AND permit.deleted_at IS NULL
+ AND project.tenant_id=inspection.tenant_id AND project.module_slug=inspection.module_slug AND project.item_type='industry_v1:project' AND project.deleted_at IS NULL
+ AND inspection.data->>'date'>=${today()}
+ AND EXISTS(SELECT 1 FROM module_workflow_items preparation WHERE preparation.tenant_id=inspection.tenant_id AND preparation.module_slug=inspection.module_slug AND preparation.item_type=${prepType} AND preparation.deleted_at IS NULL AND preparation.data->>'inspectionId'=inspection.id::text AND preparation.data->>'projectId'=project.id::text)
+ ORDER BY inspection.data->>'date',project.title,inspection.id LIMIT 201`);
+ const candidates=[];
+ for(const target of rows.rows.slice(0,200)){const c=await dailyCandidate(tx,{...s,projectId:target.projectId,inspectionId:target.inspectionId});if(c)candidates.push({...c,projectTitle:target.projectTitle});}
+ return {candidates,truncated:rows.rows.length>200};
+});}
+async function dailyReview(tx:Tx,s:DailyScope,raw:DailySelection[]){
+ if(raw.length<2||raw.length>20||new Set(raw.map(r=>r.inspectionId)).size!==raw.length)throw blocked('Choose two to twenty distinct exact prepared inspections.');
+ const selected=[];
+ for(const item of [...raw].sort((a,b)=>a.inspectionId.localeCompare(b.inspectionId))){
+  const current=await dailyCandidate(tx,{...s,projectId:item.projectId,inspectionId:item.inspectionId});
+  if(!current||current.planId!==item.planId||current.planSha256!==item.planSha256||current.preparationId!==item.preparationId||current.preparationSha256!==item.preparationSha256)throw blocked('An inspection, preparation, independent review authority or source reference changed. Review the entire selection.');
+  selected.push({...current,decision:item.decision,note:item.note});
+ }
+ const facts={tenantId:s.tenantId,selected};
+ return {...facts,sha256:hash(facts)};
+}
+export async function previewDailyPreinspection(s:DailyScope,selections:DailySelection[]){return db.transaction(async tx=>{await lock(tx,dailyScope(s));return {review:await dailyReview(tx,s,selections)};});}
+function dailyReceipt(row:Row,s:DailyScope){
+ if(row.createdByUserId!==s.actorId)throw missing();
+ let decisions;try{decisions=JSON.parse(String(row.data.decisions));}catch{throw blocked('The retained review batch could not be verified.');}
+ if(!Array.isArray(decisions)||hash(decisions)!==row.data.receiptSha256)throw blocked('The retained review batch could not be verified.');
+ return {id:row.id,requestId:String(row.data.requestId),decisions};
+}
+export async function applyDailyPreinspection(s:DailyScope,selections:DailySelection[],requestId:string,expectedSha256:string){return db.transaction(async tx=>{
+ await lock(tx,dailyScope(s));const ordered=[...selections].sort((a,b)=>a.inspectionId.localeCompare(b.inspectionId)),commandHash=hash({ordered,expectedSha256});
+ const [prior]=await tx.select().from(items).where(and(dailyRows(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+ if(prior){if(prior.data.commandHash!==commandHash)throw blocked('This readiness batch request was already used.');return {receipt:dailyReceipt(prior,s),replayed:true};}
+ const review=await dailyReview(tx,s,ordered);if(review.sha256!==expectedSha256)throw blocked('The exact independently reviewed preparations changed.');
+ const decisions=[];
+ for(const item of ordered){
+  const result=await decidePreinspectionLocked(tx,{...s,projectId:item.projectId,inspectionId:item.inspectionId},{requestId:randomUUID(),planId:item.planId,preparationId:item.preparationId,preparationSha256:item.preparationSha256,decision:item.decision,note:item.note});
+  decisions.push({projectId:item.projectId,inspectionId:item.inspectionId,preparationId:item.preparationId,decision:item.decision,decisionId:result.decision.id,decisionSha256:result.decision.sha256});
+ }
+ const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:dailyBatchType,title:'Independent preinspection daily review batch',status:'recorded',createdByUserId:s.actorId,data:{requestId,commandHash,decisions:JSON.stringify(decisions),receiptSha256:hash(decisions)}}).returning();
+ return {receipt:dailyReceipt(saved,s),replayed:false};
+});}
+export async function readDailyPreinspection(s:DailyScope,requestId:string){return db.transaction(async tx=>{const [row]=await tx.select().from(items).where(and(dailyRows(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!row)throw missing();return {receipt:dailyReceipt(row,s)};});}
