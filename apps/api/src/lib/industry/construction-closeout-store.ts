@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import {createSnapProofPdf} from '../snapproofos-exports.js';
 import {createDeterministicZip} from '../techdeck-compliance-export.js';
 import {CorrectionError,readVerifiedCorrectionFileForCloseout} from './construction-correction-store.js';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
@@ -356,4 +357,34 @@ export async function exportVerifiedCloseoutZip(s:Scope,packetId:string,digest:s
     const content=createDeterministicZip(archive);
     return {content,zipDigest:createHash('sha256').update(content).digest('hex'),digest,serial:selected.serial};
   });
+}
+/** Portable internal reference index; no original file contents or source free text. */
+export async function exportReviewedCloseoutPdf(s:Scope,packetId:string,digest:string,receiptId:string){
+ return db.transaction(async tx=>{
+  await lock(tx,s);
+  const handoff=await currentHandoff(tx,s,packetId,digest);
+  if(handoff.state!=='current'||!handoff.summary||!handoff.reviewReceipt||handoff.reviewReceipt.id!==receiptId)
+   throw new ConstructionCloseoutError('NOT_READY','Select the exact current independently reviewed closeout before downloading the internal PDF.');
+  const selected=await readConstructionCloseout(s,packetId,tx),saved=JSON.parse(selected.manifest) as Proposal['packet'];
+  const lines=['OPERATOROS | PERMIT & WARRANTY','INTERNAL TURNOVER REVIEW - REFERENCE INDEX',
+   'Current exact independently reviewed packet v'+selected.serial,'Packet ID: '+selected.id,'Packet SHA-256: '+selected.digest,
+   'Attested UTC: '+selected.attestedAt,'Independent internal review receipt: '+handoff.reviewReceipt.id,'Reviewed UTC: '+handoff.reviewReceipt.reviewedAt,
+   'Predecessor SHA-256: '+(selected.previousDigest??'None - first version'),'',
+   'This is an internal reference index, not an external signature, authority acceptance or delivery.',
+   'Original files included: 0. Source reference text and names are intentionally omitted.',
+   'Reference-only entries require separate original-file custody; this PDF does not establish it.','',
+   'CURRENT REVIEWED REQUIREMENTS',...handoff.summary.requirements.map(r=>r.kind.replaceAll('_',' ').toUpperCase()+': '+r.count),
+   'Distinct internal source records: '+handoff.summary.internalRecordCount,
+   'Verified internal entries: '+saved.coverage.verifiedInternalEntries,'Reference-only entries without original bytes: '+saved.coverage.referenceOnlyEntries,'',
+   'EXACT MANIFEST ENTRY INDEX (same ordering as attested JSON)'];
+  for(const [index,e] of saved.entries.entries()){
+   lines.push('',String(index+1)+'. '+e.kind.replaceAll('_',' ').toUpperCase()+' | source '+e.source.kind+' v'+e.source.version,
+    'Entry ID: '+e.id,'Source ID: '+e.source.id,'Entry SHA-256: '+e.entrySha256,
+    'File policy: '+(e.fileContent==='no_original_file'?'REFERENCE ONLY - original bytes not included':'Internal record - no file content asserted'),
+    'Linked exact source records: '+e.relatedSources.length);
+  }
+  const content=createSnapProofPdf(lines);
+  if(content.length>2*1024*1024)throw new ConstructionCloseoutError('NOT_READY','This reviewed index exceeds the supported PDF size. Use the existing attested JSON manifest.');
+  return {content,pdfDigest:createHash('sha256').update(content).digest('hex'),digest,receiptId,serial:selected.serial};
+ });
 }
