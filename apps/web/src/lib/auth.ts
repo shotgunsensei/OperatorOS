@@ -3556,6 +3556,8 @@ export type FoodCateringCase={costPlanAvailable?:true;depositPlanAvailable?:true
   prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
 export type FoodCateringPrepState='ready'|'needs_review'|'shortage';
 export type FoodCateringHandoffInput={stationId:string;reviewRevision:number;readyUnits:number;shortfall:number;reference:string;internalOnly:true};
+export type FoodCateringHandoffBatchInput={stationId:string;reference:string;internalOnly:true;lines:(Pick<FoodCateringHandoffInput,'reviewRevision'|'readyUnits'|'shortfall'>&{lineNo:number})[]};
+export type FoodCateringHandoffBatchReceipt={inquiryId:string;quoteId:string;batchId:string;lines:FoodCateringHandoff[]};
 export type FoodCateringHandoff=Omit<FoodCateringHandoffInput,'internalOnly'>&{lineNo:number;stationLabel:string;recordedAt:string};
 export type FoodCateringCostInput={expectedRevision:number;plannedQty:number;laborCents:number|null;materialCents:number|null;sourceRef:string;sourceDate:string;estimateOnly:true};
 export type FoodCateringCostPlan={lines:{lineNo:number;item:string;quantity:number;estimate:(Omit<FoodCateringCostInput,'estimateOnly'|'expectedRevision'> & {revision:number;lineNo:number;recordedAt:string})|null}[];
@@ -3649,6 +3651,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPurchaseCostEvidence>(tenant,stockCost(station,drawer,receipt)+'/'+encodeURIComponent(id),'PUT',evidence),
   cateringPrepHandoffs:(tenant:string,id:string,quote:string)=>foodRegisterFetch<{handoffs:FoodCateringHandoff[];eligible:number[]}>(tenant,
     cateringReadinessPath(id,quote).replace(/prep-readiness$/,'prep-handoffs')),
+  recordCateringHandoffBatch:(tenant:string,id:string,quote:string,key:string,input:FoodCateringHandoffBatchInput)=>
+    foodRegisterFetch<FoodCateringHandoffBatchReceipt>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'prep-handoffs')+'/batch/'+encodeURIComponent(key),'PUT',input),
   recordCateringPrepHandoff:(tenant:string,id:string,quote:string,line:number,key:string,input:FoodCateringHandoffInput)=>
     foodRegisterFetch<FoodCateringHandoff>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'prep-handoffs')+'/'+line+'/'+encodeURIComponent(key),'PUT',input),
   cateringCostPlan:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringCostPlan>(tenant,
