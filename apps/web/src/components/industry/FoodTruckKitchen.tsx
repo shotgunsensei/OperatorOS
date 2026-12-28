@@ -5,6 +5,7 @@ import { getActiveTenantId, foodRegisterApi as api, type FoodKitchenLane, type F
 import {clearKitchenActionMarker,markerLane,pendingKitchenCommand,readKitchenActionMarker,retainKitchenActionMarker,
   verifyKitchenActionReceipt,verifyKitchenReceiptState,type KitchenActionMarker,type KitchenActionRecovery} from './food-kitchen-action-recovery';
 import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
+import FoodTruckExpo from './FoodTruckExpo';
 import {buildFoodPrepTally,prepTallyTicketKey} from './food-kitchen-prep-tally';
 import {prepWaitMinutes,prepWaitMatches,prepWaitSummary,type PrepWaitBand} from './food-kitchen-wait';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
@@ -70,6 +71,7 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
       <button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load()}>Refresh prep lanes</button>
       {lobby?.nextCursor&&<button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
     </div>
+    {canManage&&lobby&&!laneLocked&&!recovery.blocked&&<FoodTruckExpo key={tenant} tenant={tenant} stations={Array.from(new Map(lobby.lanes.map(l=>[l.stationId,{stationId:l.stationId,label:l.label}])).values())}/>}
     {active&&recovery.loaded&&recoveryTenant===tenant&&<Queue key={tenant+':'+key(active)} tenant={tenant} active={active} canManage={canManage}
       initialMarker={marker&&markerLane(marker)===key(active)?marker:null} storageBlocked={recovery.blocked||!!marker&&markerLane(marker)!==key(active)}
       onRecoveryChange={setRecovery} onActionBusy={setActionInProgress}/>}
