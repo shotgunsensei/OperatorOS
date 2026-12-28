@@ -976,6 +976,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',hot+'/assignment',manager,{...hotAssignment,staffId:coworker.id}),409);
     check(await call('PUT',hot+'/assignment',manager,staff(null,0)),409);
     check(await call('PUT',cold+'/assignment',manager,coldAssignment),200);
+    assert.deepEqual(check(await call('GET',kitchen+'?station='+s,cashier),200).lanes.map((l:{stationId:string;lane:string})=>[l.stationId,l.lane]),[[s,'hot']]);
+    assert.deepEqual(check(await call('GET',kitchen+'?station='+s,coworker),200).lanes.map((l:{stationId:string;lane:string})=>[l.stationId,l.lane]),[[s,'cold']]);
+    assert.deepEqual(check(await call('GET',kitchen+'?station='+s,manager),200).lanes.map((l:{stationId:string;lane:string})=>[l.stationId,l.lane]),[[s,'cold'],[s,'hot']]);
+    assert.deepEqual(check(await call('GET',kitchen+'?station='+s,outsider,undefined,outsider.currentTenantId),200),{lanes:[],nextCursor:null});
+    check(await call('GET',kitchen+'?station='+s+'&after='+s,manager),400);
+
     const hotQueue=check(await call('GET',hot,cashier),200);
     const ticketPath=hot+'/tickets/'+d+'/'+orderId+'/action';
     const readyCommand={action:'ready',revision:0,commandId:randomUUID()};

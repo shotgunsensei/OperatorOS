@@ -30,10 +30,11 @@ const key=(lane:FoodKitchenLane)=>lane.stationId+':'+lane.lane;
 const errorCode=(error:unknown)=>error&&typeof error==='object'&&'code' in error?error.code:null;
 const responseText=(error:unknown,fallback:string)=>error&&typeof error==='object'&&'error' in error&&typeof error.error==='string'?error.error:fallback;
 
-export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canManage:boolean}) {
+export default function FoodTruckKitchen({tenant,canManage,initialLane}:{tenant:string;canManage:boolean;initialLane?:FoodKitchenLane}) {
   const [lobby,setLobby]=useState<Awaited<ReturnType<typeof api.kitchenLanes>>|null>(null);
   const [after,setAfter]=useState<string>();
-  const [selected,setSelected]=useState('');
+  const [selected,setSelected]=useState(initialLane?key(initialLane):'');
+  const [exactStation,setExactStation]=useState(initialLane?.stationId);
   const [recovery,setRecovery]=useState<KitchenActionRecovery>({loaded:false,marker:null,blocked:false});
   const [recoveryTenant,setRecoveryTenant]=useState('');
   const [actionInProgress,setActionInProgress]=useState(false);
@@ -42,29 +43,31 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
     const saved=readKitchenActionMarker(tenant);
     setRecovery(saved);setRecoveryTenant(tenant);setActionInProgress(false);setLobby(null);setAfter(undefined);
     const batch=readReadyBatch(tenant);setBatchMarker(batch.marker);setBatchStorageBlocked(batch.blocked);
-    setSelected(saved.marker?markerLane(saved.marker):batch.marker?batch.marker.station+':'+batch.marker.lane:'');
-  },[tenant]);
+    setSelected(saved.marker?markerLane(saved.marker):batch.marker?batch.marker.station+':'+batch.marker.lane:initialLane?key(initialLane):'');
+    setExactStation(initialLane?(saved.marker?markerLane(saved.marker).split(':')[0]:batch.marker?.station??initialLane.stationId):undefined);
+  },[tenant,initialLane]);
   const [revision,setRevision]=useState(0);
   const [error,setError]=useState('');
   useEffect(()=>{
     const c=new AbortController();
-    void api.kitchenLanes(tenant,after,c.signal).then(result=>{
+    void (exactStation?api.exactStationKitchenLanes(tenant,exactStation,c.signal):api.kitchenLanes(tenant,after,c.signal)).then(result=>{
+      if(exactStation&&(result.nextCursor||result.lanes.some(l=>l.stationId!==exactStation)))throw Error('The requested station lanes could not be verified.');
       if(!c.signal.aborted)setLobby(result);
     }).catch(e=>{if(!c.signal.aborted){setLobby(null);setError(responseText(e,'Could not load available prep lanes.'));}});
     return ()=>c.abort();
-  },[tenant,after,revision]);
+  },[tenant,after,revision,exactStation]);
   const active=lobby?.lanes.find(row=>key(row)===selected);
   const marker=recovery.marker?.tenant===tenant?recovery.marker:null;
   const laneLocked=!!marker||!!batchMarker||actionInProgress;
   const load=(cursor?:string)=>{
     if(laneLocked&&active)return;
-    setAfter(cursor);setLobby(null);setSelected(marker?markerLane(marker):batchMarker?batchMarker.station+':'+batchMarker.lane:'');setError('');setRevision(v=>v+1);
+    setAfter(cursor);setLobby(null);setSelected(marker?markerLane(marker):batchMarker?batchMarker.station+':'+batchMarker.lane:exactStation?selected:'');setError('');setRevision(v=>v+1);
   };
   return <section aria-label="Kitchen" style={panel}>
     <header><h2 style={{margin:0}}>Kitchen</h2><p>Only paid tickets appear here. Choose a prep lane to see its work.</p></header>
     {error&&<p role="alert">{error}</p>}
     {!lobby&&!error&&<p role="status">Loading prep lanes…</p>}
-    {lobby?.lanes.length===0&&<p>No prep lanes are available to your account on this page.</p>}
+    {lobby?.lanes.length===0&&<p>{exactStation?'No authorized prep lanes remain for this exact station.':'No prep lanes are available to your account on this page.'}</p>}
     {lobby&&lobby.lanes.length>0&&<label>Prep lane<select style={input} value={active?selected:''} disabled={laneLocked} onChange={e=>setSelected(e.currentTarget.value)}>
       <option value="">Choose a prep lane</option>
       {lobby.lanes.map(lane=><option key={key(lane)} value={key(lane)}>{lane.label} · {team(lane.lane)}</option>)}
@@ -74,6 +77,7 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
     {recovery.blocked&&<p role="alert">Saved prep action storage is unavailable or unreadable. Prep changes are blocked in this browser; do not clear or repeat an uncertain physical action.</p>}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load()}>Refresh prep lanes</button>
+      {exactStation&&<button type="button" style={button} disabled={laneLocked||recovery.blocked||batchStorageBlocked} onClick={()=>{setExactStation(undefined);setSelected('');setAfter(undefined);setLobby(null);setRevision(v=>v+1);}}>All accessible prep lanes</button>}
       {lobby?.nextCursor&&<button type="button" style={button} disabled={laneLocked&&!!active} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
     </div>
     {canManage&&lobby&&!laneLocked&&!recovery.blocked&&!batchStorageBlocked&&<FoodTruckExpo key={tenant} tenant={tenant} stations={Array.from(new Map(lobby.lanes.map(l=>[l.stationId,{stationId:l.stationId,label:l.label}])).values())}/>}

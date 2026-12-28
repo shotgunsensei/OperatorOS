@@ -55,7 +55,7 @@ export async function verifyFoodRegisterKitchenStaff(pool: Pick<Pool,'query'> = 
   if (!result.rows[0]?.present) throw new Error('Database release verification failed: incomplete kitchen staff scope');
 }
 
-export async function readKitchenLanes(s:KitchenScope, after?:string) {
+export async function readKitchenLanes(s:KitchenScope, after?:string,station?:string) {
   const result=await db.execute<{stationId:string;label:string;lane:PrepLane}>(sql`
     SELECT st.id AS "stationId",st.label,v.lane FROM food_register_stations st
     CROSS JOIN (VALUES ('cold'),('hot')) AS v(lane)
@@ -64,6 +64,7 @@ export async function readKitchenLanes(s:KitchenScope, after?:string) {
     JOIN users u ON u.id=m.user_id AND u.status='active'
     WHERE st.tenant_id=${s.tenantId} AND m.role IN ('owner','admin','member')
       AND (${s.manager} OR a.member_id=m.id)
+      AND (${station??null}::varchar IS NULL OR st.id=${station??null}::varchar)
       AND (${after??null}::varchar IS NULL OR st.id > ${after??null}::varchar)
     ORDER BY st.id,v.lane LIMIT 101`);
   // All lanes for a station stay on the same page.
