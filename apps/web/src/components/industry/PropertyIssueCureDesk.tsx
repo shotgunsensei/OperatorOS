@@ -21,7 +21,7 @@ type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;canR
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
 type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse'|'replace-investigator';investigatorReplacement?:InvestigatorReplacement;expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
-  evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
+  reinspectionRouting?:{investigatorId:string;reviewerId:string};evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
 type IssueWriteResult=Row|{issue:Row;evidence?:Evidence;appealDisposition?:AppealDisposition;investigatorReplacement?:InvestigatorReplacement};
 function matchesEvidence(draft:Pending,issue:Row|undefined,entry:Evidence|undefined){
   const expected=draft.evidenceReceipt;
@@ -137,7 +137,8 @@ function Desk({tenantId}:{tenantId:string}){
         }
         if(draft.kind==='reinspection'){
           const successor='issue' in result?result.issue:null;
-          if(!successor||successor.id===draft.id||!/^[a-f0-9-]{36}$/i.test(successor.id)||successor.unitId!==draft.expectedUnitId)
+          if(!successor||successor.id===draft.id||!/^[a-f0-9-]{36}$/i.test(successor.id)||successor.unitId!==draft.expectedUnitId||
+            (draft.reinspectionRouting&&(successor.status!=='routed'||successor.investigatorId!==draft.reinspectionRouting.investigatorId||successor.reviewerId!==draft.reinspectionRouting.reviewerId)))
             throw Error('The reinspection receipt could not be verified');
         }
       }catch(cause){
@@ -170,6 +171,11 @@ function Desk({tenantId}:{tenantId:string}){
       const item='issue' in result?result.issue:result;
       const safe={id:item.id,unitId:item.unitId,title:item.title,dueOn:item.dueOn,revision:item.revision,status:item.status};
       setList(rows=>rows.some(row=>row.id===item.id)?rows.map(row=>row.id===item.id?safe:row):[safe,...rows].slice(0,100));
+      if(draft.kind==='reinspection'&&draft.reinspectionRouting){
+        const current=await request<Detail>(tenantId,ref(item.id),signal);if(signal.aborted)return;
+        if(current.current.id!==item.id||current.current.unitId!==draft.expectedUnitId||current.current.investigatorId!==draft.reinspectionRouting.investigatorId||current.current.reviewerId!==draft.reinspectionRouting.reviewerId||current.predecessor?.id!==draft.id)throw Error('The current exact reinspection assignment could not be verified.');
+        setDetails(current);setNote('New internal reinspection assigned. Prior review remains unchanged; no notice sent.');return;
+      }
       setNote(({open:'Internal issue opened.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
         'replace-investigator':'Replacement investigator assigned; retained evidence and existing independent reviewer unchanged.',resolve:'Independent internal resolution recorded.',appeal:'Independent internal appeal disposition recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
       await read(draft.kind==='reinspection'?item.id:draft.id,signal);
@@ -382,10 +388,10 @@ function Desk({tenantId}:{tenantId:string}){
       {details.appealDisposition&&<p style={wrap}>Recorded appeal disposition: {current.evidence?.find(e=>e.id===details.appealDisposition?.appealEvidenceId)?.sourceRef??'Retained appeal reference'} · {details.appealDisposition.outcome==='cure_recorded'?'Cure documented internally':'Insufficient evidence'} · Exact receipt {details.appealDisposition.resolutionHash}</p>}
       {current.resolutionHash&&<p style={wrap}>Resolution receipt: {current.resolutionHash} · {current.resolutionReason}</p>}
       {details.reinspection?.canOpen&&current.unitId&&current.digest&&current.resolutionHash&&
-        <ReinspectionForm key={current.id+':'+current.resolutionHash} earliestDue={details.reinspection.earliestDue} disabled={locked}
-          onSubmit={({dueOn,plan})=>{if(!pending.current&&current.unitId)save({id:current.id,path:ref(current.id)+'/reinspection',
-            kind:'reinspection',expectedUnitId:current.unitId,body:{revision:current.revision,digest:current.digest,
-              resolutionHash:current.resolutionHash,dueOn,plan,confirmed:true}});}}/>}
+        <ReinspectionForm key={current.id+':'+current.resolutionHash} earliestDue={details.reinspection.earliestDue} officers={choices?.officers??[]} disabled={locked}
+          onSubmit={({dueOn,plan,routing})=>{if(!pending.current&&current.unitId)save({id:current.id,path:ref(current.id)+'/reinspection',
+            kind:'reinspection',expectedUnitId:current.unitId,reinspectionRouting:routing,body:{revision:current.revision,digest:current.digest,
+              resolutionHash:current.resolutionHash,dueOn,plan,...(routing?{routing}:{}),confirmed:true}});}}/>}
       {successor&&<div>
         <p>Linked internal reinspection due {successor.dueOn} UTC.</p>
         <button type="button" style={buttonStyles.secondary} disabled={locked}
@@ -401,20 +407,24 @@ function Desk({tenantId}:{tenantId:string}){
   </section>;
 }
 
-function ReinspectionForm({earliestDue,disabled,onSubmit}:{earliestDue:string;disabled:boolean;
-  onSubmit:(values:{dueOn:string;plan:string})=>void}){
-  const [confirmed,setConfirmed]=useState(false);
+function ReinspectionForm({earliestDue,disabled,onSubmit,officers}:{earliestDue:string;disabled:boolean;officers:Choice[];
+  onSubmit:(values:{dueOn:string;plan:string;routing?:{investigatorId:string;reviewerId:string}})=>void}){
+  const [confirmed,setConfirmed]=useState(false),[routeNow,setRouteNow]=useState(false);
   return <form aria-label="Start linked internal reinspection" style={field} onSubmit={event=>{
     event.preventDefault();if(!confirmed||disabled)return;
     const fields=new FormData(event.currentTarget);
     const dueOn=String(fields.get('dueOn')??''),plan=String(fields.get('plan')??'').trim();
     if(!dueOn||plan.length<10)return;
-    onSubmit({dueOn,plan});
+    const investigatorId=String(fields.get('investigator')??''),reviewerId=String(fields.get('reviewer')??'');
+    if(routeNow&&(!investigatorId||!reviewerId||investigatorId===reviewerId))return;
+    onSubmit({dueOn,plan,...(routeNow?{routing:{investigatorId,reviewerId}}:{})});
   }}>
     <h4 style={{margin:0}}>Start a new check after insufficient evidence</h4>
-    <p style={{margin:0}}>The original decision stays unchanged. This new check carries no designation, evidence or staff assignments forward.</p>
+    <p style={{margin:0}}>The original decision stays unchanged. This new check carries no designation, evidence or staff assignments forward. You can explicitly assign eligible officers now or later.</p>
     <label style={field}>New internal check due date<input name="dueOn" type="date" min={earliestDue} max="2099-12-31" required disabled={disabled}/></label>
     <label style={field}>New reinspection plan<textarea name="plan" rows={3} minLength={10} maxLength={1500} required disabled={disabled}/></label>
+    <label><input type="checkbox" checked={routeNow} onChange={e=>setRouteNow(e.target.checked)} disabled={disabled}/> Assign fresh independent officers now</label>
+    {routeNow&&<><label style={field}>New investigator<select name="investigator" required disabled={disabled}><option value="">Choose investigator</option>{officers.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label style={field}>New independent reviewer<select name="reviewer" required disabled={disabled}><option value="">Choose reviewer</option>{officers.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label></>}
     <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} required disabled={disabled}/>
       {' '}I am opening a new check, not recording a cure.</label>
     <button type="submit" style={buttonStyles.primary} disabled={disabled||!confirmed}>Open exact internal reinspection</button>
