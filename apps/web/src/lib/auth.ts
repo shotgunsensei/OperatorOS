@@ -3365,6 +3365,9 @@ export interface FoodRegisterOrder {
   id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null; stopMenu?:FoodRegisterStopBinding;
 }
 export interface FoodRegisterCashCommand { operationId: string; expectedVersion: number; receivedCents: number }
+export type FoodRegisterVoidRequest={id:string;requesterId:string;requestedAt:string;status:'pending'|'approved'|'declined'|'stale';canReview:boolean;canDecline:boolean;stationId:string;drawerId:string;orderId:string;
+  totalCents:number;expectedVersion:number;basis:string;reason:string;managerId?:string;decisionReason?:string;decidedAt?:string;
+  voidReceipt?:{orderId:string;version:number;voidedAt:string;actorId:string;reason:string}};
 export type FoodRegisterDiscountRequest={id:string;requesterId:string;requesterName:string;status:'pending'|'approved'|'declined'|'stale';canReview:boolean;requestedAt:string;
   stationId:string;drawerId:string;orderId:string;expectedVersion:number;amountCents:number;subtotalCents:number;taxCents:number;totalCents:number;
   reason:string;managerId?:string;decidedAt?:string;declineReason?:string;compLineIndex?:number;compLineName?:string;compVariantName?:string|null};
@@ -3838,6 +3841,14 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterDrawer>(tenant,'/stations/'+encodeURIComponent(station)+registerDrawer(drawer),'PUT',{floatCents}),
   discountCandidates:(tenant:string,drawer:string,after?:string)=>
     foodRegisterFetch<{tickets:FoodRegisterDiscountCandidate[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/discount-candidates'+registerParams(after)),
+  voidRequest:(tenant:string,drawer:string,order:string)=>
+    foodRegisterFetch<{request:FoodRegisterVoidRequest|null}>(tenant,registerOrder(drawer,order)+'/void-request'),
+  createVoidRequest:(tenant:string,drawer:string,order:string,id:string,command:{expectedVersion:number;reason:string})=>
+    foodRegisterFetch<FoodRegisterVoidRequest>(tenant,registerOrder(drawer,order)+'/void-request/'+encodeURIComponent(id),'PUT',command),
+  voidRequests:(tenant:string,drawer:string,after?:string)=>
+    foodRegisterFetch<{requests:FoodRegisterVoidRequest[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/void-requests'+registerParams(after)),
+  decideVoidRequest:(tenant:string,drawer:string,id:string,command:{basis:string;outcome:'approve'|'decline';reason:string})=>
+    foodRegisterFetch<FoodRegisterVoidRequest>(tenant,registerDrawer(drawer)+'/void-requests/'+encodeURIComponent(id),'PUT',command),
   discountRequest:(tenant:string,drawer:string,order:string)=>
     foodRegisterFetch<{request:FoodRegisterDiscountRequest|null}>(tenant,registerOrder(drawer,order)+'/discount-request'),
   createDiscountRequest:(tenant:string,drawer:string,order:string,id:string,command:FoodRegisterApprovalBase & ({amountCents:number}|{compLineIndex:number}))=>
