@@ -178,6 +178,23 @@ test('HOA assessment review pins integer cents and owner periods, refuses stale 
       scopeDigest:staleScope.json().planningScope.scopeDigest,internalOnlyConfirmed:true})).statusCode,409);
     assert.equal((await call('GET','/'+staleScopeId,manager)).json().state,'previewed');
     assert.deepEqual((await call('GET','/'+scopedId,manager)).json(),approvedScope.json());
+    const alpha=randomUUID(),beta=randomUUID(),overlap=randomUUID();
+    const p1=await call('PUT','/'+alpha,manager,{...input,unitIds:[unit.id],label:'First distinct planning review'});
+    const p2=await call('PUT','/'+beta,manager,{...input,unitIds:[unit2.id],label:'Second distinct planning review'});
+    const p3=await call('PUT','/'+overlap,manager,{...input,unitIds:[unit.id],label:'Alternate same-day scenario'});
+    for(const result of [p1,p2,p3])assert.equal(result.statusCode,201,result.body);
+    const pending=await call('GET','/pending',manager);assert.equal(pending.statusCode,200,pending.body);
+    assert.ok(pending.json().reviews.some((row:{id:string})=>row.id===alpha));assert.doesNotMatch(pending.body,/ownerAccountId|ownershipReceiptId/);
+    assert.equal((await call('GET','/pending',vendor)).statusCode,403);
+    const selection=[{reviewId:alpha,reviewDigest:p1.json().reviewDigest},{reviewId:beta,reviewDigest:p2.json().reviewDigest}];
+    assert.equal((await call('PUT','/confirm-batch',vendor,{reviews:selection,internalOnlyConfirmed:true})).statusCode,403);
+    assert.equal((await call('PUT','/confirm-batch',manager,{reviews:[selection[0],{reviewId:overlap,reviewDigest:p3.json().reviewDigest}],internalOnlyConfirmed:true})).statusCode,409);
+    assert.equal((await call('PUT','/confirm-batch',manager,{reviews:[selection[0],{...selection[1],reviewDigest:'0'.repeat(64)}],internalOnlyConfirmed:true})).statusCode,409);
+    assert.equal((await call('GET','/'+alpha,manager)).json().state,'previewed');
+    const batch=await call('PUT','/confirm-batch',manager,{reviews:selection,internalOnlyConfirmed:true});assert.equal(batch.statusCode,200,batch.body);
+    assert.equal(batch.json().internalOnly,true);assert.equal(batch.json().reviews.length,2);assert.ok(batch.json().reviews.every((row:{state:string})=>row.state==='approved'));
+    assert.equal((await call('GET','/'+overlap,manager)).json().state,'previewed');
+    assert.equal((await call('PUT','/confirm-batch',manager,{reviews:selection,internalOnlyConfirmed:true})).statusCode,409);
 
   } finally {
     await app?.close();

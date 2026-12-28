@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyAssessmentPendingDesk from './PropertyAssessmentPendingDesk';
 import PropertyReceivableReviewEntry from './PropertyReceivableReviewEntry';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -153,6 +154,7 @@ function Desk({tenantId}:{tenantId:string}){
   return <section style={card} aria-label="Internal HOA assessment reviews">
     <h2 style={{margin:0}}>Internal assessment review</h2>
     <p>This review does not bill anyone, change balances, post to accounting or send messages.</p>
+    {units&&!current&&!retry&&<PropertyAssessmentPendingDesk tenantId={tenantId} units={units} onOpen={openExisting}/>}
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {retry&&<div style={card}><p>The original request may have succeeded. Retry the same request rather than creating a duplicate.</p>
       <button type="button" disabled={busy} style={buttonStyles.primary} onClick={()=>save(retry)}>

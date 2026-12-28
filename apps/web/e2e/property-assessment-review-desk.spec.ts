@@ -155,3 +155,17 @@ test('390px manager seals explicit planning exclusions without treating them as 
   await expect(scopePane).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px manager resumes exact pending assessments and approves distinct reviewed scenarios without posting',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const records=[unit,unit2].map((u,index)=>({id:randomUUID(),label:'Planning '+(index+1),effectiveOn:'2027-01-01',centsPerUnit:4000,totalCents:4000,unitCount:1,createdAt:'2026-12-28T12:00:00Z',approvedAt:null,state:'previewed',units:[{unitId:u.id,ownershipReceiptId:randomUUID()}],reviewDigest:String(index+1).repeat(64)}));
+ let writes=0;await installBundle(context,({path,method,body})=>{
+  if(path==='/routing-options')return {status:200,body:{units:[unit,unit2]}};
+  if(path==='/pending')return {status:200,body:{reviews:records,more:false}};
+  if(path==='/confirm-batch'&&method==='PUT'){writes++;expect(body).toEqual({reviews:records.map(row=>({reviewId:row.id,reviewDigest:row.reviewDigest})),internalOnlyConfirmed:true});return {status:200,body:{reviews:records.map(row=>({...row,state:'approved',approvedAt:'2026-12-28T12:01:00Z'})),internalOnly:true}};}
+  const row=records.find(row=>path==='/'+row.id);return row?{status:200,body:row}:{status:404};
+ });await openFixture(page);await page.getByRole('button',{name:'Load pending assessment reviews'}).click();
+ for(const row of records){await page.getByRole('button',{name:'Inspect '+row.label}).click();await page.getByRole('checkbox',{name:'I verified '+row.label+', its exact ownership and amount for internal review only.'}).check();}
+ await page.getByRole('button',{name:'Approve selected internal reviews (2)'}).click();await expect(page.getByText('Selected internal reviews approved together. No charges, balances or notices were created.')).toBeVisible();expect(writes).toBe(1);
+});
