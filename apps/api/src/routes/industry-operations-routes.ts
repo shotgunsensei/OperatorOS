@@ -1,3 +1,4 @@
+import {registerConsignmentPosSourceReplacement} from '../lib/industry/consignment-pos-source-replacement.js';
 import {registerPetProactiveRenewal} from './pet-proactive-renewal-routes.js';
 import {registerConsignmentFutureTermsCohort} from '../lib/industry/consignment-future-terms-cohort.js';
 import {registerConsignmentIntakeResolutionCohort} from '../lib/industry/consignment-intake-resolution-cohort.js';
@@ -374,6 +375,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentFutureTermsCohort(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentAgreementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentLocationCount(app,hasManagerAccess);
+  registerConsignmentPosSourceReplacement(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerPosReconciliation(app,hasManagerAccess);
   registerPosSaleBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeReceipt(app,hasManagerAccess);

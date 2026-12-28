@@ -3,6 +3,7 @@ import {useRef,useState, type CSSProperties} from 'react';
 import styles from './desk-handoff.module.css';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
+import PosSourceReplacement from './PosSourceReplacement';
 import PosImportReconciliation,{PosRefundAssociation} from './PosImportReconciliation';
 import PosSaleAssociation from './PosSaleAssociation';
 import PosSaleBatch from './PosSaleBatch';
@@ -20,15 +21,16 @@ type Ops=ReturnType<typeof useIndustryRecords>;
 type MappedProof={profile:PosHeaderMap['profile'];sourceSha256:string;mappingSha256:string;normalizedRowsSha256:string;rowHashes:string[]};
 function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];ops:Ops;canEdit:boolean}){
   const data=source.data;
-  const [filter,setFilter]=useState('exceptions'),[page,setPage]=useState(0);
+  const [filter,setFilter]=useState('exceptions'),[page,setPage]=useState(0),[superseded,setSuperseded]=useState(false);
   let parsed:ReturnType<typeof decodeConsignmentPosEvidence>;
   try {parsed=decodeConsignmentPosEvidence(data);}catch{return <p role="alert">Saved row evidence cannot be read. Keep the original export for review.</p>;}
   const rows=parsed.lines.filter(row=>filter==='all'||(filter==='exceptions'?['invalid','unresolved','conflict'].includes(row.flag):row.flag===filter));
   return <div style={box}>
-    <PosImportReconciliation key={source.id} source={source} ops={ops} canEdit={canEdit}/>
-    {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?<PosMappedBatchDesk key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit}/>:<>
-      <PosSaleBatch key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit}/>
-      <PosSaleBatch key={source.id+':refund:'+source.version} source={source} ops={ops} canEdit={canEdit} refund/>
+    <PosSourceReplacement source={source} sources={ops.records} canEdit={canEdit&&!superseded} onSuperseded={()=>setSuperseded(true)} onOpen={id=>{const el=document.getElementById('pos-source-'+id);if(el instanceof HTMLDetailsElement){el.open=true;el.scrollIntoView({block:'start'});el.querySelector('summary')?.focus();}}}/>
+    <PosImportReconciliation key={source.id} source={source} ops={ops} canEdit={canEdit&&!superseded}/>
+    {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?<PosMappedBatchDesk key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit&&!superseded}/>:<>
+      <PosSaleBatch key={source.id+':'+source.version} source={source} ops={ops} canEdit={canEdit&&!superseded}/>
+      <PosSaleBatch key={source.id+':refund:'+source.version} source={source} ops={ops} canEdit={canEdit&&!superseded} refund/>
     </>}
     <p>Reviewed mapping: {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?
       (data.sourceProfile==='item_detail'?'Item detail, transaction + SKU':'Item detail, exact line references'):'Normalized POS CSV v1'} (USD).
@@ -47,8 +49,8 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
         {line.flag==='reviewed'&&<small>Reviewed basis {usd(line.basis)}</small>}
         {['invalid','conflict','duplicate'].includes(line.flag)&&<PosExceptionDisposition tenantId={source.tenantId} sourceId={source.id} row={line.line} canEdit={canEdit}/>}
         {line.reason==='missing_sku'&&<PosUnknownResolution ops={ops} source={source} row={line.line} canEdit={canEdit}/>}
-        {line.reason==='matched'&&line.basis<0&&<PosRefundAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit}/>}
-        {line.reason==='matched'&&line.basis>0&&<PosSaleAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit}/>}
+        {line.reason==='matched'&&line.basis<0&&<PosRefundAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit&&!superseded}/>}
+        {line.reason==='matched'&&line.basis>0&&<PosSaleAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit&&!superseded}/>}
       </li>)}
     </ol>
     {!rows.length&&<p>No saved rows match this filter.</p>}
@@ -123,6 +125,6 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
       {!rows.length&&<p>No rows in this view.</p>}{rows.length>20&&<div><button type="button" disabled={!page} onClick={()=>setPage(x=>x-1)}>Previous</button> Page {page+1} of {Math.ceil(rows.length/20)} <button type="button" disabled={(page+1)*20>=rows.length} onClick={()=>setPage(x=>x+1)}>Next</button></div>}
       <button type="button" style={buttonStyles.primary} disabled={!canEdit||!!exists} onClick={()=>void save()}>{exists?'Receipt already saved for this file':'Save manager review receipt'}</button>
     </section>}
-    <section style={box}><h3>Saved review receipts</h3>{!receipts.length&&<p>No receipts saved yet.</p>}{receipts.map(r=><details key={r.id}><summary>{r.title} · {String(r.updatedAt).slice(0,10)} · {r.data.reviewed}/{r.data.totalRows} matched</summary><p>Reviewed sales {usd(Number(r.data.saleBasisCents))}; reviewed refunds {usd(-Number(r.data.refundBasisCents))}. Duplicate {r.data.duplicates}; conflicting {r.data.conflicts}; invalid {r.data.invalid}; unresolved {r.data.unresolved}.</p><code style={{overflowWrap:'anywhere'}}>SHA-256: {String(r.data.sourceSha256)}</code>{r.kind==='pos_evidence_review'?<SavedPosEvidence source={r} ops={ops} canEdit={canEdit}/>:<p>Legacy summary only. Reopen the original export to save normalized row evidence.</p>}<p>Manager-supplied review evidence. Not a ledger entry or a payment.</p></details>)}</section>
+    <section style={box}><h3>Saved review receipts</h3>{!receipts.length&&<p>No receipts saved yet.</p>}{receipts.map(r=><details key={r.id} id={'pos-source-'+r.id}><summary>{r.title} · {String(r.updatedAt).slice(0,10)} · {r.data.reviewed}/{r.data.totalRows} matched</summary><p>Reviewed sales {usd(Number(r.data.saleBasisCents))}; reviewed refunds {usd(-Number(r.data.refundBasisCents))}. Duplicate {r.data.duplicates}; conflicting {r.data.conflicts}; invalid {r.data.invalid}; unresolved {r.data.unresolved}.</p><code style={{overflowWrap:'anywhere'}}>SHA-256: {String(r.data.sourceSha256)}</code>{r.kind==='pos_evidence_review'?<SavedPosEvidence source={r} ops={ops} canEdit={canEdit}/>:<p>Legacy summary only. Reopen the original export to save normalized row evidence.</p>}<p>Manager-supplied review evidence. Not a ledger entry or a payment.</p></details>)}</section>
   </section>;
 }
