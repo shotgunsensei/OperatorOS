@@ -289,7 +289,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
   }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
-  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager},nextCursor:null}});
+  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager,...(path==='manager-pricing-phone'?{consignmentPricingReview:true}:{})},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
     if(d.kind==='bin_transfer'){
@@ -477,25 +477,29 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       rows.push(record);return r.fulfill({status:201,json:record});
     }
     if(d.kind==='recorded_cart'){
+      const priced=path==='manager-pricing-phone';
       if(path==='drawer-phone'){
         expect(d.data.tenderReference).toBe('OUTSIDE-DRAWER-071');
         expect(d.data.drawerShiftId).toBe(drawerFixture?.id);
-      }else expect(d.data.tenderReference).toBe('OUTSIDE-070');
-      expect(d.data.externalTaxCents).toBe(125);
-      expect(d.data.recordedTenderCents).toBe(3226);
+      }else expect(d.data.tenderReference).toBe(priced?'REVIEWED-PRICE':'OUTSIDE-070');
+      expect(d.data.externalTaxCents).toBe(priced?203:125);
+      expect(d.data.recordedTenderCents).toBe(priced?3004:3226);
+      if(priced)expect(JSON.parse(d.data.pricingReview)).toEqual({taxRateBps:725,reason:'approved_promotion',discounts:[{id:'stock-cart-a',cents:100},{id:'stock-cart-b',cents:200}]});
       const requested=JSON.parse(d.data.itemRefs) as Array<{id:string;version:number;askingCents:number}>;
       expect(requested.length).toBe(2);
       const lines=requested.map(line=>{
         const item=rows.find(record=>record.id===line.id)!;
         expect(item.status).toBe('held');
         expect(item.version).toBe(line.version);
-        const saved={...item,status:'sold',version:item.version+1,data:{...item.data,saleCents:line.askingCents}};
+        const discountCents=priced?(item.id==='stock-cart-a'?100:200):0;
+        const proceedsCents=line.askingCents-discountCents;
+        const saved={...item,status:'sold',version:item.version+1,data:{...item.data,saleCents:proceedsCents}};
         rows[rows.indexOf(item)]=saved;
-        return {id:item.id,title:item.title,sku:item.data.sku,proceedsCents:line.askingCents};
+        return {id:item.id,title:item.title,sku:item.data.sku,proceedsCents,...(priced?{askingCents:line.askingCents,discountCents,consignorShareBps:item.data.consignorShareBps}:{})};
       });
       const lost=path==='checkout-recovery-phone';
       const receipt=row('11111111-1111-4111-8111-111111111111','recorded_cart','Recorded checkout','recorded',{
-        ...d.data,itemCount:2,proceedsCents:3101,receiptLines:JSON.stringify(lines),
+        ...d.data,itemCount:2,proceedsCents:priced?2801:3101,receiptLines:JSON.stringify(lines),
       });
       rows.push(receipt);
       if(lost)return r.abort();
@@ -3038,4 +3042,48 @@ test('manager releases two exact matched intake items on phone and checks origin
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
  await page.setViewportSize({width:1440,height:900});await expect(release.getByText('Historical receipt, not current stock status.')).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('manager reviewed checkout uses net line prices, explicit tax, and reopens a mobile receipt',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
+  row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
+ ];
+ await start(page,'manager-pricing-phone',rows);
+ const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ for(const sku of ['DISH-1','VASE-2']){
+  await scan.fill(sku);await scan.press('Enter');await page.getByRole('button',{name:'Hold and add to checkout'}).click();
+  await expect(page.getByRole('button',{name:'In checkout',exact:true})).toBeVisible();
+ }
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ await checkout.getByRole('checkbox',{name:/Use reviewed item discounts/}).check();
+ await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toBeDisabled();
+ await checkout.getByRole('textbox',{name:'Reviewed tax rate (%)'}).fill('7.25');
+ await checkout.getByLabel('Manager pricing reason').selectOption('approved_promotion');
+ await checkout.getByRole('textbox',{name:'Discount for Dish (USD)'}).fill('1.00');
+ await checkout.getByRole('textbox',{name:'Discount for Vase (USD)'}).fill('2.00');
+ await expect(checkout.getByText('Reviewed item proceeds: $28.01')).toBeVisible();
+ await checkout.getByRole('combobox',{name:'Already accepted tender'}).selectOption('cash');
+ await checkout.getByRole('textbox',{name:'External receipt or unique cash drawer reference'}).fill('REVIEWED-PRICE');
+ await expect(checkout.getByRole('textbox',{name:'Reviewed calculated tax (USD)'})).toHaveValue('2.03');
+ await checkout.getByRole('button',{name:'Use reviewed total'}).click();
+ await expect(checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'})).toHaveValue('30.04');
+ const verified=checkout.getByRole('checkbox',{name:/verified every held item/});await verified.check();
+ // A pricing edit invalidates the paid amount and confirmation.
+ await checkout.getByRole('textbox',{name:'Discount for Dish (USD)'}).fill('1.01');
+ await expect(verified).not.toBeChecked();
+ await expect(checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'})).toHaveValue('');
+ await checkout.getByRole('textbox',{name:'Discount for Dish (USD)'}).fill('1.00');
+ await checkout.getByRole('button',{name:'Use reviewed total'}).click();await verified.check();
+ await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
+ const receipts=page.getByRole('region',{name:'Recorded checkout receipts'});
+ await expect(receipts.getByText(/REVIEWED-PRICE.*\$30\.04/)).toBeVisible();
+ expect(rows.filter(r=>r.kind==='recorded_cart')).toHaveLength(1);
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await receipts.getByText(/REVIEWED-PRICE.*\$30\.04/).click();
+ await expect(receipts.getByText('VASE-2: original $20.01, discount $2.00, final proceeds $18.01')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

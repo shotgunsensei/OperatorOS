@@ -1,3 +1,4 @@
+import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
 import { parseConsignmentMarkdownApply, parseConsignmentMarkdownBatchApply, parseConsignmentMarkdownBatch, parseConsignmentMarkdownPlan, parseConsignmentMarkdownWithdrawal } from './consignment-markdowns.js';
 import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignment-bin-transfer.js';
 import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
@@ -310,8 +311,10 @@ export function readConsignmentCheckoutLines(wire:unknown):CheckoutLine[]{
 }
 export function validateRecordedConsignmentTender(data:Data,proceeds:number) {
   const tax=integer(data.externalTaxCents,0,dollarsLimit);
-  if(!Number.isSafeInteger(proceeds)||proceeds<=0||data.recordedTenderCents!==proceeds+tax)
-    throw new Error('The already recorded tender must equal listed item proceeds plus entered external tax.');
+  const pricing=consignmentCheckoutPricing(readConsignmentCheckoutLines(data.itemRefs),data.pricingReview===null?undefined:data.pricingReview);
+  if(pricing.taxCents!==undefined&&tax!==pricing.taxCents)throw new Error('Tax must equal the reviewed basket rate calculation.');
+  if(!Number.isSafeInteger(proceeds)||proceeds!==pricing.proceedsCents||proceeds<=0||data.recordedTenderCents!==proceeds+tax)
+    throw new Error('The already recorded tender must equal reviewed item proceeds plus recorded tax.');
 }
 
 export function prepareConsignmentPayoutLines(rows:readonly LedgerRow[],closedCents:number) {
@@ -389,12 +392,15 @@ export const consignmentContract = {
     initial:'recorded',transitions:{recorded:[]},
     parse(raw:unknown):Data{
       const linked=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'drawerShiftId');
-      const r=strict(raw,['tenderReference','tenderMethod','recordedOn','itemRefs','externalTaxCents','recordedTenderCents',...(linked?['drawerShiftId']:[])]);
+      const priced=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'pricingReview');
+      const r=strict(raw,['tenderReference','tenderMethod','recordedOn','itemRefs','externalTaxCents','recordedTenderCents',...(linked?['drawerShiftId']:[]),...(priced?['pricingReview']:[])]);
+      const refs=readConsignmentCheckoutLines(r.itemRefs);
+      const pricing=consignmentCheckoutPricing(refs,priced?r.pricingReview:undefined);
       if(linked&&(r.tenderMethod!=='cash'||typeof r.drawerShiftId!=='string'||!receiptItemId.test(r.drawerShiftId)))
         throw new Error('CONSIGNMENT_FIELDS_INVALID');
       if(r.tenderMethod!=='cash'&&r.tenderMethod!=='external_card')throw new Error('CONSIGNMENT_FIELDS_INVALID');
       return {tenderReference:textField(r.tenderReference,90),tenderMethod:r.tenderMethod,recordedOn:date(r.recordedOn),
-        itemRefs:JSON.stringify(readConsignmentCheckoutLines(r.itemRefs)),externalTaxCents:integer(r.externalTaxCents,0,dollarsLimit),
+        itemRefs:JSON.stringify(refs),...(pricing.canonicalReview?{pricingReview:pricing.canonicalReview}:{}),externalTaxCents:integer(r.externalTaxCents,0,dollarsLimit),
         recordedTenderCents:integer(r.recordedTenderCents,1,9*dollarsLimit),
         ...(linked?{drawerShiftId:r.drawerShiftId}:{})};
     },
