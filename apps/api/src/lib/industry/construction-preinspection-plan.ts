@@ -36,7 +36,7 @@ async function history(tx:Tx,s:Scope,kind:string){const rows=await tx.select().f
 function record(row:Row){let facts;try{facts=JSON.parse(String(row.data.facts));}catch{throw blocked('Stored preparation record could not be verified.');}if(!facts||facts.projectId!==row.data.projectId||facts.inspectionId!==row.data.inspectionId||hash(facts)!==row.data.digest||facts.recordedBy!==row.createdByUserId)throw blocked('Stored preparation record could not be verified.');return {id:row.id,requestId:String(row.data.requestId),sha256:String(row.data.digest),recordedAt:row.createdAt.toISOString(),facts};}
 async function write(tx:Tx,s:Scope,kind:string,title:string,c:{requestId:string},facts:Record<string,unknown>,binding?:string){const digest=hash(facts),commandHash=binding??hash(c);const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,title,status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,inspectionId:s.inspectionId,requestId:c.requestId,commandHash,digest,facts:JSON.stringify(facts)}}).returning();
  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:kind,entityId:row.id,action:'permit_preinspection_'+kind,metadata:{projectId:s.projectId,inspectionId:s.inspectionId}});return record(row);}
-function retry(rows:Row[],s:Scope,c:{requestId:string}){const prior=rows.find(r=>r.data.requestId===c.requestId);if(!prior)return null;if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==hash(c))throw blocked('This request was already used for different readiness evidence.');return record(prior);}
+function retry(rows:Row[],s:Scope,c:{requestId:string},binding?:string){const prior=rows.find(r=>r.data.requestId===c.requestId);if(!prior)return null;if(prior.createdByUserId!==s.actorId||prior.data.commandHash!==(binding??hash(c)))throw blocked('This request was already used for different readiness evidence.');return record(prior);}
 async function evidence(tx:Tx,s:Scope){const rows=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:inspection_evidence'),eq(items.status,'recorded'),sql`${items.data}->>'inspectionId'=${s.inspectionId}`)).orderBy(desc(items.createdAt),items.id).limit(201);if(rows.length>200)throw blocked('This inspection exceeds the evidence review limit.');return rows.flatMap(r=>typeof r.data.reference==='string'&&r.data.reference.trim()&&day(r.data.observed)&&r.data.observed<=today()?[{id:r.id,version:r.version,title:r.title,category:String(r.data.category),reference:r.data.reference,observed:r.data.observed,creator:r.createdByUserId}]:[]);}
 function planCurrent(plan:ReturnType<typeof record>,h:Head){return h.canPrepare&&hash(plan.facts.head)===hash(headFacts(h));}
 async function resolvePrep(tx:Tx,s:Scope,plan:ReturnType<typeof record>,selected:PrepCommand['evidence']){const required=plan.facts.template.requirements as Requirement[],available=await evidence(tx,s);
@@ -56,12 +56,12 @@ export async function savePreinspectionTemplate(s:Scope,c:ChecklistTemplate){ret
  else if(c.expectedVersion!==0||rows.map(template).some(t=>norm(t.title)===norm(c.title)&&norm(t.trade)===norm(c.trade)))throw blocked('Choose the existing trade template to create a successor.');
  const facts={id:c.templateId??randomUUID(),version:c.expectedVersion+1,title:c.title,trade:c.trade,requirements:c.requirements};const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:templateType,title:c.title,status:'recorded',createdByUserId:s.actorId,data:{templateId:facts.id,serial:facts.version,trade:c.trade,requirements:JSON.stringify(c.requirements),digest:hash(facts),requestId:c.requestId,commandHash:key}}).returning();return {template:template(row),replayed:false};});}
 export async function createPreinspectionPlan(s:Scope,c:PlanCommand){return db.transaction(async tx=>{await lock(tx,s);return createPreinspectionPlanLocked(tx,s,c);});}
-async function createPreinspectionPlanLocked(tx:Tx,s:Scope,c:PlanCommand){const h=await head(tx,s),rows=await history(tx,s,planType),prior=retry(rows,s,c);if(prior)return {plan:prior,replayed:true};
+async function createPreinspectionPlanLocked(tx:Tx,s:Scope,c:PlanCommand,binding?:string){const h=await head(tx,s),rows=await history(tx,s,planType),prior=retry(rows,s,c,binding);if(prior)return {plan:prior,replayed:true};
  if(rows.length>=100||!h.canPrepare||h.inspectionVersion!==c.expectedInspectionVersion||h.permitVersion!==c.expectedPermitVersion)throw blocked('Review the exact current scheduled inspection first.');
  const previous=rows[0]?record(rows[0]):null;if((previous?.id??null)!==c.previousPlanId)throw blocked('The current plan changed. Reload before creating a successor.');
  const selected=(await templates(tx,s)).map(template).find(t=>t.id===c.templateId&&t.version===c.templateVersion);if(!selected||selected.sha256!==c.templateSha256)throw blocked('Choose an exact reviewed trade template edition.');
  if(previous&&planCurrent(previous,h)&&previous.facts.template.sha256===selected.sha256){const prep=(await history(tx,s,prepType)).map(record).find(r=>r.facts.planId===previous.id);const returned=prep&&(await history(tx,s,decisionType)).map(record).some(r=>r.facts.preparationId===prep.id&&r.facts.decision==='return');if(!returned)throw blocked('This exact current template plan already exists. Finish its preparation or select a changed template.');}
- const facts={projectId:s.projectId,inspectionId:s.inspectionId,head:headFacts(h),template:selected,previousPlanId:previous?.id??null,recordedBy:s.actorId};return {plan:await write(tx,s,planType,'Internal scheduled inspection readiness plan',c,facts),replayed:false};}
+ const facts={projectId:s.projectId,inspectionId:s.inspectionId,head:headFacts(h),template:selected,previousPlanId:previous?.id??null,recordedBy:s.actorId};return {plan:await write(tx,s,planType,'Internal scheduled inspection readiness plan',c,facts,binding),replayed:false};}
 export async function preparePreinspection(s:Scope,c:PrepCommand){return db.transaction(async tx=>{await lock(tx,s);return preparePreinspectionLocked(tx,s,c);});}
 async function preparePreinspectionLocked(tx:Tx,s:Scope,c:PrepCommand,binding?:string){const h=await head(tx,s),rows=await history(tx,s,prepType),prior=retry(rows,s,c);if(prior)return {preparation:prior,replayed:true};
  const plans=await history(tx,s,planType),plan=plans[0]?record(plans[0]):null;if(!plan||plan.id!==c.planId||plan.sha256!==c.planSha256||!planCurrent(plan,h)||rows.some(r=>record(r).facts.planId===plan.id)||rows.length>=100)throw blocked('The exact current preparation plan changed or already has a submission.');
@@ -131,6 +131,55 @@ export async function listDailyPreinspectionReviews(s:DailyScope){return db.tran
  const candidates=[];
  for(const target of rows.rows.slice(0,200)){const c=await dailyCandidate(tx,{...s,projectId:target.projectId,inspectionId:target.inspectionId});if(c)candidates.push({...c,projectTitle:target.projectTitle});}
  return {candidates,truncated:rows.rows.length>200};
+});}
+// Current scheduled inspections that actually need a plan, with retained native bindings.
+export async function listPreinspectionPlanningWork(s:DailyScope){return db.transaction(async tx=>{
+ const root=dailyScope(s);await lock(tx,root);
+ const rows=await tx.execute<{projectId:string;projectTitle:string;inspectionId:string}>(sql`
+ SELECT project.id AS "projectId",project.title AS "projectTitle",inspection.id AS "inspectionId"
+ FROM module_workflow_items inspection JOIN module_workflow_items permit ON permit.id::text=inspection.data->>'permitId'
+ JOIN module_workflow_items project ON project.id::text=permit.data->>'projectId'
+ WHERE inspection.tenant_id=${s.tenantId} AND inspection.module_slug=${slug} AND inspection.item_type='industry_v1:inspection' AND inspection.status='scheduled' AND inspection.deleted_at IS NULL
+ AND permit.tenant_id=inspection.tenant_id AND permit.module_slug=inspection.module_slug AND permit.item_type='industry_v1:permit' AND permit.deleted_at IS NULL
+ AND project.tenant_id=inspection.tenant_id AND project.module_slug=inspection.module_slug AND project.item_type='industry_v1:project' AND project.deleted_at IS NULL
+ AND inspection.data->>'date'>=${today()} ORDER BY inspection.data->>'date',project.title,inspection.id LIMIT 201`);
+ const work=[];let withheld=0;
+ for(const candidate of rows.rows.slice(0,200)){
+  const scope={...s,projectId:candidate.projectId,inspectionId:candidate.inspectionId};
+  try{
+   const h=await head(tx,scope);if(!h.canPrepare)continue;
+   const latest=(await history(tx,scope,planType))[0],plan=latest?record(latest):null;
+   // A current plan remains in its existing exact native prep and independent review path.
+   if(plan&&planCurrent(plan,h))continue;
+   work.push({projectId:candidate.projectId,projectTitle:candidate.projectTitle,inspectionId:candidate.inspectionId,title:h.title,
+    scheduledDate:h.scheduledDate,inspectionVersion:h.inspectionVersion,permitId:h.permitId,permitVersion:h.permitVersion,previousPlanId:plan?.id??null});
+  }catch(e){if(!(e instanceof PreinspectionError))throw e;withheld++;}
+ }
+ const editions=(await templates(tx,root)).map(template);
+ const current=editions.filter(t=>!editions.some(other=>other.id===t.id&&other.version>t.version));
+ return {work,templates:current,truncated:rows.rows.length>200,withheld};
+});}
+type PlanningSelection={projectId:string;inspectionId:string;command:PlanCommand};
+/** Create the exact individual native plans together or roll them all back. No additional batch receipt. */
+export async function applyPreinspectionPlanningWork(s:DailyScope,selections:PlanningSelection[]){return db.transaction(async tx=>{
+ if(selections.length<1||selections.length>12||new Set(selections.map(x=>x.inspectionId)).size!==selections.length||new Set(selections.map(x=>x.command.requestId)).size!==selections.length)throw blocked('Choose one to twelve distinct current scheduled inspections and request identities.');
+ const root=dailyScope(s);await lock(tx,root);
+ const replayFlags=[],binding=hash({planningGroup:selections}),editions=(await templates(tx,root)).map(template);
+ for(const item of selections){
+  const scope={...s,projectId:item.projectId,inspectionId:item.inspectionId},rows=await history(tx,scope,planType),prior=retry(rows,scope,item.command,binding);
+  replayFlags.push(!!prior);
+  if(!prior){
+   const h=await head(tx,scope),latest=rows[0]?record(rows[0]):null;
+   if(!h.canPrepare||latest&&planCurrent(latest,h))throw blocked('This inspection already has a current native plan or an actual result. Review the exact job.');
+   if(!editions.some(t=>t.id===item.command.templateId&&t.version===item.command.templateVersion&&t.sha256===item.command.templateSha256)||editions.some(t=>t.id===item.command.templateId&&t.version>item.command.templateVersion))throw blocked('The selected checklist edition changed. Review the current trade template.');
+  }
+ }
+ if(replayFlags.some(Boolean)&&!replayFlags.every(Boolean))throw blocked('Only the entire original saved group may be recovered. Refresh current planning work.');
+ const plans=[];
+ for(const item of selections){
+  const result=await createPreinspectionPlanLocked(tx,{...s,projectId:item.projectId,inspectionId:item.inspectionId},item.command,binding);plans.push(result.plan);
+ }
+ return {plans,replayed:replayFlags.every(Boolean)};
 });}
 async function dailyReview(tx:Tx,s:DailyScope,raw:DailySelection[]){
  if(raw.length<2||raw.length>20||new Set(raw.map(r=>r.inspectionId)).size!==raw.length)throw blocked('Choose two to twenty distinct exact prepared inspections.');
