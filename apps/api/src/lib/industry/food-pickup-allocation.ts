@@ -1,6 +1,7 @@
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../../db.js';
+import {createOrderInTransaction,registerOrderInput} from './food-register-orders.js';
 import {drawerHasOfflineHold} from './food-register-offline-hold.js';
 import {PickupCapacityError,readLockedPickupCapacity,validatePersistedPickupCapacity,
   type PickupPlanningScope as Scope,type PickupPlanningTransaction as Tx} from './food-pickup-capacity.js';
@@ -207,5 +208,42 @@ export async function recordPickupAllocationBatch(s:Scope,batchId:string,input:z
       VALUES(${batchId},${s.tenant},${s.actor},'food-truck-ops',${batchKind},'Private pickup allocation batch','recorded',${JSON.stringify(data)}::jsonb,1)
       ON CONFLICT DO NOTHING RETURNING id,created_by_user_id AS "actorId",status,version,data`)).rows[0];
     if(!row)throw reject('PICKUP_ALLOCATION_CONFLICT');return {created:true,value:parseBatch(row)};
+  });
+}
+
+const preorderKind='private_food_atomic_pickup_preorder_v1';
+export const pickupPreorderInput=z.object({order:registerOrderInput,planRevision:z.number().int().min(1).max(2147483647),
+  slotStart:z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/),reviewed:z.literal(true)}).strict()
+  .refine(v=>v.order.channel==='pickup');
+type PreorderInput=z.infer<typeof pickupPreorderInput>;
+const preorderDocument=z.object({stationId:id,drawerId:id,stopId:id,actorId:id,orderId:id,input:pickupPreorderInput,allocation:allocationValue}).strict();
+/** Create the native held ticket and reserve its one reviewed slot together; no tender or kitchen admission. */
+export async function createPickupPreorder(s:Scope,drawer:string,command:string,input:PreorderInput){
+  return db.transaction(async tx=>{
+    // Acquire the exclusive industry lock first, but no station/order lock before native drawer-first admission.
+    // This avoids reversing the drawer/station order against ordinary cash and held-ticket creation.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenant+':food-truck-ops'},0))`);
+    if(input.order.stopMenu&&(input.order.stopMenu.stopId!==s.stop||input.order.stopMenu.planRevision!==input.planRevision))throw reject('PICKUP_ALLOCATION_PLAN');
+    const created=await createOrderInTransaction(tx,{tenant:s.tenant,actor:s.actor,drawer},command,input.order);
+    if(created.value.stationId!==s.station)throw reject('PICKUP_ALLOCATION_NOT_FOUND');
+    const prior=(await tx.execute<BatchRow>(sql`SELECT id,created_by_user_id AS "actorId",version,status,data FROM module_workflow_items
+      WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${preorderKind} AND id=${command} AND deleted_at IS NULL`)).rows[0];
+    const parsed=prior?preorderDocument.safeParse(prior.data):null;
+    if(prior&&(!parsed?.success||prior.actorId!==s.actor||prior.status!=='recorded'||prior.version!==1||parsed.data.actorId!==s.actor||parsed.data.drawerId!==drawer||
+      parsed.data.stationId!==s.station||parsed.data.stopId!==s.stop||parsed.data.orderId!==command||JSON.stringify(parsed.data.input)!==JSON.stringify(input)))throw reject('PICKUP_ALLOCATION_CONFLICT');
+    if(created.created===!!prior)throw reject('PICKUP_ALLOCATION_CONFLICT');
+    // The normal native creation above has already checked the exact current menu, sold-out state,
+    // stock allowances and recipe snapshot; only assigned staff can use this same drawer.
+    const strictScope={...s,manager:false},locked=await scope(tx,strictScope,true);
+    const allocation=await recordPickupAllocationInTx(tx,strictScope,drawer,command,command,{action:'allocate',revision:0,orderVersion:1,
+      planRevision:input.planRevision,slotStart:input.slotStart},locked);
+    if(allocation.created===!!prior)throw reject('PICKUP_ALLOCATION_CONFLICT');
+    const data=preorderDocument.parse({stationId:s.station,drawerId:drawer,stopId:s.stop,actorId:s.actor,orderId:command,input,allocation:allocation.value});
+    if(parsed?.success){if(JSON.stringify(data)!==JSON.stringify(parsed.data))throw reject('PICKUP_ALLOCATION_CONFLICT');return {created:false,value:{commandId:command,...data}};}
+    const stored=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${command},${s.tenant},${s.actor},'food-truck-ops',${preorderKind},'Private atomic pickup preorder','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING id`);
+    if(stored.rows.length!==1)throw reject('PICKUP_ALLOCATION_CONFLICT');
+    return {created:true,value:{commandId:command,...data}};
   });
 }

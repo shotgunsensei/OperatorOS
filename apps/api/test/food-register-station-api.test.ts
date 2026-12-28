@@ -2805,6 +2805,35 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(check(await call('GET',requestLedger,cashier),200).refunds.length,1);
     }
 
+    {
+      const scheduleStop=randomUUID(),scheduleStation=randomUUID(),scheduleMenu=randomUUID(),scheduleDrawer=randomUUID(),scheduleDate='2089-12-14';
+      const scheduleSpot='/stations/'+scheduleStation,schedulePlan='/stops/'+scheduleStop+'/stations/'+scheduleStation+'/pickup-plan';
+      await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+        VALUES(${scheduleStop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Atomic preorder fixture','planned',
+          ${JSON.stringify({date:scheduleDate,startTime:'17:00',location:'Synthetic',lead:'Fixture',brief:'',ordersServed:null,closeout:''})}::jsonb)`);
+      check(await call('PUT',scheduleSpot,manager,{...setup,label:'Atomic scheduled pickup station'}),201);
+      check(await call('PUT',scheduleSpot+'/menus/'+scheduleMenu,manager,definition),201);
+      check(await call('PUT',scheduleSpot+'/drawers/'+scheduleDrawer,cashier,{floatCents:1000}),201);
+      check(await call('PUT',schedulePlan+'/'+randomUUID(),manager,{...allocationInput,date:scheduleDate}),201);
+      check(await call('PUT',schedulePlan+'/menu-review/'+randomUUID(),manager,{planRevision:1,menuId:scheduleMenu,reviewed:true}),201);
+      const scheduleOrders='/drawers/'+scheduleDrawer+'/orders/',preorderInput={order:{...orderInput,expectedMenuId:scheduleMenu,channel:'pickup'},planRevision:1,slotStart:'17:15',reviewed:true};
+      const firstPreorder=randomUUID(),secondPreorder=randomUUID(),preorder=(id:string)=>schedulePlan+'/preorders/'+scheduleDrawer+'/'+id;
+      check(await call('PUT',preorder(firstPreorder),coworker,preorderInput),404);
+      check(await call('PUT',preorder(firstPreorder),outsider,preorderInput,outsider.currentTenantId),404);
+      check(await call('PUT',preorder(firstPreorder),cashier,{...preorderInput,order:{...preorderInput.order,channel:'walk-up'}}),400);
+      const accepted=check(await call('PUT',preorder(firstPreorder),cashier,preorderInput),201);
+      assert.equal(accepted.orderId,firstPreorder);assert.equal(accepted.allocation.localStart,'17:15');
+      const heldPreorder=check(await call('GET',scheduleOrders+firstPreorder,cashier),200);
+      assert.equal(heldPreorder.remainingCents,heldPreorder.quote.totalCents);
+      assert.equal(check(await call('PUT',preorder(secondPreorder),cashier,preorderInput),409).code,'PICKUP_ALLOCATION_FULL');
+      check(await call('GET',scheduleOrders+secondPreorder,cashier),404);
+      const later=check(await call('PUT',preorder(secondPreorder),cashier,{...preorderInput,slotStart:'17:30'}),201);
+      assert.equal(later.allocation.localStart,'17:30');
+      assert.deepEqual(check(await call('PUT',preorder(firstPreorder),cashier,preorderInput),200),accepted);
+      check(await call('PUT',preorder(firstPreorder),cashier,{...preorderInput,slotStart:'17:30'}),409);
+      assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${scheduleDrawer}`)).rows,[{n:0}]);
+    }
+
   } finally {
     await app.close();
     if (tenantId) {
