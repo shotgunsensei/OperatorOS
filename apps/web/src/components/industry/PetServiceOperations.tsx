@@ -14,6 +14,7 @@ import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetComplet
 import {PetCareQueue} from './PetCareQueue';
 import {PetReadinessVisitRelease} from './PetReadinessVisitRelease';
 import {PetDayMove} from './PetDayMove';
+import {PetImportCorrection} from './PetImportCorrection';
 import {getActiveTenantId,industryOperationsApi} from '@/lib/auth';
 import {useAuth} from '@/components/AuthProvider';
 import {verifiesPetOwnerReport} from './pet-owner-report-proof';
@@ -1008,6 +1009,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
       <PetCreditReviewDesk key={'credit-review:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records}/>
+      {store.canManage&&canWrite&&<PetImportCorrection key={'import-correction:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>}
       <PetNativeImport key={'native-import:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>
       {store.canManage&&canWrite&&<PetRenewalBatch key={'renewal-batch:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
