@@ -101,6 +101,15 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       return await service.setResident(actor(request),unitId,userId,grant.parse(request.body).active);
     } catch(error) {return respond(reply,request,error);}
   });
+  app.get(base+'/residency-ledger/:unitId',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.residencyLedger(actor(request),z.object({unitId:uuid}).strict().parse(request.params).unitId);}
+    catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/residency-ledger/:unitId/revoke',write,async(request,reply)=>{
+    try{empty.parse(request.query);const body=z.object({entries:z.array(z.object({userId:uuid,epoch:z.string().min(10).max(80)}).strict()).min(1).max(20),revocationConfirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.revokeResidencyCohort(actor(request),z.object({unitId:uuid}).strict().parse(request.params).unitId,body.entries);}
+    catch(error){return respond(reply,request,error);}
+  });
   app.get(base+'/mine',read,async(request,reply)=>{
     try {empty.parse(request.query);return await service.residentWorkspace(actor(request));}
     catch(error){return respond(reply,request,error);}
