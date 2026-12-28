@@ -275,7 +275,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           create={create} update={update} run={handle} reload={reload}
           onCapacityReceipt={receipt=>setCapacityReceipt({...receipt,tenantId})}/>}
         {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId+':small-groups'} records={records} disabled={disabled||!!error}
-          create={create} update={update} run={handle}/>}
+          create={create} update={update} run={handle} onScheduleChanged={reload}/>}
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
           onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}} onOptOut={reload}/>}
