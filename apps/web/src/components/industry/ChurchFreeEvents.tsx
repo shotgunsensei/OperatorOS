@@ -33,6 +33,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
   const [queue,setQueue]=useState<{eventId:string;eventVersion:number;rows:Registration[]}|null>(null);
   const [confirm,setConfirm]=useState('');
   const [capacityReview,setCapacityReview]=useState<{id:string;version:number;requestId:string}|null>(null);
+  const [draftReview,setDraftReview]=useState<{id:string;version:number;tenantId:string;action:'edit'|'open'}|null>(null);
   const [closeReview,setCloseReview]=useState<{tenantId:string;id:string;version:number;status:'draft'|'open'}|null>(null);
   const [queueWorking,setQueueWorking]=useState(false);
   const busy=useRef(false);
@@ -60,6 +61,19 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       onCapacityReceipt({eventId:row.id,...saved});setCapacityReview(null);reload();
     });
   }
+  function saveDraft(event:FormEvent<HTMLFormElement>,row:IndustryRecord) {
+    event.preventDefault();
+    if(draftReview?.action!=='edit'||draftReview.id!==row.id||draftReview.version!==row.version||
+      draftReview.tenantId!==tenantId||row.tenantId!==tenantId||row.status!=='draft'||getActiveTenantId()!==tenantId)return;
+    const fields=new FormData(event.currentTarget),title=String(fields.get('title')).trim(),data={
+      date:String(fields.get('date')),time:String(fields.get('time')),location:String(fields.get('location')).trim(),capacity:String(fields.get('capacity')),
+    };
+    void transact(async()=>{
+      await update(row,{title,data},saved=>saved.id===row.id&&saved.tenantId===tenantId&&saved.kind===row.kind&&
+        saved.version===row.version+1&&saved.status==='draft'&&saved.title===title&&Object.entries(data).every(([key,value])=>String(saved.data[key])===value));
+      setDraftReview(null);
+    });
+  }
   function createEvent(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form=event.currentTarget,values=new FormData(form);
@@ -84,7 +98,35 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       const closeCurrent=reviewing&&row.tenantId===tenantId&&row.version===closeReview.version&&row.status===closeReview.status;
       return <article key={row.id} aria-label={row.title}>
       <h4>{row.title}</h4><p>{String(row.data.date)} at {String(row.data.time)} · {String(row.data.location)} · {String(row.data.capacity)} seats · {row.status}</p>
-      {row.status==='draft'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'open'}))}>Open to signed-in organization members</button>}
+      {row.status==='draft'&&draftReview?.id!==row.id&&<div style={{display:'flex',flexWrap:'wrap',gap:8}}>
+        <button type="button" disabled={disabled||queueWorking||!!draftReview||!!closeReview} onClick={()=>setDraftReview({id:row.id,version:row.version,tenantId,action:'edit'})}>Edit private event draft</button>
+        <button type="button" disabled={disabled||queueWorking||!!draftReview||!!closeReview} onClick={()=>setDraftReview({id:row.id,version:row.version,tenantId,action:'open'})}>Open to signed-in organization members</button>
+      </div>}
+      {draftReview?.id===row.id&&<section aria-label="Prepare private event" style={{display:'grid',gap:8,overflowWrap:'anywhere',minWidth:0}}>
+        {draftReview.version!==row.version||draftReview.tenantId!==tenantId||row.status!=='draft'?
+          <p role="status">This draft changed. Cancel and review the current event before making changes.</p>:
+          draftReview.action==='edit'?<form aria-label="Edit private event schedule" onSubmit={event=>saveDraft(event,row)} style={{display:'grid',gap:8}}>
+            <p>Correct the schedule and seat limit before sharing the event. This draft stays private.</p>
+            <label>Event title <input name="title" required maxLength={160} defaultValue={row.title}/></label>
+            <label>Event date <input name="date" type="date" required defaultValue={String(row.data.date)}/></label>
+            <label>Local event time <input name="time" type="time" required defaultValue={String(row.data.time)}/></label>
+            <label>Event location <input name="location" required maxLength={120} defaultValue={String(row.data.location)}/></label>
+            <label>Seat capacity <input name="capacity" type="number" min={1} max={200} required defaultValue={String(row.data.capacity)}/></label>
+            <button type="submit" disabled={disabled||queueWorking}>Save current private draft</button>
+          </form>:<div aria-label="Review exact event publication" role="group">
+            <p>Open {row.title} on {String(row.data.date)} at {String(row.data.time)}, {String(row.data.location)}, with {String(row.data.capacity)} seats?</p>
+            <p>Signed-in members of this organization will be able to register. The schedule will be locked. Nothing is sent.</p>
+            <button type="button" disabled={disabled||queueWorking} onClick={()=>void transact(async()=>{
+              if(getActiveTenantId()!==tenantId||row.tenantId!==tenantId)return;
+              await update(row,{status:'open'},saved=>saved.id===row.id&&saved.tenantId===tenantId&&saved.kind===row.kind&&
+                saved.version===row.version+1&&saved.status==='open'&&saved.title===row.title&&
+                Object.entries(row.data).every(([key,value])=>String(saved.data[key])===String(value)));
+              setDraftReview(null);
+            })}>Confirm open registration</button>
+          </div>}
+        <button type="button" disabled={queueWorking} onClick={()=>setDraftReview(null)}>Cancel draft review</button>
+      </section>}
+
       {row.status==='open'&&Number(row.data.capacity)<200&&capacityReview?.id!==row.id&&
         <button type="button" disabled={disabled||queueWorking} onClick={()=>setCapacityReview({
           id:row.id,version:row.version,requestId:crypto.randomUUID(),
@@ -104,7 +146,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       </form>}
       {row.status!=='draft'&&<ChurchEventCapacityReduction key={'reduce:'+tenantId+':'+row.id} tenantId={tenantId} event={row} disabled={disabled||queueWorking} reload={reload}/>}
       {(row.status==='draft'||row.status==='open')&&row.tenantId===tenantId&&!reviewing&&
-        <button type="button" disabled={disabled||queueWorking} onClick={()=>{
+        <button type="button" disabled={disabled||queueWorking||!!draftReview} onClick={()=>{
           if(getActiveTenantId()!==tenantId||!Number.isSafeInteger(row.version)||row.version<1||
             (row.status!=='draft'&&row.status!=='open'))return;
           setCloseReview({tenantId,id:row.id,version:row.version,status:row.status});

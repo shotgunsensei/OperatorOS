@@ -284,6 +284,8 @@ export const churchContract = {
     initial:'draft',managerOnly:true,transitions:{draft:['open','closed'],open:['closed'],closed:[]},
     validateState(next,current) {
       if(current?.status==='closed')throw new Error('A closed event is locked.');
+      if(current?.status==='draft'&&next.status==='open'&&Object.keys(next.data).some(key=>next.data[key]!==current.data[key]))
+        throw new Error('Save the changed private event before opening registration.');
       if(current?.status==='open'&&(next.status!=='closed'||Object.keys(next.data).some(key=>next.data[key]!==current.data[key])))
         throw new Error('Published event dates and capacity are locked. Close registration explicitly.');
     },
