@@ -550,6 +550,43 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
 
+for(const width of [390,1440]){
+ test('empty consignor setup shows only actionable entry and unlocks terms after saving at '+width+'px',async({page})=>{
+  await page.setViewportSize({width,height:900});
+  const rows:Row[]=[];
+  await start(page,'first-consignor-'+width,rows);
+  await page.getByRole('button',{name:'Add your first consignor',exact:true}).click();
+  const name=page.getByLabel('Name or business');
+  await expect(name).toBeFocused();
+  await expect(page.getByText('Add a consignor first. Their split agreement and custody terms become available after saving.')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Record a consignor agreement'})).toHaveCount(0);
+  await expect(page.getByRole('region',{name:'Consignor custody terms'})).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  await page.screenshot({path:test.info().outputPath('first-consignor-'+width+'.png')});
+  await name.fill('First shop consignor');
+  await page.getByLabel('Shop reference').fill('FIRST-SHOP-001');
+  await page.getByRole('button',{name:'Save consignor',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Consignor directory'}).getByText('First shop consignor',{exact:true})).toBeVisible();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({kind:'consignor',title:'First shop consignor',data:{reference:'FIRST-SHOP-001'}});
+  await expect(page.getByLabel('Agreement consignor').locator('option',{hasText:'First shop consignor'})).toHaveCount(1);
+  await expect(page.getByLabel('Custody consignor').locator('option',{hasText:'First shop consignor'})).toHaveCount(1);
+  await expect(page.getByRole('region',{name:'Consignment agreement history'})).toBeVisible();
+ });
+}
+
+test('consignor setup retains old agreement and custody history without an eligible consignor',async({page})=>{
+ await start(page,'historical-consignor-only',[
+  row('old-agreement','consignor_agreement','Old agreement','recorded',{consignorId:'unavailable-owner',effectiveOn:'2026-01-01',consignorShareBps:6000}),
+  row('old-terms','custody_terms','Old custody terms','recorded',{consignorId:'unavailable-owner',effectiveOn:'2026-01-01',saleWindowDays:30,minimumNoticeDays:10,donationAllowed:false,sourceReference:'TERMS-OLD'}),
+ ]);
+ await page.getByRole('button',{name:'Consignors',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Consignment agreement history'}).getByText(/60.00%/)).toBeVisible();
+ await expect(page.getByRole('region',{name:'Consignor custody terms'}).getByRole('heading',{name:'Custody terms history'})).toBeVisible();
+ await expect(page.getByRole('form',{name:'Record approved custody terms'})).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'Record a consignor agreement'})).toHaveCount(0);
+});
+
 test('manager previews one internal consignor statement with active stock and no private references on a phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const sources=[row('doc-preview-source','period_statement','Private archive title','closed',{
