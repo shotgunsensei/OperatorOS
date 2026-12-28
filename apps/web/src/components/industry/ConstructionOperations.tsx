@@ -348,7 +348,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
               onClick={()=>setCostEstimate(costEstimate===q.id?'':q.id)}>{costEstimate===q.id?'Hide cost controls':'Estimate vs trade costs'}</button>}
             {q.status==='accepted'&&<ConstructionMilestonePreview key={JSON.stringify([tenantId,selected.id,q.id,q.version])} estimateVersion={q.version} canDownload={canManage&&!loading&&!error}/>}
             {q.status==='accepted'&&costEstimate===q.id&&<ConstructionCostControls key={tenantId+':'+q.id}
-              tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite}/>}
+              tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite} onTargetRefresh={reload}/>}
             {canWrite&&q.status==='draft'&&<details><summary>Edit draft pricing and scope</summary>
               <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{data:{...q.data,
                 scope:value(f,'draftScope'),laborCents:estimateDollarsToCents(value(f,'draftLabor')),
