@@ -373,7 +373,7 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   const after=await pg.query("SELECT id,status,version,data FROM module_workflow_items WHERE id=ANY($1) ORDER BY id",[[job.id,complete.id,turnover.id,saved.id]]);
   expect(after.rows).toEqual(original.rows);
   const second=await sameOrigin(page,tenant,stage,'POST',{...command,requestId:randomUUID(),previousDraftId:saved.id,
-   entries:[{milestoneId:complete.id,expectedVersion:complete.version,label:'Current lighting schedule',selectionPrompt:null}],documents:undefined});
+   entries:[{milestoneId:complete.id,expectedVersion:complete.version,label:'Current lighting schedule',selectionPrompt:'Review fixture finish'}],documents:undefined});
   expect(second.status,JSON.stringify(second.body)).toBe(201);
   const newer=await sameOrigin(page,tenant,release+'?recipientId='+homeowner.id);
   expect(newer.body).toMatchObject({state:'revoked',canRelease:true});
@@ -382,6 +382,22 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   expect(released.status).toBe(200);
   expect((await read()).body.grants[0].preview.display[0].label).toBe('Current lighting schedule');
   expect((await read()).body.grants[0].changeRequests).toEqual([]);
+  await load();
+  const group=customer.getByRole('region',{name:'Prepare several change requests'});
+  await group.getByRole('button',{name:'Prepare several changes together'}).click();
+  await group.getByLabel('Current lighting schedule / Proposed date').fill(day(9));
+  await group.getByLabel('Current lighting schedule / Requested selection').fill('Matte black');
+  await group.getByRole('checkbox').check();
+  let groupedWrites=0;
+  interceptPost(customer,app+changePath,async rt=>{groupedWrites++;const payload=rt.request().postDataJSON();expect(payload.items).toHaveLength(2);
+   const res=await rt.fetch({url:webUrl+changePath,maxRedirects:0,headers:{...await rt.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https'}});
+   expect(res.status()).toBe(200);await rt.abort('failed');
+  });
+  await group.getByRole('button',{name:'Submit grouped change requests'}).click();
+  await expect(customer.getByText('Exact grouped change requests recorded. No change was authorized.',{exact:true})).toBeVisible();
+  expect(groupedWrites).toBe(1);
+  expect((await read()).body.grants[0].changeRequests).toHaveLength(2);
+  expect(await customer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   // PW-14: the existing schedule grant does not authorize defect reporting.
   // Use the same exact-host identities and database to avoid another login budget.
   if(process.env.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED==='1'){
@@ -429,7 +445,7 @@ test('Signed homeowner request becomes an exact independently reviewed native dr
   expect(generic.rows).toEqual([]);
   const privateRequests=await pg.query("SELECT id,created_by_user_id,status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:private_homeowner_schedule_change_request'",[tenant]);
   const receipts=await pg.query("SELECT id,created_by_user_id,status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:private_homeowner_schedule_change_receipt'",[tenant]);
-  expect(privateRequests.rows).toHaveLength(2);expect(privateRequests.rows.every(x=>x.status==='pending'&&x.version===1&&x.created_by_user_id===homeowner.id)).toBe(true);
+  expect(privateRequests.rows).toHaveLength(4);expect(privateRequests.rows.every(x=>x.status==='pending'&&x.version===1&&x.created_by_user_id===homeowner.id)).toBe(true);
   expect(receipts.rows).toHaveLength(1);expect(receipts.rows[0]).toMatchObject({id:decided.decision.id,status:'recorded',version:1,created_by_user_id:manager.id,data:{requestId:requestRow.id,disposition:'refer_for_review'}});
  }finally{
   // Finish separate context traces serially, with the origin fence still
