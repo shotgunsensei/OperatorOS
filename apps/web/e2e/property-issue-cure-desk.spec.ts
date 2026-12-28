@@ -315,3 +315,36 @@ test('390px issue desk verifies the saved exact evidence without another submiss
  await expect(verify).toHaveCount(0);
  expect([writes,reads]).toEqual([1,3]);
 });
+
+
+test('390px reviewer relinquishes exact issue assignment and private evidence disappears after receipt recovery',async({page,context})=>{
+  const id=randomUUID(),unit={id:randomUUID(),name:'Synthetic unit'},reason='Potential operational conflict requires independent replacement.';
+  const original={id,unitId:unit.id,title:'Private issue review',dueOn:'2027-01-15',revision:3,status:'routed'};
+  const privateDetail={...original,summary:'Private issue observation never visible after recusal',evidence:[{id:randomUUID(),order:1,kind:'observation',sourceRef:'REFERENCE-1',notes:'Private evidence'}],digest:'a'.repeat(64)};
+  let writes=0;
+  await page.setViewportSize({width:390,height:844});
+  await installBundle(context,({path,method,body})=>{
+    if(path==='/routing-options')return {status:200,body:{units:[unit],officers:[]}};
+    if(path==='')return {status:200,body:{issues:[original]}};
+    if(path==='/'+id&&method==='GET')return {status:200,body:writes?{current:{...original,status:'unrouted',revision:4},canRoute:false,canAdd:false,canResolve:false}:
+     {current:privateDetail,canRoute:false,canAdd:false,canResolve:true,canRecuse:true}};
+    if(path==='/'+id+'/recuse-reviewer'&&method==='PUT'){
+      writes++;expect(body).toEqual({revision:3,reason,confirmed:true});
+      return writes===1?{status:200,abort:true}:{status:200,body:{id,unitId:unit.id,revision:4,reviewerRecused:true}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByLabel('Open existing issue').selectOption(id);
+  await expect(page.getByText(privateDetail.summary)).toBeVisible();
+  await page.getByLabel('Internal recusal reason').fill(reason);
+  await page.getByLabel('I relinquish this exact reviewer assignment without deciding the issue.').check();
+  await page.getByRole('button',{name:'Recuse from this review'}).click();
+  await expect(page.getByText(privateDetail.summary)).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry the same recuse'}).click();
+  await expect(page.getByText(/Exact reviewer assignment released/)).toBeVisible();
+  await expect(page.getByText(privateDetail.summary)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Record internal resolution'})).toHaveCount(0);
+  expect(writes).toBe(2);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

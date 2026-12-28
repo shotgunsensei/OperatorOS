@@ -79,6 +79,11 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
       return reply.code(result.created?201:200).send(result.issue);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:issueId/recuse-reviewer',write,async(request,reply)=>{
+    try{empty.parse(request.query);const input=z.object({revision,reason:z.string().trim().min(8).max(500),confirmed:z.literal(true)}).strict().parse(request.body);
+      return await service.recuseReviewer(actor(request),issuePath.parse(request.params).issueId,input.revision,input.reason);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:issueId/reinspection',write,async(request,reply)=>{
     try{
       empty.parse(request.query);
