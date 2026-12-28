@@ -93,6 +93,24 @@ test('signed native sales and outside returns period journal pins exact evidence
     assert.equal(exactReturn.data.consignorShareReversalCents,600);assert.equal(exactReturn.data.shopShareReversalCents,400);
     assert.equal((await success('GET',path+query)).totals.refundCents,current.totals.refundCents+1000);
     assert.equal((await call('POST',scope+'/checkout-recovery',linked.data)).statusCode,200);
+    const ledgerPath=path+'/tender-ledger',ledgerBefore=await originals();
+    assert.equal((await call('GET',ledgerPath+query,undefined,staff)).statusCode,403);
+    const ledger=await success('GET',ledgerPath+query);
+    assert.equal(ledger.totals.listedCents,17478);assert.equal(ledger.totals.discountCents,1127);assert.equal(ledger.totals.saleBasisCents,16351);
+    assert.equal(ledger.totals.consignorSalesCents,9811);assert.equal(ledger.totals.shopSalesCents,6540);assert.equal(ledger.totals.netConsignorMovementCents,3210);assert.equal(ledger.totals.netShopMovementCents,2140);
+    assert.deepEqual(ledger.consignors,[{consignorId:seller.id,saleCents:16351,refundCents:11001,shareSalesCents:9811,shareReversalCents:6601,netShareMovementCents:3210}]);
+    const full=await call('GET',ledgerPath+'.csv'+query+'&digest='+ledger.digest);assert.equal(full.statusCode,200,full.body);
+    assert.equal(full.headers['x-consignment-ledger-digest'],ledger.digest);assert.doesNotMatch(full.body,/PRIVATE-|SYNTH-MANAGER|PRICE-A|Synthetic item/);
+    assert.equal(full.body.split('\r\n').filter(l=>l.startsWith('sale_allocation,')).length,6);
+    assert.equal(full.body.split('\r\n').filter(l=>l.startsWith('return_allocation,')).length,2);
+    assert.equal(full.body.split('\r\n').filter(l=>l.startsWith('sale_receipt,')).length,5);
+    assert.equal((await call('GET',ledgerPath+'.csv'+query+'&digest='+ledger.digest,undefined,outsider,outsider.currentTenantId)).statusCode,409);
+    assert.deepEqual(await originals(),ledgerBefore);
+    const [changedStock]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,y.id));
+    await db.update(moduleWorkflowItems).set({data:{...changedStock.data,consignorShareBps:5999}}).where(eq(moduleWorkflowItems.id,y.id));
+    assert.equal((await call('GET',ledgerPath+query)).statusCode,409);assert.equal((await call('GET',ledgerPath+'.csv'+query+'&digest='+ledger.digest)).statusCode,409);
+    await db.update(moduleWorkflowItems).set({data:changedStock.data}).where(eq(moduleWorkflowItems.id,y.id));
+    assert.equal((await success('GET',ledgerPath+query)).digest,ledger.digest);
     await db.update(moduleWorkflowItems).set({data:{...returned.data,consignorShareReversalCents:6000}}).where(eq(moduleWorkflowItems.id,returned.id));
     assert.equal((await call('GET',path+query)).statusCode,409);
   } finally {
