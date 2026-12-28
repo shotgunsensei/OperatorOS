@@ -171,8 +171,8 @@ test('Assigned adult small-group leader can close attendance and correct only th
     assert.equal(history[1].previousId,saved.id);
     assert.equal(history[1].reason,'Corrected mistaken roll call');
     // Exact working-sheet close: prior marks unchanged, unobserved adults stay unmarked.
-    const third=check(await post('volunteer','Synthetic C Member',{team:'Fixture'}),201);
-    const fourth=check(await post('volunteer','Synthetic D Member',{team:'Fixture'}),201);
+    const third=check(await post('volunteer','Synthetic C Member',{team:'Fixture',roleNotes:''}),201);
+    const fourth=check(await post('volunteer','Synthetic D Member',{team:'Fixture',roleNotes:''}),201);
     const cMember=check(await enroll(primary.id,third.id),201);
     const dMember=check(await enroll(primary.id,fourth.id),201);
     const rollPath='/'+primary.id+'/'+duplicate.id;
