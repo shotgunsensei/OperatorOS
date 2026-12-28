@@ -35,7 +35,7 @@ async function traceReceipts(tx:Tx,s:Scope,ids:string,receiptId?:string){
         (SELECT coalesce(json_agg(json_build_object('id',r.operation_id,'amountCents',r.amount_cents,'recordedAt',r.recorded_at) ORDER BY r.recorded_at,r.operation_id),'[]'::json)
           FROM food_register_cash_refunds r WHERE r.tenant_id=p.tenant_id AND r.drawer_id=p.drawer_id AND r.receipt_id=p.receipt_id) AS refunds,
         (SELECT json_agg(json_build_object('expected',mark.data,'ingredients',
-          CASE WHEN mark.data ? 'modifierRecipeId' THEN mr.data->'ingredients' ELSE
+          CASE WHEN mark.data ? 'modifierRecipeId' THEN (mr.data->'ingredients')::json ELSE
             (SELECT json_agg(json_build_object('ingredientId',c.ingredient_id,'unit',c.ingredient_unit,'quantity',c.quantity) ORDER BY c.ingredient_id)
              FROM food_register_recipe_ingredients c WHERE c.tenant_id=r.tenant_id AND c.station_id=r.station_id AND c.recipe_id=r.id) END,
           'modifierSource',CASE WHEN mr.id IS NOT NULL THEN json_build_object('id',mr.id,'actorId',mr.created_by_user_id,
