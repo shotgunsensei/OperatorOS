@@ -1,0 +1,105 @@
+'use client';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
+const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
+const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+const money=(n:number)=>usd.format(n/100);
+const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const ids=(raw:unknown):string[]|null=>{try{const v=JSON.parse(String(raw));return Array.isArray(v)&&v.length>=2&&v.length<=8&&v.every(id=>typeof id==='string'&&idPattern.test(id))&&new Set(v).size===v.length?v:null;}catch{return null;}};
+const day=(value:unknown)=>typeof value==='string'&&/^20\d\d-\d\d-\d\d$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
+type Line={stockId:string;expectedVersion:number;oldCents:number;newCents:number};
+type Basis={batch:IndustryRecord;planIds:string[];lines:Line[]};
+type Draft={batchId:string;expectedBatchVersion:number;requestId:string;effectiveOn:string;reference:string;expectedLines:string;expectedPlanIds:string;reviewed:true};
+const parse=(batch:IndustryRecord):Basis|null=>{
+  const planIds=ids(batch.data.planIds);
+  if(!planIds||batch.kind!=='markdown_batch_plan'||batch.status!=='scheduled'||batch.version!==1||!day(batch.data.effectiveOn)||typeof batch.data.reference!=='string')return null;
+  try{
+    const lines=JSON.parse(String(batch.data.lines)) as Line[];
+    if(!Array.isArray(lines)||lines.length!==planIds.length||new Set(lines.map(l=>l.stockId)).size!==lines.length||
+      !lines.every(l=>l&&Object.keys(l).length===4&&idPattern.test(l.stockId)&&[l.expectedVersion,l.oldCents,l.newCents].every(n=>Number.isSafeInteger(n)&&n>0)&&l.newCents<l.oldCents))return null;
+    return {batch,planIds,lines};
+  }catch{return null;}
+};
+const child=(records:IndustryRecord[],b:Basis,i:number)=>records.find(r=>r.id===b.planIds[i]&&r.tenantId===b.batch.tenantId&&r.kind==='markdown_plan');
+function currentLines(records:IndustryRecord[],b:Basis){
+  const children=b.lines.map((l,i)=>{
+    const plan=child(records,b,i),stock=records.find(r=>r.id===l.stockId&&r.tenantId===b.batch.tenantId&&r.kind==='stock_item');
+    const terminal=records.some(r=>r.tenantId===b.batch.tenantId&&['markdown_application','markdown_withdrawal'].includes(r.kind)&&r.data.planId===b.planIds[i]);
+    if(!plan||plan.status!=='scheduled'||plan.version!==1||!stock||terminal||
+      plan.data.stockId!==l.stockId||plan.data.expectedVersion!==l.expectedVersion||plan.data.oldCents!==l.oldCents||plan.data.newCents!==l.newCents||
+      plan.data.effectiveOn!==b.batch.data.effectiveOn||plan.data.reference!==String(b.batch.data.reference)+'/'+(i+1)||plan.data.reason!==b.batch.data.reason||
+      stock.status!=='on_floor'||stock.version!==l.expectedVersion||stock.data.askingPriceCents!==l.oldCents||stock.data.sku!==plan.data.sku)return null;
+    const overlap=records.some(r=>r.kind==='markdown_plan'&&r.tenantId===b.batch.tenantId&&r.id!==plan.id&&r.status==='scheduled'&&
+      r.data.stockId===stock.id&&r.data.expectedVersion===stock.version&&r.data.oldCents===l.oldCents&&
+      !records.some(e=>e.tenantId===b.batch.tenantId&&['markdown_application','markdown_withdrawal'].includes(e.kind)&&e.data.planId===r.id));
+    return overlap?null:{...l,tag:String(stock.data.sku)};
+  });
+  return children.every(row=>row!==null)?children as Array<Line&{tag:string}>:null;
+}
+function matchesReceipt(receipt:IndustryRecord,b:Basis,draft?:Draft){
+  const {data}=receipt,applications=ids(data.applicationIds);
+  return receipt.tenantId===b.batch.tenantId&&receipt.kind==='markdown_batch_application'&&receipt.status==='applied'&&receipt.version===1&&
+    data.batchId===b.batch.id&&data.expectedBatchVersion===b.batch.version&&data.effectiveOn===b.batch.data.effectiveOn&&data.reference===b.batch.data.reference&&
+    data.expectedLines===b.batch.data.lines&&data.expectedPlanIds===b.batch.data.planIds&&day(data.appliedOn)&&String(data.appliedOn)>=String(data.effectiveOn)&&
+    !!applications&&applications.length===b.lines.length&&(!draft||(data.requestId===draft.requestId&&data.recordedByMe===true));
+}
+function completeHistory(records:IndustryRecord[],b:Basis,r:IndustryRecord){
+  if(!matchesReceipt(r,b))return false;
+  return ids(r.data.applicationIds)!.every((id,i)=>{
+    const e=records.find(v=>v.id===id&&v.tenantId===b.batch.tenantId&&v.kind==='markdown_application'),l=b.lines[i];
+    return !!e&&e.status==='applied'&&e.version===1&&e.data.planId===b.planIds[i]&&e.data.stockId===l.stockId&&
+      e.data.oldCents===l.oldCents&&e.data.newCents===l.newCents&&e.data.priorVersion===l.expectedVersion&&e.data.newVersion===l.expectedVersion+1&&
+      e.data.appliedOn===r.data.appliedOn&&e.data.reference===String(b.batch.data.reference)+'/'+(i+1);
+  });
+}
+export function ConsignmentDueMarkdownBatch({ops,canEdit,onResult}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;onResult:(text:string)=>void}){
+  const [selected,setSelected]=useState<string>(),[error,setError]=useState(''),[pending,setPending]=useState<{draft:Draft;basis:Basis;checking:boolean;checked:boolean}>(),[busy,setBusy]=useState(false);
+  const inFlight=useRef(false);
+  const locked=ops.loading||ops.working||ops.refreshRequired||busy;
+  const batches=ops.records.filter(r=>r.kind==='markdown_batch_plan');
+  const today=new Date().toISOString().slice(0,10);
+  useEffect(()=>{
+    if(!pending?.checking||ops.loading||ops.working||ops.refreshRequired)return;
+    const receipts=ops.records.filter(r=>r.kind==='markdown_batch_application'&&r.data.batchId===pending.basis.batch.id&&r.tenantId===pending.basis.batch.tenantId);
+    if(receipts.length===1&&matchesReceipt(receipts[0],pending.basis,pending.draft)&&completeHistory(ops.records,pending.basis,receipts[0])){
+      setPending(undefined);setSelected(undefined);setError('');onResult('Exact saved batch receipt and every application confirmed. No write repeated.');
+    }else{setPending({...pending,checking:false,checked:true});setError('The original batch receipt could not be confirmed. No write was repeated; verify the original plans before continuing.');}
+  },[pending,ops.loading,ops.working,ops.refreshRequired,ops.records,onResult]);
+  async function apply(event:FormEvent<HTMLFormElement>,basis:Basis){
+    event.preventDefault();if(!canEdit||locked||inFlight.current||pending||new FormData(event.currentTarget).get('reviewed')!=='on'||!currentLines(ops.records,basis)||String(basis.batch.data.effectiveOn)>today)return;
+    const draft:Draft={batchId:basis.batch.id,expectedBatchVersion:basis.batch.version,requestId:crypto.randomUUID(),effectiveOn:String(basis.batch.data.effectiveOn),reference:String(basis.batch.data.reference),
+      expectedLines:String(basis.batch.data.lines),expectedPlanIds:String(basis.batch.data.planIds),reviewed:true};
+    setError('');inFlight.current=true;setBusy(true);
+    try{
+      await ops.create({kind:'markdown_batch_application',title:'Applied due markdown batch',data:draft},saved=>matchesReceipt(saved,basis,draft));
+      setSelected(undefined);onResult(basis.lines.length+' exact asking prices applied together. No payment or previous sale changed.');ops.reload();
+    }catch(cause){setError((cause instanceof Error?cause.message:'Could not confirm the batch.')+' Check the saved original receipt before taking another action.');setPending({draft,basis,checking:false,checked:false});}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  if(!batches.length&&!pending)return null;
+  return <section aria-label="Apply scheduled markdown batches" style={panel}>
+    <h3>Due markdown batches</h3><p>Apply all already reviewed due asking prices together. Any stale, held, partially applied, withdrawn or conflicting item blocks the entire batch. No automatic pricing or payment.</p>
+    {error&&<p role="alert">{error}</p>}
+    {pending&&<button type="button" style={buttonStyles.secondary} disabled={busy||ops.loading||ops.working} onClick={()=>{setPending({...pending,checking:true});ops.reload();}}>Check original saved batch without resubmitting</button>}
+    {pending?.checked&&!pending.checking&&!ops.refreshRequired&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>{setPending(undefined);setSelected(undefined);setError('Unconfirmed review closed. Reopen exact current plans before any new action.');}}>Close unconfirmed review</button>}
+    {batches.map(batch=>{
+      const b=parse(batch);if(!b)return <p key={batch.id}>A scheduled batch could not be verified.</p>;
+      const receipts=ops.records.filter(r=>r.kind==='markdown_batch_application'&&r.data.batchId===batch.id&&r.tenantId===batch.tenantId);
+      const complete=receipts.length===1&&completeHistory(ops.records,b,receipts[0]);
+      const lines=currentLines(ops.records,b),eligible=!!lines&&String(batch.data.effectiveOn)<=today&&receipts.length===0;
+      return <article key={batch.id} style={panel}>
+        <h4>{String(batch.data.reference)} · {b.lines.length} items</h4><p>Effective {String(batch.data.effectiveOn)} UTC</p>
+        {complete?<p>Exact applied batch receipt {receipts[0].id} · {String(receipts[0].data.appliedOn)} UTC; original item history preserved.</p>:
+          receipts.length?<p>Saved batch evidence is incomplete. Reopen the original individual application history before relying on it.</p>:
+          !eligible?<p>{lines?'Not due yet.':'One or more original plans are unavailable or no longer exact. Review individual history.'}</p>:
+          <button type="button" style={buttonStyles.secondary} disabled={!canEdit||locked||!!pending} onClick={()=>setSelected(selected===batch.id?undefined:batch.id)}>{selected===batch.id?'Close batch review':'Review due batch '+String(batch.data.reference)}</button>}
+        {eligible&&selected===batch.id&&lines&&<form style={panel} onSubmit={e=>void apply(e,b)}>
+          <ul>{lines.map(l=><li key={l.stockId}>{l.tag}: {money(l.oldCents)} → {money(l.newCents)}</li>)}</ul>
+          <label><input type="checkbox" name="reviewed" required/> I reviewed every exact current floor price and its scheduled replacement.</label>
+          <button style={buttonStyles.primary} disabled={!canEdit||locked||!!pending}>Apply all {lines.length} reviewed due prices</button>
+        </form>}
+      </article>;
+    })}
+  </section>;
+}

@@ -57,12 +57,13 @@ import { enforceChurchNewcomerIntake } from '../lib/industry/church-newcomer-int
 import { archiveChurchConcludedService,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
 import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
 import { constructionContract } from '../lib/industry/construction.js';
+import {assertNoCurrentCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import {registerConsignmentCheckoutRecovery} from './consignment-checkout-recovery-routes.js';
-import { applyConsignmentMarkdown, scheduleConsignmentMarkdown, scheduleConsignmentMarkdownBatch, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
+import { applyConsignmentMarkdown, applyConsignmentMarkdownBatch, scheduleConsignmentMarkdown, scheduleConsignmentMarkdownBatch, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentIntakeReceipt } from '../lib/industry/consignment-intake-receipt.js';
 import { registerConsignmentStockCsv } from '../lib/industry/consignment-stock-csv.js';
 import { registerConsignmentSettlementWitnesses } from '../lib/industry/consignment-settlement-witnesses.js';
@@ -141,7 +142,7 @@ const typeName = (kind: string) => typePrefix + kind;
 type Item = typeof items.$inferSelect;
 const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) => {
   let visible=data;
-  if(itemType===typeName('checkout_line_return')) visible={...data,recordedByMe:Boolean(actorId&&actorId===createdByUserId)};
+  if(itemType===typeName('checkout_line_return')||itemType===typeName('markdown_batch_application')) visible={...data,recordedByMe:Boolean(actorId&&actorId===createdByUserId)};
   if(itemType===typeName('cycle_count')) visible={...data,sealedByMe:Boolean(actorId&&actorId===createdByUserId)};
   if(itemType===typeName('cycle_discrepancy_review')&&data.outcome==='still_missing')
     visible={...data,reviewedByMe:Boolean(actorId&&actorId===createdByUserId)};
@@ -695,6 +696,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='markdown_withdrawal')return withdrawConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_batch_plan')return scheduleConsignmentMarkdownBatch(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='markdown_batch_application')return applyConsignmentMarkdownBatch(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='custody_terms')return recordConsignmentCustodyTerms(tx,{tenantId,actorId:userId},data,badState);
@@ -841,7 +843,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
-          if(slug==='consignment'&&(kind==='markdown_batch_plan'||kind==='markdown_plan'||kind==='markdown_application'||kind==='markdown_withdrawal'))
+          if(slug==='consignment'&&(kind==='markdown_batch_application'||kind==='markdown_batch_plan'||kind==='markdown_plan'||kind==='markdown_application'||kind==='markdown_withdrawal'))
             throw badState('Markdown plans, withdrawals and applications cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='on_floor'&&
             input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
@@ -869,6 +871,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;
+          if(slug==='permit-warranty'&&kind==='crew_milestone'&&(status==='complete'||status===current.status))await assertNoCurrentCrewCompletionHandoff(tx,tenantId,current,badState);
           if(slug==='permit-warranty'&&kind==='inspection'&&input.data?.date!==undefined&&input.data.date!==current.data.date&&
             (current.status==='scheduled'||current.status==='passed'||status!=='scheduled'))
             throw badState('Use the reviewed inspection schedule move to change the internal date.');

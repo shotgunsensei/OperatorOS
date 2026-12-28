@@ -91,6 +91,14 @@ async function favoriteFixture() {
   const reviewed = await collector.invoke('get', '/v1/modules/ninjamation/product/reviewed-catalog');
   assert.equal(reviewed.status, 200); assert.equal(reviewed.body.tenantId, 'tenant-a');
   assert.equal(reviewed.body.entries.length, 0); assert.equal(writes, 0);
+  const receiptPath = '/v1/modules/ninjamation/scripts/:id/techdeck-package';
+  const malformed = await collector.invoke('get', receiptPath, { params: { id: 'invalid' }, query: { expectedVersion: '1', expectedSha256: 'a'.repeat(64) } });
+  assert.equal(malformed.status, 400);
+  const denied = await collector.invoke('get', receiptPath, {
+    params: { id: '10000000-0000-4000-8000-000000000001' }, query: { expectedVersion: '1', expectedSha256: 'a'.repeat(64) },
+    tenantContext: { tenantId: 'tenant-a', membershipRole: 'member', role: 'member', status: 'active', viaPlatformRole: false },
+  });
+  assert.equal(denied.status, 404); assert.equal(writes, 0);
   return { async favorite(method: string, role = 'member', access = 'user') { return collector.invoke(method, '/v1/modules/ninjamation/product/scripts/:id/favorite', { params: { id: 'script' }, tenantContext: { tenantId: 'tenant-a', membershipRole: role, viaPlatformRole: false }, tenantModuleAccessLevel: access }); }, writes: () => writes };
 }
 for (const method of ['post','delete']) test(`Script Ops ${method} favorite rejects module and tenant viewers without writes`, async () => {

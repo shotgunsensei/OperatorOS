@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent,type MouseEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
+import {ConsignmentDueMarkdownBatch} from './ConsignmentDueMarkdownBatch';
 import type {AgedMarkdownPin} from './ConsignmentStockReport';
 
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -117,7 +118,7 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow,onResult}:{ops:ReturnType<ty
   }
   return <details style={panel}>
     <summary>Review multiple markdowns</summary>
-    <p>Enter or scan 2–8 shop tags and review every price together. Reviewing does not save a plan. Scheduling requires every exact floor version to still match; the existing due-day action applies prices individually.</p>
+    <p>Enter or scan 2–8 shop tags and review every price together. Reviewing does not save a plan. Scheduling requires every exact floor version to still match; on the due day, apply an entire still-exact original batch together or review individual history.</p>
     {error&&<p role="alert">{error}</p>}
     {!review?<form onSubmit={preview} style={{display:'grid',gap:space.sm}}>
       {Array.from({length:size},(_,i)=><fieldset key={i} style={{display:'grid',gap:space.sm,minWidth:0}}>
@@ -258,6 +259,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,canReviewBatch=canEdit
       <button style={buttonStyles.primary} disabled={!canEdit||!item||blockers.length>0}>Schedule reviewed markdown</button>
     </form>
     {canReviewBatch&&<BatchMarkdowns ops={ops} stock={stock} canEdit={canEdit} tomorrow={tomorrow} onResult={result=>{setNotice('');onAppliedNotice(result);}}/>}
+    {canReviewBatch&&<ConsignmentDueMarkdownBatch ops={ops} canEdit={canEdit} onResult={onAppliedNotice}/>}
     <section aria-label="Markdown history">
       <h3>Markdown history</h3>
       {plans.length>0&&<>
