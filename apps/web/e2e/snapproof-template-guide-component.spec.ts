@@ -18,8 +18,8 @@ test.beforeAll(async () => {
       import {createRoot} from 'react-dom/client';
       import Field from './src/components/module-shells/SnapProofFieldWorkspace';
       function Example() {
-        const [tab, setTab] = useState(location.hash.startsWith('#report-') ? 'reports' : location.hash === '#unavailable' ? 'capture' : 'templates');
-        const [job, setJob] = useState(location.hash.startsWith('#report-') ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : null);
+        const [tab, setTab] = useState(location.hash.startsWith('#report-') ? 'reports' : ['#unavailable','#guided-capture'].includes(location.hash) ? 'capture' : 'templates');
+        const [job, setJob] = useState(location.hash.startsWith('#report-') ? 'boiler' : location.hash === '#unavailable' ? 'unavailable' : location.hash==='#guided-capture'?'boiler':null);
         return <>
           <button onClick={() => setTab('capture')}>Open Mobile Capture</button>
           <Field tab={tab} selectedJobId={job} onSelectJob={setJob} onOpenCapture={id=>{setJob(id);setTab('capture')}} canWrite={location.hash !== '#viewer'} canManage={['#custom-guide','#edit-guide'].includes(location.hash)}/>
@@ -35,7 +35,7 @@ test.beforeAll(async () => {
       plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
         if (args.path.endsWith('AuthProvider')) return { contents: 'const user={id:"fixture-user"},captureIdentity=()=>()=>true; export const useAuth=()=>({user,loading:false,captureIdentity})' };
         if (args.path.endsWith('TenantProvider')) return { contents: 'export const useTenant=()=>({activeTenant:{id:"fixture-tenant"},loading:false})' };
-        if (args.path.endsWith('snapproof-offline-queue')) return { contents: 'export const listSnapProofCaptures=async()=>({items:[]}), queueSnapProofCapture=async()=>{}, reconcileSnapProofCaptures=async()=>({completed:0}), sameSnapProofCaptureScope=()=>true;' };
+        if (args.path.endsWith('snapproof-offline-queue')) return { contents: 'export const listSnapProofCaptures=async()=>({items:[]}), queueSnapProofCapture=async item=>{window.guidedQueued=item}, reconcileSnapProofCaptures=async()=>({completed:0}), sameSnapProofCaptureScope=()=>true;' };
         if (args.path === './OutcomeWorkflowAction') return { resolveDir: web, loader: 'jsx', contents: `
           export default function Preview({actionLabel, aggregateId, payload}) {
             return <button data-report={aggregateId} data-job={payload.tradeFlowJobId}>{actionLabel}</button>;
@@ -51,6 +51,7 @@ test.beforeAll(async () => {
             {id:'wrong',title:'Demo outlet inspection',reference:'SP-DEMO-02',status:'draft',proofStatus:'draft',version:2},
             {id:'boiler',title:'Demo boiler repair',reference:'SP-DEMO-01',status:'draft',proofStatus:'draft',version:7,
               ...(location.hash==='#replacement'?{templateId:'builtin-sp-install-1',jobType:'installation'}:{}),
+              ...(location.hash==='#guided-capture'?{templateId:'builtin-sp-install-1',jobType:'installation',sourceContext:{templateVersion:1,templateSections:templates.find(t=>t.id==='builtin-sp-install-1').sections}}:{}),
               ...(location.hash==='#edit-guide'?{templateId:templates.at(-1).id,jobType:'field_service',sourceContext:{templateVersion:1,templateName:templates.at(-1).name,templateSections:templates.at(-1).sections}}:{}),
               ...(location.hash.startsWith('#report-handoff-')?{sourceContext:{sourceModule:'tradeflowkit',jobId:'b9000000-0000-4000-8000-000000000001'}}:{})},
           ];
@@ -125,7 +126,7 @@ async function mount(page: Page, hash = '') {
   await page.goto(origin+'/'+hash);
   if (css) await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: script });
-  if (hash !== '#unavailable' && !hash.startsWith('#report-')) await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
+  if (!['#unavailable','#guided-capture'].includes(hash) && !hash.startsWith('#report-')) await expect(page.getByRole('button',{name:/Warranty repair/})).toBeVisible();
   return imageRequests;
 }
 
@@ -402,5 +403,21 @@ test('mobile organization manager revises reusable guide steps without silently 
  await page.getByRole('button',{name:'Replace guide on this job'}).click();
  await expect(page.getByText(/Guide attached:/)).toBeVisible();
  expect(await page.evaluate(()=>Number((window as any).applications))).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('phone capture selects a real attached guide step and creates exact offline replay pin without claiming proof approval',async({page})=>{
+ await page.setViewportSize({width:390,height:844});await mount(page,'#guided-capture');
+ const guide=page.getByTestId('snapproof-capture-guide');await guide.locator('summary').click();
+ const steps=guide.getByRole('region',{name:'Capture step evidence'});
+ await expect(steps).toContainText('No linked file for this exact step');
+ await steps.getByRole('button',{name:'Capture for Before the install'}).click();
+ await expect(page.getByRole('status').filter({hasText:'Selected capture step:'})).toContainText('Before the install');
+ await page.getByLabel('Camera, file, or voice note').setInputFiles({name:'baseline.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 synthetic fixture')});
+ await page.getByRole('button',{name:'Secure capture'}).click();
+ await expect.poll(()=>page.evaluate(()=>Boolean((window as any).guidedQueued))).toBe(true);
+ const queued=await page.evaluate(()=>(window as any).guidedQueued);
+ expect(queued.jobId).toBe('boiler');expect(queued.payload.guideStep).toMatchObject({templateId:'builtin-sp-install-1',templateVersion:1,stepKey:'before',stepDigest:expect.stringMatching(/^[a-f0-9]{64}$/)});
+ await expect(steps).toContainText('No linked file for this exact step');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
