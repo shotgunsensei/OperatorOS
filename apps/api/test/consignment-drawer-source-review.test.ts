@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {verifyConsignmentDrawerSources,readConsignmentDrawerJournal,consignmentDrawerJournalCsv} from '../src/lib/industry/consignment-drawer-source-review.js';
+import {verifyConsignmentDrawerSources,readConsignmentDrawerJournal,consignmentDrawerJournalCsv,dailyDrawerEvidence} from '../src/lib/industry/consignment-drawer-source-review.js';
 const actor='11111111-1111-4111-8111-111111111111',receipt='22222222-2222-4222-8222-222222222222',shift='33333333-3333-4333-8333-333333333333';
 const date='2026-12-13';
 const digest=createHash('sha256').update(JSON.stringify([[receipt,3226]])).digest('hex');
@@ -51,4 +51,13 @@ test('sealed cash journal verifies native immutable line snapshots, excludes unp
  const changed={...source,data:{...source.data,proceedsCents:3100,externalTaxCents:126,
   itemRefs:JSON.stringify([{id:actor,version:2,askingCents:3100}]),receiptLines:JSON.stringify([{id:actor,proceedsCents:3100}])}};
  assert.notEqual(readConsignmentDrawerJournal(vclose,vshift,[changed])?.preview.journalDigest,verified.preview.journalDigest);
+});
+
+test('day proof rejects orphan or duplicate drawer evidence and never hides a shortage in an overage',()=>{
+ const vclose={...close,id:'44444444-4444-4444-8444-444444444444',status:'closed',version:1};
+ const vshift={...original,version:2};
+ const source={...cash,version:1,data:{...cash.data,proceedsCents:3101,externalTaxCents:125,itemCount:1,itemRefs:JSON.stringify([{id:actor,version:2,askingCents:3101}]),receiptLines:JSON.stringify([{id:actor,proceedsCents:3101}])}};
+ const ready=dailyDrawerEvidence(actor,date,[vshift],[vclose],[source]);assert.equal(ready.complete,true);assert.equal(ready.totals?.shortageCents,6);assert.equal(ready.totals?.overageCents,0);
+ const wrong={...source,data:{...source.data,recordedTenderCents:3225}};
+ for(const out of [dailyDrawerEvidence(actor,date,[vshift],[vclose],[wrong]),dailyDrawerEvidence(actor,date,[vshift],[vclose,vclose],[source]),dailyDrawerEvidence(actor,date,[],[vclose],[source])]){assert.equal(out.complete,false);assert.equal(out.totals,null);assert.equal(out.digest,null);}
 });

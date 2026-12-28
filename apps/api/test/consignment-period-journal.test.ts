@@ -77,6 +77,17 @@ test('signed native sales and outside returns period journal pins exact evidence
     assert.equal((await call('POST',scope,linked)).json().id,priced.id);
     const closed=await success('POST',scope+'/cash-shift/'+newShift+'/close',{countedCents:2877,verified:true,note:'Synthetic net sale blind count'});
     assert.equal(closed.varianceCents,0);
+    const dayPath=scope+'/drawer-day-review',dayQuery='?date='+today;
+    assert.equal((await call('GET',dayPath+dayQuery,undefined,staff)).statusCode,403);
+    const foreignDay=await success('GET',dayPath+dayQuery,undefined,outsider,outsider.currentTenantId);assert.equal(foreignDay.complete,false);assert.equal(foreignDay.totals,null);
+    const originalDay=await success('GET',dayPath+dayQuery);assert.equal(originalDay.complete,true);assert.deepEqual(originalDay.totals,{drawerCount:2,receiptCount:2,itemCount:3,saleBasisCents:4750,externalTaxCents:327,cashTenderCents:5077,shortageCents:0,overageCents:0});
+    const shortShift=randomUUID();await success('POST',scope+'/cash-shift/open',{shiftId:shortShift,openingCents:1000,verified:true});
+    const incompleteDay=await success('GET',dayPath+dayQuery);assert.equal(incompleteDay.complete,false);assert.equal(incompleteDay.totals,null);assert.ok(incompleteDay.rows.some((r:any)=>r.state==='open'));assert.equal((await call('GET',dayPath+'.csv'+dayQuery+'&digest='+originalDay.digest)).statusCode,409);
+    await success('POST',scope+'/cash-shift/'+shortShift+'/close',{countedCents:950,verified:true,note:'Synthetic short blind count'});
+    const overShift=randomUUID();await success('POST',scope+'/cash-shift/open',{shiftId:overShift,openingCents:1000,verified:true});await success('POST',scope+'/cash-shift/'+overShift+'/close',{countedCents:1050,verified:true,note:'Synthetic over blind count'});
+    const dayBefore=await originals(),newDay=await success('GET',dayPath+dayQuery);assert.equal(newDay.complete,true);assert.equal(newDay.totals.drawerCount,4);assert.equal(newDay.totals.cashTenderCents,5077);assert.equal(newDay.totals.shortageCents,50);assert.equal(newDay.totals.overageCents,50);
+    const dayCsv=await call('GET',dayPath+'.csv'+dayQuery+'&digest='+newDay.digest);assert.equal(dayCsv.statusCode,200);assert.equal(dayCsv.headers['x-consignment-day-digest'],newDay.digest);assert.doesNotMatch(dayCsv.body,/PRIVATE-|Synthetic|count note/);assert.match(dayCsv.body,/day_summary,.*5077,,,,,50,50/);assert.deepEqual(await originals(),dayBefore);
+
     const pricedJournal=await success('GET',path+query);
     assert.equal(pricedJournal.totals.saleBasisCents,current.totals.saleBasisCents+1750);
     assert.equal(pricedJournal.totals.externalTaxCents,current.totals.externalTaxCents+127);
