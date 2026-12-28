@@ -3518,6 +3518,7 @@ export type FoodKitchenCommand = {action:'ready'|'recall'|'send-offline-to-prep'
 export type FoodExpoLine={name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[]};
 export type FoodExpoAssembly={id:string;stationId:string;drawerId:string;orderId:string;receiptId:string;basis:string;actorId:string;assembledAt:string;
   lanes:{lane:FoodRegisterPrepLane;revision:number;readyAt:string}[]};
+export type FoodExpoBatchEntry={drawerId:string;orderId:string;commandId:string;basis:string;observed:true};
 export type FoodExpoOrder={stationId:string;drawerId:string;orderId:string;receiptId:string;paidAt:string;channel:string;basis:string|null;
   status:'preparing'|'review-required'|'refunded'|'pickup-ended'|'assembled'|'ready-to-assemble';previous:FoodExpoAssembly|null;
   lanes:{lane:FoodRegisterPrepLane;lines:FoodExpoLine[];revision:number|null;readyAt:string|null;state:'review-required'|'offline-review'|'preparing'|'ready'}[];counterItems:FoodExpoLine[]};
@@ -3625,6 +3626,9 @@ export const foodRegisterApi = {
   assembleExpo:(tenant:string,station:string,drawer:string,order:string,commandId:string,basis:string)=>
     foodRegisterFetch<FoodExpoAssembly>(tenant,'/stations/'+encodeURIComponent(station)+'/expo/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(order)+'/'+encodeURIComponent(commandId),
       'PUT',{basis,observed:true}),
+  assembleExpoBatch:(tenant:string,station:string,commandId:string,entries:FoodExpoBatchEntry[])=>
+    foodRegisterFetch<{id:string;stationId:string;actorId:string;entries:FoodExpoBatchEntry[];assemblies:FoodExpoAssembly[]}>(tenant,
+      '/stations/'+encodeURIComponent(station)+'/expo/batches/'+encodeURIComponent(commandId),'PUT',{entries}),
   kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal)=>
     foodRegisterFetch<{tickets:FoodKitchenTicket[];next:FoodKitchenCursor|null}>(tenant,kitchenPath(station,lane)+
       '?'+new URLSearchParams({state,...after}),'GET',undefined,signal),

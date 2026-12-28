@@ -85,6 +85,41 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     const original=await call('PUT',expo+'/'+drawer+'/'+order+'/'+saved.id,{basis:saved.basis,observed:true});expect(original).toEqual({status:200,wire:saved});
     const paidOriginal=await call('GET',root+'/drawers/'+drawer+'/receipts/'+paid.wire.receiptId,undefined,f.session);
     expect(paidOriginal.wire.totalCents).toBe(891);expect(paidOriginal.wire.tenders).toHaveLength(1);
+    // Busy expo: independently check two complete paid tickets, and never
+    // persist a partial assembly batch when one lane basis becomes stale.
+    const second=randomUUID(),third=randomUUID();
+    for(const next of [second,third]){
+      const path=root+'/drawers/'+drawer+'/orders/'+next;
+      expect((await call('PUT',path,{expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:[
+        {itemId:'tea',variantId:'regular',quantity:1,modifierIds:[]}]},f.session)).status).toBe(201);
+      expect((await call('POST',path+'/cash',{operationId:randomUUID(),expectedVersion:1,receivedCents:300},f.session)).status).toBe(200);
+      expect((await call('PUT',station+'/kitchen/cold/tickets/'+drawer+'/'+next+'/action',{action:'ready',revision:0,commandId:randomUUID()},f.session)).status).toBe(200);
+    }
+    const snapshot=await call('GET',expo);
+    const entries=[second,third].map(orderId=>({drawerId:drawer,orderId,commandId:randomUUID(),
+      basis:snapshot.wire.orders.find((o:{orderId:string})=>o.orderId===orderId).basis,observed:true})).sort((a,b)=>a.orderId.localeCompare(b.orderId));
+    const batchPath=expo+'/batches/'+randomUUID();
+    expect((await call('PUT',batchPath,{entries},f.session)).status).toBe(403);
+    expect((await call('PUT',batchPath,{entries:[entries[0],{...entries[1],basis:'0'.repeat(64)}]})).status).toBe(409);
+    const afterRejected=await call('GET',expo);
+    expect(afterRejected.wire.orders.filter((o:{orderId:string;status:string})=>[second,third].includes(o.orderId)).map((o:{status:string})=>o.status)).toEqual(['ready-to-assemble','ready-to-assemble']);
+    await board.getByRole('button',{name:'Refresh expo orders'}).click();
+    for(const id of [second,third]){
+      const ticket=board.getByRole('article',{name:'Expo ticket '+id.slice(-6).toUpperCase()});
+      await ticket.getByLabel(/Physically checked every displayed item/).check();
+    }
+    let lostUrl='',lostWire:unknown;
+    await manager.route('**/expo/batches/*',async route=>{
+      const response=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});
+      expect(response.status()).toBe(201);lostUrl=response.url();lostWire=await response.json();await route.abort();
+    },{times:1});
+    await board.getByRole('button',{name:'Record checked assembly batch'}).click();
+    await expect(board.getByRole('button',{name:'Retry original assembly batch (2)'})).toBeVisible();
+    const recovered=manager.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/expo/batches/'));
+    await board.getByRole('button',{name:'Retry original assembly batch (2)'}).click();
+    const recoveredResponse=await recovered;expect(recoveredResponse.status()).toBe(200);expect(await recoveredResponse.json()).toEqual(lostWire);
+    expect(lostUrl).toContain('/expo/batches/');
+    await expect(board.getByText('Original assembly batch recorded: 2 tickets.',{exact:false})).toBeVisible();
     expect(await manager.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{for(const c of contexts)await c.close().catch(()=>undefined);if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });
