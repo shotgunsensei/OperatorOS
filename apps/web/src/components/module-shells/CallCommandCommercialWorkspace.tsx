@@ -1180,10 +1180,11 @@ function FollowUpWorkspace({ product, canWrite, busy, hrefFor,onAdvance }: { pro
       <Heading icon={group.type === 'tickets' ? <FileText/> : group.type === 'leads' ? <Users/> : <CheckCircle2/>} title={group.title} subtitle="Saved follow-up work created from this organization's calls and workflows."/>
       {group.items.length ? <div style={{ display: 'grid', gap: 8 }}>{group.items.slice(0, 20).map(item => {
         const terminal = ['completed', 'won', 'lost', 'canceled'].includes(String(item.status));
+        const investigation=group.type==='tasks'&&item.title==='Review unsuccessful inbound call'&&!!item.callId&&!!item.actionRunId;
         return <article key={item.id} style={{ padding: 10, border: '1px solid rgba(94,234,212,.14)', borderRadius: 9 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', justifyContent: 'space-between' }}><strong>{item.title ?? item.name ?? item.company ?? 'Call follow-up'}</strong><Badge tone={terminal ? 'good' : 'neutral'}>{item.status}</Badge></div>
-          {group.type==='tasks'&&item.title==='Review unsuccessful inbound call'&&<><p style={{color:semantic.textMuted}}>{item.description}</p>{item.callId&&<a href={hrefFor('/calls/'+encodeURIComponent(String(item.callId)))}>Open original recorded call</a>}</>}
-          {!terminal && <button style={{ ...quiet, marginTop: 8, ...disabledStyle(canWrite && !busy) }} disabled={!canWrite || !!busy} onClick={() => onAdvance(group.type, item)}>Advance</button>}
+          {investigation&&<><p style={{color:semantic.textMuted}}>{item.description}</p>{item.callId&&<a href={hrefFor('/calls/'+encodeURIComponent(String(item.callId)))}>Open original recorded call</a>}</>}
+          {!terminal && !investigation && <button style={{ ...quiet, marginTop: 8, ...disabledStyle(canWrite && !busy) }} disabled={!canWrite || !!busy} onClick={() => onAdvance(group.type, item)}>Advance</button>}
         </article>;
       })}</div> : <span style={{ color: semantic.textMuted }}>No {group.title.toLowerCase()} have been generated.</span>}
     </section>)}

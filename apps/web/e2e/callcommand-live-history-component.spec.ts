@@ -204,14 +204,19 @@ test('390px real inbound failure creates one internal investigation and recovers
   createRoot(document.getElementById('root')).render(<Failure callId={${JSON.stringify(callId)}} disabled={false} hrefFor={p=>p}/>);
  `},bundle:true,write:false,outfile:'callcommand-failure-followup.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
   define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
- const writes:unknown[]=[];let recorded=false;
+ const writes:unknown[]=[];let recorded=false,taskStatus='open',observedOutcome:null|string=null,taskVersion=sourceVersion;
  await page.route('**/*',async r=>{
   const url=new URL(r.request().url());if(url.origin!==origin)return r.abort();
   if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
-  expect(url.pathname).toBe(path);expect(r.request().headers()['x-tenant-id']).toBe(tenant);
-  if(r.request().method()==='POST'){writes.push(r.request().postDataJSON());recorded=true;return r.abort();}
+  expect([path,path+'/progress']).toContain(url.pathname);expect(r.request().headers()['x-tenant-id']).toBe(tenant);
+  if(r.request().method()==='POST'){
+    const cmd=r.request().postDataJSON();writes.push(cmd);
+    if(url.pathname===path){recorded=true;return r.abort();}
+    if(cmd.action==='start'){taskStatus='in_progress';taskVersion='2026-12-29T14:01:00.000Z';}
+    else{taskStatus='completed';taskVersion='2026-12-29T14:02:00.000Z';observedOutcome=cmd.outcome;return r.abort();}
+  }
   return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{callId,sourceVersion,failureKind:'ai-failure',
-    task:recorded?{id:taskId,status:'open',assignedToMe:true,title:'Review unsuccessful inbound call',updatedAt:sourceVersion}:null}});
+    task:recorded?{id:taskId,status:taskStatus,assignedToMe:true,title:'Review unsuccessful inbound call',updatedAt:taskVersion,outcome:observedOutcome}:null}});
  });
  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
  await page.getByText('Record internal troubleshooting follow-up',{exact:true}).click();
@@ -226,5 +231,18 @@ test('390px real inbound failure creates one internal investigation and recovers
  await expect(panel).toContainText('Task status: open - Assigned to you');
  await expect(panel.getByRole('link',{name:'Open CallCommand follow-up tasks'})).toHaveAttribute('href','/actions');
  await expect(panel.getByRole('button',{name:'Create internal investigation task'})).toHaveCount(0);
- expect(writes).toEqual([{sourceVersion,failureKind:'ai-failure',confirmed:true}]);
+ await panel.getByRole('button',{name:'Start internal investigation'}).click();
+ await expect(panel).toContainText('Task status: in progress');
+ const review=panel.getByRole('region',{name:'Record investigation outcome'});
+ await review.getByLabel('Observed review outcome').selectOption('provider-review-needed');
+ await expect(review.getByRole('button',{name:'Record investigation outcome'})).toBeDisabled();
+ await review.getByRole('checkbox').check();
+ await review.getByRole('button',{name:'Record investigation outcome'}).click();
+ await expect(panel.getByRole('status')).toContainText('result is unconfirmed');
+ await panel.getByRole('button',{name:'Check recorded failure and original task'}).click();
+ await expect(panel).toContainText('Recorded review outcome: Provider review still needed');
+ await expect(panel.getByRole('button',{name:'Start internal investigation'})).toHaveCount(0);
+ expect(writes).toEqual([{sourceVersion,failureKind:'ai-failure',confirmed:true},
+   {action:'start',taskId,expectedUpdatedAt:sourceVersion,confirmed:true},
+   {action:'complete',taskId,expectedUpdatedAt:'2026-12-29T14:01:00.000Z',confirmed:true,outcome:'provider-review-needed'}]);
 });

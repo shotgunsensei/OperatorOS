@@ -1083,6 +1083,15 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         const value = body(request);
         const status = cleanText(value.status,'status',24,true); const allowed = entity === 'leads' ? ['new','contacted','qualified','won','lost','archived'] : ['open','in_progress','completed','canceled'];
         if (status && !allowed.includes(status)) throw new CallCommandPhase35Error('status is invalid');
+        // Investigations have an exact assigned-operator progression path. Generic
+        // task advancement must not silently dispose of an unsuccessful call.
+        if(entity==='tasks'){
+          const investigation=await db.execute(sql`SELECT task.id FROM callcommand_tasks task JOIN callcommand_action_runs run
+            ON run.tenant_id=task.tenant_id AND run.call_id=task.call_id AND run.id=task.action_run_id
+            WHERE task.tenant_id=${tenant(request)} AND task.id=${id(request)} AND run.idempotency_key=task.call_id||':manual-native-failure-followup:v1'
+            AND run.provider='operatoros' AND run.action_type='task' LIMIT 1`);
+          if(investigation.rows[0])throw new CallCommandPhase35Error('Use the original call investigation to record its exact work status.','CALLCOMMAND_INVESTIGATION_REVIEW_REQUIRED',409);
+        }
         const assignmentProvided = Object.prototype.hasOwnProperty.call(value, 'assignedUserId');
         const assigned = !assignmentProvided || value.assignedUserId === null || value.assignedUserId === ''
           ? null
