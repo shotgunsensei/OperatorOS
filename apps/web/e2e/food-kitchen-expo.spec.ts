@@ -120,6 +120,38 @@ test('manager expo assembles exact paid hot/cold and counter items only after bo
     const recoveredResponse=await recovered;expect(recoveredResponse.status()).toBe(200);expect(await recoveredResponse.json()).toEqual(lostWire);
     expect(lostUrl).toContain('/expo/batches/');
     await expect(board.getByText('Original assembly batch recorded: 2 tickets.',{exact:false})).toBeVisible();
+    // Crew physically completes two tickets in the same native lane before
+    // the next expo: stale second revision rejects the entire ready batch.
+    const nextA=randomUUID(),nextB=randomUUID();
+    for(const next of [nextA,nextB]){
+      const path=root+'/drawers/'+drawer+'/orders/'+next;
+      expect((await call('PUT',path,{expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:[
+        {itemId:'tea',variantId:'regular',quantity:1,modifierIds:[]}]},f.session)).status).toBe(201);
+      expect((await call('POST',path+'/cash',{operationId:randomUUID(),expectedVersion:1,receivedCents:300},f.session)).status).toBe(200);
+    }
+    const kitchenBatch=station+'/kitchen/cold/ready-batches/'+randomUUID();
+    const batchInput={expectedActorId:f.cashierId,entries:[{drawerId:drawer,orderId:nextA,revision:0,commandId:randomUUID(),physicallyChecked:true},
+      {drawerId:drawer,orderId:nextB,revision:1,commandId:randomUUID(),physicallyChecked:true}]};
+    expect((await call('PUT',kitchenBatch,batchInput,f.session)).status).toBe(409);
+    const untouched=await call('GET',station+'/kitchen/cold?state=active',undefined,f.session);
+    expect(untouched.wire.tickets.filter((t:{orderId:string})=>[nextA,nextB].includes(t.orderId)).map((t:{revision:number})=>t.revision)).toEqual([0,0]);
+    expect((await call('PUT',kitchenBatch,batchInput,f.foreignSession,f.foreignTenant)).status).toBe(404);
+    await cold.getByRole('button',{name:'Active tickets'}).click();
+    await cold.getByText('Batch ready prep tickets',{exact:true}).click();const crew=cold.getByRole('region',{name:'Batch ready prep tickets'});
+    for(const id of [nextA,nextB])await crew.getByLabel('Physically checked ticket '+id.slice(-6).toUpperCase()+' including its modifiers and recorded allergy notes').check();
+    let lostCrew:unknown;
+    await prep.route('**/ready-batches/*',async route=>{
+      const response=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});
+      expect(response.status()).toBe(201);lostCrew=await response.json();await route.abort();
+    },{times:1});
+    await crew.getByRole('button',{name:'Mark checked prep tickets ready'}).click();
+    await expect(crew.getByRole('button',{name:'Retry original ready batch'})).toBeVisible();
+    const crewReplay=prep.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/ready-batches/'));
+    await crew.getByRole('button',{name:'Retry original ready batch'}).click();const crewResponse=await crewReplay;
+    expect(crewResponse.status()).toBe(200);expect(await crewResponse.json()).toEqual(lostCrew);
+    await expect(crew).toContainText('Original ready batch verified: 2 native prep tickets.');
+    await board.getByRole('button',{name:'Refresh expo orders'}).click();
+    for(const id of [nextA,nextB])await expect(board.getByRole('article',{name:'Expo ticket '+id.slice(-6).toUpperCase()})).toContainText('All routed lanes ready');
     expect(await manager.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{for(const c of contexts)await c.close().catch(()=>undefined);if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });
