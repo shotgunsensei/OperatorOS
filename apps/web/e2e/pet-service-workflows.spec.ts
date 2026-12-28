@@ -4203,7 +4203,7 @@ test('mobile workday opens exact native completion and training panels without d
   await expect(workday).toContainText('Own active visit');await expect(workday).toContainText('Own training appointment');await expect(workday).not.toContainText('Other worker appointment');
   await page.route('**/booked-handoff?*',r=>r.fulfill({json:{visitId:ownBooked.id,version:1,state:'not_acknowledged',canAcknowledge:true,acknowledgedAt:null},headers:{'Cache-Control':'private, no-store'}}));
   await page.route('**/training-followup?*',r=>r.fulfill({json:{tenantId:'tenant-sample',state:'none'},headers:{'Cache-Control':'private, no-store'}}));
-  await workday.getByRole('button',{name:'Check current handoffs and training plans'}).click();
+  await workday.getByRole('button',{name:'Check current access blockers, handoffs and training plans'}).click();
   await expect(workday).toContainText('Handoff: not acknowledged');await expect(workday).toContainText('Training plan: none recorded');
   const mutations:string[]=[];page.on('request',r=>{if(r.url().includes('/industry-operations')&&r.method()!=='GET')mutations.push(r.method());});
   await workday.getByRole('button',{name:'Open completion workflow: Own active visit'}).click();
@@ -4215,5 +4215,35 @@ test('mobile workday opens exact native completion and training panels without d
   const training=agenda.getByRole('article',{name:'Own training appointment'}).locator('details[aria-label="Training follow-up plan"]');
   await expect(training).toHaveAttribute('open','');await expect(training.locator('summary')).toBeFocused();
   await expect(page.getByText('My assigned classes',{exact:true})).toBeVisible();expect(mutations).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('mobile manager handles actual access blocker from workday, then opens exact native scheduling form without changing appointment',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+  const date='2027-12-10',id='00000000-0000-4000-8000-000000000001',issueId='00000000-0000-4000-8000-000000000002',reviewId='00000000-0000-4000-8000-000000000003';
+  const appointment=row(id,'service_booking','Blocked morning visit','booked',{petId:'pet-a',date,startTime:'14:00',duration:30,staff:'Morgan',workerQualificationId:'qual-a',serviceType:'walking',location:'Studio'});
+  const records=[row('qual-a','worker_qualification','Morgan','qualified',{workerId:'worker-a',effectiveFrom:'2027-01-01',validThrough:'2027-12-31'}),row('house-a','household','Household','active',{}),row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),appointment];
+  await openFixture(page,'pet',records,{userId:'manager',manager:true});
+  let review:null|{id:string;decision:string;recordedAt:string}=null,writes=0;
+  await page.route('**/arrival-exception**',async r=>{
+    if(r.request().method()==='POST'){const x=r.request().postDataJSON();expect(x).toEqual({visitId:id,visitVersion:1,action:'review',issueId,decision:'review_scheduling',confirmed:true});writes++;review={id:reviewId,decision:'review_scheduling',recordedAt:'2027-12-10T12:00:00Z'};}
+    else {const q=new URL(r.request().url()).searchParams;expect(q.get('visitId')).toBe(id);expect(q.get('visitVersion')).toBe('1');}
+    return r.fulfill({json:{tenantId:'tenant-sample',visitId:id,visitVersion:1,issue:{id:issueId,reason:'unable_to_access',recordedAt:'2027-12-10T11:59:00Z'},review,resolution:null,canReport:false,canReview:!review,canResolve:false},headers:{'Cache-Control':'private, no-store'}});
+  });
+  const workday=page.getByRole('region',{name:'Service workday plan'}),agenda=page.getByRole('region',{name:'Visit agenda'}),scan=workday.getByRole('button',{name:'Check current access blockers, handoffs and training plans'});
+  await scan.click();const blockers=workday.getByRole('region',{name:'Current pre-service exceptions'});
+  await expect(blockers).toContainText('Independent manager direction needed');
+  await blockers.getByRole('button',{name:'Open exact pre-service exception: Blocked morning visit'}).click();
+  const article=agenda.getByRole('article',{name:appointment.title}),panel=article.locator('details[aria-label="Pre-service access or assignment exception"]');
+  await expect(panel).toHaveAttribute('open','');await expect(panel.locator('summary')).toBeFocused();
+  await panel.getByRole('button',{name:'Check pre-service exception'}).click();
+  await panel.getByLabel('Manager exception direction').selectOption('review_scheduling');
+  await panel.getByLabel(/I independently reviewed/).check();await panel.getByRole('button',{name:'Record manager exception direction'}).click();
+  await expect(panel.getByRole('status')).toContainText('Exact pre-service exception action recorded');
+  await expect(blockers).toHaveCount(0);await scan.click();await expect(blockers).toContainText('Manager scheduling review needed');
+  await blockers.getByRole('button',{name:'Review appointment reschedule: Blocked morning visit'}).click();
+  const form=article.getByRole('form',{name:'Reschedule visit'});await expect(form.getByLabel('New visit date')).toBeFocused();await expect(form.getByLabel('New visit date')).toHaveValue(date);
+  expect(records.find(x=>x.id===id)).toEqual(appointment);expect(writes).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

@@ -6,7 +6,7 @@ import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import {PetMyClassAssignments} from './PetMyClassAssignments';
 import type {IndustryRecord} from './useIndustryRecords';
 type Row=IndustryRecord;
-export type WorkdayAction='visit'|'complete'|'training'|'training-outcome'|'care';
+export type WorkdayAction='visit'|'complete'|'training'|'training-outcome'|'care'|'arrival'|'arrival-scheduling';
 export function petWorkdayVisits(records:Row[],tenantId:string,date:string,userId:string,manager:boolean){
  const qualifications=new Map(records.filter(q=>q.tenantId===tenantId&&q.kind==='worker_qualification').map(q=>[q.id,q]));
  return records.filter(r=>r.tenantId===tenantId&&r.kind==='service_booking'&&r.data.date===date&&['booked','arrived','completed'].includes(r.status)).filter(r=>{
@@ -16,13 +16,14 @@ export function petWorkdayVisits(records:Row[],tenantId:string,date:string,userI
 const panel={...cardStyle,display:'grid',gap:10,padding:12,minWidth:0,overflowWrap:'anywhere'} as const;
 const actionButton={...buttonStyles.secondary,minHeight:44,maxWidth:'100%',whiteSpace:'normal'} as const;
 const flags=(r:Row)=>r.status==='completed'&&!!r.data.careRecordedAt&&(r.data.careWater==='needs_followup'||r.data.careCondition==='needs_followup');
-type Readiness={handoff?:'read'|'pending'|'unknown';training?:'acknowledged'|'pending'|'returned'|'none'|'unknown'};
+type ArrivalStatus='clear'|'manager_review'|'worker_confirmation'|'scheduling_review'|'resolved'|'unknown';
+type Readiness={arrival?:ArrivalStatus;handoff?:'read'|'pending'|'unknown';training?:'acknowledged'|'pending'|'returned'|'none'|'unknown'};
 const base='/api/modules/pet-service-manager/industry-operations';
-export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,onOpen}:{tenantId:string;date:string;records:Row[];manager:boolean;ready:boolean;blocked:boolean;onOpen:(row:Row,action:WorkdayAction)=>void}){
+export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,exceptionRevision,onOpen}:{tenantId:string;date:string;records:Row[];manager:boolean;ready:boolean;blocked:boolean;exceptionRevision:number;onOpen:(row:Row,action:WorkdayAction)=>void}){
  const {user,captureIdentity}=useAuth(),[checked,setChecked]=useState<Record<string,Readiness>|null>(null),[busy,setBusy]=useState(false);
  const visits=petWorkdayVisits(records,tenantId,date,user?.id??'',manager),booked=visits.filter(v=>v.status==='booked'),arrived=visits.filter(v=>v.status==='arrived'),completed=visits.filter(v=>v.status==='completed'),followups=completed.filter(v=>flags(v)||v.data.serviceType==='training');
- const reviewable=booked.filter(v=>typeof v.data.workerQualificationId==='string'&&(typeof v.data.instruction==='string'&&v.data.instruction.trim()||v.data.serviceType==='training'));
- const scope=JSON.stringify([tenantId,user?.id,date,manager,ready,visits.map(v=>[v.id,v.version,v.status])]),latest=useRef(scope);latest.current=scope;
+ const reviewable=booked.filter(v=>typeof v.data.workerQualificationId==='string');
+ const scope=JSON.stringify([tenantId,user?.id,date,manager,ready,exceptionRevision,visits.map(v=>[v.id,v.version,v.status]),records.filter(q=>q.tenantId===tenantId&&q.kind==='worker_qualification'&&reviewable.some(v=>v.data.workerQualificationId===q.id)).map(q=>[q.id,q.version,q.status])]),latest=useRef(scope);latest.current=scope;
  const pending=useRef<AbortController|null>(null);
  useEffect(()=>{const clear=()=>{pending.current?.abort();pending.current=null;setChecked(null);setBusy(false);};clear();const hide=()=>{if(document.visibilityState!=='visible')clear();};window.addEventListener('offline',clear);window.addEventListener('storage',clear);document.addEventListener('visibilitychange',hide);return()=>{pending.current?.abort();window.removeEventListener('offline',clear);window.removeEventListener('storage',clear);document.removeEventListener('visibilitychange',hide);};},[scope]);
  async function check(){
@@ -32,6 +33,13 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
   async function read(path:string){if(!live())throw Error();const r=await fetch(base+path,{credentials:'same-origin',redirect:'error',cache:'no-store',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId}});if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!live())throw Error();return r.json();}
   try{const results:Record<string,Readiness>={};for(const v of reviewable.slice(0,12)){
     if(!live())return;const status:Readiness={};
+    try{const a=await read('/arrival-exception?'+new URLSearchParams({visitId:v.id,visitVersion:String(v.version)}));
+     status.arrival=a.tenantId!==tenantId||a.visitId!==v.id||a.visitVersion!==v.version?'unknown':
+      a.issue===null&&a.review===null&&a.resolution===null?'clear':
+      !a.issue||typeof a.issue.id!=='string'?'unknown':a.review===null&&a.resolution===null?'manager_review':
+      typeof a.review?.id==='string'&&a.review.decision==='review_scheduling'&&a.resolution===null?'scheduling_review':
+      typeof a.review?.id==='string'&&a.review.decision==='retry_when_ready'?(a.resolution===null?'worker_confirmation':a.resolution?.id?'resolved':'unknown'):'unknown';
+    }catch{status.arrival='unknown';}
     if(typeof v.data.instruction==='string'&&v.data.instruction.trim())try{const h=await read('/booked-handoff?'+new URLSearchParams({visitId:v.id,expectedVersion:String(v.version)}));status.handoff=h.visitId===v.id&&h.version===v.version?h.state==='acknowledged'&&typeof h.acknowledgedAt==='string'?'read':h.state==='not_acknowledged'?'pending':'unknown':'unknown';}catch{status.handoff='unknown';}
     if(v.data.serviceType==='training')try{const t=await read('/training-followup?'+new URLSearchParams({visitId:v.id,visitVersion:String(v.version)}));status.training=t.tenantId!==tenantId?'unknown':t.state==='none'?'none':t.content?.visitId!==v.id||t.content?.visitVersion!==v.version?'unknown':t.returned?'returned':typeof t.acknowledgedAt==='string'?'acknowledged':'pending';}catch{status.training='unknown';}
     results[v.id]=status;
@@ -44,15 +52,25 @@ export function PetWorkdayOverview({tenantId,date,records,manager,ready,blocked,
   <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(100px,1fr))',gap:8}}>
    {[['Scheduled',booked.length],['Checked in',arrived.length],['Completed',completed.length]].map(([label,count])=><div key={label} style={{...panel,padding:8}}><strong style={{fontSize:22}}>{count}</strong><span>{label}</span></div>)}
   </div>
-  <p style={{color:semantic.textMuted,margin:0}}>Open the exact native appointment or class action. An observed care flag does not prove an open handoff; a planned visit is not checked in automatically.</p>
+  <p style={{color:semantic.textMuted,margin:0}}>Check access blockers, handoffs and training together, then open the exact native appointment or class action. An observed care flag does not prove an open handoff; a planned visit is not checked in automatically.</p>
   {blocked&&<p>Finish or cancel the open visit form before opening another workday action.</p>}
   {arrived.length>0&&<section style={panel}><strong>1. Finish checked-in visits</strong>{arrived.slice(0,12).map(r=><div key={r.id}>{open(r,'complete','Open completion workflow')}</div>)}</section>}
   {booked.length>0&&<section style={panel}><strong>2. Prepare scheduled work</strong>
-    {reviewable.length>0&&<button type="button" style={actionButton} disabled={!ready||blocked||busy} onClick={()=>void check()}>Check current handoffs and training plans</button>}
-    {reviewable.length>12&&<p>Only the first twelve reviewable visits are checked here. Open remaining visits individually.</p>}
+    {reviewable.length>0&&<button type="button" style={actionButton} disabled={!ready||blocked||busy} onClick={()=>void check()}>Check current access blockers, handoffs and training plans</button>}
+    {reviewable.length>12&&<p>Only the first twelve qualified appointments are checked here for access exceptions, handoffs and training. Open remaining visits individually.</p>}
+    {checked&&<section aria-label="Current pre-service exceptions" style={panel}>
+      <strong>Pre-service blockers to address</strong>
+      <p style={{margin:0}}>{Object.values(checked).filter(v=>v.arrival==='manager_review'||v.arrival==='worker_confirmation'||v.arrival==='scheduling_review').length} checked appointments need action; {Object.values(checked).filter(v=>v.arrival==='unknown').length} could not be verified. This is a bounded live review, not a check-in authorization.</p>
+      {booked.filter(r=>['manager_review','worker_confirmation','scheduling_review'].includes(checked[r.id]?.arrival??'')).map(r=><div key={r.id} style={{display:'grid',gap:5}}><strong>{String(r.data.startTime)} — {r.title}</strong>
+        <span>{checked[r.id].arrival==='manager_review'?'Independent manager direction needed':checked[r.id].arrival==='worker_confirmation'?'Assigned worker access confirmation needed':'Manager scheduling review needed'}</span>
+        {open(r,'arrival','Open exact pre-service exception')}
+        {manager&&checked[r.id].arrival==='scheduling_review'&&open(r,'arrival-scheduling','Review appointment reschedule')}</div>)}
+    </section>}
     {booked.slice(0,24).map(r=><div key={r.id} style={{display:'grid',gap:5,minWidth:0}}><strong>{String(r.data.startTime)} · {r.title}</strong>
       {checked?.[r.id]?.handoff&&<span>Handoff: {checked[r.id].handoff==='read'?'acknowledged':checked[r.id].handoff==='pending'?'not acknowledged':'not verified'}</span>}
       {checked?.[r.id]?.training&&<span>Training plan: {({acknowledged:'acknowledged',pending:'awaiting acknowledgement',returned:'returned for manager review',none:'none recorded',unknown:'not verified'} as const)[checked[r.id].training!]}</span>}
+      {checked?.[r.id]?.arrival&&<span>Access exception: {({clear:'none recorded',manager_review:'manager review pending',worker_confirmation:'worker confirmation pending',scheduling_review:'scheduling review pending',resolved:'worker confirmed access',unknown:'not verified'} as const)[checked[r.id].arrival!]}</span>}
+      {typeof r.data.workerQualificationId==='string'&&open(r,'arrival','Open pre-service access action')}
       {open(r,'visit','Open booked appointment')}{r.data.serviceType==='training'&&typeof r.data.workerQualificationId==='string'&&open(r,'training','Open training follow-up')}</div>)}
   </section>}
   <PetMyClassAssignments key={tenantId+':'+date} tenantId={tenantId} defaultDay={date} ready={ready&&!blocked}/>
