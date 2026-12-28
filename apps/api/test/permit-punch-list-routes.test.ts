@@ -259,6 +259,30 @@ test('signed field punch list preserves before and after references with indepen
     assert.equal(expectStatus(await call(owner,'GET',punch+'/batch-receipts'),200).receipts.length,2);
     expectStatus(await call(owner,'POST',batchApply,{...completeRequest,batch:{...complete,note:'Different review note'}}),409);
 
+    const one=expectStatus(await evidence(owner,inspectionId,'SYN-WALK-ONE'),201);
+    const two=expectStatus(await evidence(owner,inspectionId,'SYN-WALK-TWO'),201);
+    const walk={location:'East stairwell',items:[{title:'Replace cover',trade:'Electrical',assigneeId:staff.id,beforeEvidenceId:one.id,instructions:'Secure cover.'},{title:'Repair joint',trade:'Trim',assigneeId:unassigned.id,beforeEvidenceId:two.id,instructions:'Repair joint.'}]};
+    const walkPath=punch+'/walkthrough-review',applyPath=punch+'/walkthrough-apply';
+    expectStatus(await call(staff,'POST',walkPath,walk),403);
+    expectStatus(await call(owner,'POST',walkPath,{...walk,items:[walk.items[0],{...walk.items[1],beforeEvidenceId:adjacent.id}]}),404);
+    expectStatus(await call(owner,'POST',walkPath,{...walk,items:[walk.items[0],{...walk.items[1],beforeEvidenceId:one.id}]}),409);
+    const walkReview=expectStatus(await call(owner,'POST',walkPath,walk),200).review;
+    const walkReq={input:walk,requestId:randomUUID(),expectedSha256:walkReview.sha256};
+    const countBefore=expectStatus(await call(owner,'GET',punch),200).records.length;
+    expectStatus(await call(owner,'POST',applyPath,{...walkReq,expectedSha256:'0'.repeat(64)}),409);
+    assert.equal(expectStatus(await call(owner,'GET',punch),200).records.length,countBefore);
+    const walkResponses=await Promise.all([call(owner,'POST',applyPath,walkReq),call(owner,'POST',applyPath,walkReq)]);
+    assert.deepEqual(walkResponses.map(r=>r.statusCode).sort(),[200,201]);
+    const walkReceipt=walkResponses[0].json().receipt;
+    assert.deepEqual(walkResponses[1].json().receipt,walkReceipt);
+    assert.equal(walkReceipt.assigned.length,2);
+    assert.equal(expectStatus(await call(owner,'GET',punch),200).records.length,countBefore+2);
+    assert.ok(expectStatus(await call(staff,'GET',punch),200).records.some((r:{id:string;canSubmit:boolean})=>r.id===walkReceipt.assigned[0].id&&r.canSubmit));
+    assert.ok(!expectStatus(await call(staff,'GET',punch),200).records.some((r:{id:string})=>r.id===walkReceipt.assigned[1].id));
+    assert.deepEqual(expectStatus(await call(owner,'GET',punch+'/walkthrough-receipts/'+walkReq.requestId),200).receipt,walkReceipt);
+    expectStatus(await call(staff,'GET',punch+'/walkthrough-receipts/'+walkReq.requestId),403);
+    expectStatus(await call(owner,'POST',walkPath,walk),409);
+
   }finally{
     await app.close();
     for(const membership of memberships){
