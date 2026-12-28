@@ -1,4 +1,5 @@
 import {registerPetWorkerPeriod} from './pet-worker-period-routes.js';
+import {registerPetFreezeReplacement} from './pet-package-freeze-replacement-routes.js';
 import {registerPetSeriesExtension} from './pet-series-extension-routes.js';
 import {recordPayoutApprovalRequest,recordPayoutApprovalDecision} from '../lib/industry/consignment-payout.js';
 import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payout-approval.js';
@@ -397,6 +398,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
       registerPetTrainingFollowup(app,path+'/training-followup',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetFreezeReplacement(app,path+'/freeze-replacement',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.package_freeze;
+            if(current&&!contract.transitions[current.status]?.includes(next.status))throw badState('The exact freeze stage changed.');
+            await enforce(tx,tenantId,slug,'package_freeze',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
       registerPetWorkerPeriod(app,path+'/worker-period',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetNativeImport(app,path+'/native-import',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
