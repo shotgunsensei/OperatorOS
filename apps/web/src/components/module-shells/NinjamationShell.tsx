@@ -878,7 +878,7 @@ export default function NinjamationShell({
                     </button>
                   </div>
                 </section>
-                {Number(workspace?.catalog?.reviewedCount??0)>0&&<ScriptOpsReviewedCatalog canAdopt={canManage&&canWrite} onAdopted={chooseReadyAutomationPacks}/>}
+                {Number(workspace?.catalog?.reviewedCount??0)>0&&<ScriptOpsReviewedCatalog canAdopt={canManage&&canWrite} onAdopted={chooseReadyAutomationPacks} onOpen={id=>void openNewDraft(id).catch(caught=>setError(errorMessage(caught,'Could not open the reviewed script')))}/>}
                 <form
                   onSubmit={search}
                   style={{
