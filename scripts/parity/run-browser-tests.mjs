@@ -315,6 +315,7 @@ try {
       'e2e/food-receipt-history.spec.ts',
       'e2e/food-drawer-opening-component.spec.ts',
       'e2e/food-discount-exact-receipt.spec.ts',
+      'e2e/food-discount-request.spec.ts',
       'e2e/food-menu-confirmation.spec.ts',
       'e2e/food-kitchen-reconnect.spec.ts',
       'e2e/food-stop-register-ledger-component.spec.ts',
