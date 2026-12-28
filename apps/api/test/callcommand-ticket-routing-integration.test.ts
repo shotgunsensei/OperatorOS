@@ -88,6 +88,21 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.doesNotMatch(JSON.stringify(taskResult),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
   const storedTask=(await db.execute(sql`SELECT assigned_user_id,status,call_id FROM callcommand_tasks WHERE tenant_id=${tenant} AND id=${taskResult.task.id}`)).rows[0];
   assert.deepEqual(storedTask,{assigned_user_id:staff.id,status:'open',call_id:unchangedWebhookCall});
+  await call('PATCH','/tasks/'+taskResult.task.id,409,{status:'completed'},staff);
+  const start={action:'start',taskId:taskResult.task.id,expectedUpdatedAt:taskResult.task.updatedAt,confirmed:true};
+  await call('POST',failure+'/progress',404,start,owner);
+  await call('POST',failure+'/progress',409,{...start,expectedUpdatedAt:'2000-01-01T00:00:00.000Z'},staff);
+  const started=await call('POST',failure+'/progress',200,start,staff);
+  assert.equal(started.task.status,'in_progress');assert.equal(started.task.outcome,null);
+  await call('POST',failure+'/progress',409,start,staff);
+  const complete={action:'complete',taskId:taskResult.task.id,expectedUpdatedAt:started.task.updatedAt,outcome:'provider-review-needed',confirmed:true};
+  await call('POST',failure+'/progress',400,{...complete,outcome:'fixed'},staff);
+  const reviewedTask=await call('POST',failure+'/progress',200,complete,staff);
+  assert.equal(reviewedTask.task.status,'completed');assert.equal(reviewedTask.task.outcome,'provider-review-needed');
+  assert.deepEqual(await call('GET',failure,200,undefined,staff),reviewedTask);
+  await call('POST',failure+'/progress',409,complete,staff);
+  await call('PATCH','/tasks/'+taskResult.task.id,409,{status:'open'},owner);
+
   assert.equal(await count(),before+1);
 
 

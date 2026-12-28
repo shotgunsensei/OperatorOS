@@ -8,6 +8,11 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 const slug='callcommand-ai',base='/v1/modules/'+slug+'/product/failure-followup';
 const id=z.string().uuid(),sourceVersion=z.string().max(40).refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s);
 const command=z.object({sourceVersion,failureKind:z.enum(['ai-failure','transfer-failure','carrier-failure']),confirmed:z.literal(true)}).strict();
+const outcome=z.enum(['configuration-reviewed','provider-review-needed','operator-review-needed']);
+const progress=z.discriminatedUnion('action',[
+ z.object({action:z.literal('start'),taskId:id,expectedUpdatedAt:sourceVersion,confirmed:z.literal(true)}).strict(),
+ z.object({action:z.literal('complete'),taskId:id,expectedUpdatedAt:sourceVersion,outcome,confirmed:z.literal(true)}).strict(),
+]);
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Actor={tenantId:string;userId:string};
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
@@ -29,12 +34,12 @@ async function recorded(tx:Tx,a:Actor,callId:string){
  return {callId,sourceVersion:iso(row.updated_at),failureKind};
 }
 async function priorTask(tx:Tx,a:Actor,callId:string){
- const r=await tx.execute(sql`SELECT task.id,task.status,task.title,task.assigned_user_id,task.updated_at FROM callcommand_action_runs run
+ const r=await tx.execute(sql`SELECT task.id,task.status,task.title,task.assigned_user_id,task.updated_at,run.safe_result->>'investigationOutcome' AS outcome FROM callcommand_action_runs run
    JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
    WHERE run.tenant_id=${a.tenantId} AND run.call_id=${callId} AND run.idempotency_key=${key(callId)}
    AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed' LIMIT 2`);
  if(r.rows.length>1)throw stale();const row=r.rows[0];return row?{id:String(row.id),status:String(row.status),assignedToMe:row.assigned_user_id===a.userId,
-  title:String(row.title),updatedAt:iso(row.updated_at)}:null;
+  title:String(row.title),updatedAt:iso(row.updated_at),outcome:outcome.safeParse(row.outcome).success?String(row.outcome):null}:null;
 }
 export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  const opts={preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:512};
@@ -58,6 +63,28 @@ export function registerCallCommandFailureFollowupRoutes(app:FastifyInstance){
  app.get(base+'/:id',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params);
   return await transaction(a,callId,async tx=>({...await recorded(tx,a,callId),task:await priorTask(tx,a,callId)}));
+ }catch(e){return fail(reply,e);}});
+ app.post(base+'/:id/progress',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
+  const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=progress.parse(req.body);
+  return await transaction(a,callId,async tx=>{
+   const current=await recorded(tx,a,callId);
+   const rows=await tx.execute(sql`SELECT task.id,task.status,task.assigned_user_id,task.updated_at,run.id AS run_id
+     FROM callcommand_action_runs run JOIN callcommand_tasks task ON task.tenant_id=run.tenant_id AND task.call_id=run.call_id AND task.action_run_id=run.id
+     WHERE run.tenant_id=${a.tenantId} AND run.call_id=${callId} AND run.idempotency_key=${key(callId)}
+     AND run.action_type='task' AND run.provider='operatoros' AND run.reservation_status='completed' AND run.status='completed'
+     AND task.id=${input.taskId} FOR UPDATE OF task,run`);
+   const row=rows.rows[0];if(rows.rows.length!==1||row.assigned_user_id!==a.userId)throw missing();
+   const expected=input.action==='start'?'open':'in_progress',next=input.action==='start'?'in_progress':'completed';
+   if(row.status!==expected||iso(row.updated_at)!==input.expectedUpdatedAt)throw stale();
+   const [updated]=(await tx.execute(sql`UPDATE callcommand_tasks SET status=${next},updated_at=NOW()
+     WHERE tenant_id=${a.tenantId} AND id=${input.taskId} AND status=${expected} AND assigned_user_id=${a.userId} RETURNING id`)).rows;
+   if(!updated)throw stale();
+   if(input.action==='complete')await tx.execute(sql`UPDATE callcommand_action_runs SET safe_result=safe_result||${JSON.stringify({investigationOutcome:input.outcome})}::jsonb,
+     updated_at=NOW() WHERE tenant_id=${a.tenantId} AND id=${String(row.run_id)}`);
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'callcommand.failure_followup.'+input.action,
+     entityType:'task',entityId:input.taskId,metadata:{moduleSlug:slug,...(input.action==='complete'?{outcome:input.outcome}:{})}});
+   return {...current,task:await priorTask(tx,a,callId)};
+  });
  }catch(e){return fail(reply,e);}});
  app.post(base+'/:id',opts,async(req,reply)=>{reply.header('Cache-Control','private, no-store');try{
   const a=actor(req),{id:callId}=z.object({id}).strict().parse(req.params),input=command.parse(req.body);
