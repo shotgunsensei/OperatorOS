@@ -19,8 +19,8 @@ async function request<T>(tenant:string,path:string,body:unknown):Promise<T>{
   if(!response.ok)throw Error(typeof payload.error==='string'?payload.error:'The exact staffing change could not be confirmed.');
   return payload as T;
 }
-export default function ChurchCoverageShortlist({service,slot,tenantId,roster,disabled,onAssigned,focusRequest}:{
-  service:IndustryRecord;slot:IndustryRecord;tenantId:string;roster:readonly IndustryRecord[];disabled:boolean;focusRequest?:string;onAssigned:(receiptId:string)=>void;
+export default function ChurchCoverageShortlist({service,slot,tenantId,roster,disabled,onAssigned,focusRequest,prefillCandidate}:{
+  service:IndustryRecord;slot:IndustryRecord;tenantId:string;roster:readonly IndustryRecord[];disabled:boolean;focusRequest?:string;prefillCandidate?:{id:string;version:number};onAssigned:(receiptId:string)=>void;
 }){
   const [ids,setIds]=useState<string[]>([]),[filter,setFilter]=useState(''),[reviewed,setResults]=useState<{snapshot:string;candidates:Result[]}|null>(null);
   const [chosen,setChosen]=useState<Extract<Result,{eligible:true}>|null>(null),[adult,setAdult]=useState(false);
@@ -29,14 +29,18 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
   const busy=useRef(false);
   const details=useRef<HTMLDetailsElement>(null),summary=useRef<HTMLElement>(null);
   const handledFocus=useRef<string>();
-  const filterInput=useRef<HTMLInputElement>(null);
+  const filterInput=useRef<HTMLInputElement>(null),reviewButton=useRef<HTMLButtonElement>(null);
   useEffect(()=>{
     if(focusRequest&&focusRequest!==handledFocus.current&&details.current&&summary.current&&!disabled){
       handledFocus.current=focusRequest;
       details.current.open=true;
-      summary.current.focus();
+      const candidate=prefillCandidate&&roster.find(person=>person.id===prefillCandidate.id&&person.version===prefillCandidate.version&&person.status==='active');
+      if(candidate){
+        setIds([candidate.id]);setFilter('');setChosen(null);setResults(null);setAdult(false);setSuggestion(null);setError('');
+        requestAnimationFrame(()=>reviewButton.current?.focus());
+      }else summary.current.focus();
     }
-  },[focusRequest,disabled]);
+  },[focusRequest,disabled,prefillCandidate,roster]);
   const basis={serviceId:service.id,serviceVersion:service.version,coverageId:slot.id,coverageVersion:slot.version};
   const selected=roster.filter(person=>ids.includes(person.id));
   const selectionSnapshot=JSON.stringify([tenantId,basis,selected.map(person=>[person.id,person.version,person.title,person.status])]);
@@ -73,6 +77,11 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
           :item.eligible===false&&typeof item.reason==='string'&&item.reason.length>0&&item.reason.length<=400);
       }))throw Error('The shortlist did not match the selected adult roster entries. Check this service again.');
     setResults({snapshot:selectionSnapshot,candidates:received});
+    // The operator already explicitly chose this adult on the exact role.
+    // When the signed check confirms only that candidate, skip a redundant
+    // selection click but retain the independent adult attestation and save.
+    if(prefillCandidate&&received.length===1&&received[0].eligible===true&&received[0].candidateId===prefillCandidate.id&&
+      received[0].candidateVersion===prefillCandidate.version)setChosen(received[0]);
   });
   const suggest=()=>void run(async()=>{
     setChosen(null);setResults(null);setAdult(false);setSuggestion(null);
@@ -119,7 +128,7 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
       {terms.length>0&&matches.length===0&&<p role="status">{selected.length?'No other volunteers match this search.':'No volunteers match this search.'}</p>}
       {matches.length>12&&<p>Showing 12 matching volunteers. Narrow the filter to find someone else.</p>}
     </fieldset>
-    <button type="button" disabled={working||disabled||!selected.length} onClick={review}>Check shortlist for this service</button>
+    <button ref={reviewButton} type="button" disabled={working||disabled||!selected.length} onClick={review}>Check shortlist for this service</button>
     {error&&<p role="alert">{error}</p>}
     {results&&suggestion?.snapshot===selectionSnapshot&&<p role="status">{results.length?results.length+' eligible suggestion(s) from '+suggestion.checked+' checked adults.':'No eligible verified adult found for this exact service.'}{suggestion.remaining>0?' Other proof-matching adults were not checked; use manual comparison for more.':''} No duty assigned.</p>}
     {results&&<ul aria-label="Eligibility checks">
