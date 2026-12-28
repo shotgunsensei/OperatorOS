@@ -36,7 +36,7 @@ export function loadSource(relative: string, dependencies: Record<string, unknow
     require(name: string) {
       if (name in dependencies) return dependencies[name];
       if (['drizzle-orm','node:crypto'].includes(name)) return require(name);
-      if (relative === 'lib/ninjamation-reviewed-catalog.ts' && name === 'zod') return require(name);
+      if (['lib/ninjamation-reviewed-catalog.ts','routes/ninjamation-runbook-receipt-routes.ts'].includes(relative) && name === 'zod') return require(name);
       if (name.startsWith('.')) {
         const resolved = new URL(name.replace(/\.js$/, '.ts'), path);
         const local = resolved.pathname.split('/src/').at(-1)!;
@@ -59,8 +59,24 @@ export function loadNinjamationPhase36Source(dependencies: Record<string, unknow
     return [name, dependencies[name]];
   }));
   const reviewedRoutes = loadSource('routes/ninjamation-reviewed-catalog-routes.ts', reviewedDependencies);
+  // Register the actual receipt handler too. These legacy sync/favorite
+  // fixtures model no TechDeck grant, fabric run, or destination document.
+  // Receipt success is covered by the signed cross-module data fabric test.
+  // Fail closed rather than inventing a cross-module authority or broad import.
+  const forbiddenReceiptEffect = () => { throw new Error('Runbook receipt success is outside the legacy Script Ops fixture'); };
+  const receiptRoutes = loadSource('routes/ninjamation-runbook-receipt-routes.ts', {
+    '../db.js': reviewedDependencies['../db.js'],
+    '../lib/tenant-auth.js': reviewedDependencies['../lib/tenant-auth.js'],
+    '../lib/tenant-entitlements.js': { async resolveTenantModuleAccess(_userId: string, _tenantId: string, slug: string) {
+      assert.ok(['ninjamation','techdeck'].includes(slug), 'Unexpected receipt module authority');
+      return { hasAccess: false, viaPlatformRole: false };
+    } },
+    '../lib/cross-module-data-fabric.js': { DataFabricError: class extends Error {}, getDataFabricRun: forbiddenReceiptEffect },
+    '../lib/techdeck-document-policy.js': { documentRoles: forbiddenReceiptEffect, resolutionDocumentReadable: forbiddenReceiptEffect },
+  });
   return loadSource('routes/ninjamation-phase36-routes.ts', {
     ...dependencies, './ninjamation-reviewed-catalog-routes.js': reviewedRoutes,
+    './ninjamation-runbook-receipt-routes.js': receiptRoutes,
   });
 }
 
