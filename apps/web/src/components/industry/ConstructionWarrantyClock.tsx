@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {ConstructionClockCallback} from './ConstructionClockCallback';
 import {buttonStyles,space} from '@/lib/design-tokens';
 type Term={id:string;version:number;title:string;provider:string;reference:string;terms:string;startsOn:string;endsOn:string};
 type Asset={id:string;edition:number;assetTag:string;equipment:string;reference:string;startsOn:string;endsOn:string;sourceId:string;sourceSha256:string;editionSha256:string};
@@ -15,7 +16,7 @@ const sha=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const day=(s:unknown)=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 function validReview(r:Review,projectId:string){return r?.projectId===projectId&&sha(r.sha256)&&['trade','asset'].includes(r.target?.kind)&&typeof r.target.key==='string'&&typeof r.target.label==='string'&&r.term?.startsOn===r.startsOn&&r.term.endsOn===r.endsOn&&day(r.startsOn)&&day(r.endsOn)&&r.endsOn>=r.startsOn&&r.event?.date===r.startsOn&&['handoff','installation'].includes(r.event.kind)&&r.source?.handoff?.digest===r.source?.packet?.digest&&sha(r.source.packet.digest)&&typeof r.source.handoff.id==='string';}
 function validReceipt(r:Receipt,projectId:string){return r&&typeof r.id==='string'&&typeof r.requestId==='string'&&sha(r.receiptSha256)&&validReview(r.review,projectId);}
-export function ConstructionWarrantyClock({tenantId,projectId,canWrite}:{tenantId:string;projectId:string;canWrite:boolean}){
+export function ConstructionWarrantyClock({tenantId,projectId,canWrite,openClaim}:{tenantId:string;projectId:string;canWrite:boolean;openClaim?:(id:string)=>void}){
  const [opened,setOpened]=useState(false),[report,setReport]=useState<Report>(),[kind,setKind]=useState<'trade'|'asset'>('trade'),[termId,setTermId]=useState(''),[assetId,setAssetId]=useState(''),[eventId,setEventId]=useState(''),[note,setNote]=useState('');
  const [review,setReview]=useState<Review>(),[receipt,setReceipt]=useState<Receipt>(),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<Command>(),[working,setWorking]=useState(false),[error,setError]=useState('');
  const flight=useRef<AbortController>(),busy=useRef(false);
@@ -65,6 +66,8 @@ export function ConstructionWarrantyClock({tenantId,projectId,canWrite}:{tenantI
  <button type="button" style={buttonStyles.primary} disabled={!confirmed||working} onClick={activate}>{pending?'Retry exact activation':'Activate reviewed warranty clock'}</button></section>}
  </>}
  {receipt&&<p role="status">Recorded {receipt.review.target.label} coverage clock from {receipt.review.startsOn} through {receipt.review.endsOn}. Exact historical activation retained.</p>}
+ {canWrite&&source&&report.activations.some(r=>r.review.source.packet.id===source.packet.id)&&<ConstructionClockCallback key={'callback-clock:'+tenantId+':'+projectId+':'+source.packet.id} tenantId={tenantId} projectId={projectId}
+  clocks={report.activations.filter(r=>r.review.source.packet.id===source.packet.id&&!report.activations.some(other=>other.review.previousId===r.id))} openClaim={id=>openClaim?.(id)}/>}
  {report.activations.length>0&&<details><summary>Recorded coverage clock history ({report.activations.length})</summary><ul>{report.activations.map(r=>{const prior=report.activations.some(other=>other.review.previousId===r.id);return <li key={r.id}><strong>{r.review.target.label}</strong> · {prior?'Earlier activation':'Latest recorded activation'}<br/>{r.review.startsOn} through {r.review.endsOn} · {r.review.term.reference} · Handoff V{r.review.source.packet.serial}<br/>{r.review.note}{!prior&&source?.packet.id!==r.review.source.packet.id&&<p>Handoff is no longer the current verified source; recorded dates remain unchanged.</p>}</li>;})}</ul></details>}
  </>}
  </>}
