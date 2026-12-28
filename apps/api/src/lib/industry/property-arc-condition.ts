@@ -163,6 +163,31 @@ export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
   function bind(c:Condition,s:Source|null):s is Source{
     return Boolean(s&&s.revision===c.source_revision&&s.decision_hash===c.source_hash&&s.unit_id===c.unit_id);
   }
+  async function inspectOne(db:Query,actor:PropertyActor,id:string,key:string,input:Inspect){
+        const c=await condition(db,actor.tenantId,id,'write');
+        if(!c||c.inspector_id!==actor.userId)throw missing();
+        const s=await source(db,actor.tenantId,c.case_id);
+        if(!bind(c,s)||!await unit(db,actor.tenantId,c.unit_id)||!await eligible(db,actor.tenantId,s,actor.userId))throw conflict();
+        const all=await attempts(db,actor.tenantId,id);
+        const inputDigest=hash([input.expectedCount,input.snapshotDigest,input.inspectedOn,input.outcome,input.nextDue,input.referenceCode,input.finding]);
+        const replay=all.find(a=>a.attempt_id===key);
+        if(replay){if(replay.input_digest!==inputDigest)throw conflict();return {created:false,attempt:viewAttempt(replay)};}
+        const previous=all[0]??null;
+        if(!c.next_due||c.state==='satisfied'||c.count>=20||input.expectedCount!==c.count||input.snapshotDigest!==digest(c,previous)
+          ||input.inspectedOn<s.decided_on||(previous&&input.inspectedOn<previous.inspected_on)
+          ||(input.outcome==='needs_reinspection'&&(!input.nextDue||input.nextDue<=input.inspectedOn)))throw conflict();
+        const clock=await db.query<{historical:boolean}>(`SELECT $1::date<=(now() AT TIME ZONE 'UTC')::date AS historical`,[input.inspectedOn]);
+        if(!clock.rows[0]?.historical)throw conflict();
+        const receiptHash=hash([inputDigest,c.source_hash,c.condition_id,key,c.next_due,c.count+1]);
+        const saved=await db.query<Attempt>(`
+          INSERT INTO hoa_arc_inspection_receipts(tenant_id,condition_id,attempt_id,attempt_no,scheduled_due,inspected_on,outcome,next_due,reference_code,finding,receipt_hash,input_digest)
+          VALUES($1,$2,$3,$4,$5::date,$6::date,$7,$8::date,$9,$10,$11,$12) RETURNING ${attemptFields}
+        `,[actor.tenantId,id,key,c.count+1,c.next_due,input.inspectedOn,input.outcome,input.nextDue,input.referenceCode,input.finding,receiptHash,inputDigest]);
+        await db.query(`
+          UPDATE hoa_arc_conditions SET state=$3,next_due=$4::date,attempt_count=attempt_count+1 WHERE tenant_id=$1 AND condition_id=$2
+        `,[actor.tenantId,id,input.outcome==='needs_reinspection'?'reinspection_due':'satisfied',input.nextDue]);
+        return {created:true,attempt:viewAttempt(saved.rows[0])};
+  }
   return{
     access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
     overview(actor:PropertyActor){
@@ -293,31 +318,21 @@ export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
         return {created:true,requestId,conditions:saved};
       });
     },
-    inspect(actor:PropertyActor,id:string,key:string,input:Inspect){
+    inspect(actor:PropertyActor,id:string,key:string,input:Inspect){return managed(actor,db=>inspectOne(db,actor,id,key,input));},
+    inspectVisit(actor:PropertyActor,entries:{conditionId:string;attemptId:string;inspection:Inspect}[]){
+      if(entries.length<2||entries.length>10||new Set(entries.map(e=>e.conditionId)).size!==entries.length||new Set(entries.map(e=>e.attemptId)).size!==entries.length)throw conflict();
       return managed(actor,async db=>{
-        const c=await condition(db,actor.tenantId,id,'write');
-        if(!c||c.inspector_id!==actor.userId)throw missing();
-        const s=await source(db,actor.tenantId,c.case_id);
-        if(!bind(c,s)||!await unit(db,actor.tenantId,c.unit_id)||!await eligible(db,actor.tenantId,s,actor.userId))throw conflict();
-        const all=await attempts(db,actor.tenantId,id);
-        const inputDigest=hash([input.expectedCount,input.snapshotDigest,input.inspectedOn,input.outcome,input.nextDue,input.referenceCode,input.finding]);
-        const replay=all.find(a=>a.attempt_id===key);
-        if(replay){if(replay.input_digest!==inputDigest)throw conflict();return {created:false,attempt:viewAttempt(replay)};}
-        const previous=all[0]??null;
-        if(!c.next_due||c.state==='satisfied'||c.count>=20||input.expectedCount!==c.count||input.snapshotDigest!==digest(c,previous)
-          ||input.inspectedOn<s.decided_on||(previous&&input.inspectedOn<previous.inspected_on)
-          ||(input.outcome==='needs_reinspection'&&(!input.nextDue||input.nextDue<=input.inspectedOn)))throw conflict();
-        const clock=await db.query<{historical:boolean}>(`SELECT $1::date<=(now() AT TIME ZONE 'UTC')::date AS historical`,[input.inspectedOn]);
-        if(!clock.rows[0]?.historical)throw conflict();
-        const receiptHash=hash([inputDigest,c.source_hash,c.condition_id,key,c.next_due,c.count+1]);
-        const saved=await db.query<Attempt>(`
-          INSERT INTO hoa_arc_inspection_receipts(tenant_id,condition_id,attempt_id,attempt_no,scheduled_due,inspected_on,outcome,next_due,reference_code,finding,receipt_hash,input_digest)
-          VALUES($1,$2,$3,$4,$5::date,$6::date,$7,$8::date,$9,$10,$11,$12) RETURNING ${attemptFields}
-        `,[actor.tenantId,id,key,c.count+1,c.next_due,input.inspectedOn,input.outcome,input.nextDue,input.referenceCode,input.finding,receiptHash,inputDigest]);
-        await db.query(`
-          UPDATE hoa_arc_conditions SET state=$3,next_due=$4::date,attempt_count=attempt_count+1 WHERE tenant_id=$1 AND condition_id=$2
-        `,[actor.tenantId,id,input.outcome==='needs_reinspection'?'reinspection_due':'satisfied',input.nextDue]);
-        return {created:true,attempt:viewAttempt(saved.rows[0])};
+        // All inspection records must be for the same approved source and visit date.
+        const ordered=[...entries].sort((a,b)=>a.conditionId.localeCompare(b.conditionId,'en'));
+        const roots=[];
+        for(const e of ordered){const c=await condition(db,actor.tenantId,e.conditionId,'write');if(!c||c.inspector_id!==actor.userId)throw missing();roots.push(c);}
+        const first=roots[0];
+        if(roots.some(c=>c.case_id!==first.case_id||c.unit_id!==first.unit_id||c.source_revision!==first.source_revision||c.source_hash!==first.source_hash)||ordered.some(e=>e.inspection.inspectedOn!==ordered[0].inspection.inspectedOn))throw conflict();
+        // A partially previously recorded visit is not an invitation to append more findings.
+        for(const e of ordered){if((await attempts(db,actor.tenantId,e.conditionId)).some(a=>a.attempt_id===e.attemptId))throw conflict();}
+        const receipts=[];
+        for(const e of ordered){const result=await inspectOne(db,actor,e.conditionId,e.attemptId,e.inspection);if(!result.created)throw conflict();receipts.push({conditionId:e.conditionId,attempt:result.attempt});}
+        return {receipts};
       });
     },
   };

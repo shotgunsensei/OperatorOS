@@ -77,6 +77,11 @@ export function registerPropertyArcConditionRoutes(app:FastifyInstance,service=p
       return reply.code(result.created?201:200).send(result);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/visit-inspections', {...write,bodyLimit:32768},async(request,reply)=>{
+    try{empty.parse(request.query);const {entries}=z.object({entries:z.array(z.object({conditionId:uuid,attemptId:uuid,inspection}).strict()).min(2).max(10)}).strict().parse(request.body);
+      return reply.code(201).send(await service.inspectVisit(actor(request),entries));}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:conditionId/inspections/:attemptId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {conditionId,attemptId}=inspectionPath.parse(request.params);

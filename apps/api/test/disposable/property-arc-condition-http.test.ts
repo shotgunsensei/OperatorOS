@@ -170,12 +170,18 @@ test('ARC condition follow-through preserves exact approved unit and immutable r
     assert.equal((await call('GET','',manager)).json().conditions.length,before+2);
     const assignedPlan=(await call('GET','',alternate)).json().dueQueue;
     assert.ok(original.every((row:{id:string})=>assignedPlan.some((due:{id:string})=>due.id===row.id)));
-    const planDetail=(await call('GET','/'+original[0].id,alternate)).json();
-    const planEvidence={...final,expectedCount:0,snapshotDigest:planDetail.condition.digest,referenceCode:'PLAN-INSPECTION'};
-    const planCheck=await call('PUT','/'+original[0].id+'/inspections/'+randomUUID(),alternate,planEvidence);
-    assert.equal(planCheck.statusCode,201,planCheck.body);
+    const planDetail=(await call('GET','/'+original[0].id,alternate)).json(),secondDetail=(await call('GET','/'+original[1].id,alternate)).json();
+    const visit={entries:[{conditionId:original[0].id,attemptId:randomUUID(),inspection:{...final,expectedCount:0,snapshotDigest:planDetail.condition.digest,referenceCode:'PLAN-INSPECTION-1'}},
+      {conditionId:original[1].id,attemptId:randomUUID(),inspection:{...evidence,expectedCount:0,snapshotDigest:secondDetail.condition.digest,referenceCode:'PLAN-INSPECTION-2'}}]};
+    assert.equal((await call('PUT','/visit-inspections',manager,visit)).statusCode,404);
+    assert.equal((await call('PUT','/visit-inspections',alternate,{entries:[visit.entries[0],{...visit.entries[1],inspection:{...visit.entries[1].inspection,snapshotDigest:'0'.repeat(64)}}]})).statusCode,409);
+    assert.equal((await call('GET','/'+original[0].id,manager)).json().condition.state,'pending');
+    const visitSaved=await call('PUT','/visit-inspections',alternate,visit);
+    assert.equal(visitSaved.statusCode,201,visitSaved.body);assert.equal(visitSaved.json().receipts.length,2);
     assert.equal((await call('GET','/'+original[0].id,manager)).json().condition.state,'satisfied');
-    assert.equal((await call('GET','/'+original[1].id,manager)).json().condition.state,'pending');
+    assert.equal((await call('GET','/'+original[1].id,manager)).json().condition.state,'reinspection_due');
+    for(const e of visit.entries)assert.equal((await call('GET','/'+e.conditionId,alternate)).json().attempts[0].id,e.attemptId);
+    assert.equal((await call('PUT','/visit-inspections',alternate,visit)).statusCode,409);
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
     assert.deepEqual((await call('GET','',alternate)).json().dueQueue,[]);
     assert.deepEqual((await call('GET','',alternate)).json().conditions,[]);
