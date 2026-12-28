@@ -89,6 +89,15 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
   });
+  const replacement=z.object({expectedVersion:revision,documentDigest:z.string().regex(/^[a-f0-9]{64}$/),latestRevision:revision,latestDigest:z.string().regex(/^[a-f0-9]{64}$/),reason:z.string().trim().min(8).max(600),replacementConfirmed:z.literal(true)}).strict();
+  app.put(base+'/requests/:requestId/replace-source/:eventId',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params),result=await service.replaceRequestSource(actor(request),requestId,eventId,replacement.parse(request.body));return reply.code(result.created?201:200).send(result.receipt);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/requests/:requestId/replace-source/:eventId/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);return (await service.recoverRequestSource(actor(request),requestId,eventId,replacement.parse(request.body))).receipt;}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/requests/:requestId/transfers/:eventId',write,async(request,reply)=>{
     try{empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);
       const result=await service.transferRequest(actor(request),requestId,eventId,transfer.parse(request.body));

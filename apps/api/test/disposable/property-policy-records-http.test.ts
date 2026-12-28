@@ -254,6 +254,21 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.equal((await call('POST',transferPath+'/recover',manager,{...transfer,reason:'Changed transfer reason.'})).statusCode,409);
     assert.equal((await state(replacement,randomUUID(),resident,start)).statusCode,201);
     assert.deepEqual((await call('POST',transferPath+'/recover',manager,transfer)).json(),transferReceipt);
+    const outdated=randomUUID(),replacementPath=req(outdated)+'/replace-source/'+randomUUID();
+    assert.equal((await call('PUT',req(outdated),manager,open)).statusCode,201);
+    assert.equal((await state(outdated,randomUUID(),reviewer,start)).statusCode,201);
+    const prior=(await call('GET',req(outdated),manager)).json();assert.equal(prior.replacementSource.revision,3);assert.equal(prior.replacementSource.digest,v3.json().digest);
+    assert.equal((await call('GET',req(outdated),reviewer)).json().replacementSource,undefined);
+    const replace={expectedVersion:2,documentDigest:open.digest,latestRevision:3,latestDigest:v3.json().digest,reason:'Please prepare the revised policy version instead.',replacementConfirmed:true};
+    assert.equal((await call('PUT',replacementPath,reviewer,replace)).statusCode,404);
+    assert.equal((await call('PUT',replacementPath,manager,{...replace,latestDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('POST',replacementPath+'/recover',manager,replace)).statusCode,409);
+    const replaced=await call('PUT',replacementPath,manager,replace);assert.equal(replaced.statusCode,201,replaced.body);
+    assert.deepEqual((await call('POST',replacementPath+'/recover',manager,replace)).json(),replaced.json());
+    assert.equal((await call('GET',req(outdated),reviewer)).statusCode,404);
+    const next=(await call('GET',req(replaced.json().newRequestId),reviewer)).json();assert.equal(next.request.state,'open');assert.equal(next.request.requestedRevision,3);assert.equal(next.request.requestedDigest,v3.json().digest);assert.equal(next.request.purpose,open.purpose);
+    assert.deepEqual((await call('GET',req(outdated),manager)).json().events.map((e:{state:string})=>e.state),['working','withdrawn']);
+    assert.equal((await call('POST',replacementPath+'/recover',manager,{...replace,reason:'A different reason cannot alter the receipt.'})).statusCode,409);
   } finally {
     await app?.close();
     if(tenants.length){
