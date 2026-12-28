@@ -133,6 +133,10 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
       const milestonePath='/industry-operations/'+newMilestone.id;
       const started=expectStatus(await call(owner,'PATCH',milestonePath,{expectedVersion:newMilestone.version,status:'in_progress'}),200);
       const acknowledged=expectStatus(await call(handoffStaff,'PATCH',handoffBase+'/'+assigned.id,{action:'acknowledge',expectedVersion:assigned.version}),200).appointment;
+      const myHandoff=expectStatus(await call(handoffStaff,'GET','/my-crew-work'),200).assignments.find((r:{id:string})=>r.id===assigned.id);
+      assert.equal(myHandoff.canOpenHandoff,true);assert.equal(myHandoff.milestoneVersion,started.version);
+      assert.ok(!expectStatus(await call(owner,'GET','/my-crew-work'),200).assignments.some((r:{id:string})=>r.id===assigned.id));
+      assert.ok(!expectStatus(await call(staff,'GET','/my-crew-work'),200).assignments.some((r:{id:string})=>r.id===assigned.id));
       const handoff=handoffBase+'/'+assigned.id+'/completion-handoff';
       const offer={action:'offer',requestId:randomUUID(),expectedVersion:acknowledged.version,expectedMilestoneVersion:started.version,
         previousReceiptId:null,workOn:utcDay,reference:'FIELD-RECORD-01'};
@@ -397,6 +401,21 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
       assert.equal(retained.length,1);assert.equal(retained[0].review.moves[0].start,day(4));
       assert.equal(expectStatus(await call(owner,'GET',base),200).appointments[0].status,'cancelled');
     }
+
+    const dailyA=expectStatus(await milestone(jobA.id,'Daily own assignment A'),201),dailyB=expectStatus(await milestone(jobB.id,'Daily own assignment B'),201);
+    const personal=(milestoneId:string,assigneeId:string,startsAt:string,endsAt:string)=>({requestId:randomUUID(),milestoneId,assigneeId,startsAt,endsAt,assignmentNote:'Exact worker assignment'});
+    const workA=expectStatus(await call(owner,'POST',a,personal(dailyA.id,staff.id,'2028-01-20T09:00:00.000Z','2028-01-20T10:00:00.000Z')),201).appointment;
+    const workB=expectStatus(await call(owner,'POST',b,personal(dailyB.id,staff.id,'2028-01-20T11:00:00.000Z','2028-01-20T12:00:00.000Z')),201).appointment;
+    const ownWork=(await call(staff,'GET','/my-crew-work'));assert.equal(ownWork.headers['cache-control'],'private, no-store');
+    const ownRows=expectStatus(ownWork,200).assignments;
+    assert.ok(ownRows.some((r:{id:string;projectId:string;canAcknowledge:boolean})=>r.id===workA.id&&r.projectId===jobA.id&&r.canAcknowledge));
+    assert.ok(ownRows.some((r:{id:string;projectId:string;canAcknowledge:boolean})=>r.id===workB.id&&r.projectId===jobB.id&&r.canAcknowledge));
+    for(const u of [unassigned,owner,other])assert.ok(!expectStatus(await call(u,'GET','/my-crew-work'),200).assignments.some((r:{id:string})=>[workA.id,workB.id].includes(r.id)));
+    const ackA=expectStatus(await call(staff,'PATCH',a+'/'+workA.id,{action:'acknowledge',expectedVersion:workA.version}),200).appointment;
+    const afterAck=expectStatus(await call(staff,'GET','/my-crew-work'),200).assignments.find((r:{id:string})=>r.id===workA.id);assert.equal(afterAck.version,ackA.version);assert.equal(afterAck.canReportBlocker,true);
+    expectStatus(await call(unassigned,'PATCH',a+'/'+workA.id,{action:'report_blocker',expectedVersion:ackA.version,expectedMilestoneVersion:dailyA.version,reasonCode:'materials_required',reason:'Confirmed materials missing'}),404);
+    const blockedA=expectStatus(await call(staff,'PATCH',a+'/'+workA.id,{action:'report_blocker',expectedVersion:ackA.version,expectedMilestoneVersion:dailyA.version,reasonCode:'materials_required',reason:'Confirmed materials missing'}),200).appointment;
+    const afterBlock=expectStatus(await call(staff,'GET','/my-crew-work'),200).assignments.find((r:{id:string})=>r.id===workA.id);assert.equal(afterBlock.version,blockedA.version);assert.equal(afterBlock.fieldBlockReason,'Confirmed materials missing');assert.equal(afterBlock.status,'field_blocked');assert.equal(afterBlock.canAcknowledge,false);
 
   }finally{
     await app.close();

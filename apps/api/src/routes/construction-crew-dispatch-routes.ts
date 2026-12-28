@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {applyCrewScheduleMove,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {applyCrewScheduleMove,listCrewScheduleMoves,previewCrewScheduleMove,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,listPersonalCrewWork,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -61,6 +61,12 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     const actor=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
     return {tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(r),projectId};
   };
+  app.get('/v1/modules/'+slug+'/my-crew-work',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const {tenantContext,user}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+    if(tenantContext.viaPlatformRole)return reply.code(404).send({error:'Assigned field work not available.'});
+    if(!query.safeParse(r.query).success)return invalid(reply);
+    try{return await listPersonalCrewWork({tenantId:tenantContext.tenantId,actorId:user.id});}catch(e){return failure(reply,e);}
+  });
   app.get('/v1/modules/'+slug+'/crew-agenda',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const {tenantContext}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean}};
     if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Crew agenda not available.'});
