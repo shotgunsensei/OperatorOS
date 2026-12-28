@@ -183,6 +183,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
         <h6>{r.title}</h6>
         <p>{String(r.data.description)} · {String(r.data.sourceReference)}</p>
         <p>Originally committed {money(Number(r.data.amountCents))} · Incurred {money(r.actualCents??0)}</p>
+        {historicalBid(r)}
         {r.release&&<p>Internal release: {money(Number(r.release.data.releasedCents))} released after {money(Number(r.release.data.actualCentsAtReview))}
           {' '}recorded incurred at review · {String(r.release.data.sourceReference)}. Actual costs, including late receipts, remain in exposure.</p>}
         {canWrite&&r.version!==undefined&&r.releaseSourceSha256&&!r.release&&Number(r.data.amountCents)>(r.actualCents??0)&&<details>
