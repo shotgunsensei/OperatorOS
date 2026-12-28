@@ -3690,9 +3690,9 @@ export const foodRegisterApi = {
   assembleExpoBatch:(tenant:string,station:string,commandId:string,entries:FoodExpoBatchEntry[])=>
     foodRegisterFetch<{id:string;stationId:string;actorId:string;entries:FoodExpoBatchEntry[];assemblies:FoodExpoAssembly[]}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/expo/batches/'+encodeURIComponent(commandId),'PUT',{entries}),
-  kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal)=>
+  kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal,ticketSuffix?:string)=>
     foodRegisterFetch<{tickets:FoodKitchenTicket[];next:FoodKitchenCursor|null}>(tenant,kitchenPath(station,lane)+
-      '?'+new URLSearchParams({state,...after}),'GET',undefined,signal),
+      '?'+new URLSearchParams({state,...after,...(ticketSuffix?{ticketSuffix}:{})}),'GET',undefined,signal),
   kitchenActionReceipt:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenCommand)=>
     foodRegisterFetch<FoodKitchenReceiptState>(tenant,kitchenPath(station,lane)+'/tickets/'+
       encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/action-receipt?'+new URLSearchParams({

@@ -73,7 +73,7 @@ export async function readKitchenLanes(s:KitchenScope, after?:string,station?:st
   return { lanes, nextCursor:overflow ? lanes.at(-1)?.stationId??null : null };
 }
 
-export async function readKitchenQueue(s:KitchenScope, station:string, lane:PrepLane, state:KitchenQueueState, after?:{drawerId:string;orderId:string}) {
+export async function readKitchenQueue(s:KitchenScope, station:string, lane:PrepLane, state:KitchenQueueState, after?:{drawerId:string;orderId:string},ticketSuffix?:string) {
   const result=await db.execute<PrepTicket & {orderId:string|null;cursorOk:boolean;expedited:boolean|null;pickupEvidence:unknown}>(sql`
     WITH allowed AS (
       SELECT st.tenant_id,st.id FROM food_register_stations st
@@ -87,6 +87,7 @@ export async function readKitchenQueue(s:KitchenScope, station:string, lane:Prep
       FROM allowed st JOIN food_register_kitchen_tickets k ON k.tenant_id=st.tenant_id AND k.station_id=st.id AND k.lane=${lane}
       ${kitchenExpediteJoin}
       WHERE ${queueStateFilter('k',state)}
+        AND (${ticketSuffix??null}::text IS NULL OR upper(right(k.order_id,6))=${ticketSuffix??null}::text)
     ), anchor AS (
       SELECT priority_position,queued_at,drawer_id,order_id FROM eligible
       WHERE drawer_id=${after?.drawerId??null} AND order_id=${after?.orderId??null}
@@ -109,7 +110,7 @@ export async function readKitchenQueue(s:KitchenScope, station:string, lane:Prep
       revision,...(expedited?{expedited:true as const}:{}),...(pickupWindow?{pickupWindow}:{})};
   });
   const last=tickets.at(-1);
-  return {tickets,next:result.rows.length>25 && last ? {drawerId:last.drawerId,orderId:last.orderId}:null};
+  return {tickets,next:!ticketSuffix && result.rows.length>25 && last ? {drawerId:last.drawerId,orderId:last.orderId}:null};
 }
 
 export async function readKitchenAssignment(tenant:string,station:string,lane:PrepLane) {
