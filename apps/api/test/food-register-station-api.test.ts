@@ -2672,6 +2672,25 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('GET',raceOrder+'/discount',manager),404);
     }
 
+    // Separate daily measured spoilage incident; failed multi-item loss never changes any prior movement.
+    const spoilageIds=[randomUUID(),randomUUID()].sort();
+    for(const id of spoilageIds){
+      const path=stock+'/ingredients/'+id;
+      check(await call('PUT',path,manager,{name:'Spoilage fixture '+id.slice(0,8),unit:'each',lowStockAt:null}),201);
+      check(await call('PUT',move(path),manager,{...countStock,quantity:10}),201);
+    }
+    const spoilagePath=stock+'/waste-batches/'+randomUUID();
+    const measuredSpoilage={reason:'Measured delivery spill',additionalOnly:true,measurements:spoilageIds.map(ingredientId=>({ingredientId,unit:'each',revision:1,quantity:2}))};
+    check(await call('PUT',spoilagePath,cashier,measuredSpoilage),403);
+    check(await call('PUT',spoilagePath,outsider,measuredSpoilage,outsider.currentTenantId),404);
+    check(await call('PUT',spoilagePath,manager,{...measuredSpoilage,measurements:[measuredSpoilage.measurements[0],{...measuredSpoilage.measurements[1],quantity:11}]}),409);
+    assert.deepEqual(check(await call('GET',stock+'/ingredients/'+spoilageIds[0]+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[10]);
+    const spoilageSaved=check(await call('PUT',spoilagePath,manager,measuredSpoilage),201);
+    assert.deepEqual(spoilageSaved.movements.map((m:{onHand:number})=>m.onHand),[8,8]);
+    check(await call('PUT',move(stock+'/ingredients/'+spoilageIds[0]),manager,{...receive,revision:2,quantity:1}),201);
+    assert.deepEqual(check(await call('PUT',spoilagePath,manager,measuredSpoilage),200),spoilageSaved);
+    check(await call('PUT',spoilagePath,manager,{...measuredSpoilage,reason:'Different loss'}),409);
+    assert.deepEqual(check(await call('GET',stock+'/ingredients/'+spoilageIds[0]+'/movements',manager),200).movements.map((m:{delta:number})=>m.delta),[1,-2,10]);
 
   } finally {
     await app.close();
