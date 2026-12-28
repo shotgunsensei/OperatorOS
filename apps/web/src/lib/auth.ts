@@ -4029,8 +4029,9 @@ export const foodRegisterApi = {
   closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{movements:FoodRegisterMovementAudit[];nextCursor:string|null}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/movements'+registerParams(after)),
-  close: (tenant: string, drawer: string, countedCents:number) =>
-    foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents}),
+  reviewBlindClose:(tenant:string,drawer:string)=>foodRegisterFetch<{drawerId:string;basis:string;heldTickets:number;offlinePending:boolean;ready:boolean}>(tenant,registerDrawer(drawer)+'/close/review'),
+  close: (tenant: string, drawer: string, countedCents:number,reviewBasis?:string) =>
+    foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents,...(reviewBasis?{reviewBasis}:{})}),
   savedClose: (tenant:string,drawer:string)=>foodRegisterFetch<FoodRegisterCloseReceipt>(tenant,registerDrawer(drawer)+'/close'),
   move: (tenant: string, drawer: string, id: string, command:FoodRegisterMovementInput) =>
     foodRegisterFetch<FoodRegisterMovementInput&{id:string;movedAt:string}>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id),'PUT',command),
