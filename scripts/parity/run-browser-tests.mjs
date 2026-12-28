@@ -327,6 +327,7 @@ try {
       'e2e/pet-renewal-schedule-replacement.spec.ts',
       'e2e/consignor-self-withdrawal.spec.ts',
       'e2e/consignment-independent-payout-desk.spec.ts',
+      'e2e/consignment-mixed-tag-desk.spec.ts',
       'e2e/consignment-quarantine-placement-batch.spec.ts',
       'e2e/property-assessment-review-desk.spec.ts',
       'e2e/permit-intake-disposition.spec.ts',

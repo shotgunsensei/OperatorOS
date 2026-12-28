@@ -164,18 +164,19 @@ async function editReview(tx:CampusTx,actor:Actor,memberId:string,input:EditDraf
  // Any dependent operational state beyond a never-assigned open role is deliberately
  // disallowed here. Do not invalidate reservations, readiness, staffing receipts or
  // live controls by quietly editing their service source.
+ const materializedScanLimit=500;
  const dependent=await tx.select({id:items.id,kind:items.itemType,status:items.status,version:items.version,data:items.data}).from(items).where(and(
    eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt),ne(items.itemType,'industry_v1:'+editKind),
-   sql`${items.data}->>'serviceId'=${service.id}`)).limit(501);
- if(dependent.length>500||dependent.some(r=>r.kind!=='industry_v1:coverage'||r.status!=='open'||r.version!==1||!!r.data.volunteerId))throw conflict('This service already has operational work, assignments, attendance, resources or control evidence. Review those dependencies before editing its schedule.');
+   sql`${items.data}->>'serviceId'=${service.id}`)).limit(materializedScanLimit+1);
+ if(dependent.length>materializedScanLimit||dependent.some(r=>r.kind!=='industry_v1:coverage'||r.status!=='open'||r.version!==1||!!r.data.volunteerId))throw conflict('This service already has operational work, assignments, attendance, resources or control evidence. Review those dependencies before editing its schedule.');
  const old={id:service.id,version:service.version,status:service.status,data:service.data},next={status:service.status,data};
  await enforceChurchCampusSchedule({tx,tenantId:actor.tenantId,slug,kind:'service',next,current:old,badState:conflict,notFound:missing});
  await enforceChurchScheduling({tx,tenantId:actor.tenantId,slug,kind:'service',next,current:old,badState:conflict,notFound:missing});
  const from=new Date(Date.parse(String(service.data.date)+'T00:00:00Z')-86400000).toISOString().slice(0,10),through=new Date(Date.parse(String(service.data.date)+'T00:00:00Z')+86400000).toISOString().slice(0,10);
  const nearby=await tx.select().from(items).where(and(...campusScope(actor.tenantId,'service'),ne(items.id,service.id),eq(items.status,'planned'),
    sql`${items.data}->>'recurringCampusId'=${campus.id}`,sql`${campusField('date')}>=${from}`,sql`${campusField('date')}<=${through}`,
-   sql`lower(trim(${items.data}->>'location'))=${input.location.trim().toLowerCase()}`)).limit(501);
- if(nearby.length>500)throw conflict('Too many nearby service records to verify the selected location.');
+   sql`lower(trim(${items.data}->>'location'))=${input.location.trim().toLowerCase()}`)).limit(materializedScanLimit+1);
+ if(nearby.length>materializedScanLimit)throw conflict('Too many nearby service records to verify the selected location.');
  for(const other of nearby){const w=churchVolunteerWindow(other.data,zone);
   if(!w?.knownZone||!w.duration||churchVolunteerWindowsOverlap(window,w))throw conflict('A nearby planned service at this campus location overlaps or has an unverified duration. Review the location separately.');}
  const facts={serviceId:service.id,serviceVersion:service.version,campusId:campus.id,campus:campus.title,timeZone:zone,title:service.title,
