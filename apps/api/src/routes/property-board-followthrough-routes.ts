@@ -110,6 +110,13 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
       return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
   });
+  app.put(base+'/:followId/completion/replace-reviewer',write,async(request,reply)=>{
+    try{empty.parse(request.query);const {followId}=trackPath.parse(request.params);
+      const input=z.object({sourceDigest:digest,evidenceDigest:digest,reviewerId:uuid,reason:z.string().trim().min(8).max(500),replacementConfirmed:z.literal(true)}).strict().parse(request.body);
+      const result=await service.replaceCompletionReviewer(actor(request),followId,input);
+      return reply.code(result.created?201:200).send(result.receipt);
+    }catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:followId/completion/return',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params);

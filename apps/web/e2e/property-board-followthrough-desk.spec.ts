@@ -658,3 +658,28 @@ test('390px officer acknowledges multiple exact assigned actions with individual
  expect(writes).toBe(1);expect(recovered).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });
+
+
+test('390px recorder reassigns unchanged board evidence when original reviewer loses eligibility',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const meetingId=randomUUID(),officerId=randomUUID(),newReviewer=randomUUID(),itemId=randomUUID(),id=randomUUID(),sourceDigest='1'.repeat(64),acknowledgmentDigest='2'.repeat(64),evidenceDigest='3'.repeat(64),evidenceReference='BOARD-EXACT-PROOF',completionSummary='Original completed work remains unchanged.',reason='Original officer is no longer eligible.';
+ const expected=createHash('sha256').update(JSON.stringify(['hoa-board-completion-evidence-v1',tenantId,id,sourceDigest,acknowledgmentDigest,officerId,newReviewer,evidenceReference,completionSummary])).digest('hex');
+ const followthrough={id,meetingId,revision:1,itemId,sourceDigest,officerId,dueOn:'2027-01-02',directive:'Inspect exact shared gate.',acknowledgment:'Accepted assignment.',acknowledgedAt:'2026-12-28T09:00:00Z'};
+ let writes=0,done=false;
+ await installBundle(context,({path,method,body})=>{
+  if(path===''&&method==='GET')return {status:200,body:{current:[{meetingId,meetingTitle:'Synthetic board meeting',revision:1,itemId,topic:'Gate inspection',decision:'recorded',sourceOwnerId:officerId,sourceDueOn:'2027-01-02',sourceAction:'Inspect shared gate.',signedAt:'2026-12-28T09:00:00Z',sourceDigest,followthrough,canAcknowledge:false,timing:'acknowledged',dueTiming:'upcoming',completion:{status:'submitted',canSubmit:false,canVerify:false,evidenceReference,completionSummary,evidenceDigest:done?expected:evidenceDigest,...(!done?{acknowledgmentDigest,replacementChoices:[{id:newReviewer,name:'Eligible officer'}]}:{})}}],superseded:[],officers:[{id:officerId,name:'Recorder'},{id:newReviewer,name:'Eligible officer'}]}};
+  if(path==='/'+id+'/completion/replace-reviewer'&&method==='PUT'){
+   expect(body).toEqual({sourceDigest,evidenceDigest,reviewerId:newReviewer,reason,replacementConfirmed:true});writes++;done=true;return {status:201,body:{status:'submitted',evidenceDigest:expected}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ const form=page.getByRole('form',{name:'Replace unavailable board evidence reviewer'});
+ await form.getByLabel('Replacement independent reviewer').selectOption(newReviewer);
+ await form.getByLabel('Reason for reviewer replacement').fill(reason);
+ await form.getByRole('checkbox',{name:/I confirmed the original evidence/}).check();
+ await form.getByRole('button',{name:'Assign replacement reviewer'}).click();
+ await expect(page.getByText('Existing completion evidence assigned to a new eligible independent reviewer.')).toBeVisible();
+ await expect(form).toHaveCount(0);await expect(page.getByText('Evidence reference: '+evidenceReference)).toBeVisible();expect(writes).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
