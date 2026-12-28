@@ -5,7 +5,7 @@ const web=resolve(import.meta.dirname,'..'),require=createRequire(resolve(web,'p
 const {build}=require('esbuild') as typeof import('esbuild');
 
 
-test('phone household withdraws exact pending timing request and manager sees terminal receipt without staff intake',async({page,browser})=>{
+for(const scenario of ['withdraw','decline'])test('phone exact '+scenario+' timing request and manager sees terminal receipt without staff intake',async({page,browser})=>{
  const origin='http://127.0.0.1:42645',path='/api/modules/pet-service-manager/industry-operations/owner-timing';
  const ids=Array.from({length:10},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
  const [tenant,manager,viewer,householdId,petId,visitId,membershipId,accessId,grantId,requestId]=ids;
@@ -48,6 +48,10 @@ test('phone household withdraws exact pending timing request and manager sees te
     const command=req.postDataJSON();writes.push(command);expect(command).toEqual({grantId,requestId,requestDigest,preferredDate:date,preferredWindow:'evening',confirmed:true});
     pending={...pending,digest:'c'.repeat(64),preferredWindow:'evening',correction:{id:'00000000-0000-4000-8000-000000000012',priorDate:date,priorWindow:'afternoon',recordedAt}};return route.abort('failed');
    }
+   if(url.pathname===path+'/admin'&&method==='POST'&&scenario==='decline'){
+    const command=req.postDataJSON();writes.push(command);expect(command).toEqual({action:'decline',grantId,requestId,requestDigest:'c'.repeat(64),reason:'requested_window_unavailable',confirmed:true});
+    pending={...pending,state:'declined',decline:{id:receiptId,reason:'requested_window_unavailable',recordedAt}};return route.abort('failed');
+   }
    if(url.pathname===path+'/withdraw'&&method==='POST'){
     const command=req.postDataJSON();writes.push(command);
     expect(command).toEqual({grantId,requestId,requestDigest:'c'.repeat(64),confirmed:true});
@@ -75,11 +79,21 @@ test('phone household withdraws exact pending timing request and manager sees te
   await expect(customer.getByRole('status')).toContainText('Exact corrected timing preference recorded');await expect(card).toContainText('Corrected from');await expect(correction).toHaveCount(0);
   await desk.getByRole('button',{name:'Check recipient and booking'}).click();await expect(desk).toContainText('Evening');
   const form=card.getByRole('form',{name:'Withdraw pending timing request'});
-  await form.getByRole('button',{name:'Withdraw timing request'}).click();expect(writes).toHaveLength(1);
-  await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Withdraw timing request'}).click();
-  await expect(customer.getByRole('status')).toContainText('Exact withdrawal receipt recorded');
-  await expect(card).toContainText('The original appointment is unchanged');await expect(card).toContainText(receiptId);
-  await expect(form).toHaveCount(0);expect(writes).toHaveLength(2);
+  if(scenario==='withdraw'){
+    await form.getByRole('button',{name:'Withdraw timing request'}).click();expect(writes).toHaveLength(1);
+    await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Withdraw timing request'}).click();
+    await expect(customer.getByRole('status')).toContainText('Exact withdrawal receipt recorded');
+    await expect(card).toContainText('The original appointment is unchanged');
+  }else{
+    await desk.getByLabel('Customer-safe decline reason').selectOption('requested_window_unavailable');
+    await desk.getByLabel(/Decline this exact pending request/).check();
+    await desk.getByRole('button',{name:'Decline pending timing request'}).click();
+    await expect(desk.getByRole('status')).toContainText('Exact timing request declined');
+    await customer.getByRole('button',{name:'Load my timing authorizations'}).click();
+    await expect(card).toContainText('Requested time window unavailable');
+    await expect(card).toContainText('Your original appointment remains unchanged');
+  }
+  await expect(card).toContainText(receiptId);await expect(form).toHaveCount(0);expect(writes).toHaveLength(2);
   await desk.getByRole('button',{name:'Check recipient and booking'}).click();
   await expect(desk).toContainText(receiptId);
   await expect(desk.getByRole('button',{name:'Verify into staff intake'})).toHaveCount(0);
