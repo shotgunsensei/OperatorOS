@@ -123,3 +123,18 @@ test('native customer job creation is exact, actor-bound, replay safe and tenant
   assert.equal(noKey.statusCode, 201, noKey.body);
   assert.notEqual(noKey.json().id, job.id);
 });
+
+
+test('native dispatch assigns exact active team member and checks overlapping recorded appointments',async()=>{
+ const tenant=ownerA.currentTenantId,customer=await createCustomer(ownerA,tenant,'Dispatch Customer'),base='/v1/modules/tradeflowkit/jobs';
+ const create=async(title:string)=>{const r=await app.inject({method:'POST',url:base,headers:headers(ownerA,tenant),payload:{customerId:customer.id,title,priority:'normal'}});assert.equal(r.statusCode,201,r.body);const job=r.json();const scheduled=await app.inject({method:'PATCH',url:base+'/'+job.id,headers:headers(ownerA,tenant),payload:{expectedVersion:job.version,status:'scheduled'}});assert.equal(scheduled.statusCode,200,scheduled.body);return scheduled.json();};
+ const first=await create('First dispatch job'),second=await create('Second dispatch job');
+ const path=(job:any)=>base+'/'+job.id+'/dispatch',get=(job:any,user=ownerA,scope=tenant)=>app.inject({method:'GET',url:path(job),headers:headers(user,scope)}),post=(job:any,payload:object,user=ownerA,scope=tenant)=>app.inject({method:'POST',url:path(job),headers:headers(user,scope),payload});
+ const roster=await get(first);assert.equal(roster.statusCode,200,roster.body);assert.ok(roster.json().team.some((m:any)=>m.id===ownerB.id));assert.ok(!roster.json().team.some((m:any)=>m.id===viewer.id));assert.equal((await get(first,viewer)).statusCode,403);assert.equal((await get(first,ownerB,ownerB.currentTenantId)).statusCode,404);
+ const command={customerId:customer.id,expectedVersion:first.version,assignedToUserId:ownerB.id,scheduledStart:'2026-12-31T13:00:00.000Z',scheduledEnd:'2026-12-31T14:00:00.000Z',reviewed:true};
+ assert.equal((await post(first,{...command,assignedToUserId:viewer.id})).statusCode,409);assert.equal((await post(first,command,viewer)).statusCode,403);assert.equal((await post(first,command,ownerB,ownerB.currentTenantId)).statusCode,404);
+ const saved=await post(first,command);assert.equal(saved.statusCode,200,saved.body);assert.equal(saved.json().assignedToUserId,ownerB.id);assert.equal(saved.json().status,'scheduled');assert.equal(saved.json().version,first.version+1);assert.equal((await post(first,command)).statusCode,409);assert.equal((await get(first)).json().scheduledStart,command.scheduledStart);
+ const overlap=await post(second,{...command,expectedVersion:second.version});assert.equal(overlap.statusCode,409,overlap.body);assert.equal(overlap.json().code,'DISPATCH_SCHEDULE_CONFLICT');assert.equal(overlap.json().conflicts[0].id,first.id);
+ const adjacent=await post(second,{...command,expectedVersion:second.version,scheduledStart:'2026-12-31T14:00:00.000Z',scheduledEnd:'2026-12-31T15:00:00.000Z'});assert.equal(adjacent.statusCode,200,adjacent.body);
+ const audit=await db.execute(sql`select count(*)::int as count from activity_feed where tenant_id=${tenant} and entity_id=${first.id} and entity_type='tradeflowkit_job' and action='dispatch_updated'`);assert.equal(audit.rows[0].count,1);
+});
