@@ -44,9 +44,13 @@ test('phone household withdraws exact pending timing request and manager sees te
    if(url.pathname===path+'/admin/availability')return answer({tenantId:tenant,enabled:true});
    if(url.pathname===path+'/admin'&&method==='GET')return answer(managerView());
    if(url.pathname===path&&method==='GET')return answer(ownerView());
+   if(url.pathname===path+'/correct'&&method==='POST'){
+    const command=req.postDataJSON();writes.push(command);expect(command).toEqual({grantId,requestId,requestDigest,preferredDate:date,preferredWindow:'evening',confirmed:true});
+    pending={...pending,digest:'c'.repeat(64),preferredWindow:'evening',correction:{id:'00000000-0000-4000-8000-000000000012',priorDate:date,priorWindow:'afternoon',recordedAt}};return route.abort('failed');
+   }
    if(url.pathname===path+'/withdraw'&&method==='POST'){
     const command=req.postDataJSON();writes.push(command);
-    expect(command).toEqual({grantId,requestId,requestDigest,confirmed:true});
+    expect(command).toEqual({grantId,requestId,requestDigest:'c'.repeat(64),confirmed:true});
     pending={...pending,state:'withdrawn',withdrawal:{id:receiptId,recordedAt}};return route.abort('failed');
    }
    return answer({error:'Not available'},404);
@@ -64,12 +68,18 @@ test('phone household withdraws exact pending timing request and manager sees te
   await customer.getByRole('button',{name:'Load my timing authorizations'}).click();
   const card=customer.getByRole('article',{name:'Timing request for Moss'});
   await expect(card).toContainText('Submitted, pending staff verification');
+  const correction=card.getByRole('form',{name:'Correct pending timing request'});
+  await correction.getByLabel('Preferred time window').selectOption('evening');
+  await correction.getByRole('button',{name:'Correct pending timing preference'}).click();expect(writes).toHaveLength(0);
+  await correction.getByRole('checkbox').check();await correction.getByRole('button',{name:'Correct pending timing preference'}).click();
+  await expect(customer.getByRole('status')).toContainText('Exact corrected timing preference recorded');await expect(card).toContainText('Corrected from');await expect(correction).toHaveCount(0);
+  await desk.getByRole('button',{name:'Check recipient and booking'}).click();await expect(desk).toContainText('Evening');
   const form=card.getByRole('form',{name:'Withdraw pending timing request'});
-  await form.getByRole('button',{name:'Withdraw timing request'}).click();expect(writes).toHaveLength(0);
+  await form.getByRole('button',{name:'Withdraw timing request'}).click();expect(writes).toHaveLength(1);
   await form.getByRole('checkbox').check();await form.getByRole('button',{name:'Withdraw timing request'}).click();
   await expect(customer.getByRole('status')).toContainText('Exact withdrawal receipt recorded');
   await expect(card).toContainText('The original appointment is unchanged');await expect(card).toContainText(receiptId);
-  await expect(form).toHaveCount(0);expect(writes).toHaveLength(1);
+  await expect(form).toHaveCount(0);expect(writes).toHaveLength(2);
   await desk.getByRole('button',{name:'Check recipient and booking'}).click();
   await expect(desk).toContainText(receiptId);
   await expect(desk.getByRole('button',{name:'Verify into staff intake'})).toHaveCount(0);
