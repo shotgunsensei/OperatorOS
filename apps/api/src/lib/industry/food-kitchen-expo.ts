@@ -95,9 +95,7 @@ export async function readFoodExpo(s:Scope,after?:string){
     return {stationId:s.station,orders:rows,nextCursor:page.rows.length>25?rows.at(-1)?.receiptId??null:null};
   });
 }
-export async function assembleFoodExpo(s:Scope,drawer:string,order:string,commandId:string,input:z.infer<typeof expoAssemblyInput>){
-  return db.transaction(async tx=>{
-    await authorize(tx,s,true);
+async function assembleFoodExpoInTx(tx:Tx,s:Scope,drawer:string,order:string,commandId:string,input:z.infer<typeof expoAssemblyInput>){
     const previous=savedRecord((await tx.execute<RecordRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data FROM module_workflow_items
       WHERE ${privateScope(s)} AND id=${commandId}`)).rows[0]);
     if(previous){
@@ -120,5 +118,45 @@ export async function assembleFoodExpo(s:Scope,drawer:string,order:string,comman
       VALUES (${commandId},${s.tenant},${s.actor},'food-truck-ops',${kind},'Private expo assembly','assembled',${JSON.stringify(data)}::jsonb,1)
       ON CONFLICT(id) DO NOTHING RETURNING id,created_by_user_id AS "actorId",status,version,data`)).rows[0]);
     if(!saved)throw new FoodExpoError('EXPO_CONFLICT');return {created:true,value:saved};
+}
+export async function assembleFoodExpo(s:Scope,drawer:string,order:string,commandId:string,input:z.infer<typeof expoAssemblyInput>){
+  return db.transaction(async tx=>{await authorize(tx,s,true);return assembleFoodExpoInTx(tx,s,drawer,order,commandId,input);});
+}
+const batchKind='private_food_expo_assembly_batch_v1';
+const batchEntry=z.object({drawerId:id,orderId:id,commandId:id,basis:basisHash,observed:z.literal(true)}).strict();
+export const expoBatchInput=z.object({entries:z.array(batchEntry).min(2).max(12)}).strict().refine(({entries})=>
+  new Set(entries.map(e=>e.drawerId+':'+e.orderId)).size===entries.length&&new Set(entries.map(e=>e.commandId)).size===entries.length);
+const dataShape=z.object({stationId:id,actorId:id,entries:z.array(batchEntry).min(2).max(12),
+  assemblies:z.array(assemblyData.extend({id})).min(2).max(12)}).strict();
+export async function assembleFoodExpoBatch(s:Scope,commandId:string,input:z.infer<typeof expoBatchInput>){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);
+    if(input.entries.some(e=>e.commandId===commandId))throw new FoodExpoError('EXPO_CONFLICT');
+    const entries=[...input.entries].sort((a,b)=>a.drawerId.localeCompare(b.drawerId)||a.orderId.localeCompare(b.orderId));
+    const prior=(await tx.execute<RecordRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data FROM module_workflow_items
+      WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${batchKind} AND deleted_at IS NULL AND id=${commandId}`)).rows[0];
+    if(prior){
+      const parsed=dataShape.safeParse(prior.data);
+      if(!parsed.success||prior.actorId!==s.actor||prior.status!=='assembled'||prior.version!==1||
+        parsed.data.actorId!==s.actor||parsed.data.stationId!==s.station||!same(parsed.data.entries,entries))
+        throw new FoodExpoError('EXPO_CONFLICT');
+      return {created:false,value:{id:commandId,...parsed.data}};
+    }
+    // Lock every requested drawer in deterministic order before reading any source.
+    for(const drawer of new Set(entries.map(e=>e.drawerId))){
+      if(!(await tx.execute(sql`SELECT id FROM food_register_drawers WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND id=${drawer} FOR SHARE`)).rows.length)throw missing();
+    }
+    const assemblies=[];
+    for(const entry of entries){
+      const saved=await assembleFoodExpoInTx(tx,s,entry.drawerId,entry.orderId,entry.commandId,entry);
+      if(!saved.created)throw new FoodExpoError('EXPO_CONFLICT');
+      assemblies.push(saved.value);
+    }
+    const data={stationId:s.station,actorId:s.actor,entries,assemblies};
+    const inserted=await tx.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES (${commandId},${s.tenant},${s.actor},'food-truck-ops',${batchKind},'Private expo assembly batch','assembled',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT(id) DO NOTHING RETURNING id`);
+    if(!inserted.rows.length)throw new FoodExpoError('EXPO_CONFLICT');
+    return {created:true,value:{id:commandId,...data}};
   });
 }

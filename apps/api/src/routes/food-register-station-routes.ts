@@ -7,7 +7,7 @@ import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, Re
 import {readCurrentRegisterStop,PickupMenuError} from '../lib/industry/food-pickup-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
-import {assembleFoodExpo,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
+import {assembleFoodExpo,assembleFoodExpoBatch,expoBatchInput,expoAssemblyInput,FoodExpoError,readFoodExpo} from '../lib/industry/food-kitchen-expo.js';
 import { changeKitchenTicket, readKitchenActionReceipt } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
@@ -182,6 +182,15 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
     const {tenantContext,user}=context(request);
     try{const result=await assembleFoodExpo({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.drawerId,p.data.orderId,p.data.commandId,b.data);
+      return reply.code(result.created?201:200).send(result.value);}
+    catch(error){return expoFailure(request,reply,error);}
+  });
+  app.put(root+'/:stationId/expo/batches/:commandId',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for assembly coordination.'});
+    const p=stationPath.extend({commandId:identifier}).safeParse(request.params),b=expoBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request);
+    try{const result=await assembleFoodExpoBatch({tenant:tenantContext.tenantId,actor:user.id,station:p.data.stationId},p.data.commandId,b.data);
       return reply.code(result.created?201:200).send(result.value);}
     catch(error){return expoFailure(request,reply,error);}
   });
