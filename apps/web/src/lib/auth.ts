@@ -3587,6 +3587,10 @@ export type FoodPickupCapacity={stockPlanningAvailable?:true;status:'closed'|'un
 export type FoodPickupMenuReview={status:'plan_unavailable'|'awaiting_review'|'ambiguous_time'|'ended'|'review_window_closed'|'schedule_changed'|'no_single_menu'|'overlapping_review'|'reviewed'|'candidate';
   planRevision:number;menu:{id:string;effectiveAt:string;items:{name:string;variants:string[]}[]}|null;
   windowStart?:string;windowEnd?:string;reviewedAt?:string|null;nativePosStockLimitsAvailable?:boolean};
+export type FoodNativePosCapBatchInput=Omit<FoodNativePosCapInput,'itemId'|'quantity'>&{items:{itemId:string;quantity:number}[]};
+export type FoodNativePosCapBatchReceipt={batchId:string;stopId:string;stationId:string;recordedAt:string;caps:FoodNativePosCap[]};
+export type FoodNativePosAdjustmentBatchInput={confirmed:true;reason:string;items:(Pick<FoodNativePosAdjustmentInput,'basis'|'direction'|'units'>&{capId:string})[]};
+export type FoodNativePosAdjustmentBatchReceipt={batchId:string;stopId:string;stationId:string;recordedAt:string;adjustments:FoodNativePosAdjustment[]};
 export type FoodNativePosCapInput={menuId:string;planRevision:number;itemId:string;quantity:number;windowStart:string;windowEnd:string;confirmNativeEnforcement:true};
 export type FoodNativePosCap=Omit<FoodNativePosCapInput,'confirmNativeEnforcement'>&{id:string;stopId:string;stationId:string};
 export type FoodNativePosAdjustmentInput={basis:string;direction:'add'|'remove';units:number;reason:string;confirmed:true};
@@ -3701,6 +3705,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPickupMenuReview>(tenant,pickupCapacityPath(stop,station)+'/menu-review','GET',undefined,signal),
   confirmStopPickupMenu:(tenant:string,stop:string,station:string,command:string,input:{planRevision:number;menuId:string;reviewed:true})=>
     foodRegisterFetch<{planRevision:number;menuId:string}>(tenant,pickupCapacityPath(stop,station)+'/menu-review/'+encodeURIComponent(command),'PUT',input),
+  activateNativePosCapBatch:(tenant:string,stop:string,station:string,id:string,input:FoodNativePosCapBatchInput)=>
+    foodRegisterFetch<FoodNativePosCapBatchReceipt>(tenant,pickupCapacityPath(stop,station)+'/native-stock-limits/batch/'+encodeURIComponent(id),'PUT',input),
+  adjustNativePosCapBatch:(tenant:string,stop:string,station:string,id:string,input:FoodNativePosAdjustmentBatchInput)=>
+    foodRegisterFetch<FoodNativePosAdjustmentBatchReceipt>(tenant,pickupCapacityPath(stop,station)+'/native-stock-limits/adjustment-batch/'+encodeURIComponent(id),'PUT',input),
   nativePosCaps:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>foodRegisterFetch<FoodNativePosCapDesk>(tenant,pickupCapacityPath(stop,station)+'/native-stock-limits','GET',undefined,signal),
   nativePosReconciliation:(tenant:string,stop:string,station:string,capId:string)=>foodRegisterFetch<FoodNativePosReconciliation>(tenant,pickupCapacityPath(stop,station)+'/native-stock-limits/'+encodeURIComponent(capId)+'/reconciliation'),
   adjustNativePosCap:(tenant:string,stop:string,station:string,capId:string,id:string,input:FoodNativePosAdjustmentInput)=>foodRegisterFetch<FoodNativePosAdjustment>(tenant,pickupCapacityPath(stop,station)+'/native-stock-limits/'+encodeURIComponent(capId)+'/adjustments/'+encodeURIComponent(id),'PUT',input),

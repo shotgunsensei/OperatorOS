@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
-import {activateNativePosCap,readNativePosCaps,nativePosCapInput,nativePosCapsEnabled,NativePosCapError,readNativePosCapAdjustment,adjustNativePosCap,nativePosCapAdjustmentInput} from '../lib/industry/food-native-pos-cap.js';
+import {activateNativePosCap,readNativePosCaps,nativePosCapInput,nativePosCapsEnabled,NativePosCapError,readNativePosCapAdjustment,adjustNativePosCap,nativePosCapAdjustmentInput,activateNativePosCapBatch,adjustNativePosCapBatch,nativePosCapBatchInput,nativePosAdjustmentBatchInput} from '../lib/industry/food-native-pos-cap.js';
 import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation} from '../lib/industry/food-pickup-allocation.js';
 import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readUpcomingStopMenus,upcomingStopMenuWindow} from '../lib/industry/food-upcoming-stop-menus.js';
@@ -131,6 +131,22 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     const s=scope(request,p.data.stopId,p.data.stationId);
     if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required.'});
     try{return await readNativePosCaps(s);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/native-stock-limits/batch/:commandId',write,async(request,reply)=>{
+    const p=command.safeParse(request.params),b=nativePosCapBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required.'});
+    try{const r=await activateNativePosCapBatch(s,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}
+    catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/native-stock-limits/adjustment-batch/:commandId',write,async(request,reply)=>{
+    const p=command.safeParse(request.params),b=nativePosAdjustmentBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required.'});
+    try{const r=await adjustNativePosCapBatch(s,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}
+    catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/native-stock-limits/:commandId',write,async(request,reply)=>{
     const p=command.safeParse(request.params),b=nativePosCapInput.safeParse(request.body);
