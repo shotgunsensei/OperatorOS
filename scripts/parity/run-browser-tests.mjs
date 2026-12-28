@@ -375,6 +375,7 @@ try {
       'e2e/church-no-show.spec.ts',
       'e2e/church-coverage-shortlist.spec.ts',
       'e2e/church-coverage-reconciliation.spec.ts',
+      'e2e/church-qualification-renewal.spec.ts',
       'e2e/church-readiness-filters.spec.ts',
       'e2e/church-blocker-work.spec.ts',
       'e2e/church-blocker-handoff.spec.ts',

@@ -30,6 +30,7 @@ import ChurchCueBatch from './ChurchCueBatch';
 import { ChurchProducerCoordinator } from './ChurchProducer';
 import {ChurchProducerResourceManager} from './ChurchProducerResources';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
+import ChurchQualificationRenewal from './ChurchQualificationRenewal';
 import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator,ChurchServiceFollowupQueue } from './ChurchServiceFollowup';
@@ -283,6 +284,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
           onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}} onOptOut={reload}/>}
+        {canWrite&&canManage&&<ChurchQualificationRenewal key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error} reload={reload}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId+':roster-duplicates'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
         <ChurchRosterImport key={tenantId+':roster-import'} tenantId={tenantId} canManage={canWrite && canManage}
