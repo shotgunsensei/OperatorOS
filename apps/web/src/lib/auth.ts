@@ -3416,6 +3416,10 @@ export interface FoodRegisterRefundInput { amountCents:number; reason:string }
 export interface FoodRegisterRefund extends FoodRegisterRefundInput {
   id:string; receiptId:string; recordedAt:string; recordedBy:string|null;
 }
+export type FoodCashRefundRequestInput={amountCents:number;reason:string;basis:string};
+export type FoodCashRefundDecisionInput={basis:string;outcome:'record-returned-cash'|'decline';reason:string;physicallyReturned:boolean};
+export type FoodCashRefundRequest=FoodCashRefundRequestInput&{id:string;requesterId:string;requestedAt:string;status:'pending'|'recorded'|'declined';canRecord:boolean;canDecline:boolean;stationId:string;drawerId:string;receiptId:string;totalCents:number;refundedCents:number;managerId?:string;decisionReason?:string;decidedAt?:string;refund?:{id:string;amountCents:number;reason:string;receiptId:string;recordedBy:string;recordedAt:string}};
+export type FoodCashRefundRequestDesk={totalCents:number;refundedCents:number;basis:string;open:boolean;canRequest:boolean;request:FoodCashRefundRequest|null};
 export interface FoodRegisterRefundPage {
   splitEvidenceAvailable?:true;
   refunds:FoodRegisterRefund[]; totalRefundedCents:number; remainingRefundableCents:number; canRecord:boolean; nextCursor:string|null;
@@ -3934,6 +3938,12 @@ export const foodRegisterApi = {
       tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),
   receiptRefunds:(tenant:string,drawer:string,receipt:string,after?:string)=>
     foodRegisterFetch<FoodRegisterRefundPage>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds'+registerParams(after)),
+  readCashRefundRequest:(tenant:string,drawer:string,receipt:string)=>
+    foodRegisterFetch<FoodCashRefundRequestDesk>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request'),
+  createCashRefundRequest:(tenant:string,drawer:string,receipt:string,id:string,input:FoodCashRefundRequestInput)=>
+    foodRegisterFetch<FoodCashRefundRequest>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request/'+encodeURIComponent(id),'PUT',input),
+  decideCashRefundRequest:(tenant:string,drawer:string,receipt:string,id:string,input:FoodCashRefundDecisionInput)=>
+    foodRegisterFetch<FoodCashRefundRequest>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refund-request/'+encodeURIComponent(id)+'/decision','PUT',input),
   recordReceiptRefund:(tenant:string,drawer:string,receipt:string,id:string,command:FoodRegisterRefundInput)=>
     foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id),'PUT',command),
   receipts: (tenant: string, drawer: string, after?: string) =>

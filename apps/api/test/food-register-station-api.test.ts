@@ -2767,6 +2767,43 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',availabilityStation+'/availability/'+firstBatchItem.itemId,manager,{expectedMenuId:activeAvailability.id,revision:firstBatchItem.revision,soldOut:!firstBatchItem.soldOut,commandId:randomUUID()}),200);
     assert.deepEqual(check(await call('PUT',availabilityBatchPath,manager,availabilityBatch),200),savedAvailabilityBatch);
     check(await call('PUT',availabilityBatchPath,manager,{...availabilityBatch,entries:[{...availableItems[0],soldOut:!availableItems[0].soldOut},availableItems[1]]}),409);
+    {
+    // Cashier requests a bounded refund without moving money; independent manager records exact actual returned cash.
+    const refundRequestStation='/stations/'+randomUUID(),refundRequestMenu=randomUUID(),refundRequestDrawer=randomUUID();
+    check(await call('PUT',refundRequestStation,manager,{...setup,label:'Synthetic refund request'}),201);
+    check(await call('PUT',refundRequestStation+'/menus/'+refundRequestMenu,manager,definition),201);
+    check(await call('PUT',refundRequestStation+'/drawers/'+refundRequestDrawer,cashier,{floatCents:1000}),201);
+    const requestedOrder='/drawers/'+refundRequestDrawer+'/orders/'+randomUUID();
+    check(await call('PUT',requestedOrder,cashier,{...orderInput,expectedMenuId:refundRequestMenu}),201);
+    const requestedSale=check(await call('POST',requestedOrder+'/cash',cashier,{operationId:'refund-request-sale',expectedVersion:1,receivedCents:1000}),200);
+    const requestReceipt='/drawers/'+refundRequestDrawer+'/receipts/'+requestedSale.receiptId;
+    const requestRoute=requestReceipt+'/cash-refund-request',requestLedger=requestReceipt+'/cash-refunds';
+    const initialRequest=check(await call('GET',requestRoute,cashier),200);
+    assert.equal(initialRequest.canRequest,true);assert.equal(initialRequest.refundedCents,0);
+    const requestInput={basis:initialRequest.basis,amountCents:50,reason:'Returned original item'};
+    const requestId=randomUUID(),requestWrite=requestRoute+'/'+requestId;
+    check(await call('PUT',requestWrite,manager,requestInput),404);
+    check(await call('GET',requestRoute,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('PUT',requestWrite,cashier,{...requestInput,amountCents:initialRequest.totalCents+1}),409);
+    const asked=check(await call('PUT',requestWrite,cashier,requestInput),201);
+    assert.equal(asked.status,'pending');assert.deepEqual(check(await call('PUT',requestWrite,cashier,requestInput),200),asked);
+    assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,0);
+    check(await call('PUT',requestLedger+'/'+randomUUID(),manager,{amountCents:50,reason:'Alternate direct refund'}),409);
+    const decline={basis:requestInput.basis,outcome:'decline',reason:'Customer retained item',physicallyReturned:false};
+    check(await call('PUT',requestWrite+'/decision',cashier,decline),403);
+    const declined=check(await call('PUT',requestWrite+'/decision',manager,decline),201);
+    assert.equal(declined.status,'declined');assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,0);
+    const secondRequestWrite=requestRoute+'/'+randomUUID();
+    check(await call('PUT',secondRequestWrite,cashier,requestInput),201);
+    const returned={basis:requestInput.basis,outcome:'record-returned-cash',reason:'Witnessed exact returned cash',physicallyReturned:true};
+    check(await call('PUT',secondRequestWrite+'/decision',manager,{...returned,physicallyReturned:false}),400);
+    const recordedRequest=check(await call('PUT',secondRequestWrite+'/decision',manager,returned),201);
+    assert.equal(recordedRequest.status,'recorded');assert.equal(recordedRequest.refund.amountCents,50);
+    assert.equal(check(await call('GET',requestLedger,cashier),200).totalRefundedCents,50);
+    assert.deepEqual(check(await call('PUT',secondRequestWrite+'/decision',manager,returned),200),recordedRequest);
+    check(await call('PUT',secondRequestWrite+'/decision',manager,{...returned,reason:'Different claim'}),409);
+    assert.equal(check(await call('GET',requestLedger,cashier),200).refunds.length,1);
+    }
 
   } finally {
     await app.close();
