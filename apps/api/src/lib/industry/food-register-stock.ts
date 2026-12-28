@@ -26,10 +26,11 @@ export const registerCostEvidenceInput=z.object({
 type CostInput=z.infer<typeof registerCostEvidenceInput>;
 export const exceptionRecountReasonPrefix='Physical recount for paid stock exception ';
 export const paidWasteReasonPrefix='Extra measured waste for paid receipt ';
+export const reorderDeliveryReasonPrefix='Physical delivery for reviewed reorder ';
 export const stockMovementInput=z.object({
   kind:z.enum(['count','receive','waste']),quantity:z.number().int().min(0).max(max),
   revision:z.number().int().min(0).max(2_147_483_646),reason:bounded(200),
-}).strict().refine(command=>(command.kind==='count'||command.quantity>0)&&!command.reason.startsWith(exceptionRecountReasonPrefix)&&!command.reason.startsWith(paidWasteReasonPrefix));
+}).strict().refine(command=>(command.kind==='count'||command.quantity>0)&&!command.reason.startsWith(exceptionRecountReasonPrefix)&&!command.reason.startsWith(paidWasteReasonPrefix)&&!command.reason.startsWith(reorderDeliveryReasonPrefix));
 export const recipeInput=z.object({
   baseRecipeId:stockId.nullable(),itemId:recipeKey,variantId:recipeKey,
   batchYield:z.number().int().min(1).max(1000).default(1),
@@ -120,8 +121,7 @@ export async function listIngredients(s:Scope,after?:string) {
   return {ingredients,nextCursor:result.rows.length>25?ingredients.at(-1)?.id??null:null};
 }
 
-export async function recordStockMovement(s:Scope,ingredient:string,id:string,input:MovementInput) {
-  return db.transaction(async tx=>{
+export async function recordStockMovementInTx(tx:Parameters<Parameters<typeof db.transaction>[0]>[0],s:Scope,ingredient:string,id:string,input:MovementInput) {
     await authorize(tx,s,true);
     const current=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i
       WHERE ${scoped(s)} AND id=${ingredient}::uuid FOR UPDATE`)).rows[0];
@@ -148,8 +148,8 @@ export async function recordStockMovement(s:Scope,ingredient:string,id:string,in
         ${onHand},${input.revision+1},${input.reason},${s.actor}) RETURNING ${movementColumns}`)).rows[0];
     if(!movement)throw new Error('Food Truck stock movement did not commit');
     return {created:true,value:movementValue(movement)};
-  });
 }
+export async function recordStockMovement(s:Scope,ingredient:string,id:string,input:MovementInput){return db.transaction(tx=>recordStockMovementInTx(tx,s,ingredient,id,input));}
 
 type WasteRow={ingredientId:string;name:string;unit:Ingredient['unit'];wastedQuantity:string;entries:string;
   lastRecordedAt:Date|string;onHand:number|null;lowStockAt:number|null;lowStock:boolean};

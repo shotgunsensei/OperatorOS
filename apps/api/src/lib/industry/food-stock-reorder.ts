@@ -1,6 +1,8 @@
 import {sql} from 'drizzle-orm';
+import {z} from 'zod';
+import {createHash} from 'node:crypto';
 import {db} from '../../db.js';
-import {authorizeFoodStockManager} from './food-register-stock.js';
+import {authorizeFoodStockManager,recordStockMovementInTx,reorderDeliveryReasonPrefix} from './food-register-stock.js';
 import {exactReorderQuantity,type ReorderDraft,type ReorderReview} from './food-stock-reorder-shape.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -97,3 +99,77 @@ export async function reviewFoodReorder(s:Scope,id:string,reviewId:string,input:
     return {created:true,value:view(updated,current)};
   });
 }
+
+const deliveryKind='private_food_reorder_delivery_v1';
+const deliveryId=z.string().uuid(),whole=z.number().int().min(1).max(999999999),nonnegative=z.number().int().min(0).max(999999999),digest=z.string().regex(/^[a-f0-9]{64}$/);
+const sourceDate=z.string().regex(/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/).refine(v=>{const date=new Date(v+'T00:00:00Z');return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===v;});
+export const reorderDeliveryInput=z.object({basis:digest,stockRevision:z.number().int().min(0).max(2147483646),quantity:whole,netCents:nonnegative,
+  purchaseDate:sourceDate,sourceRef:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/),witnessed:z.literal(true)}).strict();
+type DeliveryInput=z.infer<typeof reorderDeliveryInput>;
+const receiptShape=reorderDeliveryInput.omit({witnessed:true}).extend({worksheetId:deliveryId,reviewId:deliveryId,stationId:deliveryId,ingredientId:deliveryId,actorId:deliveryId,
+  unit:z.enum(['g','mL','each']),plannedQuantity:whole,receivedBefore:nonnegative,receivedAfter:whole,remaining:nonnegative,
+  movementId:deliveryId,receivedAt:z.string().datetime(),onHand:nonnegative,movementRevision:z.number().int().min(1).max(2147483647)}).strict();
+type Row={id:string;actorId:string;status:string;version:number;data:unknown};
+const deliveryScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${deliveryKind} AND deleted_at IS NULL AND data->>'stationId'=${s.station} AND data->>'ingredientId'=${s.ingredient}`;
+const deliveryFields=sql`id,created_by_user_id AS "actorId",status,version,data`;
+function parseDelivery(row:Row){
+  const v=receiptShape.safeParse(row.data);
+  if(!v.success||row.actorId!==v.data.actorId||row.status!=='received'||row.version!==1||row.id!==v.data.movementId||
+    v.data.receivedBefore+v.data.quantity!==v.data.receivedAfter||v.data.plannedQuantity-v.data.receivedAfter!==v.data.remaining||
+    v.data.movementRevision!==v.data.stockRevision+1)throw reject('STOCK_REORDER_CONFLICT');
+  return {id:row.id,...v.data};
+}
+const worksheetBasis=(s:Scope,w:Saved)=>createHash('sha256').update(JSON.stringify([s.tenant,s.station,s.ingredient,w.worksheetId,w.reviewId,w.unit,w.reorderQuantity,
+  w.stockRevision,w.physicalCountId,iso(w.createdAt),w.reviewedAt&&iso(w.reviewedAt)])).digest('hex');
+async function reviewedWorksheet(tx:Tx,s:Scope,id:string){
+  const w=await worksheet(tx,s,id);
+  if(!w?.reviewId||!w.reviewedAt||!w.reviewedBy||!w.reviewReason||exactReorderQuantity(w.onHand,w.lowStockAt,w.targetQuantity)!==w.reorderQuantity)throw reject('STOCK_REORDER_NOT_FOUND');
+  return {...w,reviewId:w.reviewId};
+}
+async function deliveryHistory(tx:Tx,s:Scope,w:Awaited<ReturnType<typeof reviewedWorksheet>>){
+  const rows=(await tx.execute<Row>(sql`SELECT ${deliveryFields} FROM module_workflow_items WHERE ${deliveryScope(s)} AND data->>'worksheetId'=${w.worksheetId}
+    ORDER BY (data->>'movementRevision')::integer,id LIMIT 101`)).rows;
+  if(rows.length>100)throw reject('STOCK_REORDER_CONFLICT');
+  let received=0;
+  const receipts=rows.map(row=>{
+    const r=parseDelivery(row);
+    if(r.worksheetId!==w.worksheetId||r.reviewId!==w.reviewId||r.basis!==worksheetBasis(s,w)||r.unit!==w.unit||r.plannedQuantity!==w.reorderQuantity||r.receivedBefore!==received)throw reject('STOCK_REORDER_CONFLICT');
+    received=r.receivedAfter;return r;
+  });
+  // Verify each private receipt against its actual immutable native receive movement.
+  const movements=(await tx.execute<{id:string;quantity:number;revision:number;onHand:number;actorId:string|null;reason:string}>(sql`
+    SELECT m.id,m.quantity,m.revision,m.on_hand AS "onHand",m.recorded_by AS "actorId",m.reason FROM food_register_stock_movements m
+    WHERE ${within(s)} AND m.kind='receive' AND m.id IN (SELECT x.value::uuid FROM jsonb_array_elements_text(${JSON.stringify(receipts.map(r=>r.movementId))}::jsonb) AS x(value))`)).rows;
+  if(movements.length!==receipts.length||receipts.some(r=>!movements.some(m=>m.id===r.movementId&&m.quantity===r.quantity&&m.revision===r.movementRevision&&m.onHand===r.onHand&&m.actorId===r.actorId&&m.reason===reorderDeliveryReasonPrefix+w.worksheetId)))throw reject('STOCK_REORDER_CONFLICT');
+  return {receipts,received,remaining:w.reorderQuantity-received};
+}
+export async function readReorderDeliveries(s:Scope,id:string){return db.transaction(async tx=>{
+  const current=await stock(tx,s,false),w=await reviewedWorksheet(tx,s,id),h=await deliveryHistory(tx,s,w);
+  return {worksheetId:id,reviewId:w.reviewId,basis:worksheetBasis(s,w),unit:w.unit,plannedQuantity:w.reorderQuantity,
+    currentRevision:current.revision,currentOnHand:current.onHand,canReceive:current.onHand!==null&&current.unit===w.unit&&h.remaining>0&&h.receipts.length<100,...h};
+});}
+export async function receiveReorderDelivery(s:Scope,id:string,command:string,input:DeliveryInput){return db.transaction(async tx=>{
+  const current=await stock(tx,s,true),w=await reviewedWorksheet(tx,s,id);
+  const prior=(await tx.execute<Row>(sql`SELECT ${deliveryFields} FROM module_workflow_items WHERE ${deliveryScope(s)} AND id=${command}`)).rows[0];
+  if(prior){
+    const r=parseDelivery(prior);
+    if(r.actorId!==s.actor||r.worksheetId!==id||r.basis!==input.basis||r.stockRevision!==input.stockRevision||r.quantity!==input.quantity||
+      r.netCents!==input.netCents||r.purchaseDate!==input.purchaseDate||r.sourceRef!==input.sourceRef)throw reject('STOCK_REORDER_CONFLICT');
+    if(!(await deliveryHistory(tx,s,w)).receipts.some(saved=>saved.id===r.id))throw reject('STOCK_REORDER_CONFLICT');
+    return {created:false,value:r};
+  }
+  const basis=worksheetBasis(s,w),h=await deliveryHistory(tx,s,w);
+  if(input.basis!==basis||current.revision!==input.stockRevision||current.onHand===null||current.unit!==w.unit||input.quantity>h.remaining||h.receipts.length>=100||
+    input.purchaseDate>new Date().toISOString().slice(0,10))throw reject('STOCK_REORDER_CHANGED');
+  if((await tx.execute(sql`SELECT 1 FROM module_workflow_items WHERE ${deliveryScope(s)} AND lower(data->>'sourceRef')=lower(${input.sourceRef}) LIMIT 1`)).rows.length)throw reject('STOCK_REORDER_CONFLICT');
+  const moved=await recordStockMovementInTx(tx,s,s.ingredient,command,{kind:'receive',revision:input.stockRevision,quantity:input.quantity,reason:reorderDeliveryReasonPrefix+id});
+  if(!moved.created)throw reject('STOCK_REORDER_CONFLICT');
+  const {witnessed:_confirmed,...actual}=input;
+  const data={...actual,worksheetId:id,reviewId:w.reviewId,stationId:s.station,ingredientId:s.ingredient,actorId:s.actor,unit:w.unit,
+    plannedQuantity:w.reorderQuantity,receivedBefore:h.received,receivedAfter:h.received+input.quantity,remaining:h.remaining-input.quantity,
+    movementId:command,receivedAt:moved.value.recordedAt,onHand:moved.value.onHand,movementRevision:moved.value.revision};
+  const row=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${command},${s.tenant},${s.actor},'food-truck-ops',${deliveryKind},'Private measured reorder delivery','received',${JSON.stringify(data)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING ${deliveryFields}`)).rows[0];
+  if(!row)throw reject('STOCK_REORDER_CONFLICT');return {created:true,value:parseDelivery(row)};
+});}
