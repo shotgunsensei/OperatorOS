@@ -4,15 +4,19 @@ import {db} from '../../db.js';
 import {registerMenuDefinition} from './food-register-menu.js';
 import {authorizeFoodStockManager,recipeKey,RegisterStockError} from './food-register-stock.js';
 import {fixedRequirements} from './food-register-sale-usage.js';
+import {readModifierRecipe} from './food-modifier-recipe-evidence.js';
+import {quoteRegisterMenuSelection} from '@operatoros/sdk/food-register-pricing';
 
 const max=999_999_999;
-export const prepPlanInput=z.object({lines:z.array(z.object({itemId:recipeKey,variantId:recipeKey,quantity:z.number().int().min(1).max(500)}).strict())
-  .min(1).max(12).refine(rows=>new Set(rows.map(x=>JSON.stringify([x.itemId,x.variantId]))).size===rows.length)}).strict();
+const choiceIds=z.array(recipeKey).max(64).refine(ids=>new Set(ids).size===ids.length).transform(ids=>[...ids].sort());
+export const prepPlanInput=z.object({lines:z.array(z.object({itemId:recipeKey,variantId:recipeKey,quantity:z.number().int().min(1).max(500),
+  modifierIds:choiceIds.optional()}).strict())
+  .min(1).max(12).refine(rows=>new Set(rows.map(x=>JSON.stringify([x.itemId,x.variantId,x.modifierIds??null]))).size===rows.length)}).strict();
 export type PrepPlanInput=z.infer<typeof prepPlanInput>;
 type Scope={tenant:string;station:string;actor:string};
 type Unit='g'|'mL'|'each';
 type PlannedLine=PrepPlanInput['lines'][number]&{name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;
-  status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'};
+  status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit';recipeKind?:'base'|'exact_modifier'};
 type Ingredient={ingredientId:string;name:string;unit:Unit;required:number;onHand:number|null;revision:number|null;shortage:number|null};
 
 /** Internal point-in-time worksheet. Never records an order, stock movement, cap or reservation. */
@@ -42,10 +46,24 @@ export async function readFoodPrepPlan(s:Scope,menuId:string,input:PrepPlanInput
     for(const choice of input.lines){
       const item=parsed.data.items.find(i=>i.id===choice.itemId),variant=item?.variants.find(v=>v.id===choice.variantId);
       if(!item||!variant)throw new RegisterStockError('REGISTER_STOCK_NOT_FOUND');
-      const basis=selected.rows.find(row=>row.itemId===choice.itemId&&row.variantId===choice.variantId);
+      let basis=selected.rows.find(row=>row.itemId===choice.itemId&&row.variantId===choice.variantId);
+      let recipeKind:'base'|'exact_modifier'='base';
+      const explicit=choice.modifierIds;
+      let unresolved=item.modifierGroups.length>0&&explicit===undefined;
+      if(explicit!==undefined){
+        try{quoteRegisterMenuSelection(parsed.data,{tipCents:0,lines:[{itemId:choice.itemId,variantId:choice.variantId,quantity:1,modifierIds:explicit}]});}
+        catch{throw new RegisterStockError('REGISTER_STOCK_NOT_FOUND');}
+        if(explicit.length){
+          recipeKind='exact_modifier';
+          const found=await readModifierRecipe(tx,{tenant:s.tenant,station:s.station,menu:menuId,itemId:choice.itemId,variantId:choice.variantId,modifierIds:explicit});
+          unresolved=found.state!=='found';
+          basis=found.state==='found'?{itemId:choice.itemId,variantId:choice.variantId,recipeId:found.value.id,revision:found.value.revision,components:found.value.ingredients}:undefined;
+        }
+      }
       const components=fixedRequirements.safeParse(basis?.components);
-      const line:PlannedLine={...choice,name:item.name,variantName:variant.name,recipeId:basis?.recipeId??null,recipeRevision:basis?.revision??null,status:'covered'};
-      if(item.modifierGroups.length)line.status='unsupported_modifiers';
+      const line:PlannedLine={...choice,name:item.name,variantName:variant.name,recipeId:unresolved?null:basis?.recipeId??null,
+        recipeRevision:unresolved?null:basis?.revision??null,status:'covered',...(explicit!==undefined?{recipeKind}:{})};
+      if(unresolved)line.status='unsupported_modifiers';
       else if(!basis?.recipeId||!Number.isSafeInteger(basis.revision)||!components.success||components.data.length<1||components.data.length>25)line.status='missing_recipe';
       else for(const component of components.data){
         const prior=requirements.get(component.ingredientId),quantity=(prior?.quantity??0n)+BigInt(component.quantity)*BigInt(choice.quantity);

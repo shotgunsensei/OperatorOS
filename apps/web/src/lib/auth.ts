@@ -3422,9 +3422,9 @@ export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
 }
 
 export type FoodStockUnit='g'|'mL'|'each';
-export type FoodPrepPlanLine={itemId:string;variantId:string;quantity:number};
+export type FoodPrepPlanLine={itemId:string;variantId:string;quantity:number;modifierIds?:string[]};
 export type FoodPrepIngredientPlan={stationId:string;menuId:string;observedAt:string;status:'coverage_unknown'|'balance_unknown'|'recorded_balances';
-  lines:(FoodPrepPlanLine & {name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'})[];
+  lines:(FoodPrepPlanLine & {name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit';recipeKind?:'base'|'exact_modifier'})[];
   ingredients:{ingredientId:string;name:string;unit:FoodStockUnit;required:number;onHand:number|null;revision:number|null;shortage:number|null}[]};
 export type FoodPaidWasteMeasurement={ingredientId:string;unit:FoodStockUnit;revision:number;quantity:number};
 export type FoodPaidWasteInput={basis:string;reason:string;additionalOnly:true;measurements:FoodPaidWasteMeasurement[]};
