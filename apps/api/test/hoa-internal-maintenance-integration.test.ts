@@ -170,15 +170,28 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
    check(await patch(manager,order,'awaiting_acceptance',{resolution:'Bypass blocked'}),409);
   }
   // Native acceptance cohort: explicit per-order evidence and independent manager.
-  const submittedBulk=[];
+  const submittedBulk=[],staffInputs=[];
   for(const b of [bulkOne,bulkTwo]){
    const boundNow=batchReceipt.assigned.find((r:any)=>r.workId===b.work.id);
    const current=update(b,{nativeWorkVersion:boundNow.workVersion,nativeStatus:'scheduled'});
    check(await call(staff,'POST',current.url,command(current,boundNow.taskId,'acknowledge',1)),201);
    const resolution='Synthetic cohort completion '+b.work.id;
-   const done=check(await call(staff,'POST',current.url,command(current,boundNow.taskId,'submit',2,resolution)),201).receipt;
-   submittedBulk.push({...update(current,done),completion:resolution,taskId:boundNow.taskId});
+   staffInputs.push({current,entry:{...current.source,workId:b.work.id,taskId:boundNow.taskId,taskVersion:2,requestId:randomUUID(),resolution}});
   }
+  const myReady=check(await call(staff,'GET',internal+'/my-ready-work'),200).ready;
+  assert.ok(staffInputs.every(x=>myReady.some((r:any)=>r.workId===x.entry.workId&&r.taskId===x.entry.taskId)));
+  assert.equal(check(await call(other,'GET',internal+'/my-ready-work'),200).ready.length,0);
+  check(await call(portal,'GET',internal+'/my-ready-work'),403);
+  const staffPayload={entries:staffInputs.map(x=>x.entry),performedWorkConfirmed:true};
+  check(await call(other,'POST',internal+'/submit-staff-batch',staffPayload),404);
+  check(await call(staff,'POST',internal+'/submit-staff-batch',{...staffPayload,entries:[staffPayload.entries[0],{...staffPayload.entries[1],taskVersion:1}]}),409);
+  for(const x of staffInputs)assert.equal(check(await view(staff,x.current),200).task.canSubmit,true);
+  const staffResults=check(await call(staff,'POST',internal+'/submit-staff-batch',staffPayload),201).receipts;
+  check(await call(staff,'POST',internal+'/submit-staff-batch',staffPayload),404);
+  for(const x of staffInputs){const done=staffResults.find((r:any)=>r.workId===x.entry.workId);assert.ok(done);
+   assert.deepEqual(check(await call(staff,'GET',x.current.url+'/receipt/'+x.entry.requestId),200).receipt,done);
+   submittedBulk.push({...update(x.current,done),completion:x.entry.resolution,taskId:x.entry.taskId});}
+
   // Every returned order has its own correction direction and remains the same native assignment.
   const returnInput={orders:submittedBulk.map(b=>({...b.source,workId:b.work.id}))};
   const correctionPreview=check(await call(reviewer,'POST',internal+'/accept-batch-review',returnInput),200).review;
