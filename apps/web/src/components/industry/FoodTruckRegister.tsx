@@ -5,6 +5,7 @@ import {quickCashTenders,cashTenderEstimate} from './food-quick-cash-tender';
 import {foodDraftEntry,changeFoodDraftQuantity,type FoodDraftEntry} from './food-draft-line';
 import {quoteRegisterMenuSelection,quoteOrder} from '@operatoros/sdk/food-register-pricing';
 import {exactHeldQuote,type HeldAttempt} from './food-exact-held-quote';
+import {readHeldAttemptMarker,readLocalCartDraft,type LocalCartDraft} from './food-draft-continuity';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterCashResult, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
@@ -700,8 +701,24 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [cashTip,setCashTip]=useState('');
   const scheduledKey='food-native-pickup-hold:'+tenant+':'+stationId+':'+drawer.id;
   const [scheduledUnreadable,setScheduledUnreadable]=useState(false);
-  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(()=>{if(typeof window==='undefined')return null;try{const raw=sessionStorage.getItem(scheduledKey);if(!raw)return null;const m=JSON.parse(raw) as HeldAttempt;if(!m.pickup||!m.order||!m.quote||!(/^[a-f0-9-]{36}$/i).test(m.id)||m.order.channel!=='pickup')return null;return m;}catch{return null;}});
-  useEffect(()=>{try{const raw=sessionStorage.getItem(scheduledKey);if(raw){const m=JSON.parse(raw) as HeldAttempt;if(!m.pickup||!m.order||!m.quote||!(/^[a-f0-9-]{36}$/i).test(m.id)||m.order.channel!=='pickup')setScheduledUnreadable(true);else setSaveAttempt(m);}}catch{setScheduledUnreadable(true);}},[scheduledKey]);
+  const [saveAttempt,setSaveAttempt]=useState<HeldAttempt|null>(()=>{if(typeof window==='undefined')return null;try{return readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id);}catch{return null;}});
+  const draftKey='food-register-unsent-draft:'+JSON.stringify([tenant,stationId,drawer.id]);
+  const [savedDraft,setSavedDraft]=useState<LocalCartDraft|null>(null),[draftReady,setDraftReady]=useState(false),[draftBlocked,setDraftBlocked]=useState(false);
+  useEffect(()=>{
+    try{setSaveAttempt(readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id));}
+    catch{setScheduledUnreadable(true);}
+    try{setSavedDraft(readLocalCartDraft(sessionStorage.getItem(draftKey)));}
+    catch{setDraftBlocked(true);}finally{setDraftReady(true);}
+  },[scheduledKey,draftKey,stationId,drawer.id]);
+  useEffect(()=>{
+    if(!draftReady||savedDraft||draftBlocked||saveAttempt||scheduledUnreadable)return;
+    try{
+      if(!cart.length||!draftMenuId){sessionStorage.removeItem(draftKey);return;}
+      const d:LocalCartDraft={menuId:draftMenuId,channel,tipText:cashTip,lines:cart.map(x=>x.line),
+        ...(stopContext?{stopMenu:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,windowStart:stopContext.windowStart,windowEnd:stopContext.windowEnd}}:{})};
+      sessionStorage.setItem(draftKey,JSON.stringify(d));
+    }catch{setDraftBlocked(true);}
+  },[draftReady,savedDraft,draftBlocked,saveAttempt,scheduledUnreadable,cart,draftMenuId,channel,cashTip,stopContext,draftKey]);
   const [pickupChoices,setPickupChoices]=useState<{planRevision:number;choices:{start:string;end:string;limit:number}[]}|null>(null);
   const [pickupSlot,setPickupSlot]=useState('');
   useEffect(()=>{setPickupChoices(null);setPickupSlot('');},[stopContext?.stopId,stopContext?.planRevision]);
@@ -818,8 +835,28 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     return true;
   }
   function clearHeldDraft() {
-    if(saveAttempt?.pickup){try{sessionStorage.removeItem(scheduledKey);}catch{setScheduledUnreadable(true);}}
+    try{sessionStorage.removeItem(scheduledKey);sessionStorage.removeItem(draftKey);setSavedDraft(null);}catch{setScheduledUnreadable(true);}
     setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
+  }
+  async function restoreUnsentCart(){
+    const d=savedDraft;if(!d||!menu||menu.id!==d.menuId||saveAttempt||scheduledUnreadable||draftBlocked||operation.current||!pendingLoaded||closing||closePending!==null||ticket||recovery.command||recovery.unreadable||voidBlocked)return;
+    await run(async()=>{
+      const restored=d.lines.map(line=>{const item=menu.definition.items.find(i=>i.id===line.itemId);return item&&!soldOut.has(item.id)?foodDraftEntry(item,line):null;});
+      if(restored.some(r=>!r))throw Error('An original item or modifier is unavailable. Review the current menu and discard this unsent draft deliberately.');
+      let bound:FoodRegisterReviewedStop|null=null;
+      if(d.stopMenu){
+        const value=await api.reviewedRegisterStop(tenant,stationId),s=value.stop;
+        if(getActiveTenantId()!==tenant||value.stationId!==stationId||!s||s.menuId!==d.menuId||s.stopId!==d.stopMenu.stopId||s.planRevision!==d.stopMenu.planRevision||
+          s.windowStart!==d.stopMenu.windowStart||s.windowEnd!==d.stopMenu.windowEnd)throw Error('The original reviewed stop changed. Discard the unsent draft and review the current stop before starting again.');
+        bound=s;
+      }
+      setStopContext(bound);setStopInvalid(false);setCart(restored as FoodDraftEntry[]);setDraftMenuId(d.menuId);setChannel(d.channel);setCashTip(d.tipText);setNote('');setSavedDraft(null);
+      setNotice('Original unsent cart restored. Reenter any ticket note and reselect a pickup window if needed. Nothing was held or charged.');
+    });
+  }
+  function discardUnsentCart(){
+    if(saveAttempt||scheduledUnreadable||busy||operation.current)return;
+    try{sessionStorage.removeItem(draftKey);setSavedDraft(null);setDraftBlocked(false);}catch{setDraftBlocked(true);}
   }
   function checkOriginalHold() {
     const attempt=saveAttempt;
@@ -866,7 +903,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       setPickupChoices({planRevision:desk.planRevision,choices:desk.choices});setPickupSlot('');});
   }
   async function hold(cashTrigger?:HTMLButtonElement,slot?:string) {
-    if(scheduledUnreadable||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(!menu||!cart.length||unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
+    if(scheduledUnreadable||(!saveAttempt&&(!draftReady||draftBlocked||savedDraft))||choice||recovery.command||recovery.unreadable||voidBlocked||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(!menu||!cart.length||unavailableInCart||outdatedDraft||stopMenuMismatch)))return;
     if(slot&&(!stopContext||!pickupChoices||channel!=='pickup'||pickupChoices.planRevision!==stopContext.planRevision||!pickupChoices.choices.some(c=>c.start===slot)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
@@ -874,7 +911,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(!attempt){
       if(!menu)return;
       const order:FoodRegisterOrderInput={expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line),...(stopContext?{stopMenu:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,windowStart:stopContext.windowStart,windowEnd:stopContext.windowEnd}}:{})};
-      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order),...(slot&&stopContext?{pickup:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,slotStart:slot}}:{})};if(attempt.pickup)sessionStorage.setItem(scheduledKey,JSON.stringify(attempt));}
+      try{attempt={id:key(),order,quote:quoteRegisterMenuSelection(menu.definition,order),...(slot&&stopContext?{pickup:{stopId:stopContext.stopId,planRevision:stopContext.planRevision,slotStart:slot}}:{})};sessionStorage.setItem(scheduledKey,JSON.stringify(attempt));if(!readHeldAttemptMarker(sessionStorage.getItem(scheduledKey),stationId,drawer.id))throw Error('Could not retain original hold');}
       catch{setFault('Could not price this exact ticket. Review the menu and item choices before holding it.');return;}
     }
     const original=attempt;
@@ -900,7 +937,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       } catch(error) {
         const reason=code(error);
         if(['REGISTER_MENU_CHANGED','REGISTER_INVALID_ORDER','REGISTER_ITEM_SOLD_OUT','REGISTER_STOP_MENU_CHANGED','REGISTER_NATIVE_CAPACITY','REGISTER_NATIVE_CAP_SCOPE','PICKUP_ALLOCATION_FULL','PICKUP_ALLOCATION_PLAN','PICKUP_ALLOCATION_MENU','PICKUP_ALLOCATION_OFFLINE'].includes(String(reason))){
-          if(original.pickup){sessionStorage.removeItem(scheduledKey);setPickupChoices(null);setPickupSlot('');}
+          sessionStorage.removeItem(scheduledKey);if(original.pickup){setPickupChoices(null);setPickupSlot('');}
           setSaveAttempt(null);
         }
         if(reason==='REGISTER_STOP_MENU_CHANGED'||reason==='REGISTER_NATIVE_CAP_SCOPE'&&stopContext||reason==='REGISTER_MENU_CHANGED'&&stopContext)setStopInvalid(true);
@@ -943,7 +980,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     setCashValue('');
   }
   function resumeHeldOrder(selection:FoodRegisterOrder,trigger:HTMLButtonElement){
-    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidBlocked)return;
+    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidBlocked||savedDraft||saveAttempt||draftBlocked||scheduledUnreadable)return;
     setTicket(null);setCashValue('');setChange(null);setReceipt(null);setNotice('');
     const controller=new AbortController();
     resumeRequest.current?.abort();
@@ -1184,7 +1221,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   async function close(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if(closing||recovery.command||recovery.unreadable||voidBlocked||movementBlocked||saveAttempt||
-      (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||(blindRequested&&!blindReview?.ready))))return;
+      (closePending===null&&(savedDraft||draftBlocked||scheduledUnreadable||!draftReady||!pendingLoaded||orders.length>0||cart.length>0||(blindRequested&&!blindReview?.ready))))return;
     const trigger=document.activeElement,heldBasis=heldRequest.current;
     const amount=dollar(new FormData(e.currentTarget),'count');
     if(amount===null){setFault('Enter counted cash with up to two decimal places.');return;}
@@ -1280,7 +1317,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     matchesMenuSearch(item,item.quickPickBadge?{kind:item.quickPickBadge.kind,label:quickPickName(item.quickPickBadge)}:undefined))??[];
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
-  const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked;
+  const composing=draftReady&&!savedDraft&&!draftBlocked&&!scheduledUnreadable&&!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable&&!voidBlocked;
   const lastDraftLine=cart.at(-1);
   const draftUnits=cart.reduce((sum,{line})=>sum+line.quantity,0);
   function removeLastDraftLine(){
@@ -1552,7 +1589,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         </div>
       </section>}
     </div>}
-    {scheduledUnreadable&&<p role="alert">Saved scheduled pickup reference cannot be verified. Reopen the drawer and reconcile before holding another ticket.</p>}
+    {scheduledUnreadable&&<p role="alert">Saved ticket hold reference cannot be verified. Reopen the drawer and reconcile before holding another ticket.</p>}
+    {draftBlocked&&!saveAttempt&&<p role="alert">Saved unsent cart storage cannot be verified. Do not start a new ticket until the original draft is checked or discarded.</p>}
+    {savedDraft&&!saveAttempt&&<section aria-label="Saved unsent cart" style={section}><h3>Restore an unsent cart</h3><p>{savedDraft.lines.length} original item lines. No ticket, stock booking or payment was recorded. The original menu and any reviewed stop must still match.</p>{menu&&menu.id!==savedDraft.menuId&&<p role="alert">The menu changed. Review current prices before creating a replacement.</p>}<button type="button" style={primary} disabled={busy||draftBlocked||scheduledUnreadable||!pendingLoaded||menu?.id!==savedDraft.menuId||!!closing||closePending!==null||!!ticket||!!recovery.command||recovery.unreadable||voidBlocked} onClick={()=>void restoreUnsentCart()}>Restore exact unsent cart</button><button type="button" style={button} disabled={busy||scheduledUnreadable} onClick={discardUnsentCart}>Discard unsent cart</button></section>}
+    {draftBlocked&&!savedDraft&&!saveAttempt&&!scheduledUnreadable&&<button type="button" style={button} disabled={busy} onClick={discardUnsentCart}>Discard unreadable unsent cart</button>}
+    {saveAttempt&&!saveAttempt.pickup&&cart.length===0&&<section aria-label="Original held ticket recovery" style={section}><p>Original ticket hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={checkOriginalHold}>Check original hold</button><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry holding ticket</button></section>}
     {saveAttempt?.pickup&&cart.length===0&&<section aria-label="Scheduled pickup recovery" style={section}><p>Original scheduled pickup hold is unconfirmed. Do not create a second ticket.</p><button type="button" style={button} disabled={busy||!pendingLoaded} onClick={()=>void hold()}>Retry original scheduled pickup hold</button></section>}
     {!closing&&closePending===null&&<section aria-label="Held tickets" style={section}>
       <h3 ref={heldHeading} tabIndex={-1} style={{margin:0}}>Held tickets</h3>
@@ -1572,7 +1613,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {pendingLoaded&&heldLookup.matches.map(order=>{
         const short=heldTicketCode(order.id);
         const reference=short&&(shortCodeCounts.get(short)??0)>1?order.id:short;
-        return <button key={order.id} style={{...button,overflowWrap:'anywhere'}} disabled={busy||!!recovery.command||recovery.unreadable||voidBlocked}
+        return <button key={order.id} style={{...button,overflowWrap:'anywhere'}} disabled={busy||!!recovery.command||recovery.unreadable||voidBlocked||!!savedDraft||!!saveAttempt||draftBlocked||scheduledUnreadable}
           onClick={event=>resumeHeldOrder(order,event.currentTarget)}>
           Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}{reference?' · #'+reference:''}
         </button>;
@@ -1595,17 +1636,17 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
       {closePending===null&&<section aria-label="Blind close readiness" style={{...section,gap:8}}>
         <h3>Prepare a reviewed blind close</h3><p>Check the exact drawer before counting notes and coins. The expected cash stays hidden. A changed ledger requires a new physical count.</p>
-        <button type="button" style={primary} disabled={busy||voidBlocked||movementBlocked||!!saveAttempt||cart.length>0}
+        <button type="button" style={primary} disabled={busy||voidBlocked||movementBlocked||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||cart.length>0}
           onClick={()=>void prepareBlindClose()}>{blindReview?'Refresh blind close review':'Prepare blind close'}</button>
         {blindReview&&<p role="status">{blindReview.ready?'Ready to count physical cash.':(blindReview.heldTickets+' unfinished tickets'+(blindReview.offlinePending?' and offline cash awaiting reconciliation':'')+'. Finish these before counting.')}</p>}
         {blindRequested&&!blindReview&&<p>Load a fresh close review before counting.</p>}
       </section>}
       {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id+':'+blindCountEpoch}
-        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)} maximumCents={999_999_999} onUse={setCountedCash}/>}
+        disabled={busy||voidBlocked||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||(blindRequested&&!blindReview?.ready)} maximumCents={999_999_999} onUse={setCountedCash}/>}
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
         value={countedCash} readOnly={closePending!==null||voidBlocked||(blindRequested&&!blindReview?.ready)} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
       {closePending!==null&&<p role="status">Closing count unconfirmed. Check the saved close before taking more orders.</p>}
-      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)))}>
+      <div style={row}><button style={button} disabled={busy||voidBlocked||movementBlocked||(closePending===null&&(!!savedDraft||draftBlocked||scheduledUnreadable||!draftReady||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt||(blindRequested&&!blindReview?.ready)))}>
         {closePending===null?'Close drawer':'Recover closing count'}
       </button>
       {closePending!==null&&<button type="button" style={button} disabled={busy} onClick={()=>void checkSavedClose()}>Check saved drawer close</button>}
