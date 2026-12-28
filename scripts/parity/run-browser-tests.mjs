@@ -259,6 +259,7 @@ try {
       'e2e/church-coverage-shortlist.spec.ts',
       'e2e/church-readiness-filters.spec.ts',
       'e2e/church-campus-schedule.spec.ts',
+      'e2e/church-cue-batch.spec.ts',
       'e2e/church-cross-campus-duration.spec.ts',
       'e2e/permit-crew-daily-agenda.spec.ts',
       'e2e/church-newcomer-intake.spec.ts',
