@@ -32,7 +32,8 @@ await verifyFoodRegisterPhysicalCount();
 const user=await createTestUser();
 const pickupReadback=process.argv.includes('--pickup-disposition');
 const offlineRecovery=process.argv.includes('--offline-recovery');
-const readbackOnly=process.argv.includes('--cash-readback')||pickupReadback||offlineRecovery;
+const modifierRecipe=process.argv.includes('--modifier-recipe');
+const readbackOnly=process.argv.includes('--cash-readback')||pickupReadback||offlineRecovery||modifierRecipe;
 const cashier=readbackOnly||process.argv.includes('--counter-only')?await createTestUser():user;
 const foreign=readbackOnly?await createTestUser():null;
 const tenant=user.currentTenantId, slug='food-truck-ops';
@@ -86,13 +87,13 @@ try {
     items:[...(cashier===user?[]:[{id:'tea',name:'Synthetic tea',...(pickupReadback?{prepLane:'cold'}:{}),quickPickBadge:{kind:'number',value:7},allergyNotes:'',variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]}]),{id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',
       variants:[{id:'regular',name:'Regular',priceCents:500}],
       modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,
-        options:[{id:'beans',name:'Beans',cents:25}]}]}],
+        options:[{id:'beans',name:'Beans',cents:25},...(modifierRecipe?[{id:'rice',name:'Rice',cents:25}]:[])]}]}],
   });
   const foreignSession=foreign?signToken({userId:foreign.id,email:foreign.email,role:foreign.role,tokenVersion:foreign.tokenVersion,
     sessionType:'module',tenantId:foreign.currentTenantId,moduleId:slug}):null;
   process.stdout.write('register-fixture-ready '+JSON.stringify({url,tenant,session:counterSession,cookieName:SESSION_COOKIE_NAME,station,
     ...(readbackOnly?{managerSession:session,foreignSession,foreignTenant:foreign!.currentTenantId}:{}) ,
-    ...(pickupReadback||offlineRecovery?{menu,cashierId:cashier.id,completedReleaseSteps}:{})})+'\n');
+    ...(pickupReadback||offlineRecovery||modifierRecipe?{menu,cashierId:cashier.id,completedReleaseSteps}:{})})+'\n');
 } catch (error) {
   await stop();
   throw error;

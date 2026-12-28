@@ -6,6 +6,7 @@ import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-sha
 import {prepPlanInput,readFoodPrepPlan} from '../lib/industry/food-prep-ingredient-plan.js';
 import {exceptionRecountInput,readExceptionRecount,readExceptionRecountReceipt,recordExceptionRecount} from '../lib/industry/food-stock-exception-recount.js';
 import {paidWasteInput,readPaidWaste,recordPaidWaste} from '../lib/industry/food-paid-waste.js';
+import {loadModifierRecipe,modifierRecipeInput,modifierRecipeQuery,publishModifierRecipe} from '../lib/industry/food-modifier-recipes.js';
 import {
   createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
@@ -223,6 +224,22 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
     try{return await readFoodPrepPlan(scope(request,p.data.stationId),p.data.menuId,body.data);}
     catch(error){return fail(request,reply,error);}
+  });
+  const modifierPath=root+'/menus/:menuId/modifier-recipes';
+  app.get(modifierPath,guard,async(request,reply)=>{
+    const p=menu.safeParse(request.params),q=modifierRecipeQuery.safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)
+      return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await loadModifierRecipe(scope(request,p.data.stationId),p.data.menuId,q.data);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(modifierPath+'/:recipeId',guard,async(request,reply)=>{
+    const p=recipe.safeParse(request.params),b=modifierRecipeInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if((request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole)
+      return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{const value=await publishModifierRecipe(scope(request,p.data.stationId),p.data.menuId,p.data.recipeId,b.data);
+      return reply.code(value.created?201:200).send(value.value);}catch(error){return fail(request,reply,error);}
   });
   app.get(recipePath,guard,async(request,reply)=>{
     const path=menu.safeParse(request.params),query=forRecipe.safeParse(request.query);

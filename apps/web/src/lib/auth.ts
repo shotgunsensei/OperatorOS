@@ -3500,6 +3500,8 @@ export type FoodStopLedgerReport={
   review:{id:string;reviewedAt:string}|null;
 };
 export type FoodStopLedgerExport={tenantId:string;stopId:string;report:FoodStopLedgerReport};
+export type FoodModifierRecipeInput={itemId:string;variantId:string;modifierIds:string[];baseRecipeId:string|null;completeRecipe:true;ingredients:{ingredientId:string;quantity:number}[]};
+export type FoodModifierRecipe=Omit<FoodModifierRecipeInput,'ingredients'|'completeRecipe'>&{id:string;stationId:string;menuId:string;actorId:string;revision:number;publishedAt:string;ingredients:{ingredientId:string;unit:FoodStockUnit;quantity:number}[]};
 export type FoodRecipeLine={ingredientId:string;quantity:number};
 export type FoodRecipeInput={baseRecipeId:string|null;itemId:string;variantId:string;ingredients:FoodRecipeLine[];batchYield?:number};
 export type FoodRecipe=Omit<FoodRecipeInput,'ingredients'|'batchYield'> & {id:string;menuId:string;revision:number;publishedBy:string|null;publishedAt:string;batchYield:number;
@@ -3762,6 +3764,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodStockMovement>(tenant,stockIngredient(station,ingredient)+'/movements/'+encodeURIComponent(id),'PUT',command),
   prepIngredientPlan:(tenant:string,station:string,menu:string,lines:FoodPrepPlanLine[],signal?:AbortSignal)=>
     foodRegisterFetch<FoodPrepIngredientPlan>(tenant,stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/prep-plan','POST',{lines},signal),
+  modifierRecipe:(tenant:string,station:string,menu:string,itemId:string,variantId:string,modifierIds:string[])=>foodRegisterFetch<{recipe:FoodModifierRecipe|null}>(tenant,
+    stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/modifier-recipes?'+new URLSearchParams({itemId,variantId,modifierIds:modifierIds.join(',')})),
+  publishModifierRecipe:(tenant:string,station:string,menu:string,id:string,input:FoodModifierRecipeInput)=>foodRegisterFetch<FoodModifierRecipe>(tenant,
+    stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/modifier-recipes/'+encodeURIComponent(id),'PUT',input),
   recipes:(tenant:string,station:string,menu:string,itemId:string,variantId:string,after?:string)=>
     foodRegisterFetch<{recipes:FoodRecipe[];nextCursor:string|null}>(tenant,
       stockRecipes(station,menu)+'?'+new URLSearchParams({itemId,variantId,...(after?{after}:{})})),

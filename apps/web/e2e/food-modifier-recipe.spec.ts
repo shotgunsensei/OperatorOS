@@ -1,0 +1,116 @@
+import {test,expect,type BrowserContext,type Page} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createInterface} from 'node:readline';
+
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+const {build}=req('esbuild') as typeof import('esbuild');
+const origin='https://food-receipt-history.invalid';
+type Fixture={url:string;tenant:string;station:string;session:string;managerSession:string;cookieName:string;foreignSession:string;foreignTenant:string;menu:string;cashierId:string};
+
+test('manager publishes complete exact option recipe on phone; held cash sale deducts frozen components only',async({browser})=>{
+  const compiled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Register from './src/components/industry/FoodTruckRegister';
+    import {setActiveTenantId} from '@/lib/auth';
+    const tenant=document.documentElement.dataset.tenant;setActiveTenantId(tenant);
+    createRoot(document.getElementById('root')).render(<Register tenantId={tenant} canWrite={true} canManage={document.documentElement.dataset.manager==='yes'}/>);
+  `},bundle:true,write:false,outfile:'food-receipt-history.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  const server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts','--modifier-recipe'],{cwd:resolve(web,'../api'),env:process.env,stdio:['ignore','pipe','pipe']});
+  const contexts:BrowserContext[]=[];
+  try{
+    const fixture=await new Promise<Fixture>((ready,reject)=>{
+      let errors='';server.stderr?.on('data',data=>{errors+=String(data);});
+      server.once('error',reject);server.once('exit',code=>reject(new Error('Fixture exited '+code+': '+errors.slice(-2000))));
+      createInterface({input:server.stdout!}).on('line',line=>{
+        if(line.startsWith('register-fixture-ready '))ready(JSON.parse(line.slice('register-fixture-ready '.length)));
+      });
+    });
+    expect(new URL(fixture.url).hostname).toBe('127.0.0.1');
+    async function open(page:Page){await page.goto(origin);await page.addScriptTag({content:compiled.outputFiles[0].text});}
+    async function makePage(manager:boolean,width:number){
+      const ctx=await browser.newContext({viewport:{width,height:844}});contexts.push(ctx);
+      await ctx.addCookies([{name:fixture.cookieName,value:manager?fixture.managerSession:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
+      const page=await ctx.newPage();page.setDefaultTimeout(10_000);
+      await page.route('**/*',async route=>{
+        const request=route.request(),url=new URL(request.url());if(url.origin!==origin)return route.abort();
+        if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:`<!doctype html><html data-tenant="${fixture.tenant}" data-manager="${manager?'yes':'no'}"><meta name="viewport" content="width=device-width, initial-scale=1"><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><main id="root"></main></body></html>`});
+        if(!url.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();
+        return route.fulfill({response:await route.fetch({url:fixture.url+url.pathname.replace(/^\/api\//,'/v1/')+url.search,maxRedirects:0})});
+      });
+      await open(page);return page;
+    }
+
+    const manager=await makePage(true,390),cashier=await makePage(false,390);
+    const stockRoot='/api/modules/food-truck-ops/register/stations/'+fixture.station+'/stock';
+    const beans=crypto.randomUUID(),shell=crypto.randomUUID();
+    async function write(path:string,data:object){return manager.evaluate(async({path,data,tenant})=>fetch(path,{method:'PUT',headers:{'Content-Type':'application/json','X-Tenant-Id':tenant},body:JSON.stringify(data)}).then(async r=>({status:r.status,body:await r.json()})),{path,data,tenant:fixture.tenant});}
+    for(const [id,name,unit] of [[beans,'Beans stock','g'],[shell,'Shell stock','each']]){
+      expect((await write(stockRoot+'/ingredients/'+id,{name,unit,lowStockAt:5})).status).toBe(201);
+      expect((await write(stockRoot+'/ingredients/'+id+'/movements/'+crypto.randomUUID(),{kind:'count',quantity:100,revision:0,reason:'Synthetic physical count'})).status).toBe(201);
+    }
+    await manager.getByText('Stock and recipes',{exact:true}).click();
+    const stock=manager.getByRole('region',{name:'Stock and recipes'});
+    await stock.getByRole('button',{name:'Load ingredients'}).click();
+    await stock.getByRole('button',{name:'Open published menu'}).click();
+    const config=stock.getByRole('region',{name:'Exact modifier recipe'});
+    await config.getByLabel('Modified menu item and variant').selectOption('taco:regular');
+    await config.getByLabel('Beans',{exact:true}).check();await config.getByRole('button',{name:'Load exact configuration'}).click();
+    await expect(config).toContainText('No exact configuration published');
+    await config.getByLabel('Modified recipe Beans stock').fill('25');await config.getByLabel('Modified recipe Shell stock').fill('1');
+    await config.getByLabel('This is the complete recipe for this exact configuration.').check();
+    await config.getByRole('button',{name:'Publish exact modified recipe'}).click();await expect(config).toContainText('Exact modified recipe revision 1 published');
+    const recipePath=stockRoot+'/menus/'+fixture.menu+'/modifier-recipes';
+    const read=async()=>manager.evaluate(async({path,tenant})=>fetch(path,{headers:{'X-Tenant-Id':tenant}}).then(r=>r.json()),{path:recipePath+'?itemId=taco&variantId=regular&modifierIds=beans',tenant:fixture.tenant});
+    const first=(await read()).recipe;expect(first.revision).toBe(1);
+    const rejected=await fetch(fixture.url+recipePath.replace(/^\/api\//,'/v1/')+'?itemId=taco&variantId=regular&modifierIds=beans',{headers:{cookie:fixture.cookieName+'='+fixture.session,'x-tenant-id':fixture.tenant}});
+    expect(rejected.status).toBe(403);
+    const foreign=await fetch(fixture.url+recipePath.replace(/^\/api\//,'/v1/')+'?itemId=taco&variantId=regular&modifierIds=beans',{headers:{cookie:fixture.cookieName+'='+fixture.foreignSession,'x-tenant-id':fixture.foreignTenant}});
+    expect(foreign.status).toBe(404);
+    await cashier.getByLabel('Opening cash').fill('50.00');await cashier.getByRole('button',{name:'Open drawer'}).click();
+    async function hold(option:string){await cashier.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Taco combo/}).click();
+      await cashier.getByLabel(new RegExp(option)).check();await cashier.getByRole('button',{name:'Add to ticket'}).click();
+      await cashier.getByRole('button',{name:'Hold ticket',exact:true}).click();await cashier.getByRole('button',{name:/Resume Taco combo/}).click();}
+    await hold('Beans');
+    await config.getByRole('button',{name:'Copy exact recipe to draft'}).click();
+    await config.getByLabel('Modified recipe Beans stock').fill('30');await config.getByLabel('This is the complete recipe for this exact configuration.').check();
+    await config.getByRole('button',{name:'Publish exact modified recipe'}).click();await expect(config).toContainText('Exact modified recipe revision 2 published');
+    expect(await manager.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await cashier.getByLabel('Cash received').fill('6.00');await cashier.getByRole('button',{name:'Record cash',exact:true}).click();
+    await expect(cashier.getByRole('article',{name:'Receipt',exact:true})).toContainText('$5.67');
+    const firstReceipt=(await cashier.getByRole('article',{name:'Receipt',exact:true}).getByText(/^Receipt [a-f0-9-]{36}$/).innerText()).slice(8);
+    const stationPage=await manager.evaluate(async tenant=>fetch('/api/modules/food-truck-ops/register/stations',{headers:{'X-Tenant-Id':tenant}}).then(r=>r.json()),fixture.tenant);
+    const drawer=stationPage.stations.find((r:{id:string})=>r.id===fixture.station).activeDrawer.id;
+    const costPath=stockRoot+'/drawers/'+drawer+'/receipts/'+firstReceipt+'/cost-evidence';
+    const get=async(path:string)=>manager.evaluate(async({path,tenant})=>fetch(path,{headers:{'X-Tenant-Id':tenant}}).then(async r=>({status:r.status,body:await r.json()})),{path,tenant:fixture.tenant});
+    expect((await get(costPath)).body.estimatedCents).toBeNull();
+    for(const [ingredientId,unit,netCents,netQuantity] of [[beans,'g',400,100],[shell,'each',100,10]] as const){
+      expect((await write(costPath+'/'+ingredientId,{commandId:crypto.randomUUID(),unit,netCents,netQuantity,purchaseDate:new Date().toISOString().slice(0,10),sourceRef:'SYN-PURCHASE'})).status).toBe(201);
+    }
+    expect((await get(costPath)).body).toMatchObject({status:'complete',estimatedCents:'110'});
+    await cashier.getByRole('button',{name:'Hide receipt'}).click();
+    const balances=async()=>manager.evaluate(async({path,tenant})=>fetch(path,{headers:{'X-Tenant-Id':tenant}}).then(r=>r.json()),{path:stockRoot+'/ingredients',tenant:fixture.tenant});
+    expect((await balances()).ingredients.find((i:{id:string})=>i.id===beans).onHand).toBe(75);
+    expect((await balances()).ingredients.find((i:{id:string})=>i.id===shell).onHand).toBe(99);
+    await hold('Rice');await cashier.getByLabel('Cash received').fill('6.00');await cashier.getByRole('button',{name:'Record cash',exact:true}).click();
+    await expect(cashier.getByRole('article',{name:'Receipt',exact:true})).toContainText('$5.67');
+    expect((await balances()).ingredients.find((i:{id:string})=>i.id===beans).onHand).toBe(75);
+    const usage=await manager.evaluate(async({path,tenant})=>fetch(path,{headers:{'X-Tenant-Id':tenant}}).then(r=>r.json()),{path:stockRoot+'/sale-usage',tenant:fixture.tenant});
+    expect(JSON.stringify(usage)).toContain('unsupported_modifiers');expect(JSON.stringify(usage)).toContain('deducted');
+    await cashier.getByRole('button',{name:'Hide receipt'}).click();
+    const currentBeans=(await balances()).ingredients.find((i:{id:string})=>i.id===beans);
+    expect((await write(stockRoot+'/ingredients/'+beans+'/movements/'+crypto.randomUUID(),{kind:'count',quantity:0,revision:currentBeans.revision,reason:'Physical depleted count'})).status).toBe(201);
+    await hold('Beans');await cashier.getByLabel('Cash received').fill('6.00');await cashier.getByRole('button',{name:'Record cash',exact:true}).click();
+    const third=cashier.getByRole('article',{name:'Receipt',exact:true});await expect(third).toContainText('$5.67');
+    const thirdReceipt=(await third.getByText(/^Receipt [a-f0-9-]{36}$/).innerText()).slice(8);
+    const recount=(await get(stockRoot+'/sale-usage/'+thirdReceipt+'/recount')).body;
+    expect(recount).toMatchObject({state:'countable',usageStatus:'insufficient_stock'});
+    expect(recount.ingredients.find((i:{ingredientId:string})=>i.ingredientId===beans).requiredQuantity).toBe(30);
+    expect(recount.ingredients.find((i:{ingredientId:string})=>i.ingredientId===shell).requiredQuantity).toBe(1);
+    expect((await balances()).ingredients.find((i:{id:string})=>i.id===shell).onHand).toBe(99);
+  }finally{await Promise.all(contexts.map(c=>c.close()));if(server.exitCode===null){const exiting=once(server,'exit');server.kill('SIGTERM');await exiting;}}
+});
