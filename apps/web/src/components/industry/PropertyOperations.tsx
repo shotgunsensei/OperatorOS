@@ -2,6 +2,7 @@
 
 import PropertyInternalMaintenance from './PropertyInternalMaintenance';
 import PropertyNativeVendorCloseout from './PropertyNativeVendorCloseout';
+import PropertyAssetRegister from './PropertyAssetRegister';
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
@@ -22,7 +23,7 @@ const priorities={urgent:'Urgent',standard:'Standard',planned:'Planned'} as cons
 const categories={plumbing:'Plumbing',electrical:'Electrical',exterior:'Exterior',grounds:'Grounds',common_area:'Common area',other:'Other'} as const;
 const issueStarters=[['Water leak','plumbing'],['Power or lighting','electrical'],['Exterior damage','exterior'],['Grounds or landscaping','grounds'],['Common area repair','common_area'],['Other issue','other']] as const;
 const phases:Record<string,string>={reported:'Needs assignment',assigned:'Needs scheduling',scheduled:'Scheduled',awaiting_acceptance:'Ready for review',accepted:'Accepted'};
-const modes=['Work orders','Visit agenda','Units','Accepted history','Successor handoff'] as const;
+const modes=['Work orders','Visit agenda','Units','Assets','Accepted history','Successor handoff'] as const;
 type Mode=typeof modes[number];
 function value(data:FormData,key:string){return String(data.get(key)??'').trim()}
 function localDay(d:Date) {
@@ -113,6 +114,17 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   function openOrder(id:string){
     setMode('Work orders');setFilter('all');setUnitFilter('all');setWorkSearch('');setFormError('');setSelected(id);
   }
+  function openAssetOrder(id:string){
+    const order=requests.find(row=>row.id===id&&row.tenantId===tenantId);
+    if(getActiveTenantId()!==tenantId)return;
+    if(order?.status==='accepted'){setAcceptedFocus(id);setMode('Accepted history');}
+    else openOrder(id);
+  }
+  function assetReference(order:typeof requests[number]){
+    if(typeof order.data.assetId!=='string')return null;
+    const source=ops.canManage&&ops.records.find(row=>row.kind==='property_asset'&&row.id===order.data.assetId);
+    return <p style={{overflowWrap:'anywhere'}}>Registered asset: {source?source.title+' · '+String(source.data.assetTag):'Original asset reference retained'} · Reviewed version {String(order.data.assetVersion)}</p>;
+  }
   function reviewCurrent(r:typeof requests[number]){
     if(reviewTarget||!ops.canManage||ops.loading||ops.working||ops.error||ops.refreshRequired||r.tenantId!==tenantId||
        getActiveTenantId()!==tenantId||r.status!=='awaiting_acceptance'||typeof r.data.unitId!=='string')return;
@@ -167,7 +179,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
           setDueTarget(tenantId);ops.reload();
         }}>Review due and overdue work</button>}
     </header>
-    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>x!=='Successor handoff'||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
+    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>!['Successor handoff','Assets'].includes(x)||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
     {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
     {ops.loading&&<p role="status">Loading property records.</p>}
     {handoffError&&<p role="alert">The exact linked work order is no longer available in this workspace.</p>}
@@ -204,6 +216,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
         {record && <section style={panel} aria-label="Work order details" id="property-work-order-detail" tabIndex={-1}>
           <h2 style={{margin:0}}>{record.title}</h2>
           <div>{unitLabel(record.data.unitId)} · {categories[String(record.data.category) as keyof typeof categories]}</div>
+          {assetReference(record)}
           <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{String(record.data.description)}</p>
           {record.data.scheduledDate&&<span>Scheduled: {String(record.data.scheduledDate)}</span>}
           {record.data.resolution&&<span>Resolution: {String(record.data.resolution)}</span>}
@@ -332,9 +345,10 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
         <button disabled={!canEdit} style={buttonStyles.primary}>Save unit</button>
       </form>}
     </div>}
+    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Assets'&&<PropertyAssetRegister key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} onOpenOrder={openAssetOrder}/>}
     {!ops.loading&&!ops.error&&mode==='Accepted history'&&<section style={panel} aria-label="Accepted maintenance history"><h2 style={{margin:0}}>Accepted work</h2>
       {!history.length&&<p>No work orders have been accepted.</p>}
-      {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span>{preventiveOrigin(r)}{canWrite&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyInternalMaintenance key={r.id+':'+r.version+':'+unit.version} unit={unit} work={r} canManage={ops.canManage} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}{canWrite&&ops.canManage&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyNativeVendorCloseout key={'vendor:'+r.id+':'+r.version+':'+unit.version} unit={unit} work={r} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}</article>)}
+      {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span>{assetReference(r)}<span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span>{preventiveOrigin(r)}{canWrite&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyInternalMaintenance key={r.id+':'+r.version+':'+unit.version} unit={unit} work={r} canManage={ops.canManage} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}{canWrite&&ops.canManage&&activeUnits.filter(unit=>unit.id===r.data.unitId).map(unit=><PropertyNativeVendorCloseout key={'vendor:'+r.id+':'+r.version+':'+unit.version} unit={unit} work={r} disabled={!canEdit} onChanged={()=>ops.reload()}/>)}</article>)}
     </section>}
   </section>;
 }

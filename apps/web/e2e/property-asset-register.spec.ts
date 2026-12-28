@@ -1,0 +1,90 @@
+import {expect,test} from '@playwright/test';
+import {build} from 'esbuild';
+import {resolve} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import type {IndustryRecord,IndustryCreate,IndustryPatch} from '../src/lib/auth';
+
+const origin='http://127.0.0.1:47931',root='/api/modules/hoa-property-management/industry-operations';
+test('manager registers a verified common-area asset and opens exact linked native work on a 390px phone',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const tenantId=randomUUID(),unitId=randomUUID();
+  const units:IndustryRecord[]=[{id:unitId,tenantId,kind:'unit',title:'Common pool room',status:'active',
+    data:{propertyName:'Synthetic association',unitCode:'COMMON POOL'},version:1,updatedAt:'2026-12-28T12:00:00Z'}];
+  let asset:IndustryRecord|undefined,work:IndustryRecord|undefined;
+  let writes=0;
+  const bundle=await build({stdin:{resolveDir:resolve(import.meta.dirname,'../src/components/industry'),loader:'tsx',
+    contents:`import {createRoot} from 'react-dom/client';import PropertyOperations from './PropertyOperations';
+      createRoot(document.getElementById('root')!).render(<PropertyOperations tenantId={${JSON.stringify(tenantId)}} canWrite={true}/>);`},
+    tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa-assets')});
+  const js=bundle.outputFiles.find(file=>file.path.endsWith('.js'))!;
+  const css=bundle.outputFiles.find(file=>file.path.endsWith('.css'));
+  await context.addInitScript(id=>localStorage.setItem('activeTenantId',id),tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:'<html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:js.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:css?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404,json:{}});
+    expect(req.headers()['x-tenant-id']).toBe(tenantId);
+    if(req.method()==='GET')return route.fulfill({json:{records:[...units,...(asset?[asset]:[]),...(work?[work]:[])],capabilities:{manager:true},nextCursor:null}});
+    if(req.method()==='POST'){
+      const input=req.postDataJSON() as IndustryCreate;
+      if(input.kind==='property_asset'){
+        expect(input.data).toMatchObject({unitId,locationKind:'common_area',assetTag:'PUMP-01',sourceConfirmed:true,condition:'attention'});
+        expect(input.data.serialNumber).toBe('PRIVATE-SERIAL');
+        asset={...input,id:randomUUID(),tenantId,status:'active',version:1,updatedAt:'2026-12-28T12:01:00Z'};
+        writes++;return route.fulfill({status:201,json:asset});
+      }
+      expect(input.kind).toBe('maintenance');
+      expect(input.data).toMatchObject({unitId,assetId:asset!.id,assetVersion:2,assetReviewConfirmed:true,
+        priority:'planned',dueDate:'2026-12-30',assignee:null,scheduledDate:null});
+      work={...input,id:randomUUID(),tenantId,status:'reported',version:1,updatedAt:'2026-12-28T12:03:00Z'};
+      writes++;return route.fulfill({status:201,json:work});
+    }
+    if(req.method()==='PATCH'&&url.pathname===root+'/'+asset!.id){
+      const input=req.postDataJSON() as IndustryPatch&{expectedVersion:number};
+      expect(input.expectedVersion).toBe(1);
+      expect(input.data).toEqual({condition:'out_of_service',conditionNote:'Seal leaking during observed inspection'});
+      asset={...asset!,version:2,data:{...asset!.data,...input.data},updatedAt:'2026-12-28T12:02:00Z'};
+      writes++;return route.fulfill({json:asset});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(origin+'/portal');
+  await page.getByRole('button',{name:'Assets',exact:true}).click();
+  const form=page.getByRole('form',{name:'Register an asset'});
+  await form.getByRole('textbox',{name:'Asset name',exact:true}).fill('Pool circulation pump');
+  await form.getByRole('textbox',{name:'Unique asset tag',exact:true}).fill('pump-01');
+  await form.getByRole('combobox',{name:'Existing unit or shared-area code'}).selectOption(unitId);
+  await form.getByRole('combobox',{name:'Asset location type'}).selectOption('common_area');
+  await form.getByRole('textbox',{name:'Physical location detail'}).fill('Pool equipment room');
+  await form.getByRole('combobox',{name:'Asset category'}).selectOption('plumbing');
+  await form.getByRole('textbox',{name:'Serial number',exact:true}).fill('PRIVATE-SERIAL');
+  await form.getByRole('combobox',{name:'Observed condition'}).selectOption('attention');
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Save asset'}).click();
+  const details=page.getByRole('region',{name:'Registered asset details'});
+  await expect(details).toContainText('PUMP-01');
+  const condition=details.getByRole('form',{name:'Record asset condition'});
+  await condition.getByRole('combobox',{name:'Current condition'}).selectOption('out_of_service');
+  await condition.getByRole('textbox',{name:'Current observation'}).fill('Seal leaking during observed inspection');
+  await condition.getByRole('button',{name:'Save observed condition'}).click();
+  await expect(details).toContainText('Version 2');
+  const order=details.getByRole('form',{name:'Create asset work order'});
+  await order.getByRole('textbox',{name:'Actual issue or work required'}).fill('Replace seal after isolation and confirm pump operation.');
+  await order.getByRole('combobox',{name:'Priority'}).selectOption('planned');
+  await order.getByLabel('Work due date').fill('2026-12-30');
+  await order.getByRole('checkbox').check();
+  await order.getByRole('button',{name:'Record linked work order'}).click();
+  const native=page.getByRole('region',{name:'Work order details'});
+  await expect(native).toContainText('Registered asset: Pool circulation pump · PUMP-01 · Reviewed version 2');
+  await page.getByRole('button',{name:'Assets',exact:true}).click();
+  await page.getByRole('button',{name:'Open asset: Pool circulation pump'}).click();
+  await expect(details.getByRole('region',{name:'Asset linked work history'})).toContainText('Maintain Pool circulation pump');
+  await expect(details.getByRole('button',{name:'Retire asset',exact:true})).toBeDisabled();
+  expect(writes).toBe(3);expect(errors).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
