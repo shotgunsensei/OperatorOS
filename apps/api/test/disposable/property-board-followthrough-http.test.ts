@@ -299,6 +299,16 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.deepEqual(unchanged.rows[0].items,handoffItems);
     // Each independently reviewed proof is exact; no mixed partial acceptance or self-review.
     const assignedHandoff=(await call('GET','',manager)).json().current.filter((action:{meetingId:string})=>action.meetingId===handoffMeeting);
+    const managerAcks={items:assignedHandoff.filter((action:{sourceOwnerId:string})=>action.sourceOwnerId===manager.id).map((action:{followthrough:{id:string};sourceDigest:string})=>({followId:action.followthrough.id,sourceDigest:action.sourceDigest,notes:'Acknowledged actual internal assignment.'})),assignmentsReviewedConfirmed:true};
+    assert.equal(managerAcks.items.length,2);
+    assert.equal((await call('PUT','/acknowledge-cohort',vendor,managerAcks)).statusCode,403);
+    assert.equal((await call('PUT','/acknowledge-cohort',reviewer,managerAcks)).statusCode,404);
+    assert.equal((await call('POST','/acknowledge-cohort/recover',manager,managerAcks)).statusCode,409);
+    assert.equal((await call('PUT','/acknowledge-cohort',manager,{...managerAcks,items:[managerAcks.items[0],{...managerAcks.items[1],sourceDigest:'0'.repeat(64)}]})).statusCode,409);
+    assert.ok((await call('GET','',manager)).json().current.filter((a:{meetingId:string})=>a.meetingId===handoffMeeting).every((a:{followthrough:{acknowledgedAt:null}})=>a.followthrough.acknowledgedAt===null));
+    const recordedAcks=await call('PUT','/acknowledge-cohort',manager,managerAcks);
+    assert.equal(recordedAcks.statusCode,200,recordedAcks.body);
+    assert.deepEqual((await call('POST','/acknowledge-cohort/recover',manager,managerAcks)).json(),recordedAcks.json());
     const reviewPins=[];
     for(const item of handoffItems){
       const action=assignedHandoff.find((row:{itemId:string})=>row.itemId===item.id);

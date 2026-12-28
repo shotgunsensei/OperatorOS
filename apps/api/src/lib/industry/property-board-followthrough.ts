@@ -434,6 +434,30 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         return {created:true,receipt:await writeReview(db,actor,pin)};
       });
     },
+    acknowledgeCohort(actor:PropertyActor,items:{followId:string;sourceDigest:string;notes:string}[],readOnly=false){
+      return managed(actor,async db=>{
+        if(items.length<2||items.length>8||new Set(items.map(i=>i.followId)).size!==items.length||!await officer(db,actor.tenantId,actor.userId))throw conflict();
+        const checked=[];
+        for(const input of [...items].sort((a,b)=>a.followId.localeCompare(b.followId,'en'))){
+          const r=await row(db,actor.tenantId,input.followId,true);
+          if(!r||r.officer_id!==actor.userId)throw missing();
+          if(r.source_digest!==input.sourceDigest||!await currentSource(db,actor.tenantId,r))throw conflict();
+          checked.push({input,r});
+        }
+        if(readOnly||checked.some(({r})=>r.ack_at)){
+          if(!checked.every(({r,input})=>r.ack_at&&r.ack===input.notes)||new Set(checked.map(({r})=>r.ack_at?.toISOString())).size!==1)throw conflict();
+          return {entries:checked.map(({r})=>view(r))};
+        }
+        const entries=[];
+        for(const {input} of checked){
+          const updated=await db.query<Row>(`UPDATE hoa_board_followthrough SET ack=$3,ack_at=now()
+            WHERE tenant_id=$1 AND follow_id=$2 AND ack_at IS NULL RETURNING ${fields}`,[actor.tenantId,input.followId,input.notes]);
+          if(!updated.rows[0])throw conflict();
+          entries.push(view(updated.rows[0]));
+        }
+        return {entries};
+      });
+    },
     acknowledge(actor:PropertyActor,id:string,sourceDigest:string,notes:string){
       return managed(actor,async db=>{
         const r=await row(db,actor.tenantId,id,true);

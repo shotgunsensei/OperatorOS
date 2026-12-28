@@ -78,6 +78,15 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
     try{empty.parse(request.query);return await service.recoverCompletionCohort(actor(request),reviewCohort.parse(request.body).items.map(({followId,sourceDigest,evidenceDigest})=>({followId,sourceDigest,evidenceDigest})));}
     catch(error){return sendError(reply,request,error);}
   });
+  const acknowledgeCohort=z.object({items:z.array(z.object({followId:uuid,sourceDigest:digest,notes:acknowledgment.shape.notes}).strict()).min(2).max(8),assignmentsReviewedConfirmed:z.literal(true)}).strict();
+  app.put(base+'/acknowledge-cohort',write,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.acknowledgeCohort(actor(request),acknowledgeCohort.parse(request.body).items);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.post(base+'/acknowledge-cohort/recover',{...read,bodyLimit:8192},async(request,reply)=>{
+    try{empty.parse(request.query);return await service.acknowledgeCohort(actor(request),acknowledgeCohort.parse(request.body).items,true);}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:followId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params);
