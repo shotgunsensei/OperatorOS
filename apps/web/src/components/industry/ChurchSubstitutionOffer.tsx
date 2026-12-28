@@ -17,8 +17,8 @@ type Offer={id:string;version:number;status:'offered'|'available'};
 type ManagerOffer=Offer&{candidate:string};
 type OwnOffer=Offer&{role:string;service:string;date:string;time:string;zone:string};
 
-export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,reload}:{
-  tenantId:string;slot:IndustryRecord;service:IndustryRecord;roster:readonly IndustryRecord[];disabled:boolean;reload:()=>void;
+export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,arrivalLocked=false,reload}:{
+  tenantId:string;slot:IndustryRecord;service:IndustryRecord;roster:readonly IndustryRecord[];disabled:boolean;arrivalLocked?:boolean;reload:()=>void;
 }){
   const [loaded,setLoaded]=useState(false),[offer,setOffer]=useState<ManagerOffer|null>(null),[message,setMessage]=useState(''),[error,setError]=useState('');
   const [pending,setPending]=useState(false),gate=useRef(false);
@@ -35,7 +35,7 @@ export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,
   function create(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const form=new FormData(event.currentTarget),candidate=roster.find(row=>row.id===form.get('person'));
-    if(!candidate||form.get('adult')!=='on')return;
+    if(arrivalLocked||!candidate||form.get('adult')!=='on')return;
     void run(async()=>{
       await api(tenantId,'/offer',{coverageId:slot.id,coverageVersion:slot.version,serviceVersion:service.version,
         candidateId:candidate.id,candidateVersion:candidate.version,verifiedAdult:true});
@@ -43,7 +43,7 @@ export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,
     });
   }
   const decide=(action:'assign'|'withdraw')=>void run(async()=>{
-    if(!offer)return;
+    if(!offer||(arrivalLocked&&action==='assign'))return;
     await api(tenantId,'/manage',{offerId:offer.id,offerVersion:offer.version,action});
     if(action==='assign'){setOffer(null);setLoaded(false);reload();}
     else {await load();setMessage('Private offer withdrawn. Original assignment unchanged.');}
@@ -52,7 +52,8 @@ export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,
     <summary>Check a substitute before replacing</summary>
     <p>Ask one linked adult whether they are available. The existing duty stays assigned until you explicitly assign an available substitute. Nothing is sent.</p>
     <button type="button" disabled={pending||disabled} onClick={()=>void run(load)}>Load current substitution offer</button>
-    {loaded&&!offer&&<form onSubmit={create} aria-label="Offer private substitution">
+    {arrivalLocked&&<p>Arrival already recorded. Existing offers may be withdrawn, but a routine offer cannot replace this adult.</p>}
+    {loaded&&!offer&&!arrivalLocked&&<form onSubmit={create} aria-label="Offer private substitution">
       <label>Replacement volunteer <select name="person" required defaultValue="">
         <option value="">Choose an adult roster volunteer</option>
         {roster.filter(row=>row.id!==slot.data.volunteerId).map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
@@ -62,7 +63,7 @@ export function ManagerSubstitutionOffer({tenantId,slot,service,roster,disabled,
     </form>}
     {offer&&<section aria-label="Current substitution offer">
       <p>{offer.candidate} · {offer.status==='available'?'Reported available':'Waiting for a private response'}</p>
-      {offer.status==='available'&&<button type="button" disabled={pending||disabled} onClick={()=>decide('assign')}>Assign available substitute</button>}
+      {offer.status==='available'&&!arrivalLocked&&<button type="button" disabled={pending||disabled} onClick={()=>decide('assign')}>Assign available substitute</button>}
       <button type="button" disabled={pending||disabled} onClick={()=>decide('withdraw')}>Withdraw substitution offer</button>
       {offer.status==='available'&&<p>The substitute must still confirm the actual assignment in their own account.</p>}
     </section>}

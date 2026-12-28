@@ -129,6 +129,27 @@ test('A named replacement may retract conditional availability and only one exac
     assert.equal(entries.filter(row=>row.kind==='coverage_receipt'&&row.data.source==='private-available-substitute'&&row.data.coverageId===slot.id).length,1);
     assert.ok(!entries.some(row=>row.id===again.id||row.kind==='volunteer_substitution_offer_receipt'));
     assert.deepEqual(check(await call(staff,''),200).offers,[]);
+    // Ordinary ratification is not an emergency inability review. A checked-in
+    // adult assignment stays intact, and the candidate may withdraw availability.
+    const secondDate=after(7),secondPreview=check(await schedule('/preview',{seriesId:series.id,date:secondDate}),200).review;
+    const secondServiceId=check(await schedule('/materialize',{seriesId:series.id,date:secondDate,digest:secondPreview.digest}),200).serviceId;
+    for(const [i,person] of [source,replacement].entries())check(await post('volunteer_qualification','Additional role proof',{
+      volunteerId:person.id,code,from:secondDate,through:after(9),proofRef:'QF-CURRENTARRIVAL'+i,adultAttestation:'verified'
+    }),201);
+    const secondSlot=check(await post('coverage','Sound desk',{serviceId:secondServiceId,assignment:'',handoff:'',volunteerId:'',qualificationCode:code}),201);
+    const secondAssigned=check(await patch(secondSlot,'assigned',owner,{assignment:source.title,volunteerId:source.id}),200);
+    const secondConfirmed=check(await patch(secondAssigned,'confirmed'),200);
+    const secondOffer=check(await call(owner,'/offer',{...open,coverageId:secondSlot.id,coverageVersion:secondConfirmed.version}),200).offer;
+    const secondAvailable=check(await call(staff,'/respond',{offerId:secondOffer.id,offerVersion:secondOffer.version,decision:'available'}),200).offer;
+    const arrival=check(await post('volunteer_attendance','Sound desk',{serviceId:secondServiceId,serviceDate:secondDate,
+      serviceVersion:'1',coverageId:secondSlot.id,coverageVersion:String(secondConfirmed.version),volunteerId:source.id}),201);
+    check(await call(owner,'/manage',{offerId:secondAvailable.id,offerVersion:secondAvailable.version,action:'assign'}),409);
+    const afterArrival=check(await list(),200).records;
+    assert.deepEqual(afterArrival.find((r:{id:string})=>r.id===arrival.id),arrival);
+    assert.deepEqual(afterArrival.find((r:{id:string})=>r.id===secondSlot.id),secondConfirmed);
+    const retract=check(await call(staff,'/respond',{offerId:secondAvailable.id,offerVersion:secondAvailable.version,decision:'withdraw-availability'}),200).offer;
+    assert.equal(retract.status,'availability-withdrawn');
+    check(await call(owner,'/offer',{...open,coverageId:secondSlot.id,coverageVersion:secondConfirmed.version}),409);
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

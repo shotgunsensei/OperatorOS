@@ -539,9 +539,17 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             const roleReasons=assessment?.reasons.get(slot.id)??[];
             const showRole=replacementJump?.roleId===slot.id||coverageWorklistMatches(slot.status,roleReasons.length>0,roleMode);
             const requests=records.filter(row=>row.kind==='coverage_substitution'&&row.data.coverageId===slot.id);
+            // Only show an observed-arrival guard from this exact loaded role,
+            // service and roster revision. The server decides even if a desk is stale.
+            const arrivalLocked=slot.status==='confirmed'&&records.some(row=>row.tenantId===tenantId&&row.kind==='volunteer_attendance'&&
+              row.status==='checked_in'&&row.data.coverageId===slot.id&&String(row.data.coverageVersion)===String(slot.version)&&
+              row.data.serviceId===selected.id&&String(row.data.serviceVersion)===String(selected.version)&&
+              row.data.serviceDate===selected.data.date&&row.data.volunteerId===slot.data.volunteerId);
+
             return <article key={slot.id} hidden={!showRole} style={{ borderTop: '1px solid currentColor', paddingBlock: space.sm,...(!showRole?{display:'none'}:{}) }}>
             <h4>{slot.title}</h4>
             <p>{slot.status === 'confirmed' ? 'Confirmed' : slot.status === 'assigned' ? 'Awaiting confirmation' : 'Unfilled'}{slot.data.assignment ? ' · ' + String(slot.data.assignment) : ''}</p>
+            {arrivalLocked&&selected.status==='planned'&&<p role="status">Verified arrival is already recorded for this role. Use the private unavailable-to-serve review if the adult can no longer serve.</p>}
             {slot.data.qualificationCode&&<p>Requires {String(slot.data.qualificationCode)} through the entire service window.</p>}
             {canWrite&&canManage&&selected.status==='planned'&&slot.status==='open'&&<details>
               <summary>Change qualification while this role is open</summary>
@@ -568,12 +576,12 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
               (slot.status==='confirmed'||slot.status==='assigned')&&!!slot.data.volunteerId&&
               <ManagerSubstitutionOffer key={slot.id+':'+slot.version} tenantId={tenantId} slot={slot} service={selected}
-                roster={activeVolunteers} disabled={disabled||!!error} reload={reload}/>}
+                roster={activeVolunteers} disabled={disabled||!!error} arrivalLocked={arrivalLocked} reload={reload}/>}
             {canWrite&&canManage&&<ChurchNoShowReview service={selected} coverage={slot} records={records} disabled={disabled||!!error}
               create={create} update={update} run={handle} reload={reload}/>}
             {slot.data.handoff && <p style={muted}>{String(slot.data.handoff)}</p>}
             {conflict && <p><strong>{conflictLabel[conflict]}.</strong> Review this assignment before the service.</p>}
-            {canWrite && selected.status === 'planned' && <div style={line}>
+            {canWrite && selected.status === 'planned' && !arrivalLocked && <div style={line}>
               {slot.status === 'open' ? <>
                 <label>Assign {slot.title} <select value={assignments[slot.id] ?? ''} onChange={e => setAssignments(previous => ({ ...previous, [slot.id]: e.target.value }))}>
                   <option value="">Choose active volunteer</option>
@@ -620,7 +628,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                   <strong>{candidate?.title??'Former roster volunteer'}</strong> · {row.status==='approved'?'Approved':row.status==='rejected'?'Rejected':
                     stale?'No longer current':'Awaiting manager review'}
                   {row.status==='pending' && canWrite && canManage && <div style={line}>
-                    <button type="button" style={buttonStyles.primary} disabled={disabled||!!error||stale||candidate?.status!=='active'||!!conflictFor(candidate?.id)}
+                    <button type="button" style={buttonStyles.primary} disabled={disabled||!!error||stale||arrivalLocked||candidate?.status!=='active'||!!conflictFor(candidate?.id)}
                       onClick={()=>void handle(()=>update(row,{status:'approved'}),reload)}>Approve substitute</button>
                     <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error}
                       onClick={()=>void handle(()=>update(row,{status:'rejected'}))}>Reject request</button>

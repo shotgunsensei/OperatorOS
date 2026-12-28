@@ -10,6 +10,10 @@ type Handoff={handoff_id:string;case_id:string;unit_id:string|null;source_versio
   evidence_note:string|null;evidence_at:Date|null;outcome_note:string|null;outcome_at:Date|null;outcome_hash:string|null};
 type Open={caseId:string;sourceVersion:number;sourceDigest:string;replacesId:string|null;title:string;scope:string;dueOn:string;assigneeId:string};
 type Correction={snapshotDigest:string;scope:string;dueOn:string;reason:string};
+type ResidentPublicationInput={sourceVersion:number;snapshotDigest:string;reviewDigest:string};
+type PublicationCase=Source&{reporter_id:string;reviewer_id:string;public_note:string|null};
+const publicationKind='private_hoa_maintenance_resident_update_v1';
+const residentUpdate='Management reviewed the internal maintenance evidence. Your report remains under review.';
 const fields='handoff_id,case_id,unit_id,source_version,source_digest,replaces_id,title,scope,due_on::text,assignee_id,author_id,state,evidence_ref,evidence_note,evidence_at,outcome_note,outcome_at,outcome_hash';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -137,8 +141,84 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
     const now=await source(db,tenant,r.case_id);
     return Boolean(now&&r.unit_id===now.unit_id&&r.source_version===now.version&&sourceDigest(now)===r.source_digest);
   }
+  // Only the original handoff author who is ALSO the currently assigned case reviewer
+  // can deliberately publish a neutral status. Ordinary internal acceptance stays private.
+  async function publicationContext(db:Query,actor:PropertyActor,id:string,write:boolean){
+    const [role]=(await db.query<{role:string}>(`SELECT role FROM tenant_users WHERE tenant_id=$1 AND user_id=$2 FOR SHARE`,[actor.tenantId,actor.userId])).rows;
+    const level=(await db.query<{access_level:string}>(`SELECT a.access_level FROM tenant_user_module_access a JOIN modules m ON m.id=a.module_id
+      WHERE a.tenant_id=$1 AND a.user_id=$2 AND m.slug='hoa-property-management' AND m.archived_at IS NULL FOR SHARE OF a,m`,[actor.tenantId,actor.userId])).rows;
+    if(!role||level.length>1||!(level[0]?.access_level==='manager'||['owner','admin'].includes(role.role)&&(!level.length||level[0].access_level==='user')))throw noManager();
+    const r=await record(db,actor.tenantId,id,write?'write':'read');
+    if(!r||r.author_id!==actor.userId||r.assignee_id===actor.userId||r.state!=='accepted'||!r.unit_id||
+      !r.evidence_at||!r.outcome_at||!r.outcome_note||r.outcome_hash!==hash([snapshot(r),'accepted',r.outcome_note]))throw missing();
+    const [c]=(await db.query<PublicationCase>(`SELECT case_id,unit_id,status,version,reporter_id,reviewer_id,public_note
+      FROM hoa_private_cases WHERE tenant_id=$1 AND case_id=$2 AND reviewer_id=$3 AND reporter_id IS DISTINCT FROM $3
+      ${write?'FOR UPDATE':'FOR SHARE'}`,[actor.tenantId,r.case_id,actor.userId])).rows;
+    if(!c||c.unit_id!==r.unit_id||!c.reporter_id)throw missing();
+    // Recheck the exact reporting resident, their current tenant membership and active unit.
+    // Lock all relevant grant rows so revocation cannot race a publication.
+    const grants=await db.query<{grant_version:string;membership_id:string;unit_version:number}>(`SELECT g.changed_at::text AS grant_version,m.id AS membership_id,u.version AS unit_version FROM hoa_case_residents g
+      JOIN module_workflow_items u ON u.tenant_id=g.tenant_id AND u.id=g.unit_id AND u.module_slug='hoa-property-management'
+        AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+      JOIN tenant_users m ON m.tenant_id=g.tenant_id AND m.user_id=g.user_id
+      JOIN users person ON person.id=g.user_id AND person.status='active' AND person.deleted_at IS NULL
+      WHERE g.tenant_id=$1 AND g.unit_id=$2 AND g.user_id=$3 AND g.active FOR SHARE OF g,u,m,person`,[actor.tenantId,c.unit_id,c.reporter_id]);
+    const conflictGrant=await db.query(`SELECT 1 FROM hoa_case_residents WHERE tenant_id=$1 AND unit_id=$2 AND user_id=$3 AND active FOR SHARE`,
+      [actor.tenantId,c.unit_id,actor.userId]);
+    if(grants.rows.length!==1||conflictGrant.rows.length)throw missing();
+    const digest=hash(['hoa-maintenance-resident-update-v1',actor.tenantId,actor.userId,r.handoff_id,r.source_version]);
+    const key=digest.slice(0,8)+'-'+digest.slice(8,12)+'-5'+digest.slice(13,16)+'-a'+digest.slice(17,20)+'-'+digest.slice(20,32);
+    const prior=(await db.query<{status:string;deleted_at:Date|null;created_by_user_id:string|null;data:Record<string,unknown>}>(`
+      SELECT status,deleted_at,created_by_user_id,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2
+        AND module_slug='hoa-property-management' AND item_type=$3`,[actor.tenantId,key,publicationKind])).rows[0];
+    if(prior){
+      const d=prior.data;
+      if(prior.status!=='recorded'||prior.deleted_at||prior.created_by_user_id!==actor.userId||d.handoffId!==r.handoff_id||d.caseId!==r.case_id||
+        d.unitId!==c.unit_id||d.sourceVersion!==r.source_version||d.publishedVersion!==r.source_version+1||
+        d.snapshotDigest!==snapshot(r)||typeof d.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(d.reviewDigest)||
+        typeof d.publicNoteHash!=='string'||!/^[a-f0-9]{64}$/.test(d.publicNoteHash)||c.version<r.source_version+1||
+        c.version===r.source_version+1&&hash([c.public_note])!==d.publicNoteHash)throw conflict();
+      return {r,c,key,receipt:{state:'published' as const,handoffId:r.handoff_id,caseId:r.case_id,sourceVersion:r.source_version,
+        publishedVersion:r.source_version+1,reviewDigest:d.reviewDigest,current:c.version===r.source_version+1}};
+    }
+    if(c.status!=='under_review'||c.version!==r.source_version||sourceDigest(c)!==r.source_digest||c.version>=2147483646)throw conflict();
+    const preview=c.public_note?c.public_note+'\n'+residentUpdate:residentUpdate;
+    if(c.public_note?.includes(residentUpdate)||[...preview].length>300)throw conflict();
+    const reviewDigest=hash(['hoa-maintenance-resident-publication-review-v1',actor.tenantId,actor.userId,r.handoff_id,
+      c.case_id,c.unit_id,c.reporter_id,c.version,grants.rows[0].grant_version,grants.rows[0].membership_id,grants.rows[0].unit_version,
+      snapshot(r),r.outcome_hash,c.public_note,preview]);
+    return {r,c,key,review:{state:'ready' as const,handoffId:r.handoff_id,caseId:r.case_id,sourceVersion:c.version,
+      snapshotDigest:snapshot(r),reviewDigest,preview}};
+  }
   return{
     access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
+      residentUpdatePreview(actor:PropertyActor,id:string){
+        return managed(actor,async db=>{
+          const context=await publicationContext(db,actor,id,false);
+          return context.receipt??context.review!;
+        });
+      },
+      publishResidentUpdate(actor:PropertyActor,id:string,input:ResidentPublicationInput){
+        return managed(actor,async db=>{
+          const ctx=await publicationContext(db,actor,id,true),{r,c,key}=ctx;
+          if(input.sourceVersion!==r.source_version||input.snapshotDigest!==snapshot(r))throw conflict();
+          if(ctx.receipt){if(input.reviewDigest!==ctx.receipt.reviewDigest)throw conflict();return {created:false,receipt:ctx.receipt};}
+          const review=ctx.review!;
+          if(input.reviewDigest!==review.reviewDigest)throw conflict();
+          const result=await db.query<{version:number}>(`UPDATE hoa_private_cases SET public_note=$3,version=version+1,updated_at=now()
+            WHERE tenant_id=$1 AND case_id=$2 AND reviewer_id=$4 AND version=$5 AND status='under_review' RETURNING version`,
+            [actor.tenantId,c.case_id,review.preview,actor.userId,c.version]);
+          if(result.rows[0]?.version!==c.version+1)throw conflict();
+          await db.query(`INSERT INTO hoa_case_audit(tenant_id,actor_id,case_id,unit_id,event,case_version)
+            VALUES($1,$2,$3,$4,'review_updated',$5)`,[actor.tenantId,actor.userId,c.case_id,c.unit_id,c.version+1]);
+          await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+            VALUES($1,$2,$3,'hoa-property-management',$4,'Private resident maintenance update receipt','recorded',$5::jsonb)`,[key,actor.tenantId,actor.userId,publicationKind,
+            JSON.stringify({handoffId:r.handoff_id,caseId:c.case_id,unitId:c.unit_id,sourceVersion:c.version,publishedVersion:c.version+1,
+              snapshotDigest:review.snapshotDigest,reviewDigest:review.reviewDigest,publicNoteHash:hash([review.preview])})]);
+          return {created:true,receipt:{state:'published' as const,handoffId:r.handoff_id,caseId:c.case_id,sourceVersion:c.version,
+            publishedVersion:c.version+1,reviewDigest:review.reviewDigest,current:true}};
+        });
+      },
     overview(actor:PropertyActor){
       return managed(actor,async db=>{
         const asOfficer=await officer(db,actor.tenantId,actor.userId);
@@ -176,8 +256,11 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
         const prior=r.replaces_id?await record(db,actor.tenantId,r.replaces_id,'plain'):null;
         const canReturnForCorrection=Boolean(isAuthor&&sourceCurrent&&r.state==='evidence_recorded'&&r.assignee_id&&
           await officer(db,actor.tenantId,r.assignee_id));
+        const residentUpdateAvailable=isAuthor&&r.state==='accepted'&&(await db.query(`SELECT 1 FROM hoa_private_cases
+          WHERE tenant_id=$1 AND case_id=$2 AND reviewer_id=$3 FOR SHARE`,[actor.tenantId,r.case_id,actor.userId])).rows.length===1;
         return {handoff:present(r),sourceCurrent,canRecord:isAssignee&&sourceCurrent&&r.state==='routed',
           canAccept:isAuthor&&sourceCurrent&&r.state==='evidence_recorded',canReturnForCorrection,
+          ...(residentUpdateAvailable?{residentUpdateAvailable:true as const}:{}),
           ...(canReturnForCorrection?{correctionEarliestDue:await utcToday(db)}:{}),
           ...(next&&isCorrection(actor.tenantId,r,next)?{correctedSuccessor:{id:next.handoff_id,dueOn:next.due_on}}:{}),
           ...(prior&&isCorrection(actor.tenantId,prior,r)?{returnedFrom:{id:prior.handoff_id,reason:prior.outcome_note}}:{}),
