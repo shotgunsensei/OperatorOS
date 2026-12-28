@@ -173,6 +173,10 @@ before(async () => {
     },
   ]));
   await registerCallCommandPhase35Routes(app);
+  const {registerCallCommandSecurityConfirmationRoutes}=await import('../src/routes/callcommand-security-confirmation-routes.js');
+  registerCallCommandSecurityConfirmationRoutes(app);
+  const {registerCallCommandTicketRoutingRoutes}=await import('../src/routes/callcommand-ticket-routing-routes.js');
+  registerCallCommandTicketRoutingRoutes(app);
   await commercialRoutes.registerCallCommandCommercialRoutes(app);
   await app.ready();
 });
@@ -181,6 +185,12 @@ after(async () => {
   const commercialRoutes = await import('../src/routes/callcommand-commercial-routes.js');
   commercialRoutes.__setCallCommandNumberProviderForTests(null);
   if (app) await app.close();
+  if(owner)await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${owner.currentTenantId} AND module_slug='callcommand-security-confirmation-private'`);
+  if(owner)await db.execute(sql`DELETE FROM callcommand_msp_rate_limits WHERE tenant_id=${owner.currentTenantId} AND scope LIKE 'SECURITY_CONFIRMATION_%'`);
+  if(owner)await db.execute(sql`DELETE FROM activity_feed WHERE tenant_id=${owner.currentTenantId} AND action LIKE 'callcommand.security_confirmation.%'`);
+  if(owner)await db.execute(sql`DELETE FROM module_workflow_items WHERE tenant_id=${owner.currentTenantId} AND module_slug='callcommand-ticket-routing-private'`);
+  if(owner)await db.execute(sql`DELETE FROM techdeck_tickets WHERE tenant_id=${owner.currentTenantId}`);
+  if(owner)await db.execute(sql`DELETE FROM techdeck_ticket_sequences WHERE tenant_id=${owner.currentTenantId}`);
   if (owner) await cleanupTenant(owner.currentTenantId);
   if (ownerB) await cleanupTenant(ownerB.currentTenantId);
   if (owner) await db.delete(tenantModules).where(eq(tenantModules.tenantId, owner.currentTenantId));
@@ -810,4 +820,40 @@ test('route contract compiles stored profile knowledge and keeps simulation outs
   const simulation = route.slice(route.indexOf("app.post(`${base}/simulate`"), route.indexOf("app.post(`${base}/switchboard/sessions/:id/end`"));
   assert.ok(simulation.length > 0);
   assert.doesNotMatch(simulation, /acquireCallCommandLane|callcommand_lane_leases/);
+});
+
+test('Security Confirmation uses signed keypad input and tenant-admin associations before normal reception',async()=>{
+  const t=owner.currentTenantId;const base='/v1/modules/callcommand-ai/product/security-confirmation';
+  const req=(method:'GET'|'POST'|'PUT',url:string,payload?:object,user=owner)=>app.inject({method,url,headers:authHeaders(user),payload});
+  const f=String((await db.execute(sql`INSERT INTO callcommand_flows(tenant_id,created_by_user_id,name,product_mode,status,active_version) VALUES(${t},${owner.id},'Security reception fixture','general','active',1) RETURNING id`)).rows[0].id);
+  await db.execute(sql`INSERT INTO callcommand_flow_versions(tenant_id,flow_id,version,graph_json) VALUES(${t},${f},1,'{}'::jsonb)`);
+  await db.execute(sql`UPDATE callcommand_channels SET active_flow_id=${f} WHERE tenant_id=${t} AND id=${channelId}`);
+  const association={name:'Synthetic Caller',email:'caller@example.invalid',company:'Fixture Company',code:'061392',expectedRevision:0};
+  const saved=await req('POST',base+'/associations',association);assert.equal(saved.statusCode,201,saved.body);assert.doesNotMatch(saved.body,/061392|codeDigest/);
+  assert.equal((await req('POST',base+'/associations',{...association,email:'other@example.invalid'})).statusCode,409);
+  const foreign=await req('GET',base,undefined,ownerB);assert.equal(foreign.statusCode,200,foreign.body);assert.equal(foreign.json().associations.length,0);
+  const enabled=await req('PUT',base+'/lines/'+channelId,{enabled:true,expectedRevision:0,flowId:f,flowVersion:1});assert.equal(enabled.statusCode,200,enabled.body);
+  const {securityIdentityForCall}=await import('../src/lib/callcommand-security-confirmation-service.js');
+  async function start(marker:string,phone:string){const payload={CallSid:callSid(marker),From:phone,To:GENERAL_PHONE};const incoming=await injectSigned(INCOMING_PATH,payload);assert.equal(incoming.statusCode,200,incoming.body);assert.match(incoming.body,/Security confirmation/i);assert.doesNotMatch(incoming.body,/Lifecycle Works|Synthetic Caller|061392/);const id=String((await db.execute(sql`SELECT id FROM callcommand_calls WHERE tenant_id=${t} AND provider_call_sid=${payload.CallSid}`)).rows[0].id);return {id,payload,path:(attempt:number)=>`/v1/modules/callcommand-ai/twilio/voice/security-confirmation?call_id=${id}&attempt=${attempt}`};}
+  async function end(callId:string){const session=(await db.execute(sql`SELECT id FROM callcommand_live_sessions WHERE tenant_id=${t} AND call_id=${callId}`)).rows[0];const done=await app.inject({method:'POST',url:`/v1/modules/callcommand-ai/product/switchboard/sessions/${session.id}/end`,headers:authHeaders(),payload:{}});assert.equal(done.statusCode,200,done.body);}
+  const matched=await start('i','+15550107120');const forged=await app.inject({method:'POST',url:matched.path(1),payload:{...matched.payload,Digits:'061392'},headers:{'x-twilio-signature':'forged'}});assert.equal(forged.statusCode,403);
+  const match=await injectSigned(matched.path(1),{...matched.payload,Digits:'061392'});assert.equal(match.statusCode,200,match.body);assert.match(match.body,/Lifecycle Works/);assert.doesNotMatch(match.body,/Synthetic Caller|caller@example.invalid|Fixture Company|061392/);
+  assert.deepEqual(await securityIdentityForCall(db,t,matched.id),{outcome:'code_matched',name:'Synthetic Caller',email:'caller@example.invalid',company:'Fixture Company'});assert.equal(await securityIdentityForCall(db,ownerB.currentTenantId,matched.id),null);
+  assert.equal((await injectSigned(matched.path(1),{...matched.payload,Digits:'*'})).statusCode,200);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'code_matched');await end(matched.id);
+  const guest=await start('j','+15550107121');const bad=await injectSigned(guest.path(1),{...guest.payload,Digits:'111111'});assert.match(bad.body,/try once more/i);const retried=await injectSigned(guest.path(2),{...guest.payload,Digits:'222222'});assert.match(retried.body,/Lifecycle Works/);assert.equal((await securityIdentityForCall(db,t,guest.id))?.outcome,'guest');await end(guest.id);
+  const skip=await start('k','+15550107122');assert.match((await injectSigned(skip.path(1),{...skip.payload,Digits:'*'})).body,/Lifecycle Works/);assert.equal((await securityIdentityForCall(db,t,skip.id))?.outcome,'guest');await end(skip.id);
+  const visible=await req('GET',base);assert.doesNotMatch(visible.body,/061392|codeDigest/);
+  const analyzed=(await db.execute(sql`UPDATE callcommand_calls SET status='completed',analyzed_at=NOW(),updated_at=NOW(),flow_id=${f},flow_version=1,summary='Synthetic support summary' WHERE tenant_id=${t} AND id=${matched.id} RETURNING updated_at`)).rows[0];
+  const sourceVersion=(analyzed.updated_at instanceof Date?analyzed.updated_at:new Date(String(analyzed.updated_at))).toISOString();
+  const ticketBase='/v1/modules/callcommand-ai/product/ticket-routing';
+  const route=await req('PUT',ticketBase+'/flows/'+f+'/1',{expectedRevision:0,destination:'email',email:'technicians@example.invalid',endpointId:null,endpointVersion:null});assert.equal(route.statusCode,200,route.body);
+  const previewPath=ticketBase+'/calls/'+matched.id+'/preview';const basic={text:'Reviewed synthetic summary',sourceVersion};
+  const redacted=await req('POST',previewPath,basic);assert.equal(redacted.statusCode,200,redacted.body);assert.doesNotMatch(redacted.body,/caller@example.invalid/);
+  const withIdentity=await req('POST',previewPath,{...basic,includeIdentity:true});assert.equal(withIdentity.statusCode,200,withIdentity.body);assert.match(withIdentity.json().delivery.body,/Caller: Synthetic Caller/);assert.match(withIdentity.json().delivery.body,/Company: Fixture Company/);assert.match(withIdentity.json().delivery.body,/Contact email: caller@example.invalid/);assert.notEqual(withIdentity.json().previewDigest,redacted.json().previewDigest);
+  const {deliverNativeWorkflow}=await import('../src/lib/cross-module-workflow-adapters.js');
+  const native=await deliverNativeWorkflow('callcommand.analysis_to_techdeck',{tenantId:t,actorUserId:owner.id,eventId:randomUUID(),workflowRunId:randomUUID(),sourceModuleId:moduleRow.id,destinationModuleId:moduleRow.id,aggregateId:matched.id,sourceCanReviewAll:false,payload:{destinationType:'techdeck_ticket',expectedSourceVersion:sourceVersion},executor:db});
+  const ticket=(await db.execute(sql`SELECT description FROM techdeck_tickets WHERE tenant_id=${t} AND id=${native.references[0].resourceId}`)).rows[0];assert.match(String(ticket.description),/Caller: Synthetic Caller/);assert.match(String(ticket.description),/Company: Fixture Company/);assert.match(String(ticket.description),/Contact email: caller@example.invalid/);
+  const revoked=await req('POST',base+'/associations/'+saved.json().id+'/revoke',{expectedRevision:saved.json().revision});assert.equal(revoked.statusCode,200,revoked.body);assert.equal((await securityIdentityForCall(db,t,matched.id))?.outcome,'association_changed');
+  const withheld=await req('POST',previewPath,{...basic,includeIdentity:true});assert.equal(withheld.statusCode,409);
+  const privateRows=await db.execute(sql`SELECT data FROM module_workflow_items WHERE tenant_id=${t} AND module_slug='callcommand-security-confirmation-private'`);assert.doesNotMatch(JSON.stringify(privateRows.rows),/061392|111111|222222/);
 });
