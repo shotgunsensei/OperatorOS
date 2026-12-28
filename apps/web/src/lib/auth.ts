@@ -406,6 +406,8 @@ export interface TechDeckTicket {
   updatedAt: string;
 }
 
+export type TechDeckDispatchInput={expectedVersion:number;expectedAssigneeId:string|null;assignedToUserId:string|null;reason:string;reviewed:true};
+export type TechDeckDispatchReceipt={commandId:string;actorId:string;ticketId:string;input:TechDeckDispatchInput;version:number;recordedAt:string};
 export interface TechDeckTicketListResponse {
   tickets: TechDeckTicket[];
 }
@@ -2265,6 +2267,8 @@ export const moduleShellApi = {
       }) as Promise<PulseDeskRequest>,
   },
   techdeck: {
+    dispatchAssignees:(tenant:string,after?:string):Promise<{tenantId:string;assignees:{id:string;name:string}[];nextCursor:string|null}>=>apiFetch('/modules/techdeck/dispatch/assignees'+(after?'?after='+encodeURIComponent(after):''),{headers:{'X-Tenant-Id':tenant}}) as Promise<{tenantId:string;assignees:{id:string;name:string}[];nextCursor:string|null}>,
+    dispatchTicket:(tenant:string,ticket:string,command:string,input:TechDeckDispatchInput):Promise<TechDeckDispatchReceipt>=>apiFetch('/modules/techdeck/tickets/'+encodeURIComponent(ticket)+'/dispatch/'+encodeURIComponent(command),{method:'PUT',headers:{'X-Tenant-Id':tenant},body:JSON.stringify(input)}) as Promise<TechDeckDispatchReceipt>,
     getWorkspace: (): Promise<TechDeckWorkspaceResponse> =>
       apiFetch('/modules/techdeck/workspace') as Promise<TechDeckWorkspaceResponse>,
     getConfigurationItem: (id: string): Promise<TechDeckAsset> =>
