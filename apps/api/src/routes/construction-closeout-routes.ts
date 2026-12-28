@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip} from '../lib/industry/construction-closeout-store.js';
+import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview,exportReviewedCloseoutPdf,exportVerifiedCloseoutZip,listCloseoutReviewWork,batchCloseoutHandoffReview} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
 import {registerConstructionCallbackTriage} from './construction-callback-triage-routes.js';
@@ -67,6 +67,23 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionCallbackTriage(app,hasManagerAccess);
   registerConstructionInspectionScheduleMoves(app,hasManagerAccess);
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
+  const work='/v1/modules/permit-warranty/closeout-review-work';
+  const batch=z.object({confirmedInternalReview:z.literal(true),items:z.array(z.object({projectId:z.string().uuid(),
+    packetId:z.string().uuid(),digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid()}).strict()).min(1).max(10)}).strict();
+  app.get(work,{onRequest:noStore,preHandler:read},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    if(!noQuery.safeParse(request.query).success)return invalid(reply);
+    const actor=scope(request,'');
+    try{return reply.send(await listCloseoutReviewWork(actor.tenantId,actor.actorId));}catch(error){return failure(reply,error);}
+  });
+  app.post(work,{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:8192},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    const payload=batch.safeParse(request.body);
+    if(!payload.success||!noQuery.safeParse(request.query).success)return invalid(reply);
+    const actor=scope(request,'');
+    try{const result=await batchCloseoutHandoffReview(actor.tenantId,actor.actorId,payload.data.items);return reply.code(result.replayed?200:201).send(result);}
+    catch(error){return failure(reply,error);}
+  });
   app.post(base,{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:1024},async(request,reply)=>{
     if(!hasManagerAccess(request))return reply.code(403).send({code:'CLOSEOUT_MANAGER_REQUIRED',error:'A manager must attest this packet.'});
     const path=projectPath.safeParse(request.params),payload=attestation.safeParse(request.body);

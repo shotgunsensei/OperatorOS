@@ -227,7 +227,7 @@ const handoffReviewScope=(s:Scope,packetId:string)=>and(eq(items.tenantId,s.tena
 type StoredPacket=ReturnType<typeof fields>;
 function handoffReceipt(row:Snapshot,selected:StoredPacket){
   const payload=JSON.stringify({projectId:row.data.projectId,packetId:selected.id,digest:selected.digest,version:selected.serial,
-    reviewer:row.createdByUserId,requestId:row.data.requestId});
+    reviewer:row.createdByUserId,requestId:row.data.requestId,...(row.data.batchBinding?{batchBinding:row.data.batchBinding}:{})});
   if(row.createdByUserId===selected.attestedBy||row.data.binding!==createHash('sha256').update(payload).digest('hex'))
     throw new ConstructionCloseoutError('BAD_PACKET','The internal review could not be verified.');
   return {id:row.id,digest:selected.digest,version:selected.serial,reviewedAt:row.createdAt.toISOString()};
@@ -272,23 +272,75 @@ export async function reviewSelectedCloseoutHandoff(s:Scope,packetId:string,expe
 export async function recordCloseoutHandoffReview(s:Scope,packetId:string,command:{digest:string;requestId:string}){
   return db.transaction(async tx=>{
     await lock(tx,s);
+    return recordCloseoutHandoffReviewLocked(tx,s,packetId,command);
+  });
+}
+async function recordCloseoutHandoffReviewLocked(tx:Tx,s:Scope,packetId:string,command:{digest:string;requestId:string},batchBinding?:string){
     const selected=await readConstructionCloseout(s,packetId,tx);
     if(selected.attestedBy===s.actorId)throw new ConstructionCloseoutError('INDEPENDENT_MANAGER_REQUIRED','A different manager must review this packet.');
     const verified=await currentHandoff(tx,s,packetId,command.digest);
     if(verified.state!=='current')throw new ConstructionCloseoutError('VERSION_CONFLICT','Review the current exact handoff before recording a receipt.');
     if(verified.reviewReceipt){
       const [original]=await tx.select().from(items).where(and(handoffReviewScope(s,packetId),eq(items.id,verified.reviewReceipt.id))).limit(1);
-      if(!original||original.createdByUserId!==s.actorId||original.data.requestId!==command.requestId)
+      if(!original||original.createdByUserId!==s.actorId||original.data.requestId!==command.requestId||(original.data.batchBinding??null)!==(batchBinding??null))
         throw new ConstructionCloseoutError('VERSION_CONFLICT','This exact handoff already has an independent review.');
       return {receipt:verified.reviewReceipt,replayed:true};
     }
-    const payload={projectId:s.projectId,packetId,digest:selected.digest,version:selected.serial,reviewer:s.actorId,requestId:command.requestId};
+    const payload={projectId:s.projectId,packetId,digest:selected.digest,version:selected.serial,reviewer:s.actorId,requestId:command.requestId,...(batchBinding?{batchBinding}:{})};
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:handoffReviewType,status:'recorded',
       title:'Internal closeout handoff review',createdByUserId:s.actorId,
-      data:{projectId:s.projectId,packetId,requestId:command.requestId,binding:createHash('sha256').update(JSON.stringify(payload)).digest('hex')}}).returning();
+      data:{projectId:s.projectId,packetId,requestId:command.requestId,...(batchBinding?{batchBinding}:{}),binding:createHash('sha256').update(JSON.stringify(payload)).digest('hex')}}).returning();
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:handoffReviewType,entityId:saved.id,
       action:'permit_closeout_handoff_reviewed',metadata:{projectId:s.projectId,packetId,version:selected.serial}});
     return {receipt:handoffReceipt(saved,selected),replayed:false};
+}
+
+/** Manager-only work over existing current attested packets. No manifest text or private bytes. */
+export async function listCloseoutReviewWork(tenantId:string,actorId:string){
+  return db.transaction(async tx=>{
+    const scope={tenantId,actorId,projectId:''};
+    await lock(tx,scope);
+    // Prefer jobs with a recent packet, rather than letting unrelated active projects crowd out the desk.
+    const found=await tx.execute<{projectId:string;title:string}>(sql`
+      SELECT p.id AS "projectId",p.title FROM module_workflow_items p
+      JOIN LATERAL (SELECT m.created_at FROM module_workflow_items m
+        WHERE m.tenant_id=p.tenant_id AND m.module_slug=p.module_slug AND m.item_type=${type}
+          AND m.status='attested' AND m.deleted_at IS NULL AND m.data->>'projectId'=p.id::text
+        ORDER BY m.created_at DESC LIMIT 1) latest ON true
+      WHERE p.tenant_id=${tenantId} AND p.module_slug=${slug} AND p.item_type='industry_v1:project' AND p.deleted_at IS NULL
+      ORDER BY latest.created_at DESC,p.id LIMIT 101`);
+    const work=[];let withheld=0;
+    for(const project of found.rows.slice(0,100)){
+      const s={tenantId,actorId,projectId:project.projectId};
+      try{
+        const packet=await verifiedLatest(tx,s);
+        if(!packet||packet.attestedBy===actorId)continue;
+        const state=await currentHandoff(tx,s,packet.id,packet.digest);
+        if(state.state!=='current'){withheld++;continue;}
+        if(!state.canRecordInternalReview)continue;
+        work.push({projectId:s.projectId,projectTitle:project.title,packetId:packet.id,digest:packet.digest,
+          version:packet.serial,attestedAt:packet.attestedAt,summary:state.summary});
+      }catch(error){if(!(error instanceof ConstructionCloseoutError))throw error;withheld++;}
+    }
+    return {work,truncated:found.rows.length>100,withheld};
+  });
+}
+type CloseoutReviewInput={projectId:string;packetId:string;digest:string;requestId:string};
+export async function batchCloseoutHandoffReview(tenantId:string,actorId:string,commands:CloseoutReviewInput[]){
+  if(new Set(commands.map(c=>c.projectId)).size!==commands.length||new Set(commands.map(c=>c.requestId)).size!==commands.length)
+    throw new ConstructionCloseoutError('VERSION_CONFLICT','Select a distinct packet and request per project.');
+  return db.transaction(async tx=>{
+    await lock(tx,{tenantId,actorId,projectId:''});
+    const results=[];
+    const batchBinding=createHash('sha256').update(JSON.stringify([tenantId,actorId,commands])).digest('hex');
+    for(const command of commands){
+      const result=await recordCloseoutHandoffReviewLocked(tx,{tenantId,actorId,projectId:command.projectId},command.packetId,command,batchBinding);
+      results.push({projectId:command.projectId,packetId:command.packetId,requestId:command.requestId,...result});
+    }
+    // A recovered batch must be the exact original set, not a mixture of new and previously completed actions.
+    if(results.some(r=>r.replayed)&&results.some(r=>!r.replayed))
+      throw new ConstructionCloseoutError('VERSION_CONFLICT','Recover the original reviewed packets separately from new work.');
+    return {results,replayed:results.every(r=>r.replayed)};
   });
 }
 
