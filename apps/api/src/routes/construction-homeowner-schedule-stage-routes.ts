@@ -378,6 +378,24 @@ async function reviewGrant(tx:Tx,s:Scope,recipientId:string){
  }
  return {...base,state:info?(prior?.row.status==='revoked'?'revoked':'expired'):'available',canRelease:true};
 }
+// A viewed receipt acknowledges only the already authorized, exact read-only display.
+const viewedType='industry_v1:private_homeowner_schedule_viewed_receipt';
+const viewedQuery=z.object({grantId:uuid}).strict();
+const managerViewedQuery=viewedQuery.extend({recipientId:uuid});
+const viewedCommand=viewedQuery.extend({displayDigest:digest,confirmedViewed:z.literal(true)});
+const viewedSchema=z.object({grantId:uuid,projectId:uuid,recipientId:uuid,membershipId:uuid,accessId:uuid,draftId:uuid,draftSha256:digest,
+ displayDigest:digest,viewedAt:instant}).strict();
+const displayFingerprint=(grantId:string,f:PreviewFacts)=>hash([grantId,f.preview.display.map(i=>[i.label,i.selectionPrompt,i.plannedStart,i.plannedThrough]),f.preview.documents.map(i=>[i.label,i.availability])]);
+async function currentViewed(tx:Tx,s:Scope,row:Row,g:Grant,f:PreviewFacts){
+ const displayDigest=displayFingerprint(row.id,f);
+ const rows=await tx.select().from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,viewedType),sql`${items.data}->>'grantId'=${row.id}`)).limit(2);
+ if(!rows.length)return {grantId:row.id,displayDigest,receipt:null};
+ const saved=rows[0],p=viewedSchema.safeParse(saved.data);
+ if(rows.length!==1||!p.success||saved.deletedAt||saved.version!==1||saved.status!=='recorded'||saved.createdByUserId!==g.recipientId||
+   p.data.projectId!==g.projectId||p.data.grantId!==row.id||p.data.recipientId!==g.recipientId||p.data.membershipId!==g.membershipId||p.data.accessId!==g.accessId||
+   p.data.draftId!==g.draftId||p.data.draftSha256!==g.draftSha256||p.data.displayDigest!==displayDigest||p.data.viewedAt<g.issuedAt||p.data.viewedAt>=g.expiresAt)throw releaseChanged();
+ return {grantId:row.id,displayDigest,receipt:{id:saved.id,viewedAt:p.data.viewedAt}};
+}
 export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:(r:unknown)=>boolean){
  const enabled=process.env.OPERATOROS_PW_HOMEOWNER_PORTAL_ENABLED==='1'&&uuid.safeParse(pilot).success;
  const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
@@ -454,6 +472,28 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
     return {tenantId:a.tenantId,recipientId:a.actorId,grants};
    });
   }catch(e){return failure(r,reply,e);}
+ });
+ app.get(ownerPath+'/viewed-receipt',{onRequest:noStore,preHandler:[authenticate]},async(r,reply)=>{
+  try{const input=viewedQuery.parse(r.query),a=await viewerScope(r);return await db.transaction(async tx=>{
+   await lock(tx,{...a,projectId:''});const {scope,row,d,f}=await findViewerGrant(tx,a,input.grantId);return currentViewed(tx,scope,row,d,f);
+  });}catch(e){return failure(r,reply,e);}
+ });
+ app.post(ownerPath+'/viewed-receipt',{onRequest:noStore,preHandler:[authenticate],bodyLimit:1024},async(r,reply)=>{
+  try{empty.parse(r.query);const input=viewedCommand.parse(r.body),a=await viewerScope(r);return await db.transaction(async tx=>{
+   await lock(tx,{...a,projectId:''});const {scope,row,d,f}=await findViewerGrant(tx,a,input.grantId);
+   const current=await currentViewed(tx,scope,row,d,f);if(current.displayDigest!==input.displayDigest)throw releaseChanged();
+   if(current.receipt)return current;
+   const at=await clock(tx);if(at>=Date.parse(d.expiresAt))throw unavailable();
+   const viewedAt=new Date(at).toISOString();
+   const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:viewedType,status:'recorded',title:'Private homeowner schedule viewed receipt',createdByUserId:a.actorId,
+    data:{grantId:row.id,projectId:scope.projectId,recipientId:a.actorId,membershipId:d.membershipId,accessId:d.accessId,draftId:d.draftId,draftSha256:d.draftSha256,displayDigest:current.displayDigest,viewedAt}}).returning({id:items.id});
+   return {...current,receipt:{id:saved.id,viewedAt}};
+  });}catch(e){return failure(r,reply,e);}
+ });
+ app.get(grantPath+'/viewed-receipt',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+  try{const s=managerScope(r),input=managerViewedQuery.parse(r.query);return await db.transaction(async tx=>{
+   await lock(tx,s);await exactManager(tx,s);const {row,d,f}=await requireCurrentGrant(tx,s,input.grantId,input.recipientId);return currentViewed(tx,s,row,d,f);
+  });}catch(e){return failure(r,reply,e);}
  });
  app.post(ownerPath+'/change-requests',{onRequest:noStore,preHandler:[authenticate],bodyLimit:2048},async(r,reply)=>{
   try{

@@ -5,6 +5,7 @@ import {useAuth} from '@/components/AuthProvider';
 import {useTenant} from '@/components/TenantProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {HomeownerViewedReceipt} from './HomeownerViewedReceipt';
 import {HomeownerDefectPortal} from './HomeownerDefectIntake';
 import {estimateDollarsToCents} from './field-service-reports';
 
@@ -300,6 +301,7 @@ export function HomeownerScheduleRelease({tenantId,projectId,revision,ready,open
    {!v.canRelease&&v.grant?.version===1&&<><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>
     I confirm withdrawing this exact authorization.</label>
     <button type="button" style={btn} disabled={!confirmed||busy||!ready} onClick={()=>void run('revoke')}>Revoke exact homeowner schedule</button></>}
+   {v.state==='released'&&v.grant&&v.preview&&user&&<HomeownerViewedReceipt key={v.grant.id} tenantId={tenantId} grantId={v.grant.id} preview={v.preview} expiresAt={v.grant.expiresAt} current={()=>latest.current===scope&&captureIdentity(user)()} managerEndpoint={endpoint+'/viewed-receipt'} recipientId={recipientId} disabled={busy}/>}
    <ManagerRequests value={v} busy={busy} decide={(row,d)=>void run('decide',row,d)} createDraft={(row,input)=>void runNative(row,input)} openNative={openNative}/>
    {v.state==='released'&&<p>Homeowner sign-in: <Link href={ownerPath}>Open private schedule page</Link>. The same link requires the verified account and selected organization; it grants no access by itself.</p>}
   </>}
@@ -349,7 +351,7 @@ export default function HomeownerSchedulePortal(){
   {!shown&&<p style={{color:semantic.textMuted}}>Check current access. Schedules clear after one minute, disconnect, leaving this view or organization change.</p>}
   {shown?.length===0&&<p>No current homeowner schedules are available for this account.</p>}
   {shown?.map(g=><article key={g.grantId} style={panel} aria-label="Shared homeowner schedule"><Schedule value={g.preview}/>
-   <p>Authorization expires: {g.expiresAt}</p><section aria-label="Request a change" style={{display:'grid',gap:10}}><h3>Request review</h3>
+   <p>Authorization expires: {g.expiresAt}</p><HomeownerViewedReceipt key={'viewed:'+g.grantId} tenantId={tenant} grantId={g.grantId} preview={g.preview} expiresAt={g.expiresAt} current={()=>!!saved&&saved.current()&&Date.now()<saved.cutoff} disabled={busy}/><section aria-label="Request a change" style={{display:'grid',gap:10}}><h3>Request review</h3>
     <p>Ask the contractor to review one planned date or selection. Submitting never changes your schedule, prices or contract.</p>
     {g.changeOptions.map(o=><RequestItem key={o.itemDigest} grant={g} option={o} busy={busy} submit={v=>void reload(v)}/>)}</section></article>)}
   <HomeownerDefectPortal tenantId={tenant} activeRole={activeRole}/>
