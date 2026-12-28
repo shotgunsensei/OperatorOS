@@ -19,6 +19,9 @@ const exact=z.object({offerId:uuid,offerVersion:version}).strict();
 const respond=exact.extend({decision:z.enum(['available','decline','withdraw-availability'])}).strict();
 const review=exact.extend({action:z.enum(['assign','withdraw'])}).strict();
 const active=['offered','available'];
+const requestKind='volunteer_substitution_request';
+const requestPin=z.object({coverageId:uuid,coverageVersion:version,serviceVersion:version}).strict();
+const requestReview=z.object({requestId:uuid,requestVersion:version}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
 type Actor={tenantId:string;userId:string};
 class Refused extends Error{constructor(readonly status:number,message:string){super(message);}}
@@ -73,7 +76,7 @@ async function record(tx:Tx,who:Actor,offer:Row,status:string) {
     title:'Private substitution offer change',status:'recorded',data:{offerId:offer.id,beforeVersion:offer.version,afterVersion:saved.version,decision:status}});
   return saved;
 }
-export async function registerChurchVolunteerSubstitutionOfferRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+export async function registerChurchVolunteerSubstitutionOfferRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean,linkedIdentity:(tx:Tx,who:Actor)=>Promise<{volunteerId:string;linkId:string;membershipId:string}|null>) {
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');},
     preHandler:[requireTenantMember],bodyLimit:4096};
   const managerOpts={...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
@@ -87,6 +90,111 @@ export async function registerChurchVolunteerSubstitutionOfferRoutes(app:Fastify
     if(e instanceof Refused)return reply.code(e.status).send({error:e.message});
     if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the exact offer and assignment fields.'});
     return reply.code(503).send({error:'The private substitution could not be confirmed.'});
+  }
+  const requestSummary=(row:Row)=>({id:row.id,version:row.version,status:row.status,coverageId:row.data.coverageId,coverageVersion:row.data.coverageVersion});
+  async function openRequests(tx:Tx,who:Actor,coverageId:string,coverageVersion:number){
+    return tx.select().from(items).where(and(...churchScope(who.tenantId,requestKind),eq(field('coverageId'),coverageId),
+      eq(field('coverageVersion'),String(coverageVersion)),eq(items.status,'requested'))).limit(2);
+  }
+  async function closeRequest(tx:Tx,who:Actor,row:Row,status:string,coverageResultVersion?:number){
+    const [saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:new Date()}).where(and(
+      ...churchScope(who.tenantId,requestKind),eq(items.id,row.id),eq(items.version,row.version),eq(items.status,'requested'))).returning();
+    if(!saved)throw stale();
+    await tx.insert(items).values({tenantId:who.tenantId,moduleSlug:slug,createdByUserId:who.userId,
+      itemType:'industry_v1:volunteer_substitution_request_receipt',title:'Private substitution request decision',status:'recorded',
+      data:{requestId:row.id,requestVersion:row.version,resultVersion:saved.version,coverageId:row.data.coverageId,
+        coverageVersion:row.data.coverageVersion,decision:status,...(coverageResultVersion?{coverageResultVersion}:{})}});
+    return saved;
+  }
+  app.get(base+'/requests/manage',managerOpts,async(request,reply)=>{
+    try{
+      const who=await auth(request,true);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);await tenantMember(tx,who,who.userId);
+        const rows=await tx.select().from(items).where(and(...churchScope(who.tenantId,requestKind),eq(items.status,'requested'))).limit(101);
+        if(rows.length>100)throw new Refused(409,'Too many requests to verify at once. Review individual roles.');
+        const requests=[];
+        for(const row of rows){
+          const slot=await byId(tx,who,'coverage',String(row.data.coverageId));
+          const service=slot?await byId(tx,who,'service',String(slot.data.serviceId)):undefined;
+          if(!slot||!service||slot.version!==row.data.coverageVersion||slot.data.volunteerId!==row.data.volunteerId||
+            service.version!==row.data.serviceVersion||service.status!=='planned'||!['assigned','confirmed'].includes(slot.status))continue;
+          requests.push({...requestSummary(row),serviceId:service.id,serviceVersion:service.version,role:slot.title,
+            service:service.title,date:service.data.date,time:service.data.time});
+        }
+        return {requests};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.get(base+'/requests',opts,async(request,reply)=>{
+    try{
+      const who=await auth(request);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);
+        const identity=await linkedIdentity(tx,who);
+        if(!identity)throw missing();
+        const rows=await tx.select().from(items).where(and(...churchScope(who.tenantId,requestKind),eq(items.createdByUserId,who.userId),
+          eq(field('linkId'),identity.linkId),eq(field('membershipId'),identity.membershipId))).orderBy(sql`${items.createdAt} desc`).limit(50);
+        const requests=[];
+        for(const row of rows){
+          const slot=await byId(tx,who,'coverage',String(row.data.coverageId));
+          const service=slot?await byId(tx,who,'service',String(slot.data.serviceId)):undefined;
+          const current=row.status!=='requested'||(!!slot&&!!service&&slot.version===row.data.coverageVersion&&slot.data.volunteerId===identity.volunteerId&&service.version===row.data.serviceVersion&&service.status==='planned');
+          requests.push({...requestSummary(row),status:current?row.status:'superseded'});
+        }
+        return {requests};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/request',opts,async(request,reply)=>{
+    try{
+      const who=await auth(request),input=requestPin.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);
+        const identity=await linkedIdentity(tx,who);
+        if(!identity)throw missing();
+        const slot=await byId(tx,who,'coverage',input.coverageId);
+        if(!slot||slot.data.volunteerId!==identity.volunteerId)throw missing();
+        const service=await byId(tx,who,'service',String(slot.data.serviceId));
+        if(!service||service.version!==input.serviceVersion||service.status!=='planned'||slot.version!==input.coverageVersion||
+          !['assigned','confirmed'].includes(slot.status))throw stale();
+        const campus=typeof service.data.recurringCampusId==='string'?await byId(tx,who,'church_campus',service.data.recurringCampusId):undefined;
+        const zone=campus?.data.timeZone;
+        const window=typeof zone==='string'?churchVolunteerWindow(service.data,zone):null;
+        if(!campus||campus.status!=='active'||!window?.knownZone||!window.duration||window.instant<=Date.now())throw blocked();
+        const rows=await openRequests(tx,who,slot.id,slot.version);
+        if(rows.length){
+          if(rows.length===1&&rows[0].createdByUserId===who.userId&&rows[0].data.linkId===identity.linkId&&
+            rows[0].data.membershipId===identity.membershipId&&rows[0].data.serviceVersion===service.version)return {request:requestSummary(rows[0])};
+          throw stale();
+        }
+        const [saved]=await tx.insert(items).values({tenantId:who.tenantId,moduleSlug:slug,createdByUserId:who.userId,
+          itemType:'industry_v1:'+requestKind,title:'Private request for replacement',status:'requested',
+          data:{...input,...identity}}).returning();
+        return {request:requestSummary(saved)};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  for(const manager of [false,true]){
+    app.post(base+(manager?'/request/dismiss':'/request/withdraw'),manager?managerOpts:opts,async(request,reply)=>{
+      try{
+        const who=await auth(request,manager),input=requestReview.parse(request.body);
+        return await db.transaction(async tx=>{
+          await lock(tx,who.tenantId);
+          const row=await byId(tx,who,requestKind,input.requestId);
+          if(!row)throw missing();
+          if(manager)await tenantMember(tx,who,who.userId);
+          else{
+            const identity=await linkedIdentity(tx,who);
+            if(!identity||row.createdByUserId!==who.userId||row.data.linkId!==identity.linkId||row.data.membershipId!==identity.membershipId)throw missing();
+          }
+          const status=manager?'dismissed':'withdrawn';
+          if(row.status===status&&row.version===input.requestVersion+1)return {request:requestSummary(row)};
+          if(row.version!==input.requestVersion||row.status!=='requested')throw stale();
+          return {request:requestSummary(await closeRequest(tx,who,row,status))};
+        });
+      }catch(e){return fail(reply,e);}
+    });
   }
   app.get(base,opts,async(request,reply)=>{
     try{
@@ -121,9 +229,12 @@ export async function registerChurchVolunteerSubstitutionOfferRoutes(app:Fastify
           eq(field('coverageVersion'),String(slot.version)),inArray(items.status,active))).limit(2);
         if(rows.length>1)throw stale();
         const offer=rows[0];
-        if(!offer)return {offer:null};
+        const requests=await openRequests(tx,who,slot.id,slot.version);
+        if(requests.length>1)throw stale();
+        const request=requests[0]?requestSummary(requests[0]):null;
+        if(!offer)return {offer:null,request};
         const person=await byId(tx,who,'volunteer',String(offer.data.candidateId));
-        return {offer:{...minimal(offer),candidate:person?.title??'Unavailable roster entry'}};
+        return {offer:{...minimal(offer),candidate:person?.title??'Unavailable roster entry'},request};
       });
     }catch(e){return fail(reply,e);}
   });
@@ -188,6 +299,10 @@ export async function registerChurchVolunteerSubstitutionOfferRoutes(app:Fastify
           title:o.slot.title,status:'recorded',data:{coverageId:o.slot.id,serviceId:o.service.id,fromStatus:o.slot.status,toStatus:'assigned',
             previous:String(o.slot.data.assignment??''),replacement:o.candidate.title,previousVolunteerId:o.slot.data.volunteerId,
             replacementVolunteerId:o.candidate.id,version:advanced.version,source:'private-available-substitute',offerId:offer.id}});
+        const requests=await openRequests(tx,who,o.slot.id,o.slot.version);
+        if(requests.length>1)throw stale();
+        if(requests[0]&&requests[0].data.serviceVersion===o.service.version)
+          await closeRequest(tx,who,requests[0],'fulfilled',advanced.version);
         return {offer:minimal(await record(tx,who,offer,final))};
       });
     }catch(e){return fail(reply,e);}

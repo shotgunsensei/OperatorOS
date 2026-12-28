@@ -22,7 +22,7 @@ import ChurchReadiness from './ChurchReadiness';
 import ChurchReadinessQueue,{type ChurchBlockerTarget} from './ChurchReadinessQueue';
 import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
 import ChurchNoShowReview from './ChurchNoShowReview';
-import { ManagerSubstitutionOffer } from './ChurchSubstitutionOffer';
+import { ManagerSubstitutionOffer,ReplacementRequestQueue } from './ChurchSubstitutionOffer';
 import ChurchCoverageShortlist from './ChurchCoverageShortlist';
 import ChurchCueBatch from './ChurchCueBatch';
 import { ChurchProducerCoordinator } from './ChurchProducer';
@@ -419,6 +419,12 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             row.status==='open'&&row.data.serviceId===target.serviceId&&row.version===target.blockerVersion);
           if(!exactService||!exactBlocker)return;
           setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(target);
+        }}/>}
+      {canWrite&&canManage&&<ReplacementRequestQueue key={tenantId+':substitutions'} tenantId={tenantId} records={records}
+        disabled={disabled||!!error} onOpen={target=>{
+          if(disabled||error||getActiveTenantId()!==tenantId)return;
+          setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(null);
+          setRoleWorklist({tenantId,serviceId:target.serviceId,mode:'all'});
         }}/>}
       {canWrite&&canManage&&<ChurchServiceFollowupQueue key={tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
       <div style={tiles}>

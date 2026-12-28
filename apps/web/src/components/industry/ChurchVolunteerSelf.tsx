@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import {exactLinkReview,linkActionAllowed,type LinkPair,type LinkReview} from './church-volunteer-link-review';
-import { MySubstitutionOffers } from './ChurchSubstitutionOffer';
+import { MySubstitutionOffers,MyReplacementRequest } from './ChurchSubstitutionOffer';
 import ChurchSelfAvailability from './ChurchSelfAvailability';
 import ChurchVolunteerPrivateCalendar from './ChurchVolunteerPrivateCalendar';
 import {confirmThenRefreshVolunteerResponse} from './church-volunteer-response-refresh';
@@ -401,6 +401,7 @@ export default function ChurchVolunteerSelf() {
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}
       <button type="button" disabled={working||!!pending} style={{minHeight:44}} onClick={e=>startReview(row,'decline',e.currentTarget)}>Review decline</button>
+      <MyReplacementRequest key={row.coverageId+":"+row.coverageVersion} assignment={row} disabled={working||!!pending}/>
       {responseReview(row)}
     </article>)}
     {pending&&reviewRow&&!visibleAssignments?.some(row=>exactReviewAssignment(row,pending))&&responseReview(reviewRow)}

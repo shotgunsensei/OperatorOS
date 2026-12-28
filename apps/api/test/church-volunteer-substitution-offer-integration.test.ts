@@ -17,14 +17,14 @@ test('A named replacement may retract conditional availability and only one exac
   const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
   let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
   try {
-    const owner=await actor(),staff=await actor(),outsider=await actor();
+    const owner=await actor(),staff=await actor(),outsider=await actor(),original=await actor();
     const tenant=owner.currentTenantId;
     const module=fixture=await createTestModule(slug);
-    await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});
+    await db.insert(tenantUsers).values([staff,original].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
       tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:true,status:'enabled' as const,
     })));
-    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:staff.id,moduleId:module.id,accessLevel:'user'});
+    await db.insert(tenantUserModuleAccess).values([staff,original].map(user=>({tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const})));
     const headers=(user:Actor)=>({authorization:'Bearer '+signToken({
       userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
     }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
@@ -73,6 +73,23 @@ test('A named replacement may retract conditional availability and only one exac
     const row=()=>list().then(r=>check(r,200).records.find((item:{id:string})=>item.id===slot.id));
     check(await call(staff,'/offer',open),404);
     check(await call(outsider,'/offer',open),404);
+    check(await app.inject({method:'POST',url:base+'/volunteer-self/link',headers:headers(owner),payload:{action:'link',userId:original.id,volunteerId:source.id}}),200);
+    const pin={coverageId:slot.id,coverageVersion:confirmed.version,serviceVersion:1};
+    check(await call(staff,'/request',pin),404);
+    check(await call(outsider,'/request',pin),404);
+    const request=check(await call(original,'/request',pin),200).request;
+    assert.equal(request.status,'requested');
+    assert.deepEqual(check(await call(original,'/request',pin),200).request,request);
+    assert.equal((await row()).status,'confirmed');
+    assert.equal(check(await call(owner,'/manage/'+slot.id),200).request.id,request.id);
+    assert.equal(check(await call(owner,'/requests/manage'),200).requests[0].id,request.id);
+    check(await call(staff,'/requests/manage'),404);
+    assert.deepEqual(check(await call(staff,'/requests'),200).requests,[]);
+    check(await call(staff,'/request/withdraw',{requestId:request.id,requestVersion:request.version}),404);
+    const withdrawnRequest=check(await call(original,'/request/withdraw',{requestId:request.id,requestVersion:request.version}),200).request;
+    assert.equal(withdrawnRequest.status,'withdrawn');
+    const pendingRequest=check(await call(original,'/request',pin),200).request;
+    assert.notEqual(pendingRequest.id,request.id);
     const proposed=check(await call(owner,'/offer',open),200).offer;
     assert.equal((await row()).status,'confirmed');
     assert.equal((await row()).data.volunteerId,source.id);
@@ -125,6 +142,12 @@ test('A named replacement may retract conditional availability and only one exac
     }
     assert.equal((await row()).data.volunteerId,replacement.id);
     assert.equal((await row()).status,'assigned');
+    const historical=check(await call(original,'/requests'),200).requests;
+    assert.equal(historical.find((r:{id:string})=>r.id===pendingRequest.id).status,'fulfilled');
+    assert.equal(historical.find((r:{id:string})=>r.id===request.id).status,'withdrawn');
+    const stored=await db.select().from(moduleWorkflowItems).where(and(inArray(moduleWorkflowItems.tenantId,[tenant]),inArray(moduleWorkflowItems.itemType,['industry_v1:volunteer_substitution_request_receipt'])));
+    assert.equal(stored.filter(r=>r.data.requestId===pendingRequest.id&&r.data.decision==='fulfilled'&&r.data.coverageResultVersion===confirmed.version+1).length,1);
+    check(await call(original,'/request/withdraw',{requestId:pendingRequest.id,requestVersion:pendingRequest.version}),409);
     const entries=check(await list(),200).records as Array<{id:string;kind:string;data:Record<string,unknown>}>;
     assert.equal(entries.filter(row=>row.kind==='coverage_receipt'&&row.data.source==='private-available-substitute'&&row.data.coverageId===slot.id).length,1);
     assert.ok(!entries.some(row=>row.id===again.id||row.kind==='volunteer_substitution_offer_receipt'));
