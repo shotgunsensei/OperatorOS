@@ -1,4 +1,5 @@
 import {sql} from 'drizzle-orm';
+import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {db} from '../../db.js';
 import {registerMenuDefinition} from './food-register-menu.js';
@@ -16,12 +17,12 @@ export type PrepPlanInput=z.infer<typeof prepPlanInput>;
 type Scope={tenant:string;station:string;actor:string};
 type Unit='g'|'mL'|'each';
 type PlannedLine=PrepPlanInput['lines'][number]&{name:string;variantName:string;recipeId:string|null;recipeRevision:number|null;
-  status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit';recipeKind?:'base'|'exact_modifier'};
+  status:'covered'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit';recipeKind?:'base'|'exact_modifier';components?:{ingredientId:string;unit:Unit;quantity:number}[]};
 type Ingredient={ingredientId:string;name:string;unit:Unit;required:number;onHand:number|null;revision:number|null;shortage:number|null};
 
 /** Internal point-in-time worksheet. Never records an order, stock movement, cap or reservation. */
-export async function readFoodPrepPlan(s:Scope,menuId:string,input:PrepPlanInput){
-  return db.transaction(async tx=>{
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+export async function readFoodPrepPlanInTransaction(tx:Tx,s:Scope,menuId:string,input:PrepPlanInput){
     // The active menu, recipe revisions, and balances must all be from one
     // read-consistent snapshot. No locks, writes or inventory reservation.
     await authorizeFoodStockManager(tx,s,false);
@@ -70,6 +71,7 @@ export async function readFoodPrepPlan(s:Scope,menuId:string,input:PrepPlanInput
         if(prior&&prior.unit!==component.unit||quantity>BigInt(max)){line.status='quantity_limit';break;}
         requirements.set(component.ingredientId,{unit:component.unit,quantity});
       }
+      if(line.status==='covered'&&components.success)line.components=components.data;
       lines.push(line);
     }
     const common={stationId:s.station,menuId,observedAt:new Date(menu.observedAt).toISOString(),lines};
@@ -91,5 +93,17 @@ export async function readFoodPrepPlan(s:Scope,menuId:string,input:PrepPlanInput
     }
     return {...common,status:ingredients.some(i=>i.onHand===null)?'balance_unknown' as const:'recorded_balances' as const,
       ingredients:ingredients.sort((a,b)=>a.name.localeCompare(b.name)||a.ingredientId.localeCompare(b.ingredientId))};
-  },{isolationLevel:'repeatable read',accessMode:'read only'});
+}
+function canonical(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(canonical);
+  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,canonical(v)]));
+  return value;
+}
+export function prepRunDigest(value:unknown){return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');}
+export function prepPlanBasis(plan:Awaited<ReturnType<typeof readFoodPrepPlanInTransaction>>){
+  const {observedAt:_,...facts}=plan;return prepRunDigest(facts);
+}
+export async function readFoodPrepPlan(s:Scope,menuId:string,input:PrepPlanInput){
+  return db.transaction(async tx=>{const plan=await readFoodPrepPlanInTransaction(tx,s,menuId,input);return {...plan,basis:prepPlanBasis(plan)};},
+    {isolationLevel:'repeatable read',accessMode:'read only'});
 }
