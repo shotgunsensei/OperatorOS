@@ -349,6 +349,7 @@ try {
       'e2e/food-offline-journal.spec.ts',
       'e2e/food-offline-shell.spec.ts',
       'e2e/food-pickup-display-component.spec.ts',
+      'e2e/food-pickup-disposition-recovery.spec.ts',
     ];
     // The exact release gate requires first-attempt evidence. A diagnostic
     // retry belongs in a focused follow-up, not the already-red full run.

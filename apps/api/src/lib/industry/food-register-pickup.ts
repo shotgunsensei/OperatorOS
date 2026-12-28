@@ -133,9 +133,30 @@ export async function readRegisterPickupStatus(s:Scope,code:string) {
   });
 }
 
-export async function endRegisterPickup(s:Scope,code:string,input:{action:PickupTerminal;commandId:string}) {
+/** An authorized actor can verify their exact terminal command without another write.
+ * Absence is point-in-time only; the original native write still fences readiness. */
+export async function readRegisterPickupDisposition(s:Scope,code:string,input:{action:PickupTerminal;commandId:string;expectedActorId?:string}) {
+  return db.transaction(async tx=>{
+    await authorize(tx,s,false);
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw notFound();
+    const entry=(await tx.execute<{action:PickupTerminal|null;command:string|null;actor:string|null;retryAllowed:boolean}>(sql`
+      SELECT e.terminal_action AS action,e.terminal_command AS command,e.terminal_by AS actor,
+        COALESCE((${live}) AND (${input.action}='dismissed' OR ((${eligible}) AND (${ready}))),false) AS "retryAllowed"
+      ${entryJoin} WHERE ${entriesScope(s)} AND e.code=${code}`)).rows[0];
+    if(!entry)throw notFound();
+    const basis={tenantId:s.tenant,stationId:s.station,actorId:s.actor,code,action:input.action,commandId:input.commandId};
+    if(entry.action){
+      if(entry.command!==input.commandId||entry.action!==input.action||entry.actor!==s.actor)throw notFound();
+      return {...basis,state:'recorded' as const,retryAllowed:false};
+    }
+    return {...basis,state:'not_recorded' as const,retryAllowed:entry.retryAllowed};
+  });
+}
+
+export async function endRegisterPickup(s:Scope,code:string,input:{action:PickupTerminal;commandId:string;expectedActorId?:string}) {
   return db.transaction(async tx=>{
     await authorize(tx,s,true);
+    if(input.expectedActorId!==undefined&&input.expectedActorId!==s.actor)throw notFound();
     const entry=(await tx.execute<{action:PickupTerminal|null;command:string|null;actor:string|null}>(sql`
       SELECT e.terminal_action AS action,e.terminal_command AS command,e.terminal_by AS actor
       FROM food_register_pickup_display e WHERE ${entriesScope(s)} AND e.code=${code}`)).rows[0];
@@ -144,6 +165,12 @@ export async function endRegisterPickup(s:Scope,code:string,input:{action:Pickup
       if(entry.command!==input.commandId||entry.action!==input.action||entry.actor!==s.actor)
         throw new RegisterPickupError('REGISTER_PICKUP_CONFLICT');
       return {created:false,value:{code,action:entry.action}};
+    }
+    // Exact-recovery callers must still have a current pickup; keep the
+    // previously shipped legacy dismissal contract unchanged.
+    if(input.expectedActorId!==undefined&&input.action==='dismissed'){
+      const current=await tx.execute(sql`SELECT 1 FROM food_register_pickup_display e WHERE ${entriesScope(s)} AND e.code=${code} AND ${live}`);
+      if(!current.rows.length)throw new RegisterPickupError('REGISTER_PICKUP_NOT_READY');
     }
     if(input.action==='collected'){
       // Ready/recall share the station lock. Refund and close serialize on the drawer.
