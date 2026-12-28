@@ -128,6 +128,26 @@ test('Multi-campus batch creates exact selected recurring services with independ
     assert.equal(safe.entries[0].priorClockInstants,0);
     check(await call('/batch/override/confirm',{...daylight,digest:safe.digest,requestId:randomUUID(),confirmed:true}),200);
     assert.equal(check(await call('/preview',{seriesId:daylightSeries.id,date:springDate}),200).review.time,'03:30');
+    // The actual future materialized occurrence may change without altering its recurring provenance.
+    const source=check(await list(),200).records.find((r:any)=>r.id===existing.serviceId);
+    const edit={serviceId:source.id,serviceVersion:source.version,time:'13:30',location:'West annex',durationMinutes:90};
+    check(await call('/materialized-edit/review',edit,staff),403);check(await call('/materialized-edit/review',edit,outsider),404);
+    const initial=check(await call('/materialized-edit/review',edit),200).review;
+    const openRole=check(await post('coverage','Pristine open role',{serviceId:source.id,assignment:'',handoff:'',volunteerId:''}),201);
+    const editCmd={...edit,requestId:randomUUID(),digest:initial.digest,confirmed:true};
+    check(await call('/materialized-edit/confirm',editCmd),409);
+    const exact=check(await call('/materialized-edit/review',edit),200).review;assert.equal(exact.openRoles,1);
+    const final={...editCmd,digest:exact.digest},editRace=await Promise.all([call('/materialized-edit/confirm',final),call('/materialized-edit/confirm',final)]);
+    const result=check(editRace[0],200).receipt;assert.deepEqual(check(editRace[1],200).receipt,result);
+    const reopened=check(await get('/materialized-edit/receipt/'+final.requestId),200).receipt;assert.deepEqual(reopened,result);
+    const records=check(await list(),200).records,revised=records.find((r:any)=>r.id===source.id);
+    assert.equal(revised.version,source.version+1);assert.equal(revised.data.time,'13:30');assert.equal(revised.data.location,'West annex');assert.equal(revised.data.durationMinutes,'90');
+    for(const field of ['date','recurringSeriesId','recurringCampusId','recurringVersionId','recurringDate'])assert.equal(revised.data[field],source.data[field]);
+    assert.equal(records.find((r:any)=>r.id===openRole.id).version,openRole.version);
+    check(await call('/preview',{seriesId:westSeries.id,date:first}),409);
+    check(await post('service_blocker','Actual linked readiness dependency',{serviceId:source.id,owner:'AV',due:first,detail:'Internal fixture review',decision:''}),201);
+    check(await call('/materialized-edit/review',{...edit,serviceVersion:revised.version,time:'14:00'}),409);
+
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);
