@@ -96,9 +96,8 @@ export async function readPickupAllocations(s:Scope){
   });
 }
 
-export async function recordPickupAllocation(s:Scope,drawer:string,order:string,operation:string,input:Input){
-  return db.transaction(async tx=>{
-    const {row,available}=await scope(tx,s,true);
+async function recordPickupAllocationInTx(tx:Tx,s:Scope,drawer:string,order:string,operation:string,input:Input,locked:Awaited<ReturnType<typeof scope>>){
+    const {row,available}=locked;
     const prev=(await tx.execute<Event>(sql`SELECT ${fields} FROM food_pickup_allocations
       WHERE tenant_id=${s.tenant} AND operation_id=${operation}::uuid`)).rows[0];
     if(prev){
@@ -157,5 +156,56 @@ export async function recordPickupAllocation(s:Scope,drawer:string,order:string,
       ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
     if(!saved)throw reject('PICKUP_ALLOCATION_CONFLICT');
     return {created:true,value:value(saved)};
+}
+export async function recordPickupAllocation(s:Scope,drawer:string,order:string,operation:string,input:Input){
+  return db.transaction(async tx=>recordPickupAllocationInTx(tx,s,drawer,order,operation,input,await scope(tx,s,true)));
+}
+const batchKind='private_food_pickup_allocation_batch_v1',id=z.string().uuid();
+const entryShape=z.object({drawerId:id,orderId:id,operationId:id,input:pickupAllocationInput}).strict();
+export const pickupAllocationBatchInput=z.object({entries:z.array(entryShape).min(2).max(12),reviewed:z.literal(true)}).strict().refine(v=>
+  new Set(v.entries.map(e=>e.drawerId+':'+e.orderId)).size===v.entries.length&&new Set(v.entries.map(e=>e.operationId)).size===v.entries.length);
+const allocationValue=z.object({revision:z.number().int().min(1),planRevision:z.number().int().min(1),action:z.enum(['allocate','release']),
+  localStart:z.string(),slotStart:z.string().datetime(),slotEnd:z.string().datetime(),recordedAt:z.string().datetime()}).strict();
+const batchData=z.object({stopId:id,stationId:id,actorId:id,entries:z.array(entryShape).min(2).max(12),
+  results:z.array(z.object({drawerId:id,orderId:id,operationId:id,value:allocationValue}).strict()).min(2).max(12)}).strict();
+type BatchRow={id:string;actorId:string;version:number;status:string;data:unknown};
+function parseBatch(row:BatchRow){
+  const v=batchData.safeParse(row.data);
+  if(!v.success||row.actorId!==v.data.actorId||row.status!=='recorded'||row.version!==1||v.data.results.length!==v.data.entries.length||
+    v.data.entries.some(e=>!v.data.results.some(r=>r.drawerId===e.drawerId&&r.orderId===e.orderId&&r.operationId===e.operationId&&
+      r.value.revision===e.input.revision+1&&r.value.action===e.input.action&&(e.input.action!=='allocate'||r.value.planRevision===e.input.planRevision&&r.value.localStart===e.input.slotStart))))
+    throw reject('PICKUP_ALLOCATION_CONFLICT');
+  return {id:row.id,...v.data};
+}
+/** Apply reviewed independent internal slot changes as one transaction, releases first. */
+export async function recordPickupAllocationBatch(s:Scope,batchId:string,input:z.infer<typeof pickupAllocationBatchInput>){
+  return db.transaction(async tx=>{
+    const locked=await scope(tx,s,true);
+    if(input.entries.some(e=>e.operationId===batchId))throw reject('PICKUP_ALLOCATION_CONFLICT');
+    const entries=[...input.entries].sort((a,b)=>Number(a.input.action!=='release')-Number(b.input.action!=='release')||
+      a.drawerId.localeCompare(b.drawerId)||a.orderId.localeCompare(b.orderId));
+    const prior=(await tx.execute<BatchRow>(sql`SELECT id,created_by_user_id AS "actorId",status,version,data FROM module_workflow_items
+      WHERE tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${batchKind} AND deleted_at IS NULL AND id=${batchId}`)).rows[0];
+    if(prior){
+      if(!s.manager){for(const e of entries){
+        if(!(await tx.execute(sql`SELECT 1 FROM food_register_drawers WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND id=${e.drawerId} AND cashier_id=${s.actor}`)).rows.length)
+          throw reject('PICKUP_ALLOCATION_NOT_FOUND');
+      }}
+      const saved=parseBatch(prior);
+      if(saved.actorId!==s.actor||saved.stationId!==s.station||saved.stopId!==s.stop||JSON.stringify(saved.entries)!==JSON.stringify(entries))
+        throw reject('PICKUP_ALLOCATION_CONFLICT');
+      return {created:false,value:saved};
+    }
+    const results=[];
+    for(const e of entries){
+      const op=await recordPickupAllocationInTx(tx,s,e.drawerId,e.orderId,e.operationId,e.input,locked);
+      if(!op.created)throw reject('PICKUP_ALLOCATION_CONFLICT');
+      results.push({drawerId:e.drawerId,orderId:e.orderId,operationId:e.operationId,value:op.value});
+    }
+    const data={stopId:s.stop,stationId:s.station,actorId:s.actor,entries,results};
+    const row=(await tx.execute<BatchRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+      VALUES(${batchId},${s.tenant},${s.actor},'food-truck-ops',${batchKind},'Private pickup allocation batch','recorded',${JSON.stringify(data)}::jsonb,1)
+      ON CONFLICT DO NOTHING RETURNING id,created_by_user_id AS "actorId",status,version,data`)).rows[0];
+    if(!row)throw reject('PICKUP_ALLOCATION_CONFLICT');return {created:true,value:parseBatch(row)};
   });
 }

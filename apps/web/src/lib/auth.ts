@@ -3605,6 +3605,9 @@ export type FoodPickupAllocationAction={revision:number;orderVersion:number}&
   ({action:'allocate';planRevision:number;slotStart:string}|{action:'release'});
 export type FoodPickupAllocation={revision:number;planRevision:number;action:'allocate'|'release';localStart:string;
   slotStart:string;slotEnd:string;recordedAt:string};
+export type FoodPickupAllocationBatchEntry={drawerId:string;orderId:string;operationId:string;input:FoodPickupAllocationAction};
+export type FoodPickupAllocationBatchReceipt={id:string;stopId:string;stationId:string;actorId:string;entries:FoodPickupAllocationBatchEntry[];
+  results:{drawerId:string;orderId:string;operationId:string;value:FoodPickupAllocation}[]};
 export type FoodPickupAllocationDesk={planRevision:number;canAllocate:boolean;choices:FoodPickupCapacitySlot[];truncated:boolean;
   tickets:{drawerId:string;orderId:string;version:number;availableForMenu:boolean;assignedElsewhere:boolean;stockClaimPending?:boolean;
     allocation:FoodPickupAllocation|null;revision:number}[]};
@@ -3701,6 +3704,8 @@ export const foodRegisterApi = {
   recordPickupAllocation:(tenant:string,stop:string,station:string,drawer:string,ticket:string,command:string,input:FoodPickupAllocationAction)=>
     foodRegisterFetch<FoodPickupAllocation>(tenant,pickupCapacityPath(stop,station)+'/allocations/'+encodeURIComponent(drawer)+'/'+
       encodeURIComponent(ticket)+'/'+encodeURIComponent(command),'PUT',input),
+  recordPickupAllocationBatch:(tenant:string,stop:string,station:string,id:string,entries:FoodPickupAllocationBatchEntry[])=>
+    foodRegisterFetch<FoodPickupAllocationBatchReceipt>(tenant,pickupCapacityPath(stop,station)+'/allocation-batches/'+encodeURIComponent(id),'PUT',{entries,reviewed:true}),
   pickupMenuPreview:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>
     foodRegisterFetch<import('@/lib/food-pickup-menu-board').PickupMenuPreview>(tenant,pickupCapacityPath(stop,station)+'/menu-preview','GET',undefined,signal),
   pickupMenuBoard:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>
