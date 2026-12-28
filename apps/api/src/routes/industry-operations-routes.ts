@@ -6,6 +6,7 @@ import {consignmentPayoutApprovalEnabled} from '../lib/industry/consignment-payo
 import {registerPetSummaryRevision} from './pet-summary-revision-routes.js';
 import {registerPosReconciliation,recordPosRefundAssociation,recordPosReconciliationReceipt,consignmentPosReconciliationEnabled} from '../lib/industry/consignment-pos-reconciliation.js';
 import {registerPetWaitlistTransfer} from './pet-class-waitlist-transfer-routes.js';
+import {registerPetClassReadinessRelease} from './pet-class-readiness-release-routes.js';
 import {registerPetClassTransfer} from './pet-class-transfer-routes.js';
 import {registerConsignmentLocationCount,recordLocationCount,recordLocationReview,consignmentLocationCountEnabled} from '../lib/industry/consignment-location-count.js';
 import {registerPetTrainingFollowup} from './pet-training-followup-routes.js';
@@ -491,6 +492,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             const contract=kinds.class_waitlist;
             if(current&&!contract.transitions[current.status]?.includes(next.status))throw badState('The exact waitlist stage changed.');
             await enforce(tx,tenantId,slug,'class_waitlist',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
+      registerPetClassReadinessRelease(app,path+'/class-readiness-release',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.class_enrollment,data=parseRecordData(contract,next.data);
+            if(!contract.transitions[current.status]?.includes(next.status))throw badState('Exact reservation stage changed.');
+            await enforce(tx,tenantId,slug,'class_enrollment',contract,{status:next.status,data},actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetClassTransfer(app,path+'/class-transfer',writeGuards,hasManagerAccess,
