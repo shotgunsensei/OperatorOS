@@ -2847,6 +2847,33 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${scheduleDrawer}`)).rows,[{n:0}]);
     }
 
+    {
+      const incoming=[{ingredientId:randomUUID(),worksheetId:randomUUID(),unit:'each',name:'Incoming cups'},
+        {ingredientId:randomUUID(),worksheetId:randomUUID(),unit:'g',name:'Incoming dry goods'}].sort((a,b)=>a.ingredientId.localeCompare(b.ingredientId));
+      for(const row of incoming){
+        const path=stock+'/ingredients/'+row.ingredientId,plan=path+'/reorder-worksheets/'+row.worksheetId;
+        check(await call('PUT',path,manager,{name:row.name,unit:row.unit,lowStockAt:5}),201);
+        check(await call('PUT',move(path),manager,{kind:'count',quantity:5,revision:0,reason:'Measured initial receiving basis'}),201);
+        check(await call('PUT',plan,manager,{stockRevision:1,targetQuantity:15,sourceRef:'PLAN-'+row.unit,note:'Reviewed incoming supplies'}),201);
+        check(await call('PUT',plan+'/reviews/'+randomUUID(),manager,{reason:'Reviewed stock need',reviewed:true}),201);
+      }
+      const batchDeskPath=stock+'/reorder-delivery-batches',batchDesk=check(await call('GET',batchDeskPath,manager),200);
+      check(await call('GET',batchDeskPath,cashier),403);check(await call('GET',batchDeskPath,outsider,undefined,outsider.currentTenantId),404);
+      const batchLines=incoming.map((row,i)=>{const plan=batchDesk.entries.find((r:{ingredientId:string})=>r.ingredientId===row.ingredientId);assert.equal(plan.remaining,10);
+        return {ingredientId:row.ingredientId,worksheetId:row.worksheetId,input:{basis:plan.basis,stockRevision:plan.currentRevision,quantity:i+3,netCents:250+i*100,
+          purchaseDate:'2000-01-01',sourceRef:'BATCH-INVOICE-'+i,witnessed:true}};});
+      const batchReceive={entries:batchLines,reviewed:true},batchWrite=batchDeskPath+'/'+randomUUID();
+      check(await call('PUT',batchWrite,cashier,batchReceive),403);
+      check(await call('PUT',batchWrite,manager,{...batchReceive,entries:[batchLines[0],{...batchLines[1],input:{...batchLines[1].input,quantity:11}}]}),409);
+      for(const row of incoming)assert.equal(check(await call('GET',stock+'/ingredients/'+row.ingredientId+'/movements',manager),200).movements.length,1);
+      const savedDeliveryBatch=check(await call('PUT',batchWrite,manager,batchReceive),201);
+      assert.deepEqual(savedDeliveryBatch.receipts.map((r:{onHand:number;netCents:number})=>[r.onHand,r.netCents]),[[8,250],[9,350]]);
+      check(await call('PUT',move(stock+'/ingredients/'+incoming[0].ingredientId),manager,{kind:'receive',revision:2,quantity:1,reason:'Separate physical receipt'}),201);
+      assert.deepEqual(check(await call('PUT',batchWrite,manager,batchReceive),200),savedDeliveryBatch);
+      check(await call('PUT',batchWrite,manager,{...batchReceive,entries:[{...batchLines[0],input:{...batchLines[0].input,netCents:251}},batchLines[1]]}),409);
+      assert.deepEqual(check(await call('GET',stock+'/ingredients/'+incoming[0].ingredientId+'/movements',manager),200).movements.map((r:{delta:number})=>r.delta),[1,3,5]);
+    }
+
   } finally {
     await app.close();
     if (tenantId) {
