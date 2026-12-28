@@ -28,6 +28,13 @@ test('Coordinator reviews contact-free workload and recovers one acknowledged ha
   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
   expect(req.headers()['x-tenant-id']).toBe(tenant);
   if(url.pathname===path+'/coordinator/workload')return answer({tasks:[task],asOf:'2027-01-03',truncated:false});
+  if(url.pathname===path+'/coordinator/'+id+'/resolve-blocker'){
+   const body=req.postDataJSON();expect(body).toMatchObject({expectedVersion:5,blockerId:'blocked-item',ownerId:next,
+     reason:'internal-material-ready',confirmed:true});
+   Object.assign(task,{version:6,handoffEligible:true,blocker:{id:'blocked-item',state:'resolved',reason:'internal-material-unavailable',
+     resolutionId:'resolution-item',resolutionReason:'internal-material-ready'}});
+   return answer({receipt:{id:'resolution-item',taskId:id,requestId:body.requestId,action:'resolve',reason:body.reason,resultVersion:6,blockerId:body.blockerId}});
+  }
   if(url.pathname===path+'/owner-lookup'){expect(req.postDataJSON()).toEqual({email:'new@example.test'});return answer({id:next,name:'New staff'});}
   if(url.pathname===path+'/coordinator/'+id+'/acknowledged-handoff'){
    if(req.method()==='POST'){
@@ -67,4 +74,15 @@ test('Coordinator reviews contact-free workload and recovers one acknowledged ha
  await page.setViewportSize({width:1280,height:900});
  await expect(page.getByRole('region',{name:'Acknowledged handoff receipt'})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
+ Object.assign(task,{version:5,status:'acknowledged',handoffEligible:false,blocker:{id:'blocked-item',state:'open',reason:'internal-material-unavailable',
+   resolutionId:null,resolutionReason:null}});
+ await page.setViewportSize({width:390,height:844});
+ await page.getByRole('button',{name:'Load current newcomer workload'}).click();
+ await page.getByRole('button',{name:'Review internal blocker resolution'}).click();
+ const resolution=page.getByRole('form',{name:'Verify internal dependency resolution'});
+ await resolution.getByRole('checkbox').check();
+ await resolution.getByRole('button',{name:'Clear internal blocker'}).click();
+ await expect(page.getByText(/Internal dependency cleared. Original owner continues/)).toBeVisible();
+ await expect(page.getByText(/Dependency resolved: Internal material verified ready/)).toBeVisible();
+ await expect(page.getByRole('article',{name:'Workload VC-HANDOFF'})).toContainText('Do not contact');
 });

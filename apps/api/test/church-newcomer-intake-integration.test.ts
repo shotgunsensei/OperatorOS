@@ -146,6 +146,26 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     check(await api(assignee,'/'+anonymous.id+'/action',{action:'acknowledge',expectedVersion:reopened.version}),200);
     assert.deepEqual(check(await api(owner,handoff+'?requestId='+savedHandoff.requestId),200).receipt,savedHandoff);
     assert.equal(check(await list(),200).records.some((r:{id:string})=>r.id===savedHandoff.id),false);
+    const assigned=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    const blockPath='/'+anonymous.id+'/blocker',resolvePath='/coordinator/'+anonymous.id+'/resolve-blocker';
+    const block={expectedVersion:assigned.version,requestId:randomUUID(),reason:'internal-material-unavailable',confirmed:true};
+    check(await api(other,blockPath,block),404);
+    const blocked=check(await api(assignee,blockPath,block),200);
+    assert.equal(blocked.task.blocker.state,'open');assert.equal(blocked.task.contact,'opted-out');
+    assert.deepEqual(check(await api(assignee,blockPath,block),200).receipt,blocked.receipt);
+    check(await api(assignee,'/'+anonymous.id+'/action',{action:'complete',expectedVersion:blocked.task.version}),409);
+    const queued=check(await api(owner,'/coordinator/workload'),200).tasks.find((r:any)=>r.id===anonymous.id);
+    assert.equal(queued.blocker.state,'open');assert.equal(queued.handoffEligible,false);
+    const resolution={expectedVersion:blocked.task.version,requestId:randomUUID(),blockerId:blocked.receipt.id,ownerId:assignee.id,
+      reason:'internal-material-ready',confirmed:true};
+    check(await api(assignee,resolvePath,resolution),403);
+    check(await api(owner,resolvePath,{...resolution,reason:'staff-coordination-complete'}),409);
+    const cleared=check(await api(owner,resolvePath,resolution),200).receipt;
+    assert.deepEqual(check(await api(owner,resolvePath,resolution),200).receipt,cleared);
+    const currentWork=check(await api(assignee),200).tasks.find((r:any)=>r.id===anonymous.id);
+    assert.equal(currentWork.blocker.state,'resolved');assert.equal(currentWork.blocker.resolutionId,cleared.id);
+    assert.equal(currentWork.contact,'opted-out');assert.equal(currentWork.acknowledgedAt,assigned.acknowledgedAt);
+    check(await api(assignee,'/'+anonymous.id+'/action',{action:'complete',expectedVersion:currentWork.version}),200);
 
     // Exact assigned staff records suppression without access to any other
     // intake, advancing task status, destroying history, or authorizing contact.
