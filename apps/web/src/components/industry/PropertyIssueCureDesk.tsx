@@ -10,16 +10,16 @@ const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Choice={id:string;name:string};
 type Evidence={id:string;order:number;kind:'observation'|'cure_check'|'appeal_record';sourceRef:string;notes:string};
 type Row={id:string;unitId:string|null;title:string;dueOn:string;revision:number;status:'unrouted'|'routed'|'reviewed';summary?:string;
-  representedOn?:string|null;ownerReceiptId?:string|null;evidence?:Evidence[];digest?:string;resolutionHash?:string|null;resolutionReason?:string|null;
+  representedOn?:string|null;ownerReceiptId?:string|null;investigatorId?:string|null;reviewerId?:string|null;evidence?:Evidence[];digest?:string;resolutionHash?:string|null;resolutionReason?:string|null;
   outcome?:'cure_recorded'|'insufficient_evidence'|null};
 type TimelineBasis={unitId:Row['unitId'];revision?:number};
 type AppealDisposition={issueId:string;unitId:string;revision:number;appealEvidenceId:string;appealEvidenceDigest:string;reviewDigest:string;
   resolutionHash:string;outcome:'cure_recorded'|'insufficient_evidence'};
 type AppealCommand={revision:number;digest:string;appealEvidenceId:string;outcome:AppealDisposition['outcome'];reason:string;internalOnlyConfirmed:true};
-type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;appealDisposition?:AppealDisposition;
+type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;canRecuse?:true;recusals?:{reviewerId:string;reason:string;returnedRevision:number}[];appealDisposition?:AppealDisposition;
   reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
   predecessor?:{id:string;resolutionHash:string}};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal';expectedUnitId?:string;appealCommand?:AppealCommand;
+type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection'|'appeal'|'recuse';expectedUnitId?:string;recusalRevision?:number;appealCommand?:AppealCommand;
   evidenceReceipt?:Pick<Evidence,'id'|'kind'|'sourceRef'|'notes'>&{basisRevision:number}};
 type IssueWriteResult=Row|{issue:Row;evidence?:Evidence;appealDisposition?:AppealDisposition};
 function matchesEvidence(draft:Pending,issue:Row|undefined,entry:Evidence|undefined){
@@ -112,6 +112,11 @@ function Desk({tenantId}:{tenantId:string}){
       let result:IssueWriteResult;
       try{
         result=await request<IssueWriteResult>(tenantId,draft.path,signal,draft.body);
+        if(draft.kind==='recuse'){
+          const receipt=result as unknown as {id:string;unitId:string;revision:number;reviewerRecused:boolean};
+          if(receipt.id!==draft.id||receipt.unitId!==draft.expectedUnitId||receipt.revision!==(draft.recusalRevision??0)+1||receipt.reviewerRecused!==true)
+            throw Error('Unconfirmed reviewer recusal');
+        }
         if(draft.kind==='evidence'&&(!result||!('issue' in result)||!matchesEvidence(draft,result.issue,result.evidence)))
           throw Error('Unconfirmed evidence receipt');
         if(draft.kind==='appeal'){
@@ -146,6 +151,16 @@ function Desk({tenantId}:{tenantId:string}){
       }
       if(signal.aborted)return;
       pending.current=null;setRetry(null);setCreating(false);setDetails(null);
+      if(draft.kind==='recuse'){
+        setNote('Exact reviewer assignment released. Private evidence is no longer available to this reviewer.');
+        const current=await request<Detail>(tenantId,ref(draft.id),signal);
+        if(signal.aborted)return;
+        if(current.current.id!==draft.id||current.current.unitId!==draft.expectedUnitId||current.current.revision<(draft.recusalRevision??0)+1||
+          current.canResolve||current.current.evidence!==undefined)throw Error('Current recusal scope could not be verified');
+        const row=current.current;
+        setList(rows=>rows.map(old=>old.id===row.id?{id:row.id,unitId:row.unitId,title:row.title,dueOn:row.dueOn,revision:row.revision,status:row.status}:old));
+        setDetails(current);return;
+      }
       const item='issue' in result?result.issue:result;
       const safe={id:item.id,unitId:item.unitId,title:item.title,dueOn:item.dueOn,revision:item.revision,status:item.status};
       setList(rows=>rows.some(row=>row.id===item.id)?rows.map(row=>row.id===item.id?safe:row):[safe,...rows].slice(0,100));
@@ -208,9 +223,17 @@ function Desk({tenantId}:{tenantId:string}){
         evidenceReceipt:{id,kind:evidenceKind,sourceRef:body.sourceRef,notes:body.notes,basisRevision:current.revision}});
       return;
     }
-    const body=kind==='route'?{revision:current.revision,investigatorId:value('investigator'),reviewerId:value('reviewer')}:
+    const body=kind==='route'?{revision:current.revision,investigatorId:current.investigatorId??value('investigator'),reviewerId:value('reviewer')}:
       {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true};
     save({id:current.id,path:ref(current.id)+'/'+kind,kind,body});
+  }
+  function recuse(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current?.unitId||!details?.canRecuse||pending.current||active.current)return;
+    const fields=new FormData(event.currentTarget),reason=String(fields.get('recusalReason')??'').trim();
+    if(fields.get('confirmRecusal')!=='on'||reason.length<8)return;
+    const draft={id:current.id,expectedUnitId:current.unitId,recusalRevision:current.revision,path:ref(current.id)+'/recuse-reviewer',kind:'recuse' as const,
+      body:{revision:current.revision,reason,confirmed:true}};
+    setDetails(null);save(draft);
   }
   function disposeAppeal(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!current?.unitId||!current.digest||!details?.canResolve||pending.current||active.current)return;
@@ -284,12 +307,19 @@ function Desk({tenantId}:{tenantId:string}){
       <p>{labels[current.status]} · Version {current.revision} · Follow up {current.dueOn}</p>
       {current.summary&&<p style={wrap}>{current.summary}</p>}
       {current.ownerReceiptId&&<p style={wrap}>Verified owner designation as of {current.representedOn}: {current.ownerReceiptId}</p>}
+      {details.recusals?.map(r=><p key={r.returnedRevision} style={wrap}>Prior reviewer recusal: {r.reason}</p>)}
       {details.canRoute&&<form style={field} onSubmit={e=>command(e,'route')}>
-        <label style={field}>Investigator<select name="investigator" defaultValue="" required disabled={locked}>
-          <option value="">Choose an officer</option>{choices?.officers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        {current.investigatorId?<p>Existing investigator retained: {choices?.officers.find(p=>p.id===current.investigatorId)?.name??'Previously assigned officer'}</p>:
+          <label style={field}>Investigator<select name="investigator" defaultValue="" required disabled={locked}>
+          <option value="">Choose an officer</option>{choices?.officers.filter(p=>!details.recusals?.some(r=>r.reviewerId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
         <label style={field}>Independent reviewer<select name="reviewer" defaultValue="" required disabled={locked}>
-          <option value="">Choose a different officer</option>{choices?.officers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-        <button style={buttonStyles.secondary} disabled={locked}>Assign both officers</button>
+          <option value="">Choose a different officer</option>{choices?.officers.filter(p=>p.id!==current.investigatorId&&!details.recusals?.some(r=>r.reviewerId===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <button style={buttonStyles.secondary} disabled={locked}>{current.investigatorId?'Assign replacement reviewer':'Assign both officers'}</button>
+      </form>}
+      {details.canRecuse&&<form style={field} onSubmit={recuse} aria-label="Reviewer recusal">
+        <label style={field}>Internal recusal reason<textarea name="recusalReason" required minLength={8} maxLength={500} rows={3} disabled={locked}/></label>
+        <label><input type="checkbox" name="confirmRecusal" required disabled={locked}/> I relinquish this exact reviewer assignment without deciding the issue.</label>
+        <button style={buttonStyles.secondary} disabled={locked}>Recuse from this review</button>
       </form>}
       {!!current.evidence?.length&&<ol style={{paddingInlineStart:20}}>{current.evidence.map(entry=><li key={entry.id} style={wrap}>
         <strong>{labels[entry.kind]}</strong> · {entry.sourceRef}<p>{entry.notes}</p>

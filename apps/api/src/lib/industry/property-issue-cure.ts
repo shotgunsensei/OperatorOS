@@ -36,7 +36,13 @@ const markerId=(tenantId:string,issueId:string)=>{
   const key=hash(['hoa-issue-reinspection-marker-v1',tenantId,issueId]);
   return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
 };
-const status=(r:Row)=>r.resolved_at?'reviewed':(r.reviewer_id||r.investigator_id)?'routed':'unrouted';
+const recusalKind='private_hoa_issue_reviewer_recusal_v1';
+const recusalData=z.object({issueId:z.string().uuid(),reviewerId:z.string().uuid(),unitId:z.string().uuid(),
+  fromRevision:z.number().int().positive(),returnedRevision:z.number().int().positive(),reason:z.string().trim().min(8).max(500)}).strict();
+const recusalKey=(tenant:string,issueId:string,reviewer:string)=>{
+  const k=hash([recusalKind,tenant,issueId,reviewer]);return k.slice(0,8)+'-'+k.slice(8,12)+'-5'+k.slice(13,16)+'-a'+k.slice(17,20)+'-'+k.slice(20,32);
+};
+const status=(r:Row)=>r.resolved_at?'reviewed':(r.reviewer_id&&r.investigator_id)?'routed':'unrouted';
 const evidenceView=(e:Evidence)=>({id:e.evidence_id,order:e.ordinal,kind:e.kind,sourceRef:e.source_ref,notes:e.notes});
 const small=(r:Row)=>({id:r.issue_id,unitId:r.unit_id,title:r.title,dueOn:r.due_on,revision:r.revision,status:status(r)});
 const digest=(r:Row,items:Evidence[])=>hash([r.issue_id,r.unit_id,r.title,r.summary,r.due_on,r.represented_on,r.owner_receipt_id,
@@ -197,8 +203,26 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return result.rows.length===1;
   }
+  async function recused(db:Query,tenant:string,issueId:string,user:string){
+    const result=await db.query('SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4',
+      [tenant,propertyModuleSlug,recusalKind,recusalKey(tenant,issueId,user)]);
+    return result.rows.length>0;
+  }
+  async function authorRecusals(db:Query,tenant:string,issueId:string){
+    const rows=await db.query<{id:string;data:unknown;status:string;deleted_at:Date|null;created_by_user_id:string|null}>(`
+      SELECT id,data,status,deleted_at,created_by_user_id FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND data->>'issueId'=$4 ORDER BY created_at,id LIMIT 101`,
+      [tenant,propertyModuleSlug,recusalKind,issueId]);
+    if(rows.rows.length>100)throw conflict();
+    return rows.rows.map(row=>{
+      const d=recusalData.parse(row.data);
+      if(row.id!==recusalKey(tenant,issueId,d.reviewerId)||row.status!=='recorded'||row.deleted_at||
+        row.created_by_user_id!==d.reviewerId||d.returnedRevision!==d.fromRevision+1)throw conflict();
+      return {reviewerId:d.reviewerId,reason:d.reason,returnedRevision:d.returnedRevision};
+    });
+  }
   async function reviewerEligible(db:Query,tenant:string,r:Row,user:string){
-    if(!r.author_id||!r.unit_id||user===r.author_id||user===r.investigator_id||user===r.owner_account_id||!(await officer(db,tenant,user)))return false;
+    if(!r.author_id||!r.unit_id||user===r.author_id||user===r.investigator_id||user===r.owner_account_id||!(await officer(db,tenant,user))||await recused(db,tenant,r.issue_id,user))return false;
     const conflicts=await db.query(`
       SELECT 1 WHERE EXISTS(SELECT 1 FROM hoa_case_residents p WHERE p.tenant_id=$1 AND p.unit_id=$2 AND p.user_id=$3 AND p.active)
         OR (SELECT o.owner_user_id FROM hoa_unit_ownership_events o WHERE o.tenant_id=$1 AND o.unit_key=$2
@@ -284,7 +308,9 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const evidence=author||investigator||reviewer?await history(db,actor.tenantId,id):null;
         const writable=(author||investigator||reviewer)&&!r.resolved_at&&await activeUnit(db,actor.tenantId,r.unit_id,false);
         const appealDisposition=evidence&&r.resolved_at?await readAppeal(db,actor.tenantId,r,evidence):null;
-        const result={...(appealDisposition?{appealDisposition}:{}),current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id&&!r.investigator_id,
+        const recusals=author&&evidence?await authorRecusals(db,actor.tenantId,id):[];
+        const result={...(appealDisposition?{appealDisposition}:{}),...(recusals.length?{recusals}:{}),current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id,
+          ...(r.reviewer_id===actor.userId&&!r.resolved_at&&await officer(db,actor.tenantId,actor.userId)&&await activeUnit(db,actor.tenantId,r.unit_id,false)?{canRecuse:true as const}:{}),
           canAdd:writable&&(author||investigator),canResolve:writable&&reviewer&&Boolean(evidence?.length)};
         if(!author||!evidence)return result;
         const links=await lineage(db,actor.tenantId,id,true);
@@ -339,14 +365,37 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const r=await issue(db,actor.tenantId,id,'write');
         if(!r||r.author_id!==actor.userId)throw missing();
         if(r.investigator_id===investigatorId&&r.reviewer_id===reviewerId&&r.revision===revision+1)return small(r);
-        if(r.revision!==revision||r.reviewer_id||r.investigator_id||r.resolved_at||investigatorId===reviewerId)throw conflict();
+        if(r.revision!==revision||r.reviewer_id||r.investigator_id&&r.investigator_id!==investigatorId||r.resolved_at||investigatorId===reviewerId)throw conflict();
         await unit(db,actor.tenantId,r.unit_id);
-        if(!(await officer(db,actor.tenantId,investigatorId))||!(await reviewerEligible(db,actor.tenantId,r,reviewerId)))throw conflict();
+        if(await recused(db,actor.tenantId,id,investigatorId)||!(await officer(db,actor.tenantId,investigatorId))||!(await reviewerEligible(db,actor.tenantId,r,reviewerId)))throw conflict();
         const result=await db.query<Row>(`
           UPDATE hoa_internal_issues SET investigator_id=$3,reviewer_id=$4,revision=revision+1
           WHERE tenant_id=$1 AND issue_id=$2 RETURNING ${fields}
         `,[actor.tenantId,id,investigatorId,reviewerId]);
         return small(result.rows[0]);
+      });
+    },
+    recuseReviewer(actor:PropertyActor,id:string,revision:number,reason:string){
+      return managed(actor,async db=>{
+        const r=await issue(db,actor.tenantId,id,'write');
+        if(!r||!r.unit_id||!await officer(db,actor.tenantId,actor.userId))throw missing();
+        const receipt={issueId:id,reviewerId:actor.userId,unitId:r.unit_id,fromRevision:revision,returnedRevision:revision+1,reason};
+        const key=recusalKey(actor.tenantId,id,actor.userId);
+        const prior=await db.query<{data:unknown;status:string;deleted_at:Date|null;created_by_user_id:string|null}>(`SELECT data,status,deleted_at,created_by_user_id
+          FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3 AND id=$4`,[actor.tenantId,propertyModuleSlug,recusalKind,key]);
+        if(prior.rows.length){
+          const stored=prior.rows[0],d=recusalData.parse(stored.data);
+          if(stored.status!=='recorded'||stored.deleted_at||stored.created_by_user_id!==actor.userId||hash([d])!==hash([receipt])||r.revision<receipt.returnedRevision)throw conflict();
+          return {id,unitId:r.unit_id,revision:receipt.returnedRevision,reviewerRecused:true as const};
+        }
+        if(r.reviewer_id!==actor.userId)throw missing();
+        if(r.resolved_at||r.revision!==revision||!r.investigator_id)throw conflict();
+        await unit(db,actor.tenantId,r.unit_id);
+        await db.query(`UPDATE hoa_internal_issues SET reviewer_id=NULL,revision=revision+1 WHERE tenant_id=$1 AND issue_id=$2`,[actor.tenantId,id]);
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private issue reviewer recusal','recorded',$6::jsonb)`,
+          [key,actor.tenantId,actor.userId,propertyModuleSlug,recusalKind,JSON.stringify(receipt)]);
+        return {id,unitId:r.unit_id,revision:receipt.returnedRevision,reviewerRecused:true as const};
       });
     },
     addEvidence(actor:PropertyActor,id:string,key:string,input:{kind:Evidence['kind'];sourceRef:string;notes:string;revision?:number}){

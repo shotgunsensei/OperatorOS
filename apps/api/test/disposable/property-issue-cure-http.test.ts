@@ -35,19 +35,19 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
   const modules:string[]=[];
   let app:FastifyInstance | undefined;
   try {
-    for(let index=0;index<6;index++) users.push(await createTestUser());
-    const [manager,resident,reviewer,vendor,outsider,alternate]=users;
+    for(let index=0;index<7;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,alternate,replacement]=users;
     const tenant=manager.currentTenantId;
     tenants.push(tenant, outsider.currentTenantId);
     const module = await createTestModule(slug);
     modules.push(module.id);
-    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate].map(user=>({
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate,replacement].map(user=>({
       tenantId:tenant,userId:user.id,role:user===vendor?'member' as const:'admin' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
       tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
-    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate].map(user=>({
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate,replacement].map(user=>({
       tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
     const [unit]=await db.insert(moduleWorkflowItems).values({
@@ -233,6 +233,38 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     assert.equal(beforeArchive.current.revision,3);
     assert.equal(beforeArchive.current.evidence.length,1);
     assert.equal(beforeArchive.canAdd,true);
+    const recusalId=randomUUID(),recusalPath='/'+recusalId;
+    assert.equal((await call('PUT',recusalPath,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',recusalPath+'/route',manager,route)).statusCode,200);
+    assert.equal((await call('PUT',recusalPath+'/evidence/'+randomUUID(),alternate,evidence)).statusCode,201);
+    const recusalBasis=(await call('GET',recusalPath,reviewer)).json();
+    assert.equal(recusalBasis.canRecuse,true);assert.equal(recusalBasis.current.revision,3);
+    const recusal={revision:3,reason:'A possible conflict requires withdrawal from independent review.',confirmed:true};
+    assert.equal((await call('PUT',recusalPath+'/recuse-reviewer',manager,recusal)).statusCode,404);
+    assert.equal((await call('PUT',recusalPath+'/recuse-reviewer',reviewer,{...recusal,revision:2})).statusCode,409);
+    const released=await call('PUT',recusalPath+'/recuse-reviewer',reviewer,recusal);
+    assert.deepEqual(released.json(),{id:recusalId,unitId:unit.id,revision:4,reviewerRecused:true});assert.equal(released.statusCode,200);
+    assert.deepEqual((await call('PUT',recusalPath+'/recuse-reviewer',reviewer,recusal)).json(),released.json());
+    assert.equal((await call('PUT',recusalPath+'/recuse-reviewer',reviewer,{...recusal,reason:'A changed retry must not rewrite this record.'})).statusCode,409);
+    const former=(await call('GET',recusalPath,reviewer)).json();
+    assert.equal(former.current.summary,undefined);assert.equal(former.current.evidence,undefined);assert.equal(former.canResolve,false);
+    assert.equal((await call('GET',recusalPath,alternate)).json().recusals,undefined);
+    const author=(await call('GET',recusalPath,manager)).json();
+    assert.equal(author.canRoute,true);assert.equal(author.current.investigatorId,alternate.id);assert.equal(author.current.reviewerId,null);
+    assert.deepEqual(author.recusals,[{reviewerId:reviewer.id,reason:recusal.reason,returnedRevision:4}]);
+    assert.deepEqual(author.current.evidence,recusalBasis.current.evidence);
+    assert.equal((await call('PUT',recusalPath+'/route',manager,{revision:4,investigatorId:alternate.id,reviewerId:reviewer.id})).statusCode,409);
+    assert.equal((await call('PUT',recusalPath+'/route',manager,{revision:4,investigatorId:reviewer.id,reviewerId:replacement.id})).statusCode,409);
+    assert.equal((await call('PUT',recusalPath+'/route',manager,{revision:4,investigatorId:alternate.id,reviewerId:replacement.id})).statusCode,200);
+    const replacementView=(await call('GET',recusalPath,replacement)).json();
+    assert.equal(replacementView.canResolve,true);assert.equal(replacementView.recusals,undefined);
+    assert.equal(replacementView.current.reviewerId,replacement.id);assert.deepEqual(replacementView.current.evidence,recusalBasis.current.evidence);
+    assert.equal((await call('GET',recusalPath,reviewer)).json().current.evidence,undefined);
+    assert.deepEqual((await call('PUT',recusalPath+'/recuse-reviewer',reviewer,recusal)).json(),released.json());
+    const recusalMarkers=await databasePool.query<{id:string}>(`SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_issue_reviewer_recusal_v1'`,[tenant]);
+    assert.equal(recusalMarkers.rows.length,1);
+    const genericAfterRecusal=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(manager)});
+    assert.ok(!genericAfterRecusal.body.includes(recusalMarkers.rows[0].id)&&!genericAfterRecusal.body.includes(recusal.reason));
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
     const inactive=(await call('GET',active,alternate)).json();
