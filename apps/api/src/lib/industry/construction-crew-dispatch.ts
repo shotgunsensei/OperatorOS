@@ -124,6 +124,85 @@ async function scheduleCrewLocked(tx:Tx,s:Scope,c:Appointment,replacing?:Replace
     await audit(tx,s,saved,'scheduled');
     return {appointment:view(saved,s),replayed:false};
 }
+type DispatchBatchItem={projectId:string;expectedMilestoneVersion:number;appointment:Appointment};
+type DispatchBatch={batchId:string;items:DispatchBatchItem[]};
+const batchDispatchType='construction_crew_batch_dispatch_v1';
+async function dispatchBatchReviewLocked(tx:Tx,s:Scope,body:DispatchBatch){
+ await eligibleParticipant(tx,s,s.actorId,true);
+ const selected=body.items;
+ if(selected.length<2||selected.length>10||new Set(selected.map(r=>r.appointment.milestoneId)).size!==selected.length||
+  new Set(selected.map(r=>r.appointment.requestId)).size!==selected.length)throw blocked('Choose two to ten distinct native milestones and request identities.');
+ const reviewed=[];
+ for(const r of selected){
+  const c=r.appointment,job={...s,projectId:r.projectId};timeBounds(c.startsAt,c.endsAt);
+  if(Date.parse(c.startsAt)<Date.now())throw blocked('Choose a future internal visit window.');
+  await eligibleParticipant(tx,job,c.assigneeId,false);
+  if(selected.some(other=>other!==r&&other.appointment.assigneeId===c.assigneeId&&other.appointment.startsAt<c.endsAt&&other.appointment.endsAt>c.startsAt))
+   throw blocked('Two proposed visits overlap for the same worker.');
+  const [project]=await tx.select({id:items.id,title:items.title,status:items.status}).from(items).where(and(matchTenant(job),eq(items.id,r.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
+  if(!project||project.status!=='active')throw blocked('Choose an active native job.');
+  const pre=await reviewCrewWindowLocked(tx,job,c),dependency=await configuredReadiness(tx,job,c.milestoneId,await dependencyGraph(tx,job));
+  if(pre.milestone.version!==r.expectedMilestoneVersion||pre.milestone.stage!=='available_for_internal_review'||pre.windowStatus!=='no_recorded_overlap'||!dependency.ready||
+   !pre.milestone.planning||c.startsAt.slice(0,10)<pre.milestone.planning.start||c.endsAt.slice(0,10)>pre.milestone.planning.due)
+   throw blocked('One visit has changed, is outside its recorded milestone dates, has an incomplete predecessor, or has conflicting or unverified assignments.');
+  reviewed.push({projectId:project.id,projectTitle:project.title,milestone:pre.milestone,appointment:c,dependencySha256:proofDigest(dependency.completion)});
+ }
+ return {items:reviewed,reviewSha256:proofDigest({body,reviewed})};
+}
+export async function listBatchDispatchCandidates(tenantId:string,actorId:string){
+ const s={tenantId,actorId,manager:true,projectId:''};
+ return db.transaction(async tx=>{
+  await lock(tx,s);await eligibleParticipant(tx,s,actorId,true);
+  const rows=await tx.execute<{projectId:string;projectTitle:string;milestoneId:string;milestoneTitle:string;version:number;plannedStart:string;plannedDue:string}>(sql`
+   SELECT p.id AS "projectId",p.title AS "projectTitle",m.id AS "milestoneId",m.title AS "milestoneTitle",m.version,
+     m.data->>'start' AS "plannedStart",m.data->>'due' AS "plannedDue"
+   FROM module_workflow_items m JOIN module_workflow_items p ON p.id::text=m.data->>'projectId' AND p.tenant_id=m.tenant_id AND p.module_slug=m.module_slug
+    AND p.item_type='industry_v1:project' AND p.status='active' AND p.deleted_at IS NULL
+   WHERE m.tenant_id=${tenantId} AND m.module_slug=${slug} AND m.item_type='industry_v1:crew_milestone' AND m.status IN ('scheduled','in_progress') AND m.deleted_at IS NULL
+    AND NOT EXISTS(SELECT 1 FROM module_workflow_items a WHERE a.tenant_id=m.tenant_id AND a.module_slug=m.module_slug AND a.item_type=${type}
+      AND a.deleted_at IS NULL AND a.status IN ('scheduled','acknowledged','field_blocked') AND a.data->>'milestoneId'=m.id::text AND a.data->>'projectId'=p.id::text)
+   ORDER BY m.data->>'due',m.id LIMIT 201`);
+  const roster=await tx.select({id:users.id,name:users.name}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
+   .where(and(eq(tenantUsers.tenantId,tenantId),eq(users.status,'active'),isNull(users.deletedAt),sql`${tenantUsers.role}<>'viewer'`,eq(users.platformRole,'user')))
+   .orderBy(users.name,users.id).limit(101);
+  const team=[];for(const worker of roster.slice(0,100)){try{await eligibleParticipant(tx,s,worker.id,false);team.push(worker);}catch(e){if(!(e instanceof DispatchError))throw e;}}
+  return {milestones:rows.rows.slice(0,200),team,truncated:rows.rows.length>200||roster.length>100};
+ });
+}
+export async function reviewBatchDispatch(tenantId:string,actorId:string,body:DispatchBatch){
+ const s={tenantId,actorId,manager:true,projectId:''};
+ return db.transaction(async tx=>{await lock(tx,s);return dispatchBatchReviewLocked(tx,s,body);});
+}
+export async function applyBatchDispatch(tenantId:string,actorId:string,body:DispatchBatch,reviewSha256:string){
+ const s={tenantId,actorId,manager:true,projectId:''};
+ return db.transaction(async tx=>{
+  await lock(tx,s);await eligibleParticipant(tx,s,actorId,true);
+  const inputSha256=proofDigest({body,reviewSha256});
+  const prior=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,batchDispatchType),sql`${items.data}->>'batchId'=${body.batchId}`)).limit(2);
+  if(prior.length){
+   const r=prior[0],payload=r.data.payload;
+   if(prior.length!==1||r.createdByUserId!==actorId||r.data.inputSha256!==inputSha256||typeof payload!=='string'||createHash('sha256').update(payload).digest('hex')!==r.data.sha256)
+    throw blocked('This exact batch receipt could not be verified.');
+   const receipt=JSON.parse(payload);
+   if(receipt.batchId!==body.batchId||receipt.inputSha256!==inputSha256||!Array.isArray(receipt.appointments)||receipt.appointments.length!==body.items.length)throw blocked('This exact batch receipt could not be verified.');
+   return {receipt:{...receipt,id:r.id},replayed:true};
+  }
+  const current=await dispatchBatchReviewLocked(tx,s,body);
+  if(current.reviewSha256!==reviewSha256)throw blocked('One reviewed source changed. Review the whole batch again.');
+  const appointments=[];
+  for(const x of body.items){
+   const result=await scheduleCrewLocked(tx,{...s,projectId:x.projectId},x.appointment);
+   if(result.replayed)throw blocked('An appointment identity was already used. Recover its original selection.');
+   appointments.push({projectId:x.projectId,id:result.appointment.id,version:result.appointment.version,requestId:x.appointment.requestId,
+    milestoneId:x.appointment.milestoneId,assigneeId:x.appointment.assigneeId,startsAt:x.appointment.startsAt,endsAt:x.appointment.endsAt});
+  }
+  const receipt={batchId:body.batchId,inputSha256,reviewSha256,appointments},payload=JSON.stringify(receipt);
+  const [saved]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:batchDispatchType,title:'Reviewed internal crew batch dispatch',status:'recorded',createdByUserId:actorId,
+   data:{batchId:body.batchId,inputSha256,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+  if(!saved)throw blocked('The exact batch receipt was not confirmed.');
+  return {receipt:{...receipt,id:saved.id},replayed:false};
+ });
+}
 export async function changeCrew(s:Scope,id:string,c:Action){
   if(c.action==='cancel'&&!s.manager)throw new DispatchError(403,'A manager cancels field appointments.');
   return db.transaction(async tx=>{
