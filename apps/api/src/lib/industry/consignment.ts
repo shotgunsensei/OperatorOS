@@ -1,3 +1,4 @@
+import {parseOwnedMovement} from './consignment-owned-movement.js';
 import {parseConsignmentOwnedIntake} from './consignment-owned-intake.js';
 import {consignmentCheckoutPricing} from "@operatoros/sdk/consignment-checkout-pricing";
 import { parseConsignmentMarkdownApply, parseConsignmentMarkdownBatchApply, parseConsignmentMarkdownBatch, parseConsignmentMarkdownPlan, parseConsignmentMarkdownWithdrawal } from './consignment-markdowns.js';
@@ -339,6 +340,7 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
     throw new Error('The external payout must match the full worksheet amount exactly.');
 }
 export const consignmentContract = {
+  owned_stock_movement:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseOwnedMovement},
   owned_intake:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentOwnedIntake},
   owned_stock_item:{initial:'received',managerOnly:true,transitions:{received:[]},parse:(_raw:unknown):Data=>{throw new Error('CONSIGNMENT_OWNED_INTAKE_INVALID');}},
   markdown_plan:{initial:'scheduled',managerOnly:true,transitions:{scheduled:[]},parse:parseConsignmentMarkdownPlan},

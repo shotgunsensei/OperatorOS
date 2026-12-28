@@ -1,3 +1,4 @@
+import {recordOwnedMovement} from '../lib/industry/consignment-owned-movement.js';
 import {registerPetNativeImport} from './pet-native-import-routes.js';
 import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib/industry/consignment-owned-intake.js';
 import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-report-routes.js';
@@ -791,6 +792,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='return_medium_review')return recordReturnMediumReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='checkout_line_return')return recordConsignmentCheckoutLineReturn(tx,{tenantId,actorId:userId},data,
             async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
+          if(slug==='consignment'&&input.kind==='owned_stock_movement')return recordOwnedMovement(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='owned_intake')return recordConsignmentOwnedIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='intake_split_exception')return recordConsignmentSplitException(tx,{tenantId,actorId:userId},data,badState);
@@ -951,7 +953,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw invalid('This stock link is frozen by reviewed exception intake.');
           if(slug==='consignment'&&kind==='intake_floor_resolution')throw badState('An intake floor resolution is immutable.');
           if(slug==='consignment'&&kind==='intake_review')throw badState('Intake handoff review is immutable.');
-          if(slug==='consignment'&&['owned_stock_item','owned_intake'].includes(kind))throw badState('Original shop-owned intake cannot be rewritten.');
+          if(slug==='consignment'&&['owned_stock_item','owned_intake','owned_stock_movement'].includes(kind))throw badState('Original shop-owned intake cannot be rewritten.');
           if(slug==='consignment'&&kind==='batch_intake')throw badState('A reviewed batch intake receipt cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Reviewed batch intake facts cannot be changed on a stock record.');
