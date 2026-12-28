@@ -28,6 +28,7 @@ import ChurchCoverageShortlist from './ChurchCoverageShortlist';
 import ChurchCoverageReconciliation from './ChurchCoverageReconciliation';
 import ChurchCueBatch from './ChurchCueBatch';
 import { ChurchProducerCoordinator } from './ChurchProducer';
+import {ChurchProducerResourceManager} from './ChurchProducerResources';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
 import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
@@ -475,6 +476,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
           {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
             records={records} disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&selected.status==='planned'&&<ChurchProducerResourceManager key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} serviceId={selected.id} serviceVersion={selected.version} disabled={disabled||!!error} reload={reload}/>}
           {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}
             service={{id:selected.id,title:selected.title,status:selected.status,date:String(selected.data.date),time:String(selected.data.time)}}
             disabled={disabled||!!error} reload={reload}/>}
