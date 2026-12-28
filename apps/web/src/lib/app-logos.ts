@@ -24,6 +24,13 @@ const displayFonts = {
 } as const;
 
 const editorialMarks = new Set([
+  'brandforgeos',
+  'callcommand-ai',
+  'faultlinelab',
+  'ninja-launch-kit',
+  'snapproofos',
+  'studyforge-ai',
+  'torqueshed',
   'calculator',
   'church-ops',
   'consignment',

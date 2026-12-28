@@ -41,7 +41,7 @@ const pricingFaqJsonLd = {
  * Public pricing and stack configurator.
  */
 export default async function MarketingPricingPage({ searchParams }: { searchParams: Promise<PricingSelectionQuery & PublicQuery> }) {
-  if (isV2PublicPricing()) return <MarketingLayout testId="page-marketing-pricing"><V2PricingSection /></MarketingLayout>;
+  if (isV2PublicPricing()) { const query = await searchParams; return <MarketingLayout testId="page-marketing-pricing"><V2PricingSection product={query.product} /></MarketingLayout>; }
   const [query, catalog] = await Promise.all([searchParams, getPublicBillingCatalog()]);
   const selection = readPricingSelection(query);
   return (

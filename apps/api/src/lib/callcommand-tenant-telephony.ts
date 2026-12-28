@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { normalizeE164 } from './callcommand.js';
 import { resolveEncryptedSecretReference } from './shared-secret-vault.js';
-import { verifyTwilioSignature } from './telephony.js';
+import { verifyTwilioSignature, resolveTelephonyRestCredentials } from './telephony.js';
 
 type Row = Record<string, any>;
 
@@ -112,4 +112,23 @@ export async function verifyCallCommandTwilioSignature(input: {
   return credential
     ? twilio.validateRequest(credential.authToken, input.signature, input.url, input.params)
     : false;
+}
+
+/** Resolve the credential for this exact stored parent call, never a caller-supplied account or fallback managed credential. */
+export async function resolveCallCommandParentRestCredentials(input:{tenantId:string;callId:string;channelId:string;parentSid:string}) {
+  const result=await db.execute(sql`SELECT c.acquisition_mode,c.telephony_account_id,a.provider_account_sid,a.secret_reference_id
+    FROM callcommand_calls cc JOIN callcommand_channels c ON c.tenant_id=cc.tenant_id AND c.id=cc.channel_id
+    LEFT JOIN callcommand_telephony_accounts a ON a.tenant_id=c.tenant_id AND a.id=c.telephony_account_id AND a.provider='twilio' AND a.archived_at IS NULL
+    WHERE cc.tenant_id=${input.tenantId} AND cc.id=${input.callId} AND cc.channel_id=${input.channelId}
+      AND cc.provider='twilio' AND cc.provider_call_sid=${input.parentSid} AND c.deleted_at IS NULL LIMIT 1`);
+  const row=result.rows[0] as Row|undefined;
+  if (!row) return null;
+  if (row.telephony_account_id || ['platform_provisioned','byon'].includes(String(row.acquisition_mode))) {
+    const accountSid=String(row.provider_account_sid??''),secretId=String(row.secret_reference_id??'');
+    if (!ACCOUNT_SID.test(accountSid)||!UUID.test(secretId)) return null;
+    const stored=await resolveEncryptedSecretReference({tenantId:input.tenantId,id:secretId});
+    const credential=stored?parseCredential(stored,accountSid):null;
+    return credential?{accountSid,authToken:credential.authToken,apiKeySid:undefined}:null;
+  }
+  return resolveTelephonyRestCredentials();
 }

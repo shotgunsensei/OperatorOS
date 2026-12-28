@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test';
 
 const lanes = [
-  ['trades', 'tradeflowkit'],
-  ['msps', 'techdeck'],
-  ['healthcare-legal', 'pulsedesk'],
+  ['trades', 'tradeflowkit', 'TradeFlowKit'],
+  ['msps', 'techdeck', 'TechDeck'],
+  ['healthcare-legal', 'pulsedesk', 'PulseDesk'],
 ] as const;
 const legacyOffer = /\$149|\$99|\$15\b|\$29\b|5 team seats|five seats|monthly application stack|one eligible companion|choose the eligible companion|choose your companion|extra seats|extra eligible companions/i;
 const notice = 'New-plan checkout is not open to the public.';
@@ -11,7 +11,7 @@ const notice = 'New-plan checkout is not open to the public.';
 for (const width of [1440, 390]) test(`v2 flagship offer and destination agree at ${width}px`, async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-  for (const [slug, key] of lanes) {
+  for (const [slug, key, product] of lanes) {
     await page.goto(`/for/${slug}?utm_source=sales-kit&utm_campaign=pricing-parity`);
     const lane = page.getByTestId(`audience-page-${slug}`);
     await expect(lane).toBeVisible();
@@ -26,6 +26,8 @@ for (const width of [1440, 390]) test(`v2 flagship offer and destination agree a
     expect(jsonLd).not.toMatch(legacyOffer);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
+    const inquiry = `mailto:john@shotgunninjas.com?subject=${encodeURIComponent(`OperatorOS ${product} inquiry`)}`;
+    await expect(lane.getByTestId('lane-inquiry-cta')).toHaveAttribute('href', inquiry);
     const cta = lane.getByTestId('lane-pricing-cta');
     await expect(cta).toHaveText(/Review OperatorOS plans/);
     const target = new URL((await cta.getAttribute('href'))!, page.url());
@@ -41,6 +43,8 @@ for (const width of [1440, 390]) test(`v2 flagship offer and destination agree a
     await expect(page.locator('main')).toContainText('Independently sold tools are not included');
     await expect(page.locator('main')).not.toContainText(legacyOffer);
     await expect(page.getByTestId('stack-checkout-cta')).toHaveCount(0);
+    await expect(page.getByTestId('public-inquiry-cta')).toHaveAttribute('href', inquiry);
+    await expect(page.getByTestId('public-inquiry-cta')).toHaveText('Email about ' + product);
     const footerSignIn = page.getByTestId('marketing-footer').getByRole('link', { name: 'Sign in', exact: true });
     const signIn = new URL((await footerSignIn.getAttribute('href'))!, page.url());
     expect(new URL(signIn.searchParams.get('next')!, page.url()).searchParams.get('product')).toBe(key);
