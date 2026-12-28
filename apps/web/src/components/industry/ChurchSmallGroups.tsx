@@ -87,9 +87,9 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run,
             <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'removed'}))}>Remove from group</button></p>)}
         <h5>Saved group meetings</h5>
         <ul aria-label="Saved group meetings">{records.filter(row=>row.kind==='church_group_meeting'&&row.tenantId===group.tenantId&&
-          row.data.groupId===group.id&&(row.status==='planned'||row.status==='closed')).sort((a,b)=>
+          row.data.groupId===group.id&&(row.status==='planned'||row.status==='closed'||row.status==='cancelled')).sort((a,b)=>
             (String(a.data.date)+'T'+String(a.data.time)).localeCompare(String(b.data.date)+'T'+String(b.data.time))||a.id.localeCompare(b.id)).map(row=>
-          <li key={row.id}>{row.title} · {String(row.data.date)} at {String(row.data.time)} · {row.status==='closed'?'Closed':'Planned'}</li>)}</ul>
+          <li key={row.id}>{row.title} · {String(row.data.date)} at {String(row.data.time)} · {row.status==='cancelled'?'Cancelled':row.status==='closed'?'Closed':'Planned'}</li>)}</ul>
         {scheduled?.groupId===group.id&&<p role="status">Meeting scheduled: {scheduled.title}</p>}
         <form aria-label="Schedule group meeting" onSubmit={e=>schedule(e,group)}>
           <label>Meeting title <input name="title" required maxLength={160}/></label>
@@ -283,13 +283,13 @@ export default function ChurchSmallGroupLeader() {
         <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
       <GroupRosterRelease key={'release:'+tenant+':'+selected.id} tenant={tenant} group={selected} disabled={working||releasing||!!pending} onReleased={resumeAfterRelease} onReleaseBusy={setReleasing}/>
       {meetings.map(meeting=><button key={meeting.id} type="button" disabled={working||releasing||!!pending}
-        onClick={()=>void run(()=>openMeeting(selected.id,meeting.id))}>{meeting.title} · {meeting.date} at {meeting.time}</button>)}
+        onClick={()=>void run(()=>openMeeting(selected.id,meeting.id))}>{meeting.title} · {meeting.date} at {meeting.time}{meeting.status==='cancelled'?' · Cancelled':''}</button>)}
     </section>}
     {view&&keys&&<section aria-label="Meeting attendance">
-      <h2>{view.meeting.title} attendance</h2><p>{view.meeting.status==='closed'?'Meeting closed':'Meeting open'}</p>
+      <h2>{view.meeting.title} attendance</h2><p>{view.meeting.status==='cancelled'?'Meeting cancelled - no attendance can be recorded':view.meeting.status==='closed'?'Meeting closed':'Meeting open'}</p>
       <ChurchGroupScheduleChangeLeader key={tenant+':'+selected!.id+':'+view.meeting.id+':'+view.meeting.version} tenant={tenant} groupId={selected!.id} meeting={view.meeting} disabled={working||releasing||!!pending} onRefresh={()=>void run(async()=>{await openGroup(selected!);await openMeeting(selected!.id,view.meeting.id);})}/>
       {view.meeting.status==='planned'&&<ChurchGroupAvailabilityLeader key={tenant+':'+selected!.id+':'+view.meeting.id+':'+view.meeting.version} tenant={tenant} groupId={selected!.id} meeting={view.meeting} disabled={working||releasing||!!pending}/>}
-      <ChurchGroupMeetingLeader tenantId={tenant} groupId={keys.groupId} meetingId={keys.meetingId} members={view.members}/>
+      {view.meeting.status!=='cancelled'&&<ChurchGroupMeetingLeader tenantId={tenant} groupId={keys.groupId} meetingId={keys.meetingId} members={view.members}/>}
       {view.meeting.status==='planned'&&<details>
         <summary>Finish meeting roll call</summary>
         <p>Finish the actual attendance sheet in one operation. Choose each unmarked adult's observed outcome, or explicitly leave it unmarked. Existing entries are retained; correct them individually below first.</p>

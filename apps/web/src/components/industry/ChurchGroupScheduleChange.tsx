@@ -3,11 +3,13 @@ import {useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 const base='/api/modules/church-ops/industry-operations/small-group-schedule-changes';
 type Basis={groupId:string;groupVersion:number;meetingId:string;meetingVersion:number};
-type Change=Basis&{id:string;version:number;status:string;oldDate:string;oldTime:string;date:string;time:string;requestId:string};
+type CancelReason='leader-unavailable'|'venue-unavailable'|'schedule-withdrawn';
+const cancellationText:Record<CancelReason,string>={'leader-unavailable':'Leader unavailable','venue-unavailable':'Venue unavailable','schedule-withdrawn':'Schedule withdrawn'};
+type Change=Basis&{id:string;version:number;status:string;oldDate:string;oldTime:string;date:string;time:string;requestId:string;cancelReason?:CancelReason};
 type Review=Change&{group:string;meeting:string;canApprove:boolean};
 type Decision={changeId:string;changeVersion:number;requestId:string;action:'approve'|'reject'|'withdraw';confirmed:true};
 type Receipt={id:string;changeId:string;fromVersion:number;resultVersion:number;meetingId:string;originalMeetingVersion:number;resultMeetingVersion:number|null;
- oldDate:string;oldTime:string;date:string;time:string;action:string;requestId:string;recordedAt:string};
+ oldDate:string;oldTime:string;date:string;time:string;action:string;requestId:string;recordedAt:string;cancelReason?:CancelReason;resultMeetingStatus?:string|null};
 type Snapshot={basis:Basis;date:string;time:string;canRequest:boolean;requests:Change[]};
 async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
  if(!tenant||getActiveTenantId()!==tenant)throw Error('Select your organization again.');
@@ -21,12 +23,12 @@ async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
 function exactReceipt(row:Change,command:Decision,r:Receipt){
  return !!r?.id&&r.changeId===row.id&&r.fromVersion===row.version&&r.resultVersion===row.version+1&&r.meetingId===row.meetingId&&
   r.originalMeetingVersion===row.meetingVersion&&r.resultMeetingVersion===(command.action==='approve'?row.meetingVersion+1:null)&&
-  r.oldDate===row.oldDate&&r.oldTime===row.oldTime&&r.date===row.date&&r.time===row.time&&r.action===command.action&&r.requestId===command.requestId&&Number.isFinite(Date.parse(r.recordedAt));
+  r.oldDate===row.oldDate&&r.oldTime===row.oldTime&&r.date===row.date&&r.time===row.time&&r.action===command.action&&r.requestId===command.requestId&&r.cancelReason===row.cancelReason&&(!row.cancelReason||r.resultMeetingStatus===(command.action==='approve'?'cancelled':null))&&Number.isFinite(Date.parse(r.recordedAt));
 }
 const when=(date:string,time:string)=>date+' at '+time+' (recorded local time)';
 export function ChurchGroupScheduleChangeLeader({tenant,groupId,meeting,disabled,onRefresh}:{tenant:string;groupId:string;meeting:{id:string;version:number;date:string;time:string};disabled:boolean;onRefresh:()=>void}){
  const [data,setData]=useState<Snapshot|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
- const [pending,setPending]=useState<(Basis&{requestId:string;date:string;time:string;confirmed:true})|null>(null);
+ const [pending,setPending]=useState<(Basis&{requestId:string;date:string;time:string;cancelReason?:CancelReason;confirmed:true})|null>(null);
  const gate=useRef(false);
  async function run(work:()=>Promise<void>){
   if(gate.current||disabled)return;gate.current=true;setBusy(true);setError('');
@@ -41,14 +43,21 @@ export function ChurchGroupScheduleChangeLeader({tenant,groupId,meeting,disabled
  async function submit(command:NonNullable<typeof pending>){
   const {change}=await api<{change:Change}>(tenant,'/leader/request',command);
   if(!change.id||change.requestId!==command.requestId||change.groupId!==command.groupId||change.meetingId!==command.meetingId||
-    change.groupVersion!==command.groupVersion||change.meetingVersion!==command.meetingVersion||change.date!==command.date||change.time!==command.time)
+    change.groupVersion!==command.groupVersion||change.meetingVersion!==command.meetingVersion||change.date!==command.date||change.time!==command.time||change.cancelReason!==command.cancelReason)
     throw Error('Exact proposal not verified. Repeat only the same proposal.');
-  setPending(null);setMessage('Schedule proposal recorded. The meeting has not been changed by this request.');await load();
+  setPending(null);setMessage(command.cancelReason?'Cancellation proposal recorded. The meeting remains planned pending independent review.':'Schedule proposal recorded. The meeting has not been changed by this request.');await load();
  }
  function propose(e:FormEvent<HTMLFormElement>){
   e.preventDefault();if(!data?.canRequest||data.basis.meetingVersion!==meeting.version||disabled||pending)return;
   const values=new FormData(e.currentTarget);if(values.get('checked')!=='on')return;
   const command={...data.basis,requestId:crypto.randomUUID(),date:String(values.get('date')),time:String(values.get('time')),confirmed:true as const};
+  setPending(command);void run(()=>submit(command));
+ }
+ function proposeCancellation(e:FormEvent<HTMLFormElement>){
+  e.preventDefault();if(!data?.canRequest||data.basis.meetingVersion!==meeting.version||disabled||pending)return;
+  const values=new FormData(e.currentTarget),reason=String(values.get('reason')) as CancelReason;
+  if(values.get('checked')!=='on'||!Object.hasOwn(cancellationText,reason))return;
+  const command={...data.basis,requestId:crypto.randomUUID(),date:data.date,time:data.time,cancelReason:reason,confirmed:true as const};
   setPending(command);void run(()=>submit(command));
  }
  const current=data?.basis.meetingVersion===meeting.version;
@@ -66,9 +75,15 @@ export function ChurchGroupScheduleChangeLeader({tenant,groupId,meeting,disabled
     <label><input name="checked" type="checkbox" required/> I reviewed this exact meeting and request coordinator review.</label>
     <button type="submit" disabled={disabled||busy}>Submit schedule proposal</button>
   </form>}
+  {data?.canRequest&&current&&!unresolved&&!pending&&<details><summary>Propose cancellation of this exact meeting instead</summary>
+    <form onSubmit={proposeCancellation}><p>Only a future planned meeting without attendance may be cancelled. Independent coordinator review is required. Prior date-specific member responses become unavailable, not deleted; no notice is sent.</p>
+      <label>Cancellation reason <select name="reason" required><option value="">Select reason</option>{Object.entries(cancellationText).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+      <label><input name="checked" type="checkbox" required/> I reviewed the exact planned meeting and request cancellation.</label>
+      <button type="submit" disabled={disabled||busy}>Submit cancellation proposal</button>
+    </form></details>}
   {data&&!data.canRequest&&<p>This planned future meeting cannot be changed here if it is too near, closed or has attendance.</p>}
   {pending&&<button type="button" disabled={busy||disabled} onClick={()=>void run(()=>submit(pending))}>Retry same schedule proposal</button>}
-  {data?.requests.map(row=><article key={row.id}><p>{when(row.oldDate,row.oldTime)} to {when(row.date,row.time)}: {row.status}</p>
+  {data?.requests.map(row=><article key={row.id}><p>{row.cancelReason?'Cancel '+when(row.oldDate,row.oldTime)+' - '+cancellationText[row.cancelReason]:when(row.oldDate,row.oldTime)+' to '+when(row.date,row.time)}: {row.status}</p>
     {row.status==='pending'&&<button type="button" disabled={disabled||busy||!!pending} onClick={()=>void run(async()=>{
       const command:Decision={changeId:row.id,changeVersion:row.version,requestId:crypto.randomUUID(),action:'withdraw',confirmed:true};
       const {receipt}=await api<{receipt:Receipt}>(tenant,'/leader/decision',command);
@@ -101,23 +116,23 @@ export function ChurchGroupScheduleChangeManager({disabled,onChanged}:{disabled:
   <h5>Meeting schedule proposals</h5>
   <button type="button" disabled={busy||disabled||!!decision} onClick={()=>void run(load)}>Load group schedule proposals</button>
   {rows?.length===0&&<p>No pending schedule proposals.</p>}
-  {rows?.map(row=><article key={row.id}><h6>{row.group}: {row.meeting}</h6><p>{when(row.oldDate,row.oldTime)} to {when(row.date,row.time)}</p>
+  {rows?.map(row=><article key={row.id}><h6>{row.group}: {row.meeting}</h6><p>{row.cancelReason?'Cancel '+when(row.oldDate,row.oldTime)+' - '+cancellationText[row.cancelReason]:when(row.oldDate,row.oldTime)+' to '+when(row.date,row.time)}</p>
     <button type="button" disabled={busy||disabled||!!decision} onClick={()=>{setReview(row);setConfirmed(false);setReceipt(null);}}>Review schedule proposal</button>
   </article>)}
   {review&&<section aria-label="Review meeting schedule decision">
-    <p>{review.group}: {review.meeting}. {when(review.oldDate,review.oldTime)} to {when(review.date,review.time)}.</p>
-    <p>Approval changes only the exact planned meeting, invalidates prior date-specific responses, and sends no notice. Existing attendance prevents approval.</p>
-    {!decision&&<><label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact date change.</label>
+    <p>{review.group}: {review.meeting}. {review.cancelReason?'Cancel '+when(review.oldDate,review.oldTime)+' - '+cancellationText[review.cancelReason]:when(review.oldDate,review.oldTime)+' to '+when(review.date,review.time)}.</p>
+    <p>{review.cancelReason?'Approval marks this exact future planned meeting cancelled, retains the historical record, invalidates date-specific member responses, and sends no notice. Existing attendance prevents approval.':'Approval changes only the exact planned meeting, invalidates prior date-specific responses, and sends no notice. Existing attendance prevents approval.'}</p>
+    {!decision&&<><label><input type="checkbox" checked={confirmed} disabled={busy||disabled} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact {review.cancelReason?'cancellation':'date change'}.</label>
       {(['approve','reject'] as const).map(action=><button key={action} type="button" disabled={busy||disabled||!confirmed||(action==='approve'&&!review.canApprove)} onClick={()=>void run(async tenant=>{
        const command:Decision={changeId:review.id,changeVersion:review.version,requestId:crypto.randomUUID(),action,confirmed:true};
        setDecision(command);try{await api(tenant,'/manager/decision',command);}catch{/* verify stored receipt */}
        await recover(tenant,review,command);
-      })}>{action==='approve'?'Approve exact date change':'Reject schedule proposal'}</button>)}
+      })}>{action==='approve'?(review.cancelReason?'Approve exact cancellation':'Approve exact date change'):'Reject schedule proposal'}</button>)}
       <button type="button" disabled={busy||disabled} onClick={()=>setReview(null)}>Cancel review</button></>}
     {decision&&<><button type="button" disabled={busy||disabled} onClick={()=>void run(tenant=>recover(tenant,review,decision))}>Check original schedule decision</button>
       <button type="button" disabled={busy||disabled} onClick={()=>{setDecision(null);setReview(null);setRows(null);}}>Close uncertain review and reload</button></>}
   </section>}
-  {receipt&&<p role="status">Exact schedule decision {receipt.action==='approve'?'approved':'rejected'}. Receipt {receipt.id}. No notice sent.</p>}
+  {receipt&&<p role="status">Exact schedule decision {receipt.action==='approve'?(receipt.cancelReason?'approved - meeting cancelled':'approved'):'rejected'}. Receipt {receipt.id}. No notice sent.</p>}
   {error&&<p role="alert">{error}</p>}
  </section>;
 }
