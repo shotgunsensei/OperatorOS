@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash,randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
@@ -601,6 +601,42 @@ async function addTimeEntry(request: FastifyRequest, reply: FastifyReply) {
     if (handleError(reply, error)) return;
     throw error;
   }
+}
+
+/** A delivered CallCommand handoff is provenance, not a verified caller identity. Never create another ticket. */
+async function exactCallIntakeSource(executor:Pick<typeof db,'execute'>,tenantId:string,ticketId:string){
+ const result=await executor.execute(sql`SELECT l.id AS link_id,r.id AS run_id,e.id AS event_id FROM shared_resource_links l
+ JOIN shared_workflow_runs r ON r.tenant_id=l.tenant_id AND r.id=l.workflow_run_id AND r.source_reference_id=l.source_reference_id AND r.destination_reference_id=l.destination_reference_id
+ JOIN shared_domain_events e ON e.tenant_id=l.tenant_id AND e.id=l.event_id AND e.workflow_run_id=r.id AND e.source_module_id=r.source_module_id
+ JOIN shared_resource_references src ON src.tenant_id=l.tenant_id AND src.id=l.source_reference_id AND src.module_id=r.source_module_id
+ JOIN shared_resource_references dest ON dest.tenant_id=l.tenant_id AND dest.id=l.destination_reference_id AND dest.module_id=r.destination_module_id
+ JOIN modules sm ON sm.id=r.source_module_id AND sm.slug='callcommand-ai' JOIN modules dm ON dm.id=r.destination_module_id AND dm.slug='pulsedesk'
+ JOIN callcommand_calls c ON c.tenant_id=l.tenant_id AND c.id=src.resource_id AND e.aggregate_id=c.id
+ WHERE l.tenant_id=${tenantId} AND dest.resource_id=${ticketId} AND dest.resource_type='pulsedesk_request' AND dest.status='active' AND dest.archived_at IS NULL
+ AND src.resource_type='callcommand_call' AND src.status='active' AND src.archived_at IS NULL AND l.relationship='call_generated_ticket'
+ AND l.metadata_json->>'operationsOnlyApproved'='true' AND r.workflow_key='callcommand.analysis_to_pulsedesk' AND r.status='completed'
+ AND e.event_type='callcommand.call.analyzed.v1' AND e.status='delivered' AND e.payload_json->>'operationsOnlyApproved'='true'
+ AND c.provider='twilio' AND NULLIF(btrim(c.provider_call_sid),'') IS NOT NULL AND c.status='completed' AND c.analyzed_at IS NOT NULL LIMIT 2`);
+ return result.rows.length===1?{linkId:String(result.rows[0].link_id),runId:String(result.rows[0].run_id),eventId:String(result.rows[0].event_id)}:null;
+}
+const intakeDigest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+async function readCallIntakeReview(request:FastifyRequest,reply:FastifyReply){
+ reply.header('Cache-Control','private, no-store');const {id}=request.params as {id:string},tenantId=tenant(request),actorId=user(request);
+ const result=await db.transaction(async tx=>{const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,tenantId),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1);if(!ticket)return null;const source=await exactCallIntakeSource(tx,tenantId,id);if(!source)return null;
+ const rows=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,tenantId),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.eventType,'status_changed'),sql`${pulsedeskRequestEvents.metadata}->>'action'='callcommand_intake_reviewed'`,eq(pulsedeskRequestEvents.visibility,'internal'))).limit(2);if(rows.length>1)return null;const r=rows[0];const review=r&&r.metadata?.sourceLinkId===source.linkId&&r.metadata?.sourceEventId===source.eventId&&typeof r.metadata?.digest==='string'?{id:r.id,reviewedByMe:r.actorUserId===actorId,digest:r.metadata.digest,reviewedVersion:r.metadata.reviewedVersion}:null;
+ if(r&&!review)return null;return {ticketId:id,version:ticket.version,status:ticket.status,sourceLinkId:source.linkId,canReview:ticket.status==='new'&&!r,review,current:{summary:ticket.summary,description:ticket.description,category:ticket.category,priority:ticket.priority}};},{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(404).send({error:'An exact reviewed CallCommand handoff is not available for this ticket.'});
+}
+async function reviewCallIntake(request:FastifyRequest,reply:FastifyReply){
+ reply.header('Cache-Control','private, no-store');try{const body=pulseDeskObject(request.body);if(Object.keys(body).length!==7||!['expectedVersion','sourceLinkId','summary','description','category','priority','reviewed'].every(k=>Object.hasOwn(body,k))||body.reviewed!==true)throw new PulseDeskServiceDeskError('Review operational intake, source and priority.','PULSEDESK_INTAKE_REVIEW_REQUIRED');
+ const expectedVersion=versionValue(body.expectedVersion),sourceLinkId=pulseDeskId(body.sourceLinkId,'sourceLinkId',false);const summary=pulseDeskText(body.summary,'summary',160,{required:true,min:5,singleLine:true})!,description=pulseDeskText(body.description,'description',10000,{required:true,min:5})!,category=pulseDeskEnum(body.category,'category',PULSEDESK_TICKET_CATEGORIES),priority=pulseDeskEnum(body.priority,'priority',PULSEDESK_TICKET_PRIORITIES);
+ const {id}=request.params as {id:string},tenantId=tenant(request),actorId=user(request),digest=intakeDigest({tenantId,actorId,id,expectedVersion,sourceLinkId,summary,description,category,priority});
+ const result=await db.transaction(async tx=>{const [ticket]=await tx.select().from(pulsedeskRequests).where(and(eq(pulsedeskRequests.tenantId,tenantId),eq(pulsedeskRequests.id,id),isNull(pulsedeskRequests.archivedAt))).limit(1).for('update');if(!ticket)return null;const source=await exactCallIntakeSource(tx,tenantId,id);if(!source||source.linkId!==sourceLinkId)return null;
+ const rows=await tx.select().from(pulsedeskRequestEvents).where(and(eq(pulsedeskRequestEvents.tenantId,tenantId),eq(pulsedeskRequestEvents.requestId,id),eq(pulsedeskRequestEvents.eventType,'status_changed'),sql`${pulsedeskRequestEvents.metadata}->>'action'='callcommand_intake_reviewed'`)).limit(2);if(rows.length){const old=rows[0];return rows.length===1&&old.actorUserId===actorId&&old.metadata?.digest===digest&&old.metadata?.sourceLinkId===source.linkId&&old.metadata?.sourceEventId===source.eventId?{ticketId:id,sourceLinkId,digest,reviewId:old.id,reviewedVersion:expectedVersion+1,replay:true}:null;}
+ if(ticket.version!==expectedVersion||ticket.status!=='new')return null;assertPulseDeskTicketTransition(ticket.status,'triage');
+ const [updated]=await tx.update(pulsedeskRequests).set({summary,description,category,priority,status:'triage',updatedByUserId:actorId,updatedAt:new Date(),version:ticket.version+1}).where(and(eq(pulsedeskRequests.tenantId,tenantId),eq(pulsedeskRequests.id,id),eq(pulsedeskRequests.version,expectedVersion),isNull(pulsedeskRequests.archivedAt))).returning();if(!updated)return null;
+ const [review]=await tx.insert(pulsedeskRequestEvents).values({tenantId,requestId:id,actorUserId:actorId,eventType:'status_changed',visibility:'internal',fromStatus:'new',toStatus:'triage',metadata:{action:'callcommand_intake_reviewed',sourceLinkId:source.linkId,sourceEventId:source.eventId,digest,reviewedVersion:updated.version,operationsOnly:true}}).returning();await audit(tx,{tenantId,userId:actorId,action:'callcommand_intake_reviewed',entityType:'ticket',entityId:id,metadata:{reviewId:review.id}});return {ticketId:id,sourceLinkId,digest,reviewId:review.id,reviewedVersion:updated.version,replay:false};});
+ return result?reply.code(result.replay?200:201).send(result):reply.code(409).send({error:'Exact routed intake or ticket version changed. No new review was recorded.'});
+ }catch(error){if(handleError(reply,error))return;throw error;}
 }
 
 async function assignTicket(request: FastifyRequest, reply: FastifyReply) {
@@ -1383,6 +1419,8 @@ export async function registerPulseDeskServiceDeskRoutes(app: FastifyInstance) {
   app.post('/v1/modules/pulsedesk/tickets/:id/internal-notes', { preHandler: internalGuards }, (request, reply) => addMessage(request, reply, 'internal'));
   app.post('/v1/modules/pulsedesk/tickets/:id/notes', { preHandler: writeGuards }, addMessage);
   app.post('/v1/modules/pulsedesk/tickets/:id/time-entries', { preHandler: internalGuards }, addTimeEntry);
+  app.get('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, readCallIntakeReview);
+  app.post('/v1/modules/pulsedesk/tickets/:id/call-intake-review', { preHandler: internalGuards }, reviewCallIntake);
   app.post('/v1/modules/pulsedesk/tickets/:id/assignments', { preHandler: managerGuards }, assignTicket);
   app.post('/v1/modules/pulsedesk/tickets/:id/transitions', { preHandler: internalGuards }, transitionTicket);
   app.post('/v1/modules/pulsedesk/tickets/:id/actions/:action', { preHandler: internalGuards }, transitionTicket);
