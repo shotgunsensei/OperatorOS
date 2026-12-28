@@ -65407,7 +65407,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 23,
+      "line": 36,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -65415,15 +65415,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 38,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 45,
+      "line": 68,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -65431,7 +65423,15 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 57,
+      "line": 76,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
+      "line": 82,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -65439,7 +65439,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckDiscountRequest.tsx",
-      "line": 58,
+      "line": 83,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98959,7 +98959,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3445,
+      "line": 3446,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98967,7 +98967,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3492,
+      "line": 3493,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -98975,7 +98975,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3578,
+      "line": 3579,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
