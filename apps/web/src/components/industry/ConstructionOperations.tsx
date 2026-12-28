@@ -71,25 +71,26 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
   const [exceptionFocus,setExceptionFocus]=useState<{tenantId:string;jobId:string;id:string;version:number;due:string;
-    kind:'permit'|'warranty'|'crew'}>();
+    kind:'permit'|'warranty'|'crew'|'inspection'|'project';permitId?:string|null}>();
   useEffect(()=>{
     if(!exceptionFocus||loading)return;
     setExceptionFocus(undefined);
     const {kind}=exceptionFocus;
     const nativeKind=kind==='crew'?'crew_milestone':kind;
     const openStages=kind==='permit'?['pending','submitted','denied']:
-      kind==='warranty'?['reported','scheduled']:['scheduled','in_progress','blocked'];
+      kind==='warranty'?['reported','scheduled']:kind==='inspection'?['scheduled']:kind==='project'?['on_hold']:['scheduled','in_progress','blocked'];
     const current=records.filter(record=>record.id===exceptionFocus.id&&record.tenantId===tenantId&&record.kind===nativeKind&&
-      record.data.projectId===exceptionFocus.jobId&&record.version===exceptionFocus.version&&
-      record.data[kind==='permit'?'nextDate':'due']===exceptionFocus.due&&openStages.includes(record.status));
+      (kind==='project'?record.id===exceptionFocus.jobId:kind==='inspection'?record.data.permitId===exceptionFocus.permitId:record.data.projectId===exceptionFocus.jobId)&&record.version===exceptionFocus.version&&
+      record.data[kind==='permit'?'nextDate':kind==='inspection'?'date':kind==='project'?'targetDate':'due']===exceptionFocus.due&&openStages.includes(record.status));
     const hasExactJob=records.some(record=>record.id===exceptionFocus.jobId&&record.tenantId===tenantId&&record.kind==='project');
-    if(exceptionFocus.tenantId!==tenantId||!canManage||error||current.length!==1||!hasExactJob){
+    const linkedInspection=kind!=='inspection'||(records.some(record=>record.kind==='permit'&&record.id===exceptionFocus.permitId&&record.data.projectId===exceptionFocus.jobId)&&!records.some(record=>record.kind==='inspection_attempt'&&record.data.inspectionId===exceptionFocus.id&&String(record.data.occurred)>=exceptionFocus.due));
+    if(!linkedInspection||exceptionFocus.tenantId!==tenantId||!canManage||error||current.length!==1||!hasExactJob){
       setLocalError(kind==='permit'?'The permit follow-up changed or is no longer accessible. Refresh the exception desk.':
         'This follow-up changed or is no longer accessible. Refresh the exception desk.');
       return;
     }
-    setProjectId(exceptionFocus.jobId);setSelectedPermit(kind==='permit'?exceptionFocus.id:'');setPacketPermit('');
-    setTab(kind==='permit'?'field':kind);
+    setProjectId(exceptionFocus.jobId);setSelectedPermit(kind==='permit'?exceptionFocus.id:kind==='inspection'?exceptionFocus.permitId??'':'');setPacketPermit('');
+    setTab(kind==='crew'||kind==='warranty'?kind:'field');
     setShowExceptions(false);setJump({id:exceptionFocus.id});
   },[exceptionFocus,loading,records,tenantId,canManage,error]);
   const [evidenceJump,setEvidenceJump]=useState<{tenantId:string;projectId:string;inspectionId:string}>();
@@ -211,11 +212,11 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading project records…</p>}
-    {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage}
+    {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage} canWrite={canWrite}
       open={row=>{
         if(row.kind!=='correction'){
           if(disabled||!canManage||row.version===undefined||!row.due)return;
-          setLocalError('');setExceptionFocus({tenantId,jobId:row.jobId,id:row.id,version:row.version,due:row.due,kind:row.kind});reload();return;
+          setLocalError('');setExceptionFocus({tenantId,jobId:row.jobId,id:row.id,version:row.version,due:row.due,kind:row.kind,permitId:row.permitId});reload();return;
         }
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
@@ -246,7 +247,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {selected && <>
       <div style={grid}>
         <section style={panel} aria-label="Project overview">
-          <div className={bench.jobBanner}><span className={bench.eyebrow}>FIELD CONTROL / ACTIVE REGISTER</span><h3>{selected.title}</h3>
+          <div className={bench.jobBanner}><span className={bench.eyebrow}>FIELD CONTROL / ACTIVE REGISTER</span><h3 id={'construction-record-'+selected.id} tabIndex={-1}>{selected.title}</h3>
             <span>{String(selected.data.site)} · {history?.evidence.length ?? 0} evidence entries</span>
           </div>
           <p>{String(selected.data.site)} · Lead: {String(selected.data.owner)}</p>
