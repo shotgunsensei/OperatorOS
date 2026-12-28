@@ -229,6 +229,7 @@ const receiptType='industry_v1:private_homeowner_schedule_change_receipt';
 const itemIndex=z.number().int().min(0).max(11),kind=z.enum(['date_review','selection_review']);
 const disposition=z.enum(['refer_for_review','not_proceeding']);
 const ownerCommand=z.object({grantId:uuid,requestId:uuid,itemIndex,itemDigest:digest,kind,requestedValue:label,confirmed:z.literal(true)}).strict();
+const ownerBatch=z.object({grantId:uuid,confirmed:z.literal(true),items:z.array(ownerCommand.omit({grantId:true,confirmed:true})).min(2).max(12)}).strict();
 const managerCommand=z.object({recipientId:uuid,grantId:uuid,requestId:uuid,requestDigest:digest,disposition,confirmed:z.literal(true)}).strict();
 const requestSchema=ownerCommand.omit({confirmed:true}).extend({projectId:uuid,recipientId:uuid,membershipId:uuid,accessId:uuid,
   draftId:uuid,draftSha256:digest,submittedAt:instant}).strict();
@@ -495,26 +496,38 @@ export function registerConstructionHomeownerPortal(app:FastifyInstance,manager:
    await lock(tx,s);await exactManager(tx,s);const {row,d,f}=await requireCurrentGrant(tx,s,input.grantId,input.recipientId);return currentViewed(tx,s,row,d,f);
   });}catch(e){return failure(r,reply,e);}
  });
- app.post(ownerPath+'/change-requests',{onRequest:noStore,preHandler:[authenticate],bodyLimit:2048},async(r,reply)=>{
+ app.post(ownerPath+'/change-requests',{onRequest:noStore,preHandler:[authenticate],bodyLimit:8192},async(r,reply)=>{
   try{
-   empty.parse(r.query);const input=ownerCommand.parse(r.body),a=await viewerScope(r);
+   empty.parse(r.query);const input=z.union([ownerCommand,ownerBatch]).parse(r.body),a=await viewerScope(r);
    return await db.transaction(async tx=>{
     await lock(tx,{...a,projectId:''});const {scope,row,d,f}=await findViewerGrant(tx,a,input.grantId);
-    const option=itemOptions(row.id,f)[input.itemIndex];
-    if(!option||option.itemDigest!==input.itemDigest||!requestValueAllowed(input,f))throw releaseChanged();
-    const all=await requestRows(tx,scope,row,d,f),prior=all.find(v=>v.d.requestId===input.requestId);
-    if(prior){
-     if(prior.d.itemIndex!==input.itemIndex||prior.d.itemDigest!==input.itemDigest||prior.d.kind!==input.kind||prior.d.requestedValue!==input.requestedValue)throw releaseChanged();
-     return {requestId:prior.row.id,state:'recorded'};
+    const commands='items'in input?input.items.map(i=>({...i,grantId:input.grantId,confirmed:true as const})):[input];
+    if(new Set(commands.map(c=>c.requestId)).size!==commands.length||new Set(commands.map(c=>c.itemIndex+':'+c.kind)).size!==commands.length)throw releaseChanged();
+    const all=await requestRows(tx,scope,row,d,f),options=itemOptions(row.id,f);
+    const pending=[];const originals=[];
+    for(const c of commands){
+     if(options[c.itemIndex]?.itemDigest!==c.itemDigest||!requestValueAllowed(c,f))throw releaseChanged();
+     const prior=all.find(v=>v.d.requestId===c.requestId);
+     if(prior){
+      if(prior.d.itemIndex!==c.itemIndex||prior.d.itemDigest!==c.itemDigest||prior.d.kind!==c.kind||prior.d.requestedValue!==c.requestedValue)throw releaseChanged();
+      originals.push({requestId:prior.row.id,state:'recorded' as const});continue;
+     }
+     if(all.some(v=>v.d.itemIndex===c.itemIndex&&v.d.kind===c.kind))throw releaseChanged();
+     pending.push(c);
     }
-    if(all.length>=24||all.some(v=>v.d.itemIndex===input.itemIndex&&v.d.kind===input.kind))throw releaseChanged();
+    if((originals.length&&pending.length)||all.length+pending.length>24)throw releaseChanged();
     const at=await clock(tx);if(at>=Date.parse(d.expiresAt))throw unavailable();
-    const {confirmed:_,...command}=input;
-    const [made]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:requestType,status:'pending',
+    const saved=[];
+    for(const c of pending){
+     const {confirmed:_,...command}=c;
+     const [made]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:requestType,status:'pending',
       title:'Private homeowner schedule change request',createdByUserId:a.actorId,
       data:{...command,projectId:scope.projectId,recipientId:a.actorId,membershipId:d.membershipId,accessId:d.accessId,
        draftId:d.draftId,draftSha256:d.draftSha256,submittedAt:new Date(at).toISOString()}}).returning({id:items.id});
-    return {requestId:made.id,state:'recorded'};
+     saved.push({requestId:made.id,state:'recorded' as const});
+    }
+    const receipts=originals.length?originals:saved;
+    return 'items'in input?{requests:receipts,state:'recorded' as const}:receipts[0];
    });
   }catch(e){return failure(r,reply,e);}
  });

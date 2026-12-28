@@ -41,8 +41,21 @@ test('PW10 signed viewed-only receipt restricted to one exact current homeowner 
   const race=await Promise.all([request(viewer,'POST',ownerPath,command),request(viewer,'POST',ownerPath,command)]);assert.deepEqual(race.map(r=>r.statusCode),[200,200]);assert.deepEqual(race[0].json(),race[1].json());
   const response=await request(viewer,'GET',ownerPath+query);assert.equal(response.headers['cache-control'],'private, no-store');assert.equal(response.statusCode,200);const receipt=response.json();assert.ok(receipt.receipt.id);assert.deepEqual(Object.keys(receipt).sort(),['displayDigest','grantId','receipt']);assert.deepEqual(Object.keys(receipt.receipt).sort(),['id','viewedAt']);assert.doesNotMatch(response.body,/PRIVATE|membershipId|draftId|projectId|recipientId/);
   assert.deepEqual(await ok(request(manager,'GET',managerPath+managerQuery)),receipt);
+  const grantView=(await ok(request(viewer,'GET','/homeowner-schedules'))).grants[0],option=grantView.changeOptions[0];
+  const grouped={grantId:grant,confirmed:true,items:[
+   {requestId:randomUUID(),itemIndex:0,itemDigest:option.itemDigest,kind:'date_review',requestedValue:new Date(Date.now()+86400000).toISOString().slice(0,10)},
+   {requestId:randomUUID(),itemIndex:0,itemDigest:option.itemDigest,kind:'selection_review',requestedValue:'Brushed nickel'}]};
+  const change='/homeowner-schedules/change-requests';
+  assert.equal((await request(neighbor,'POST',change,grouped)).statusCode,404);
+  assert.equal((await request(viewer,'POST',change,{...grouped,items:[grouped.items[0],{...grouped.items[1],itemDigest:'f'.repeat(64)}]})).statusCode,409);
+  assert.deepEqual((await ok(request(viewer,'GET','/homeowner-schedules'))).grants[0].changeRequests,[]);
+  const persisted=await ok(request(viewer,'POST',change,grouped));assert.equal(persisted.requests.length,2);
+  assert.deepEqual(await ok(request(viewer,'POST',change,grouped)),persisted);
+  const readback=(await ok(request(viewer,'GET','/homeowner-schedules'))).grants[0].changeRequests;
+  assert.equal(readback.length,2);assert.ok(readback.every((r:{status:string})=>r.status==='pending'));
+  assert.doesNotMatch(JSON.stringify(readback),/PRIVATE|membershipId|draftId|projectId|recipientId/);
   const native=(await ok(request(manager,'GET','/industry-operations'))).records;assert.equal(native.find((r:{id:string})=>r.id===task.id).version,task.version);assert.doesNotMatch(JSON.stringify(native),/private_homeowner_schedule_viewed_receipt/);
-  await ok(request(manager,'POST',release,{action:'revoke',recipientId:viewer.id,grantId:grant,expectedVersion:1,confirmed:true}));assert.equal((await request(viewer,'GET',ownerPath+query)).statusCode,404);assert.equal((await request(viewer,'POST',ownerPath,command)).statusCode,404);
+  await ok(request(manager,'POST',release,{action:'revoke',recipientId:viewer.id,grantId:grant,expectedVersion:1,confirmed:true}));assert.equal((await request(viewer,'GET',ownerPath+query)).statusCode,404);assert.equal((await request(viewer,'POST',ownerPath,command)).statusCode,404);assert.equal((await request(viewer,'POST',change,grouped)).statusCode,404);
   const newGrant=(await ok(request(manager,'POST',release,{...grantInput,priorGrantId:grant}))).grantId;assert.notEqual(newGrant,grant);
   const renewed=await ok(request(viewer,'GET',ownerPath+'?grantId='+newGrant));assert.equal(renewed.receipt,null);assert.notEqual(renewed.displayDigest,digest);
   await ok(request(manager,'PATCH','/industry-operations/'+task.id,{expectedVersion:task.version,data:{due:new Date(Date.now()+86400000).toISOString().slice(0,10)}}));
