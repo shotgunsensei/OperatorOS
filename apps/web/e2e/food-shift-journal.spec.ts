@@ -123,7 +123,7 @@ test('independent manager seals exact native shift journal, preserves pending ev
     const cohort=[randomUUID(),randomUUID()].sort();
     for(const id of cohort){
       expect((await call('PUT',station+'/drawers/'+id,{floatCents:1000})).status).toBe(201);
-      expect((await call('PUT',root+'/drawers/'+id+'/close',{countedCents:1000})).status).toBe(200);
+      expect((await call('PUT',root+'/drawers/'+id+'/close',{countedCents:1000})).status).toBe(201);
     }
     const originalCohort=await Promise.all(cohort.map(id=>call('GET',station+'/history/'+id+'/drawer-handoff',undefined,f.managerSession)));
     expect(originalCohort.every(r=>r.status===200&&r.wire.canReceive)).toBe(true);
