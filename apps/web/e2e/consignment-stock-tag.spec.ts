@@ -31,6 +31,12 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     return r.fulfill({json:{state:'ready',tenantId:'tenant-fixture',consignorId:'statement-owner',month,prior:null,totals:closeTotals(month),
       sourceDigest:'c'.repeat(64),reviewDigest:(reviewedCloseReads===1?'d':'e').repeat(64),consignorTitle:'Pinned shop owner',consignorReference:'PIN-007'}});
   }
+  if(path==='payout-wrong-readback'&&u.pathname.endsWith('/industry-operations/payout-readback/reviewed-payout-sheet')){
+    expect(r.request().method()).toBe('GET');expect(u.search).toBe('');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const matches=rows.filter(row=>row.kind==='recorded_batch_payout'&&row.data.worksheetId==='reviewed-payout-sheet');
+    expect(matches).toHaveLength(1);return r.fulfill({json:matches[0]});
+  }
   if(path==='pos-associate'&&u.pathname.endsWith('/industry-operations/pos-native-line/pos-linked-once')){
     expect(r.request().method()).toBe('GET');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -1850,7 +1856,8 @@ for(const wrongReadback of [false,true])test(wrongReadback?'manager reopens exac
    await expect(page.getByRole('alert').filter({hasText:'exact saved record could not be verified'}).first()).toBeVisible();
    await expect(panel.getByText(/external reference MISMATCHED-REF/)).toHaveCount(0);
    expect(rows.filter(record=>record.kind==='recorded_batch_payout')).toHaveLength(1);
-   await page.getByRole('button',{name:'Refresh records',exact:true}).first().click();
+   await expect(panel.getByRole('button',{name:'Record completed payout'})).toHaveCount(0);
+   await panel.getByRole('button',{name:'Check original payout receipt'}).click();
  }
  const recorded=panel.getByText('External payout recorded · 2020-01 · $18.08',{exact:true});
  await expect(recorded).toBeVisible();
