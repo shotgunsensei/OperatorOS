@@ -3376,6 +3376,9 @@ export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:nu
   version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
 export interface FoodRegisterCashResult { drawerId:string; orderId:string; operationId:string; receiptId:string|null;
   version:number; receivedCents:number; appliedCents:number; remainingCents:number; changeCents:number }
+export type FoodPartialCashOrder={stationId:string;drawerId:string;orderId:string;version:number;totalCents:number;remainingCents:number;
+  appliedCents:number;installments:{operationId:string;version:number;receivedCents:number;appliedCents:number;remainingCents:number;postedAt:string}[]};
+export type FoodPartialCashQueue={drawerId:string;orders:FoodPartialCashOrder[];more:boolean};
 export type FoodRegisterCashReadback={stationId:string;drawerId:string;orderId:string;operationId:string}&
   ({state:'recorded';result:FoodRegisterCashResult}|{state:'absent';version:number;remainingCents:number;drawerOpen:boolean;voided:boolean;discounted:boolean});
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
@@ -3828,6 +3831,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterOrder>(tenant,registerOrder(drawer,id),'PUT',order),
   cash: (tenant: string, drawer: string, id: string, command: FoodRegisterCashCommand) =>
     foodRegisterFetch<FoodRegisterCashResult>(tenant,registerOrder(drawer,id)+'/cash','POST',command),
+  partialCash:(tenant:string,drawer:string,order?:string)=>foodRegisterFetch<FoodPartialCashQueue>(tenant,
+    registerDrawer(drawer)+'/partial-cash'+(order?'?orderId='+encodeURIComponent(order):'')),
   cashReadback:(tenant:string,drawer:string,order:string,operationId:string)=>
     foodRegisterFetch<FoodRegisterCashReadback>(tenant,registerOrder(drawer,order)+'/cash/'+encodeURIComponent(operationId)),
   void: (tenant: string, drawer: string, id: string, expectedVersion: number, reason: string) =>
