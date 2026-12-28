@@ -11,6 +11,7 @@ export function ConstructionPunchWalkthrough({tenantId,projectId,team,evidence,d
   tenantId:string;projectId:string;team:{id:string;name:string}[];evidence:{id:string;title:string;data:Record<string,string|number|boolean|null>}[];
   disabled:boolean;onBusy:(busy:boolean)=>void;onRefresh:()=>Promise<void>;
 }){
+  const [opened,setOpened]=useState(false);
   const [location,setLocation]=useState(''),[rows,setRows]=useState<Entry[]>([blank(),blank()]);
   const [review,setReview]=useState<Review>(),[receipt,setReceipt]=useState<Receipt>(),[pending,setPending]=useState<{input:Input;requestId:string;expectedSha256:string}>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [lookup,setLookup]=useState('');
@@ -58,8 +59,8 @@ export function ConstructionPunchWalkthrough({tenantId,projectId,team,evidence,d
     await onRefresh();setReceipt(result.receipt);setPending(undefined);setReview(undefined);setRows([blank(),blank()]);
   });}
   const field={minHeight:44,width:'100%',boxSizing:'border-box' as const};
-  return <details><summary>Assign a complete room walkthrough</summary>
-    <section aria-label="Room walkthrough punch assignment" style={{display:'grid',gap:space.sm,maxWidth:'42rem'}}>
+  return <div><button type="button" style={buttonStyles.secondary} aria-expanded={opened} disabled={busy} onClick={()=>setOpened(v=>!v)}>Assign a complete room walkthrough</button>
+    {opened&&<section aria-label="Room walkthrough punch assignment" style={{display:'grid',gap:space.sm,maxWidth:'42rem'}}>
       <p>Record multiple issues in one room, give each distinct existing before-work proof and an eligible worker, then assign them all together. Every item remains a normal native punch task.</p>
       {error&&<p role="alert">{error}</p>}
       <form onSubmit={prepare} style={{display:'grid',gap:space.sm}}>
@@ -67,9 +68,9 @@ export function ConstructionPunchWalkthrough({tenantId,projectId,team,evidence,d
           <label>Walkthrough room or location<input required maxLength={180} style={field} value={location} onChange={e=>{setLocation(e.target.value);setReview(undefined);}}/></label>
           {rows.map((r,i)=><fieldset key={i} style={{display:'grid',gap:space.xs,minWidth:0}}><legend>Issue {i+1}</legend>
             <label>Issue title<input required minLength={2} maxLength={160} style={field} value={r.title} onChange={e=>edit(i,'title',e.target.value)}/></label>
-            <label>Trade<input required maxLength={120} style={field} value={r.trade} onChange={e=>edit(i,'trade',e.target.value)}/></label>
-            <label>Worker<select required style={field} value={r.assigneeId} onChange={e=>edit(i,'assigneeId',e.target.value)}><option value="">Choose worker</option>{team.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
-            <label>Before-work evidence<select required style={field} value={r.beforeEvidenceId} onChange={e=>edit(i,'beforeEvidenceId',e.target.value)}><option value="">Choose proof</option>{evidence.map(ev=><option key={ev.id} value={ev.id} disabled={rows.some((other,j)=>j!==i&&other.beforeEvidenceId===ev.id)}>{ev.title} - {String(ev.data.reference)}</option>)}</select></label>
+            <label>Trade<input aria-label={'Issue '+(i+1)+' trade'} required maxLength={120} style={field} value={r.trade} onChange={e=>edit(i,'trade',e.target.value)}/></label>
+            <label>Worker<select aria-label={'Issue '+(i+1)+' worker'} required style={field} value={r.assigneeId} onChange={e=>edit(i,'assigneeId',e.target.value)}><option value="">Choose worker</option>{team.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+            <label>Before-work evidence<select aria-label={'Issue '+(i+1)+' before-work evidence'} required style={field} value={r.beforeEvidenceId} onChange={e=>edit(i,'beforeEvidenceId',e.target.value)}><option value="">Choose proof</option>{evidence.map(ev=><option key={ev.id} value={ev.id} disabled={rows.some((other,j)=>j!==i&&other.beforeEvidenceId===ev.id)}>{ev.title} - {String(ev.data.reference)}</option>)}</select></label>
             <label>Work instructions<textarea required maxLength={750} style={field} value={r.instructions} onChange={e=>edit(i,'instructions',e.target.value)}/></label>
             {rows.length>2&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setRows(v=>v.filter((_,j)=>j!==i));setReview(undefined);}}>Remove issue {i+1}</button>}
           </fieldset>)}
@@ -85,6 +86,6 @@ export function ConstructionPunchWalkthrough({tenantId,projectId,team,evidence,d
       <label>Recover assignment request ID<input style={field} value={lookup} onChange={e=>setLookup(e.target.value)} disabled={busy||!!pending}/></label>
       <button type="button" style={buttonStyles.secondary} disabled={busy||disabled||!!pending||!lookup.trim()} onClick={()=>void run(async()=>{const result=await perform<{receipt:Receipt}>('/walkthrough-receipts/'+encodeURIComponent(lookup.trim()));await onRefresh();setReceipt(result.receipt);})}>Load room assignment receipt</button>
       {receipt&&<section role="status"><strong>{receipt.assigned.length} native punch items assigned in {receipt.location}.</strong><p>Request ID: {receipt.requestId}</p>{receipt.assigned.map(r=><p key={r.id}><a href={'#construction-record-'+r.id}>{r.title}</a> - {label(r.assigneeId)}</p>)}</section>}
-    </section>
-  </details>;
+    </section>}
+  </div>;
 }
