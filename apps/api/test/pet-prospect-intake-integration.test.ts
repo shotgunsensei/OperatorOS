@@ -47,6 +47,18 @@ test('signed new household and multiple pets with exact pending waiver intake an
   assert.equal(intake.data.contactName,p.contactName);assert.equal(intake.data.contactPhone,p.contactPhone);assert.equal(intake.data.privateNote,p.privateNote);assert.equal(intake.data.ackActorId,undefined);assert.equal(intake.data.waiverId,nextWaiver.id);
   assert.equal(JSON.parse(String(intake.data.petIds)).length,2);check(await call('POST',endpoint+'/preview',manager,updated),409);
   check(await call('POST',endpoint+'/preview',manager,{...updated,householdName:'Different household'}),409);
+  const originalNative=await createdNative(),home=originalNative.find(x=>x.id===r.receipt.householdId)!;
+  const add={...updated,householdName:home.title,existingHousehold:{id:home.id,version:home.version},pets:[{name:'Ivy',species:'Dog'},{name:'Ash',species:'Cat'}]};
+  check(await call('POST',endpoint+'/preview',manager,{...add,existingHousehold:{id:home.id,version:home.version+1}}),409);
+  check(await call('POST',endpoint+'/preview',manager,{...add,pets:[{name:' MOSS ',species:'Dog'}]}),409);
+  const addPreview=check(await call('POST',endpoint+'/preview',manager,add),200);assert.deepEqual(addPreview.existingHousehold,add.existingHousehold);
+  const addCmd={...add,commandId:randomUUID(),reviewDigest:addPreview.reviewDigest,confirmed:true};
+  const added=check(await call('POST',endpoint,manager,addCmd),200);
+  assert.equal(added.receipt.householdId,home.id);assert.equal(added.receipt.pets.length,2);assert.equal(added.receipt.currentIntakeStatus,'pending');
+  assert.deepEqual(check(await call('POST',endpoint,manager,addCmd),200),added);
+  assert.doesNotMatch(JSON.stringify(added),/PRIVATE|919-555/);
+  const nowNative=await createdNative();assert.equal(nowNative.length,7);for(const previous of originalNative)assert.deepEqual(nowNative.find(x=>x.id===previous.id),previous);
+  check(await call('POST',endpoint+'/preview',manager,add),409);
   const booking={petId:r.receipt.pets[0].petId,date:date(3),startTime:'10:00',duration:30,staff:'Staff',location:'Training',instruction:'',followUp:'',serviceType:'training'};
   check(await call('POST',ops,manager,{kind:'service_booking',title:'Attempt before acknowledgement',data:booking}),409);
   const listed=check(await call('GET',ops),200).records;assert.equal(listed.filter((x:any)=>x.kind==='private_prospect_intake_receipt').length,0);
