@@ -11,6 +11,7 @@ test('Private role brief opens only beside the current accepted assignment on a 
   const origin='http://127.0.0.1:41892',tenant='church-volunteer-fixture';
   const path='/api/modules/church-ops/industry-operations/volunteer-self';
   const audits:unknown[]=[],acknowledgeWrites:unknown[]=[];let published=true, revision=1,acknowledged=false;
+  let prep:Record<string,unknown>|null=null,prepWrites=0;
   let instruction:Record<string,unknown>|null=null;const instructionWrites:unknown[]=[];
   const firstBrief='5d246bbe-3d73-4505-a746-ef2b768fc00a',laterBrief='b9388633-76ac-4d31-9a0f-e453877a905b';
   const row={coverageId:'97e994c7-293e-40e9-b9d9-6d29c919a4fc',coverageVersion:2,serviceVersion:1,role:'Sound',
@@ -38,6 +39,17 @@ test('Private role brief opens only beside the current accepted assignment on a 
       }
       return route.fulfill({json:{coverageId:row.coverageId,coverageVersion:2+revision,serviceVersion:revision,requests:instruction?[instruction]:[],
         publishedSteps:['check-in','reset-station'],mayRequest:!instruction,mayDecide:false}});
+    }
+    if(url.pathname===path+'/role-preparation/'+row.coverageId){
+      const answer=(json:unknown)=>route.fulfill({json,headers:{'Cache-Control':'private, no-store'}});
+      if(route.request().method()==='POST'){
+        const input=route.request().postDataJSON();prepWrites++;
+        expect(input).toMatchObject({briefId:firstBrief,coverageVersion:3,serviceVersion:1,step:'check-in',state:'needs-help',previousId:null,confirmed:true});
+        prep={id:'private-prep',requestId:input.requestId,step:input.step,state:input.state,previousId:null,sequence:1,recordedAt:'2027-12-05T09:00:00Z'};
+        return answer({progress:prep});
+      }
+      return answer({coverageId:row.coverageId,coverageVersion:3,serviceVersion:1,briefId:firstBrief,mayAssist:false,
+        steps:[{step:'check-in',current:prep},{step:'reset-station',current:null}]});
     }
     if(url.pathname===path+'/brief/'+row.coverageId+'/acknowledge'){
       acknowledgeWrites.push(route.request().postDataJSON());acknowledged=true;
@@ -82,6 +94,13 @@ test('Private role brief opens only beside the current accepted assignment on a 
   await acknowledge.click();
   await expect(review.getByRole('status')).toContainText('Receipt ack-private');
   expect(acknowledgeWrites).toEqual([{briefId:firstBrief,coverageVersion:3,serviceVersion:1,acknowledged:true}]);
+  await review.getByText('Prepare for my assigned role',{exact:true}).click();
+  const prepDesk=review.getByRole('region',{name:'Exact role preparation'});await prepDesk.getByRole('button',{name:'Load exact role preparation'}).click();
+  await prepDesk.getByRole('button',{name:'Needs coordinator help: Check in with the service coordinator'}).click();
+  await expect(prepDesk.getByRole('button',{name:'Record exact preparation step'})).toBeDisabled();
+  await prepDesk.getByRole('checkbox').check();await prepDesk.getByRole('button',{name:'Record exact preparation step'}).click();
+  await expect(prepDesk.getByText('Needs coordinator help',{exact:true})).toBeVisible();expect(prepWrites).toBe(1);
+
   revision=2;
   await page.getByRole('button',{name:'Open my role brief'}).click();
   await expect(page.getByRole('alert')).toContainText('Load your assignments again');

@@ -122,10 +122,33 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     assert.deepEqual(Object.keys(acknowledged).sort(),['id','recordedAt']);
     assert.deepEqual(check(await view(staff),200).acknowledgment,acknowledged);
     assert.deepEqual(check(await request('GET',owner,'/brief-admin/'+a.id),200).acknowledgment,acknowledged);
+    const prepPath='/role-preparation/'+a.id,prepAdmin='/role-preparation-admin/'+a.id;
+    const prep={coverageVersion:a.version+1,serviceVersion:service.version,briefId:published.briefId,step:'check-in',
+      previousId:null,requestId:randomUUID(),state:'needs-help',confirmed:true};
+    check(await request('GET',second,prepPath+materialQuery),404);
+    check(await request('GET',staff,prepAdmin+materialQuery),403);
+    assert.equal(check(await request('GET',staff,prepPath+materialQuery),200).steps[0].current,null);
+    check(await request('POST',staff,prepPath,{...prep,step:'check-equipment'}),404);
+    check(await request('POST',staff,prepPath,{...prep,state:'assistance-ready'}),404);
+    const savedPrep=check(await request('POST',staff,prepPath,prep),200).progress;
+    assert.deepEqual(check(await request('POST',staff,prepPath,prep),200).progress,savedPrep);
+    assert.equal(check(await request('GET',owner,prepAdmin+materialQuery),200).steps[0].current.state,'needs-help');
+    const help={...prep,previousId:savedPrep.id,requestId:randomUUID(),state:'assistance-ready'};
+    check(await request('POST',staff,prepPath,help),404);
+    check(await request('POST',owner,prepAdmin,{...help,previousId:randomUUID()}),409);
+    const helped=check(await request('POST',owner,prepAdmin,help),200).progress;
+    assert.equal(check(await request('GET',staff,prepPath+materialQuery),200).steps[0].current.state,'assistance-ready');
+    check(await request('POST',owner,prepAdmin,{...help,previousId:helped.id,requestId:randomUUID(),state:'ready'}),404);
+    const ready={...prep,previousId:helped.id,state:'ready',requestId:randomUUID()};
+    const readyRace=await Promise.all([request('POST',staff,prepPath,ready),request('POST',staff,prepPath,{...ready,requestId:randomUUID()})]);
+    assert.deepEqual(readyRace.map(r=>r.statusCode).sort(),[200,409]);
+    assert.equal(check(await request('GET',owner,prepAdmin+materialQuery),200).steps[0].current.state,'ready');
+
     const withdrawal={action:'withdraw',coverageId:a.id,coverageVersion:a.version+1,
       serviceVersion:service.version,briefId:published.briefId};
     check(await request('POST',owner,'/brief',withdrawal),200);
     check(await view(staff),404);
+    check(await request('GET',staff,prepPath+materialQuery),404);
     check(await request('POST',staff,ackPath,ackCommand),404);
     check(await request('POST',owner,'/brief',briefBody),409);
     const withdrawn=check(await request('GET',owner,'/brief-admin/'+a.id),200);
