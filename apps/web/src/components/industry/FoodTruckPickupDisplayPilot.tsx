@@ -223,19 +223,20 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   const lock=useRef(false);
   const mounted=useRef(false);
   const networkEpoch=useRef(0);
+  const commandWork=useRef<AbortController|null>(null);
   const active=useRef<{window:Window;controller:AbortController;timer?:ReturnType<typeof setTimeout>}|null>(null);
 
   useEffect(()=>{
     mounted.current=true;
     const saved=readPickupDispositionMarker(tenant);
     setPending(saved.marker);setStorageBlocked(saved.blocked);
-    const lost=()=>{networkEpoch.current++;setOffline(true);setNotice('');setHandoffCode('');setRetryAllowed(false);};
+    const lost=()=>{commandWork.current?.abort();networkEpoch.current++;setOffline(true);setNotice('');setHandoffCode('');setRetryAllowed(false);};
     const restored=()=>setOffline(false);
     if(!navigator.onLine)lost();
     window.addEventListener('offline',lost);window.addEventListener('online',restored);
-    return()=>{mounted.current=false;window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
+    return()=>{mounted.current=false;commandWork.current?.abort();window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
   },[tenant]);
-  const current=()=>mounted.current&&getActiveTenantId()===tenant&&navigator.onLine;
+  const current=(signal?:AbortSignal)=>mounted.current&&!signal?.aborted&&getActiveTenantId()===tenant&&navigator.onLine;
   const originalStation=!!pending&&pending.station!==station;
   useEffect(()=>()=> {
     const session=active.current;
@@ -283,22 +284,24 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
     void refresh();
   }
 
-  async function record(work:()=>Promise<void>){
+  async function record(work:(signal:AbortSignal)=>Promise<void>){
     if(lock.current||offline||storageBlocked||!current())return;
+    const controller=new AbortController();commandWork.current=controller;
     lock.current=true;setBusy(true);setProblem('');setNotice('');
-    try{await work();}
+    try{await work(controller.signal);}
     catch(error){
       const saved=readPickupDispositionMarker(tenant);
-      if(mounted.current){setPending(saved.marker);setStorageBlocked(saved.blocked);setProblem(message(error));}
+      if(current(controller.signal)){setPending(saved.marker);setStorageBlocked(saved.blocked);setProblem(message(error));}
     }
-    finally{lock.current=false;setBusy(false);}
+    finally{if(commandWork.current===controller){commandWork.current=null;lock.current=false;if(mounted.current)setBusy(false);}}
   }
   function admit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const receipt=String(new FormData(event.currentTarget).get('receipt')??'').trim();
     if(pending)return;
-    void record(async()=>{
+    void record(async signal=>{
       const result=await api.admitPickup(tenant,station,receipt);
+      if(!current(signal))return;
       if(!result||typeof result.code!=='string'||!codePattern.test(result.code))throw new Error('Unexpected pickup code');
       setNotice('Give the customer this pickup code: '+result.code+'. It appears only when every prep lane is ready.');
     });
@@ -307,25 +310,34 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
     event.preventDefault();
     const code=pickupCode(handoffCode);
     if(originalStation||(!pending&&!code)||(pending&&!retryAllowed))return;
-    void record(async()=>{
+    void record(async signal=>{
       setRetryAllowed(false);
       const epoch=networkEpoch.current;
       const basis=pending??{tenant,station,code:code!,command:{action:disposition,commandId:crypto.randomUUID()}};
-      const check=await api.pickupDisposition(tenant,station,basis.code,basis.command);
-      if(!current()||networkEpoch.current!==epoch)return;
+      const check=await api.pickupDisposition(tenant,station,basis.code,basis.command,signal);
+      if(!current(signal)||networkEpoch.current!==epoch)return;
       if(!verifyPickupDisposition(check,basis))throw new Error('Mismatched pickup action evidence.');
       if(pending&&check.state==='recorded'){confirm(pending);return;}
       if(check.state!=='not_recorded'||!check.retryAllowed)throw new Error(basis.command.action==='collected'
         ?'Pickup is not ready for handoff. The original pickup is not eligible for this disposition. Refresh the board or check with prep staff.'
         :'The original pickup is not eligible for this disposition. Check with your manager.');
       const saved:PickupDispositionMarker={...basis,command:{...basis.command,expectedActorId:check.actorId}};
-      retainPickupDispositionMarker(saved);
+      try{retainPickupDispositionMarker(saved);}catch{
+        setStorageBlocked(true);setProblem('This tab could not save the original pickup action. Nothing was sent. Ask a manager to reconcile the register.');return;
+      }
       setPending(saved);
-      const result=await api.endPickup(tenant,station,saved.code,saved.command);
-      if(!current())return;
+      let result:Awaited<ReturnType<typeof api.endPickup>>;
+      try{result=await api.endPickup(tenant,station,saved.code,saved.command,signal);}catch(error){
+        if(current(signal))setProblem('Could not verify the original pickup action. Check the saved action before recording another disposition.');
+        if(!pending&&current(signal)&&statusCode(error)==='REGISTER_PICKUP_NOT_READY'){
+          try{clearPickupDispositionMarker(saved);setPending(null);}catch{setStorageBlocked(true);}
+        }
+        return;
+      }
+      if(!current(signal))return;
       if(!confirmsPickupDisposition(result,{code:saved.code,action:saved.command.action}))throw new Error('Mismatched pickup receipt');
-      const receipt=await api.pickupDisposition(tenant,station,saved.code,saved.command);
-      if(!current())return;
+      const receipt=await api.pickupDisposition(tenant,station,saved.code,saved.command,signal);
+      if(!current(signal))return;
       if(!verifyPickupDisposition(receipt,saved)||receipt.state!=='recorded')throw new Error('Could not confirm the original pickup receipt.');
       confirm(saved);
     });
@@ -336,10 +348,10 @@ function PickupDisplay({tenant,station}:{tenant:string;station:string}) {
   }
   function checkSaved(){
     const saved=pending;if(!saved||originalStation)return;
-    void record(async()=>{
+    void record(async signal=>{
       setRetryAllowed(false);
-      const receipt=await api.pickupDisposition(tenant,station,saved.code,saved.command);
-      if(!current())return;
+      const receipt=await api.pickupDisposition(tenant,station,saved.code,saved.command,signal);
+      if(!current(signal))return;
       if(!verifyPickupDisposition(receipt,saved))throw new Error('Mismatched pickup action evidence.');
       if(receipt.state==='recorded'){confirm(saved);return;}
       setRetryAllowed(receipt.retryAllowed);

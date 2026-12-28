@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import {recordNativePosAdmissions,NativePosCapError} from './food-native-pos-cap.js';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db.js';
+import {readCurrentRegisterStopInTransaction,PickupMenuError} from './food-pickup-menu.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
 import { registerMenuDefinition, type RegisterMenuDefinition } from './food-register-menu.js';
 import { latestAvailability } from './food-register-availability.js';
@@ -8,8 +10,11 @@ import { pinRegisterSaleRecipe } from './food-register-sale-usage.js';
 import { quoteRegisterMenuSelection } from '@operatoros/sdk/food-register-pricing';
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
+const instant=z.string().refine(v=>Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v);
+const stopMenu=z.object({stopId:z.string().uuid().transform(v=>v.toLowerCase()),planRevision:z.number().int().min(1).max(2147483647),windowStart:instant,windowEnd:instant}).strict().refine(v=>v.windowStart<v.windowEnd);
 export const registerOrderInput = z.object({
   expectedMenuId: z.string().uuid().transform(value => value.toLowerCase()),
+  stopMenu:stopMenu.optional(),
   channel: z.enum(['walk-up','pickup']),
   note: z.string().trim().max(300),
   tipCents: z.number().int().min(0).max(999_999_999),
@@ -25,10 +30,10 @@ type Quote = ReturnType<typeof quoteTicket>;
 type Order = {
   id: string; menuId: string; stationId: string; drawerId: string; version: number;
   remainingCents: number; quote: Quote; createdAt: string | Date; updatedAt: string | Date;
-  channel: Input['channel']; note: string; voidedAt: string | Date | null;
+  channel: Input['channel']; note: string; stopMenu?:Input['stopMenu']|null; voidedAt: string | Date | null;
 };
 type Refusal = 'REGISTER_DRAWER_OFFLINE_PENDING' | 'REGISTER_ORDER_NOT_FOUND' | 'REGISTER_ORDER_CONFLICT' | 'REGISTER_DRAWER_CLOSED' |
-  'REGISTER_MENU_CHANGED' | 'REGISTER_INVALID_ORDER' | 'REGISTER_ITEM_SOLD_OUT';
+  'REGISTER_MENU_CHANGED' | 'REGISTER_STOP_MENU_CHANGED' | 'REGISTER_INVALID_ORDER' | 'REGISTER_ITEM_SOLD_OUT' | 'REGISTER_NATIVE_CAPACITY' | 'REGISTER_NATIVE_CAP_SCOPE';
 
 export class RegisterOrderError extends Error {
   constructor(readonly code: Refusal) { super(code); }
@@ -45,13 +50,18 @@ export function quoteTicket(menu: RegisterMenuDefinition, input: Input) {
 
 const columns = sql`o.id,o.menu_id AS "menuId",o.station_id AS "stationId",o.drawer_id AS "drawerId",o.version,
   o.remaining_cents AS "remainingCents",o.quote,o.created_at AS "createdAt",o.updated_at AS "updatedAt",
-  o.voided_at AS "voidedAt",o.create_request->>'channel' AS channel,o.create_request->>'note' AS note`;
-const serialize = (order: Order) => ({ ...order, voidedAt: order.voidedAt ? new Date(order.voidedAt).toISOString() : null,
-  createdAt: new Date(order.createdAt).toISOString(), updatedAt: new Date(order.updatedAt).toISOString(),
-});
+  o.voided_at AS "voidedAt",o.create_request->>'channel' AS channel,o.create_request->>'note' AS note,o.create_request->'stopMenu' AS "stopMenu"`;
+const serialize = (order: Order) => {
+  const {stopMenu,...other}=order;
+  return {...other,...(stopMenu?{stopMenu}:{}),voidedAt:order.voidedAt?new Date(order.voidedAt).toISOString():null,
+    createdAt:new Date(order.createdAt).toISOString(),updatedAt:new Date(order.updatedAt).toISOString()};
+};
 
 export async function createRegisterOrder(scope: Scope, order: string, input: Input) {
   return db.transaction(async tx => {
+    // Stop-bound commands take the shared industry lock before drawer/station;
+    // capacity/stop revisions take its exclusive counterpart. Normal tickets are unchanged.
+    if(input.stopMenu)await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${'industry-v1:'+scope.tenant+':food-truck-ops'},0))`);
     // Same lock order as cash: drawer first, current write-capable membership next.
     const locked = await tx.execute<{ stationId: string; isClosed: boolean }>(sql`
       SELECT d.station_id AS "stationId",d.closed_at IS NOT NULL AS "isClosed"
@@ -81,6 +91,13 @@ export async function createRegisterOrder(scope: Scope, order: string, input: In
       ORDER BY effective_at DESC LIMIT 1`);
     const menu = active.rows[0];
     if (!menu || menu.id !== input.expectedMenuId) throw new RegisterOrderError('REGISTER_MENU_CHANGED');
+    if(input.stopMenu){
+      let reviewed;
+      try{reviewed=await readCurrentRegisterStopInTransaction(tx,{tenant:scope.tenant,actor:scope.actor,station:drawer.stationId});}
+      catch(error){if(error instanceof PickupMenuError)throw new RegisterOrderError('REGISTER_STOP_MENU_CHANGED');throw error;}
+      if(!reviewed||reviewed.menuId!==menu.id||reviewed.stopId!==input.stopMenu.stopId||reviewed.planRevision!==input.stopMenu.planRevision||
+        reviewed.windowStart!==input.stopMenu.windowStart||reviewed.windowEnd!==input.stopMenu.windowEnd)throw new RegisterOrderError('REGISTER_STOP_MENU_CHANGED');
+    }
     const parsed = registerMenuDefinition.safeParse(menu.definition);
     if (!parsed.success) throw new Error('Stored register menu definition is invalid');
     const quote = quoteTicket(parsed.data,input);
@@ -90,11 +107,14 @@ export async function createRegisterOrder(scope: Scope, order: string, input: In
       WHERE state.sold_out LIMIT 1`);
     if (unavailable.rows.length) throw new RegisterOrderError('REGISTER_ITEM_SOLD_OUT');
     const inserted = await tx.execute<Order>(sql`INSERT INTO food_register_orders AS o
-      (tenant_id,drawer_id,id,station_id,menu_id,create_request,total_cents,remaining_cents,quote)
-      VALUES (${scope.tenant},${scope.drawer},${order},${drawer.stationId},${menu.id},${command}::jsonb,
-        ${quote.totalCents},${quote.totalCents},${JSON.stringify(quote)}::jsonb)
+      (tenant_id,drawer_id,id,station_id,menu_id,create_request,total_cents,remaining_cents,quote,created_at,updated_at)
+      SELECT ${scope.tenant},${scope.drawer},${order},${drawer.stationId},${menu.id},${command}::jsonb,
+        ${quote.totalCents},${quote.totalCents},${JSON.stringify(quote)}::jsonb,statement_timestamp(),statement_timestamp()
+      WHERE ${input.stopMenu?sql`${input.stopMenu.windowStart}::timestamptz<=statement_timestamp() AND ${input.stopMenu.windowEnd}::timestamptz>statement_timestamp()`:sql`true`}
       ON CONFLICT (tenant_id,drawer_id,id) DO NOTHING RETURNING ${columns}`);
-    if (!inserted.rows[0]) throw new RegisterOrderError('REGISTER_ORDER_CONFLICT');
+    if (!inserted.rows[0]) throw new RegisterOrderError(input.stopMenu?'REGISTER_STOP_MENU_CHANGED':'REGISTER_ORDER_CONFLICT');
+    try{await recordNativePosAdmissions(tx,{tenant:scope.tenant,drawer:scope.drawer,station:drawer.stationId,menu:menu.id,order,stopMenu:input.stopMenu,lines:input.lines});}
+    catch(e){if(e instanceof NativePosCapError&&(e.code==='REGISTER_NATIVE_CAPACITY'||e.code==='REGISTER_NATIVE_CAP_SCOPE'))throw new RegisterOrderError(e.code);throw e;}
     await pinRegisterSaleRecipe(tx,{tenant:scope.tenant,drawer:scope.drawer,station:drawer.stationId,menu:menu.id,order},input.lines);
     return { created: true, value: serialize(inserted.rows[0]) };
   });

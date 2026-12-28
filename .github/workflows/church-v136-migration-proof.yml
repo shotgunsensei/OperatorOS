@@ -1,0 +1,59 @@
+name: Church v134 to v136 disposable migration proof
+
+on:
+  push:
+    branches:
+      - stage/operatoros-v136-church-migration-plan-dec23
+
+permissions:
+  contents: read
+
+concurrency:
+  group: church-v136-migration-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prove-migration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: migration-proof-checkout
+    env:
+      CI: 'true'
+      PARITY_DATABASE_IS_DISPOSABLE: '1'
+    steps:
+      - name: Check out only the exact migration proof revision
+        uses: actions/checkout@v4
+        with:
+          path: migration-proof-checkout
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Activate pinned package manager
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          package_json_file: migration-proof-checkout/package.json
+          run_install: false
+      - name: Activate pinned Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.5
+          cache: pnpm
+          cache-dependency-path: migration-proof-checkout/pnpm-lock.yaml
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Prove actual upgrade, two applies, read-only verification and defaults
+        run: bash scripts/ci/church-v136-migration-proof.sh
+      - name: Preserve disposable migration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: church-v134-to-v136-migration-proof
+          path: migration-proof-checkout/build/church-v136-migration-proof/**
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Stop only the dedicated fixture database
+        if: always()
+        run: bash scripts/ci/loopback-postgres.sh stop 55455

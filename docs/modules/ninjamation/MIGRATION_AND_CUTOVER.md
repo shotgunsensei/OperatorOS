@@ -71,7 +71,9 @@ The sole reviewed entry is `packs/reviewed/read-only/pack5_inventory_health.ps1`
 
 The native catalog lists review metadata without content. An organization administrator must deliberately adopt the exact manifest digest; normal user-submitted or ordinary sync drafts remain subject to the existing review workflow. Existing conflicting drafts are not silently upgraded. Member access/download stays within the existing tenant role and edition checks. Source approval is not endpoint execution authority. No actual endpoint measurements, tenant activation, deployment or external commercial acceptance are asserted.
 
-## Previous runbook receipt recovery
+Additional entries remain gated: the repository owner must identify an exact first-party path, Git blob and SHA-256 at the pinned AutomationPacks catalog commit, recorded human reviewer/reference/time, redistribution approval, verified Apache-2.0 license, low-risk read-only intent and zero deterministic findings. Static analysis alone is not human approval. No Xodus/customer script, secret, unauthorized export or inferred license is eligible.
+
+## Previous runbook receipt
 
 For an already approved, active immutable tenant script, the Script Ops detail
 now offers a separate read-only **Find existing TechDeck package** action. It

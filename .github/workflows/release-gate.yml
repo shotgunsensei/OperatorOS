@@ -2,6 +2,7 @@ name: Fail-closed release gate
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [main]
   workflow_dispatch:
@@ -55,6 +56,9 @@ jobs:
     steps:
       - name: Check out the exact revision
         uses: actions/checkout@v4
+
+      - name: Select full release qualification without a green skip
+        run: node scripts/parity/release-qualification-route.mjs
 
       - name: Activate the pinned package manager
         uses: pnpm/action-setup@v4

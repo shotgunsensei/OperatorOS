@@ -47,7 +47,11 @@ test('reordering approved IDs cannot bypass the established review sequence', ()
 
 test('summarizes missing and gated workflow IDs without upgrading status', () => {
   const report=auditIndustryAcceptanceLedger(source);
-  assert.deepEqual(report.workflowIdsByStatus.notEvidenced,['CH-16','CH-17','PW-08','HOA-19']);
+  const missingRows = source.split('\n')
+    .map(line => /^\| ((?:FT|CS|CH|PW|HOA|PET)-\d{2}) \| [^|]+\| \*\*Not evidenced\*\*/u.exec(line))
+    .filter(Boolean).map(match => match[1]);
+  assert.deepEqual(report.workflowIdsByStatus.notEvidenced, missingRows);
+  assert.equal(report.workflowIdsByStatus.notEvidenced.length, report.totals.notEvidenced);
   assert.equal(report.workflowIdsByStatus.providerPilotGate.length,report.totals.providerPilotGate);
   assert.equal(report.workflowIdsByStatus.partial.length,report.totals.partial);
   assert.equal(report.releaseReadiness,'not-evaluated-by-scope-audit');
@@ -71,14 +75,21 @@ test('refuses to compare against an incomplete or structurally invalid snapshot'
 });
 
 test('an asserted status change appears separately even when ledger totals are reconciled', () => {
-  const lines=source.split('\n').map(line=>{
-    if(line.startsWith('| CH-16 |'))return line.replace('**Not evidenced**','**Partial**');
-    if(!line.startsWith('| Church Ops |')&&!line.startsWith('| **Total** |'))return line;
-    const cells=line.split('|');
-    cells[3]=' '+(Number(cells[3])+1)+' ';
-    cells[4]=' '+(Number(cells[4])-1)+' ';
+  const stateLabels = ['Verified draft', 'Partial', 'Not evidenced', 'Provider/pilot gate'];
+  const stateKeys = ['verifiedDraft', 'partial', 'notEvidenced', 'providerPilotGate'];
+  const original = source.split('\n').find(line => line.startsWith('| CH-16 |'));
+  assert.ok(original, 'The approved fixture row must exist');
+  const oldState = stateLabels.findIndex(label => original.includes('**' + label + '**'));
+  assert.ok(oldState >= 0);
+  const newState = oldState === 1 ? 2 : 1;
+  const lines = source.split('\n').map(line => {
+    if (line === original) return line.replace('**' + stateLabels[oldState] + '**', '**' + stateLabels[newState] + '**');
+    if (!line.startsWith('| Church Ops |') && !line.startsWith('| **Total** |')) return line;
+    const cells = line.split('|');
+    cells[oldState + 2] = ' ' + (Number(cells[oldState + 2]) - 1) + ' ';
+    cells[newState + 2] = ' ' + (Number(cells[newState + 2]) + 1) + ' ';
     return cells.join('|');
   });
-  assert.deepEqual(compareIndustryAcceptanceLedgers(source,lines.join('\n')),
-    {errors:[],statusChanges:[{id:'CH-16',from:'notEvidenced',to:'partial'}],evidenceChanges:[]});
+  assert.deepEqual(compareIndustryAcceptanceLedgers(source, lines.join('\n')),
+    { errors: [], statusChanges: [{ id: 'CH-16', from: stateKeys[oldState], to: stateKeys[newState] }], evidenceChanges: [] });
 });

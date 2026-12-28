@@ -237,7 +237,6 @@ test('390px warranty arrival will not confirm a different technician and can ver
  expect(reads).toBe(3);expect(writes).toBe(1);
 });
 
-
 test('390px warranty dispatch keeps the chosen worker after a crew overlap and records only a corrected window',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';

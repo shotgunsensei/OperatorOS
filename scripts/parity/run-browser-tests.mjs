@@ -7,7 +7,7 @@ import {
   stripExternalProviderEnvironment,
 } from './lib/database.mjs';
 import { runCaptured, spawnLogged, stopChild, waitForHttp, waitForPort } from './lib/process.mjs';
-import { nativeProofGroup } from './lib/industry-native-proof.mjs';
+import { industryNativeProofGroups, nativeProofGroup } from './lib/industry-native-proof.mjs';
 import { runNativeProofs } from './lib/industry-native-runner.mjs';
 
 const suiteIndex = process.argv.indexOf('--suite');
@@ -19,7 +19,7 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || !['polish','business-re
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'industry-offline-cash-proof', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, industry-offline-cash-proof, business-readiness, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'industry-offline-cash-proof', 'food-reviewed-stop-register', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, industry-offline-cash-proof, food-reviewed-stop-register, business-readiness, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -74,6 +74,28 @@ assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
 // fresh selected tenant created in the guarded suite below can write badges.
 delete browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
 delete browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF;
+delete browserEnv.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED;
+// Never inherit native register stock-limit activation in ordinary browser runs.
+delete browserEnv.OPERATOROS_FOOD_NATIVE_POS_STOCK_LIMITS_ENABLED;
+// Never inherit the separate resident disposition pilot switch.
+delete browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED;
+delete browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_ENABLED;
+delete browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_ENABLED;
+delete browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_PILOT_TENANT_ID;
+delete browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_PILOT_TENANT_ID;
+delete browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED;
+delete browserEnv.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED;
+delete browserEnv.OPERATOROS_CONSIGNOR_STATEMENT_HISTORY_ENABLED;
+delete browserEnv.OPERATOROS_PET_OWNER_TIMING_RESULT_ENABLED;
+// Never inherit private pilot enablement or tenant identifiers. New pilot
+// tenants are allocated only inside the corresponding guarded disposable
+// native group after exact database identity has been checked.
+for (const group of industryNativeProofGroups) {
+  for (const pilot of group.pilots ?? []) {
+    delete browserEnv[pilot.enabled];
+    delete browserEnv[pilot.tenant];
+  }
+}
 if (suite === 'industry-native-ops') process.exit(await runNativeProofs(browserEnv));
 const proofGroupIndex = process.argv.indexOf('--proof-group');
 const nativeProof = suite === 'industry-native-proof-group' && proofGroupIndex >= 0
@@ -82,6 +104,38 @@ if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$
     new URL(browserEnv.DATABASE_URL).pathname !== '/operatoros_native_test_' + browserEnv.OPERATOROS_NATIVE_PROOF_RUN + '_' + nativeProof.ordinal)) {
   throw new Error('Native proof group requires its own fresh disposable database');
 }
+if (nativeProof) {
+  if (nativeProof.id === 'food-native-pos-cap') {
+    browserEnv.OPERATOROS_FOOD_NATIVE_POS_STOCK_LIMITS_ENABLED = '1';
+  }
+  for (const pilot of nativeProof.pilots ?? []) {
+    browserEnv[pilot.enabled] = '1';
+    browserEnv[pilot.tenant] = randomUUID();
+  }
+  // The exact guarded resident tenant is already allocated; enable the
+  // status/correction subpath only in this disposable native proof group.
+  if (nativeProof.id === 'private-customer-portals') {
+    browserEnv.OPERATOROS_PW_HOMEOWNER_DEFECT_ENABLED = '1';
+    browserEnv.OPERATOROS_CONSIGNOR_PAYOUT_HISTORY_ENABLED = '1';
+    browserEnv.OPERATOROS_CONSIGNOR_STATEMENT_HISTORY_ENABLED = '1';
+  }
+  if (nativeProof.id === 'private-pet-new-visit') {
+    browserEnv.OPERATOROS_PET_OWNER_TIMING_REQUEST_ENABLED = '1';
+    browserEnv.OPERATOROS_PET_OWNER_TIMING_PILOT_TENANT_ID = browserEnv.OPERATOROS_PET_NEW_VISIT_PILOT_TENANT_ID;
+    browserEnv.OPERATOROS_PET_OWNER_TIMING_RESULT_ENABLED = '1';
+  }
+  if (nativeProof.id === 'private-resident-volunteer') {
+    browserEnv.OPERATOROS_HOA_ARC_RESIDENT_DISPOSITION_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_RESIDENT_VISIT_AVAILABILITY_PILOT_TENANT_ID = browserEnv.OPERATOROS_HOA_ARC_RESIDENT_INTAKE_PILOT_TENANT_ID;
+    browserEnv.OPERATOROS_HOA_VENDOR_OFFERS_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED = '1';
+    browserEnv.OPERATOROS_HOA_VENDOR_VISIT_ACK_ENABLED = '1';
+    browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_ENABLED = '1';
+    browserEnv.OPERATOROS_CH_GROUP_MEETING_INTENT_PILOT_TENANT_ID = browserEnv.OPERATOROS_CH_VOLUNTEER_INTEREST_PILOT_TENANT_ID;
+  }
+}
 
 // Allocate per run only after proving the harness uses a disposable DB and
 // the guarded local exact-host proxy. Test identities create this tenant;
@@ -89,6 +143,9 @@ if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$
 if (suite === 'all' || suite === 'e2e') {
   const pilotTenant = randomUUID();
   browserEnv.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID = pilotTenant;
+  // Exercise the customer status branch in the existing signed two-device
+  // pickup case once, using only this freshly allocated disposable tenant.
+  browserEnv.OPERATOROS_FOOD_REGISTER_CUSTOMER_STATUS_PILOT_ENABLED = '1';
   browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID = pilotTenant;
   browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF = '1';
 }
@@ -170,6 +227,9 @@ try {
     if (runtimeEnv.OPERATOROS_HOA_ADVISORY_POLLS_ENABLED === '1') {
       cases.push('e2e/property-advisory-poll-exact-host.spec.ts');
     }
+    if (runtimeEnv.OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED === '1') {
+      cases.push('e2e/hoa-preventive-batch-exact-host.spec.ts');
+    }
     if (runtimeEnv.OPERATOROS_HOA_GOVERNANCE_BUDGET_ENABLED === '1') {
       cases.push('e2e/hoa-governance-budget-exact-host.spec.ts');
     }
@@ -178,6 +238,12 @@ try {
       env: runtimeEnv,
     });
     exitCode = result.status;
+  }
+  if (suite === 'food-reviewed-stop-register') {
+    // Dedicated actual-clock signed manager/cashier proof. Not added to the
+    // shared login-budget groups, and never uses a deployed hostname target.
+    const result=await runCaptured(process.execPath,[playwrightCli,'test','--retries=0','e2e/food-reviewed-stop-register-exact-host.spec.ts'],{cwd:webRoot,env:runtimeEnv});
+    exitCode=result.status;
   }
   if (suite === 'industry-offline-cash-proof') {
     // Separate disposable tenant, PostgreSQL fixture and no retries. A second
@@ -209,18 +275,30 @@ try {
       'e2e/pet-invoice-evidence-sources.spec.ts',
       'e2e/pet-class-readiness-lifetime.spec.ts',
       'e2e/pet-care-followthrough.spec.ts',
+      'e2e/pet-dispatch-reconciliation.spec.ts',
       'e2e/pet-class-closeout.spec.ts',
+      'e2e/pet-series-cancellation.spec.ts',
+      'e2e/pet-owner-class-attendance.spec.ts',
+      'e2e/pet-owner-class-request.spec.ts',
+      'e2e/pet-native-import.spec.ts',
+      'e2e/pet-credit-review.spec.ts',
       'e2e/permit-deadline-assignment-receipt.spec.ts',
+      'e2e/permit-exception-window-mobile.spec.ts',
+      'e2e/permit-intake-disposition.spec.ts',
+      'e2e/property-ownership-desk.spec.ts',
+      'e2e/property-asset-register.spec.ts',
+      'e2e/property-vendor-directory.spec.ts',
       'e2e/property-period-evidence-desk.spec.ts',
       'e2e/property-board-close-bundle.spec.ts',
       'e2e/industry-operations-component.spec.ts',
       'e2e/snapproof-template-guide-component.spec.ts',
       'e2e/tradeflowkit-workday-component.spec.ts',
-      'e2e/fieldnode-management-recovery-component.spec.ts',
       'e2e/tradeflowkit-exact-job-focus-component.spec.ts',
+      'e2e/fieldnode-management-recovery-component.spec.ts',
       'e2e/operational-search-ordering-component.spec.ts',
       'e2e/cross-module-data-fabric-phase38.spec.ts',
       'e2e/torqueshed-phase28.spec.ts',
+      'e2e/torqueshed-credit-readiness-component.spec.ts',
       'e2e/ninja-pool-hall-phase30.spec.ts',
       'e2e/brandforgeos-phase31.spec.ts',
       'e2e/phase39-accessibility-performance.spec.ts',
@@ -230,10 +308,14 @@ try {
       'e2e/pricing-selection.spec.ts',
       'e2e/billing-read-truth.spec.ts',
       'e2e/v2-sandbox-checkout-lifetime.spec.ts',
+      'e2e/v2-owner-test-checkout-component.spec.ts',
       'e2e/auth-tenant-lifetimes.spec.ts',
       'e2e/food-register-exact-host.spec.ts',
+      'e2e/food-combo-menu.spec.ts',
+      'e2e/food-receipt-history.spec.ts',
       'e2e/food-drawer-opening-component.spec.ts',
       'e2e/food-discount-exact-receipt.spec.ts',
+      'e2e/food-discount-request.spec.ts',
       'e2e/food-menu-confirmation.spec.ts',
       'e2e/food-kitchen-reconnect.spec.ts',
       'e2e/food-stop-register-ledger-component.spec.ts',
@@ -245,6 +327,7 @@ try {
       'e2e/consignment-pickup-batch.spec.ts',
       'e2e/consignment-drawer-recount.spec.ts',
       'e2e/consignment-drawer-denominations.spec.ts',
+      'e2e/consignment-period-journal-component.spec.ts',
       'e2e/consignment-cycle-count-bin-phone.spec.ts',
       'e2e/consignment-markdown-batch.spec.ts',
       'e2e/consignment-due-markdown-batch.spec.ts',
@@ -252,17 +335,24 @@ try {
       'e2e/consignment-document-scope.spec.ts',
       'e2e/consignment-stock-cohort-drill.spec.ts',
       'e2e/church-volunteer-exact-host.spec.ts',
+      'e2e/church-volunteer-private-calendar.spec.ts',
       'e2e/church-volunteer-substitution-offer-phone.spec.ts',
       'e2e/church-group-calendar-exact-host.spec.ts',
+      'e2e/church-campus-batch.spec.ts',
       'e2e/church-group-availability.spec.ts',
       'e2e/church-no-show.spec.ts',
       'e2e/church-coverage-shortlist.spec.ts',
       'e2e/church-readiness-filters.spec.ts',
+      'e2e/church-blocker-work.spec.ts',
+      'e2e/church-resource-turnover.spec.ts',
+      'e2e/church-resource-series.spec.ts',
       'e2e/church-campus-schedule.spec.ts',
       'e2e/church-cue-batch.spec.ts',
       'e2e/church-cross-campus-duration.spec.ts',
       'e2e/permit-crew-daily-agenda.spec.ts',
+      'e2e/permit-work-order-return.spec.ts',
       'e2e/church-newcomer-intake.spec.ts',
+      'e2e/church-newcomer-optout.spec.ts',
       'e2e/church-adult-service-door.spec.ts',
       'e2e/church-staffing-closeout-followup.spec.ts',
       'e2e/church-staffing-followup-return.spec.ts',
@@ -277,10 +367,6 @@ try {
       'e2e/permit-capability-refresh.spec.ts',
       'e2e/permit-closeout-readiness.spec.ts',
       'e2e/permit-closeout-verified-zip.spec.ts',
-      'e2e/permit-intake-disposition.spec.ts',
-      'e2e/church-resource-turnover.spec.ts',
-      'e2e/church-blocker-work.spec.ts',
-      'e2e/hoa-internal-maintenance.spec.ts',
       'e2e/permit-warranty-callback-resolution-exact-host.spec.ts',
       'e2e/permit-callback-triage.spec.ts',
       'e2e/property-preventive-work-order.spec.ts',
@@ -288,7 +374,6 @@ try {
       'e2e/property-bank-reference-preview.spec.ts',
       'e2e/property-board-followthrough-desk.spec.ts',
       'e2e/food-catering-prep-lane.spec.ts',
-      'e2e/food-prep-ingredient-plan.spec.ts',
       'e2e/church-free-event-attendance-correction.spec.ts',
       'e2e/permit-equipment-warranty-date-review-mobile.spec.ts',
       'e2e/permit-equipment-expiry-workbench.spec.ts',
@@ -300,13 +385,12 @@ try {
       'e2e/pet-room-over-capacity.spec.ts',
       'e2e/pet-room-reschedule-compare.spec.ts',
       'e2e/pet-booking-exact-receipt.spec.ts',
-      'e2e/pet-series-cancellation.spec.ts',
+      'e2e/pet-new-visit-closure.spec.ts',
       'e2e/scriptops-reviewed-catalog-component.spec.ts',
       'e2e/scriptops-runbook-receipt.spec.ts',
       'e2e/pet-visit-contact-visibility.spec.ts',
       'e2e/pet-owner-homework-v134.spec.ts',
       'e2e/pet-eligibility-exact-window.spec.ts',
-      'e2e/pet-dispatch-reconciliation.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
       'e2e/food-register-availability-find.spec.ts',
       'e2e/food-pilot-landing.spec.ts',
@@ -314,6 +398,8 @@ try {
       'e2e/food-close-held-recheck.spec.ts',
       'e2e/food-held-ticket-lookup.spec.ts',
       'e2e/food-stock-count-run.spec.ts',
+      'e2e/food-prep-ingredient-plan.spec.ts',
+      'e2e/food-stock-exceptions.spec.ts',
       'e2e/food-reorder-exact-receipt.spec.ts',
       'e2e/food-cash-movement-recovery.spec.ts',
       'e2e/food-cash-result-exact.spec.ts',
@@ -321,6 +407,7 @@ try {
       'e2e/permit-work-order-withdrawal.spec.ts',
       'e2e/property-maintenance-handoff-desk.spec.ts',
       'e2e/hoa-native-vendor-closeout.spec.ts',
+      'e2e/hoa-internal-maintenance.spec.ts',
       'e2e/property-preventive-exceptions-desk.spec.ts',
       'e2e/property-policy-records-desk.spec.ts',
       'e2e/food-handoff-summary.spec.ts',
@@ -329,11 +416,14 @@ try {
       'e2e/permit-warranty-same-asset.spec.ts',
       'e2e/permit-warranty-duplicate-receipt.spec.ts',
       'e2e/permit-crew-completion-handoff.spec.ts',
+      'e2e/permit-reviewed-milestone-completion.spec.ts',
       'e2e/permit-crew-native-completion.spec.ts',
       'e2e/permit-cross-job-crew-agenda.spec.ts',
       'e2e/permit-trade-bids-mobile.spec.ts',
       'e2e/permit-estimate-revision-compare.spec.ts',
+      'e2e/permit-estimate-proposal-document.spec.ts',
       'e2e/permit-change-proposal-preview.spec.ts',
+      'e2e/permit-approved-turnover-target.spec.ts',
       'e2e/permit-milestone-billing-preview.spec.ts',
       'e2e/permit-recorded-visit-focus.spec.ts',
       'e2e/permit-inspection-windows.spec.ts',
@@ -384,8 +474,10 @@ try {
         '390px Pet visit invoice waits for the exact approved receipt',
         'manager receives a distinct batch, rejects duplicate input, and opens one immutable intake receipt on a phone',
         'manager releases two exact matched intake items on phone and checks original lost receipt without repeating write',
-        'manager verifies the exact dated pickup work-list receipt on a phone (wrong-reviewed-day)',
         'manager closes a past month and downloads its fixed statement, not the current payable',
+        'manager reviewed checkout uses net line prices, explicit tax, and reopens a mobile receipt',
+        'manager receives shop-owned property and reopens its separate receipt on a phone',
+        'manager verifies the exact dated pickup work-list receipt on a phone (wrong-reviewed-day)',
         'pet manager time off shows incomplete private evidence without breaking the rest of the desk',
         'pet issuer and booking desk reflect one credit across reservation, completed attendance and reload',
         'pet progress can go on an owner report only after an explicit share choice',

@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {GivingRefusal,absent,forbidden,canRead,authorizeGivingCommand,canonicalGivingCommand,planGivingEvent,
- projectGivingEvents,givingTotals,type Authority,type FinanceRole,type GivingCommand,type Event,type Batch} from './church-giving-ledger-domain.js';
+ projectGivingEvents,givingTotals,givingComparisonEvidence,type GivingEvidenceSelection,type Authority,type FinanceRole,type GivingCommand,type Event,type Batch} from './church-giving-ledger-domain.js';
 
 type Actor={tenantId:string;userId:string;moduleAccess:string};
 type EventRow={event_id:string;actor_id:string;kind:string;command:GivingCommand;occurred_at:Date|string;command_hash:string};
@@ -98,6 +98,11 @@ export function churchGivingLedgerService(pool:Pick<Pool,'connect'>){
   }),
   read:(actor:Actor,batchId:string)=>transaction(actor,async(client,a)=>{
    finance(a);const batch=await load(client,actor.tenantId,batchId);if(!batch)throw absent();return publicBatch(batch,actor);
+  }),
+  reviewEvidence:(actor:Actor,batchId:string,expected:GivingEvidenceSelection)=>transaction(actor,async(client,a)=>{
+   finance(a);const batch=await load(client,actor.tenantId,batchId);if(!batch)throw absent();
+   const packet={tenantId:actor.tenantId,...givingComparisonEvidence(batch,expected)};
+   return {packet,sha256:createHash('sha256').update(JSON.stringify(packet)).digest('hex')};
   }),
   original:(actor:Actor,commandId:string)=>transaction(actor,async(client,a)=>{
    if(!a.admin&&!canRead(a))throw forbidden();

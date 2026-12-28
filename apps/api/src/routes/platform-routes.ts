@@ -89,6 +89,8 @@ import {
   listTorqueShedCatalogMappings,
   projectTorqueShedCreditCatalog,
 } from '../lib/torqueshed-credit-catalog.js';
+import { torqueTokenPurchaseReadiness } from '../lib/operatoros-token-billing.js';
+import { describeTorqueCreditReadinessChecks } from '../lib/torque-credit-readiness.js';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -1534,12 +1536,15 @@ export async function registerPlatformRoutes(app: FastifyInstance) {
     };
   });
 
-  app.get('/v1/platform/torqueshed/credit-catalog', { preHandler: [requireSuperAdmin] }, async () => {
+  app.get('/v1/platform/torqueshed/credit-catalog', { preHandler: [requireSuperAdmin] }, async (_request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const configuredMode = process.env.STRIPE_MODE === 'test' || process.env.STRIPE_MODE === 'live'
       ? process.env.STRIPE_MODE
       : null;
     const rows = configuredMode ? await listTorqueShedCatalogMappings(configuredMode) : [];
-    return projectTorqueShedCreditCatalog(configuredMode, rows);
+    const catalog = projectTorqueShedCreditCatalog(configuredMode, rows);
+    const readiness = await torqueTokenPurchaseReadiness();
+    return { ...catalog, purchaseReadiness: { ...readiness, checks: describeTorqueCreditReadinessChecks(readiness) } };
   });
 
   // Retained compatibility endpoint. The forward model uses one shared

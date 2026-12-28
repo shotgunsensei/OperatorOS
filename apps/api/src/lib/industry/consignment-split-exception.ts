@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {and,desc,eq,isNull,sql} from 'drizzle-orm';
+import {and,desc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {attachConsignmentCustodyTermsAtIntake} from './consignment-custody-terms.js';
@@ -49,7 +49,7 @@ export async function recordConsignmentSplitException(
   const agreement=active[0];
   if(!agreement||!matchesSplitExceptionPredecessor(data,agreement)||agreement.data.effectiveOn===active[1]?.data.effectiveOn||
     typeof agreement.data.effectiveOn!=='string')throw bad('The active split agreement differs from the reviewed predecessor. Refresh the consignor before receiving.');
-  const taken=await tx.select({id:items.id}).from(items).where(and(...activeLane,eq(items.itemType,stockType),
+  const taken=await tx.select({id:items.id}).from(items).where(and(...activeLane,inArray(items.itemType,[stockType,'industry_v1:owned_stock_item']),
     sql`upper(btrim(${items.data}->>'sku')) = ${data.sku}`)).limit(1);
   if(taken.length)throw bad('That SKU already identifies existing stock. No new inventory was received.');
   const receiptId=randomUUID(),stockId=randomUUID();

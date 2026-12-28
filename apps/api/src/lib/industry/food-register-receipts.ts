@@ -107,3 +107,44 @@ export async function listRegisterReceipts(s: Scope, query: { after?: string; or
     .slice(0,25).map(({ cursorValid: _validated, ...row }) => ({ ...row, issuedAt: new Date(row.issuedAt).toISOString() }));
   return { receipts, nextCursor: result.rows.length > 25 ? receipts.at(-1)?.id ?? null : null };
 }
+
+export type ReceiptHistoryQuery = { from: string; through: string; item?: string; drawerId?: string; after?: string };
+export function validReceiptHistoryRange(from:string,through:string){
+  const parse=(day:string)=>{const n=Date.parse(day+'T00:00:00.000Z');return Number.isFinite(n)&&new Date(n).toISOString().slice(0,10)===day?n:NaN;};
+  const a=parse(from),b=parse(through);
+  return Number.isFinite(a)&&Number.isFinite(b)&&b>=a&&b-a<31*86400000;
+}
+export async function searchStationReceipts(s:Omit<Scope,'drawer'>,station:string,q:ReceiptHistoryQuery){
+  if(!validReceiptHistoryRange(q.from,q.through))throw new RegisterReceiptNotFound();
+  // Match only literal sold names/variants/modifiers in frozen receipt snapshots, never the current menu.
+  // Date boundaries are explicit UTC days; cursor must itself satisfy the same authorization and filters.
+  const item=q.item?.trim()||null;
+  const result=await db.execute<(Summary|{id:null})&{closed:boolean;cursorValid:boolean}>(sql`
+    WITH matching AS (
+      SELECT ${summary},d.closed_at IS NOT NULL AS closed
+      FROM food_register_drawers d JOIN food_register_cash_postings p ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id
+      JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id
+      WHERE d.tenant_id=${s.tenant} AND d.station_id=${station} AND o.station_id=d.station_id
+        AND (${s.manager} OR d.cashier_id=${s.actor})
+        AND (${q.drawerId??null}::varchar IS NULL OR d.id=${q.drawerId??null})
+        AND p.receipt_id IS NOT NULL AND o.menu_id IS NOT NULL AND o.remaining_cents=0 AND o.voided_at IS NULL
+        AND p.posted_at>=(${q.from}::date::timestamp AT TIME ZONE 'UTC')
+        AND p.posted_at<((${q.through}::date+1)::timestamp AT TIME ZONE 'UTC')
+        AND (${item}::text IS NULL OR EXISTS (
+          SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.receipt_quote->'lines')='array'
+            THEN p.receipt_quote->'lines' ELSE '[]'::jsonb END) l
+          WHERE strpos(lower(concat_ws(' ',l->>'name',l->>'variantName')),lower(${item}::text))>0
+          OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(l->'modifiers')='array'
+            THEN l->'modifiers' ELSE '[]'::jsonb END) m WHERE strpos(lower(m->>'name'),lower(${item}::text))>0)
+        ))
+    ), marker AS (SELECT "issuedAt",id FROM matching WHERE id=${q.after??null}), page AS (
+      SELECT * FROM matching WHERE (${q.after??null}::varchar IS NULL OR ("issuedAt",id)<(SELECT "issuedAt",id FROM marker))
+      ORDER BY "issuedAt" DESC,id DESC LIMIT 26
+    )
+    SELECT page.*,(${q.after??null}::varchar IS NULL OR EXISTS(SELECT 1 FROM marker)) AS "cursorValid"
+    FROM (SELECT 1) anchor LEFT JOIN page ON true ORDER BY page."issuedAt" DESC,page.id DESC`);
+  if(!result.rows[0]?.cursorValid)throw new RegisterReceiptNotFound();
+  const matches=result.rows.filter((r):r is Summary&{closed:boolean;cursorValid:boolean}=>r.id!==null);
+  const receipts=matches.slice(0,25).map(({cursorValid:_valid,...row})=>({...row,issuedAt:new Date(row.issuedAt).toISOString()}));
+  return {receipts,nextCursor:matches.length>25?receipts.at(-1)?.id??null:null};
+}

@@ -90,6 +90,16 @@ export function registerChurchGroupAvailability(app:FastifyInstance,environment=
   if(!await tenantHasModuleEntitlement(r.tenantContext.tenantId,slug))return reply.code(404).send({error:'Availability pilot unavailable.'});
  };
  const opts={onRequest:async(_:unknown,r:FastifyReply)=>{r.header('Cache-Control','private, no-store');},preHandler:[requireTenantMember,gate],bodyLimit:4096};
+ // The exact small-group pages are intentionally outside AuthProvider. Bind
+ // UI visibility and every action to a currently authorized signed actor.
+ app.get(base+'/access',opts,async(req,reply)=>{
+  try{const p=z.discriminatedUnion('role',[z.object({role:z.literal('leader'),groupId:id,meetingId:id}).strict(),z.object({role:z.literal('member'),groupId:id,approvalId:id}).strict()]).parse(req.query);
+   return await db.transaction(async tx=>{const a=await actor(tx,req);
+    if(p.role==='leader'){const m=await meeting(tx,a.tenantId,p.groupId,p.meetingId);if(m.g.data.leaderUserId!==a.userId)throw missing();}
+    else{const e=await eligible(tx,a.tenantId,p.groupId,p.approvalId);if(e.memberUserId!==a.userId||e.memberMembershipId!==a.membershipId)throw missing();}
+    return {tenantId:a.tenantId,actorId:a.userId,membershipId:a.membershipId,...p};
+   });}catch(e){return fail(reply,e);}
+ });
  app.get(base+'/leader/:groupId/:meetingId',opts,async(req,reply)=>{
   try{const p=z.object({groupId:id,meetingId:id}).parse(req.params);return await db.transaction(async tx=>{
    const a=await actor(tx,req),m=await meeting(tx,a.tenantId,p.groupId,p.meetingId);if(m.g.data.leaderUserId!==a.userId)throw missing();
@@ -109,7 +119,7 @@ export function registerChurchGroupAvailability(app:FastifyInstance,environment=
     }
     rows.push({approvalId:e.a.id,approvalVersion:e.a.version,memberId:e.member.id,memberVersion:e.member.version,name:e.name,release});
    }
-   return {tenantId:a.tenantId,groupId:p.groupId,groupVersion:m.g.version,meetingId:p.meetingId,meetingVersion:m.m.version,recordedDate:m.recordedDate,
+   return {tenantId:a.tenantId,actorId:a.userId,groupId:p.groupId,groupVersion:m.g.version,meetingId:p.meetingId,meetingVersion:m.m.version,recordedDate:m.recordedDate,
      recordedTime:m.recordedTime,deadlineLimit:new Date(deadlineLimit(m.recordedDate,m.recordedTime)).toISOString(),members:rows};
   });}catch(e){return fail(reply,e);}
  });
@@ -122,7 +132,7 @@ export function registerChurchGroupAvailability(app:FastifyInstance,environment=
    if(!g||g.data.leaderUserId!==a.userId)throw missing();
    if(d.requestId===p.requestId){if(d.leaderMembershipId!==a.membershipId)throw missing();await currentGrant(tx,a.tenantId,row);}
    else if(d.revokeRequestId!==p.requestId||d.revokerMembershipId!==a.membershipId||row.status!=='revoked')throw missing();
-   return {receipt:grantReceipt(row,d)};
+   return {actorId:a.userId,receipt:grantReceipt(row,d)};
   });}catch(e){return fail(reply,e);}
  });
  app.post(base+'/release',opts,async(req,reply)=>{
@@ -131,15 +141,15 @@ export function registerChurchGroupAvailability(app:FastifyInstance,environment=
    const e=await eligible(tx,a.tenantId,p.groupId,p.approvalId);
    if(m.g.version!==p.groupVersion||m.m.version!==p.meetingVersion||e.a.version!==p.approvalVersion||e.member.id!==p.memberId||e.member.version!==p.memberVersion||e.memberUserId===a.userId)throw stale();
    const [prior]=await tx.select().from(items).where(and(...scope(a.tenantId,grantKind),eq(items.createdByUserId,a.userId),eq(f('requestId'),p.requestId))).limit(1);
-   if(prior){const {d}=await currentGrant(tx,a.tenantId,prior);if(Object.entries(p).some(([k,val])=>d[k as keyof Grant]!==val))throw stale();return {created:false,receipt:grantReceipt(prior,d)};}
+   if(prior){const {d}=await currentGrant(tx,a.tenantId,prior);if(Object.entries(p).some(([k,val])=>d[k as keyof Grant]!==val))throw stale();return {actorId:a.userId,created:false,receipt:grantReceipt(prior,d)};}
    const now=await clock(tx),expiry=Date.parse(p.deadline);if(expiry<=now||expiry>now+7*86400000||expiry>deadlineLimit(m.recordedDate,m.recordedTime))throw stale();
    const [active]=await tx.select({id:items.id}).from(items).where(and(...scope(a.tenantId,grantKind),eq(f('meetingId'),p.meetingId),
      eq(f('approvalId'),p.approvalId),eq(items.status,'active'))).limit(1);if(active)throw stale();
    const d=storedGrant.parse({...p,leaderId:a.userId,leaderMembershipId:a.membershipId,memberUserId:e.memberUserId,memberMembershipId:e.memberMembershipId,
      identityId:e.identityId,identityVersion:e.identityVersion,recordedDate:m.recordedDate,recordedTime:m.recordedTime});
    const [row]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:grantKind,title:'Private planned meeting availability release',status:'active',data:d,createdByUserId:a.userId}).returning();
-   return {created:true,receipt:grantReceipt(row,d)};
-  });return reply.code(result.created?201:200).send({receipt:result.receipt});}catch(e){return fail(reply,e);}
+   return {actorId:a.userId,created:true,receipt:grantReceipt(row,d)};
+  });return reply.code(result.created?201:200).send({actorId:result.actorId,receipt:result.receipt});}catch(e){return fail(reply,e);}
  });
  app.post(base+'/revoke',opts,async(req,reply)=>{
   try{const p=revoke.parse(req.body);return await db.transaction(async tx=>{
@@ -147,11 +157,11 @@ export function registerChurchGroupAvailability(app:FastifyInstance,environment=
    if(!row)throw missing();const d=storedGrant.parse(row.data);
    const [g]=await tx.select().from(items).where(and(...native(a.tenantId,'church_small_group'),eq(items.id,d.groupId),eq(items.status,'active'))).limit(1);
    if(!g||g.data.leaderUserId!==a.userId||d.leaderId!==a.userId)throw missing();
-   if(row.status==='revoked'&&row.version===p.grantVersion+1&&d.revokeRequestId===p.requestId&&d.revokerMembershipId===a.membershipId)return {receipt:grantReceipt(row,d)};
+   if(row.status==='revoked'&&row.version===p.grantVersion+1&&d.revokeRequestId===p.requestId&&d.revokerMembershipId===a.membershipId)return {actorId:a.userId,receipt:grantReceipt(row,d)};
    if(row.status!=='active'||row.version!==p.grantVersion)throw stale();
    const next=storedGrant.parse({...d,revokeRequestId:p.requestId,revokerMembershipId:a.membershipId,revokedAt:new Date().toISOString()});
    const [saved]=await tx.update(items).set({status:'revoked',data:next,version:row.version+1,updatedAt:new Date()}).where(and(...scope(a.tenantId,grantKind),eq(items.id,row.id),eq(items.version,row.version))).returning();
-   return {receipt:grantReceipt(saved,next)};
+   return {actorId:a.userId,receipt:grantReceipt(saved,next)};
   });}catch(e){return fail(reply,e);}
  });
  app.get(base+'/member/:approvalId',opts,async(req,reply)=>{
@@ -169,7 +179,7 @@ export function registerChurchGroupAvailability(app:FastifyInstance,environment=
       deadline:d.deadline,intent:intent?intentReceipt(intent,row,d):null});
    }catch(err){if(!(err instanceof Refusal&&err.status===404))throw err;}}
    if(!meetings.length)throw missing();
-   return {tenantId:a.tenantId,approvalId:p.approvalId,groupId,groupTitle,activeMembership:true,meetings};
+   return {tenantId:a.tenantId,actorId:a.userId,approvalId:p.approvalId,groupId,groupTitle,activeMembership:true,meetings};
   });}catch(e){return fail(reply,e);}
  });
  app.post(base+'/intent',opts,async(req,reply)=>{
@@ -180,10 +190,10 @@ export function registerChurchGroupAvailability(app:FastifyInstance,environment=
    if(row.version!==p.grantVersion)throw stale();
    const old=await existingIntent(tx,a.tenantId,row.id);
    if(old){const prior=storedIntent.parse(old.data);if(Object.entries(p).some(([k,val])=>prior[k as keyof typeof prior]!==val))throw stale();
-    return {created:false,receipt:intentReceipt(old,row,d)};}
+    return {actorId:a.userId,created:false,receipt:intentReceipt(old,row,d)};}
    const data=storedIntent.parse({...p,memberMembershipId:a.membershipId,groupId:d.groupId,meetingId:d.meetingId,memberId:d.memberId,approvalId:d.approvalId,recordedAt:new Date().toISOString()});
    const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:intentKind,title:'Private meeting availability intent',status:'recorded',data,createdByUserId:a.userId}).returning();
-   return {created:true,receipt:intentReceipt(saved,row,d)};
-  });return reply.code(result.created?201:200).send({receipt:result.receipt});}catch(e){return fail(reply,e);}
+   return {actorId:a.userId,created:true,receipt:intentReceipt(saved,row,d)};
+  });return reply.code(result.created?201:200).send({actorId:result.actorId,receipt:result.receipt});}catch(e){return fail(reply,e);}
  });
 }

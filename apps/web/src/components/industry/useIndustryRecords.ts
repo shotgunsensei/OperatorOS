@@ -22,6 +22,8 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
   const [revision, setRevision] = useState(0);
   const [ready, setReady] = useState(false);
   const [canManage, setCanManage] = useState(false);
+  const [consignmentOwnedIntake,setConsignmentOwnedIntake]=useState(false);
+  const [consignmentPricingReview,setConsignmentPricingReview]=useState(false);
   const writing = useRef(false);
   const selected = () => getActiveTenantId() === tenantId;
   const reload = useCallback(() => {
@@ -35,13 +37,13 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    setRecords([]); setReady(false); setCanManage(false); setLoading(true); setError('');
+    setRecords([]); setReady(false); setCanManage(false); setConsignmentPricingReview(false); setConsignmentOwnedIntake(false); setLoading(true); setError('');
     async function load() {
       if (getActiveTenantId() !== tenantId) throw new Error('Select this organization to view its workspace.');
       const all = new Map<string, IndustryRecord>();
       let after: string | undefined;
       const seenCursors = new Set<string>();
-      let manager: boolean | undefined;
+      let manager: boolean | undefined,pricing: boolean | undefined,owned: boolean | undefined;
       do {
         const page = await industryOperationsApi.list(slug, tenantId, after, controller.signal);
         if (!active) return;
@@ -50,6 +52,12 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
           throw new Error('Workspace permissions changed. Refresh to load the current records.');
         }
         manager = pageManager;
+        const pagePricing=slug==='consignment'&&pageManager&&page.capabilities?.consignmentPricingReview===true;
+        if(pricing!==undefined&&pricing!==pagePricing)throw new Error('Workspace pricing readiness changed. Refresh to review current records.');
+        pricing=pagePricing;
+        const pageOwned=slug==='consignment'&&pageManager&&page.capabilities?.consignmentOwnedIntake===true;
+        if(owned!==undefined&&owned!==pageOwned)throw new Error('Workspace intake readiness changed. Refresh to review current records.');
+        owned=pageOwned;
         if (getActiveTenantId() !== tenantId || page.records.some(row => row.tenantId !== tenantId)) {
           throw new Error('Organization changed. Reopen the workspace.');
         }
@@ -65,6 +73,8 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
       } while (after);
       setRecords([...all.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
       setCanManage(manager === true);
+      setConsignmentPricingReview(pricing===true);
+      setConsignmentOwnedIntake(owned===true);
       setReady(true);
     }
     void load().catch(err => { if (active) setError(message(err)); })
@@ -108,5 +118,5 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
       return saved;
     });
   }
-  return { records, loading, error, mutationError, working, canManage, refreshRequired: !loading && !error && !ready, reload, create, update };
+  return { records, loading, error, mutationError, working, canManage,consignmentPricingReview,consignmentOwnedIntake, refreshRequired: !loading && !error && !ready, reload, create, update };
 }

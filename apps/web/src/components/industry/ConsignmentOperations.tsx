@@ -1,8 +1,12 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import {consignmentCheckoutPricing} from '@operatoros/sdk/consignment-checkout-pricing';
 import { getActiveTenantId } from '@/lib/auth';
 import ConsignmentCashChangePreview from './ConsignmentCashChangePreview';
+import {ConsignorPayoutRelease} from './ConsignorPayoutPortal';
+import {ConsignorArchiveRelease} from './ConsignorArchivePortal';
+import {ConsignorRelease} from './ConsignorPortal';
 import {cashReviewExpiry} from './consignment-cash-change-preview';
 import {changeTenderDraft,emptyTenderDraft,reviewedTenderTotal,type CheckoutTenderDraft} from './consignment-quick-tender-total';
 import {makeUnpaidBasket,readUnpaidBasket,matchUnpaidBasket,unpaidBasketKey,type UnpaidBasketMarker} from './consignment-unpaid-basket';
@@ -11,11 +15,13 @@ import PosReviewDesk from './PosReviewDesk';
 import ConsignmentCycleCount from './ConsignmentCycleCount';
 import ConsignmentMarkdowns from './ConsignmentMarkdowns';
 import ConsignmentStockBins from './ConsignmentStockBins';
+import ConsignmentPeriodJournal from './ConsignmentPeriodJournal';
 import ConsignmentPeriodCloseReview from './ConsignmentPeriodCloseReview';
 import ConsignmentStockReport,{type AgedMarkdownPin} from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
 import {nextMatchedIntakeStock} from './consignment-handoff-tag';
+import ConsignmentOwnedIntake from './ConsignmentOwnedIntake';
 import ConsignmentBatchIntake from './ConsignmentBatchIntake';
 import ConsignmentSplitException from './ConsignmentSplitException';
 import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './ConsignmentCheckoutRecovery';
@@ -40,8 +46,9 @@ const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexW
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
 const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',sale_returned:'Sale reversed',returned:'Returned to consignor',withdrawn:'Awaiting pickup',picked_up:'Pickup completed',donated:'Authorized donation recorded'};
-const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue','Batch intake','Drawer reviews','Store credit'] as const;
+const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue','Batch intake','Drawer reviews','Period journal','Store credit'] as const;
 type Tab = typeof tabs[number];
+type PricingDraft={quote:string;enabled:boolean;rate:string;reason:string;discounts:Record<string,string>};
 function amount(value: string, maximum: number, minimum: number) {
   if (!/^\d{1,6}(?:\.\d{1,2})?$/.test(value)) throw new Error('Enter an amount with up to two decimal places.');
   const [whole,fraction=''] = value.split('.');
@@ -57,7 +64,7 @@ function checkoutMoney(value:string,maximum:number,minimum:number) {
   if(cents<minimum||cents>maximum)throw new Error('The amount is outside the supported range.');
   return cents;
 }
-function receiptLines(value:unknown):Array<{id:string;title:string;sku:string;proceedsCents:number}>{
+function receiptLines(value:unknown):Array<{id:string;title:string;sku:string;proceedsCents:number;askingCents?:number;discountCents?:number;consignorShareBps?:number}>{
   if(typeof value!=='string'||value.length>5000)return [];
   try{
     const rows=JSON.parse(value);
@@ -74,16 +81,21 @@ function matchesCheckoutReceipt(saved:IndustryRecord,attempt:CheckoutRecoveryAtt
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(saved.id)||
     data.tenderReference!==original.tenderReference||data.tenderMethod!==original.tenderMethod||data.recordedOn!==original.recordedOn||
     data.externalTaxCents!==original.externalTaxCents||data.recordedTenderCents!==original.recordedTenderCents||
-    (data.drawerShiftId??null)!==(original.drawerShiftId??null)||data.itemCount!==basket.length||
+    (data.drawerShiftId??null)!==(original.drawerShiftId??null)||(data.pricingReview??null)!==(original.pricingReview??null)||data.itemCount!==basket.length||
     typeof data.itemRefs!=='string'||data.itemRefs.length>2000)return false;
   const lines=receiptLines(data.receiptLines);
   const expected=new Map(basket.map(item=>[item.id,item]));
   if(expected.size!==basket.length||lines.length!==basket.length||new Set(lines.map(line=>line.id)).size!==basket.length)return false;
   const proceeds=lines.reduce((sum,line)=>sum+line.proceedsCents,0);
   if(data.proceedsCents!==proceeds||proceeds+original.externalTaxCents!==original.recordedTenderCents)return false;
+  let priced:ReturnType<typeof consignmentCheckoutPricing>;
+  try{priced=consignmentCheckoutPricing(basket.map(r=>({id:r.id,askingCents:Number(r.data.askingPriceCents)})),original.pricingReview);}
+  catch{return false;}
+  if(priced.proceedsCents!==proceeds||(priced.taxCents!==undefined&&priced.taxCents!==original.externalTaxCents))return false;
   const allLinesMatch=lines.every(line=>{
-    const item=expected.get(line.id);
-    return item&&item.data.sku===line.sku&&item.title===line.title&&item.data.askingPriceCents===line.proceedsCents;
+    const item=expected.get(line.id),net=priced.netLines.find(row=>row.id===line.id);
+    return item&&net&&item.data.sku===line.sku&&item.title===line.title&&net.proceedsCents===line.proceedsCents&&
+      (!priced.review||(line.askingCents===net.askingCents&&line.discountCents===net.discountCents&&line.consignorShareBps===item.data.consignorShareBps));
   });
   if(!allLinesMatch)return false;
   try{
@@ -147,6 +159,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const restoreBasket=savedUnpaid?.tenantId===tenantId?savedUnpaid:null;
   const [,setBasketExpiryTick]=useState(0);
   const [checkoutDraft,setCheckoutDraft]=useState<CheckoutTenderDraft|null>(null);
+  const [pricingDraft,setPricingDraft]=useState<PricingDraft|null>(null);
   const [savedReceipt,setSavedReceipt]=useState('');
   const [recovery,setRecovery]=useState<CheckoutRecoveryMarker|null>(null);
   const [checkoutReference,setCheckoutReference]=useState('');
@@ -158,7 +171,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const pendingCheckout=recovery?.tenantId===tenantId?recovery:null;
   const checkoutBlocked=!!pendingCheckout||recoveryReadyTenant!==tenantId||recoveryUnreadable||checkoutInFlight;
   useEffect(()=>{
-    setRecovery(null);setCheckoutReference('');setRecoveryUnreadable(false);setBasketIds([]);setSavedUnpaid(null);
+    setRecovery(null);setCheckoutReference('');setRecoveryUnreadable(false);setBasketIds([]);setSavedUnpaid(null);setPricingDraft(null);setCheckoutDraft(null);
     try{
       const marker=readCheckoutMarker(sessionStorage.getItem(checkoutMarkerKey(tenantId)),tenantId);
       if(marker){setRecovery(marker);setTab('Checkout');}
@@ -364,7 +377,22 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const draft=checkoutDraft?.quote===checkoutQuote?checkoutDraft:emptyTenderDraft(checkoutQuote);
   const cashPreviewReady=basketReady&&canEdit&&basket.every(r=>r.tenantId===tenantId&&
     typeof r.data.askingPriceCents==='number'&&Number.isInteger(r.data.askingPriceCents)&&r.data.askingPriceCents>=1&&r.data.askingPriceCents<=99_999_999);
-  const reviewedTotal=cashPreviewReady?reviewedTenderTotal(listedProceeds,draft.tax,draft.method):null;
+  const reviewDraft:PricingDraft=pricingDraft?.quote===checkoutQuote?pricingDraft:{quote:checkoutQuote,enabled:false,rate:'',reason:'',discounts:{}};
+  let exactPricing:ReturnType<typeof consignmentCheckoutPricing>|null=null;
+  if(reviewDraft.enabled&&ops.canManage&&ops.consignmentPricingReview){
+    try{
+      const taxRateBps=checkoutMoney(reviewDraft.rate,10000,0);
+      exactPricing=consignmentCheckoutPricing(basket.map(r=>({id:r.id,askingCents:Number(r.data.askingPriceCents)})),
+        JSON.stringify({taxRateBps,reason:reviewDraft.reason,discounts:basket.map(r=>({id:r.id,cents:checkoutMoney(reviewDraft.discounts[r.id]??'0',99_999_999,0)}))}));
+    }catch{/* invalid manager inputs must not yield a payable total */}
+  }
+  const pricedProceeds=exactPricing?.proceedsCents??listedProceeds;
+  const pricedTax=reviewDraft.enabled?(exactPricing?.taxCents===undefined?'':(exactPricing.taxCents/100).toFixed(2)):draft.tax;
+  const reviewedTotal=cashPreviewReady&&(!reviewDraft.enabled||exactPricing)?reviewedTenderTotal(pricedProceeds,pricedTax,draft.method):null;
+  function changePricing(next:PricingDraft){
+    setPricingDraft(next);
+    setCheckoutDraft({...draft,tender:'',verified:false});
+  }
   async function addToCheckout(record:typeof stock[number]){
     if(!canEdit||checkoutBlocked||restoreBasket||basketIds.includes(record.id)||basketIds.length>=8||
       record.tenantId!==tenantId||getActiveTenantId()!==tenantId)return false;
@@ -460,7 +488,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       {!primaryTabs.some(name=>name===tab)&&<small>Open: {tab}</small>}
     </nav>
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Period journal'&&<ConsignmentPeriodJournal key={tenantId} tenantId={tenantId}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentDrawerReview key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentOwnedIntake key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}
       notice={batchNotice} onNotice={setBatchNotice} onOpenMatched={(batch,review,expected)=>{
         if(!ops.canManage||!canEdit||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
@@ -502,6 +532,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading && !ops.error && tab==='Inventory' && <div style={grid}>
       <section style={panel} aria-label="Stock queue">
         <h2 style={{margin:0}}>Stock queue</h2>
+        <p style={{margin:0}}>Consigned inventory only. Shop-owned items have a separate inventory workspace.</p>
+          {ops.canManage&&<button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Batch intake')}>Shop-owned intake and inventory ({ops.records.filter(r=>r.kind==='owned_stock_item').length})</button>}
         {tagPrintError&&<p role="alert">{tagPrintError}</p>}
         <form className="cs-scan-row" style={row} onSubmit={event=>{event.preventDefault();const candidate=scan.trim();if(!candidate)return;
           setSelected(null);setScannedSku(candidate);}}>
@@ -684,8 +716,29 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {!checkoutBlocked&&basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
         {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
         {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
-        {cashPreviewReady&&!checkoutBlocked&&draft.method==='cash'&&<ConsignmentCashChangePreview key={JSON.stringify([checkoutQuote,draft.tax])}
-          proceeds={listedProceeds} tax={draft.tax} expiresAt={basketExpiry}/>}
+        {cashPreviewReady&&!checkoutBlocked&&(ops.canManage||reviewDraft.enabled)&&<section style={panel} aria-label="Manager checkout pricing">
+          <h3 style={{margin:0}}>Manager pricing review</h3>
+          {!ops.consignmentPricingReview&&<p role="status">Reviewed pricing is not enabled for this shop. Existing external-tender checkout remains available.</p>}
+          <label><input type="checkbox" checked={reviewDraft.enabled} disabled={!canEdit||!ops.canManage||!ops.consignmentPricingReview}
+            onChange={e=>changePricing({...reviewDraft,enabled:e.target.checked})}/> Use reviewed item discounts and one shop-specified tax rate</label>
+          {reviewDraft.enabled&&<>{(!ops.canManage||!ops.consignmentPricingReview)?<p role="alert">Manager access or pricing readiness changed. Do not record this checkout.</p>:<>
+            <p>Enter the rate appropriate for this exact sale, after discounts. Zero must be entered explicitly when appropriate. OperatorOS does not determine the applicable tax rate or exemptions.</p>
+            <label style={field}>Reviewed tax rate (%)<input aria-label="Reviewed tax rate (%)" inputMode="decimal" value={reviewDraft.rate}
+              disabled={!canEdit} onChange={e=>changePricing({...reviewDraft,rate:e.target.value})} placeholder="Enter rate"/></label>
+            <label style={field}>Manager pricing reason<select value={reviewDraft.reason} disabled={!canEdit} onChange={e=>changePricing({...reviewDraft,reason:e.target.value})}>
+              <option value="">Select reason</option><option value="approved_promotion">Approved promotion</option><option value="condition_adjustment">Condition adjustment</option>
+              <option value="customer_service">Customer service</option><option value="agreed_discount">Agreed discount</option></select></label>
+            {basket.map(r=><label key={r.id} style={field}>Discount for {r.title} (USD) – listed {money(Number(r.data.askingPriceCents))}
+              <input aria-label={'Discount for '+r.title+' (USD)'} inputMode="decimal" disabled={!canEdit} value={reviewDraft.discounts[r.id]??'0.00'}
+                onChange={e=>changePricing({...reviewDraft,discounts:{...reviewDraft.discounts,[r.id]:e.target.value}})}/></label>)}
+            {exactPricing?<div role="status" style={field}><strong>Reviewed item proceeds: {money(exactPricing.proceedsCents)}</strong>
+              <span>Discount: {money(exactPricing.discountCents)} · Tax: {money(exactPricing.taxCents??0)} · Expected sale: {money(exactPricing.proceedsCents+(exactPricing.taxCents??0))}</span>
+              <small>Each item’s existing consignor split applies to its reviewed net proceeds. Original list prices and agreement terms remain unchanged.</small></div>:
+              <p role="status">Enter an explicit rate, reason, and valid discounts. Each line must retain at least one cent of proceeds.</p>}
+          </>}</>}
+        </section>}
+        {cashPreviewReady&&!checkoutBlocked&&draft.method==='cash'&&(!reviewDraft.enabled||exactPricing)&&<ConsignmentCashChangePreview key={JSON.stringify([checkoutQuote,pricedTax,exactPricing?.canonicalReview])}
+          proceeds={pricedProceeds} tax={pricedTax} expiresAt={basketExpiry}/>}
         {canWrite&&basketReady&&!checkoutBlocked&&<form key={checkoutQuote} style={field} onSubmit={e=>void run(e,async form=>{
           // The timer and a React render are not authority when the browser
           // has throttled a checkout tab. Read the current clock on submit.
@@ -696,12 +749,13 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           if(attach&&(tenderMethod!=='cash'||!cashShift||cashShift.tenantId!==tenantId))
             throw new Error('Only already accepted cash can be attributed to your current cash shift. Refresh before retrying.');
           const externalTaxCents=checkoutMoney(text(form,'tax'),99_999_999,0),recordedTenderCents=checkoutMoney(text(form,'tender'),899_999_991,1);
-          const exactTotal=reviewedTenderTotal(listedProceeds,text(form,'tax'),tenderMethod);
+          if(reviewDraft.enabled&&(!ops.canManage||!ops.consignmentPricingReview||!exactPricing))throw Error('Complete the current manager pricing review before recording.');
+          const exactTotal=reviewedTenderTotal(pricedProceeds,text(form,'tax'),tenderMethod);
           if(!cashPreviewReady||exactTotal===null||recordedTenderCents!==exactTotal)throw new Error('Recorded tender must equal the exact held-item total plus external tax. Check the original payment before continuing.');
           const attempt:CheckoutRecoveryAttempt={tenantId,data:{
             tenderReference:text(form,'tenderRef'),tenderMethod,recordedOn:shopDate,
             ...(attach&&cashShift?{drawerShiftId:cashShift.id}:{}),
-            externalTaxCents,recordedTenderCents,
+            externalTaxCents,recordedTenderCents,...(exactPricing?.canonicalReview?{pricingReview:exactPricing.canonicalReview}:{}),
             itemRefs:JSON.stringify(basket.map(r=>({id:r.id,version:r.version,askingCents:Number(r.data.askingPriceCents)}))),
           }};
           setRecoveredNotice('');
@@ -723,7 +777,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         })}>
           <label style={field}>Already accepted tender<select required name="tenderMethod" value={draft.method} onChange={e=>setCheckoutDraft(changeTenderDraft(draft,'method',e.target.value))}><option value="">Select method</option><option value="cash">Cash</option><option value="external_card">Card accepted elsewhere</option></select></label>
           <label style={field}>External receipt or unique cash drawer reference<input name="tenderRef" required maxLength={90} value={draft.reference} onChange={e=>setCheckoutDraft(changeTenderDraft(draft,'reference',e.target.value))}/></label>
-          <label style={field}>Tax charged externally (USD)<input name="tax" required inputMode="decimal" value={draft.tax} onChange={e=>setCheckoutDraft(changeTenderDraft(draft,'tax',e.target.value))}/></label>
+          <label style={field}>{reviewDraft.enabled?'Reviewed calculated tax (USD)':'Tax charged externally (USD)'}<input name="tax" required inputMode="decimal" readOnly={reviewDraft.enabled} value={pricedTax} onChange={e=>setCheckoutDraft(changeTenderDraft(draft,'tax',e.target.value))}/></label>
           <label style={field}>Full tender already accepted (USD)<input name="tender" required inputMode="decimal" value={draft.tender} onChange={e=>setCheckoutDraft(changeTenderDraft(draft,'tender',e.target.value))}/></label>
           {reviewedTotal!==null&&<div style={panel}><strong>Reviewed sale total: {money(reviewedTotal)}</strong>
             <button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={!canEdit}
@@ -732,7 +786,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <small>Copies the expected amount only. Independently confirm the actual outside payment before recording.</small></div>}
           {cashShift?.tenantId===tenantId&&draft.method==='cash'&&<label><input type="checkbox" name="attachDrawer" checked={draft.attach} onChange={e=>setCheckoutDraft(changeTenderDraft(draft,'attach',e.target.checked))}/> Link this already accepted cash to my open drawer shift.</label>}
           <label><input type="checkbox" name="verifiedTender" required checked={draft.verified} onChange={e=>setCheckoutDraft({...draft,verified:e.target.checked})}/> I verified every held item and the full tender already recorded outside OperatorOS.</label>
-          <button disabled={!canEdit} style={buttonStyles.primary}>Record checkout and create receipt</button>
+          <button disabled={!canEdit||(reviewDraft.enabled&&!exactPricing)} style={buttonStyles.primary}>Record checkout and create receipt</button>
         </form>}
         {recoveryUnreadable&&<p role="alert">The saved checkout basis could not be read. Review the original external tender and receipt with a manager before opening another basket or sealing cash.</p>}
         {pendingCheckout&&<ConsignmentCheckoutRecovery key={pendingCheckout.tenantId+':'+pendingCheckout.referenceDigest}
@@ -755,6 +809,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <div style={panel}>
             <span>Receipt {r.id} · {String(r.data.itemCount)} item(s)</span>
             {receiptLines(r.data.receiptLines).map(line=><span key={line.id}>{line.sku} · {line.title} · {money(line.proceedsCents)}</span>)}
+            {typeof r.data.pricingReview==='string'&&receiptLines(r.data.receiptLines).map(line=><span key={'pricing:'+line.id}>{line.sku}: original {money(line.askingCents??line.proceedsCents)}, discount {money(line.discountCents??0)}, final proceeds {money(line.proceedsCents)}</span>)}
             <span>Item proceeds {money(Number(r.data.proceedsCents))} · Tax recorded {money(Number(r.data.externalTaxCents))}</span>
             <small>Internal record of an external tender, not a payment receipt issued by a provider.</small>
             {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate}
@@ -907,6 +962,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <strong>Closed {String(r.data.month)}</strong>
           <div>{periodLines(r).map(line=><div key={line}>{line}</div>)}</div>
           <button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={()=>downloadClosedPeriod(r)}>Download closed statement</button>
+          {ops.canManage&&!ops.refreshRequired&&!ops.working&&<><ConsignorRelease tenant={tenantId} statement={r}/><ConsignorPayoutRelease tenant={tenantId} statement={r}/><ConsignorArchiveRelease tenant={tenantId} statement={r}/></> }
         </article>)}
       </section>}
       <div style={grid}>

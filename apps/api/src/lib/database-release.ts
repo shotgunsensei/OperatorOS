@@ -1,4 +1,6 @@
 import { sql } from 'drizzle-orm';
+import { ensureChurchPrivateCareTables, verifyChurchPrivateCareTables } from './industry/church-private-care-db-init.js';
+import { ensureChurchGivingLedgerSchema, verifyChurchGivingLedgerSchema } from './industry/church-giving-ledger-schema.js';
 import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
 import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
@@ -118,7 +120,9 @@ import { applyPropertyVisitProposalSchema, verifyPropertyVisitProposalSchema, ap
 import { applyPropertyReceivableReviewSchema, verifyPropertyReceivableReviewSchema } from './industry/property-receivable-review.js';
 import { ensureFoodCateringPrepHandoff, verifyFoodCateringPrepHandoff } from './industry/food-catering-prep-handoff.js';
 import { ensureFoodCateringCostPlan, verifyFoodCateringCostPlan } from './industry/food-catering-cost-plan.js';
+import { ensureFoodCateringWitnessedAcceptance, verifyFoodCateringWitnessedAcceptance } from './industry/food-catering-witnessed-acceptance.js';
 import { ensureFoodCateringDepositPlan, verifyFoodCateringDepositPlan } from './industry/food-catering-deposit-plan.js';
+import { ensureFoodNativePosCaps,verifyFoodNativePosCaps } from './industry/food-native-pos-cap.js';
 import { ensureFoodStopStockCap, verifyFoodStopStockCap } from './industry/food-stop-stock-cap.js';
 import { ensureFoodCashRefundSplit, verifyFoodCashRefundSplit } from './industry/food-cash-refund-split.js';
 import { applyPropertyOperationsBlockerSchema, verifyPropertyOperationsBlockerSchema } from './industry/property-operations-blockers.js';
@@ -268,12 +272,16 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_private_catering_line_cost_estimates: ensureFoodCateringCostPlan,
   food_private_closed_drawer_void_reviews: ensureFoodVoidReview,
   food_private_catering_deposit_plan: ensureFoodCateringDepositPlan,
+  food_catering_witnessed_acceptance: ensureFoodCateringWitnessedAcceptance,
   food_private_stop_stock_planning: ensureFoodStopStockCap,
+  food_native_pos_stock_limits: ensureFoodNativePosCaps,
   food_private_cash_refund_category_evidence: ensureFoodCashRefundSplit,
   hoa_private_verified_period_evidence_packets: () => applyPropertyPeriodEvidenceSchema(databasePool),
   hoa_private_preventive_work_order_receipts: () => applyPropertyPreventiveWorkOrderSchema(databasePool),
   hoa_private_operations_blockers: () => applyPropertyOperationsBlockerSchema(databasePool),
   hoa_private_vendor_visit_acknowledgments: () => applyPropertyVisitAcknowledgmentSchema(databasePool),
+  church_private_care_pilot: ensureChurchPrivateCareTables,
+  church_giving_aggregate_ledger_pilot: () => ensureChurchGivingLedgerSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -916,12 +924,16 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodCateringCostPlan();
   await verifyFoodVoidReview();
   await verifyFoodCateringDepositPlan();
+  await verifyFoodCateringWitnessedAcceptance();
   await verifyFoodStopStockCap();
+  await verifyFoodNativePosCaps();
   await verifyFoodCashRefundSplit();
   await verifyPropertyPeriodEvidenceSchema(databasePool);
   await verifyPropertyPreventiveWorkOrderSchema(databasePool);
   await verifyPropertyOperationsBlockerSchema(databasePool);
   await verifyPropertyVisitAcknowledgmentSchema(databasePool);
+  await verifyChurchPrivateCareTables();
+  await verifyChurchGivingLedgerSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

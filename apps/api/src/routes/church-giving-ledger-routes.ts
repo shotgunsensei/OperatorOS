@@ -80,6 +80,14 @@ export async function mountChurchGivingLedgerIfEnabled(app:FastifyInstance,envir
     return await service.read(actor(request),p.batchId);
   }catch(e){return failure(request,reply,e);}
  });
+ app.get(base+'/batches/:batchId/review-evidence',read,async(request,reply)=>{
+  try{
+   const p=z.object({batchId:uuid}).strict().parse(request.params);
+   const queryVersion=z.string().regex(/^[1-9]\d{0,2}$/).transform(Number).pipe(version);
+   const q=z.object({version:queryVersion,latestVersion:queryVersion,sourceEventId:uuid,reviewEventId:uuid,reconciliationEventId:uuid}).strict().parse(request.query);
+   return await service.reviewEvidence(actor(request),p.batchId,q);
+  }catch(e){return failure(request,reply,e);}
+ });
  app.get(base+'/commands/:commandId',read,async(request,reply)=>{
   try{empty.parse(request.query);const p=z.object({commandId:uuid}).strict().parse(request.params);
     return await service.original(actor(request),p.commandId);

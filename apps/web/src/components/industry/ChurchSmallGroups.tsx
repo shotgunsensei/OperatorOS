@@ -4,6 +4,7 @@ import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import { ChurchSmallGroupJoinReview } from './ChurchSmallGroupJoin';
 import { ChurchGroupAvailabilityLeader } from './ChurchGroupAvailability';
+import {ChurchGroupMeetingLeader} from './ChurchGroupMeetingIntent';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
 type W=ReturnType<typeof useIndustryRecords>;
@@ -270,7 +271,9 @@ export default function ChurchSmallGroupLeader() {
         onClick={()=>void run(()=>openMeeting(selected.id,meeting.id))}>{meeting.title} · {meeting.date} at {meeting.time}</button>)}
     </section>}
     {view&&keys&&<section aria-label="Meeting attendance">
-      <h2>{view.meeting.title} attendance</h2>{view.meeting.status==='planned'&&<ChurchGroupAvailabilityLeader key={tenant+':'+selected!.id+':'+view.meeting.id+':'+view.meeting.version} tenant={tenant} groupId={selected!.id} meeting={view.meeting} disabled={working||releasing||!!pending}/>}<p>{view.meeting.status==='closed'?'Meeting closed':'Meeting open'}</p>
+      <h2>{view.meeting.title} attendance</h2><p>{view.meeting.status==='closed'?'Meeting closed':'Meeting open'}</p>
+      {view.meeting.status==='planned'&&<ChurchGroupAvailabilityLeader key={tenant+':'+selected!.id+':'+view.meeting.id+':'+view.meeting.version} tenant={tenant} groupId={selected!.id} meeting={view.meeting} disabled={working||releasing||!!pending}/>}
+      <ChurchGroupMeetingLeader tenantId={tenant} groupId={keys.groupId} meetingId={keys.meetingId} members={view.members}/>
       <div style={{display:'grid',gap:8}}>
         <label>Find adult on this meeting roster <input type="search" value={rosterQuery} ref={attendanceSearch} maxLength={80}
           onChange={event=>setRosterQuery(event.target.value)}/></label>

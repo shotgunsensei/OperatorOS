@@ -100,6 +100,10 @@ test('Signed calendar attachment requires exact current self acceptance, confirm
     check(await calendar(staff,a.id),409);
     check(await patch(blocked.id,blocked.version,{status:'withdrawn'}),200);
     assert.equal((await calendar(staff,a.id)).body,attached.body);
+    // A new account-link incarnation does not inherit the old exact acceptance/calendar.
+    check(await link(staff,person.id,'revoke'),200);
+    check(await link(staff,person.id),200);
+    check(await calendar(staff,a.id),409);
     const changed=check(await patch(planned.serviceId,serviceVersion,{data:{durationMinutes:'90'}}),200);
     check(await calendar(staff,a.id),409);
     check(await patch(planned.serviceId,changed.version,{status:'cancelled'}),200);

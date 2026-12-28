@@ -7,7 +7,7 @@ import { registerFoodRegisterStopLedgerRoutes } from './food-register-stop-ledge
 import { registerFoodRegisterDiscountRoutes } from './food-register-discount-routes.js';
 import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
-import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
+import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
 import { readClosedRegisterShift, listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
@@ -60,6 +60,9 @@ const orderRefusals = {
   REGISTER_ORDER_CONFLICT: [409, 'This ticket reference already has different details.'],
   REGISTER_DRAWER_CLOSED: [409, 'The drawer is closed.'],
   REGISTER_MENU_CHANGED: [409, 'The active menu changed. Refresh it before starting a new ticket.'],
+  REGISTER_STOP_MENU_CHANGED:[409,'The reviewed stop or service window changed. Recheck it before holding a new ticket.'],
+  REGISTER_NATIVE_CAPACITY:[409,'The manager’s native POS quantity limit is reached. Remove the unavailable quantity or review other items; no ticket or cash was posted.'],
+  REGISTER_NATIVE_CAP_SCOPE:[409,'This item requires its exact reviewed stop. Recheck the reviewed stop before holding a ticket.'],
   REGISTER_ITEM_SOLD_OUT: [409, 'A menu item sold out. Remove unavailable items before holding this ticket.'],
   REGISTER_INVALID_ORDER: [400, 'Check the items, modifiers and amounts on the ticket.'],
 } as const satisfies Record<RegisterOrderError['code'], readonly [number,string]>;
@@ -112,6 +115,7 @@ function closeFailure(request: FastifyRequest, reply: FastifyReply, error: unkno
 }
 
 const offlineRefusals = {
+  REGISTER_NATIVE_CAP_ONLINE_ONLY:[409,'A native POS stock limit is active for this station. Keep using the online register.'],
   REGISTER_OFFLINE_UNAVAILABLE: [404, 'The offline register is not available on this drawer.'],
   REGISTER_OFFLINE_DEVICE_PROOF: [403, 'Return to the browser that prepared this drawer.'],
   REGISTER_OFFLINE_MENU_CHANGED: [409, 'Refresh the register menu before preparing this drawer.'],
@@ -203,6 +207,15 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   const invalidReceipt = (reply: FastifyReply) => reply.code(400).send({ code: 'REGISTER_INVALID_RECEIPT', error: 'Check the receipt reference.' });
   const station = `/v1/modules/${slug}/register/stations/:stationId`;
   const stationSchema = z.object({ stationId: id }).strict();
+  const historyDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+  const receiptHistoryQuery=z.object({from:historyDay,through:historyDay,item:z.string().trim().min(1).max(100).optional(),drawerId:id.optional(),after:id.optional()}).strict()
+    .refine(q=>validReceiptHistoryRange(q.from,q.through));
+  app.get(station+'/receipt-history',read,async(request,reply)=>{
+    const p=stationSchema.safeParse(request.params),q=receiptHistoryQuery.safeParse(request.query);
+    if(!p.success||!q.success)return reply.code(400).send({code:'REGISTER_INVALID_RECEIPT',error:'Choose a valid UTC date range of up to 31 days.'});
+    try{return await searchStationReceipts(registerReadScope(request,''),p.data.stationId,q.data);}
+    catch(error){return receiptFailure(request,reply,error);}
+  });
   const cashRefundSelector = z.literal('1').optional();
   const referenceQuery = z.union([z.object({ receiptId: id, cashRefund: cashRefundSelector }).strict(),
     z.object({ orderId: id, cashRefund: cashRefundSelector }).strict()]);

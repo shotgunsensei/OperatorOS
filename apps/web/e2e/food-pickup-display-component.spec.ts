@@ -61,8 +61,8 @@ test.beforeAll(async()=>{
           pickupStatus:(tenant,station,code,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'GET',undefined,signal),
           admitCurrentPickup:(tenant,station,receipt,signal)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt)+'?current=1','PUT',{},signal),
           admitPickup:(tenant,station,receipt)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt),'PUT',{}),
-          endPickup:(tenant,station,code,command)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command),
-          pickupDisposition:(tenant,station,code,command)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code)+'/disposition?'+new URLSearchParams(command)),
+          endPickup:(tenant,station,code,command,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command,signal),
+          pickupDisposition:(tenant,station,code,command,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code)+'/disposition?'+new URLSearchParams(command),'GET',undefined,signal),
         };
       `}));
     }}],
@@ -104,6 +104,10 @@ async function mount(page:Page) {
     }
     if(request.method()==='GET'&&url.pathname===base+'/entries/'+code+'/disposition'){
       const commandId=url.searchParams.get('commandId'),action=url.searchParams.get('action');
+      const expectedActor=url.searchParams.get('expectedActorId');
+      expect(commandId).toMatch(/^[a-f0-9-]{36}$/);expect(action).toBe('collected');
+      if(expectedActor&&expectedActor!==actor)return route.fulfill({status:404,json:{code:'REGISTER_PICKUP_NOT_FOUND'}});
+      if(committed&&(committed.action!==action||committed.commandId!==commandId))return route.fulfill({status:404,json:{code:'REGISTER_PICKUP_NOT_FOUND'}});
       const mismatch=mismatchedDisposition;mismatchedDisposition=false;
       return route.fulfill({json:{tenantId:tenant,stationId:station,actorId:actor,code:mismatch?'JX6G9S':code,
         commandId,action,state:committed?'recorded':'not_recorded',retryAllowed:!committed}});
@@ -113,6 +117,7 @@ async function mount(page:Page) {
     }
     if(request.method()==='PUT'&&url.pathname===base+'/entries/'+code){
       const command=request.postDataJSON() as Disposition;
+      expect(command).toMatchObject({expectedActorId:actor});
       dispositions.push(command);
       if(committed===null){
         committed=command;
@@ -171,6 +176,18 @@ test('390px staff popup exposes anonymous ready codes only and clears malformed 
 test('390px disposition reads the exact server-accepted reference after a lost response and reload',async({page})=>{
   const boundary=await mount(page);
   const form=page.getByRole('form',{name:'Remove pickup code'});
+  await page.evaluate(()=>{
+    const original=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){
+      if(key.startsWith('operatoros-food-pickup-disposition-v1:'))throw new DOMException('Fixture storage refused','QuotaExceededError');
+      return original.call(this,key,value);
+    };
+  });
+  await form.getByLabel('Pickup code').fill(code);
+  await form.getByRole('button',{name:'Record disposition'}).click();
+  await expect(page.getByText(/This tab could not save the original pickup action/)).toBeVisible();
+  expect(boundary.dispositions).toEqual([]);
+  await page.reload();await page.addScriptTag({content:bundle});
   await form.getByLabel('Pickup code').fill(code);
   await form.getByLabel('Disposition').selectOption('collected');
   await form.getByRole('button',{name:'Record disposition'}).click();

@@ -289,9 +289,21 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
   }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
-  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager},nextCursor:null}});
+  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager,...(path==='manager-pricing-phone'?{consignmentPricingReview:true}:{}),...(path==='owned-intake-phone'?{consignmentOwnedIntake:true}:{})},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
+    if(d.kind==='owned_intake'){
+      expect(d.data).toMatchObject({reference:'SHOP-ACQ-01',ownershipBasis:'purchased',verified:true});
+      const lines=JSON.parse(d.data.rows);expect(lines).toEqual([{title:'Shop lamp',sku:'OWN-LAMP',condition:'good',binCode:'RECV/A1',askingCents:2500,acquisitionCostCents:900}]);
+      const receipt=row('11111111-1111-4111-8111-111111111111','owned_intake','Reviewed shop-owned intake','recorded',{reference:d.data.reference,acquiredOn:d.data.acquiredOn,ownershipBasis:d.data.ownershipBasis,ownership:'shop_owned',receivedOn:d.data.acquiredOn,requestedRows:d.data.rows,itemCount:1,receiptRows:JSON.stringify(lines.map((l:object)=>({id:'22222222-2222-4222-8222-222222222222',...l})))});
+      rows.push(receipt,row('22222222-2222-4222-8222-222222222222','owned_stock_item','Shop lamp','received',{ownership:'shop_owned',ownedIntakeId:receipt.id,sku:'OWN-LAMP',condition:'good',binCode:'RECV/A1',askingPriceCents:2500,acquisitionCostCents:900}));
+      return r.fulfill({status:201,json:receipt});
+    }
+    if(d.kind==='owned_stock_movement'){
+      const s=rows.find(r=>r.id===d.data.stockId)!;expect(d.data).toMatchObject({action:'move',expectedVersion:1,expectedStatus:'received',expectedBin:'RECV/A1',expectedCondition:'good',destination:'SHOP/B2',condition:'good',verified:true});
+      rows[rows.indexOf(s)]={...s,version:2,data:{...s.data,binCode:'SHOP/B2',intakeBinCode:'RECV/A1',intakeCondition:'good'}};
+      const receipt=row('owned-action','owned_stock_movement','Reviewed shop-owned stock action','recorded',{...d.data,sku:'OWN-LAMP',newStatus:'received',newVersion:2,recordedOn:'2026-12-28'});rows.push(receipt);return r.fulfill({status:201,json:receipt});
+    }
     if(d.kind==='bin_transfer'){
       expect(d.data).toMatchObject({stockId:'fixture-bin-lamp',sku:'STORE-LAMP-01',reviewed:true});
       const stock=rows.find(item=>item.id===d.data.stockId)!;
@@ -477,25 +489,29 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       rows.push(record);return r.fulfill({status:201,json:record});
     }
     if(d.kind==='recorded_cart'){
+      const priced=path==='manager-pricing-phone';
       if(path==='drawer-phone'){
         expect(d.data.tenderReference).toBe('OUTSIDE-DRAWER-071');
         expect(d.data.drawerShiftId).toBe(drawerFixture?.id);
-      }else expect(d.data.tenderReference).toBe('OUTSIDE-070');
-      expect(d.data.externalTaxCents).toBe(125);
-      expect(d.data.recordedTenderCents).toBe(3226);
+      }else expect(d.data.tenderReference).toBe(priced?'REVIEWED-PRICE':'OUTSIDE-070');
+      expect(d.data.externalTaxCents).toBe(priced?203:125);
+      expect(d.data.recordedTenderCents).toBe(priced?3004:3226);
+      if(priced)expect(JSON.parse(d.data.pricingReview)).toEqual({taxRateBps:725,reason:'approved_promotion',discounts:[{id:'stock-cart-a',cents:100},{id:'stock-cart-b',cents:200}]});
       const requested=JSON.parse(d.data.itemRefs) as Array<{id:string;version:number;askingCents:number}>;
       expect(requested.length).toBe(2);
       const lines=requested.map(line=>{
         const item=rows.find(record=>record.id===line.id)!;
         expect(item.status).toBe('held');
         expect(item.version).toBe(line.version);
-        const saved={...item,status:'sold',version:item.version+1,data:{...item.data,saleCents:line.askingCents}};
+        const discountCents=priced?(item.id==='stock-cart-a'?100:200):0;
+        const proceedsCents=line.askingCents-discountCents;
+        const saved={...item,status:'sold',version:item.version+1,data:{...item.data,saleCents:proceedsCents}};
         rows[rows.indexOf(item)]=saved;
-        return {id:item.id,title:item.title,sku:item.data.sku,proceedsCents:line.askingCents};
+        return {id:item.id,title:item.title,sku:item.data.sku,proceedsCents,...(priced?{askingCents:line.askingCents,discountCents,consignorShareBps:item.data.consignorShareBps}:{})};
       });
       const lost=path==='checkout-recovery-phone';
       const receipt=row('11111111-1111-4111-8111-111111111111','recorded_cart','Recorded checkout','recorded',{
-        ...d.data,itemCount:2,proceedsCents:3101,receiptLines:JSON.stringify(lines),
+        ...d.data,itemCount:2,proceedsCents:priced?2801:3101,receiptLines:JSON.stringify(lines),
       });
       rows.push(receipt);
       if(lost)return r.abort();
@@ -3038,4 +3054,80 @@ test('manager releases two exact matched intake items on phone and checks origin
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
  await page.setViewportSize({width:1440,height:900});await expect(release.getByText('Historical receipt, not current stock status.')).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('manager reviewed checkout uses net line prices, explicit tax, and reopens a mobile receipt',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
+  row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
+ ];
+ await start(page,'manager-pricing-phone',rows);
+ const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ for(const sku of ['DISH-1','VASE-2']){
+  await scan.fill(sku);await scan.press('Enter');await page.getByRole('button',{name:'Hold and add to checkout'}).click();
+  await expect(page.getByRole('button',{name:'In checkout',exact:true})).toBeVisible();
+ }
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ await checkout.getByRole('checkbox',{name:/Use reviewed item discounts/}).check();
+ await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toBeDisabled();
+ await checkout.getByRole('textbox',{name:'Reviewed tax rate (%)'}).fill('7.25');
+ await checkout.getByLabel('Manager pricing reason').selectOption('approved_promotion');
+ await checkout.getByRole('textbox',{name:'Discount for Dish (USD)'}).fill('1.00');
+ await checkout.getByRole('textbox',{name:'Discount for Vase (USD)'}).fill('2.00');
+ await expect(checkout.getByText('Reviewed item proceeds: $28.01')).toBeVisible();
+ await checkout.getByRole('combobox',{name:'Already accepted tender'}).selectOption('cash');
+ await checkout.getByRole('textbox',{name:'External receipt or unique cash drawer reference'}).fill('REVIEWED-PRICE');
+ await expect(checkout.getByRole('textbox',{name:'Reviewed calculated tax (USD)'})).toHaveValue('2.03');
+ await checkout.getByRole('button',{name:'Use reviewed total'}).click();
+ await expect(checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'})).toHaveValue('30.04');
+ const verified=checkout.getByRole('checkbox',{name:/verified every held item/});await verified.check();
+ // A pricing edit invalidates the paid amount and confirmation.
+ await checkout.getByRole('textbox',{name:'Discount for Dish (USD)'}).fill('1.01');
+ await expect(verified).not.toBeChecked();
+ await expect(checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'})).toHaveValue('');
+ await checkout.getByRole('textbox',{name:'Discount for Dish (USD)'}).fill('1.00');
+ await checkout.getByRole('button',{name:'Use reviewed total'}).click();await verified.check();
+ await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
+ const receipts=page.getByRole('region',{name:'Recorded checkout receipts'});
+ await expect(receipts.getByText(/REVIEWED-PRICE.*\$30\.04/)).toBeVisible();
+ expect(rows.filter(r=>r.kind==='recorded_cart')).toHaveLength(1);
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await receipts.getByText(/REVIEWED-PRICE.*\$30\.04/).click();
+ await expect(receipts.getByText('VASE-2: original $20.01, discount $2.00, final proceeds $18.01')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+
+test('manager receives shop-owned property and reopens its separate receipt on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await start(page,'owned-intake-phone',[]);
+ await page.getByRole('button',{name:'Shop-owned intake and inventory (0)'}).click();
+ const intake=page.getByRole('region',{name:'Shop-owned inventory intake'});
+ await intake.getByLabel('Acquisition evidence reference').fill('SHOP-ACQ-01');
+ await intake.getByLabel('Ownership basis').selectOption('purchased');
+ await intake.getByLabel('Item title').fill('Shop lamp');await intake.getByLabel('Unique SKU / tag').fill('OWN-LAMP');
+ await intake.getByLabel('Actual condition').selectOption('good');await intake.getByLabel('Physical receiving bin').fill('recv/a1');
+ await intake.getByLabel('Asking price (USD)').fill('25');await intake.getByLabel('Recorded acquisition cost (USD)').fill('9');
+ await intake.getByRole('button',{name:'Review acquisition',exact:true}).click();
+ const review=intake.getByRole('region',{name:'Review shop ownership'});
+ await expect(review.getByText('OWN-LAMP · Shop lamp')).toBeVisible();
+ await expect(review.getByRole('button',{name:'Record reviewed shop-owned intake'})).toBeDisabled();
+ await review.getByRole('checkbox').check();await review.getByRole('button',{name:'Record reviewed shop-owned intake'}).click();
+ await expect(intake.getByText('Owned receiving inventory (1)')).toBeVisible();
+ await intake.getByText(/SHOP-ACQ-01 ·/).click();
+ await expect(intake.getByText(/OWN-LAMP · Shop lamp · good · RECV\/A1/)).toBeVisible();
+ await expect(intake.getByText('Shop-owned · good · RECV/A1')).toBeVisible();
+ await intake.getByText('Manage exact owned item').click();
+ await intake.getByLabel('Verified destination bin').fill('SHOP/B2');
+ await intake.getByLabel('Unique physical action reference').fill('MOVE-OWN-1');
+ await intake.getByLabel('Reason and observed evidence').fill('Physically verified move to display');
+ await intake.getByText('I physically checked this exact original tag and confirm the action already took place.').click();
+ await intake.getByRole('button',{name:'Record reviewed stock action'}).click();
+ await expect(intake.getByText('Shop-owned · good · SHOP/B2')).toBeVisible();
+ await intake.getByText(/MOVE-OWN-1 · OWN-LAMP/).click();
+ await expect(intake.getByText('RECV/A1 / good → SHOP/B2 / good · received',{exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });

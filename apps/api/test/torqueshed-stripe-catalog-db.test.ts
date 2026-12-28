@@ -59,6 +59,9 @@ test('signed Platform Credit Catalog agrees with the exact canonical checkout ma
   await registerPlatformRoutes(app);
   await app.ready();
   const original = process.env.STRIPE_MODE;
+  const diagnosticEnv = ['APP_ENV','OPERATOROS_DETERMINISTIC_PROVIDER_MODE','TORQUESHED_CREDIT_PURCHASES_ENABLED',
+    'TORQUESHED_CREDIT_PURCHASES_MODE','TORQUESHED_CREDIT_PURCHASES_EXPECTED_RELEASE_COMMIT','STRIPE_SECRET_KEY','STRIPE_WEBHOOK_ENDPOINT_URL'] as const;
+  const oldDiagnostic = Object.fromEntries(diagnosticEnv.map(key => [key, process.env[key]]));
   const account = 'acct_catalog_admin_fixture';
   const route = '/v1/platform/torqueshed/credit-catalog';
   const bearer = (user: typeof admin) => ({ authorization: `Bearer ${signToken({
@@ -67,6 +70,7 @@ test('signed Platform Credit Catalog agrees with the exact canonical checkout ma
   const get = async () => {
     const reply = await app.inject({ method: 'GET', url: route, headers: bearer(admin) });
     assert.equal(reply.statusCode, 200, reply.body);
+    assert.equal(reply.headers['cache-control'], 'private, no-store');
     return reply.json();
   };
   const mapping = (item: (typeof TORQUESHED_CREDIT_CATALOG)[number], version: string = TORQUESHED_CREDIT_CATALOG_VERSION): TorqueShedCatalogMapping => ({
@@ -98,6 +102,32 @@ test('signed Platform Credit Catalog agrees with the exact canonical checkout ma
     const current = await get();
     assert.equal(current.ready, true);
     assert.equal((await torqueShedCatalogReadiness('test')).state, 'validated');
+    // Use real readiness checks with the kill switch closed and no provider credentials.
+    // This signed read must diagnose ALL independent blockers without changing any mapping.
+    process.env.APP_ENV = 'production';
+    process.env.OPERATOROS_DETERMINISTIC_PROVIDER_MODE = '0';
+    process.env.TORQUESHED_CREDIT_PURCHASES_ENABLED = '0';
+    process.env.TORQUESHED_CREDIT_PURCHASES_MODE = 'test';
+    process.env.TORQUESHED_CREDIT_PURCHASES_EXPECTED_RELEASE_COMMIT = '0'.repeat(40);
+    delete process.env.STRIPE_SECRET_KEY;
+    delete process.env.STRIPE_WEBHOOK_ENDPOINT_URL;
+    const readiness = await get();
+    assert.equal(readiness.ready, true, 'current catalog is still validated');
+    assert.equal(readiness.purchaseReadiness.ready, false);
+    assert.equal(readiness.purchaseReadiness.code, 'TORQUE_CREDIT_PURCHASES_DISABLED');
+    assert.equal(readiness.purchaseReadiness.checks.length, 8);
+    const failed = readiness.purchaseReadiness.checks.filter((check: {ready:boolean})=>!check.ready);
+    for (const code of ['TORQUE_CREDIT_PURCHASES_DISABLED','TORQUE_PAYMENT_PROVIDER_DISABLED','TORQUE_WEBHOOK_NOT_READY','TORQUE_RELEASE_IDENTITY_MISMATCH']) {
+      const check=failed.find((row:{code:string})=>row.code===code);
+      assert.ok(check?.administratorAction, code);
+    }
+    assert.match(failed.find((row:{key:string})=>row.key==='release').administratorAction, /TORQUESHED_CREDIT_PURCHASES_EXPECTED_RELEASE_COMMIT/);
+    assert.equal(readiness.purchaseReadiness.checks.find((row:{key:string})=>row.key==='catalog').ready, true);
+    assert.deepEqual(readiness.packages,current.packages);
+    assert.equal((await app.inject({ method:'GET',url:route,headers:bearer(member) })).statusCode,403);
+    // Restore the test-only provider environment before the existing drift tests.
+    for (const key of diagnosticEnv) {const value=oldDiagnostic[key];if(value===undefined)delete process.env[key];else process.env[key]=value;}
+
     for (const item of TORQUESHED_CREDIT_CATALOG) {
       const shown = current.packages.find((row: any) => row.packageKey === item.key);
       const checkout = await getValidatedTorqueShedPrice({ environment: 'test', packageKey: item.key });
@@ -122,6 +152,7 @@ test('signed Platform Credit Catalog agrees with the exact canonical checkout ma
     }
     assert.equal((await get()).ready, true);
   } finally {
+    for (const key of diagnosticEnv) {const value=oldDiagnostic[key];if(value===undefined)delete process.env[key];else process.env[key]=value;}
     if (original === undefined) delete process.env.STRIPE_MODE;
     else process.env.STRIPE_MODE = original;
     await db.execute(sql`DELETE FROM torqueshed_stripe_credit_catalog WHERE stripe_account_id=${account}`);

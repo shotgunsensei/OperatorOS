@@ -133,3 +133,35 @@ export async function confirmPickupMenu(s:Scope,commandId:string,input:Review){
     return {created:true,value:saved};
   });
 }
+
+// The cashier's till can opt into the already published, exact manager-reviewed
+// stop only while that station's current window is in effect. No activation write.
+export async function readCurrentRegisterStopInTransaction(tx:Tx,s:Omit<Scope,'stop'|'manager'>){
+  await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${'industry-v1:'+s.tenant+':food-truck-ops'},0))`);
+  const station=await tx.execute(sql`SELECT st.id FROM food_register_stations st JOIN tenant_users m
+    ON m.tenant_id=st.tenant_id AND m.user_id=${s.actor} JOIN users u ON u.id=m.user_id
+    WHERE st.tenant_id=${s.tenant} AND st.id=${s.station} AND st.cashier_id=${s.actor}
+      AND m.role IN ('owner','admin','member') AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF st,m,u`);
+  if(!station.rows.length)throw refuse('PICKUP_MENU_NOT_FOUND');
+  const candidates=(await tx.execute<{stopId:string;title:string;revision:number}>(sql`
+    SELECT r.stop_id AS "stopId",e.title,p.revision FROM food_pickup_menu_reviews r
+    JOIN food_pickup_capacity_plans p ON p.tenant_id=r.tenant_id AND p.stop_id=r.stop_id AND p.station_id=r.station_id AND p.revision=r.plan_revision
+    JOIN module_workflow_items e ON e.tenant_id=r.tenant_id AND e.id=r.stop_id
+    WHERE r.tenant_id=${s.tenant} AND r.station_id=${s.station} AND e.module_slug='food-truck-ops'
+      AND e.item_type='industry_v1:service_event' AND e.deleted_at IS NULL AND e.status NOT IN ('closed','cancelled')
+      AND e.version=p.stop_version AND e.data->>'date'=to_char(p.local_date,'YYYY-MM-DD') AND NOT p.paused
+      AND r.window_start<=statement_timestamp() AND r.window_end>statement_timestamp()
+      AND NOT EXISTS(SELECT 1 FROM food_pickup_capacity_plans later WHERE later.tenant_id=p.tenant_id
+        AND later.stop_id=p.stop_id AND later.station_id=p.station_id AND later.revision>p.revision)
+    LIMIT 2`)).rows;
+  if(candidates.length!==1)return null;
+  const c=candidates[0],review=await readPickupMenuInTransaction(tx,{...s,stop:c.stopId,manager:false});
+  if(review.status!=='reviewed'||review.planRevision!==c.revision||!review.menu||!review.windowStart||!review.windowEnd)return null;
+  const current=(await tx.execute<{valid:boolean}>(sql`SELECT ${review.windowStart}::timestamptz<=statement_timestamp()
+    AND ${review.windowEnd}::timestamptz>statement_timestamp() AS valid`)).rows[0]?.valid;
+  if(!current)return null;
+  return {stopId:c.stopId,title:c.title,planRevision:c.revision,menuId:review.menu.id,windowStart:review.windowStart,windowEnd:review.windowEnd};
+}
+export async function readCurrentRegisterStop(s:Omit<Scope,'stop'|'manager'>){
+  return db.transaction(tx=>readCurrentRegisterStopInTransaction(tx,s));
+}

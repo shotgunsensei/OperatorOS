@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {and,eq} from 'drizzle-orm';
@@ -117,27 +117,74 @@ test('signed private aggregate giving pilot preserves exact independently review
   assert.equal((await put(randomUUID(),reviewer,count)).statusCode,409);
   assert.equal((await put(randomUUID(),reviewer,{kind:'reconcile',batchId,expectedVersion:1,reviewEventId:randomUUID(),
    depositDate:'2026-12-21',depositCents:10000})).statusCode,409);
-  await ok(put(randomUUID(),reviewer,{kind:'reconcile',batchId,expectedVersion:1,reviewEventId:countId,depositDate:'2026-12-21',depositCents:9999}));
+  const depositId=randomUUID();
+  const evidencePath=(v:{version:number;latestVersion:number;sourceEventId:string;reviewEventId:string;reconciliationEventId:string})=>
+   '/batches/'+batchId+'/review-evidence?'+new URLSearchParams({version:String(v.version),latestVersion:String(v.latestVersion),
+    sourceEventId:v.sourceEventId,reviewEventId:v.reviewEventId,reconciliationEventId:v.reconciliationEventId});
+  const firstSelection={version:1,latestVersion:1,sourceEventId:creationId,reviewEventId:countId,reconciliationEventId:depositId};
+  assert.equal((await read(evidencePath(firstSelection),reviewer)).statusCode,409);
+  await ok(put(depositId,reviewer,{kind:'reconcile',batchId,expectedVersion:1,reviewEventId:countId,depositDate:'2026-12-21',depositCents:9999}));
   const prior=(await read('/batches/'+batchId,preparer)).json();
   assert.equal(prior.revisions[0].review.matches,true);
   assert.equal(prior.revisions[0].reconciliation.varianceCents,-1);
+  const exactRead=await read(evidencePath(firstSelection),reviewer);assert.equal(exactRead.statusCode,200,exactRead.body);
+  assert.equal(exactRead.headers['cache-control'],'no-store');
+  const firstEvidence=exactRead.json();
+  assert.equal(firstEvidence.packet.tenantId,tenant);assert.equal(firstEvidence.packet.standing,'current-recorded');
+  assert.equal(firstEvidence.packet.source.totals.totalCents,10000);assert.equal(firstEvidence.packet.depositComparison.varianceCents,-1);
+  assert.equal(firstEvidence.packet.independentCount.independentOfPreparer,true);
+  assert.equal(firstEvidence.sha256,createHash('sha256').update(JSON.stringify(firstEvidence.packet)).digest('hex'));
+  assert.ok(!JSON.stringify(firstEvidence).includes(preparer.id)&&!JSON.stringify(firstEvidence).includes(reviewer.id));
+  assert.deepEqual((await read(evidencePath(firstSelection),preparer)).json(),firstEvidence);
+  for(const u of [admin,ordinary])assert.equal((await read(evidencePath(firstSelection),u)).statusCode,403);
+  assert.equal((await read(evidencePath({...firstSelection,sourceEventId:randomUUID()}),reviewer)).statusCode,409);
+  assert.equal((await read(evidencePath({...firstSelection,reviewEventId:randomUUID()}),reviewer)).statusCode,409);
+  assert.equal((await read(evidencePath({...firstSelection,reconciliationEventId:randomUUID()}),reviewer)).statusCode,409);
+  assert.equal((await read(evidencePath(firstSelection)+'&additional=1',reviewer)).statusCode,400);
+  // Synthetic source integrity tampering must fail closed. Restore exactly
+  // the original digest in the isolated fixture, not a production operation.
+  const oldHash=(await databasePool.query('select command_hash from church_giving_events where tenant_id=$1 and event_id=$2',[tenant,creationId])).rows[0].command_hash;
+  try{
+   await databasePool.query("update church_giving_events set command_hash=repeat('0',64) where tenant_id=$1 and event_id=$2",[tenant,creationId]);
+   assert.equal((await read(evidencePath(firstSelection),reviewer)).statusCode,503);
+  }finally{await databasePool.query('update church_giving_events set command_hash=$3 where tenant_id=$1 and event_id=$2',[tenant,creationId,oldHash]);}
+  assert.deepEqual((await read(evidencePath(firstSelection),reviewer)).json(),firstEvidence);
   const corrected={...draft,allocations:[allocations[0],{...allocations[1],checkCents:4999}]};
-  await ok(put(randomUUID(),preparer,{kind:'correct',batchId,expectedVersion:1,reason:'allocation-error',draft:corrected}));
+  const correctionId=randomUUID();
+  await ok(put(correctionId,preparer,{kind:'correct',batchId,expectedVersion:1,reason:'allocation-error',draft:corrected}));
+  assert.equal((await read(evidencePath(firstSelection),reviewer)).statusCode,409);
+  const historical=(await read(evidencePath({...firstSelection,latestVersion:2}),reviewer)).json();
+  assert.equal(historical.packet.standing,'superseded');assert.equal(historical.packet.latestVersion,2);
+  assert.deepEqual(historical.packet.source,firstEvidence.packet.source);assert.deepEqual(historical.packet.independentCount,firstEvidence.packet.independentCount);
+  assert.deepEqual(historical.packet.depositComparison,firstEvidence.packet.depositComparison);
   assert.equal((await put(randomUUID(),reviewer,count)).statusCode,409);
   const current=(await read('/batches/'+batchId,preparer)).json();
   assert.deepEqual(current.revisions[0],prior.revisions[0]);assert.equal(current.revisions[1].review,undefined);
   const nextCount=randomUUID();
   await ok(put(nextCount,reviewer,{...count,expectedVersion:2,counted:corrected.allocations}));
-  await ok(put(randomUUID(),reviewer,{kind:'reconcile',batchId,expectedVersion:2,reviewEventId:nextCount,
+  const nextDeposit=randomUUID();
+  const secondSelection={version:2,latestVersion:2,sourceEventId:correctionId,reviewEventId:nextCount,reconciliationEventId:nextDeposit};
+  assert.equal((await read(evidencePath(secondSelection),reviewer)).statusCode,409);
+  await ok(put(nextDeposit,reviewer,{kind:'reconcile',batchId,expectedVersion:2,reviewEventId:nextCount,
    depositDate:'2026-12-21',depositCents:9999}));
+  const countBefore=(await databasePool.query('select count(*)::int n from church_giving_events where tenant_id=$1 and batch_id=$2',[tenant,batchId])).rows[0].n;
+  const nextEvidence=await read(evidencePath(secondSelection),reviewer);assert.equal(nextEvidence.statusCode,200,nextEvidence.body);
+  const second=nextEvidence.json();
+  assert.equal(second.packet.standing,'current-recorded');assert.equal(second.packet.depositComparison.varianceCents,0);
+  assert.deepEqual(second.packet.correction,{reason:'allocation-error',priorVersion:1,priorSourceEventId:creationId,priorTotalCents:10000,totalDeltaCents:-1,
+   fundDeltas:[{fundCode:'GENERAL',cashDeltaCents:0,checkDeltaCents:0},{fundCode:'MISSIONS',cashDeltaCents:0,checkDeltaCents:-1}]});
+  assert.equal((await databasePool.query('select count(*)::int n from church_giving_events where tenant_id=$1 and batch_id=$2',[tenant,batchId])).rows[0].n,countBefore);
   await ok(put(randomUUID(),outsider,{kind:'fund',fundCode:'GENERAL'},neighbor));
   await ok(put(randomUUID(),outsider,{kind:'grant',targetUserId:outsider.id,role:'prepare'},neighbor));
   assert.equal((await read('/batches/'+batchId,outsider,neighbor)).statusCode,404);
+  assert.equal((await read(evidencePath(secondSelection),outsider,neighbor)).statusCode,404);
   assert.equal((await read('/commands/'+creationId,outsider,neighbor)).statusCode,404);
   await ok(put(creationId,outsider,{...create,draft:{...draft,allocations:[allocations[0]]}},neighbor));
   assert.equal((await read('/batches/'+batchId,outsider,neighbor)).json().revisions.length,1);
+  assert.equal((await read(evidencePath(secondSelection),outsider,neighbor)).statusCode,409);
   assert.equal((await read('/batches/'+batchId,preparer)).json().revisions.length,2);
   await ok(grant(preparer,'none'));
+  assert.equal((await read(evidencePath(secondSelection),preparer)).statusCode,403);
   assert.equal((await read('/batches/'+batchId,preparer)).statusCode,403);
   assert.equal((await read('/commands/'+creationId,preparer)).statusCode,403);
   assert.equal((await put(creationId,preparer,create)).statusCode,403);

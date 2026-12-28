@@ -1,6 +1,7 @@
 import { expect,test,type Page } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { dirname,resolve } from 'node:path';
 import { build } from 'esbuild';
 
@@ -11,7 +12,7 @@ const drawer='e4d1ca0d-eec2-4ce1-9ffe-9500fb0d4123';
 const basis='37a9'.repeat(16);
 const secondDrawer='2cd59c1b-a314-414b-a373-bdc1425f5802';
 const path='/api/modules/food-truck-ops/register/stop-ledgers/'+stop;
-const candidate={id:drawer,stationLabel:'Festival side window',closedAt:'2026-12-13T03:25:00Z',revision:0};
+const candidate={id:drawer,stationLabel:'Festival side window',closedAt:'2026-12-13T03:25:00.000Z',revision:0};
 let bundle:string;
 
 test.beforeAll(async()=>{
@@ -44,6 +45,7 @@ test.beforeAll(async()=>{
           if(!response.ok)throw result;
           return result;
         }
+        export const getActiveTenantId=()=>localStorage.getItem('fixture-active-tenant')??"bbeb5ced-55f2-4059-b8b1-5ac38a422045";
         export const foodRegisterApi={
           stations:(tenant)=>fetchFixture(tenant,'/api/modules/food-truck-ops/register/stations'),
           compareFoodStationPair:(tenant,filter,stops)=>fetchFixture(tenant,'/api/modules/food-truck-ops/register/station-pair-comparison?'+new URLSearchParams({
@@ -52,6 +54,7 @@ test.beforeAll(async()=>{
           stopLedger:(tenant,stop)=>fetchFixture(tenant,root(stop)),
           stopItemTrace:(tenant,stop)=>fetchFixture(tenant,root(stop)+'/item-trace'),
           stopItemEvidence:(tenant,stop,key)=>fetchFixture(tenant,root(stop)+'/item-trace/evidence?'+new URLSearchParams(key)),
+          stopLedgerReviewExport:(tenant,stop,basisDigest,reviewId)=>fetchFixture(tenant,root(stop)+'/review-export?'+new URLSearchParams({basisDigest,reviewId})),
           stopLedgerCandidates:(tenant,stop,after)=>fetchFixture(tenant,root(stop)+'/candidates'+(after?'?after='+encodeURIComponent(after):'')),
           allocateStopDrawer:(tenant,stop,drawer,id,body)=>fetchFixture(tenant,root(stop)+'/drawers/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(id),'PUT',body),
           confirmStopLedger:(tenant,stop,id,body)=>fetchFixture(tenant,root(stop)+'/reviews/'+encodeURIComponent(id),'PUT',body),
@@ -66,7 +69,8 @@ type Link={action:string;revision:number;reason:string};
 type Review={basisDigest:string;allCashDrawers:boolean;reason:string};
 
 async function mount(page:Page,refund=false,multiCandidate=false){
-  let linked=refund,reviewed=false,documented=!refund,failRefresh=false;
+  let linked=refund,reviewed=false,documented=!refund,failRefresh=false,reviewId='';
+  let exportMode:'valid'|'wrong-scope'|'unknown'|'stale'='valid';
   let mismatchReceipt=false, linkedDrawer=drawer, wrongItemStop=false, wrongEvidenceStop=false;
   const reads:string[]=[];
   const blocked:string[]=[];
@@ -80,7 +84,7 @@ async function mount(page:Page,refund=false,multiCandidate=false){
       tipCents:linked&&documented?(refund?90:100):null,
       receipts:linked?1:0,recipeCoveredReceipts:linked?1:0,varianceDrawers:0},
     costs:{foodCents:200,laborCents:100,feesCents:50},
-    review:reviewed?{id:'reviewed-fixture',reviewedAt:'2026-12-13T03:29:00Z'}:null,
+    review:reviewed?{id:reviewId,reviewedAt:'2026-12-13T03:29:00.000Z'}:null,
   });
   await page.context().route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
@@ -92,6 +96,15 @@ async function mount(page:Page,refund=false,multiCandidate=false){
       reads.push('report');
       if(failRefresh){failRefresh=false;return route.fulfill({status:503,json:{error:'Current register report unavailable.'}});}
       return route.fulfill({json:fixture()});
+    }
+    if(request.method()==='GET'&&url.pathname===path+'/review-export'){
+      reads.push('review-export');
+      expect(Object.fromEntries(url.searchParams)).toEqual({basisDigest:basis,reviewId});
+      expect(reviewed).toBe(true);
+      if(exportMode==='stale')return route.fulfill({status:409,json:{code:'REGISTER_STOP_REVIEW_CHANGED'}});
+      const current=fixture();
+      if(exportMode==='unknown')Object.assign(current,{refundCategories:undefined});
+      return route.fulfill({json:{tenantId:tenant,stopId:exportMode==='wrong-scope'?secondDrawer:stop,report:current}});
     }
     if(request.method()==='GET'&&url.pathname===path+'/item-trace'){
       reads.push('item-trace');
@@ -133,13 +146,13 @@ async function mount(page:Page,refund=false,multiCandidate=false){
       writeRequests.push({id:url.pathname.split('/').at(-1)!,body});
       if(!linked||!documented||reviewed||body.basisDigest!==basis||body.allCashDrawers!==true||!body.reason)
         return route.fulfill({status:409,json:{code:'REGISTER_STOP_REVIEW_CHANGED'}});
-      reviewed=true;
-      return route.fulfill({status:201,json:{id:writeRequests.at(-1)!.id,basisDigest:basis,reviewedAt:'2026-12-13T03:29:00Z',contributionCents:refund?1450:1650}});
+      reviewed=true;reviewId=writeRequests.at(-1)!.id;
+      return route.fulfill({status:201,json:{id:reviewId,basisDigest:basis,reviewedAt:'2026-12-13T03:29:00.000Z',contributionCents:refund?1450:1650}});
     }
     blocked.push(request.url());return route.abort('blockedbyclient');
   });
   await page.goto(origin);await page.addScriptTag({content:bundle});
-  return {reads,blocked,writeRequests,markDocumented:()=>{documented=true;},failNextRefresh:()=>{failRefresh=true;},mismatchNextReceipt:()=>{mismatchReceipt=true;},
+  return {reads,blocked,writeRequests,reviewId:()=>reviewId,setExportMode:(mode:typeof exportMode)=>{exportMode=mode;},markDocumented:()=>{documented=true;},failNextRefresh:()=>{failRefresh=true;},mismatchNextReceipt:()=>{mismatchReceipt=true;},
     itemStopMismatch:(value:boolean)=>{wrongItemStop=value;},evidenceStopMismatch:(value:boolean)=>{wrongEvidenceStop=value;}};
 }
 
@@ -151,17 +164,45 @@ test('390px documented return reveals net amounts but requires a fresh manager r
   await report.getByRole('button',{name:'Load register report'}).click();
   await expect(report.getByRole('form',{name:'Confirm register contribution'})).toHaveCount(0);
   await expect(report.getByText('$14.50',{exact:true})).toHaveCount(0);
+  await expect(report.getByRole('button',{name:'Download reviewed stop cash CSV'})).toHaveCount(0);
   boundary.markDocumented();
   await report.getByRole('button',{name:'Refresh register report'}).click();
   await expect(report.getByText('Items $2.00 · Tax $0.40 · Tip $0.10',{exact:true})).toBeVisible();
   await expect(report.getByText('$18.00',{exact:true})).toBeVisible();
   await expect(report.getByText('$1.20 / $0.90',{exact:true})).toBeVisible();
   await expect(report.getByText('$14.50',{exact:true})).toHaveCount(0);
+  await expect(report.getByRole('button',{name:'Download reviewed stop cash CSV'})).toHaveCount(0);
   const form=report.getByRole('form',{name:'Confirm register contribution'});
   await form.getByLabel('Review note').fill('Verified all classified receipt returns and direct recorded costs');
   await form.getByRole('checkbox').check();
   await form.getByRole('button',{name:'Confirm register contribution'}).click();
   await expect(report.getByText('$14.50',{exact:true})).toBeVisible();
+  const exportButton=report.getByRole('button',{name:'Download reviewed stop cash CSV'});
+  let downloads=0;page.on('download',()=>{downloads++;});
+  const [download]=await Promise.all([page.waitForEvent('download'),exportButton.click()]);
+  expect(download.suggestedFilename()).toBe('reviewed-stop-register-cash-'+stop+'.csv');
+  const csv=await readFile((await download.path())!,'utf8');
+  const [header,row]=csv.trim().split('\r\n');
+  expect(header).toBe('stop_id,basis_sha256,manager_review_id,manager_reviewed_utc,closed_drawers,paid_cash_receipts,recipe_covered_receipts,original_applied_cash_cents,original_item_sales_cents,original_tax_cents,original_tip_cents,cash_refund_total_cents,refunded_items_cents,refunded_tax_cents,refunded_tips_cents,classified_cash_refunds,cash_after_refunds_cents,net_item_sales_before_tax_and_tips_cents,net_recorded_tax_cents,net_recorded_tips_cents,recorded_direct_food_cost_cents,recorded_direct_labor_cost_cents,recorded_direct_fee_cost_cents,reviewed_register_cash_contribution_cents,scope_note');
+  expect(row).toBe([stop,basis,boundary.reviewId(),'2026-12-13T03:29:00.000Z',1,1,1,2260,2000,160,100,250,200,40,10,1,2010,1800,120,90,200,100,50,1450,'"Reviewed register cash only. Not profit, whole-stop revenue, provider fee evidence, card settlement, deposit, or tax remittance. Direct costs are recorded manager actuals; no item-level refund attribution."'].join(','));
+  await expect(report.getByText('Verified reviewed stop snapshot downloaded. Nothing was posted.')).toBeVisible();
+  for(const result of ['wrong-scope','unknown','stale'] as const){
+    boundary.setExportMode(result);
+    await exportButton.click();
+    await expect(report.getByText(/No file was created/)).toBeVisible();
+    await expect(exportButton).toHaveCount(0);
+    await expect(report.getByText('$14.50',{exact:true})).toHaveCount(0);
+    expect(downloads).toBe(1);
+    await report.getByRole('button',{name:'Refresh register report'}).click();
+    await expect(exportButton).toBeVisible();
+  }
+  boundary.setExportMode('valid');
+  await page.evaluate(()=>localStorage.setItem('fixture-active-tenant','wrong-tenant'));
+  await exportButton.click();
+  await expect(report.getByText(/No file was created/)).toBeVisible();
+  expect(downloads).toBe(1);
+  await page.evaluate(()=>localStorage.removeItem('fixture-active-tenant'));
+  expect(boundary.reads.filter(x=>x==='review-export')).toHaveLength(5);
   expect(boundary.writeRequests).toHaveLength(1);
   expect(boundary.blocked).toEqual([]);
 });

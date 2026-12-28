@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import {sameSealedDrawer,type SealedDrawerPin} from './consignment-drawer-proof-pin';
+import ConsignmentCashJournal from './ConsignmentCashJournal';
 const pane={...cardStyle,padding:space.sm,minWidth:0,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const path='/api/modules/consignment/industry-operations/drawer-source-review';
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -119,6 +120,10 @@ export default function ConsignmentDrawerSourceReview({tenantId,exact}:{tenantId
       <p>{labels[result.proof.status]}</p>
       {result.proof.receiptCount!==null&&<p>{result.proof.receiptCount} originally sealed · {result.proof.foundCount} retained sources found</p>}
       {!!result.proof.missingCount&&<p>At least {result.proof.missingCount} fewer sources than sealed. The seal does not identify the missing receipt.</p>}
+      {result.proof.status==='verified'&&archive&&archive.receiptDigest&&
+        <ConsignmentCashJournal key={tenantId+':'+result.archive.id+':'+result.archive.version+':'+archive.receiptDigest}
+          tenantId={tenantId} closeId={result.archive.id} closeVersion={result.archive.version}
+          archive={{...archive,receiptDigest:archive.receiptDigest}}/>}
       {result.proof.status==='verified'&&<><p>{result.proof.lines.length?('Showing receipts '+(lineOffset+1)+'–'+(lineOffset+result.proof.lines.length)+' of '+result.proof.receiptCount+'.'):'This drawer sealed no cash receipts.'}</p><ul>
         {result.proof.lines.map(line=><li key={line.id}>{line.recordedOn} UTC · {money(line.cents)} · {
           line.tenderReference??'Reference withheld (not display-safe)'} <small>Original receipt {line.id}</small></li>)}

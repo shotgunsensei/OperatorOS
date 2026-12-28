@@ -832,6 +832,63 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT','/drawers/'+usageDrawer+'/receipts/'+usedReceipt+'/cash-refunds/'+randomUUID(),manager,
       {amountCents:1,reason:'Refund has no stock effect'}),201);
     assert.deepEqual(check(await call('GET',supply+'/movements',manager),200).movements,usedMovements);
+    const recountPath=usageList+'/'+dryReceipt+'/recount', commandId=randomUUID(), recountWrite=recountPath+'/'+commandId;
+    const recountPlan=check(await call('GET',recountPath,manager),200);
+    assert.deepEqual(recountPlan,{receiptId:dryReceipt,state:'countable',usageStatus:'insufficient_stock',ingredients:[
+      {ingredientId:companionId,name:'Recipe liquid',unit:'mL',requiredQuantity:150,onHand:800,revision:2},
+      {ingredientId:foreignId,name:'Other station beans',unit:'g',requiredQuantity:900,onHand:800,revision:2},
+    ]});
+    check(await call('GET',recountPath,cashier),403);
+    check(await call('GET',recountPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',recountPath.replace(usageStock,stock),manager),404);
+    assert.equal(check(await call('GET',usageList+'/'+usedReceipt+'/recount',manager),200).state,'unavailable');
+    const recountInput={confirmed:true,counts:[
+      {ingredientId:companionId,unit:'mL',revision:2,quantity:0},
+      {ingredientId:foreignId,unit:'g',revision:2,quantity:625},
+    ]};
+    assert.deepEqual(check(await call('GET',recountWrite,manager),200),{state:'not_recorded',receiptId:dryReceipt,commandId});
+    check(await call('PUT',recountWrite,cashier,recountInput),403);
+    check(await call('PUT',recountWrite,outsider,recountInput,outsider.currentTenantId),404);
+    check(await call('PUT',recountWrite,manager,{...recountInput,confirmed:false}),400);
+    check(await call('PUT',move(companion),manager,{kind:'count',quantity:1,revision:2,reason:'Physical recount for paid stock exception '+dryReceipt}),400);
+    check(await call('PUT',recountWrite,manager,{...recountInput,counts:[recountInput.counts[0]]}),409);
+    const staleRecount=check(await call('PUT',recountWrite,manager,{...recountInput,
+      counts:[recountInput.counts[0],{...recountInput.counts[1],revision:1}]}),409);
+    assert.equal(staleRecount.code,'REGISTER_STOCK_CHANGED');
+    assert.deepEqual(check(await call('GET',recountPath,manager),200),recountPlan);
+    // Missing one frozen ingredient is not a valid count basis, even if the remaining ingredient is measurable.
+    const dryRequirements=await db.execute(sql`SELECT requirements FROM food_register_sale_recipe_snapshots
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND order_id=${dry.split('/').at(-1)}`);
+    const originalRequirements=dryRequirements.rows[0].requirements;
+    await db.execute(sql`UPDATE food_register_sale_recipe_snapshots SET requirements=${JSON.stringify([{ingredientId:foreignId,unit:'g',quantity:900}])}::jsonb
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND order_id=${dry.split('/').at(-1)}`);
+    try{
+      assert.equal(check(await call('GET',recountPath,manager),200).state,'unavailable');
+      check(await call('PUT',recountWrite,manager,recountInput),409);
+    }finally{await db.execute(sql`UPDATE food_register_sale_recipe_snapshots SET requirements=${JSON.stringify(originalRequirements)}::jsonb
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND order_id=${dry.split('/').at(-1)}`);}
+    const beforeRecountPosting=await db.execute(sql`SELECT count(*)::int AS n FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${usageDrawer}`);
+    const batchRace=await Promise.all([call('PUT',recountWrite,manager,recountInput),call('PUT',recountWrite,manager,recountInput)]);
+    assert.deepEqual(batchRace.map(x=>x.statusCode).sort(),[200,201]);
+    const recordedRecount=batchRace[0].json();
+    assert.deepEqual(batchRace[1].json(),recordedRecount);
+    assert.deepEqual(recordedRecount,{state:'recorded',receiptId:dryReceipt,commandId,
+      counts:recountInput.counts.map((row,index)=>({...row,revision:row.revision+1,movementId:recordedRecount.counts[index].movementId}))});
+    assert.ok(recordedRecount.counts.every((row:{movementId:string})=>/^[0-9a-f-]{36}$/.test(row.movementId)));
+    assert.deepEqual(check(await call('GET',recountWrite,manager),200),recordedRecount);
+    assert.deepEqual(check(await call('GET',companion+'/movements',manager),200).movements[0].onHand,0);
+    assert.deepEqual(check(await call('GET',supply+'/movements',manager),200).movements[0].onHand,625);
+    assert.equal(check(await call('GET',supply+'/movements',manager),200).movements[0].id,recordedRecount.counts[1].movementId);
+    check(await call('PUT',recountWrite,manager,{...recountInput,counts:[recountInput.counts[0],{...recountInput.counts[1],quantity:626}]}),409);
+    check(await call('PUT',move(companion),manager,{kind:'receive',quantity:10,revision:3,reason:'Later actual delivery'}),201);
+    assert.deepEqual(check(await call('PUT',recountWrite,manager,recountInput),200),recordedRecount);
+    assert.deepEqual(check(await call('GET',recountWrite,manager),200),recordedRecount);
+    assert.equal(check(await call('GET',companion+'/movements',manager),200).movements[0].onHand,10);
+    assert.equal(check(await call('GET',usageList,manager),200).entries.find((e:{receiptId:string})=>e.receiptId===dryReceipt).status,'insufficient_stock');
+    assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_sale_stock_components
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND receipt_id=${dryReceipt}`)).rows,[{n:0}]);
+    assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_cash_postings
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer}`)).rows,beforeRecountPosting.rows);
     check(await call('GET',usageList,cashier),403);
     check(await call('GET',usageList,outsider,undefined,outsider.currentTenantId),404);
     const receipts = '/drawers/'+d+'/receipts';
@@ -1905,6 +1962,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM food_pickup_menu_reviews WHERE tenant_id=${t}
         AND stop_id IN(${newStops[0]},${newStops[1]})`)).rows[0]?.n,1);
     })();
+    // A future manager-reviewed stop never switches a register early.
+    const futureStop=await call('GET',spot+'/reviewed-stop',cashier);
+    assert.equal(futureStop.statusCode,200,futureStop.body);assert.equal(futureStop.headers['cache-control'],'private, no-store');
+    assert.deepEqual(futureStop.json(),{stationId:capacityStation,stop:null});
+    assert.equal((await call('GET',spot+'/reviewed-stop',coworker)).statusCode,404);
+    assert.equal((await call('GET',spot+'/reviewed-stop',outsider,undefined,outsider.currentTenantId)).statusCode,404);
     const assignedMenu=check(await call('GET',menuReviewPath,cashier),200);
     assert.equal(assignedMenu.status,'reviewed');
     assert.equal(assignedMenu.menu.id,capacityFitMenu);
@@ -2042,10 +2105,39 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(allocationHeld.tickets.find((ticket:{orderId:string})=>ticket.orderId===orderIds[2]).allocation.localStart,'17:15');
     const paymentAfterSlot=check(await call('GET',allocationOrders+orderIds[2],cashier),200);
     assert.ok(paymentAfterSlot.remainingCents>0);
+    const allocationHot=allocationSpot+'/kitchen/hot', allocationCold=allocationSpot+'/kitchen/cold';
+    check(await call('PUT',allocationHot+'/assignment',manager,staff(cashier.id,0)),200);
+    check(await call('PUT',allocationCold+'/assignment',manager,staff(coworker.id,0)),200);
+    const prepTicket=async(path:string,worker:User,id:string,state?:'ready')=>check(await call('GET',path+(state?'?state='+state:''),worker),200)
+      .tickets.find((ticket:{orderId:string})=>ticket.orderId===id);
+    const partialHandoff=check(await call('POST',allocationOrders+orderIds[2]+'/cash',cashier,
+      {operationId:'part-pay-after-private-slot',expectedVersion:1,receivedCents:100}),200);
+    assert.equal(partialHandoff.receiptId,null);
+    assert.equal(await prepTicket(allocationHot,cashier,orderIds[2]),undefined);
     check(await call('POST',allocationOrders+orderIds[2]+'/cash',cashier,
-      {operationId:'pay-after-private-slot',expectedVersion:1,receivedCents:paymentAfterSlot.remainingCents}),200);
-    check(await call('PUT',assign(orderIds[2]),cashier,{action:'release',revision:1,orderVersion:2}),409);
-    assert.equal(check(await call('PUT',stockClaim(orderIds[2]),cashier,{action:'claim',capId,orderVersion:2,allocationRevision:1}),409).code,'STOP_STOCK_TENDER');
+      {operationId:'pay-after-private-slot',expectedVersion:2,receivedCents:partialHandoff.remainingCents}),200);
+    const assignedWindow={state:'recorded',start:allocationDate+'T17:15:00.000Z',end:allocationDate+'T17:30:00.000Z',
+      date:allocationDate,timezone:'UTC',localStart:'17:15',localEnd:'17:30'};
+    const handoffTicket=await prepTicket(allocationHot,cashier,orderIds[2]);
+    assert.deepEqual(handoffTicket.pickupWindow,assignedWindow);
+    assert.deepEqual((await prepTicket(allocationCold,coworker,orderIds[2])).pickupWindow,assignedWindow);
+    assert.equal(handoffTicket.lines[0].name,'Taco combo');
+    assert.ok(!JSON.stringify(handoffTicket).includes(allocationStop));
+    assert.ok(!JSON.stringify(handoffTicket).includes('Collect at side window'));
+    check(await call('GET',allocationHot,coworker),404);
+    check(await call('GET',allocationHot,outsider,undefined,outsider.currentTenantId),404);
+    // An inconsistent historical order version must never silently become a confirmed prep window.
+    await db.execute(sql`UPDATE food_pickup_allocations SET order_version=2 WHERE tenant_id=${t}
+      AND drawer_id=${allocationDrawer} AND order_id=${orderIds[2]} AND revision=1`);
+    try{assert.deepEqual((await prepTicket(allocationHot,cashier,orderIds[2])).pickupWindow,{state:'review_required'});}
+    finally{await db.execute(sql`UPDATE food_pickup_allocations SET order_version=1 WHERE tenant_id=${t}
+      AND drawer_id=${allocationDrawer} AND order_id=${orderIds[2]} AND revision=1`);}
+    const handoffAction=allocationHot+'/tickets/'+allocationDrawer+'/'+orderIds[2]+'/action';
+    check(await call('PUT',handoffAction,cashier,{action:'ready',revision:0,commandId:randomUUID()}),200);
+    assert.equal(await prepTicket(allocationHot,cashier,orderIds[2]),undefined);
+    assert.deepEqual((await prepTicket(allocationHot,cashier,orderIds[2],'ready')).pickupWindow,assignedWindow);
+    check(await call('PUT',assign(orderIds[2]),cashier,{action:'release',revision:1,orderVersion:3}),409);
+    assert.equal(check(await call('PUT',stockClaim(orderIds[2]),cashier,{action:'claim',capId,orderVersion:3,allocationRevision:1}),409).code,'STOP_STOCK_TENDER');
     assert.equal(check(await call('PUT',assign(orderIds[3]),cashier,takeSlot),409).code,'PICKUP_ALLOCATION_FULL');
     const neededSlotRelease=remainingClaim.event?.orderId===orderIds[won];
     if(neededSlotRelease){
@@ -2089,6 +2181,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(pausedEvidence.outstanding.total,'1');
     assert.deepEqual(check(await call('GET',allocationPlan+'/stock-plans',cashier),200).current,[]);
     check(await call('PUT',stockClaim(orderIds[3]),cashier,{action:'claim',capId,orderVersion:1,allocationRevision:1}),409);
+    assert.deepEqual((await prepTicket(allocationHot,cashier,orderIds[2],'ready')).pickupWindow,{...assignedWindow,state:'historical'});
+    for(const id of [orderIds[won],stroll]){
+      const awaiting=check(await call('GET',allocationOrders+id,cashier),200);
+      check(await call('POST',allocationOrders+id+'/cash',cashier,{operationId:'no-window-'+id,expectedVersion:1,receivedCents:awaiting.remainingCents}),200);
+    }
+    assert.deepEqual((await prepTicket(allocationHot,cashier,orderIds[won])).pickupWindow,{state:'unassigned'});
+    assert.equal((await prepTicket(allocationHot,cashier,stroll)).pickupWindow,undefined);
 
     const stopId=randomUUID(), refundStopId=randomUUID(), otherStopId=randomUUID(), actualsId=randomUUID();
     const stopLedger='/stop-ledgers/'+stopId, refundLedger='/stop-ledgers/'+refundStopId;
@@ -2201,6 +2300,22 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(check(await call('PUT',review,manager,confirm),201).contributionCents,1650);
     assert.equal(check(await call('PUT',review,manager,confirm),200).contributionCents,1650);
     assert.equal(check(await call('GET',stopLedger,manager),200).contributionCents,1650);
+    const exactStopReview=check(await call('GET',stopLedger,manager),200);
+    const stopReviewExportPath=(ledger:string,digest:string,reviewId:string)=>ledger+'/review-export?'+new URLSearchParams({basisDigest:digest,reviewId});
+    const reviewedExport=stopReviewExportPath(stopLedger,exactStopReview.basisDigest,exactStopReview.review.id);
+    const ledgerCounts=async()=> (await db.execute(sql`SELECT
+      (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=${t}) AS cash,
+      (SELECT count(*)::int FROM food_register_stop_reviews WHERE tenant_id=${t}) AS reviews`)).rows;
+    const beforeExport=await ledgerCounts();
+    check(await call('GET',reviewedExport,cashier),403);
+    check(await call('GET',reviewedExport,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',reviewedExport+'&extra=1',manager),400);
+    assert.equal(check(await call('GET',stopReviewExportPath(stopLedger,exactStopReview.basisDigest,randomUUID()),manager),409).code,'REGISTER_STOP_REVIEW_CHANGED');
+    assert.equal(check(await call('GET',stopReviewExportPath(stopLedger,'0'.repeat(64),exactStopReview.review.id),manager),409).code,'REGISTER_STOP_REVIEW_CHANGED');
+    const reviewSnapshotExport=check(await call('GET',reviewedExport,manager),200);
+    assert.deepEqual(reviewSnapshotExport,{tenantId:t,stopId,report:exactStopReview});
+    assert.deepEqual(check(await call('GET',reviewedExport,manager),200),reviewSnapshotExport);
+    assert.deepEqual(await ledgerCounts(),beforeExport);
     const missingItem=check(await call('GET',itemTrace,manager),200).rows[0];
     assert.equal(missingItem.missingCost,1);
     assert.equal(missingItem.ingredientCents,null);
@@ -2317,6 +2432,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     await db.execute(sql`UPDATE module_workflow_items SET data=${JSON.stringify({...expenses,foodCents:201})}::jsonb,version=version+1
       WHERE tenant_id=${t} AND id=${actualsId}`);
     assert.equal(check(await call('GET',stopLedger,manager),200).state,'needs_review');
+    assert.equal(check(await call('GET',reviewedExport,manager),409).code,'REGISTER_STOP_REVIEW_CHANGED');
     assert.equal(check(await call('GET',itemTrace,manager),200).rows[0].contributionCents,null);
     assert.equal(check(await call('GET',evidencePath,manager),200).evidence.rows[0].contributionCents,null);
     check(await call('PUT',stopLedger+'/reviews/'+randomUUID(),manager,confirm),409);
@@ -2342,6 +2458,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.ok(unallocated.cash.refundCents>0);
     assert.equal(unallocated.cash.beforeTaxAndTipsCents,null);
     assert.equal(unallocated.contributionCents,null);
+    check(await call('GET',stopReviewExportPath(refundLedger,unallocated.basisDigest,randomUUID()),manager),409);
     const refundItemTrace=check(await call('GET',refundLedger+'/item-trace',manager),200);
     assert.ok(refundItemTrace.register.refundCents>0);
     assert.ok(refundItemTrace.rows.length>0);
@@ -2362,6 +2479,16 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       {...confirm,basisDigest:classified.basisDigest}),201);
     assert.equal(refundReview.contributionCents,1450);
     assert.equal(check(await call('GET',refundLedger,manager),200).contributionCents,1450);
+    const refundExportPath=stopReviewExportPath(refundLedger,classified.basisDigest,refundReview.id);
+    const refundBeforeExport=await ledgerCounts();
+    const refundExport=check(await call('GET',refundExportPath,manager),200);
+    assert.equal(refundExport.stopId,refundStopId);assert.equal(refundExport.tenantId,t);
+    assert.deepEqual(refundExport.report.cash,{grossCents:2260,refundCents:250,netAfterRefundsCents:2010,
+      beforeTaxAndTipsCents:1800,taxCents:120,tipCents:90,receipts:1,recipeCoveredReceipts:1,varianceDrawers:0});
+    assert.deepEqual(refundExport.report.costs,{foodCents:200,laborCents:100,feesCents:50});
+    assert.deepEqual(refundExport.report.refundCategories,{refundCount:1,itemsCents:200,taxCents:40,tipCents:10});
+    assert.equal(refundExport.report.contributionCents,1450);
+    assert.deepEqual(await ledgerCounts(),refundBeforeExport);
     const stillUnknownItems=check(await call('GET',refundLedger+'/item-trace',manager),200);
     assert.equal(stillUnknownItems.state,'refunds_unallocated');
     assert.ok(stillUnknownItems.rows.every((row:{contributionCents:unknown})=>row.contributionCents===null));
@@ -2371,11 +2498,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const bad=check(await call('GET',refundLedger,manager),200);
       assert.equal(bad.state,'refund_allocation_unknown');assert.equal(bad.contributionCents,null);
       assert.equal('refundCategories' in bad,false);
+      assert.equal(check(await call('GET',refundExportPath,manager),409).code,'REGISTER_STOP_REVIEW_CHANGED');
     }finally{
       await db.execute(sql`UPDATE food_cash_refund_splits SET items_cents=200,tax_cents=40,tip_cents=10
         WHERE tenant_id=${t} AND drawer_id=${balancedRefundDrawer} AND refund_id=${returnId}::uuid`);
     }
 
+    console.info('FT-review-export: signed manager exact review export, role/tenant and stale basis/unknown return denied; cash/review counts unchanged.');
     const offerDrawer=randomUUID(), offerOrder=randomUUID();
     const offerDesk='/drawers/'+offerDrawer, offerPath=offerDesk+'/orders/'+offerOrder;
     const frozenOrder={...orderInput,expectedMenuId:cleanMenu,tipCents:100,

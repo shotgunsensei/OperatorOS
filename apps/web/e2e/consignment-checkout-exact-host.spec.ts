@@ -446,6 +446,80 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
         return {status:response.status,ledger:await response.json()};
       },{url:shiftReadUrl,tenant});
       expect(ownerDrawer).toEqual({status:200,ledger:{active:null,lastClose:null}});
+      // Manager-only journal for the exact cashier-close, not a full shop ledger.
+      const journalBase=operationsPath+'/drawer-source-review/'+closeId;
+      const journalQuery='?version=1&receiptDigest='+originalSeal.data.receiptDigest;
+      const cashierJournal=await api('GET',journalBase+'/journal'+journalQuery);
+      expect(cashierJournal.status).toBe(403);
+      await ownerPage.getByRole('button',{name:'Drawer reviews',exact:true}).click();
+      await ownerPage.getByText('Review original receipts for a closed drawer',{exact:true}).click();
+      await ownerPage.getByRole('button',{name:'Load recent closed drawers'}).click();
+      const archiveForm=ownerPage.getByRole('form',{name:'Verify retained drawer receipts'});
+      await archiveForm.getByLabel('Closed drawer').selectOption(closeId);
+      await archiveForm.getByRole('button',{name:'Verify original cash receipts'}).click();
+      const journal=ownerPage.getByRole('region',{name:'Sealed cash receipt journal'});
+      const [previewResponse]=await Promise.all([
+        ownerPage.waitForResponse(r=>new URL(r.url()).pathname===journalBase+'/journal'),
+        journal.getByRole('button',{name:'Review sealed cash journal'}).click(),
+      ]);
+      expect(previewResponse.status()).toBe(200);
+      const exactJournal=await previewResponse.json();
+      expect(exactJournal).toMatchObject({closeId,closeVersion:1,receiptDigest:originalSeal.data.receiptDigest,totals:{
+        saleBasisCents:3101,externalTaxCents:125,cashTenderCents:3226,openingCents:1000,countedCents:4220,varianceCents:-6,
+        itemCount:2,receiptCount:1}});
+      await expect(journal).toContainText('Recorded item sale basis: $31.01');
+      await expect(journal).toContainText('External tax recorded: $1.25');
+      await expect(journal).toContainText('Recorded cash tender: $32.26');
+      await expect(journal).toContainText('Discounts are not captured');
+      expect(await ownerPage.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+      const downloadPath=journalBase+'/journal.csv'+journalQuery+'&journalDigest='+exactJournal.journalDigest;
+      const [journalResponse,journalFile]=await Promise.all([
+        ownerPage.waitForResponse(r=>new URL(r.url()).pathname===journalBase+'/journal.csv'),
+        ownerPage.waitForEvent('download'),journal.getByRole('button',{name:'Download verified cash journal CSV'}).click(),
+      ]);
+      expect(journalResponse.status()).toBe(200);
+      expect(journalResponse.request().headers()['x-tenant-id']).toBe(tenant);
+      expect(journalResponse.headers()['x-consignment-journal-digest']).toBe(exactJournal.journalDigest);
+      expect(journalFile.suggestedFilename()).toBe('consignment-cash-journal-'+closeId+'.csv');
+      const journalBytes=await readFile((await journalFile.path())!,'utf8');
+      expect(journalBytes).toContain(',3101,125,3226,1000,4226,4220,-6,');
+      expect(journalBytes).toContain(created.id);
+      expect(journalBytes).toContain(exactJournal.journalDigest);
+      for(const privateValue of [reference,submittedBlindCount.note,cashier.id,cashierEmail,ownerEmail,tenant,skuA,skuB,consignorId])
+        expect(journalBytes).not.toContain(privateValue);
+      async function ownerJournalGet(path:string,shop=tenant){
+        return ownerPage.evaluate(async ({path,shop})=>{
+          const res=await fetch(path,{credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':shop}});
+          return {status:res.status,body:await res.text()};
+        },{path,shop});
+      }
+      expect((await ownerJournalGet(downloadPath.replace(exactJournal.journalDigest,'f'.repeat(64)))).status).toBe(409);
+      expect((await ownerJournalGet(downloadPath.replace(closeId,randomUUID()))).status).toBe(404);
+      expect([403,404]).toContain((await ownerJournalGet(downloadPath,cashier.tenant_id)).status);
+      // Test-only evidence tamper: same sealed cash cents but false item/tax
+      // breakdown. Old preview must not produce a partial export.
+      await pg.query('UPDATE module_workflow_items SET data=$1 WHERE tenant_id=$2 AND id=$3',
+        [JSON.stringify({...receipt!.data,proceedsCents:3100,externalTaxCents:126}),tenant,created.id]);
+      try{
+        expect((await ownerJournalGet(journalBase+'/journal'+journalQuery)).status).toBe(409);
+        expect((await ownerJournalGet(downloadPath)).status).toBe(409);
+        await journal.getByRole('button',{name:'Download verified cash journal CSV'}).click();
+        await expect(journal.getByRole('alert')).toContainText('No partial journal was exported.');
+        await expect(journal.getByRole('button',{name:'Download verified cash journal CSV'})).toHaveCount(0);
+      }finally{
+        await pg.query('UPDATE module_workflow_items SET data=$1 WHERE tenant_id=$2 AND id=$3',
+          [JSON.stringify(receipt!.data),tenant,created.id]);
+      }
+      await ownerPage.setViewportSize({width:1440,height:1000});
+      await journal.getByRole('button',{name:'Review sealed cash journal'}).click();
+      await expect(journal).toContainText('Recorded item sale basis: $31.01');
+      const [desktopDownload]=await Promise.all([
+        ownerPage.waitForEvent('download'),journal.getByRole('button',{name:'Download verified cash journal CSV'}).click(),
+      ]);
+      expect(await readFile((await desktopDownload.path())!,'utf8')).toBe(journalBytes);
+      expect(await sealedRow()).toEqual(originalSeal);
+      await ownerPage.setViewportSize({width:390,height:844});
+
       const today=new Date().toISOString().slice(0,10);
       const receivingTag='INTAKE-'+suffix.toUpperCase(), batchReference='SYN-BATCH-'+suffix.toUpperCase();
       const postNative=async(kind:string,title:string,data:Record<string,unknown>)=>ownerPage.evaluate(async value=>{

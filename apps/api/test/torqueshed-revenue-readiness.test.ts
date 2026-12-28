@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   compareTorqueRevenueReleaseIdentity,
+  describeTorqueCreditReadinessChecks,
   evaluateTorqueCreditPurchaseReadiness,
   TORQUE_CREDIT_REQUIRED_WEBHOOK_EVENTS,
 } from '../src/lib/torque-credit-readiness.js';
@@ -83,4 +84,19 @@ test('source and deployed release mismatch is explicit and machine-readable', ()
     compareTorqueRevenueReleaseIdentity('a'.repeat(40), 'a'.repeat(40)).code,
     'TORQUE_RELEASE_IDENTITY_MATCH',
   );
+});
+
+
+test('administrator diagnostics explain every existing check without changing purchase readiness or customer summary',()=>{
+  const status=evaluateTorqueCreditPurchaseReadiness({...productionBase,
+    env:{...productionBase.env,TORQUESHED_CREDIT_PURCHASES_ENABLED:'0',STRIPE_WEBHOOK_ENDPOINT_URL:''},
+    paymentProviderState:'disabled',release:{status:'identified',commit:'a'.repeat(40),expectedCommit:'b'.repeat(40)},
+  });
+  const before=structuredClone(status);
+  const checks=describeTorqueCreditReadinessChecks(status);
+  assert.deepEqual(status,before);assert.equal(status.ready,false);assert.equal(status.code,'TORQUE_CREDIT_PURCHASES_DISABLED');
+  assert.deepEqual(checks.map(({key,ready,code})=>({key,ready,code})),status.checks);
+  assert.deepEqual(checks.filter(check=>!check.ready).map(check=>check.key),['feature','stripe','webhook','release']);
+  assert.match(checks.find(check=>check.key==='release')!.administratorAction,/TORQUESHED_CREDIT_PURCHASES_EXPECTED_RELEASE_COMMIT/);
+  assert.doesNotMatch(status.administratorAction,/EXPECTED_RELEASE_COMMIT/);
 });

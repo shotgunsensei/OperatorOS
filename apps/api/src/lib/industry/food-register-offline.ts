@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { databasePool, db } from '../../db.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
+import { hasNativePosCapWindow } from './food-native-pos-cap.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
 import { latestAvailability } from './food-register-availability.js';
 import { registerMenuDefinition } from '@operatoros/sdk/food-register-pricing';
@@ -18,7 +19,7 @@ type Enrollment=z.infer<typeof enrollment>;
 type GrantRow={grantId:string;menuId:string;stationId:string;soldOutItemIds:string[];expiresAt:string|Date};
 type Code='REGISTER_OFFLINE_UNAVAILABLE'|'REGISTER_OFFLINE_DEVICE_PROOF'|'REGISTER_OFFLINE_MENU_CHANGED'|
   'REGISTER_OFFLINE_BATCH_INVALID'|'REGISTER_OFFLINE_BATCH_CONFLICT'|'REGISTER_OFFLINE_TOTAL_MISMATCH'|
-  'REGISTER_OFFLINE_GRANT_CONFLICT'|'REGISTER_DRAWER_ORDERS_PENDING'|'REGISTER_DRAWER_OFFLINE_PENDING'|'REGISTER_DRAWER_OFFLINE_ALREADY_USED';
+  'REGISTER_OFFLINE_GRANT_CONFLICT'|'REGISTER_DRAWER_ORDERS_PENDING'|'REGISTER_DRAWER_OFFLINE_PENDING'|'REGISTER_DRAWER_OFFLINE_ALREADY_USED'|'REGISTER_NATIVE_CAP_ONLINE_ONLY';
 export class RegisterOfflineError extends Error {
   constructor(readonly code:Code){super(code);}
 }
@@ -179,6 +180,7 @@ export async function enrollOfflineDrawer(s:Scope,input:unknown) {
       if(!matches||reconciledAt)throw new RegisterOfflineError('REGISTER_OFFLINE_GRANT_CONFLICT');
       return serialize(row,definition);
     }
+    if(await hasNativePosCapWindow(tx,s.tenant,drawer.stationId))throw new RegisterOfflineError('REGISTER_NATIVE_CAP_ONLINE_ONLY');
     if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw new RegisterOfflineError('REGISTER_DRAWER_OFFLINE_PENDING');
     // Enrollment and reconciliation both lock the drawer. A reconciled session
     // releases the online hold, not the drawer's one offline admission.

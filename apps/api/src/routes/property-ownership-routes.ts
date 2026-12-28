@@ -21,6 +21,10 @@ function dateOnly(){
   });
 }
 const assignment=z.object({ownerAccountId:uuid,effectiveOn:dateOnly(),expectedPriorId:uuid.nullable(),sourceConfirmed:z.literal(true)}).strict();
+const importRow=z.object({unitId:uuid,transferId:uuid,ownerAccountId:uuid,effectiveOn:dateOnly()}).strict();
+const importPreview=z.object({rows:z.array(importRow).min(1).max(20)}).strict();
+const importApply=z.object({rows:z.array(importRow.extend({expectedPriorId:uuid.nullable()}).strict()).min(1).max(20),
+  sourceConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -48,6 +52,23 @@ export function registerPropertyOwnershipRoutes(app:FastifyInstance,service=prop
   app.get(base+'/routing-options',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.options(actor(request));}
     catch(error){return sendError(reply,request,error);}
+  });
+  // Preview changes nothing. Both endpoints keep the same current-manager,
+  // module write and portal-fence checks as the ordinary ledger transfer.
+  app.post(base+'/imports/preview',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const {rows}=importPreview.parse(request.body);
+      return await service.previewImport(actor(request),rows);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/imports',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const {rows}=importApply.parse(request.body);
+      const result=await service.recordImport(actor(request),rows);
+      return reply.code(result.created?201:200).send({events:result.events});
+    }catch(error){return sendError(reply,request,error);}
   });
   app.get(base+'/:unitId',read,async(request,reply)=>{
     try{

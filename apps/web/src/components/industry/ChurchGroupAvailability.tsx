@@ -1,6 +1,5 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
-import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 const base='/api/modules/church-ops/industry-operations/small-group-availability';
 const uuid=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9-]{36}$/i.test(value);
@@ -17,22 +16,35 @@ type MemberMeeting={grantId:string;grantVersion:number;meetingId:string;recorded
 type MemberView={tenantId:string;approvalId:string;groupId:string;groupTitle:string;activeMembership:true;meetings:MemberMeeting[]};
 const box={display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere' as const,border:'1px solid currentColor',padding:12,borderRadius:8};
 const control={width:'100%',minHeight:44,whiteSpace:'normal' as const,boxSizing:'border-box' as const};
-function usePrivateRead(tenant:string,scope:string,clear:()=>void,disabled:boolean){
- const {user,captureIdentity}=useAuth(),latest=useRef(scope),clearRef=useRef(clear),busy=useRef<AbortController|null>(null);
+type Access={role:'leader';groupId:string;meetingId:string}|{role:'member';groupId:string;approvalId:string};
+function usePrivateRead(tenant:string,scope:string,access:Access,clear:()=>void,disabled:boolean){
+ const latest=useRef(scope),clearRef=useRef(clear),busy=useRef<AbortController|null>(null),identity=useRef<string|null>(null);
  latest.current=scope;clearRef.current=clear;
- const [working,setWorking]=useState(false),[message,setMessage]=useState('');
+ const [user,setUser]=useState<string|null>(null),[working,setWorking]=useState(false),[message,setMessage]=useState('');
+ const accessPath='/access?'+new URLSearchParams(access);
+ async function verify(signal:AbortSignal){
+  if(signal.aborted||getActiveTenantId()!==tenant)throw Error();
+  const r=await fetch(base+accessPath,{signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenant}});
+  if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||signal.aborted||getActiveTenantId()!==tenant)throw Error();
+  const v=await r.json();if(v.tenantId!==tenant||!uuid(v.actorId)||!uuid(v.membershipId)||Object.entries(access).some(([k,val])=>v[k]!==val))throw Error();
+  return v.actorId+':'+v.membershipId;
+ }
  useEffect(()=>{
-  const reset=()=>{busy.current?.abort();busy.current=null;clearRef.current();setWorking(false);setMessage('');};
-  reset();const hide=()=>{if(document.visibilityState!=='visible')reset();};window.addEventListener('offline',reset);window.addEventListener('storage',reset);document.addEventListener('visibilitychange',hide);
-  return()=>{busy.current?.abort();busy.current=null;window.removeEventListener('offline',reset);window.removeEventListener('storage',reset);document.removeEventListener('visibilitychange',hide);};
- },[scope,user]);
+  let init:AbortController|null=null;const reset=()=>{init?.abort();init=null;busy.current?.abort();busy.current=null;identity.current=null;setUser(null);clearRef.current();setWorking(false);setMessage('');};
+  reset();const refresh=()=>{if(document.visibilityState!=='visible'||!navigator.onLine)return;init?.abort();const c=new AbortController();init=c;void verify(c.signal).then(v=>{if(!c.signal.aborted&&document.visibilityState==='visible'&&navigator.onLine){identity.current=v;setUser(v);}}).catch(()=>{});};
+  refresh();const hide=()=>{if(document.visibilityState!=='visible')reset();else refresh();};const invalidate=()=>{reset();};window.addEventListener('offline',invalidate);window.addEventListener('storage',invalidate);document.addEventListener('visibilitychange',hide);
+  return()=>{init?.abort();busy.current?.abort();busy.current=null;identity.current=null;window.removeEventListener('offline',invalidate);window.removeEventListener('storage',invalidate);document.removeEventListener('visibilitychange',hide);};
+ // The serialized scope and access path are the complete immutable binding.
+ // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[tenant,scope,accessPath]);
  async function run(op:(api:(p:string,b?:object)=>Promise<any>,current:()=>boolean)=>Promise<void>){
-  if(disabled||!user||busy.current||!navigator.onLine||getActiveTenantId()!==tenant)return;
-  const c=new AbortController(),identity=captureIdentity(user),current=()=>!c.signal.aborted&&identity()&&latest.current===scope&&getActiveTenantId()===tenant&&document.visibilityState==='visible';
+  if(disabled||!user||identity.current!==user||busy.current||!navigator.onLine||getActiveTenantId()!==tenant)return;
+  const c=new AbortController(),current=()=>!c.signal.aborted&&identity.current===user&&latest.current===scope&&getActiveTenantId()===tenant&&document.visibilityState==='visible'&&navigator.onLine;
   busy.current=c;setWorking(true);setMessage('');
-  const api=async(p:string,b?:object)=>{if(!current())throw Error();const r=await fetch(base+p,{method:b?'POST':'GET',signal:c.signal,cache:'no-store',credentials:'same-origin',redirect:'error',
+  const check=async()=>{if(!current())throw Error();try{if(await verify(c.signal)!==user||!current())throw Error();}catch{if(current()){identity.current=null;setUser(null);clearRef.current();setMessage('');}throw Error();}};
+  const api=async(p:string,b?:object)=>{await check();const r=await fetch(base+p,{method:b?'POST':'GET',signal:c.signal,cache:'no-store',credentials:'same-origin',redirect:'error',
    headers:{'X-Tenant-Id':tenant,...(b?{'Content-Type':'application/json'}:{})},...(b?{body:JSON.stringify(b)}:{})});
-   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!current())throw Error();return r.json();};
+   if(!r.ok||!r.headers.get('cache-control')?.includes('no-store')||!current())throw Error();const v=await r.json();await check();if(v.actorId!==user.split(':')[0])throw Error();return v;};
   try{await op(api,current);}catch{if(current())setMessage('Current private availability evidence is unavailable or unconfirmed. Check the original receipt rather than sending again.');}
   finally{if(busy.current===c){busy.current=null;setWorking(false);}}
  }
@@ -43,7 +55,7 @@ type LeadCommand={requestId:string;confirmed:true}&({action:'release';groupId:st
 export function ChurchGroupAvailabilityLeader({tenant,groupId,meeting,disabled}:{tenant:string;groupId:string;meeting:{id:string;version:number;date:string;time:string};disabled:boolean}){
  const [view,setView]=useState<LeaderView|null>(null),[selection,setSelection]=useState(''),[deadline,setDeadline]=useState(''),[cmd,setCmd]=useState<LeadCommand|null>(null),[sent,setSent]=useState(false),[checked,setChecked]=useState(false);
  const clear=()=>{setView(null);setSelection('');setDeadline('');setCmd(null);setSent(false);setChecked(false);};
- const {user,working,message,setMessage,run}=usePrivateRead(tenant,JSON.stringify([tenant,groupId,meeting.id,meeting.version]),clear,disabled);
+ const {user,working,message,setMessage,run}=usePrivateRead(tenant,JSON.stringify([tenant,groupId,meeting.id,meeting.version]),{role:'leader',groupId,meetingId:meeting.id},clear,disabled);
  const path='/leader/'+groupId+'/'+meeting.id;
  function load(){setView(null);setSelection('');void run(async(api,current)=>{
   const v=await api(path) as LeaderView;
@@ -93,7 +105,7 @@ export function ChurchGroupAvailabilityLeader({tenant,groupId,meeting,disabled}:
 export function ChurchGroupAvailabilityMember({tenant,approvalId,groupId,disabled}:{tenant:string;approvalId:string;groupId:string;disabled:boolean}){
  const [view,setView]=useState<MemberView|null>(null),[cmd,setCmd]=useState<{grantId:string;grantVersion:number;requestId:string;intent:Intent;confirmed:true}|null>(null),[checked,setChecked]=useState(false),[sent,setSent]=useState(false);
  const clear=()=>{setView(null);setCmd(null);setChecked(false);setSent(false);};
- const {user,working,message,setMessage,run}=usePrivateRead(tenant,JSON.stringify([tenant,approvalId,groupId]),clear,disabled);
+ const {user,working,message,setMessage,run}=usePrivateRead(tenant,JSON.stringify([tenant,approvalId,groupId]),{role:'member',groupId,approvalId},clear,disabled);
  const path='/member/'+approvalId;
  function validate(v:MemberView){
   if(v.tenantId!==tenant||v.approvalId!==approvalId||v.groupId!==groupId||v.activeMembership!==true||typeof v.groupTitle!=='string'||!Array.isArray(v.meetings)||v.meetings.some(m=>!uuid(m.grantId)||!uuid(m.meetingId)||

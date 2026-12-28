@@ -112,6 +112,39 @@ test('signed estimate family creates independent numbered revisions without rewr
       eq(moduleWorkflowItems.itemType,'construction_estimate_revision_v1')));
     assert.equal(link.length,3);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+link[0].id,{title:'Try rewriting lineage',expectedVersion:1}),404);
+    const unit=expectStatus(await call(owner,'POST','/unit-price-templates',{requestId:randomUUID(),title:'Exact proposal items',lines:[
+      {label:'Install fixture',unit:'hour',category:'labor',unitPriceCents:11500},{label:'Fixture kit',unit:'each',category:'material',unitPriceCents:23800}]}),201).template;
+    const priced=expectStatus(await call(owner,'POST','/projects/'+job.id+'/estimates/'+successor.id+'/unit-price-snapshots',{
+      requestId:randomUUID(),templateId:unit.templateId,templateVersion:1,templateSha256:unit.sha256,expectedEstimateVersion:successor.version,quantitiesMilli:[1500,2000]}),201).snapshot;
+    const locked=expectStatus(await present({id:successor.id,version:priced.packet.appliedEstimateVersion}),200);
+    const chosen=expectStatus(await accept(locked,'ITEMIZED-ACCEPTANCE'),200);
+    const altPresented=expectStatus(await present(alt),200);
+    const proposal='/projects/'+job.id+'/estimates/'+successor.id+'/proposal-documents';
+    const previewPath=proposal+'/preview?alternates='+alt.id;
+    expectStatus(await call(staff,'GET',previewPath),404);
+    expectStatus(await call(other,'GET',previewPath),404);
+    const preview=expectStatus(await call(owner,'GET',previewPath),200);
+    assert.equal(preview.packet.primary.version,chosen.version);
+    assert.equal(preview.packet.primary.itemization.lines.length,2);
+    assert.equal(preview.packet.primary.totalCents,64850);
+    assert.equal(preview.packet.primary.approvalRef,'ITEMIZED-ACCEPTANCE');
+    assert.equal(preview.packet.alternates[0].id,alt.id);
+    assert.equal(preview.packet.alternates[0].itemization,null);
+    assert.equal(preview.packet.alternates[0].version,altPresented.version);
+    const save={requestId:randomUUID(),expectedSha256:preview.sha256,alternateIds:[alt.id]};
+    expectStatus(await call(owner,'POST',proposal,{...save,expectedSha256:'0'.repeat(64)}),409);
+    const saved=expectStatus(await call(owner,'POST',proposal,save),201).document;
+    assert.deepEqual(saved.packet,preview.packet);
+    assert.deepEqual(expectStatus(await call(owner,'POST',proposal,save),200).document,saved);
+    expectStatus(await call(owner,'POST',proposal,{...save,alternateIds:[]}),409);
+    expectStatus(await call(staff,'GET',proposal),404);
+    expectStatus(await call(other,'GET',proposal),404);
+    expectStatus(await accept(altPresented,'ALTERNATE-DECISION'),200);
+    expectStatus(await call(owner,'POST',proposal,{...save,requestId:randomUUID()}),409);
+    assert.deepEqual(expectStatus(await call(owner,'GET',proposal),200).documents,[saved]);
+    const preserved=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===successor.id);
+    assert.deepEqual(preserved,chosen);
+
   }finally{
     await app.close();
     if(membership){

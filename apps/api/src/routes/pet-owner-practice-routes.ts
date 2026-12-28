@@ -5,11 +5,13 @@ import {z} from 'zod';
 import {db} from '../db.js';
 import {moduleWorkflowItems as items} from '../schema.js';
 import {canonicalPetHomeworkVideo} from '../lib/industry/pet-homework-policy.js';
+import {hitsTrainingTarget} from '../lib/industry/pet-training-progress.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Item=typeof items.$inferSelect;
 type Actor={tenantId:string;userId:string};
 const slug='pet-service-manager',grantKind='industry_v1:private_owner_practice_release',ackKind='industry_v1:private_owner_practice_ack';
-const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),purpose=z.literal('homework');
+const id=z.string().uuid(),digest=z.string().regex(/^[a-f0-9]{64}$/),purpose=z.enum(['homework','progress']);
 type Purpose=z.infer<typeof purpose>;
 const instant=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
@@ -24,7 +26,7 @@ const ack=exact.extend({grantId:id,sourceDigest:digest,confirmed:z.literal(true)
 const stored=exact.extend({sourceDigest:digest,recipientId:id,membershipId:id,accessId:id,issuedAt:z.string().refine(instant),expiresAt:z.string().refine(instant),revokedBy:id.optional(),revokedAt:z.string().refine(instant).optional()}).strict();
 const receipt=exact.extend({grantId:id,sourceDigest:digest,membershipId:id,recordedAt:z.string().refine(instant)}).strict();
 type Original={row:{id:string};d:{recipientId:string;membershipId:string;accessId:string;reportDigest:string;visitId:string;visitVersion:number;petId:string;householdId:string;releasedAt:string}};
-type Snapshot={content:{label:string;date:string;edition:number;instructions:string;publicVideo:string};sourceDigest:string};
+type Snapshot={content:{label:string;date:string;edition:number;instructions:string;publicVideo:string}|{label:string;date:string;successes:number;attempts:number};sourceDigest:string};
 const duration=7*86_400_000;
 const scope=(tenantId:string,kind:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,kind),isNull(items.deletedAt));
 async function stamp(tx:Tx){
@@ -40,6 +42,7 @@ async function source(tx:Tx,tenantId:string,original:Original,p:Purpose):Promise
   if(!id.safeParse(rowId).success)return null;
   return (await tx.select().from(items).where(and(scope(tenantId,'industry_v1:'+kind),eq(items.id,String(rowId)))).limit(1))[0]??null;
  };
+ if(p==='homework'){
   const edition=await take('homework_edition',v.homeworkEditionId);
   if(!edition||edition.status!=='approved'||!positive(edition.version)||!positive(edition.data.revision)||!text(edition.data.topic,50)||
     !text(edition.data.label,100)||!text(edition.data.instructions,2000)||typeof edition.data.video!=='string'||canonicalPetHomeworkVideo(edition.data.video)!==edition.data.video)return null;
@@ -59,6 +62,23 @@ async function source(tx:Tx,tenantId:string,original:Original,p:Purpose):Promise
     !id.safeParse(x.acknowledgedBy).success||x.acknowledgedBy===worker||!instant(x.acknowledgedAt)||String(x.acknowledgedAt)<String(v.actualCompletedAt))return null;
   const content={label:e.label as string,date:v.date as string,edition:e.revision as number,instructions:e.instructions as string,publicVideo:e.video as string};
   return {content,sourceDigest:createHash('sha256').update(JSON.stringify([p,original.row.id,d.reportDigest,visit.id,visit.version,edition.id,edition.version,h.id,h.version,x.reviewRevision,x.acknowledgedBy,x.acknowledgedAt,content])).digest('hex')};
+ }
+ if(v.shareProgress!==true||!text(v.goalLabelSnapshot,100)||!positive(v.observedAttempts)||v.observedAttempts>100||
+   typeof v.observedSuccesses!=='number'||!Number.isInteger(v.observedSuccesses)||v.observedSuccesses<0||v.observedSuccesses>v.observedAttempts)return null;
+ const goal=await take('training_goal',v.trainingGoalId);
+ if(!goal||goal.status!=='achieved'||goal.data.petId!==d.petId||goal.data.goalLabel!==v.goalLabelSnapshot||
+   goal.data.targetPercent!==v.targetPercentSnapshot||goal.data.minimumTrials!==v.minimumTrialsSnapshot||
+   typeof goal.data.targetPercent!=='number'||typeof goal.data.minimumTrials!=='number'||
+   !hitsTrainingTarget(v.observedSuccesses,v.observedAttempts,goal.data.targetPercent,goal.data.minimumTrials))return null;
+ const witnesses=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:private_training_goal_achievement'),
+   sql`${items.data}->>'goalId'=${goal.id}`)).limit(2);
+ if(witnesses.length!==1)return null;
+ const w=witnesses[0],x=w.data;
+ if(w.deletedAt||w.status!=='recorded'||w.version!==1||w.createdByUserId===worker||!id.safeParse(w.createdByUserId).success||
+  x.goalVersion!==goal.version||x.visitId!==visit.id||x.visitVersion!==visit.version||x.successes!==v.observedSuccesses||x.attempts!==v.observedAttempts||
+  x.targetPercent!==goal.data.targetPercent||x.minimumTrials!==goal.data.minimumTrials)return null;
+ const content={label:v.goalLabelSnapshot,date:v.date as string,successes:v.observedSuccesses,attempts:v.observedAttempts};
+ return {content,sourceDigest:createHash('sha256').update(JSON.stringify([p,original.row.id,d.reportDigest,visit.id,visit.version,goal.id,goal.version,w.id,w.version,w.createdByUserId,content])).digest('hex')};
 }
 type Options={manager:RouteShorthandOptions;viewer:RouteShorthandOptions;managerActor:(req:FastifyRequest)=>Actor;viewerActor:(req:FastifyRequest)=>Promise<Actor>;
  verifyCurrentManager:(tx:Tx,tenantId:string,userId:string)=>Promise<void>;lock:(tx:Tx,tenantId:string)=>Promise<void>;

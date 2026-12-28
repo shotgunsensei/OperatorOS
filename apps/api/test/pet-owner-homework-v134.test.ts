@@ -9,7 +9,7 @@ import {signToken} from '../src/lib/auth.js';
 import {registerIndustryOperationsRoutes} from '../src/routes/industry-operations-routes.js';
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
 
-test('exact homework-only household release and acknowledgment remain separate from the original report and current membership',async()=>{
+test('exact homework household release and acknowledgment remain separate from the original report and current membership',async()=>{
  await ensureSchemaReady();
  const app=fastify(),people:Awaited<ReturnType<typeof createTestUser>>[]=[];
  const create=async()=>{const u=await createTestUser();people.push(u);return u;};let moduleId:string|undefined;
@@ -53,7 +53,7 @@ test('exact homework-only household release and acknowledgment remain separate f
   assert.deepEqual(check(await call('GET',read,owner),200),{...exact,state:'none'});
   assert.equal(check(await call('GET',managerRead),200).state,'none');
   check(await call('GET',read,neighbor),404);check(await call('GET',read,foreign,undefined,foreign.currentTenantId),404);
-  check(await call('GET',practice+query({...exact,purpose:'progress'}),owner),400);
+  assert.deepEqual(check(await call('GET',practice+query({...exact,purpose:'progress'}),owner),200),{...exact,purpose:'progress',state:'none'});
   assert.ok([403,404].includes((await call('GET',ops,owner)).statusCode));
   const draft=await post('homework_handoff','Exact practice review',{visitId:done.id});
   assert.equal(check(await call('GET',managerRead),200).state,'none');
@@ -65,7 +65,7 @@ test('exact homework-only household release and acknowledgment remain separate f
   const release={...exact,action:'release',sourceDigest:available.sourceDigest,confirmed:true};
   check(await call('POST',admin,manager,{...release,sourceDigest:'0'.repeat(64)}),409);
   assert.ok([403,404].includes((await call('POST',admin,owner,release)).statusCode));
-  check(await call('POST',admin,manager,{...release,purpose:'progress'}),400);
+  check(await call('POST',admin,manager,{...release,purpose:'progress'}),409);
   const grant=check(await call('POST',admin,manager,release),200);
   assert.equal(grant.state,'released');assert.equal(grant.receipt,null);
   assert.deepEqual(check(await call('POST',admin,manager,release),200),grant);

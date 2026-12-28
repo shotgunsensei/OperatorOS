@@ -11,7 +11,7 @@ import {applyPropertyPreventiveWorkOrderSchema} from '../src/lib/industry/proper
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
 type Actor=Awaited<ReturnType<typeof createTestUser>>;
 const slug='hoa-property-management',root='/v1/modules/'+slug,base=root+'/industry-operations',internal=base+'/internal-maintenance';
-test('Signed internal scheduled maintenance binds staff, preserves portal fences and native preventive-origin audit on DB134',async()=>{
+test('Signed internal scheduled maintenance binds staff, preserves portal fences and native independent preventive acceptance',async()=>{
  await ensureSchemaReady();
  await applyPropertyCasesSchema(databasePool);await applyPropertyPreventiveSchema(databasePool);
  await applyPropertyPreventiveExceptionsSchema(databasePool);await applyPropertyPreventiveWorkOrderSchema(databasePool);
@@ -109,14 +109,14 @@ test('Signed internal scheduled maintenance binds staff, preserves portal fences
   assert.equal(submission?.metadata?.from,'scheduled');assert.equal(submission?.metadata?.status,'awaiting_acceptance');
   assert.equal(review?.metadata?.from,'awaiting_acceptance');assert.equal(review?.metadata?.status,'accepted');
   assert.equal((await list()).some((r:any)=>r.id===bound.taskId||r.id===accepted.id),false);
-  // DB134 supports the original native preventive occurrence and audit, but
-  // not the later held accepted-inspection helper. Native work acceptance
-  // alone must not record a performed inspection or change the cadence.
-  const witnessed=check(await call(manager,'GET',occurrence),200);
-  assert.equal(witnessed.workState,'accepted');assert.equal(witnessed.receipt.workOrderId,w.work.id);
+  // Actual existing preventive link consumes the ordinary native audit witness.
+  const acceptedPath=occurrence+'/accepted-inspection';
+  const witnessed=check(await call(manager,'GET',acceptedPath),200);assert.equal(witnessed.status,'reviewable');
+  const basis=witnessed.basis;assert.equal(basis.workOrderId,w.work.id);assert.equal(basis.workVersion,saved.version);
   assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2',[tenant,planId])).rowCount,0);
-  const scheduleState=await databasePool.query<{next_due:string}>('SELECT next_due::text FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2',[tenant,planId]);
-  assert.equal(scheduleState.rows[0]?.next_due,due);
+  const actual=check(await call(manager,'PUT',acceptedPath,{workOrderId:basis.workOrderId,workVersion:basis.workVersion,sourceDigest:basis.sourceDigest,workDigest:basis.workDigest,
+   observation:'Synthetic independently performed latch inspection.',inspectionPerformedConfirmed:true}),201);
+  assert.equal(actual.workOrderId,w.work.id);
   // A manager who performs work cannot self-accept. Explicit withdrawal
   // returns the native pending work without acceptance and restores ordinary scheduling.
   let emergency=await make('Synthetic manager work'),e=check(await call(manager,'POST',emergency.url,bind(emergency,second)),201).receipt;emergency=update(emergency,e);

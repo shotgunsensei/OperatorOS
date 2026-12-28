@@ -11,6 +11,7 @@ import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
+import { ConstructionEstimateProposal } from './ConstructionEstimateProposal';
 import { ConstructionDeadlineCollisions, ConstructionDeadlineFollowThroughInbox } from './ConstructionDeadlineCollisions';
 import { ConstructionJurisdictionDeadlines } from './ConstructionJurisdictionDeadlines';
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
@@ -40,6 +41,7 @@ const titleOf = (status: string) => status.replaceAll('_', ' ').replace(/^./, c 
 const formatEstimate = (cents: number) => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const value = (data: FormData, key: string) => String(data.get(key) ?? '');
 type Data = Record<string, string | number | boolean | null>;
+import { HomeownerDefectIntake } from './HomeownerDefectIntake';
 import { ConstructionHomeownerScheduleStage } from './ConstructionHomeownerScheduleStage';
 
 type Tab = 'field' | 'closeout' | 'warranty' | 'estimates' | 'crew';
@@ -70,25 +72,26 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
   const [exceptionFocus,setExceptionFocus]=useState<{tenantId:string;jobId:string;id:string;version:number;due:string;
-    kind:'permit'|'warranty'|'crew'}>();
+    kind:'permit'|'warranty'|'crew'|'inspection'|'project';permitId?:string|null}>();
   useEffect(()=>{
     if(!exceptionFocus||loading)return;
     setExceptionFocus(undefined);
     const {kind}=exceptionFocus;
     const nativeKind=kind==='crew'?'crew_milestone':kind;
     const openStages=kind==='permit'?['pending','submitted','denied']:
-      kind==='warranty'?['reported','scheduled']:['scheduled','in_progress','blocked'];
+      kind==='warranty'?['reported','scheduled']:kind==='inspection'?['scheduled']:kind==='project'?['on_hold']:['scheduled','in_progress','blocked'];
     const current=records.filter(record=>record.id===exceptionFocus.id&&record.tenantId===tenantId&&record.kind===nativeKind&&
-      record.data.projectId===exceptionFocus.jobId&&record.version===exceptionFocus.version&&
-      record.data[kind==='permit'?'nextDate':'due']===exceptionFocus.due&&openStages.includes(record.status));
+      (kind==='project'?record.id===exceptionFocus.jobId:kind==='inspection'?record.data.permitId===exceptionFocus.permitId:record.data.projectId===exceptionFocus.jobId)&&record.version===exceptionFocus.version&&
+      record.data[kind==='permit'?'nextDate':kind==='inspection'?'date':kind==='project'?'targetDate':'due']===exceptionFocus.due&&openStages.includes(record.status));
     const hasExactJob=records.some(record=>record.id===exceptionFocus.jobId&&record.tenantId===tenantId&&record.kind==='project');
-    if(exceptionFocus.tenantId!==tenantId||!canManage||error||current.length!==1||!hasExactJob){
+    const linkedInspection=kind!=='inspection'||(records.some(record=>record.kind==='permit'&&record.id===exceptionFocus.permitId&&record.data.projectId===exceptionFocus.jobId)&&!records.some(record=>record.kind==='inspection_attempt'&&record.data.inspectionId===exceptionFocus.id&&String(record.data.occurred)>=exceptionFocus.due));
+    if(!linkedInspection||exceptionFocus.tenantId!==tenantId||!canManage||error||current.length!==1||!hasExactJob){
       setLocalError(kind==='permit'?'The permit follow-up changed or is no longer accessible. Refresh the exception desk.':
         'This follow-up changed or is no longer accessible. Refresh the exception desk.');
       return;
     }
-    setProjectId(exceptionFocus.jobId);setSelectedPermit(kind==='permit'?exceptionFocus.id:'');setPacketPermit('');
-    setTab(kind==='permit'?'field':kind);
+    setProjectId(exceptionFocus.jobId);setSelectedPermit(kind==='permit'?exceptionFocus.id:kind==='inspection'?exceptionFocus.permitId??'':'');setPacketPermit('');
+    setTab(kind==='crew'||kind==='warranty'?kind:'field');
     setShowExceptions(false);setJump({id:exceptionFocus.id});
   },[exceptionFocus,loading,records,tenantId,canManage,error]);
   const [evidenceJump,setEvidenceJump]=useState<{tenantId:string;projectId:string;inspectionId:string}>();
@@ -210,16 +213,16 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading project records…</p>}
-    {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage}
+    {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage} canWrite={canWrite}
       open={row=>{
         if(row.kind!=='correction'){
           if(disabled||!canManage||row.version===undefined||!row.due)return;
-          setLocalError('');setExceptionFocus({tenantId,jobId:row.jobId,id:row.id,version:row.version,due:row.due,kind:row.kind});reload();return;
+          setLocalError('');setExceptionFocus({tenantId,jobId:row.jobId,id:row.id,version:row.version,due:row.due,kind:row.kind,permitId:row.permitId});reload();return;
         }
         setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab('field');
         setShowExceptions(false);setJump({id:row.id});}}/>}
     {showEquipmentWorkbench&&canManage&&<EquipmentExpiryWorkbench key={"equipment-work:"+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
-    {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId}/>}
+    {showCrewAgenda&&canManage&&<ConstructionCrewAgenda key={'crew-across-jobs:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       open={d=>{setProjectId(d.projectId);setSelectedPermit('');setPacketPermit('');setTab(d.kind==='warranty'?'warranty':'field');
@@ -245,7 +248,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {selected && <>
       <div style={grid}>
         <section style={panel} aria-label="Project overview">
-          <div className={bench.jobBanner}><span className={bench.eyebrow}>FIELD CONTROL / ACTIVE REGISTER</span><h3>{selected.title}</h3>
+          <div className={bench.jobBanner}><span className={bench.eyebrow}>FIELD CONTROL / ACTIVE REGISTER</span><h3 id={'construction-record-'+selected.id} tabIndex={-1}>{selected.title}</h3>
             <span>{String(selected.data.site)} · {history?.evidence.length ?? 0} evidence entries</span>
           </div>
           <p>{String(selected.data.site)} · Lead: {String(selected.data.owner)}</p>
@@ -274,7 +277,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <h3>Crew milestones</h3>
         <p>Keep an internal work plan with crew, dates, holds and proof. This does not reserve external crew calendars or dispatch notifications.</p>
         {history&&<ConstructionCrewDispatch key={'dispatch:'+tenantId+':'+selected.id} tenantId={tenantId}
-          projectId={selected.id} canWrite={canWrite} canManage={canManage} milestones={history.milestones} onMilestoneCompleted={()=>void reload()}/>}
+          projectId={selected.id} canWrite={canWrite} canManage={canManage} milestones={history.milestones} onMilestoneCompleted={reload}/>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showWorkOrders} onClick={()=>setShowWorkOrders(value=>!value)}>
           {showWorkOrders?'Hide subcontractor work orders':'Subcontractor work orders'}
         </button>
@@ -340,11 +343,12 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             {unitEstimate===q.id&&<ConstructionUnitPriceTemplates key={'pricing:'+tenantId+':'+q.id} tenantId={tenantId}
               projectId={selected.id} estimateId={q.id} canWrite={canWrite}
               reopen={()=>{setUnitEstimate('');setJump({id:q.id});void reload();}}/>}
+            {['presented','accepted','declined'].includes(q.status)&&<ConstructionEstimateProposal key={'proposal:'+tenantId+':'+q.id+':'+q.version} tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite} canReview={q.status!=='declined'}/> }
             {q.status==='accepted'&&<button type="button" style={buttonStyles.secondary} aria-expanded={costEstimate===q.id}
               onClick={()=>setCostEstimate(costEstimate===q.id?'':q.id)}>{costEstimate===q.id?'Hide cost controls':'Estimate vs trade costs'}</button>}
             {q.status==='accepted'&&<ConstructionMilestonePreview key={JSON.stringify([tenantId,selected.id,q.id,q.version])} estimateVersion={q.version} canDownload={canManage&&!loading&&!error}/>}
             {q.status==='accepted'&&costEstimate===q.id&&<ConstructionCostControls key={tenantId+':'+q.id}
-              tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite}/>}
+              tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite} onTargetRefresh={reload}/>}
             {canWrite&&q.status==='draft'&&<details><summary>Edit draft pricing and scope</summary>
               <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{data:{...q.data,
                 scope:value(f,'draftScope'),laborCents:estimateDollarsToCents(value(f,'draftLabor')),
@@ -561,7 +565,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
       </div>}
       {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
         {canManage&&history&&<ConstructionHomeownerScheduleStage key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
-          projectVersion={selected.version} canWrite={canWrite} milestones={history.milestones}/>}
+          projectVersion={selected.version} canWrite={canWrite} milestones={history.milestones} openNative={()=>{setTab('estimates');void reload();}}/>}
         {canManage&&<ConstructionCloseoutReadiness key={'readiness:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} projectVersion={selected.version}
           canWrite={canWrite} recordsRevision={records.map(r=>r.id+':'+r.version).join(',')}
           open={issue=>{setTab(issue.kind==='closeout'?'closeout':issue.kind==='crew_milestone'?'crew':'field');
@@ -593,6 +597,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </div>
       </section>}
       {tab === 'warranty' && <section style={panel} key={selected.id + '-warranty'}>
+        {canManage&&<HomeownerDefectIntake key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite} reloadNative={()=>void reload()}/>}
         {canManage&&<ConstructionWarrantyDuplicates key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           canWrite={canWrite} sourceRevision={claims.map(c=>c.id+':'+c.version).sort().join(',')}/> }
         {canManage&&<ConstructionEquipmentWarranty key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id} canWrite={canWrite}/> }

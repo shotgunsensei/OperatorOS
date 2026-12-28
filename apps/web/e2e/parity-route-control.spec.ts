@@ -1,12 +1,27 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { expect, test, type Request } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { establishParitySession } from './parity-auth';
 
 const WEB = process.env.E2E_PRODUCTION_HOSTS === '1'
   ? 'https://127.0.0.1'
   : (process.env.E2E_WEB_URL ?? 'http://127.0.0.1:5000');
 const contracts = JSON.parse(readFileSync(resolve(process.cwd(), '../../docs/parity/visual-contracts.json'), 'utf8'));
+
+// OutCall's shell can expose named controls before its dynamically imported
+// workspace and lazy overview art have even issued their static requests.
+// A momentarily empty in-flight set is not proof that those assets settled.
+async function waitForOutCallWorkspace(page: Page, timeout = 10_000) {
+  const shell = page.getByTestId('outcall-module-shell');
+  await expect(shell.getByRole('heading', { name: 'Readiness and safety' })).toBeVisible({ timeout });
+  const hero = shell.locator('img[src="/app-brand/outcall-hero.webp"]');
+  await expect(hero).toBeVisible({ timeout });
+  await hero.scrollIntoViewIfNeeded({ timeout });
+  await expect.poll(() => hero.evaluate(async (node: HTMLImageElement) => {
+    if (!node.complete || node.naturalWidth === 0 || new URL(node.currentSrc).origin !== location.origin) return false;
+    try { await node.decode(); return node.naturalWidth > 0; } catch { return false; }
+  }), { message: 'OutCall overview artwork must load and decode locally before leaving the route', timeout }).toBe(true);
+}
 
 test('every module critical route has live controls and no page, console, network, placeholder, or HTTP failure', async ({ page }) => {
   test.setTimeout(240_000);
@@ -57,6 +72,7 @@ test('every module critical route has live controls and no page, console, networ
     advancingToNextContract = false;
     expect(response?.status(), contract.moduleSlug).toBeLessThan(400);
     await expect(page.locator('body')).toContainText(contract.moduleName);
+    if (contract.moduleSlug === 'outcall') await waitForOutCallWorkspace(page);
     await expect(page.locator('body')).not.toContainText(/404|500|something went wrong|migration pending|coming soon|not implemented/i);
     const controls = await page.locator('a,button,input,select,textarea,[role="button"],[role="link"]').evaluateAll(elements => elements.map(element => {
       const html = element as HTMLElement;

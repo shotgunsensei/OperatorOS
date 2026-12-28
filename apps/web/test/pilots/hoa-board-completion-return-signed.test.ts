@@ -6,11 +6,10 @@ import {chromium,expect} from '@playwright/test';
 import {build} from 'esbuild';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
-import {eq} from 'drizzle-orm';
 import {db,databasePool,closeDatabasePool} from '../../../api/src/db.js';
 import {signToken} from '../../../api/src/lib/auth.js';
-import {modules,tenantModules,tenantUserModuleAccess,tenantUsers} from '../../../api/src/schema.js';
-import {createTestUser,ensureSchemaReady} from '../../../api/test/_setup.js';
+import {tenantModules,tenantUserModuleAccess,tenantUsers} from '../../../api/src/schema.js';
+import {createTestUser,createTestModule,ensureSchemaReady} from '../../../api/test/_setup.js';
 import {applyPropertyCasesSchema,verifyPropertyCasesSchema} from '../../../api/src/lib/industry/property-cases-db.js';
 import {applyPropertyBoardMinutesSchema} from '../../../api/src/lib/industry/property-board-minutes.js';
 import {applyPropertyBoardFollowthroughSchema,verifyPropertyBoardFollowthroughSchema} from '../../../api/src/lib/industry/property-board-followthrough.js';
@@ -24,7 +23,7 @@ const path='/modules/'+slug+'/board-followthrough';
 const root='/v1'+path,browserPath='/api'+path;
 test('signed reviewer returns insufficient proof, officer corrects exact evidence and independent reviewer verifies current proof', {timeout:90000},async()=>{
  const target=new URL(databasePool.options.connectionString??'');
- assert.ok(process.env.NODE_ENV==='test'&&process.env.PARITY_DATABASE_IS_DISPOSABLE==='1'&&target.hostname==='127.0.0.1'&&target.username==='hoa_fixture'&&target.port==='55482'&&target.pathname==='/operatoros_hoa_board_return_canonical_v134_test');
+ assert.ok(process.env.NODE_ENV==='test'&&process.env.PARITY_DATABASE_IS_DISPOSABLE==='1'&&target.hostname==='127.0.0.1'&&target.username==='hoa_fixture'&&target.port==='55489'&&target.pathname==='/operatoros_hoa_return_test');
  const app=Fastify({rewriteUrl:req=>req.url?.startsWith(browserPath)?'/v1'+req.url.slice(4):req.url??'/'});
  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined;
  try{
@@ -32,9 +31,7 @@ test('signed reviewer returns insufficient proof, officer corrects exact evidenc
   try{await applyPropertyCasesSchema(setup);await verifyPropertyCasesSchema(setup);await applyPropertyBoardMinutesSchema(setup);
     await applyPropertyBoardFollowthroughSchema(setup);await verifyPropertyBoardFollowthroughSchema(setup);}finally{setup.release();}
   const [reviewer,performer,observer,foreign]=await Promise.all([createTestUser(),createTestUser(),createTestUser(),createTestUser()]);
-  const tenantId=reviewer.currentTenantId;
-  // Use the canonical v134 catalog row. A shadow fixture would invalidate the post-test verifier.
-  const [module]=await db.select().from(modules).where(eq(modules.slug,slug)).limit(1);assert.ok(module);
+  const tenantId=reviewer.currentTenantId,module=await createTestModule(slug);
   await db.insert(tenantUsers).values([performer,observer].map(user=>({tenantId,userId:user.id,role:'admin' as const})));
   await db.insert(tenantModules).values([tenantId,foreign.currentTenantId].map(tenantId=>({tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true})));
   await db.insert(tenantUserModuleAccess).values([performer,observer].map(user=>({tenantId,moduleId:module.id,userId:user.id,accessLevel:'user' as const})));
@@ -52,7 +49,7 @@ test('signed reviewer returns insufficient proof, officer corrects exact evidenc
   const js=outputFiles.find(f=>f.path.endsWith('.js'));assert.ok(js);
   app.get('/pilot',async(_r,reply)=>reply.type('text/html').header('Cache-Control','no-store').send('<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div><script src="/board.js"></script>'));
   app.get('/board.js',async(_r,reply)=>reply.type('text/javascript').header('Cache-Control','no-store').send(js.text));
-  const origin=await app.listen({host:'127.0.0.1',port:42684});
+  const origin=await app.listen({host:'127.0.0.1',port:42642});
   const token=(actor:Actor,tenant=tenantId)=>signToken({userId:actor.id,email:actor.email,role:actor.role,tokenVersion:actor.tokenVersion,
     sessionType:'module',tenantId:tenant,moduleId:slug});
   const inject=(method:'GET'|'PUT',url:string,actor:Actor,payload?:object,tenant=tenantId)=>app.inject({method,url,payload,

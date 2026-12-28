@@ -4,6 +4,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
+import {registerPropertyResidentArcIntake} from './property-resident-arc-intake-routes.js';
 import {propertyArcService} from '../lib/industry/property-arc.js';
 
 const base='/v1/modules/'+slug+'/architectural-review';
@@ -38,6 +39,7 @@ function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
 
 /** Separate opt-in registrar. Mount only after schema verification and portal fences. */
 export function registerPropertyArcRoutes(app:FastifyInstance,service=propertyArcService(databasePool)){
+  registerPropertyResidentArcIntake(app);
   const read={
     onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],

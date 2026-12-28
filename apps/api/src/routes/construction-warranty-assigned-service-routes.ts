@@ -26,6 +26,7 @@ const command=z.discriminatedUnion('action',[
   z.object({action:z.literal('arrive'),expectedVersion:version}).strict(),
   z.object({action:z.literal('submit_proof'),expectedVersion:version,repairSummary:note,proofReference:reference}).strict(),
   z.object({action:z.literal('accept'),expectedVersion:version,ackReference:reference,ackDate:day}).strict(),
+  z.object({action:z.literal('decline'),expectedVersion:version,expectedClaimVersion:version,ackReference:reference,ackDate:day,declineReason:z.string().trim().min(6).max(400)}).strict(),
 ]);
 const holdFields=z.object({requestId:uuid,expectedVisitVersion:version,expectedClaimVersion:version,previousReviewId:uuid.nullable(),reason:z.string().trim().min(6).max(400)}).strict();
 const holdDate=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{

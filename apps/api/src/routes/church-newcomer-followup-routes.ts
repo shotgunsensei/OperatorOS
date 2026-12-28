@@ -15,6 +15,11 @@ const keys=z.object({id});
 const mutation=z.object({action:z.enum(['acknowledge','complete']),expectedVersion:z.number().int().positive().max(2_147_483_646)}).strict();
 const reassign=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),expectedOwnerUserId:id,nextOwnerUserId:id,
   requestId:id,reason:z.enum(['owner-unavailable','staffing-change']),confirmed:z.literal(true)}).strict();
+const optoutKind='industry_v1:church_newcomer_optout_receipt';
+const optoutCommand=z.object({requestId:id,expectedVersion:z.number().int().positive().max(2_147_483_646),explicitRequestConfirmed:z.literal(true)}).strict();
+const optoutRead=z.object({requestId:id.optional()}).strict();
+const optoutEvidence=z.object({intakeId:id,requestId:id,fromVersion:z.number().int().positive().max(2_147_483_646),
+ resultVersion:z.number().int().positive(),actorRole:z.enum(['assigned-owner','coordinator']),recordedAt:z.string().refine(value=>Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value)}).strict();
 const auth=(request:unknown):Actor=>{
   const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
   return {tenantId:tenantContext.tenantId,userId:user.id};
@@ -111,6 +116,74 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,h
       return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}
   });
+
+  // An exact assigned owner can only record an explicit request to suppress
+  // contact; the existing coordinator permission supports the same one-way
+  // action. No contact, alias or narrative is accepted in the command/receipt.
+  for(const manager of [false,true]){
+    const path=base+(manager?'/coordinator':'')+'/:id/opt-out';
+    const options=manager?{...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]}:opts;
+    async function verify(tx:Tx,request:unknown,actor:Actor,id:string){
+      const r=request as {tenantContext?:{viaPlatformRole?:boolean;membershipRole?:string;status?:string};authTokenFingerprint?:string};
+      if(!r.tenantContext||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!r.authTokenFingerprint||
+        !['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw missing();
+      if(manager&&!hasManagerAccess(request))throw new Refusal(403,'A Church Ops manager must verify the exact opt-out.');
+      await member(tx,actor);
+      const [row]=await tx.select().from(items).where(and(...(manager?newcomerScope(actor.tenantId):scope(actor)),eq(items.id,id))).limit(1);
+      if(!row)throw missing();
+      return row;
+    }
+    const receiptScope=(actor:Actor,id:string)=>[eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,optoutKind),
+      eq(items.status,'recorded'),isNull(items.deletedAt),sql`(${items.data}->>'intakeId')=${id}`];
+    function result(row:typeof items.$inferSelect,record:typeof items.$inferSelect){
+      const parsed=optoutEvidence.safeParse(record.data);
+      if(!parsed.success||parsed.data.intakeId!==row.id||parsed.data.resultVersion!==parsed.data.fromVersion+1||
+        row.version<parsed.data.resultVersion||row.data.contact!=='opted-out')throw stale();
+      return {receipt:{id:record.id,...parsed.data},currentVersion:row.version,...(!manager?{task:task(row)}:{})};
+    }
+    app.get(path,options,async(request,reply)=>{
+      try{
+        const actor=auth(request),{id}=keys.parse(request.params),query=optoutRead.parse(request.query);
+        return await db.transaction(async tx=>{
+          await lock(tx,actor.tenantId);const row=await verify(tx,request,actor,id);
+          const namespace=receiptScope(actor,id);
+          if(query.requestId)namespace.push(sql`(${items.data}->>'requestId')=${query.requestId}`);
+          if(!manager||query.requestId)namespace.push(eq(items.createdByUserId,actor.userId));
+          const records=await tx.select().from(items).where(and(...namespace)).limit(2);
+          if(records.length!==1)throw missing();
+          return result(row,records[0]);
+        });
+      }catch(e){return fail(reply,e);}
+    });
+    app.post(path,options,async(request,reply)=>{
+      try{
+        const actor=auth(request),{id}=keys.parse(request.params),command=optoutCommand.parse(request.body);
+        const saved=await db.transaction(async tx=>{
+          await lock(tx,actor.tenantId);const row=await verify(tx,request,actor,id);
+          const receipts=await tx.select().from(items).where(and(...receiptScope(actor,id))).limit(2);
+          if(receipts.length>1)throw stale();
+          if(receipts.length===1){
+            const prior=receipts[0],parsed=optoutEvidence.safeParse(prior.data);
+            if(!parsed.success||prior.createdByUserId!==actor.userId||parsed.data.actorRole!==(manager?'coordinator':'assigned-owner')||
+              parsed.data.requestId!==command.requestId||parsed.data.fromVersion!==command.expectedVersion)throw stale();
+            return {created:false,body:result(row,prior)};
+          }
+          if(row.version!==command.expectedVersion||row.data.contact!=='not-recorded'||!['assigned','acknowledged','completed'].includes(row.status))throw stale();
+          const time=new Date(),nextData={...row.data,contact:'opted-out'};
+          const [next]=await tx.update(items).set({version:row.version+1,updatedAt:time,data:nextData}).where(and(...newcomerScope(actor.tenantId),eq(items.id,id),eq(items.version,row.version))).returning();
+          if(!next)throw stale();
+          const data=optoutEvidence.parse({intakeId:id,requestId:command.requestId,fromVersion:row.version,resultVersion:next.version,
+            actorRole:manager?'coordinator':'assigned-owner',recordedAt:time.toISOString()});
+          const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,itemType:optoutKind,status:'recorded',
+            createdByUserId:actor.userId,title:'Private internal opt-out receipt',data}).returning();
+          await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_newcomer_opt_out_recorded',
+            entityType:optoutKind,entityId:receipt.id,metadata:{moduleSlug:slug,resultVersion:next.version}});
+          return {created:true,body:result(next,receipt)};
+        });
+        return reply.code(saved.created?201:200).send(saved.body);
+      }catch(e){return fail(reply,e);}
+    });
+  }
 
   app.post(base+'/:id/action',opts,async(request,reply)=>{
     try {

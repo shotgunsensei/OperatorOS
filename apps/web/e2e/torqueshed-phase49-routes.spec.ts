@@ -260,6 +260,8 @@ test.describe('Phase 49 TorqueShed route application', () => {
     });
     await page.goto(`${WEB}/billing/credits`);
     await expect(page.getByTestId('torque-credit-purchase-readiness')).toContainText('Credit checkout is unavailable.');
+    await expect(page.getByText('Ask your OperatorOS platform administrator to review checkout setup, then refresh credits and pricing.')).toBeVisible();
+    await expect(page.getByRole('link',{name:'Open platform credit checkout setup'})).toHaveCount(0);
     await expect(page.getByTestId('torque-credit-test-mode')).toHaveCount(0);
     await expect(roadside).toBeDisabled();
     await page.unroute(statusPath);

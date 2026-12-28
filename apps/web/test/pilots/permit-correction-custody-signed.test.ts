@@ -351,16 +351,84 @@ test('signed Permit phone worker loses an upload reply, submits once after scan,
     await submit.click();
     await expect(workerPage.getByText(/Proof recorded for manager review/)).toBeVisible();
     await managerPage.reload();
+    // Same signed manager now reviews the exact clean image in the board,
+    // without writing a browser download or caching the evidence. Every
+    // preview reauthorizes the submitted receipt before and after reading.
+    await managerPage.bringToFront();
+    const review=managerPage.getByRole('button',{name:'Review submitted private proof'});
+    const image=managerPage.getByRole('img',{name:'Verified submitted private repair image'});
+    const panel=managerPage.getByRole('region',{name:'Verified private proof review'});
+    const exactRevision=(await db.execute(sql`SELECT version FROM module_workflow_items WHERE tenant_id=${tenantId} AND id=${correction.id}`)).rows[0]?.version;
+    assert.equal(typeof exactRevision,'number');
+    const submittedStatus=origin+upload+'/'+fileId+'/status?revision='+exactRevision+'&sha256='+digest;
+    const submittedDownload=origin+downloads+'?revision='+exactRevision+'&sha256='+digest;
+    let automaticDownloads=0;
+    const previewReads:string[]=[];
+    const recordRead=(request:import('@playwright/test').Request)=>{
+      if(request.url()===submittedStatus){assert.equal(request.method(),'GET');previewReads.push('status');}
+      if(request.url()===submittedDownload){assert.equal(request.method(),'GET');previewReads.push('bytes');}
+    };
+    managerPage.on('request',recordRead);
+    managerPage.on('download',()=>{automaticDownloads++;});
+    assert.equal((await phone.request.get(submittedStatus)).status(),404);
+    assert.equal((await phone.request.get(submittedDownload)).status(),404);
+    assert.equal((await desktop.request.get(submittedStatus.replace(digest,'0'.repeat(64)))).status(),404);
+    await review.click();
+    await expect(panel).toBeVisible();await expect(image).toBeVisible();
+    await expect.poll(()=>image.evaluate((img:HTMLImageElement)=>({complete:img.complete,width:img.naturalWidth,height:img.naturalHeight})))
+      .toEqual({complete:true,width:1,height:1});
+    assert.match((await image.getAttribute('src'))??'',/^blob:/);
+    assert.deepEqual(previewReads,['status','bytes','status']);
+    assert.equal(automaticDownloads,0);
+    await managerPage.getByRole('button',{name:'Close private proof review'}).click();
+    await expect(panel).toHaveCount(0);
+    previewReads.length=0;
+    // A valid same-origin authorized response with altered bytes must never
+    // become a rendered image. The synthetic storage itself is untouched.
+    await managerPage.route(submittedDownload,async route=>{
+      const response=await route.fetch({maxRedirects:0});
+      assert.equal(response.status(),200);
+      const altered=Buffer.from(await response.body());altered[altered.length-1]=altered[altered.length-1]!^1;
+      return route.fulfill({response,body:altered});
+    },{times:1});
+    await review.click();
+    await expect(managerPage.getByText('The current file could not be verified. Refresh the correction before trying again.')).toBeVisible();
+    await expect(panel).toHaveCount(0);assert.deepEqual(previewReads,['status','bytes']);
+    previewReads.length=0;
+    // A denied final exact read after the bytes were transferred is not a
+    // valid preview, even when the original hash and first receipt matched.
+    let statusReads=0;
+    await managerPage.route(submittedStatus,async route=>{
+      statusReads++;
+      if(statusReads===2)return route.fulfill({status:404,contentType:'application/json',headers:{'Cache-Control':'private, no-store'},body:'{}'});
+      return route.continue();
+    },{times:2});
+    await review.click();
+    await expect(managerPage.getByText('The current file could not be verified. Refresh the correction before trying again.')).toBeVisible();
+    await expect(panel).toHaveCount(0);assert.deepEqual(previewReads,['status','bytes','status']);
+    previewReads.length=0;
+    await review.click();await expect(image).toBeVisible();
+    await desktop.setOffline(true);
+    assert.equal(await managerPage.evaluate(()=>navigator.onLine),false);
+    await expect(panel).toHaveCount(0);
+    await desktop.setOffline(false);
+    await expect(panel).toHaveCount(0);
+    assert.deepEqual(previewReads,['status','bytes','status']);assert.equal(automaticDownloads,0);
+    console.info('PW08: signed manager review reauthorized exact clean metadata, verified image bytes without a download, rejected altered bytes and a denied final read, and withdrew the ephemeral preview offline.');
+    managerPage.off('request',recordRead);
     const save=managerPage.getByRole('button',{name:'Download submitted private proof'});
     const [download]=await Promise.all([managerPage.waitForEvent('download'),save.click()]);
     assert.equal(download.suggestedFilename(),'inspection-proof.png');
-    assert.deepEqual(await readFile((await download.path())!),bytes);
+    assert.deepEqual(await readFile((await download.path())!),bytes);assert.equal(automaticDownloads,1);
+    await review.click();await expect(image).toBeVisible();
     const uploaded=await db.execute(sql`SELECT count(*)::int AS n FROM shared_attachments WHERE tenant_id=${tenantId} AND object_id LIKE ${'correction:'+correction.id+':%'} AND sha256=${digest}`);
     assert.equal(uploaded.rows[0]?.n,1);
     await managerPage.getByText('Return submitted proof for correction',{exact:true}).click();
     await managerPage.getByLabel('Reason for returning this proof').fill('Synthetic test: repair reference needs a clearer view.');
     await managerPage.getByRole('button',{name:'Return exact proof'}).click();
     await expect(managerPage.getByText(/Proof returned to the assigned worker/)).toBeVisible();
-    await expect(save).toHaveCount(0);
+    await expect(save).toHaveCount(0);await expect(image).toHaveCount(0);
+    assert.equal((await desktop.request.get(submittedStatus)).status(),404);
+    assert.equal((await desktop.request.get(submittedDownload)).status(),404);
   }finally{await browser?.close();await server.close();await closeDatabasePool();}
 });

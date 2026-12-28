@@ -44,6 +44,7 @@ export function clearPickupDispositionMarker(marker:PickupDispositionMarker){
   const prior=readPickupDispositionMarker(marker.tenant);
   if(prior.blocked||!prior.marker||!same(prior.marker,marker))throw new Error('Saved pickup action changed. Ask your manager.');
   sessionStorage.removeItem(storageKey(marker.tenant));
+  if(sessionStorage.getItem(storageKey(marker.tenant))!==null)throw new Error('Saved pickup action could not be cleared.');
 }
 export function verifyPickupDisposition(value:unknown,scope:Scope):value is {actorId:string;state:'recorded'|'not_recorded';retryAllowed:boolean}{
   return object(value)&&exactKeys(value,'action,actorId,code,commandId,retryAllowed,state,stationId,tenantId')&&

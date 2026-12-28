@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic,space} from '@/lib/design-tokens';
+import {ConstructionCrewWeek} from './ConstructionCrewWeek';
 import {clipCrewAppointment,crewHandoffTiming} from './permit-crew-window';
 import {crewAssigneeKey,crewAssigneeMatches,crewAssigneeOptions} from './permit-crew-assignee-filter';
 
@@ -50,10 +51,11 @@ async function readAgenda(tenantId:string,date:string,signal:AbortSignal):Promis
   return result;
 }
 
-export function ConstructionCrewAgenda({tenantId}:{tenantId:string}){
-  return <CrewAgenda key={tenantId} tenantId={tenantId}/>;
+export function ConstructionCrewAgenda({tenantId,canWrite=false}:{tenantId:string;canWrite?:boolean}){
+  return <CrewAgenda key={tenantId} tenantId={tenantId} canWrite={canWrite}/>;
 }
-function CrewAgenda({tenantId}:{tenantId:string}){
+function CrewAgenda({tenantId,canWrite}:{tenantId:string;canWrite:boolean}){
+  const [showWeek,setShowWeek]=useState(false);
   const [date,setDate]=useState(()=>new Date().toISOString().slice(0,10)),[agenda,setAgenda]=useState<Agenda>();
   const [working,setWorking]=useState(false),[error,setError]=useState('');
   const [reviewOnly,setReviewOnly]=useState(false);
@@ -130,6 +132,8 @@ function CrewAgenda({tenantId}:{tenantId:string}){
   const previous=adjacentDate(date,-1),next=adjacentDate(date,1);
   return <section aria-label="Crew across jobs" style={panel}>
     <h3>Crew across jobs</h3>
+    <button type="button" style={{...buttonStyles.secondary,minHeight:44}} onClick={()=>setShowWeek(true)}>Weekly crew planning</button>
+    {showWeek&&<ConstructionCrewWeek key={tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     <p>Review saved crew appointments for one UTC day, including shifts that started the day before. Blocked work stays visible; this does not confirm availability or change an appointment.</p>
     <form onSubmit={event=>{event.preventDefault();void load(date);}} style={{display:'grid',gap:space.sm,justifyItems:'start'}}>
       <label>Crew date (UTC) <input type="date" min="2000-01-01" max="2099-12-31" value={date} required disabled={working||exporting}

@@ -70,6 +70,10 @@ test('Native crew milestone finalization pins the independently ready worker han
   const race=await Promise.all([call(owner,'POST',w.final,c),call(owner,'POST',w.final,c)]);
   assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);const receipt=race[0].json().receipt;
   assert.deepEqual(race[1].json().receipt,receipt);
+  // The held v138 alternative must not create a second native completion after a v134 receipt.
+  const heldCommand={requestId:randomUUID(),expectedVersion:c.expectedVersion,expectedMilestoneVersion:c.expectedMilestoneVersion,
+   offerId:c.offerId,offerSha256:c.offerSha256,reviewId:c.reviewId,reviewSha256:c.reviewSha256,workOn:today,reference:'FIELD-READY-02',note:c.completionNote};
+  check(await call(owner,'POST',w.handoff+'/complete',heldCommand),409);
   const recovered=check(await call(owner,'GET',w.final+'/receipt/'+c.requestId),200);
   assert.deepEqual(recovered.receipt,receipt);assert.equal(recovered.milestoneVersion,w.m.version+1);
   check(await call(reviewer,'GET',w.final+'/receipt/'+c.requestId),404);
@@ -90,6 +94,19 @@ test('Native crew milestone finalization pins the independently ready worker han
   assert.ok(dep.link.id);
   assert.equal(check(await call(owner,'GET',dispatch+'/dependencies'),200).links.find((r:any)=>r.id===dep.link.id).ready,true);
   assert.equal(check(await call(owner,'GET',dispatch),200).appointments.some((r:any)=>r.data.milestoneId===dependent.id),false);
+  // Both contracts remain available, but a mixed concurrent completion has exactly one winner.
+  const mixed=await create('Mixed release completion',worker,-2);
+  const mixedOffer=await offer(mixed,worker,'MIXED-READY-01'),mixedReview=await review(mixed,mixedOffer,reviewer);
+  const liveCommand=command(mixed,mixedOffer,mixedReview);
+  const newerCommand={requestId:randomUUID(),expectedVersion:liveCommand.expectedVersion,expectedMilestoneVersion:liveCommand.expectedMilestoneVersion,
+   offerId:mixedOffer.id,offerSha256:mixedOffer.sha256,reviewId:mixedReview.id,reviewSha256:mixedReview.sha256,workOn:today,reference:'MIXED-READY-01',note:liveCommand.completionNote};
+  const mixedRace=await Promise.all([call(owner,'POST',mixed.final,liveCommand),call(owner,'POST',mixed.handoff+'/complete',newerCommand)]);
+  assert.deepEqual(mixedRace.map(r=>r.statusCode).sort(),[201,409]);
+  const mixedNative=await lookup(mixed.m);assert.equal(mixedNative.status,'complete');assert.equal(mixedNative.version,mixed.m.version+1);
+  const mixedAudits=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,tenant),eq(activityFeed.entityId,mixed.m.id)));
+  assert.equal(mixedAudits.filter(e=>e.metadata?.status==='complete').length,1);
+  if(mixedRace[0].statusCode===201)assert.deepEqual(check(await call(owner,'GET',mixed.final+'/receipt/'+liveCommand.requestId),200).receipt,mixedRace[0].json().receipt);
+  else assert.deepEqual(check(await call(owner,'GET',mixed.handoff),200).completion,mixedRace[1].json().completion);
   // Rejoining the organization after the old field evidence was recorded
   // cannot resurrect it. Explicit appointment cancellation is still allowed.
   const w2=await create('Rejoin safety case',other,-1);

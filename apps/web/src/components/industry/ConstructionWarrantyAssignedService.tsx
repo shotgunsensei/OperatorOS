@@ -2,13 +2,13 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {reviewWarrantyServiceWindow} from './construction-warranty-service-window';
-import {confirmsWarrantyAcceptance} from './permit-warranty-acceptance-receipt';
+import {confirmsWarrantyAcceptance,confirmsWarrantyDecline} from './permit-warranty-acceptance-receipt';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
-type Visit={id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
+type Visit={id:string;status:string;version:number;data:Fields;reviewActorId?:string|null;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canDecline?:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
 type Team={id:string;name:string};
 type ServiceUpdate=Record<string,string|number|null>;
 class ServiceRejected extends Error {
@@ -54,7 +54,7 @@ const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
   outside_assigned_scope:'Outside assigned scope',scheduled_window_missed:'Scheduled visit window missed'};
-const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
+const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',declined:'Homeowner declined repair — internal record',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
 export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved}:{
   tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;
 }){
@@ -120,9 +120,10 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   }
   async function checkAcceptance(original:Visit,attempt:ServiceUpdate,signal:AbortSignal){
     const data=await api<{visits:Visit[]}>(base,{signal});
-    if(signal.aborted||!confirmsWarrantyAcceptance(data?.visits,original,attempt,projectId,claimId))return false;
+    const declined=attempt.action==='decline';
+    if(signal.aborted||!(declined?confirmsWarrantyDecline:confirmsWarrantyAcceptance)(data?.visits,original,attempt,projectId,claimId))return false;
     setVisits(data.visits);setUnverifiedAcceptance(undefined);
-    setMessage('Verified your original independent service acceptance was saved. No second submission was sent.');
+    setMessage(declined?'Verified your original declined repair acknowledgment was saved. No second submission was sent.':'Verified your original independent service acceptance was saved. No second submission was sent.');
     return true;
   }
   async function recheckAcceptance(){
@@ -130,7 +131,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');
     try{if(await checkAcceptance(unverifiedAcceptance.visit,unverifiedAcceptance.attempt,signal))return;}catch{/* Never resubmit ambiguous acceptance. */}
     finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
-    if(!signal.aborted)setError('Could not verify your exact acceptance. No second submission was sent. Reopen this claim to review its current history.');
+    if(!signal.aborted)setError(unverifiedAcceptance.attempt.action==='decline'?'Could not verify the declined repair acknowledgment. No second submission was sent. Reopen this claim to review its history.':'Could not verify your exact acceptance. No second submission was sent. Reopen this claim to review its current history.');
   }
   async function save(path:string,method:'POST'|'PATCH',body:()=>ServiceUpdate,success:string,
     target?:HTMLFormElement,onSaved?:()=>void,recoverableVisit?:Visit){
@@ -152,7 +153,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()};
         data={...data,requestId:request.current.id};
       }
-      if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'||data.action==='arrive'||data.action==='accept'))recoverableAttempt=data;
+      if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'||data.action==='arrive'||data.action==='accept'||data.action==='decline'))recoverableAttempt=data;
       const saved=await api<{visit?:Visit}>(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
       if(recoverableVisit&&recoverableAttempt){
@@ -160,12 +161,13 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         const confirms=recoverableAttempt.action==='hand_back'?confirmsHandback:confirmsSubmittedProof;
         const exact=recoverableAttempt.action==='arrive'?confirmsArrival(rows,recoverableVisit,projectId,claimId):
           recoverableAttempt.action==='accept'?confirmsWarrantyAcceptance(rows,recoverableVisit,recoverableAttempt,projectId,claimId):
+          recoverableAttempt.action==='decline'?confirmsWarrantyDecline(rows,recoverableVisit,recoverableAttempt,projectId,claimId):
           confirms(rows,recoverableVisit,recoverableAttempt,projectId,claimId);
         if(!exact){
           // A 2xx alone is not a receipt. Re-read the signed visit list without replaying.
           throw new Error('The service reply did not match this visit.');
         }
-        if(recoverableAttempt.action==='arrive'||recoverableAttempt.action==='accept'){
+        if(recoverableAttempt.action==='arrive'||recoverableAttempt.action==='accept'||recoverableAttempt.action==='decline'){
           const verified=rows[0];
           setVisits(current=>current?.map(row=>row.id===verified.id?verified:row));
           completed(success);
@@ -186,11 +188,11 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             setVisits(undefined);setUnverifiedArrival(recoverableVisit);
             setError('Could not verify this exact arrival. Check the original arrival before recording repair proof.');
           }
-        }else if(recoverableVisit&&recoverableAttempt?.action==='accept'&&mayHaveCommitted){
+        }else if(recoverableVisit&&(recoverableAttempt?.action==='accept'||recoverableAttempt?.action==='decline')&&mayHaveCommitted){
           try{if(await checkAcceptance(recoverableVisit,recoverableAttempt,signal))return;}catch{/* Never resubmit unverified acceptance. */}
           if(!signal.aborted){
             setVisits(undefined);setUnverifiedAcceptance({visit:recoverableVisit,attempt:recoverableAttempt});
-            setError('Could not verify your exact acceptance. Check the original acceptance before resolving this callback.');
+            setError(recoverableAttempt.action==='decline'?'Could not verify the declined repair acknowledgment. Check the original response before recording another decision.':'Could not verify your exact acceptance. Check the original acceptance before resolving this callback.');
           }
         }else if(recoverableVisit&&recoverableAttempt&&mayHaveCommitted){
           const handback=recoverableAttempt.action==='hand_back';
@@ -274,6 +276,13 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     void save('/'+visit.id,'PATCH',()=>({action:'accept',expectedVersion:visit.version,ackReference:text(f,'ack'),ackDate:text(f,'ackDate')}),
       'Service acceptance recorded. No coverage decision was changed.',target,undefined,visit);
   }
+  function decline(e:FormEvent<HTMLFormElement>,visit:Visit){
+    e.preventDefault();if(claimVersion===undefined)return;
+    const target=e.currentTarget,f=new FormData(target);
+    void save('/'+visit.id,'PATCH',()=>({action:'decline',expectedVersion:visit.version,expectedClaimVersion:claimVersion,
+      ackReference:text(f,'declineRef'),ackDate:text(f,'declineDate'),declineReason:text(f,'declineReason')}),
+      'Homeowner response recorded as declined. This callback remains open.',target,undefined,visit);
+  }
   return <section aria-label="Assigned warranty service" style={card}>
     <h4>Assigned warranty service</h4>
     <p>Internal dispatch and externally verified service references only. No messages, uploads, or coverage decisions. Dates and times shown in your device’s time zone.</p>
@@ -281,7 +290,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     {unverifiedArrival&&<button type="button" style={buttonStyles.secondary} disabled={working}
       onClick={()=>void recheckArrival()}>Check original arrival</button>}
     {unverifiedAcceptance&&<button type="button" style={buttonStyles.secondary} disabled={working}
-      onClick={()=>void recheckAcceptance()}>Check original acceptance</button>}
+      onClick={()=>void recheckAcceptance()} >{unverifiedAcceptance.attempt.action==='decline'?'Check original declined response':'Check original acceptance'}</button>}
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
     {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
@@ -298,6 +307,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         {visit.data.arrivedAt&&<small>Arrival: {stamp(visit.data.arrivedAt)}</small>}
         {visit.data.repairSummary&&<p>{String(visit.data.repairSummary)} · Repair reference: {String(visit.data.proofReference)}</p>}
         {visit.data.ackReference&&<p>Recorded acknowledgment: {String(visit.data.ackReference)} · {String(visit.data.ackDate)}</p>}
+        {visit.data.declinedAt&&<p><strong>Recorded homeowner-declined response:</strong> {String(visit.data.declineReference)} · {String(visit.data.declineDate)} · {String(visit.data.declineReason)}. No service acceptance or coverage decision.</p>}
         {visit.data.handbackAt&&<p>Handback: {reasons[String(visit.data.handbackReasonCode) as keyof typeof reasons]} · {String(visit.data.handbackDetail)} · {stamp(visit.data.handbackAt)}</p>}
         {visit.data.reopenReason&&<p>{replaced?'Replacement reason:':'Follow-up reason:'} {String(visit.data.reopenReason)}</p>}
         {canWrite&&visit.canArrive&&<button type="button" style={buttonStyles.secondary} disabled={working}
@@ -320,6 +330,15 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             <label>Acknowledgment date <input name="ackDate" type="date" min={String(visit.data.proofSubmittedAt).slice(0,10)}
               max={new Date().toISOString().slice(0,10)} required/></label>
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Save independent service acceptance</button>
+          </form></details>}
+        {canWrite&&canManage&&visit.id===visits[0]?.id&&visit.canDecline&&claimVersion!==undefined&&['reported','scheduled'].includes(claimStatus??'')&&<details><summary>Record homeowner-declined repair</summary>
+          <form style={formStyle} onSubmit={e=>decline(e,visit)}>
+            <p>Record a response actually received outside this app. This is an internal manager acknowledgment, not a verified homeowner signature or coverage decision. The callback remains open for a follow-up. Use a traceable reference and repair-specific reason; omit names, contact details and sensitive information.</p>
+            <label>Homeowner response reference <input name="declineRef" minLength={2} maxLength={240} required/></label>
+            <label>Response date <input name="declineDate" type="date" min={String(visit.data.proofSubmittedAt).slice(0,10)} max={new Date().toISOString().slice(0,10)} required/></label>
+            <label>Reason homeowner declined <textarea name="declineReason" minLength={6} maxLength={400} required/></label>
+            <label><input type="checkbox" required/> I reviewed the actual homeowner response</label>
+            <button type="submit" style={buttonStyles.secondary} disabled={working}>Save declined repair acknowledgment</button>
           </form></details>}
         {canWrite&&canManage&&visit.id===visits[0]?.id&&visit.canResolve&&claimVersion!==undefined&&
           ['reported','scheduled'].includes(claimStatus??'')&&<details><summary>Resolve callback from accepted repair</summary>

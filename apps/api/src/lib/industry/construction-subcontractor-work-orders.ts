@@ -14,7 +14,7 @@ type Binding={id:string;name:string;title:string;assigneeId:string;crew:string;w
 export type Issue={requestId:string;dispatchId:string;title:string;trade:string;workRole:string;scope:string;due:string};
 export type ClarificationReply={requestId:string;expectedVersion:number;expectedReceiptId:string;expectedEditionSha256:string;answer:string};
 type Replace={id:string;expectedVersion:number;reason:string;clarification?:Omit<ClarificationReply,'requestId'|'expectedVersion'>};
-export type Decision={requestId:string;expectedVersion:number;decision:'acknowledged'|'clarification_requested';note:string};
+export type Decision={requestId:string;expectedVersion:number;decision:'acknowledged'|'clarification_requested'|'unable_to_accept';note:string};
 export class WorkOrderError extends Error{
   constructor(readonly status:403|404|409,message:string){super(message);}
 }
@@ -25,7 +25,7 @@ const editionKeys=['projectId','dispatchId','assigneeId','assigneeName','trade',
 const replyKeys=['clarificationReceiptId','clarificationPriorEditionSha256','clarificationAnswer','clarificationAnsweredBy'];
 const editionBinding=(title:string,data:Row['data'])=>digest({title,...Object.fromEntries(
   [...editionKeys,...(data.clarificationReceiptId?replyKeys:[])].map(key=>[key,data[key]]))});
-const active=(status:string)=>['issued','acknowledged','clarification_requested'].includes(status);
+const active=(status:string)=>['issued','acknowledged','clarification_requested','unable_to_accept'].includes(status);
 const scoped=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
 const orders=(s:Scope)=>and(scoped(s),eq(items.itemType,workOrder),sql`${items.data}->>'projectId'=${s.projectId}`);
 const receipts=(s:Scope)=>and(scoped(s),eq(items.itemType,acknowledgement),sql`${items.data}->>'projectId'=${s.projectId}`);
@@ -61,7 +61,7 @@ function view(r:Row,s:Scope,eligibleIds:Set<string>){
   const {requestId:_,inputDigest:__,...data}=r.data;
   return {id:r.id,title:r.title,status:r.status,version:r.version,data,
     canRespond:r.status==='issued'&&r.data.assigneeId===s.actorId&&eligibleIds.has(String(r.data.dispatchId)),
-    canReplace:s.manager&&active(r.status),
+    canReplace:s.manager&&active(r.status)&&(r.status!=='unable_to_accept'||r.data.assigneeId!==s.actorId),
     canWithdraw:s.manager&&r.data.assigneeId!==s.actorId&&active(r.status)&&!r.data.successorId,
     canResolveClarification:s.manager&&r.status==='clarification_requested'&&r.data.assigneeId!==s.actorId&&eligibleIds.has(String(r.data.dispatchId))};
 }
@@ -139,6 +139,24 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
     if(!Number.isSafeInteger(edition)||edition<1||edition>25)throw blocked('This work-order chain has reached its edition limit.');
     const {title,requestId,...directions}=c;
     if(previous&&previous.data.editionSha256!==editionBinding(previous.title,previous.data))throw blocked('The previous work-order edition could not be verified.');
+    if(previous?.status==='unable_to_accept'){
+      // Only a different manager may hand returned directions to a distinct
+      // verified active worker. The original receipt and appointment stay intact.
+      if(previous.data.assigneeId===s.actorId)throw new WorkOrderError(403,'A different manager must review returned work directions.');
+      if(assigned.assigneeId===previous.data.assigneeId)
+        throw blocked('Choose a different current assigned worker to reissue returned directions.');
+      if(replacing?.clarification||typeof previous.data.receiptId!=='string')
+        throw blocked('The exact returned response could not be verified.');
+      const [returned]=await tx.select().from(items).where(and(receipts(s),eq(items.id,previous.data.receiptId),eq(items.status,'recorded'),
+        sql`${items.data}->>'workOrderId'=${previous.id}`)).limit(1);
+      if(!returned||returned.createdByUserId!==previous.data.assigneeId||returned.data.respondedBy!==previous.data.assigneeId||
+        returned.data.orderVersion!==previous.version-1||returned.data.edition!==previous.data.edition||
+        returned.data.editionSha256!==previous.data.editionSha256||returned.data.dispatchId!==previous.data.dispatchId||
+        returned.data.decision!=='unable_to_accept'||previous.data.response!=='unable_to_accept'||
+        typeof previous.data.responseNote!=='string'||!previous.data.responseNote.trim()||
+        returned.data.note!==previous.data.responseNote||returned.data.receivedAt!==previous.data.respondedAt)
+        throw blocked('The exact returned response could not be verified.');
+    }
     const clarified=previous&&replacing?.clarification?await checkClarification(tx,s,previous,assigned,replacing.clarification):null;
     const editionData={projectId:s.projectId,...directions,...(clarified??{}),assigneeId:assigned.assigneeId,assigneeName:assigned.name,
       crew:assigned.crew,workArea:assigned.workArea,edition,previousId:previous?.id??null,chainId:previous?.data.chainId??c.requestId,
@@ -158,6 +176,7 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
 }
 export async function acknowledgeSubcontractorOrder(s:Scope,id:string,c:Decision){
   if(c.decision==='clarification_requested'&&!c.note)throw blocked('Explain what needs clarification.');
+  if(c.decision==='unable_to_accept'&&!c.note)throw blocked('Explain why you are unable to accept these directions.');
   return db.transaction(async tx=>{
     await lock(tx,s);
     const row=await rowFor(tx,s,id);

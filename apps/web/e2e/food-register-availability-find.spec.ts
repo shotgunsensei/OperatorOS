@@ -165,7 +165,9 @@ test('390px Food Truck lookup withholds a receipt for the wrong station or reque
       lookups.push(url.search);
       return route.fulfill({json:{receipt:{id:receiptId,stationId:lookups.length===1?'truck-b':station,
         orderId:lookups.length===2?receiptId:orderId,drawerId:receiptId,totalCents:725,issuedAt:'2026-12-18T10:00:00Z',
-        quote:{subtotalCents:725,taxCents:0,totalCents:725,lines:[]},amountTenderedCents:1000,changeDueCents:275},cashRefund:null}});
+        channel:'walk-up',quote:{subtotalCents:725,discountCents:0,taxableCents:725,taxBasisPoints:0,taxCents:0,tipCents:0,totalCents:725,
+          lines:[{name:'Synthetic item',quantity:1,lineCents:725,unitCents:725,baseCents:725,modifiers:[]}]},
+        ...(lookups.length===3?{}:{tenders:[{kind:'cash',receivedCents:1000,appliedCents:725,changeCents:275,postedAt:'2026-12-18T10:00:00Z'}]})},cashRefund:null}});
     }
     return route.abort();
   });
@@ -187,9 +189,13 @@ test('390px Food Truck lookup withholds a receipt for the wrong station or reque
   await expect(desk.getByRole('alert')).toContainText('The receipt does not match this station or reference.');
   await expect(detail).toHaveCount(0);
   await find.click();
-  await expect(detail).toContainText('Original total $7.25');
+  await expect(desk.getByRole('alert')).toContainText('The original paid receipt could not be verified.');
+  await expect(detail).toHaveCount(0);
+  await find.click();
+  await expect(detail.getByText('Original total $7.25',{exact:true})).toBeVisible();
+  await expect(detail.getByRole('heading',{name:'Original receipt '+receiptId})).toBeFocused();
   await expect(desk.getByRole('alert')).toHaveCount(0);
   expect(lookups).toEqual(['?receiptId='+receiptId+'&cashRefund=1',
-    '?orderId='+orderId+'&cashRefund=1','?orderId='+orderId+'&cashRefund=1']);
+    '?orderId='+orderId+'&cashRefund=1','?orderId='+orderId+'&cashRefund=1','?orderId='+orderId+'&cashRefund=1']);
   expect(writes).toEqual([]);
 });

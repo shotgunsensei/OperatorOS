@@ -506,3 +506,73 @@ test('390px prep tally groups only plain lines and focuses the exact special tic
   await expect(queue.getByText('Prep tally for this page')).toHaveCount(0);
   expect(writes).toEqual([]);
 });
+
+test('paid pickup window follows the exact ready action on phone and desktop without implying checkout',async({page})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42641';
+  const tenant='10000000-0000-4000-8000-000000000001',station='10000000-0000-4000-8000-000000000002';
+  const actorId='10000000-0000-4000-8000-000000000003',drawerId='10000000-0000-4000-8000-000000000004';
+  const orderId='10000000-0000-4000-8000-000000123456',releasedOrder='10000000-0000-4000-8000-000000123457',
+    staleOrder='10000000-0000-4000-8000-000000123458',changedOrder='10000000-0000-4000-8000-000000123459';
+  const routePath='/api/modules/food-truck-ops/register/stations/';
+  const paidWindow={state:'recorded',start:'2089-12-12T22:15:00.000Z',end:'2089-12-12T22:30:00.000Z',
+    date:'2089-12-12',timezone:'America/New_York',localStart:'17:15',localEnd:'17:30'};
+  const initial={drawerId,orderId,queuedAt:'2026-12-26T15:00:00.000Z',readyAt:null,revision:1,pickupWindow:paidWindow,
+    lines:[{name:'Recorded pickup bowl',variantName:'Regular',quantity:1,allergyNotes:'Contains wheat',modifiers:[]}]};
+  let saved=false;const writes:unknown[]=[];
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:
+    "import React from 'react';import {createRoot} from 'react-dom/client';import Kitchen from './src/components/industry/FoodTruckKitchen';"+
+    "localStorage.setItem('activeTenantId',"+JSON.stringify(tenant)+");createRoot(document.getElementById('root')!).render(<Kitchen tenant={"+JSON.stringify(tenant)+"} canManage={false}/>);"},
+    bundle:true,write:false,outfile:'food-kitchen-pickup-window.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'\"test\"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    if(url.pathname===routePath+'kitchen')return route.fulfill({json:{lanes:[{stationId:station,label:'Downtown truck',lane:'hot'}],nextCursor:null}});
+    if(url.pathname===routePath+station+'/kitchen/hot'){
+      const other=[
+        {...initial,orderId:releasedOrder,pickupWindow:{state:'unassigned'}},
+        {...initial,orderId:staleOrder,pickupWindow:{state:'review_required'}},
+        {...initial,orderId:changedOrder,pickupWindow:{...paidWindow,state:'historical'}},
+      ];
+      return route.fulfill({json:{tickets:url.searchParams.get('state')==='ready'?(saved?[{...initial,readyAt:'2026-12-26T15:01:00.000Z',revision:2}]:[]):[...(!saved?[initial]:[]),...other],next:null}});
+    }
+    const path=routePath+station+'/kitchen/hot/tickets/'+drawerId+'/'+orderId;
+    if(url.pathname===path+'/action-receipt'){
+      expect(req.method()).toBe('GET');
+      return route.fulfill({json:{state:'not_recorded',stationId:station,drawerId,lane:'hot',orderId,actorId,
+        action:url.searchParams.get('action'),commandId:url.searchParams.get('commandId'),revision:Number(url.searchParams.get('revision')),readyAt:null}});
+    }
+    if(url.pathname===path+'/action'){
+      expect(req.method()).toBe('PUT');const command=req.postDataJSON();
+      expect(command).toMatchObject({action:'ready',revision:1,expectedActorId:actorId});
+      writes.push(command);saved=true;
+      return route.fulfill({json:{stationId:station,drawerId,lane:'hot',orderId,actorId,action:command.action,
+        commandId:command.commandId,revision:2,readyAt:'2026-12-26T15:01:00.000Z'}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:code.outputFiles[0].text});
+  await page.getByLabel('Prep lane').selectOption(station+':hot');
+  const queue=page.getByRole('region',{name:'Hot prep queue'});
+  const card=(id:string)=>queue.getByRole('article').filter({has:page.getByRole('heading',{name:'Ticket '+id,exact:true})});
+  const original=card('123456');
+  await expect(original.getByText('Recorded pickup window',{exact:true})).toBeVisible();
+  await expect(original.getByText('2089-12-12 · 17:15–17:30 · America/New_York')).toBeVisible();
+  await expect(original.getByText('Contains wheat')).toBeVisible();
+  await expect(card('123457').getByText('Pickup slot released; no assigned window.')).toBeVisible();
+  await expect(card('123458').getByText('Pickup window needs manager verification.')).toBeVisible();
+  await expect(card('123458').getByText(/17:15/)).toHaveCount(0);
+  await expect(card('123459').getByText('Previously recorded pickup window — manager review needed.')).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(writes).toHaveLength(0);
+  await original.getByRole('button',{name:'Mark ready'}).click();
+  await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
+  expect(writes).toHaveLength(1);
+  await queue.getByRole('button',{name:'Ready tickets'}).click();
+  await expect(original.getByText('2089-12-12 · 17:15–17:30 · America/New_York')).toBeVisible();
+  await page.setViewportSize({width:1280,height:900});
+  await expect(original.getByText('Recorded pickup window',{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

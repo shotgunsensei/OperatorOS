@@ -212,6 +212,66 @@ export async function readCrewAgenda(tenantId:string,date:string){
   }
   return {date,appointments,unverified};
 }
+type WeekRow=PreflightRow&{milestoneId:string|null;workerId:string|null;workerName:string|null};
+/** Bounded internal cross-job planning; never reserves time or infers availability. */
+export async function readCrewWeek(tenantId:string,actorId:string,date:string){
+  const start=date+'T00:00:00.000Z',end=new Date(Date.parse(start)+7*86_400_000).toISOString();
+  return db.transaction(async tx=>{
+    await lock(tx,{tenantId,actorId,projectId:'',manager:true});
+    const result=await tx.execute<WeekRow>(sql`
+      SELECT assignment.id,assignment.version,assignment.status,job.id AS "projectId",job.title AS "projectTitle",
+        CASE WHEN work.id IS NULL THEN NULL WHEN assignment.item_type='construction_warranty_service_v1' THEN 'Warranty service visit' ELSE work.title END AS "workTitle",
+        CASE WHEN assignment.item_type=${type} THEN 'crew' ELSE 'warranty_service' END AS kind,
+        work.id AS "milestoneId",worker.id AS "workerId",worker.name AS "workerName",
+        assignment.data->>'startsAt' AS "startsAt",assignment.data->>'endsAt' AS "endsAt"
+      FROM module_workflow_items assignment
+      LEFT JOIN module_workflow_items job ON job.id::text=assignment.data->>'projectId' AND job.tenant_id=assignment.tenant_id
+        AND job.module_slug=assignment.module_slug AND job.item_type='industry_v1:project' AND job.deleted_at IS NULL
+      LEFT JOIN module_workflow_items work ON work.tenant_id=assignment.tenant_id AND work.module_slug=assignment.module_slug
+        AND work.deleted_at IS NULL AND work.data->>'projectId'=job.id::text AND
+        ((assignment.item_type=${type} AND work.id::text=assignment.data->>'milestoneId' AND work.item_type='industry_v1:crew_milestone')
+          OR (assignment.item_type='construction_warranty_service_v1' AND work.id::text=assignment.data->>'claimId' AND work.item_type='industry_v1:warranty'))
+      LEFT JOIN users worker ON worker.id=assignment.data->>'assigneeId' AND worker.status='active'
+        AND worker.deleted_at IS NULL AND worker.platform_role='user' AND EXISTS (
+          SELECT 1 FROM tenant_users membership WHERE membership.user_id=worker.id AND membership.tenant_id=assignment.tenant_id
+          AND membership.role IN ('owner','admin','member'))
+      WHERE assignment.tenant_id=${tenantId} AND assignment.module_slug=${slug} AND assignment.deleted_at IS NULL
+        AND ((assignment.item_type=${type} AND assignment.status IN ('scheduled','acknowledged','field_blocked')) OR
+          (assignment.item_type='construction_warranty_service_v1' AND assignment.status IN ('assigned','arrived','proof_submitted')))
+        AND ((assignment.data->>'startsAt'<${end} AND assignment.data->>'endsAt'>${start})
+          OR assignment.data->>'startsAt' IS NULL OR assignment.data->>'endsAt' IS NULL
+          OR length(assignment.data->>'startsAt')<>24 OR length(assignment.data->>'endsAt')<>24)
+      ORDER BY assignment.data->>'startsAt',assignment.id LIMIT 201`);
+    if(result.rows.length>200)throw blocked('This week exceeds the recorded assignment review limit. Use the daily agenda instead.');
+    let unverified=0;
+    const rows=[];
+    const graphs=new Map<string,Awaited<ReturnType<typeof dependencyGraph>>>();
+    for(const r of result.rows){
+      if(!r.projectId||!r.projectTitle?.trim()||!r.workTitle?.trim()||!r.milestoneId||
+        !actualInstant(r.startsAt)||!actualInstant(r.endsAt)||r.startsAt>=r.endsAt||r.startsAt>=end||r.endsAt<=start){
+        unverified++;continue;
+      }
+      let prerequisite='not_applicable',milestone=null;
+      if(r.kind==='crew'){
+        const scope={tenantId,actorId,projectId:r.projectId,manager:true};
+        const source=await nativeMilestone(tx,scope,r.milestoneId);
+        if(!source){unverified++;continue;}
+        const {crew,workArea,start:plannedStart,due}=source.data;
+        milestone={id:source.id,title:source.title,version:source.version,status:source.status,data:{
+          crew:typeof crew==='string'?crew:null,workArea:typeof workArea==='string'?workArea:null,
+          start:typeof plannedStart==='string'?plannedStart:null,due:typeof due==='string'?due:null}};
+        try{
+          let graph=graphs.get(r.projectId);
+          if(!graph){graph=await dependencyGraph(tx,scope);graphs.set(r.projectId,graph);}
+          prerequisite=graph.current.has(source.id)?(await configuredReadiness(tx,scope,source.id,graph)).ready?'recorded_complete':'recorded_incomplete':'none_recorded';
+        }catch(e){if(!(e instanceof DispatchError))throw e;prerequisite='unverified';}
+      }
+      rows.push({id:r.id,version:r.version,projectId:r.projectId,projectTitle:r.projectTitle,workTitle:r.workTitle,kind:r.kind,status:r.status,
+        startsAt:r.startsAt,endsAt:r.endsAt,worker:{id:r.workerId,name:r.workerName?.trim()||null},prerequisite,milestone});
+    }
+    return {start,end,rows,unverified};
+  });
+}
 /** Reads only the same worker's exact internally recorded assignments; never reserves a window or verifies authority visits. */
 export async function previewCrewWindow(s:Scope,c:Preflight){
   if(!s.manager)throw missing();
@@ -435,6 +495,29 @@ async function handoffRows(tx:Tx,s:Scope,row:Row,m:Row){
 type VerifiedHandoff=Awaited<ReturnType<typeof handoffRows>>[number];
 const handoffReceipt=(row:VerifiedHandoff)=>({id:row.id,sha256:row.sha256,recordedAt:row.recordedAt,status:row.fact.status,
   appointmentVersion:row.fact.appointmentVersion,milestoneVersion:row.fact.milestoneVersion});
+export async function assertNoCurrentCrewCompletionHandoff(tx:Tx,tenantId:string,m:Row,badState:(message:string)=>Error){
+ if(m.status!=='in_progress'||typeof m.data.projectId!=='string')return;
+ const s={tenantId,projectId:m.data.projectId,actorId:'',manager:true};
+ const activeRows=await tx.select().from(items).where(and(matchDispatch(s),eq(items.status,'acknowledged'),
+  sql`${items.data}->>'milestoneId'=${m.id}`)).limit(2);
+ if(activeRows.length>1)throw badState('More than one active appointment requires manager review before completion.');
+ for(const row of activeRows){
+  try{
+   const history=await handoffRows(tx,s,row,m);
+   if(history.some(r=>r.fact.appointmentVersion===row.version&&r.fact.milestoneVersion===m.version))
+    throw new DispatchError(409,'Finish the exact field-work handoff review before editing or completing the native milestone.');
+  }catch(e){if(e instanceof DispatchError)throw badState(e.message);throw e;}
+ }
+}
+async function currentHandoffParticipant(tx:Tx,s:Scope,userId:string,manager:boolean,recordedAt?:string){
+  const [member]=await tx.select({role:tenantUsers.role,joinedAt:tenantUsers.joinedAt}).from(tenantUsers)
+    .innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,userId),
+    eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+  if(!member||member.role==='viewer'||(recordedAt&&(!actualInstant(recordedAt)||member.joinedAt.getTime()>Date.parse(recordedAt))))return false;
+  const access=await resolveTenantModuleAccess(userId,s.tenantId,slug,{requireTenantGrants:true});
+  return access.hasAccess&&!access.viaPlatformRole&&['user','manager'].includes(access.accessLevel)&&
+    (!manager||access.accessLevel==='manager'||['owner','admin'].includes(member.role));
+}
 async function handoffContext(tx:Tx,s:Scope,id:string){
   await lock(tx,s);
   const row=await getAppointment(tx,s,id);
@@ -442,8 +525,7 @@ async function handoffContext(tx:Tx,s:Scope,id:string){
   const [project]=await tx.select({status:items.status}).from(items).where(and(matchTenant(s),eq(items.id,s.projectId),
     eq(items.itemType,'industry_v1:project'))).limit(1);
   if(!m||!project)throw missing();
-  const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
-    .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,String(row.data.assigneeId)),eq(users.status,'active'),isNull(users.deletedAt))).limit(1);
+
   const signed=typeof row.data.assigneeId==='string'&&row.data.assigneeId===row.data.acknowledgedBy&&actualInstant(row.data.acknowledgedAt);
   const dependency=await configuredReadiness(tx,s,m.id,await dependencyGraph(tx,s));
   const first=dependency.completion[0];
@@ -451,7 +533,8 @@ async function handoffContext(tx:Tx,s:Scope,id:string){
     first.predecessorVersion===row.data.predecessorVersion&&first.completionSha256===row.data.predecessorCompletionSha256&&
     proofDigest(dependency.completion)===row.data.predecessorChainSha256:
     row.data.dependencyLinkId==null&&row.data.predecessorChainSha256==null);
-  const current=project.status==='active'&&row.status==='acknowledged'&&m.status==='in_progress'&&signed&&!!member&&member.role!=='viewer'&&bound;
+  const eligible=await currentHandoffParticipant(tx,s,String(row.data.assigneeId),false,String(row.data.acknowledgedAt));
+  const activeBasis=eligible&&project.status==='active'&&row.status==='acknowledged'&&m.status==='in_progress'&&signed&&bound;
   const rows=await handoffRows(tx,s,row,m);
   const basis=rows.filter(r=>r.fact.appointmentVersion===row.version&&r.fact.milestoneVersion===m.version);
   const offers=basis.filter(r=>r.fact.status==='submitted'),reviews=basis.filter(r=>r.fact.status!=='submitted');
@@ -463,14 +546,100 @@ async function handoffContext(tx:Tx,s:Scope,id:string){
   if(live.length>1)throw blocked('The internal completion receipt chain could not be verified.');
   const offer=live[0]??null;
   const review=offer?reviews.find(r=>r.fact.offerId===offer.id)??null:reviews.filter(r=>r.fact.status==='returned').at(-1)??null;
+  const continuousOffer=!offer||await currentHandoffParticipant(tx,s,offer.fact.actorId,false,offer.recordedAt);
+  const continuousReview=!review||await currentHandoffParticipant(tx,s,review.fact.actorId,true,review.recordedAt);
+  const current=activeBasis&&continuousOffer&&continuousReview;
   return {m,row,current,rows,offer,review,canOffer:current&&row.data.assigneeId===s.actorId&&!offer,
     canReview:current&&s.manager&&row.data.assigneeId!==s.actorId&&!!offer&&!review};
+}
+const nativeCompletionType='construction_crew_reviewed_milestone_completion_v1';
+export type ReviewedCrewCompletion={requestId:string;expectedVersion:number;expectedMilestoneVersion:number;
+  offerId:string;offerSha256:string;reviewId:string;reviewSha256:string;workOn:string;reference:string;note:string};
+type CompletedFact=ReviewedCrewCompletion&{projectId:string;appointmentId:string;milestoneId:string;milestoneVersion:number;actorId:string;inputSha256:string};
+type HandoffContext=Awaited<ReturnType<typeof handoffContext>>;
+const completionScope=(s:Scope,id:string)=>and(matchTenant(s),eq(items.itemType,nativeCompletionType),
+  sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${id}`);
+async function completedMilestone(tx:Tx,s:Scope,b:HandoffContext){
+  const rows=await tx.select().from(items).where(completionScope(s,b.row.id)).limit(2);
+  if(rows.length>1)throw blocked('The exact native milestone completion could not be verified.');
+  const saved=rows[0];if(!saved)return null;
+  const {payload,sha256}=saved.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload,'utf8').digest('hex')!==sha256)
+    throw blocked('The exact native milestone completion could not be verified.');
+  let fact:CompletedFact;
+  try{fact=JSON.parse(payload) as CompletedFact;}catch{throw blocked('The exact native milestone completion could not be verified.');}
+  if(!fact||saved.status!=='recorded'||saved.createdByUserId!==fact.actorId||fact.actorId===b.row.data.assigneeId||
+    fact.projectId!==s.projectId||fact.appointmentId!==b.row.id||fact.milestoneId!==b.m.id||
+    fact.milestoneVersion!==fact.expectedMilestoneVersion+1||b.m.status!=='complete'||b.m.version!==fact.milestoneVersion||
+    b.m.data.completed!==fact.workOn||b.m.data.proofRef!==fact.reference||b.m.data.completionNote!==fact.note||
+    typeof fact.requestId!=='string'||!Number.isSafeInteger(fact.expectedVersion)||!Number.isSafeInteger(fact.expectedMilestoneVersion)||
+    !calendar(fact.workOn)||typeof fact.reference!=='string'||!fact.reference.trim()||typeof fact.note!=='string'||!fact.note.trim())
+    throw blocked('The exact native milestone completion could not be verified.');
+  const {projectId:_,appointmentId:__,milestoneId:___,milestoneVersion:____,actorId:_____,inputSha256,...input}=fact;
+  if(proofDigest(input)!==inputSha256)throw blocked('The exact native milestone completion command could not be verified.');
+  const offer=b.rows.find(r=>r.id===fact.offerId&&r.sha256===fact.offerSha256);
+  const review=b.rows.find(r=>r.id===fact.reviewId&&r.sha256===fact.reviewSha256);
+  const sourceVersion=(r:VerifiedHandoff)=>r.fact.appointmentVersion===fact.expectedVersion&&r.fact.milestoneVersion===fact.expectedMilestoneVersion;
+  if(!offer||!review||offer.fact.status!=='submitted'||review.fact.status!=='ready'||!sourceVersion(offer)||!sourceVersion(review)||
+    offer.fact.actorId!==b.row.data.assigneeId||review.fact.actorId===offer.fact.actorId||
+    review.fact.offerId!==offer.id||review.fact.offerSha256!==offer.sha256||
+    offer.fact.workOn!==fact.workOn||offer.fact.reference!==fact.reference)
+    throw blocked('The original field-work evidence and independent review could not be verified.');
+  return {fact,view:{id:saved.id,sha256,requestId:fact.actorId===s.actorId?fact.requestId:null,
+    appointmentId:b.row.id,appointmentVersion:fact.expectedVersion,previousMilestoneVersion:fact.expectedMilestoneVersion,
+    offerId:fact.offerId,offerSha256:fact.offerSha256,reviewId:fact.reviewId,reviewSha256:fact.reviewSha256,
+    milestone:{id:b.m.id,version:b.m.version,status:'complete' as const,completed:fact.workOn,proofRef:fact.reference,completionNote:fact.note}}};
+}
+export async function completeReviewedCrewMilestone(s:Scope,id:string,c:ReviewedCrewCompletion){
+  if(!s.manager)throw new DispatchError(403,'An independent current manager completes reviewed field work.');
+  return db.transaction(async tx=>{
+    const b=await handoffContext(tx,s,id);
+    if(!await currentHandoffParticipant(tx,s,s.actorId,true))throw new DispatchError(403,'An independent current tenant manager completes reviewed field work.');
+    if(b.row.data.assigneeId===s.actorId)throw new DispatchError(403,'A different manager must complete the reviewed work.');
+    const inputSha256=proofDigest(c);
+    const prior=await completedMilestone(tx,s,b);
+    if(prior){
+      if(prior.fact.actorId!==s.actorId||prior.fact.requestId!==c.requestId||prior.fact.inputSha256!==inputSha256)
+        throw blocked('This milestone already has a recorded native completion.');
+      return {completion:prior.view,replayed:true};
+    }
+    if(!b.current||b.row.version!==c.expectedVersion||b.m.version!==c.expectedMilestoneVersion||
+      !b.offer||b.offer.id!==c.offerId||b.offer.sha256!==c.offerSha256||b.offer.fact.actorId!==b.row.data.assigneeId||
+      !b.review||b.review.fact.status!=='ready'||b.review.id!==c.reviewId||b.review.sha256!==c.reviewSha256||
+      b.review.fact.offerId!==b.offer.id||b.review.fact.offerSha256!==b.offer.sha256||b.review.fact.actorId===b.offer.fact.actorId||
+      b.offer.fact.workOn!==c.workOn||b.offer.fact.reference!==c.reference)
+      throw blocked('The exact current reviewed field work changed. Reload the original date, reference and ready review.');
+    const contract=constructionContract.crew_milestone;
+    let data:ReturnType<typeof contract.parse>;
+    try{
+      data=contract.parse({...b.m.data,completed:c.workOn,completionNote:c.note,proofRef:c.reference});
+      contract.validateState({status:'complete',data},{status:b.m.status,data:b.m.data});
+    }catch{throw blocked('The reviewed completion does not satisfy the native milestone requirements.');}
+    const [updated]=await tx.update(items).set({status:'complete',data,version:b.m.version+1,updatedAt:new Date()})
+      .where(and(matchTenant(s),eq(items.id,b.m.id),eq(items.itemType,'industry_v1:crew_milestone'),eq(items.status,'in_progress'),
+        eq(items.version,b.m.version),sql`${items.data}->>'projectId'=${s.projectId}`)).returning();
+    if(!updated)throw blocked('The exact native milestone changed while recording completion.');
+    const fact:CompletedFact={...c,projectId:s.projectId,appointmentId:id,milestoneId:updated.id,milestoneVersion:updated.version,
+      actorId:s.actorId,inputSha256};
+    const payload=JSON.stringify(fact),sha256=proofDigest(fact);
+    const [recorded]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:nativeCompletionType,
+      title:'Reviewed native crew milestone completion',status:'recorded',createdByUserId:s.actorId,
+      data:{projectId:s.projectId,appointmentId:id,payload,sha256}}).returning();
+    if(!recorded)throw blocked('The native completion could not be verified.');
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:updated.itemType,entityId:updated.id,
+      action:'permit-warranty_industry_updated',metadata:{moduleSlug:slug,from:'in_progress',status:'complete',version:updated.version}});
+    const verified=await completedMilestone(tx,s,{...b,m:updated});
+    if(!verified)throw blocked('The native milestone completion could not be verified.');
+    return {completion:verified.view,replayed:false};
+  });
 }
 export async function readCrewCompletionHandoff(s:Scope,id:string){
   return db.transaction(async tx=>{
     const b=await handoffContext(tx,s,id);
     return {appointmentId:id,appointmentVersion:b.row.version,milestoneVersion:b.m.version,current:b.current,
       canOffer:b.canOffer,canReview:b.canReview,history:b.rows.map(handoffReceipt),
+      canComplete:b.current&&s.manager&&b.row.data.assigneeId!==s.actorId&&!!b.offer&&b.review?.fact.status==='ready',
+      completion:(await completedMilestone(tx,s,b))?.view??null,
       offer:b.current&&b.offer?{...handoffReceipt(b.offer),reference:b.offer.fact.reference,workOn:b.offer.fact.workOn}:null,
       review:b.current&&b.review?handoffReceipt(b.review):null};
   });
@@ -527,23 +696,6 @@ const finalData=z.object({projectId:uuid,appointmentId:uuid,milestoneId:uuid,app
 type FinalData=z.infer<typeof finalData>;
 const finalScope=(s:Scope,appointmentId:string)=>and(matchTenant(s),eq(items.itemType,finalizationType),
  sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${appointmentId}`,eq(items.status,'recorded'));
-/** Called under the same native industry lock. Only an exact active handoff is
- * fenced; ordinary milestones and historical/cancelled/replaced assignments
- * retain the existing workflow. No emergency hold or cancellation is fenced. */
-export async function assertNoCurrentCrewCompletionHandoff(tx:Tx,tenantId:string,m:Row,badState:(message:string)=>Error){
- if(m.status!=='in_progress'||typeof m.data.projectId!=='string')return;
- const s={tenantId,projectId:m.data.projectId,actorId:'',manager:true};
- const activeRows=await tx.select().from(items).where(and(matchDispatch(s),eq(items.status,'acknowledged'),
-  sql`${items.data}->>'milestoneId'=${m.id}`)).limit(2);
- if(activeRows.length>1)throw badState('More than one active appointment requires manager review before completion.');
- for(const row of activeRows){
-  try{
-   const history=await handoffRows(tx,s,row,m);
-   if(history.some(r=>r.fact.appointmentVersion===row.version&&r.fact.milestoneVersion===m.version))
-    throw new DispatchError(409,'Finish the exact field-work handoff review before editing or completing the native milestone.');
-  }catch(e){if(e instanceof DispatchError)throw badState(e.message);throw e;}
- }
-}
 async function eligibleParticipant(tx:Tx,s:Scope,userId:string,manager:boolean,recordedAt?:string){
  const [member]=await tx.select({id:tenantUsers.id,role:tenantUsers.role,joinedAt:tenantUsers.joinedAt}).from(tenantUsers)
   .innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,userId),
@@ -563,11 +715,12 @@ function receiptProjection(row:Row,stored:FinalData,m:Row){
  return {id:row.id,...result,nativeStatus:'complete' as const};
 }
 async function verifyReady(tx:Tx,s:Scope,b:Awaited<ReturnType<typeof handoffContext>>){
- if(!b.current||!b.offer||b.review?.fact.status!=='ready'||b.review.fact.offerId!==b.offer.id||b.review.fact.offerSha256!==b.offer.sha256||
+ if(!b.offer||b.review?.fact.status!=='ready'||b.review.fact.offerId!==b.offer.id||b.review.fact.offerSha256!==b.offer.sha256||
   b.offer.fact.actorId!==b.row.data.assigneeId||b.offer.fact.actorId===s.actorId||b.review.fact.actorId===b.offer.fact.actorId)throw blocked('Review the exact current independent ready handoff first.');
- if(!actualInstant(b.row.data.startsAt)||Date.now()<Date.parse(b.row.data.startsAt))throw blocked('The recorded appointment has not begun.');
  await eligibleParticipant(tx,s,b.offer.fact.actorId,false,b.offer.recordedAt);
  await eligibleParticipant(tx,s,b.review.fact.actorId,true,b.review.recordedAt);
+ if(!b.current)throw blocked('Review the exact current independent ready handoff first.');
+ if(!actualInstant(b.row.data.startsAt)||Date.now()<Date.parse(b.row.data.startsAt))throw blocked('The recorded appointment has not begun.');
  return {offer:b.offer,review:b.review};
 }
 export async function readCrewFinalization(s:Scope,appointmentId:string,requestId?:string){

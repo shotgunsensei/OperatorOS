@@ -144,3 +144,64 @@ export function acceptedReceipt(value:unknown,pending:Pending){
  const report=parseReport(value.report,pending.scope);
  return report?{report,receipt:{id:pending.requestId,sequence:value.receipt.sequence,digest:value.receipt.digest,commandDigest:pending.commandDigest}}:null;
 }
+
+
+type WorksheetRow={accountId:string;kind:AccountKind;openingDebitCents:number;openingCreditCents:number;movementDebitCents:number;
+ movementCreditCents:number;endingDebitCents:number;endingCreditCents:number};
+type WorksheetColumns=Omit<WorksheetRow,'accountId'|'kind'>;
+const columns=['openingDebitCents','openingCreditCents','movementDebitCents','movementCreditCents','endingDebitCents','endingCreditCents'] as const;
+export const draftWorksheetNotice='Reviewed draft worksheet only. Unposted, not audited, not certified, not a close or accounting replacement.';
+export type ReviewedWorksheet={scope:Scope;chartVersion:number;policyDigest:string;openingSourceDigest:string;openingDigest:string;
+ rows:WorksheetRow[];totals:WorksheetColumns;assets:number;liabilities:number;equity:number;movementIncome:number;movementExpense:number;netIncome:number;
+ reconciliationCurrent:number;reconciliationRequired:number;entries:{id:string;digest:string;sourceDigest:string}[];exactReadKey:string};
+/** Projection of one exact, independently reviewed signed report. No chart mapping,
+ * additional accounting policy, unreviewed movement, or bank/close action. */
+export function reviewedWorksheet(value:unknown,scope:Scope):ReviewedWorksheet|null{
+ const report=parseReport(value,scope);
+ if(!report||!report.openingReviewed||report.pendingEntries!==0)return null;
+ const rows=sorted(report.accounts,x=>x.id).map(a=>({
+  accountId:a.id,kind:a.kind,openingDebitCents:Math.max(0,a.openingCents),
+  openingCreditCents:Math.max(0,-a.openingCents),movementDebitCents:a.debitCents,movementCreditCents:a.creditCents,
+  endingDebitCents:Math.max(0,a.balanceCents),endingCreditCents:Math.max(0,-a.balanceCents),
+ }));
+ const totals:WorksheetColumns={openingDebitCents:0,openingCreditCents:0,movementDebitCents:0,movementCreditCents:0,endingDebitCents:0,endingCreditCents:0};
+ for(const row of rows)for(const column of columns)totals[column]+=row[column];
+ if(columns.some(column=>!Number.isSafeInteger(totals[column])||totals[column]<0)||
+   totals.openingDebitCents!==totals.openingCreditCents||totals.movementDebitCents!==totals.movementCreditCents||
+   totals.endingDebitCents!==report.totals.debits||totals.endingCreditCents!==report.totals.credits||
+   totals.endingDebitCents!==totals.endingCreditCents)return null;
+ let exactReadKey:string;try{exactReadKey=canonical(report);}catch{return null;}
+ return {scope,chartVersion:report.chartVersion,policyDigest:report.policyDigest,openingSourceDigest:report.openingSourceDigest,
+  openingDigest:report.openingDigest,rows,totals,assets:report.assets,liabilities:report.liabilities,equity:report.equity,
+  movementIncome:report.movementIncome,movementExpense:report.movementExpense,netIncome:report.netIncome,
+  reconciliationCurrent:report.reconciliation.filter(x=>x.state==='balanced').length,reconciliationRequired:report.reconciliation.length,
+  entries:report.entries.map(e=>({id:e.id,digest:e.digest,sourceDigest:e.sourceDigest})),
+  // Memory-only exact source/state comparison. Never persist this opaque
+  // canonical representation (it includes financial evidence).
+  exactReadKey};
+}
+const csvCell=(value:string|number)=>{
+ if(typeof value==='number'){
+  if(!Number.isSafeInteger(value))throw Error('Invalid worksheet amount');
+  return String(value);
+ }
+ // Account codes can legally begin with a hyphen. Prevent spreadsheet
+ // formula interpretation without altering actual numeric cent fields.
+ const text=/^[=+\-@\t\r\n]/.test(value)?"'"+value:value;
+ return '"'+text.replaceAll('"','""')+'"';
+};
+/** Local-only export, constructed from an exact re-read after explicit click. */
+export function reviewedWorksheetCsv(sheet:ReviewedWorksheet){
+ const labels=['record','tenant_id','fund','period','chart_version','policy_sha256','opening_evidence_sha256','opening_sha256',
+  'account_or_entry','account_kind','opening_debit_cents','opening_credit_cents','reviewed_debit_cents','reviewed_credit_cents',
+  'ending_debit_cents','ending_credit_cents','entry_sha256','entry_source_sha256','reconciliation_current_of_required','notice'];
+ const prefix=[sheet.scope.tenantId,sheet.scope.fund,sheet.scope.period,sheet.chartVersion,sheet.policyDigest,sheet.openingSourceDigest,sheet.openingDigest];
+ const status=sheet.reconciliationCurrent+'/'+sheet.reconciliationRequired;
+ const values=(row:WorksheetColumns)=>columns.map(c=>row[c]);
+ const rows:(string|number)[][]=[labels,
+  ...sheet.rows.map(row=>['account',...prefix,row.accountId,row.kind,...values(row),'','',status,draftWorksheetNotice]),
+  ['totals',...prefix,'','',...values(sheet.totals),'','',status,draftWorksheetNotice],
+  ...sheet.entries.map(entry=>['reviewed_entry',...prefix,entry.id,'','','','','','','',entry.digest,entry.sourceDigest,status,draftWorksheetNotice])];
+ if(rows.some(row=>row.length!==labels.length))throw Error('Invalid worksheet columns');
+ return rows.map(row=>row.map(csvCell).join(',')).join('\r\n')+'\r\n';
+}

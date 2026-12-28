@@ -34,3 +34,13 @@ test('later valid exact partial, paid, discounted or voided original is still id
   assert.equal(exact({...row,version:1,quote:discounted,remainingCents:563}),false);
   assert.equal(exact({...row,version:2,quote:{...discounted,compLineIndex:0},remainingCents:563}),false);
 });
+test('a stop-bound held receipt must carry the original review revision and UTC window',()=>{
+  const stopMenu={stopId:'stop-one',planRevision:2,windowStart:'2026-12-26T03:00:00.000Z',windowEnd:'2026-12-26T03:15:00.000Z'};
+  const scoped={...attempt,order:{...attempt.order,stopMenu}};
+  const check=(value:unknown)=>exactHeldQuote(value,scoped,'station','drawer');
+  assert.equal(check({...row,stopMenu}),true);
+  assert.equal(check({...row,version:2,remainingCents:0,stopMenu}),true);
+  assert.equal(check(row),false);
+  assert.equal(exact({...row,stopMenu}),false);
+  for(const changed of [{...stopMenu,stopId:'other'},{...stopMenu,planRevision:3},{...stopMenu,windowEnd:'2026-12-26T03:16:00.000Z'},{...stopMenu,extra:true}])assert.equal(check({...row,stopMenu:changed}),false);
+});

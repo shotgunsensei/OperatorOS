@@ -105,7 +105,12 @@ test('Default-off exact adult planned meeting release and personal availability 
     const leaderPath='/leader/'+open.id+'/'+m.id,memberPath='/member/'+own.id;
     check(await availability(applicant,memberPath),404);check(await availability(applicant,leaderPath),404);
     check(await availability(other,memberPath),404);check(await availability(outsider,memberPath),404);
-    const current=check(await availability(leader,leaderPath),200);
+    const accessLeader='/access?'+new URLSearchParams({role:'leader',groupId:open.id,meetingId:m.id});
+    const accessMember='/access?'+new URLSearchParams({role:'member',groupId:open.id,approvalId:own.id});
+    assert.equal(check(await availability(leader,accessLeader),200).actorId,leader.id);
+    assert.equal(check(await availability(applicant,accessMember),200).actorId,applicant.id);
+    check(await availability(other,accessLeader),404);check(await availability(other,accessMember),404);check(await availability(outsider,accessMember),404);
+    const current=check(await availability(leader,leaderPath),200);assert.equal(current.actorId,leader.id);
     assert.equal(current.members.length,1);assert.equal(current.members[0].approvalId,own.id);assert.equal(current.recordedDate,meetingDay);
     const eligible=current.members[0],release={groupId:open.id,groupVersion:finalGroup.version,meetingId:m.id,meetingVersion:m.version,
       approvalId:eligible.approvalId,approvalVersion:eligible.approvalVersion,memberId:eligible.memberId,memberVersion:eligible.memberVersion,

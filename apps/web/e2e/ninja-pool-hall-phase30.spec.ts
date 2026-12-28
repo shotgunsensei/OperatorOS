@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { Client } from 'pg';
+import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 import { establishParitySession } from './parity-auth';
 import type { NinjaPoolOnlineRoom } from '../src/lib/auth';
 import { chooseBotShot, createSeededRandom } from '../src/lib/ninja-pool-hall/bot';
@@ -11,9 +12,16 @@ const API = process.env.E2E_API_URL ?? 'http://127.0.0.1:5001';
 const exactHost = process.env.E2E_PRODUCTION_HOSTS === '1';
 const WEB = exactHost ? 'https://operatorpoolhall.operatoros.net' : (process.env.E2E_WEB_URL ?? 'http://127.0.0.1:5000');
 const PASSWORD = 'Phase30-Disposable-Only-9!';
+// The full suite shares a loopback proxy, not a real client IP. Give each
+// synthetic actor a distinct, stable address under the disposable guard.
+// Actual sign-in, cookies, throttling, and game authorization stay intact.
+const HOST_FIXTURE_IP = '10.80.30.10';
+const GUEST_FIXTURE_IP = '10.81.30.11';
 const moduleUrl = (path: string) => `${WEB}${exactHost ? '' : '/modules/ninja-pool-hall'}${path}`;
 
 async function prepareExactHost(page: Page): Promise<{ userId: string; tenantId: string; email: string }> {
+  assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
+  await page.context().setExtraHTTPHeaders({ 'x-forwarded-for': HOST_FIXTURE_IP });
   const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const email = `phase30-host-${nonce}@example.com`;
   const registration = await page.request.post(`${API}/v1/auth/register`, {
@@ -21,7 +29,7 @@ async function prepareExactHost(page: Page): Promise<{ userId: string; tenantId:
       host: 'auth.operatoros.net',
       'x-forwarded-host': 'auth.operatoros.net',
       'x-forwarded-proto': 'https',
-      'x-forwarded-for': `10.80.0.${10 + Math.floor(Math.random() * 200)}`,
+      'x-forwarded-for': HOST_FIXTURE_IP,
     },
     data: { email, password: PASSWORD, name: 'Phase 30 Host' },
   });
@@ -60,6 +68,8 @@ async function prepareExactHost(page: Page): Promise<{ userId: string; tenantId:
 }
 
 async function prepareGuest(context: BrowserContext, tenantId: string): Promise<Page> {
+  assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: exactHost });
+  if (exactHost) await context.setExtraHTTPHeaders({ 'x-forwarded-for': GUEST_FIXTURE_IP });
   const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const email = `phase30-guest-${nonce}@example.com`;
   const registration = await context.request.post(`${API}/v1/auth/register`, {
@@ -68,7 +78,7 @@ async function prepareGuest(context: BrowserContext, tenantId: string): Promise<
         host: 'auth.operatoros.net',
         'x-forwarded-host': 'auth.operatoros.net',
         'x-forwarded-proto': 'https',
-        'x-forwarded-for': `10.81.0.${10 + Math.floor(Math.random() * 200)}`,
+        'x-forwarded-for': GUEST_FIXTURE_IP,
       },
     } : {}),
     data: { email, password: PASSWORD, name: 'Phase 30 Guest' },
@@ -213,6 +223,7 @@ test.describe('Operator Pool Hall playable browser contract (stable Phase 30 API
   test.setTimeout(180_000);
 
   test('mobile host and guest complete verified shots, reconnect, resize, and expose the PWA shell', async ({ browser, page }) => {
+    assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: exactHost });
     const host = exactHost ? await prepareExactHost(page) : await establishParitySession(page.request);
     await page.addInitScript((id) => localStorage.setItem('activeTenantId', id), host.tenantId);
     await page.emulateMedia({ reducedMotion: 'reduce' });

@@ -16,7 +16,7 @@ const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const issue=z.object({requestId:uuid,dispatchId:uuid,title:z.string().trim().min(2).max(160),trade:z.string().trim().min(1).max(120),
   workRole:z.string().trim().min(1).max(120),scope:z.string().trim().min(1).max(1800),due:day}).strict();
 const replace=issue.extend({expectedVersion:version,reason:z.string().trim().min(1).max(750)});
-const response=z.object({requestId:uuid,expectedVersion:version,decision:z.enum(['acknowledged','clarification_requested']),
+const response=z.object({requestId:uuid,expectedVersion:version,decision:z.enum(['acknowledged','clarification_requested','unable_to_accept']),
   note:z.string().trim().max(750)}).strict();
 const clarification=z.object({requestId:uuid,expectedVersion:version,expectedReceiptId:uuid,
   expectedEditionSha256:z.string().regex(/^[a-f0-9]{64}$/),answer:z.string().trim().min(4).max(1500)}).strict();

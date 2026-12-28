@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {acceptedReceipt,cents,commandDigest,markerKey,normalizeAdjustments,normalizeLines,normalizeOpening,parseMarker,parseReport,type Pending,type PilotIdentity,type Report,type Scope} from '../src/components/industry/property-journal-close-client';
+import {acceptedReceipt,cents,commandDigest,markerKey,normalizeAdjustments,normalizeLines,normalizeOpening,parseMarker,parseReport,reviewedWorksheet,reviewedWorksheetCsv,type Pending,type PilotIdentity,type Report,type Scope} from '../src/components/industry/property-journal-close-client';
 
 const tenant='00000000-0000-4000-8000-000000000001',request='00000000-0000-4000-8000-000000000002';
 const scope:Scope={tenantId:tenant,fund:'reserve',period:'2026-12'};
@@ -52,4 +52,19 @@ test('chart and entry helpers maintain exact cents and unique accounts, and comm
  assert.ok(normalizeLines(lines,report.accounts));assert.equal(normalizeLines([{...lines[0],cents:101},lines[1]],report.accounts),null);
  assert.equal(normalizeAdjustments([{sourceDigest:h('d'),cents:1}],h('d')),null);
  assert.equal(await commandDigest({type:'entry',sourceDigest:h('b'),lines}),await commandDigest({type:'entry',sourceDigest:h('b'),lines:[...lines].reverse()}));
+});
+
+test('reviewed pre-close worksheet uses exact scoped columns and withholds unapplied review',()=>{
+ const sheet=reviewedWorksheet(report,scope);assert.ok(sheet);
+ assert.deepEqual(sheet.totals,{openingDebitCents:10000,openingCreditCents:10000,movementDebitCents:0,movementCreditCents:0,endingDebitCents:10000,endingCreditCents:10000});
+ assert.equal(sheet.reconciliationCurrent,1);assert.equal(sheet.entries.length,0);
+ assert.equal(reviewedWorksheet(report,{...scope,fund:'operating'}),null);
+ const pending={...report,pendingEntries:1,snapshotDigest:null,status:'incomplete-preview',
+  entries:[{id:request,digest:h('a'),sourceDigest:h('d'),reversesId:null,reviewed:false,lines:[
+   {accountId:'bank',side:'debit',cents:1},{accountId:'equity',side:'credit',cents:1}]}]};
+ assert.ok(parseReport(pending,scope));assert.equal(reviewedWorksheet(pending,scope),null);
+ const csv=reviewedWorksheetCsv(sheet);
+ assert.ok(csv.includes('"bank","asset",10000,0,0,0,10000,0'));
+ assert.ok(csv.includes('Reviewed draft worksheet only'));
+ assert.ok(!csv.includes('exactReadKey'));
 });

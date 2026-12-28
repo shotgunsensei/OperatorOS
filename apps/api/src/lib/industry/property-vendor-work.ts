@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {Pool, PoolClient} from 'pg';
+import {z} from 'zod';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
@@ -17,6 +18,17 @@ const proofDigest=(r:Row)=>r.proof!==null&&r.proof_at&&r.unit_id&&r.vendor_id
     r.instructions,r.dispatched_at.toISOString(),r.proof_at.toISOString(),r.proof])).digest('hex')
   :null;
 // Manager-only; vendorView and the assigned device never get this fingerprint.
+// A mutable internal contact card is not a portal grant or dispatch authority.
+export const vendorDirectoryInput=z.object({company:z.string().trim().min(2).max(120),
+  trades:z.string().trim().min(2).max(200),contact:z.string().trim().max(160),
+  phone:z.string().trim().max(60),email:z.union([z.literal(''),z.string().trim().email().max(160)]),
+  privateNote:z.string().trim().max(500),sourceConfirmed:z.literal(true)}).strict();
+type VendorProfile=z.infer<typeof vendorDirectoryInput>;
+const directoryKind='private_hoa_vendor_directory_v1';
+function profileKey(tenant:string,vendorId:string){
+  const key=createHash('sha256').update(JSON.stringify([directoryKind,tenant,vendorId])).digest('hex');
+  return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+}
 const routingView=(r:Row)=>({...vendorView(r),unitId:r.unit_id,vendorId:r.vendor_id,revokedAt:r.revoked_at,proofDigest:proofDigest(r)});
 
 export async function applyPropertyVendorWorkSchema(db:Query){
@@ -118,7 +130,54 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
     if(result.rows.length!==1)throw missing();
     return result.rows[0];
   }
+  async function directoryCard(db:Query,tenantId:string,vendorId:string,lock=false){
+    const id=profileKey(tenantId,vendorId);
+    const result=await db.query<{version:number;data:unknown}>(`SELECT version,data FROM module_workflow_items
+      WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3
+      AND status='recorded' AND deleted_at IS NULL ${lock?'FOR UPDATE':'FOR SHARE'}`,[id,tenantId,directoryKind]);
+    if(!result.rows[0])return null;
+    const parsed=vendorDirectoryInput.safeParse(result.rows[0].data);
+    if(!parsed.success)throw conflict();
+    return {version:result.rows[0].version,profile:parsed.data};
+  }
   return{
+    directory(actor:PropertyActor,vendorId:string){
+      return inTenant(actor,async db=>{
+        await manager(db,actor);await vendor(db,actor.tenantId,vendorId);
+        const card=await directoryCard(db,actor.tenantId,vendorId);
+        const counts=(await db.query<{open:number;awaiting:number;accepted:number}>(`SELECT
+          count(*) FILTER(WHERE state='dispatched')::int AS open,
+          count(*) FILTER(WHERE state='proof_submitted')::int AS awaiting,
+          count(*) FILTER(WHERE state='accepted')::int AS accepted
+          FROM hoa_vendor_work w JOIN module_workflow_items u ON u.id=w.unit_id AND u.tenant_id=w.tenant_id
+          WHERE w.tenant_id=$1 AND w.vendor_id=$2 AND w.revoked_at IS NULL AND u.deleted_at IS NULL
+          AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active'`,[actor.tenantId,vendorId])).rows[0];
+        return {vendorId,version:card?.version??0,profile:card?.profile??null,counts};
+      });
+    },
+    saveDirectory(actor:PropertyActor,vendorId:string,expectedVersion:number,input:VendorProfile){
+      return inTenant(actor,async db=>{
+        await manager(db,actor);await vendor(db,actor.tenantId,vendorId);
+        const id=profileKey(actor.tenantId,vendorId);
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[directoryKind+':'+id]);
+        const old=await directoryCard(db,actor.tenantId,vendorId,true);
+        const equal=old&&JSON.stringify(old.profile)===JSON.stringify(input);
+        if(old&&old.version===expectedVersion+1&&equal)return {vendorId,...old};
+        if((old?.version??0)!==expectedVersion)throw conflict();
+        if(old&&equal)return {vendorId,...old};
+        if(!old){
+          const created=await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+            VALUES($1,$2,$3,'hoa-property-management',$4,'Private vendor directory contact','recorded',$5::jsonb)
+            ON CONFLICT(id) DO NOTHING RETURNING id`,[id,actor.tenantId,actor.userId,directoryKind,JSON.stringify(input)]);
+          if(created.rowCount!==1)throw conflict();
+        }else{
+          await db.query(`UPDATE module_workflow_items SET data=$2::jsonb,version=version+1,updated_at=now() WHERE id=$1`,[id,JSON.stringify(input)]);
+        }
+        const saved=await directoryCard(db,actor.tenantId,vendorId);
+        if(!saved)throw conflict();
+        return {vendorId,...saved};
+      });
+    },
     dispatch(actor:PropertyActor,id:string,unitId:string,vendorId:string,instructions:string){
       return inTenant(actor,async db=>{
         await manager(db,actor);

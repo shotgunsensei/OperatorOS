@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changeCrew,crewFieldBlockReasons,crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import {crewFinalizeCommand,finalizeCrewHandoff,readCrewFinalization,completeReviewedCrewMilestone,changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,readCrewAgenda,readCrewWeek,readCrewCompletionHandoff,recordCrewDependency,scheduleCrew,writeCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -41,6 +41,9 @@ const handoff=z.discriminatedUnion('action',[
   handoffBase.extend({action:z.literal('review'),offerId:uuid,offerSha256:z.string().regex(/^[a-f0-9]{64}$/),
     decision:z.enum(['ready_for_manager_completion','return_for_new_reference'])}),
 ]);
+const reviewedCompletion=handoffBase.extend({offerId:uuid,offerSha256:z.string().regex(/^[a-f0-9]{64}$/),
+  reviewId:uuid,reviewSha256:z.string().regex(/^[a-f0-9]{64}$/),workOn:handoffDay,
+  reference:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/),note:z.string().trim().min(1).max(550)});
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_CREW_DISPATCH_INVALID',error:'Check the crew appointment request.'});
 function failure(reply:FastifyReply,e:unknown){
@@ -68,6 +71,18 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
       if(e instanceof DispatchError)return failure(reply,e);
       r.log.error('Unexpected error in protected cross-job crew agenda.');
       return reply.code(500).send({error:'The recorded crew agenda could not be checked.'});
+    }
+  });
+  app.get('/v1/modules/'+slug+'/crew-week',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const {tenantContext,user}=r as unknown as {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+    if(!manager(r)||tenantContext.viaPlatformRole)return reply.code(404).send({error:'Crew week not available.'});
+    const parsed=z.object({start:handoffDay.refine(value=>/^20\d{2}-/.test(value))}).strict().safeParse(r.query);
+    if(!parsed.success)return reply.code(400).send({error:'Choose one valid UTC week start.'});
+    try{return reply.send(await readCrewWeek(tenantContext.tenantId,user.id,parsed.data.start));}
+    catch(e){
+      if(e instanceof DispatchError)return failure(reply,e);
+      r.log.error('Unexpected error in protected cross-job crew week.');
+      return reply.code(500).send({error:'The recorded crew week could not be checked.'});
     }
   });
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
@@ -115,6 +130,13 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
       const result=await writeCrewCompletionHandoff(scope(r,p.data.projectId),p.data.id,c.data);
       return reply.code(result.replayed?200:201).send({...result,appointmentId:p.data.id,requestId:c.data.requestId});
     }catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/completion-handoff/complete',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    const p=path.safeParse(r.params),c=reviewedCompletion.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await completeReviewedCrewMilestone(scope(r,p.data.projectId),p.data.id,c.data);
+      return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(reply,e);}
   });
   const normalManager=(r:FastifyRequest)=>manager(r)&&!(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole;
   app.get(base+'/:id/completion-finalize',{onRequest:noStore,preHandler:read},async(r,reply)=>{

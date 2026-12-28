@@ -115,3 +115,38 @@ export function planGivingEvent(authority:Authority,batch:Batch|null,event:Event
 export function projectGivingEvents(events:Event[]):Batch|null{
  return events.reduce<Batch|null>((batch,event)=>applyGivingEvent(batch,event),null);
 }
+
+/** An exact immutable comparison readback, never a payment, close, posting,
+ * tax statement or new review. No actor IDs or donor information leave here.
+ * The caller's latest revision and every evidence event must still match. */
+export type GivingEvidenceSelection={version:number;latestVersion:number;sourceEventId:string;reviewEventId:string;reconciliationEventId:string};
+export function givingComparisonEvidence(batch:Batch,expected:GivingEvidenceSelection){
+ const latest=active(batch),revision=batch.revisions.find(r=>r.version===expected.version);
+ if(!revision||latest.version!==expected.latestVersion||revision.eventId!==expected.sourceEventId||
+    !revision.review?.matches||revision.review.eventId!==expected.reviewEventId||
+    !revision.reconciliation||revision.reconciliation.eventId!==expected.reconciliationEventId||
+    revision.review.reviewedBy===revision.preparedBy||revision.reconciliation.reconciledBy===revision.preparedBy)
+  throw conflict('Open the latest saved batch and select the exact independently matched count and recorded deposit comparison.');
+ const totals=givingTotals(revision.draft.allocations),before=batch.revisions.find(r=>r.version===revision.version-1);
+ const correction=before?{
+  reason:revision.correctionReason,priorVersion:before.version,priorSourceEventId:before.eventId,
+  priorTotalCents:givingTotals(before.draft.allocations).totalCents,
+  totalDeltaCents:totals.totalCents-givingTotals(before.draft.allocations).totalCents,
+  fundDeltas:[...new Set([...before.draft.allocations,...revision.draft.allocations].map(a=>a.fundCode))].sort().map(fundCode=>{
+   const old=before.draft.allocations.find(a=>a.fundCode===fundCode),next=revision.draft.allocations.find(a=>a.fundCode===fundCode);
+   return {fundCode,cashDeltaCents:(next?.cashCents??0)-(old?.cashCents??0),checkDeltaCents:(next?.checkCents??0)-(old?.checkCents??0)};
+  })
+ }:null;
+ return {
+  schema:'church-giving-comparison-evidence-v1' as const,batchId:batch.batchId,revisionVersion:revision.version,
+  latestVersion:latest.version,standing:latest.version===revision.version?'current-recorded' as const:'superseded' as const,
+  source:{eventId:revision.eventId,recordedAt:revision.at,date:revision.draft.date,format:revision.draft.source,
+   allocations:revision.draft.allocations,totals},
+  independentCount:{eventId:revision.review.eventId,recordedAt:revision.review.at,
+   matches:true as const,independentOfPreparer:true as const,allocations:revision.review.counted,totals:givingTotals(revision.review.counted)},
+  depositComparison:{eventId:revision.reconciliation.eventId,recordedAt:revision.reconciliation.at,
+   independentOfPreparer:true as const,date:revision.reconciliation.depositDate,depositCents:revision.reconciliation.depositCents,
+   varianceCents:revision.reconciliation.varianceCents},
+  correction,limitations:'Recorded aggregate comparison only. Not bank confirmation, a formal close, a tax statement, a posting or a payment.'
+ };
+}

@@ -1,6 +1,13 @@
+import {recordOwnedMovement} from '../lib/industry/consignment-owned-movement.js';
+import {registerPetNativeImport} from './pet-native-import-routes.js';
+import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib/industry/consignment-owned-intake.js';
 import {registerPetOwnerReports,Refusal as PetPrivateRefusal} from './pet-owner-report-routes.js';
+import {registerPetOwnerWaiver} from './pet-owner-waiver-routes.js';
+import {registerPetOwnerTiming} from './pet-owner-timing-routes.js';
+import {registerPetNewVisitRequest} from './pet-new-visit-request-routes.js';
 import {registerPetClassCloseout} from './pet-class-closeout-routes.js';
 import {registerPetSeriesCancellation} from './pet-series-cancellation-routes.js';
+import {registerPetOwnerClass} from './pet-owner-class-routes.js';
 import {registerPetVisitContacts} from './pet-visit-contact-routes.js';
 import {registerPetEligibilityRenewal} from './pet-eligibility-renewal-routes.js';
 import {registerPetClassStaffing} from './pet-class-staffing-routes.js';
@@ -43,26 +50,29 @@ import { enforceChurchReadiness } from '../lib/industry/church-readiness.js';
 import { enforceChurchCommunicationDraft } from '../lib/industry/church-communication-drafts.js';
 import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-attendance.js';
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
+import { registerChurchVolunteerInterestRoutes } from './church-volunteer-interest-routes.js';
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchAdultServiceDoorRoutes } from './church-adult-service-door-routes.js';
 import { registerChurchFreeEventAttendanceRoutes } from './church-free-event-attendance-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
-import { registerChurchGroupAvailability } from './church-group-availability-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
+import { registerChurchGroupAvailability } from './church-group-availability-routes.js';
+import {registerChurchGroupMeetingIntent} from './church-group-meeting-intent-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
+import {registerChurchResourceSeriesRoutes} from './church-resource-series-routes.js';
 import {registerChurchResourceTurnoverRoutes} from './church-resource-turnover-routes.js';
 import {registerChurchBlockerWorkRoutes} from './church-blocker-work-routes.js';
 import { registerChurchNewcomerFollowupRoutes } from './church-newcomer-followup-routes.js';
 import { enforceChurchNewcomerIntake } from '../lib/industry/church-newcomer-intake.js';
 import { archiveChurchConcludedService,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
 import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
-import { constructionContract } from '../lib/industry/construction.js';
 import {assertNoCurrentCrewCompletionHandoff} from '../lib/industry/construction-crew-dispatch.js';
+import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
-import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
+import { consignmentManagerPricingEnabled,recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import {registerConsignmentCheckoutRecovery} from './consignment-checkout-recovery-routes.js';
 import { applyConsignmentMarkdown, applyConsignmentMarkdownBatch, scheduleConsignmentMarkdown, scheduleConsignmentMarkdownBatch, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentIntakeReceipt } from '../lib/industry/consignment-intake-receipt.js';
@@ -71,6 +81,7 @@ import { registerConsignmentSettlementWitnesses } from '../lib/industry/consignm
 import { registerConsignmentPosException } from '../lib/industry/consignment-pos-exception.js';
 import { registerConsignmentPosNativeLine } from '../lib/industry/consignment-pos-native-line.js';
 import { registerConsignmentDocumentPreview } from '../lib/industry/consignment-document-preview.js';
+import {registerConsignorPortal} from './consignor-portal-routes.js';
 import { registerConsignmentStoreCredit } from '../lib/industry/consignment-store-credit.js';
 import { registerConsignmentPhysicalHandback } from '../lib/industry/consignment-physical-handback.js';
 import { registerConsignmentPayoutException } from '../lib/industry/consignment-payout-exception.js';
@@ -79,6 +90,7 @@ import { registerConsignmentPayoutReadback } from '../lib/industry/consignment-p
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentPickupWorklist } from '../lib/industry/consignment-pickup-window.js';
+import {registerConsignmentPeriodJournal} from '../lib/industry/consignment-period-journal.js';
 import { registerConsignmentDrawerSourceReview } from '../lib/industry/consignment-drawer-source-review.js';
 import { registerConsignmentDrawerRecount } from '../lib/industry/consignment-drawer-recount.js';
 import { registerConsignmentDrawerReview } from '../lib/industry/consignment-drawer-review.js';
@@ -223,6 +235,8 @@ async function enforce(
       ...scope(tenantId, slug), eq(items.id, link), eq(items.itemType, typeName(contract.parent.kind)),
     )).limit(1);
     if (!parent) throw notFound();
+    if(slug==='hoa-property-management'&&(kind==='property_asset'||(kind==='maintenance'&&!current&&next.data.assetId))&&
+      parent.status!=='active')throw badState('Select an active property location.');
     if (slug === 'permit-warranty' && kind === 'change_order_plan') {
       try { checkConstructionChangeOrderBaseline(parent, next); }
       catch (error) {
@@ -236,6 +250,33 @@ async function enforce(
     if (slug === 'food-truck-ops' && kind === 'prep_item' && !['planned', 'prepping'].includes(parent.status)) {
       throw badState('Prep is editable only while the event is planned or preparing.');
     }
+  }
+  if(slug==='hoa-property-management'&&kind==='property_asset'){
+    if(!current){
+      const [prior]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+        eq(items.itemType,typeName('property_asset')),sql`lower(${items.data}->>'assetTag')=lower(${String(next.data.assetTag)})`)).limit(1);
+      if(prior)throw badState('This asset tag is already registered. Refresh and open the existing asset.');
+    }
+    if(current&&current.status==='active'&&next.status==='retired'){
+      const [openWork]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+        eq(items.itemType,typeName('maintenance')),sql`${items.data}->>'assetId'=${current.id}`,sql`${items.status}<>'accepted'`)).limit(1);
+      if(openWork)throw badState('Complete and accept the linked open work order before retiring this asset.');
+    }
+  }
+  if(slug==='hoa-property-management'&&kind==='maintenance'&&!current&&next.data.assetId){
+    if(!manager)throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can link a registered asset to new work.');
+    const [asset]=await tx.select().from(items).where(and(...scope(tenantId,slug),eq(items.itemType,typeName('property_asset')),
+      eq(items.id,String(next.data.assetId)))).limit(1);
+    if(!asset)throw notFound();
+    if(asset.status!=='active'||asset.version!==next.data.assetVersion||asset.data.unitId!==next.data.unitId)
+      throw badState('The asset or property location changed. Reopen the current active asset before creating work.');
+    // A repeated submit for the same open maintenance intent never creates a
+    // second matching order. A different real issue can still be recorded.
+    const [matching]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+      eq(items.itemType,typeName('maintenance')),sql`${items.status}<>'accepted'`,
+      sql`${items.data}->>'assetId'=${asset.id}`,sql`${items.data}->>'dueDate'=${String(next.data.dueDate)}`,
+      sql`${items.data}->>'category'=${String(next.data.category)}`,sql`${items.data}->>'description'=${String(next.data.description)}`)).limit(1);
+    if(matching)throw badState('This matching open asset work is already recorded. Refresh and open the existing order.');
   }
   if (slug === 'food-truck-ops' && kind === 'service_event' && current && ['serving', 'closed'].includes(next.status)) {
     const prep = await tx.select({ status: items.status }).from(items).where(and(
@@ -286,6 +327,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerChurchCareConsentRoutes(app,databasePool);
   await mountChurchGivingLedgerIfEnabled(app);
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
+  registerChurchVolunteerInterestRoutes(app,hasManagerAccess);
   await registerChurchRosterDuplicateReviewRoutes(app, hasManagerAccess);
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   registerConstructionCloseoutRoutes(app,hasManagerAccess);
@@ -293,7 +335,6 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchFreeEventAttendanceRoutes(app,hasManagerAccess);
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
-  registerChurchGroupAvailability(app);
   registerConsignmentIntakeReceipt(app,hasManagerAccess);
   registerConsignmentPickupBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentIntakeFloorBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -303,6 +344,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerSourceReview(app,hasManagerAccess);
+  registerConsignmentPeriodJournal(app,hasManagerAccess);
   registerConsignmentDrawerRecount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
@@ -315,19 +357,23 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentReturnQuarantine(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPosNativeLine(app,hasManagerAccess);
   registerConsignmentDocumentPreview(app,hasManagerAccess);
+  registerConsignorPortal(app,hasManagerAccess);
   registerConsignmentSettlementWitnesses(app,hasManagerAccess);
   registerConsignmentStockCsv(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
   registerConsignmentClosePreview(app,hasManagerAccess);
   await registerChurchSmallGroupJoinRoutes(app);
+  registerChurchGroupAvailability(app);
+  registerChurchGroupMeetingIntent(app);
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   await registerChurchResourceAlternativeRoutes(app,hasManagerAccess);
   await registerChurchResourceReplacementRoutes(app,hasManagerAccess);
   await registerChurchCoverageReviewRoutes(app,hasManagerAccess);
   await registerChurchStaffingCloseoutRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app,hasManagerAccess);
-  registerChurchResourceTurnoverRoutes(app,hasManagerAccess);
   registerChurchBlockerWorkRoutes(app,hasManagerAccess);
+  registerChurchResourceTurnoverRoutes(app,hasManagerAccess);
+  registerChurchResourceSeriesRoutes(app,hasManagerAccess);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
   registerChurchCueBatchRoutes(app,hasManagerAccess);
@@ -337,6 +383,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const path = `/v1/modules/${slug}/industry-operations`;
     if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
+      registerPetNativeImport(app,path+'/native-import',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/worker-coverage', {preHandler:writeGuards}, async(request,reply)=>{
@@ -358,20 +405,23 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetOwnerWaiver(app,path+'/owner-waiver',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetOwnerReports(app,path+'/owner-reports',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
-      registerPetClassCloseout(app,path+'/class-closeout',writeGuards,hasManagerAccess,
-        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current,status)=>{
+      registerPetOwnerTiming(app,path+'/owner-timing',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetOwnerClass(app,path+'/owner-class',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,kind,input)=>{
           try{
-            const kind=current.itemType==='industry_v1:class_enrollment'?'class_enrollment':current.itemType==='industry_v1:group_class'?'group_class':null;
-            if(!kind||!(kind==='class_enrollment'?['attended','no_show']:['completed']).includes(status))
-              throw badState('Only explicit native attendance and completion are supported.');
-            const contract=kinds[kind];
-            if(!contract.transitions[current.status]?.includes(status))throw badState('The native class stage changed.');
-            const data=parseRecordData(contract,current.data);
-            await enforce(tx,tenantId,slug,kind,contract,{status,data},actorId,current,true);
-            const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
-            if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('The native record needs individual review.');
+            const contract=kinds[kind],data=parseRecordData(contract,input);
+            await enforce(tx,tenantId,slug,kind,contract,{status:contract.initial,data},actorId,undefined,true);
+            const [created]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,
+              itemType:typeName(kind),title:kind==='class_enrollment'?'Class reservation':'Class waitlist',
+              status:contract.initial,data}).returning();
+            await tx.insert(activityFeed).values({tenantId,userId:actorId,action:slug+'_industry_created',
+              entityType:created.itemType,entityId:created.id,metadata:{moduleSlug:slug,status:created.status,source:'owner_class_review'}});
+            return created;
           }catch(error){
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
@@ -389,6 +439,40 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             // would alter another field, require a separate ordinary edit.
             const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
             if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('This occurrence requires an independent ordinary cancellation.');
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
+      registerPetClassCloseout(app,path+'/class-closeout',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,current,status)=>{
+          try{
+            const kind=current.itemType==='industry_v1:class_enrollment'?'class_enrollment':current.itemType==='industry_v1:group_class'?'group_class':null;
+            if(!kind||!(kind==='class_enrollment'?['attended','no_show']:['completed']).includes(status))
+              throw badState('Only explicit native attendance and completion are supported.');
+            const contract=kinds[kind];
+            if(!contract.transitions[current.status]?.includes(status))throw badState('The native class stage changed.');
+            const data=parseRecordData(contract,current.data);
+            await enforce(tx,tenantId,slug,kind,contract,{status,data},actorId,current,true);
+            const entries=(value:Data)=>Object.entries(value).sort(([a],[b])=>a.localeCompare(b));
+            if(JSON.stringify(entries(data))!==JSON.stringify(entries(current.data)))throw badState('The native record needs individual review.');
+          }catch(error){
+            if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
+            throw error;
+          }
+        });
+      registerPetNewVisitRequest(app,path+'/owner-new-visit',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug),async(tx,tenantId,actorId,title,input)=>{
+          try{
+            const contract=kinds.service_booking,data=parseRecordData(contract,input);
+            // Identical native booking domain guards, while the exact private
+            // request and ordinary booking are locked in one transaction.
+            await enforce(tx,tenantId,slug,'service_booking',contract,{status:contract.initial,data},actorId,undefined,true);
+            const [created]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,
+              itemType:typeName('service_booking'),title,status:contract.initial,data}).returning();
+            await tx.insert(activityFeed).values({tenantId,userId:actorId,action:`${slug}_industry_created`,
+              entityType:created.itemType,entityId:created.id,metadata:{moduleSlug:slug,status:created.status}});
+            return created;
           }catch(error){
             if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);
             throw error;
@@ -644,7 +728,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       )).orderBy(asc(items.id)).limit(pageSize + 1);
       const page = rows.slice(0, pageSize);
       reply.header('Cache-Control', 'no-store');
-      return { records: page.map(row => represent(row, actorId)), capabilities: { manager }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
+      return { records: page.map(row => represent(row, actorId)), capabilities: { manager,...(slug==='consignment'?{consignmentPricingReview:manager&&consignmentManagerPricingEnabled(),consignmentOwnedIntake:manager&&consignmentOwnedIntakeEnabled()}:{}) }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
     });
     app.post(path, { preHandler: writeGuards, bodyLimit: 16384 }, async (request, reply) => {
       try {
@@ -696,7 +780,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchProducerCueFence({tx,tenantId,slug,kind:input.kind,serviceId:data.serviceId,badState});
           await enforceChurchQualificationWrite({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},canManage:hasManagerAccess(request),badState,notFound,managerRequired:qualificationManagerRequired});
           await enforceChurchNoShow({tx,tenantId,slug,kind:input.kind,actorId:userId,next:{status:contract.initial,data},badState,notFound});
-          if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound,hasManagerAccess(request));
           if(slug==='consignment'&&input.kind==='markdown_withdrawal')return withdrawConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_batch_plan')return scheduleConsignmentMarkdownBatch(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -708,6 +792,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='return_medium_review')return recordReturnMediumReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='checkout_line_return')return recordConsignmentCheckoutLineReturn(tx,{tenantId,actorId:userId},data,
             async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
+          if(slug==='consignment'&&input.kind==='owned_stock_movement')return recordOwnedMovement(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='owned_intake')return recordConsignmentOwnedIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='intake_split_exception')return recordConsignmentSplitException(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='intake_floor_resolution')return recordConsignmentIntakeFloorResolution(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -844,6 +930,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can decide or revise maintenance acceptance.');
           if(slug==='hoa-property-management'&&kind==='maintenance'&&current.status==='accepted'&&input.title!==undefined&&input.title!==current.title)
             throw badState('Accepted work details cannot be altered.');
+          if(slug==='hoa-property-management'&&kind==='property_asset'&&current.status==='retired'&&
+            input.title!==undefined&&input.title!==current.title)throw badState('Retired asset details cannot be changed.');
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
@@ -865,6 +953,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw invalid('This stock link is frozen by reviewed exception intake.');
           if(slug==='consignment'&&kind==='intake_floor_resolution')throw badState('An intake floor resolution is immutable.');
           if(slug==='consignment'&&kind==='intake_review')throw badState('Intake handoff review is immutable.');
+          if(slug==='consignment'&&['owned_stock_item','owned_intake','owned_stock_movement'].includes(kind))throw badState('Original shop-owned intake cannot be rewritten.');
           if(slug==='consignment'&&kind==='batch_intake')throw badState('A reviewed batch intake receipt cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Reviewed batch intake facts cannot be changed on a stock record.');
@@ -876,6 +965,12 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;
           if(slug==='permit-warranty'&&kind==='crew_milestone'&&(status==='complete'||status===current.status))await assertNoCurrentCrewCompletionHandoff(tx,tenantId,current,badState);
+          if(slug==='permit-warranty'&&kind==='warranty'&&status==='resolved'&&current.status!=='resolved'){
+            const [declined]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+              eq(items.itemType,'construction_warranty_service_v1'),sql`${items.data}->>'claimId'=${current.id}`,
+              sql`${items.data}->>'declinedAt' IS NOT NULL`)).limit(1);
+            if(declined)throw badState('A homeowner-declined repair is on record. Resolve this callback from a later independently accepted assigned repair.');
+          }
           if(slug==='permit-warranty'&&kind==='inspection'&&input.data?.date!==undefined&&input.data.date!==current.data.date&&
             (current.status==='scheduled'||current.status==='passed'||status!=='scheduled'))
             throw badState('Use the reviewed inspection schedule move to change the internal date.');

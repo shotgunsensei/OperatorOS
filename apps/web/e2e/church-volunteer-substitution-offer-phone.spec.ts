@@ -8,6 +8,8 @@ const {build}=require('esbuild') as typeof import('esbuild');
 const origin='http://127.0.0.1:41973',tenant='synthetic-church-substitution-tenant';
 const operations='/api/modules/church-ops/industry-operations',self=operations+'/volunteer-self',api=self+'/substitution-offers';
 const phone={width:390,height:844};
+// Response recovery persists only canonical request/coverage UUIDs, as the signed API requires.
+const coverageId='5e445e59-a617-4a6b-9d6a-95affe6708ec';
 type Actor='manager'|'candidate'|'other';
 type Offer={id:string;version:number;status:'offered'|'available'};
 type MutableRecord={id:string;version:number;kind:string;status:string;title:string;tenantId:string;updatedAt:string;data:Record<string,unknown>};
@@ -18,7 +20,7 @@ test('Phone manager retains the original until ratification, and only the exact 
   const serviceName='Synthetic midnight briefing',role='Sound desk',oldName='Existing confirmed volunteer',newName='Named adult substitute';
   const when='2027-12-05',time='23:30',zone='America/New_York';
   const meta={tenantId:tenant,version:1,updatedAt:'2027-12-01T12:00:00.000Z'};
-  const coverage:MutableRecord={...meta,id:'coverage',kind:'coverage',status:'confirmed',title:role,data:{
+  const coverage:MutableRecord={...meta,id:coverageId,kind:'coverage',status:'confirmed',title:role,data:{
     serviceId:'service',assignment:oldName,volunteerId:'original',handoff:'Staff-only handoff sentinel',
   }};
   const records:MutableRecord[]=[
@@ -68,7 +70,7 @@ test('Phone manager retains the original until ratification, and only the exact 
             role,service:serviceName,date:when,time,location:'Fixture Hall',status:coverage.status},
         ]:[]}});
       }
-      if(method==='GET'&&url.pathname===api+'/manage/coverage'&&actor==='manager')
+      if(method==='GET'&&url.pathname===api+'/manage/'+coverageId&&actor==='manager')
         return route.fulfill({json:{offer:offer?{...offer,candidate:newName}:null}});
       if(method==='GET'&&url.pathname===api&&actor!=='manager')
         return route.fulfill({json:{offers:actor==='candidate'&&offer?[{...offer,role,service:serviceName,date:when,time,zone}]:[]}});
@@ -78,13 +80,13 @@ test('Phone manager retains the original until ratification, and only the exact 
         if(url.pathname===self+'/respond'&&actor==='candidate'&&applied){
           expect(coverage.status).toBe('assigned');
           expect(coverage.data.volunteerId).toBe('replacement');
-          expect(body).toEqual({coverageId:'coverage',coverageVersion:2,serviceVersion:1,response:'accept',
+          expect(body).toEqual({coverageId,coverageVersion:2,serviceVersion:1,response:'accept',
             requestId:expect.stringMatching(/^[0-9a-f-]{36}$/i)});
           coverage.status='confirmed';coverage.version++;
           return route.fulfill({status:201,json:{receiptId:'fixture-replacement-confirmation',response:'accept'}});
         }
         if(url.pathname===api+'/offer'&&actor==='manager'){
-          expect(body).toEqual({coverageId:'coverage',coverageVersion:1,serviceVersion:1,candidateId:'replacement',candidateVersion:1,verifiedAdult:true});
+          expect(body).toEqual({coverageId,coverageVersion:1,serviceVersion:1,candidateId:'replacement',candidateVersion:1,verifiedAdult:true});
           expect(coverage.status).toBe('confirmed');expect(offer).toBeNull();
           offer={id:'fixture-offer-'+ ++created,version:1,status:'offered'};
           return route.fulfill({json:{offer}});

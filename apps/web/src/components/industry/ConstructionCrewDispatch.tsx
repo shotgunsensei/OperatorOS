@@ -40,8 +40,9 @@ function exactTime(value:string){
 }
 
 
-export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones,onMilestoneCompleted}:{
-  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];onMilestoneCompleted?:()=>void;
+export type CrewFocus={id:string;version:number;milestoneId:string;assigneeId:string;startsAt:string;endsAt:string;status:string};
+export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones,focus,onMilestoneCompleted}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];focus?:CrewFocus;onMilestoneCompleted?:()=>void;
 }){
   const [appointments,setAppointments]=useState<Appointment[]>();
   const [agendaDate,setAgendaDate]=useState('');
@@ -82,7 +83,11 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       }
       try{
         const index=await get<{appointments:Appointment[]}>('/crew-dispatch');
-        if(!abort.signal.aborted)setAppointments(index.appointments);
+        const exact=focus?index.appointments.find(a=>a.id===focus.id&&a.version===focus.version&&a.status===focus.status&&
+          a.data.milestoneId===focus.milestoneId&&a.data.assigneeId===focus.assigneeId&&
+          a.data.startsAt===focus.startsAt&&a.data.endsAt===focus.endsAt):undefined;
+        if(focus&&(!canManage||!exact))throw new Error('This exact appointment changed. Close the editor and reload the week.');
+        if(!abort.signal.aborted)setAppointments(focus&&exact?[exact]:index.appointments);
         if(canManage&&canWrite){
           const roster=await get<{team:Team[]}>('/inspection-corrections/team');
           if(!abort.signal.aborted)setTeam(roster.team);
@@ -90,12 +95,12 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       }catch(e){if(!abort.signal.aborted)setError(e instanceof Error?e.message:'Could not load crew dispatch.');}
     }
     void load();return()=>abort.abort();
-  },[base,tenantId,canManage,canWrite]);
+  },[base,tenantId,canManage,canWrite,focus]);
   async function write(suffix:string,method:'POST'|'PATCH',data:()=>Record<string,string|number>,message:string,reset?:HTMLFormElement){
     if(busy.current||!ctrl.current)return;
     const {signal}=ctrl.current;busy.current=true;setWorking(true);setError('');setNotice('');
     const refresh=async()=>{const current=await api<{appointments:Appointment[]}>('/crew-dispatch',{signal});
-      if(!signal.aborted)setAppointments(current.appointments);};
+      if(!signal.aborted)setAppointments(focus?current.appointments.filter(a=>a.id===focus.id):current.appointments);};
     try{
       let payload=data();
       if(method==='POST'){
@@ -165,8 +170,8 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
     return <form style={stack} onInput={()=>clearPreflight(key)} onSubmit={e=>schedule(e,prior)}>
       {!prior&&<label>Open crew milestone <select name="milestone" required defaultValue=""><option value="" disabled>Choose a milestone</option>
         {available.map(x=><option key={x.id} value={x.id}>{x.title} · {String(x.data.workArea)}</option>)}</select></label>}
-      <label>Assigned worker <select name="assignee" defaultValue={String(prior?.data.assigneeId??'')} required>
-        <option value="" disabled>Choose a worker</option>{team.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+      <label>Assigned worker <select name="assignee" defaultValue={team.some(m=>m.id===prior?.data.assigneeId)?String(prior?.data.assigneeId):''} required>
+        <option value="" disabled>Choose a worker</option>{team.map(m=><option key={m.id} value={m.id}>{m.name}{team.some(other=>other.id!==m.id&&other.name===m.name)?" ("+m.id.slice(-8)+")":""}</option>)}</select></label>
       <label>{prior?'New local start time':'Local start time'} <input type="datetime-local" name="start" required/></label>
       <label>{prior?'New local end time':'Local end time'} <input type="datetime-local" name="end" required/></label>
       <label>Assignment note <textarea name="note" defaultValue={String(prior?.data.assignmentNote??'')} maxLength={750}/></label>
@@ -189,13 +194,13 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
     </form>;
   }
   if(!canManage&&appointments?.length===0&&!error)return null;
-  return <section aria-label="Crew dispatch board" style={panel}>
-    <h3>Crew dispatch board</h3>
-    {canManage&&<ConstructionCrewPredecessors tenantId={tenantId} projectId={projectId} canWrite={canWrite} milestones={milestones}/>}
+  return <section aria-label={focus?"Exact crew appointment":"Crew dispatch board"} style={{...panel,minWidth:0,overflowWrap:"anywhere"}}>
+    <h3>{focus?"Exact crew appointment":"Crew dispatch board"}</h3>
+    {!focus&&canManage&&<ConstructionCrewPredecessors tenantId={tenantId} projectId={projectId} canWrite={canWrite} milestones={milestones}/>}
     <p>Time and date are shown in your device’s local time zone ({zone}). This schedules internal work only; no appointment messages are sent.</p>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {appointments?.length===0&&<p>No crew appointments for this job yet.</p>}
-    {!!appointments?.length&&<section aria-label="Daily crew agenda" style={{display:'grid',gap:space.sm,minWidth:0}}>
+    {!focus&&!!appointments?.length&&<section aria-label="Daily crew agenda" style={{display:'grid',gap:space.sm,minWidth:0}}>
       <label style={{display:'grid',gap:4}}>Crew agenda date
         <input type="date" value={agendaDate} onChange={e=>setAgendaDate(e.target.value)}
           style={{boxSizing:'border-box',width:'100%',maxWidth:'15rem',minWidth:0,minHeight:44}}/>
@@ -219,7 +224,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       <small>These shortcuts use loaded scheduled and acknowledged appointments only. This view does not check availability or change an appointment.</small>
     </section>}
 
-    {canManage&&canWrite&&!!appointments&&team.length>0&&(available.length?
+    {!focus&&canManage&&canWrite&&!!appointments&&team.length>0&&(available.length?
       <details><summary>Schedule a crew appointment</summary>{slot()}</details>:
       <p>Add an open crew milestone or reschedule an active appointment below.</p>)}
     {appointments?.map(r=>{
@@ -233,14 +238,16 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         {r.dependencyBlocked&&<p>Staff confirmation is waiting for recorded predecessor completion.</p>}
         {r.data.fieldBlockedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
           {' · '}{stamp(r.data.fieldBlockedAt)}</p>}
-        {canWrite&&m&&m.status==='in_progress'&&r.status==='acknowledged'&&(canManage||r.canReportBlocker)&&
+        {canWrite&&m&&['in_progress','complete'].includes(m.status)&&r.status==='acknowledged'&&(canManage||r.canReportBlocker)&&
           <ConstructionCrewCompletionHandoff key={tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
             tenantId={tenantId} path={base+'/crew-dispatch/'+encodeURIComponent(r.id)+'/completion-handoff'}
-            appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={m.version} disabled={working}/>}
-                {canWrite&&canManage&&m&&((m.status==='in_progress'&&r.status==='acknowledged')||m.status==='complete')&&
-          <ConstructionCrewNativeCompletion key={'native:'+tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
-            tenantId={tenantId} projectId={projectId} appointmentId={r.id} appointmentVersion={r.version} milestoneId={m.id} milestoneVersion={m.version}
-            disabled={working} onCompleted={onMilestoneCompleted}/>}
+            appointmentId={r.id} appointmentVersion={r.version} milestoneVersion={m.version} milestoneId={m.id} disabled={working} onCompleted={onMilestoneCompleted}/>}
+        {canWrite&&canManage&&m&&((m.status==='in_progress'&&r.status==='acknowledged')||m.status==='complete')&&
+          <details><summary>Earlier-release exact completion and receipt recovery</summary>
+            <ConstructionCrewNativeCompletion key={'native:'+tenantId+':'+projectId+':'+r.id+':'+r.version+':'+m.version}
+              tenantId={tenantId} projectId={projectId} appointmentId={r.id} appointmentVersion={r.version} milestoneId={m.id} milestoneVersion={m.version}
+              disabled={working} onCompleted={onMilestoneCompleted}/>
+          </details>}
         {canWrite&&m&&m.status!=='complete'&&r.canReportBlocker&&<details><summary>Report a field blocker</summary>
           <form style={stack} onSubmit={e=>{
             e.preventDefault();const target=e.currentTarget,f=new FormData(target);
@@ -260,7 +267,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         {canWrite&&r.canAcknowledge&&<button type="button" disabled={working} style={buttonStyles.secondary}
           onClick={()=>void write('/'+r.id,'PATCH',()=>({action:'acknowledge',expectedVersion:r.version}),'Appointment acknowledged.')}>Acknowledge crew appointment</button>}
         {canWrite&&r.canChange&&<>
-          <details><summary>Reschedule appointment</summary>{slot(r)}</details>
+          {team.length>0?<details><summary>Reschedule appointment</summary>{slot(r)}</details>:<p>Verified staff roster is required to reschedule.</p>}
           <details><summary>Cancel appointment</summary><form style={stack} onSubmit={e=>cancel(e,r)}>
             <label>Reason for cancellation <textarea name="reason" required maxLength={750}/></label>
             <button type="submit" disabled={working} style={buttonStyles.secondary}>Confirm cancellation</button>
