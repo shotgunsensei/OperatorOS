@@ -165,6 +165,40 @@ test('HOA private policy index supersedes versions and distinct people control r
     await databasePool.query('UPDATE hoa_internal_record_events SET actor_id=$3 WHERE tenant_id=$1 AND request_id=$2 AND to_state=$4',
       [tenant,secondRequest,manager.id,'closed']);
     assert.equal((await call('GET',receiptPath(secondRequest),manager)).statusCode,409);
+    await databasePool.query('UPDATE hoa_internal_record_events SET actor_id=$3 WHERE tenant_id=$1 AND request_id=$2 AND to_state=$4',
+      [tenant,secondRequest,reviewer.id,'closed']);
+    assert.equal(closed.canRecallPrepared,true);
+    const recallPath=req(secondRequest)+'/recalls/'+randomUUID();
+    const recall={expectedVersion:3,documentDigest:v2.json().digest,closedEventId:closed.events[1].id,
+      reason:'Withdraw access to the prepared internal request.',recallConfirmed:true};
+    assert.equal((await call('PUT',recallPath,reviewer,recall)).statusCode,404);
+    assert.equal((await call('PUT',recallPath,resident,recall)).statusCode,404);
+    assert.equal((await call('PUT',recallPath,vendor,recall)).statusCode,403);
+    assert.equal((await call('PUT',recallPath,outsider,recall,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT',recallPath,manager,{...recall,closedEventId:randomUUID()})).statusCode,409);
+    assert.equal((await call('PUT',recallPath,manager,{...recall,documentDigest:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',recallPath,manager,{...recall,recallConfirmed:false})).statusCode,400);
+    const recalled=await call('PUT',recallPath,manager,recall);
+    assert.equal(recalled.statusCode,201,recalled.body);
+    const redacted=recalled.json();
+    assert.equal(redacted.requestVersion,4);assert.equal(redacted.closedEventId,closed.events[1].id);
+    assert.doesNotMatch(recalled.body,/PREPARED-RECORD-2|private source|Withdraw access|officerId|requesterId/);
+    assert.deepEqual((await call('PUT',recallPath,manager,recall)).json(),redacted);
+    assert.equal((await call('PUT',recallPath,manager,{...recall,reason:'Changed withdrawal reason.'})).statusCode,409);
+    assert.equal((await call('GET',req(secondRequest),reviewer)).statusCode,404);
+    assert.equal((await call('GET',receiptPath(secondRequest),reviewer)).statusCode,404);
+    assert.equal((await call('GET',receiptPath(secondRequest),manager)).statusCode,409);
+    assert.equal((await state(secondRequest,randomUUID(),reviewer,close)).statusCode,404);
+    assert.ok(!(await call('GET','',reviewer)).json().requests.some((row:{id:string})=>row.id===secondRequest));
+    const retained=(await call('GET',req(secondRequest),manager)).json();
+    assert.equal(retained.canDownloadRecallReceipt,true);assert.equal(retained.canRecallPrepared,undefined);
+    assert.deepEqual(retained.events.map((row:{state:string})=>row.state),['working','closed','withdrawn']);
+    assert.equal(retained.events[1].responseRef,'PREPARED-RECORD-2');
+    const recallReceiptPath=req(secondRequest)+'/recall-receipt?expectedVersion=4';
+    assert.deepEqual((await call('GET',recallReceiptPath,manager)).json(),redacted);
+    assert.equal((await call('GET',recallReceiptPath,reviewer)).statusCode,404);
+    assert.equal((await call('GET',recallReceiptPath.replace('=4','=3'),manager)).statusCode,409);
+
 
     assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue,[]);
     const corrupt=randomUUID();
