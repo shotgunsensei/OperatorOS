@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
@@ -7,6 +8,15 @@ type Query=Pick<PoolClient,'query'>;
 type Receipt={original_due:string;review_due:string;reason:string;recorded_at:Date};
 type ExactMissedReview={unitId:string;dueOn:string;asOf:string;reviewDue:string|null};
 type QueueItem={plan_id:string;unit_id:string;unit_label:string;asset_label:string;due_on:string;review_due:string|null};
+type CohortRow={planId:string;unitId:string;dueOn:string};
+type CohortPin=CohortRow&{sourceDigest:string};
+type CohortInput={asOf:string;reviewDue:string;reason:string;rows:CohortPin[]};
+type CohortPlan={unit_id:string|null;unit_version:number;unit_label:string;asset_label:string;check_scope:string;
+  interval_days:number;first_due:string;next_due:string;today:string};
+const orderCohort=<T extends CohortRow>(rows:T[])=>{
+  if(rows.length<2||rows.length>8||new Set(rows.map(row=>row.planId)).size!==rows.length)throw conflict();
+  return [...rows].sort((a,b)=>a.planId.localeCompare(b.planId,'en'));
+};
 const queueLimit=50;
 export async function applyPropertyPreventiveExceptionsSchema(db:Query){
  await db.query(`CREATE TABLE IF NOT EXISTS hoa_preventive_exceptions(
@@ -75,8 +85,67 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
    await activeUnit(db,tenant,row.unit_id);
    return row;
  }
+ // Use native plan locks shared with completion, work-order and individual follow-up operations.
+ async function cohortSource(db:PoolClient,actor:PropertyActor,row:CohortRow,asOf:string){
+   const p=await db.query<Omit<CohortPlan,'unit_version'|'unit_label'>>(`SELECT unit_id,asset_label,check_scope,interval_days,
+    first_due::text,next_due::text,((now() AT TIME ZONE 'UTC')::date)::text AS today FROM hoa_preventive_plans
+    WHERE tenant_id=$1 AND plan_id=$2 FOR UPDATE`,[actor.tenantId,row.planId]);
+   if(!p.rows[0]||p.rows[0].unit_id!==row.unitId||row.dueOn>=asOf)throw conflict();
+   const u=await db.query<{unit_version:number;unit_label:string}>(`SELECT version AS unit_version,
+     COALESCE(NULLIF(concat_ws(' / ',data->>'propertyName',data->>'unitCode'),''),'Active unit') AS unit_label
+     FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL AND module_slug='hoa-property-management'
+      AND item_type='industry_v1:unit' AND status='active' FOR SHARE`,[actor.tenantId,row.unitId]);
+   if(!u.rows[0])throw conflict();
+   const plan:CohortPlan={...p.rows[0],...u.rows[0]};
+   const sourceDigest=createHash('sha256').update(JSON.stringify(['hoa-overdue-cohort-v1',actor.tenantId,row.planId,row.unitId,
+    plan.unit_version,plan.asset_label,plan.check_scope,plan.interval_days,plan.first_due,row.dueOn,asOf])).digest('hex');
+   const prior=(await db.query<Receipt&{recorded_by:string|null;recorded_day:string;transaction_stamp:string}>(`SELECT ${select},recorded_by,
+     ((recorded_at AT TIME ZONE 'UTC')::date)::text AS recorded_day,recorded_at::text AS transaction_stamp FROM hoa_preventive_exceptions
+     WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date`,[actor.tenantId,row.planId,row.dueOn])).rows[0]??null;
+   const completed=(await db.query('SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date',
+     [actor.tenantId,row.planId,row.dueOn])).rows.length>0;
+   return {plan,sourceDigest,prior,eligible:plan.today===asOf&&plan.next_due===row.dueOn&&!prior&&!completed};
+ }
+ async function cohortReceipts(db:PoolClient,actor:PropertyActor,input:CohortInput,readOnly:boolean){
+   const rows=orderCohort(input.rows),checked=[];
+   if(input.reviewDue<=input.asOf)throw conflict();
+   for(const row of rows){
+     const current=await cohortSource(db,actor,row,input.asOf);
+     if(current.sourceDigest!==row.sourceDigest)throw conflict();
+     checked.push({row,current});
+   }
+   if(checked.some(({current})=>current.prior)||readOnly){
+     const exact=checked.every(({current})=>current.prior&&current.prior.recorded_by===actor.userId&&
+       current.prior.review_due===input.reviewDue&&current.prior.reason===input.reason&&current.prior.recorded_day===input.asOf);
+     if(!exact||new Set(checked.map(({current})=>current.prior?.transaction_stamp)).size!==1)throw conflict();
+     return {created:false,receipts:checked.map(({row,current})=>({...row,...view(current.prior!)}))};
+   }
+   if(checked.some(({current})=>!current.eligible))throw conflict();
+   const receipts=[];
+   for(const {row} of checked){
+     const prior=(await db.query<Receipt>(`INSERT INTO hoa_preventive_exceptions(tenant_id,plan_id,original_due,review_due,reason,recorded_by)
+       VALUES($1,$2,$3::date,$4::date,$5,$6) RETURNING ${select}`,[actor.tenantId,row.planId,row.dueOn,input.reviewDue,input.reason,actor.userId])).rows[0];
+     if(!prior)throw conflict();
+     receipts.push({...row,...view(prior)});
+   }
+   return {created:true,receipts};
+ }
  return {
   access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
+  reviewCohort(actor:PropertyActor,asOf:string,rows:CohortRow[]){
+   return managed(actor,async db=>{
+    const reviewed=[];
+    for(const row of orderCohort(rows)){
+      const source=await cohortSource(db,actor,row,asOf);
+      if(!source.eligible)throw conflict();
+      reviewed.push({...row,sourceDigest:source.sourceDigest,unitLabel:source.plan.unit_label,assetLabel:source.plan.asset_label,
+        intervalDays:source.plan.interval_days,checkScope:source.plan.check_scope});
+    }
+    return {asOf,rows:reviewed};
+   });
+  },
+  scheduleCohort(actor:PropertyActor,input:CohortInput){return managed(actor,db=>cohortReceipts(db,actor,input,false));},
+  recoverCohort(actor:PropertyActor,input:CohortInput){return managed(actor,db=>cohortReceipts(db,actor,input,true));},
   queue(actor:PropertyActor){
    return managed(actor,async db=>{
     const clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
