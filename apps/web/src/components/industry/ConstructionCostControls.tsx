@@ -1,6 +1,7 @@
 'use client';
 
 import {ConstructionApprovedCrewImpact} from './ConstructionApprovedCrewImpact';
+import {ConstructionApprovedTurnover} from './ConstructionApprovedTurnover';
 
 import {ConstructionCostToComplete} from './ConstructionCostToComplete';
 import {ConstructionTradeBidReviews} from './ConstructionTradeBidReviews';
@@ -30,8 +31,8 @@ const cents=(f:FormData)=>{
   return value;
 };
 
-export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite}:{
-  tenantId:string;projectId:string;estimateId:string;canWrite:boolean;
+export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite,onTargetRefresh}:{
+  tenantId:string;projectId:string;estimateId:string;canWrite:boolean;onTargetRefresh?:()=>void;
 }){
   const [ledgerRevision,setLedgerRevision]=useState(0);
   const [ledger,setLedger]=useState<Ledger>();
@@ -129,6 +130,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
         {' · '}{String(row.data.scheduleDeltaDays)} planned days · {String(row.data.approvalReference)} · {String(row.data.occurredOn)}
         {typeof row.data.beforeAuthorizedCents==='number'&&typeof row.data.afterAuthorizedCents==='number'&&
           <p>Recorded authorized total: {money(row.data.beforeAuthorizedCents)} → {money(row.data.afterAuthorizedCents)} · Reviewed fingerprint <code>{String(row.data.comparisonSha256)}</code></p>}
+        {typeof row.version==='number'&&<ConstructionApprovedTurnover key={'turnover:'+row.id+':'+row.version} tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version} canWrite={canWrite} onRefresh={onTargetRefresh}/>}
         {typeof row.version==='number'&&<ConstructionApprovedCrewImpact key={JSON.stringify([tenantId,projectId,estimateId,row.id,row.version])}
           tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version}/>}
       </li>)}</ul>
