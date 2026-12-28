@@ -312,3 +312,71 @@ export async function applyPunchBatch(s:Scope,input:PunchBatch,requestId:string,
     return {receipt:batchReceipt(record),replayed:false};
   });
 }
+
+// Walkthrough intake makes an entire room/trade pass one atomic native assignment.
+const intakeType='construction_punch_walkthrough_v1';
+type WalkItem=Omit<Create,'requestId'|'location'>;
+type WalkInput={location:string;items:WalkItem[]};
+const walkScope=(s:Scope)=>and(privateRows(s),eq(items.itemType,intakeType),sql`${items.data}->>'projectId'=${s.projectId}`);
+async function walkAccess(s:Scope,input:WalkInput){
+  if(!s.manager)throw new PunchError(403,'A manager assigns walkthrough work.');
+  for(const id of new Set(input.items.map(i=>i.assigneeId))){
+    const access=await resolveTenantModuleAccess(id,s.tenantId,slug,{requireTenantGrants:true});
+    if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel))throw blocked('Choose active tenant workers with Permit & Warranty write access.');
+  }
+}
+async function walkFacts(tx:Tx,s:Scope,input:WalkInput){
+  await project(tx,s);
+  if(input.items.length<2||input.items.length>20||new Set(input.items.map(i=>i.beforeEvidenceId)).size!==input.items.length)
+    throw blocked('Record two to twenty distinct issues, each with its own before-work evidence.');
+  const existing=await tx.select().from(items).where(privatePunch(s)).limit(201);
+  if(existing.length+input.items.length>200)throw blocked('This job exceeds the punch review limit.');
+  const rows=[];
+  for(const i of input.items){
+    const [worker]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,i.assigneeId),eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+    if(!worker||worker.role==='viewer')throw blocked('Choose an active tenant worker with Permit & Warranty write access.');
+    if(existing.some(r=>r.data.beforeEvidenceId===i.beforeEvidenceId))throw blocked('A before-work reference is already assigned in this job. Review the existing punch item.');
+    rows.push({...i,proof:await resolveProof(tx,s,i.beforeEvidenceId)});
+  }
+  const facts={projectId:s.projectId,location:input.location,rows};
+  return {...facts,sha256:hash(facts)};
+}
+export async function reviewPunchWalkthrough(s:Scope,input:WalkInput){
+  await walkAccess(s,input);return db.transaction(async tx=>{await lock(tx,s);return {review:await walkFacts(tx,s,input)};});
+}
+function walkReceipt(row:Row){
+  const assigned=JSON.parse(String(row.data.assigned));
+  if(!Array.isArray(assigned)||hash(assigned)!==row.data.receiptSha256)throw blocked('The stored walkthrough receipt could not be verified.');
+  return {id:row.id,requestId:String(row.data.requestId),location:String(row.data.location),assigned};
+}
+export async function readPunchWalkthrough(s:Scope,requestId:string){
+  if(!s.manager)throw new PunchError(403,'A manager reads walkthrough receipts.');
+  return db.transaction(async tx=>{await project(tx,s);const [row]=await tx.select().from(items).where(and(walkScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);if(!row)throw missing();return {receipt:walkReceipt(row)};});
+}
+export async function applyPunchWalkthrough(s:Scope,input:WalkInput,requestId:string,expectedSha256:string){
+  if(!s.manager)throw new PunchError(403,'A manager assigns walkthrough work.');
+  const commandHash=hash({input,expectedSha256});
+  const replay=(r:Row)=>{if(r.createdByUserId!==s.actorId||r.data.commandHash!==commandHash)throw blocked('That walkthrough request was already used.');return {receipt:walkReceipt(r),replayed:true};};
+  const [prior]=await db.select().from(items).where(and(walkScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+  if(prior)return replay(prior);
+  await walkAccess(s,input);
+  return db.transaction(async tx=>{
+    await lock(tx,s);await project(tx,s);
+    const [again]=await tx.select().from(items).where(and(walkScope(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+    if(again)return replay(again);
+    const review=await walkFacts(tx,s,input);
+    if(review.sha256!==expectedSha256)throw blocked('The walkthrough evidence changed. Review the entire room again.');
+    const assigned=[];
+    for(const source of review.rows){
+      const {proof,title,...fields}=source;
+      const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,title,status:'open',createdByUserId:s.actorId,
+        data:{...fields,location:input.location,projectId:s.projectId,walkthroughRequestId:requestId,beforeReference:proof.reference,beforeObserved:proof.observed,assignedBy:s.actorId}}).returning();
+      await audit(tx,s,saved,'assigned');
+      assigned.push({id:saved.id,title,version:saved.version,location:input.location,trade:fields.trade,assigneeId:fields.assigneeId,beforeEvidenceId:fields.beforeEvidenceId});
+    }
+    const [record]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:intakeType,title:'Native room walkthrough assignment',status:'recorded',createdByUserId:s.actorId,
+      data:{projectId:s.projectId,location:input.location,requestId,commandHash,assigned:JSON.stringify(assigned),receiptSha256:hash(assigned)}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:intakeType,entityId:record.id,action:'permit_punch_walkthrough_assigned',metadata:{projectId:s.projectId,count:assigned.length}});
+    return {receipt:walkReceipt(record),replayed:false};
+  });
+}
