@@ -17,7 +17,7 @@ const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const epoch=z.string().regex(/^\d+(?:\.\d{1,6})?$/);
 const submitted=z.object({unitId:id,unitVersion:version,title,summary}).strict();
 const command=submitted.extend({confirmed:z.literal(true)}).strict();
-const stored=submitted.extend({membershipId:id,grantEpoch:epoch,principalEpoch:epoch,moduleGrantKey:digest,digest,convertedBy:id.nullable(),convertedAt:z.string().datetime().nullable()}).strict();
+const stored=submitted.extend({membershipId:id,grantEpoch:epoch,principalEpoch:epoch,moduleGrantKey:digest,digest,convertedBy:id.nullable(),convertedAt:z.string().datetime().nullable(),withdrawnAt:z.string().datetime().optional(),withdrawalDigest:digest.optional()}).strict();
 const path=z.object({requestId:id}).strict();
 const review=z.object({expectedVersion:z.literal(1),digest,confirmed:z.literal(true)}).strict();
 const empty=z.object({}).strict();
@@ -98,11 +98,14 @@ export async function resident(db:PoolClient,tenant:string,actor:string,unitId?:
  return rows.rows.map(row=>({...row,membershipId:membership.membershipId,principalEpoch:p.rows[0].epoch,moduleGrantKey}));
 }
 const same=(a:Source,b:Binding)=>a.unitId===b.unitId&&a.unitVersion===b.unitVersion&&a.membershipId===b.membershipId&&a.grantEpoch===b.grantEpoch&&a.principalEpoch===b.principalEpoch&&a.moduleGrantKey===b.moduleGrantKey;
+const withdrawalHash=(tenant:string,rowId:string,actor:string,sourceDigest:string,at:string)=>createHash('sha256').update(JSON.stringify(['hoa-arc-intake-withdrawal-v1',tenant,rowId,actor,sourceDigest,at])).digest('hex');
 function source(row:Row,tenant:string){
  const s=stored.safeParse(row.data);
  if(!s.success||s.data.digest!==hash(tenant,row.id,row.created_by_user_id,s.data)||
-  !(row.status==='received'&&row.version===1&&s.data.convertedBy===null&&s.data.convertedAt===null||
-    row.status==='forwarded'&&row.version===2&&!!s.data.convertedBy&&!!s.data.convertedAt))throw conflict();
+  !(row.status==='received'&&row.version===1&&s.data.convertedBy===null&&s.data.convertedAt===null&&!s.data.withdrawnAt&&!s.data.withdrawalDigest||
+    row.status==='forwarded'&&row.version===2&&!!s.data.convertedBy&&!!s.data.convertedAt&&!s.data.withdrawnAt&&!s.data.withdrawalDigest||
+    row.status==='withdrawn'&&row.version===2&&s.data.convertedBy===null&&s.data.convertedAt===null&&!!s.data.withdrawnAt&&
+      s.data.withdrawalDigest===withdrawalHash(tenant,row.id,row.created_by_user_id,s.data.digest,s.data.withdrawnAt)))throw conflict();
  return s.data;
 }
 const projection=(r:Row,s:Source,b:Binding,forManager:boolean)=>({id:r.id,version:r.version,status:r.status,unitId:b.unitId,unitVersion:b.unitVersion,
@@ -181,9 +184,32 @@ export function registerPropertyResidentArcIntake(app:FastifyInstance){
      VALUES($1,$2,$3,$4,$5,'Private architectural intake','received',$6::jsonb) ON CONFLICT(id) DO NOTHING
      RETURNING id,created_by_user_id,status,version,data,created_at`,[requestId,s.tenant,s.actor,slug,kind,JSON.stringify({...d,digest:hashed,convertedBy:null,convertedAt:null})]);
     const row=saved.rows[0]??await find(db,s.tenant,requestId,true),a=await exact(db,s,row,false);
-    if(a.data.digest!==hashed)throw conflict();
+    if(a.data.digest!==hashed||row.status==='withdrawn')throw conflict();
     return {status:saved.rowCount===1?201:200,body:projection(row,a.data,a.binding,false)};
    });return reply.code(result.status).send(result.body);
+  }catch(e){return fail(r,reply,e);}
+ });
+ app.put(base+'/:requestId/withdraw',write,async(r,reply)=>{
+  try{empty.parse(r.query);const s=scope(r),{requestId}=path.parse(r.params);
+   const input=z.object({expectedVersion:z.literal(1),confirmed:z.literal(true)}).strict().parse(r.body);
+   if(!s.portal||s.level!=='user'&&s.level!=='manager')throw notFound();
+   return await transaction(async db=>{
+    // Use the same grant-before-receipt lock order as native forwarding.
+    const before=await find(db,s.tenant,requestId),a=await exact(db,s,before,false);
+    const row=await find(db,s.tenant,requestId,true),d=source(row,s.tenant);
+    if(row.created_by_user_id!==s.actor||d.digest!==a.data.digest)throw conflict();
+    if(row.status==='withdrawn')return projection(row,d,a.binding,false);
+    if(row.status!=='received'||row.version!==input.expectedVersion)throw conflict();
+    const native=await db.query('SELECT 1 FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=$2',[s.tenant,requestId]);
+    if(native.rows.length)throw conflict();
+    const withdrawnAt=new Date().toISOString();
+    const removed={...d,withdrawnAt,withdrawalDigest:withdrawalHash(s.tenant,row.id,s.actor,d.digest,withdrawnAt)};
+    const saved=await db.query<Row>(`UPDATE module_workflow_items SET status='withdrawn',version=2,updated_at=now(),data=$3::jsonb
+      WHERE tenant_id=$1 AND id=$2 AND version=1 AND status='received' RETURNING id,created_by_user_id,status,version,data,created_at`,
+      [s.tenant,requestId,JSON.stringify(removed)]);
+    if(saved.rowCount!==1)throw conflict();
+    return projection(saved.rows[0],removed,a.binding,false);
+   });
   }catch(e){return fail(r,reply,e);}
  });
  app.put(base+'/:requestId/forward',write,async(r,reply)=>{
@@ -199,7 +225,7 @@ export function registerPropertyResidentArcIntake(app:FastifyInstance){
      if(d.convertedBy!==s.actor)throw conflict();
      return projection(row,d,a.binding,true);
     }
-    if(row.version!==input.expectedVersion)throw conflict();
+    if(row.status!=='received'||row.version!==input.expectedVersion)throw conflict();
     const native=await db.query(`INSERT INTO hoa_arc_cases(tenant_id,case_id,unit_id,title,author_id)
      VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,case_id) DO NOTHING RETURNING case_id`,[s.tenant,requestId,d.unitId,d.title,s.actor]);
     if(native.rowCount!==1)throw conflict();

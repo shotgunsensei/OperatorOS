@@ -234,8 +234,41 @@ test('Signed resident request: current-unit intake, exact manager forwarding and
    expect(JSON.stringify((await api(page,tenant,ops)).body)).not.toMatch(/private_hoa_arc_resident_disposition|private_hoa_arc_resident_correction|Another distinct proposal/);
    expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }
+  // The resident can withdraw a separate exact intake before it reaches native review.
+  const withdrawId=randomUUID(),withdrawTitle='Synthetic withdrawn patio proposal';
+  const withdrawBody={unitId:first.id,unitVersion:first.version,title:withdrawTitle,summary:'A fictional project no longer intended to proceed.',confirmed:true};
+  expect((await api(rpage,tenant,base+'/'+withdrawId,'PUT',withdrawBody)).status).toBe(201);
+  const managerBasis=await api(page,tenant,base+'/'+withdrawId);expect(managerBasis.body.canForward).toBe(true);
+  const withdrawPath=base+'/'+withdrawId+'/withdraw',withdrawCommand={expectedVersion:1,confirmed:true};
+  expect((await api(npage,tenant,withdrawPath,'PUT',withdrawCommand)).status).toBe(404);
+  expect((await api(page,tenant,withdrawPath,'PUT',withdrawCommand)).status).toBe(404);
+  expect((await api(rpage,tenant,base+'/'+submittedId+'/withdraw','PUT',withdrawCommand)).status).toBe(409);
+  await rpage.reload();
+  const withdrawArticle=desk.getByRole('article').filter({hasText:withdrawTitle});
+  await expect(withdrawArticle).toBeVisible();
+  await withdrawArticle.getByRole('button',{name:'Withdraw this request'}).click();
+  let withdrawalWrites=0;
+  residentTraffic.arm('PUT',app+withdrawPath,async (rt,headers)=>{
+   withdrawalWrites++;const response=await rt.fetch({url:webUrl+withdrawPath,maxRedirects:0,headers:{...headers,
+    host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':addresses[1]}});
+   expect(response.status()).toBe(200);await rt.abort('failed');
+  });
+  await withdrawArticle.getByRole('button',{name:'Confirm withdrawal'}).click();
+  await expect(desk.getByText(/Exact architectural request withdrawn before forwarding/)).toBeVisible();expect(withdrawalWrites).toBe(1);
+  await expect(withdrawArticle.getByText(/Withdrawn before forwarding/)).toBeVisible();
+  await expect(withdrawArticle.getByRole('button',{name:'Withdraw this request'})).toHaveCount(0);
+  const withdrawn=await api(rpage,tenant,base+'/'+withdrawId);
+  expect(withdrawn).toMatchObject({status:200,body:{id:withdrawId,status:'withdrawn',version:2,title:withdrawTitle,summary:withdrawBody.summary}});
+  expect(JSON.stringify(withdrawn.body)).not.toMatch(/withdrawalDigest|withdrawnAt|convertedBy/);
+  expect((await api(rpage,tenant,withdrawPath,'PUT',withdrawCommand)).body).toEqual(withdrawn.body);
+  expect((await api(rpage,tenant,base+'/'+withdrawId,'PUT',withdrawBody)).status).toBe(409);
+  expect((await api(page,tenant,base+'/'+withdrawId+'/forward','PUT',{expectedVersion:1,digest:managerBasis.body.digest,confirmed:true})).status).toBe(409);
+  expect((await api(page,tenant,base+'/'+withdrawId)).body).toMatchObject({status:'withdrawn',canForward:false});
+  expect((await pg.query('SELECT case_id FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=$2',[tenant,withdrawId])).rowCount).toBe(0);
+  expect(await rpage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect((await grant(first.id,resident.id,false)).status).toBe(200);
   expect((await api(rpage,tenant,base+'/'+submittedId)).status).toBe(404);
+  expect((await api(rpage,tenant,base+'/'+withdrawId)).status).toBe(404);
   await desk.getByRole('button',{name:'Refresh architectural intake'}).click();
   await expect(desk.getByText(title,{exact:true})).toHaveCount(0);
   expect((await grant(first.id,resident.id,true)).status).toBe(200);

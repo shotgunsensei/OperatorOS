@@ -15,12 +15,12 @@ const field={display:'grid',gap:4,minWidth:0} as const;
 const input={minHeight:44,width:'100%',maxWidth:'100%',boxSizing:'border-box'} as const;
 const primary={...buttonStyles.primary,minHeight:44},secondary={...buttonStyles.secondary,minHeight:44};
 type Unit={id:string;version:number;label:string};
-type Receipt={id:string;version:1|2;status:'received'|'forwarded';unitId:string;unitVersion:number;unitLabel:string;title:string;summary:string;submittedAt:string;digest?:string;canForward?:boolean};
+type Receipt={id:string;version:1|2;status:'received'|'forwarded'|'withdrawn';unitId:string;unitVersion:number;unitLabel:string;title:string;summary:string;submittedAt:string;digest?:string;canForward?:boolean};
 type Listing={tenantId:string;dispositionEnabled?:true;units?:Unit[];requests:Receipt[];truncated:boolean};
 type Pending={id:string;unitId:string;unitVersion:number;title:string;summary:string;confirmed:true};
 function receipt(v:unknown,manager:boolean):v is Receipt {
  const x=v as Receipt|null;return !!x&&Object.keys(x).length===(manager?11:9)&&uuid(x.id)&&uuid(x.unitId)&&positive(x.unitVersion)&&
-  (x.version===1&&x.status==='received'||x.version===2&&x.status==='forwarded')&&text(x.unitLabel,250)&&text(x.title,120)&&text(x.summary,1500)&&
+  (x.version===1&&x.status==='received'||x.version===2&&(x.status==='forwarded'||x.status==='withdrawn'))&&text(x.unitLabel,250)&&text(x.title,120)&&text(x.summary,1500)&&
   typeof x.submittedAt==='string'&&Number.isFinite(Date.parse(x.submittedAt))&&
   (manager?digest(x.digest)&&x.canForward===(x.status==='received'):x.digest===undefined&&x.canForward===undefined);
 }
@@ -50,8 +50,9 @@ function Intake({tenantId,mode,onForwarded}:{tenantId:string;mode:'resident'|'ma
  const manager=mode==='manager';const {user,captureIdentity}=useAuth();
  const [data,setData]=useState<Listing|null>(null),[selected,setSelected]=useState<Receipt|null>(null),[message,setMessage]=useState('');
  const [busy,setBusy]=useState(false),[unconfirmed,setUnconfirmed]=useState(false),[checked,setChecked]=useState(false);
- const running=useRef<AbortController|null>(null),pending=useRef<Pending|null>(null),forwarding=useRef<Receipt|null>(null),form=useRef<HTMLFormElement|null>(null);
- const clear=useCallback(()=>{running.current?.abort();running.current=null;setData(null);setSelected(null);setChecked(false);setBusy(false);setMessage('');},[]);
+ const [withdrawSelection,setWithdrawSelection]=useState<string|null>(null);
+ const running=useRef<AbortController|null>(null),pending=useRef<Pending|null>(null),forwarding=useRef<Receipt|null>(null),withdrawing=useRef<Receipt|null>(null),form=useRef<HTMLFormElement|null>(null);
+ const clear=useCallback(()=>{running.current?.abort();running.current=null;setData(null);setSelected(null);setChecked(false);setWithdrawSelection(null);setBusy(false);setMessage('');},[]);
  const run=useCallback(async(fn:(c:AbortController,current:()=>boolean)=>Promise<void>)=>{
   if(running.current||!user||getActiveTenantId()!==tenantId||document.visibilityState!=='visible'||!navigator.onLine)return;
   const c=new AbortController(),identity=captureIdentity(user);running.current=c;setBusy(true);setMessage('');
@@ -67,12 +68,12 @@ function Intake({tenantId,mode,onForwarded}:{tenantId:string;mode:'resident'|'ma
  },[tenantId,manager]);
  const refresh=useCallback(()=>void run(load),[run,load]);
  useEffect(()=>{
-  pending.current=null;forwarding.current=null;setUnconfirmed(false);clear();refresh();
+  pending.current=null;forwarding.current=null;withdrawing.current=null;setUnconfirmed(false);clear();refresh();
   const conceal=()=>{if(document.visibilityState!=='visible'||!navigator.onLine)clear();else refresh();};
-  const reset=()=>{pending.current=null;forwarding.current=null;setUnconfirmed(false);clear();};
+  const reset=()=>{pending.current=null;forwarding.current=null;withdrawing.current=null;setUnconfirmed(false);clear();};
   window.addEventListener('offline',conceal);window.addEventListener('online',conceal);window.addEventListener('storage',reset);
   document.addEventListener('visibilitychange',conceal);
-  const timer=window.setInterval(()=>{if(document.visibilityState==='visible'&&!running.current&&!pending.current&&!forwarding.current)refresh();},20_000);
+  const timer=window.setInterval(()=>{if(document.visibilityState==='visible'&&!running.current&&!pending.current&&!forwarding.current&&!withdrawing.current)refresh();},20_000);
   return ()=>{window.clearInterval(timer);window.removeEventListener('offline',conceal);window.removeEventListener('online',conceal);window.removeEventListener('storage',reset);document.removeEventListener('visibilitychange',conceal);running.current?.abort();running.current=null;};
  },[clear,refresh]);
  async function checkResident(draft:Pending,c:AbortController,current:()=>boolean){
@@ -83,7 +84,7 @@ function Intake({tenantId,mode,onForwarded}:{tenantId:string;mode:'resident'|'ma
   await load(c,current);if(current())setMessage('Exact architectural request received. Reference '+draft.id+'.');
  }
  function submit(e:FormEvent<HTMLFormElement>){
-  e.preventDefault();if(pending.current||busy||!checked||!data?.units)return;
+  e.preventDefault();if(pending.current||withdrawing.current||busy||!checked||!data?.units)return;
   const f=new FormData(e.currentTarget);const unit=data.units.find(u=>u.id===f.get('unit'));
   if(!unit)return;const d:Pending={id:crypto.randomUUID(),unitId:unit.id,unitVersion:unit.version,title:String(f.get('title')??'').trim(),summary:String(f.get('summary')??'').trim(),confirmed:true};
   if(d.title.length<4||d.summary.length<10)return;
@@ -116,8 +117,25 @@ function Intake({tenantId,mode,onForwarded}:{tenantId:string;mode:'resident'|'ma
    try{await checkForward(r,c,current);}catch{if(current()){setUnconfirmed(true);setMessage('Forwarding was not confirmed. Check the exact request before another action.');}}
   });
  }
+ async function checkWithdrawal(r:Receipt,c:AbortController,current:()=>boolean){
+  const found=await api(tenantId,'/'+r.id,c.signal);
+  if(!current())return;
+  if(!receipt(found,false)||!same(found,r)||found.version!==2||found.status!=='withdrawn')throw Error('Withdrawal not confirmed');
+  withdrawing.current=null;setWithdrawSelection(null);setUnconfirmed(false);
+  await load(c,current);if(current())setMessage('Exact architectural request withdrawn before forwarding. Original receipt retained.');
+ }
+ function withdraw(r:Receipt){
+  if(manager||r.status!=='received'||r.version!==1||withdrawSelection!==r.id||busy||unconfirmed||withdrawing.current)return;
+  withdrawing.current=r;
+  void run(async(c,current)=>{
+   try{await api(tenantId,'/'+r.id+'/withdraw',c.signal,{expectedVersion:1,confirmed:true});}
+   catch(e){if(e instanceof RequestError&&[400,401,403,404,409].includes(e.status)){withdrawing.current=null;setWithdrawSelection(null);throw e;}}
+   try{await checkWithdrawal(r,c,current);}catch{if(current()){setUnconfirmed(true);setMessage('Withdrawal not confirmed. Check the exact original request without resubmitting.');}}
+  });
+ }
  function recheck(){
   if(pending.current){const d=pending.current;void run(async(c,current)=>{try{await checkResident(d,c,current);}catch{if(current())setMessage('Still unconfirmed. Do not submit another request until the manager verifies this reference: '+d.id);}});}
+  else if(withdrawing.current){const r=withdrawing.current;void run(async(c,current)=>{try{await checkWithdrawal(r,c,current);}catch{if(current())setMessage('Still unconfirmed. Ask the manager to verify this original reference: '+r.id);}});}
   else if(forwarding.current){const r=forwarding.current;void run(async(c,current)=>{try{await checkForward(r,c,current);}catch{if(current())setMessage('Still unconfirmed. Recheck the same request before any further action.');}});}
  }
  return <section aria-label={manager?'Resident architectural intake queue':'Private architectural request intake'} style={card}>
@@ -139,7 +157,12 @@ function Intake({tenantId,mode,onForwarded}:{tenantId:string;mode:'resident'|'ma
    </form>:<p>No current verified unit is available for an architectural request.</p>}
    <section aria-label="My architectural request receipts" style={card}><h3 style={{margin:0}}>Your architectural requests</h3>
     {!data.requests.length&&<p>No current request receipts.</p>}
-    {data.requests.map(r=><article key={r.id} style={card}><strong>{r.title}</strong><span>{r.unitLabel} · {statusLabel(r)}</span><p>{r.summary}</p><small>Reference {r.id}</small>{r.status==='forwarded'&&data.dispositionEnabled&&<PropertyArcDisposition tenantId={tenantId} requestId={r.id} manager={false}/>}</article>)}
+    {data.requests.map(r=><article key={r.id} style={card}><strong>{r.title}</strong><span>{r.unitLabel} · {statusLabel(r)}</span><p>{r.summary}</p><small>Reference {r.id}</small>{r.status==='received'&&<div style={field}>
+      {withdrawSelection===r.id?<><p>Withdraw this exact request before it enters internal review? The original receipt stays in your history.</p>
+        <button type="button" style={primary} disabled={busy||unconfirmed} onClick={()=>withdraw(r)}>Confirm withdrawal</button>
+        <button type="button" style={secondary} disabled={busy||unconfirmed} onClick={()=>setWithdrawSelection(null)}>Keep request</button></>:
+        <button type="button" style={secondary} disabled={busy||unconfirmed} onClick={()=>setWithdrawSelection(r.id)}>Withdraw this request</button>}
+    </div>}{r.status==='forwarded'&&data.dispositionEnabled&&<PropertyArcDisposition tenantId={tenantId} requestId={r.id} manager={false}/>}</article>)}
    </section>
   </>}
   {manager&&data&&<>
@@ -150,6 +173,7 @@ function Intake({tenantId,mode,onForwarded}:{tenantId:string;mode:'resident'|'ma
     <div>{selected.unitLabel} · {statusLabel(selected)}</div><p>{selected.summary}</p><small>Reference {selected.id}</small>
     {selected.canForward&&<><label><input type="checkbox" checked={checked} disabled={busy||unconfirmed} onChange={e=>setChecked(e.target.checked)}/> I reviewed this exact resident submission and want an unassigned internal draft.</label>
      <button style={primary} disabled={busy||unconfirmed||!checked} type="button" onClick={forward}>Forward as internal draft</button></>}
+    {selected.status==='withdrawn'&&<p>The resident withdrew this request before forwarding. It cannot become a native review draft. Original receipt retained.</p>}
     {selected.status==='forwarded'&&<><p>Open this request in the architectural review queue. It is not approved.</p>{data.dispositionEnabled&&<PropertyArcDisposition key={selected.id} tenantId={tenantId} requestId={selected.id} manager onNativeChanged={onForwarded}/>}</>}
    </section>}
   </>}
