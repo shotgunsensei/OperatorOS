@@ -1,5 +1,5 @@
 import type { FastifyInstance,FastifyReply } from 'fastify';
-import { and,desc,eq,isNull,sql } from 'drizzle-orm';
+import { and,asc,desc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed,moduleWorkflowItems as items } from '../schema.js';
@@ -112,6 +112,92 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,h
           itemType:'industry_v1:church_newcomer_reassignment',title:'Private internal owner transfer',status:'recorded',
           data:{intakeId:id,...input,resultVersion:next.version}}).returning();
         return {created:true,receipt:receipt(saved)};
+      });
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
+    }catch(e){return fail(reply,e);}
+  });
+
+  // The coordinator workload is contact-free. Existing private alias-bearing
+  // records may be counted/reviewed, but cannot use the new handoff.
+  const coordinatorOpts={...opts,preHandler:[requireTenantMember,access,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
+  function coordinator(request:unknown){
+    const r=request as {tenantContext?:{viaPlatformRole?:boolean;membershipRole?:string;status?:string};authTokenFingerprint?:string};
+    if(!r.tenantContext||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!r.authTokenFingerprint||
+      !['owner','admin','member'].includes(r.tenantContext.membershipRole??'')||!hasManagerAccess(request))
+      throw new Refusal(403,'A Church Ops coordinator must review this workload.');
+    return auth(request);
+  }
+  const handoffKind='industry_v1:church_newcomer_acknowledged_handoff';
+  const handoffNamespace=(actor:Actor)=>[eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,handoffKind),
+    eq(items.status,'recorded'),isNull(items.deletedAt)];
+  const handoffReceipt=(row:typeof items.$inferSelect)=>({id:row.id,intakeId:row.data.intakeId,requestId:row.data.requestId,
+    fromVersion:row.data.expectedVersion,resultVersion:row.data.resultVersion,previousOwner:row.data.expectedOwnerUserId,
+    nextOwner:row.data.nextOwnerUserId,previousAcknowledgedAt:row.data.previousAcknowledgedAt,due:row.data.due,
+    contact:row.data.contact,reason:row.data.reason,recordedAt:row.createdAt.toISOString()});
+  app.get(base+'/coordinator/workload',coordinatorOpts,async(request,reply)=>{
+    try{
+      const actor=coordinator(request);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const rows=await tx.select().from(items).where(and(...newcomerScope(actor.tenantId),inArray(items.status,['assigned','acknowledged'])))
+          .orderBy(asc(sql`${items.data}->>'due'`),asc(items.id)).limit(201);
+        const owners=new Map<string,Awaited<ReturnType<typeof activeChurchNewcomerOwner>>>();
+        const tasks=[];
+        for(const row of rows.slice(0,200)){
+          const ownerId=String(row.data.ownerUserId);
+          if(!owners.has(ownerId))owners.set(ownerId,await activeChurchNewcomerOwner(tx,actor.tenantId,{id:ownerId}));
+          const owner=owners.get(ownerId);
+          tasks.push({id:row.id,reference:row.data.reference,version:row.version,status:row.status,due:row.data.due,
+            contact:row.data.contact,ownerId,ownerAvailable:!!owner,ownerName:owner?(owner.name.includes('@')?'Verified organization member':owner.name):'Unavailable internal account',
+            handoffEligible:row.status==='acknowledged'&&!row.data.alias&&typeof row.data.acknowledgedAt==='string'&&!row.data.completedAt});
+        }
+        return {tasks,asOf:new Date().toISOString().slice(0,10),truncated:rows.length>200};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.get(base+'/coordinator/:id/acknowledged-handoff',coordinatorOpts,async(request,reply)=>{
+    try{
+      const actor=coordinator(request),{id}=keys.parse(request.params);
+      const {requestId}=z.object({requestId:z.string().uuid()}).strict().parse(request.query);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const rows=await tx.select().from(items).where(and(...handoffNamespace(actor),eq(items.createdByUserId,actor.userId),
+          sql`${items.data}->>'intakeId'=${id}`,sql`${items.data}->>'requestId'=${requestId}`)).limit(2);
+        if(rows.length!==1)throw missing();
+        return {receipt:handoffReceipt(rows[0])};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/coordinator/:id/acknowledged-handoff',coordinatorOpts,async(request,reply)=>{
+    try{
+      const actor=coordinator(request),{id}=keys.parse(request.params),input=reassign.parse(request.body);
+      const result=await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const previous=await tx.select().from(items).where(and(...handoffNamespace(actor),eq(items.createdByUserId,actor.userId),
+          sql`${items.data}->>'requestId'=${input.requestId}`)).limit(2);
+        if(previous.length){
+          if(previous.length!==1||previous[0].data.intakeId!==id||Object.entries(input).some(([key,value])=>previous[0].data[key]!==value))throw stale();
+          return {created:false,receipt:handoffReceipt(previous[0])};
+        }
+        const [row]=await tx.select().from(items).where(and(...newcomerScope(actor.tenantId),eq(items.id,id))).limit(1);
+        if(!row)throw missing();
+        if(row.version!==input.expectedVersion||row.data.ownerUserId!==input.expectedOwnerUserId)throw stale();
+        if(row.status!=='acknowledged'||row.data.alias||typeof row.data.acknowledgedAt!=='string'||
+          !Number.isFinite(Date.parse(row.data.acknowledgedAt))||row.data.completedAt)
+          throw new Refusal(409,'Only an acknowledged alias-free unfinished task can be transferred here.');
+        if(input.nextOwnerUserId===input.expectedOwnerUserId)throw new Refusal(409,'Choose a different verified internal account.');
+        if(!await activeChurchNewcomerOwner(tx,actor.tenantId,{id:input.nextOwnerUserId}))throw missing();
+        const data:typeof row.data={...row.data,ownerUserId:input.nextOwnerUserId};
+        delete data.acknowledgedAt;
+        const [next]=await tx.update(items).set({status:'assigned',version:row.version+1,updatedAt:new Date(),data})
+          .where(and(...newcomerScope(actor.tenantId),eq(items.id,id),eq(items.version,row.version),eq(items.status,'acknowledged'))).returning();
+        if(!next)throw stale();
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:slug,createdByUserId:actor.userId,
+          itemType:handoffKind,status:'recorded',title:'Acknowledged internal follow-up handoff',
+          data:{intakeId:id,...input,resultVersion:next.version,previousAcknowledgedAt:row.data.acknowledgedAt,due:row.data.due,contact:row.data.contact}}).returning();
+        await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_newcomer_acknowledged_handoff',
+          entityType:handoffKind,entityId:saved.id,metadata:{moduleSlug:slug,resultVersion:next.version}});
+        return {created:true,receipt:handoffReceipt(saved)};
       });
       return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}
