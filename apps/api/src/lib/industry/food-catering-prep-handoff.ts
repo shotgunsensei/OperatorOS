@@ -147,3 +147,87 @@ export async function recordCateringPrepHandoffBatch(s:Scope,batchId:string,raw:
     return exact(rows.rows,true);
   });
 }
+
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+const dispatchKind='private_food_catering_internal_dispatch_v1';
+const hash=z.string().regex(/^[a-f0-9]{64}$/),lineNumber=z.number().int().min(1).max(20),units=z.number().int().min(0).max(5000);
+const dispatchReason=z.string().trim().max(240).refine(v=>![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127||c==='@'));
+const dispatchLine=z.object({lineNo:lineNumber,basis:hash,dispatchedUnits:units,reason:dispatchReason}).strict();
+export const cateringDispatchInput=z.object({stationId:cateringId,reference:prepHandoffInput.shape.reference,lines:z.array(dispatchLine).min(1).max(20),
+  physicallyChecked:z.literal(true)}).strict().refine(v=>new Set(v.lines.map(l=>l.lineNo)).size===v.lines.length);
+type DispatchInput=z.infer<typeof cateringDispatchInput>;
+const dispatchEvidence=z.object({lineNo:lineNumber,item:z.string().min(1).max(120),lane:z.enum(['hot','cold','pack']),plannedUnits:units,receivedUnits:units,
+  originalShortfall:units,reviewRevision:z.number().int().min(1),handoffCommandId:cateringId,handoffActorId:cateringId,
+  handoffReference:prepHandoffInput.shape.reference,handoffRecordedAt:z.string().datetime(),basis:hash}).strict();
+const dispatchRecord=z.object({inquiryId:cateringId,quoteId:cateringId,stationId:cateringId,actorId:cateringId,reference:prepHandoffInput.shape.reference,
+  recordedAt:z.string().datetime(),lines:z.array(dispatchEvidence.extend({dispatchedUnits:units,reason:dispatchReason,undispatchedUnits:units})).min(1).max(20)}).strict();
+type DispatchRow={id:string;actorId:string;status:string;version:number;data:unknown};
+const dispatchFields=sql`id,created_by_user_id AS "actorId",status,version,data`;
+const dispatchScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${dispatchKind} AND deleted_at IS NULL`;
+const exactDispatchScope=(s:Scope)=>sql`${dispatchScope(s)} AND data->>'inquiryId'=${s.inquiry} AND data->>'quoteId'=${s.quote}`;
+function parseDispatch(row:DispatchRow){
+  const v=dispatchRecord.safeParse(row.data);
+  if(!v.success||row.actorId!==v.data.actorId||row.version!==1||row.status!=='recorded'||new Set(v.data.lines.map(l=>l.lineNo)).size!==v.data.lines.length||
+    v.data.lines.some(l=>l.handoffActorId===row.actorId||l.plannedUnits!==l.receivedUnits+l.originalShortfall||l.dispatchedUnits+l.undispatchedUnits!==l.receivedUnits||
+      l.dispatchedUnits>l.receivedUnits||(l.undispatchedUnits>0&&l.reason.length<5)||v.data.recordedAt<l.handoffRecordedAt))throw reject('HANDOFF_CONFLICT');
+  return {id:row.id,...v.data};
+}
+async function dispatchHistory(tx:Tx,s:Scope){
+  const rows=(await tx.execute<DispatchRow>(sql`SELECT ${dispatchFields} FROM module_workflow_items WHERE ${exactDispatchScope(s)} ORDER BY created_at DESC,id DESC LIMIT 21`)).rows.map(parseDispatch);
+  if(rows.length>20||new Set(rows.flatMap(r=>r.lines.map(l=>l.lineNo))).size!==rows.reduce((n,r)=>n+r.lines.length,0))throw reject('HANDOFF_CONFLICT');
+  return rows;
+}
+async function dispatchDesk(tx:Tx,s:Scope,brief:Awaited<ReturnType<typeof findBrief>>){
+  const rows=(await tx.execute<Saved&{currentRevision:number;currentState:string;currentShortfall:number|null}>(sql`
+    SELECT h.line_no AS "lineNo",h.station_id AS "stationId",h.station_label AS "stationLabel",h.readiness_revision AS "reviewRevision",
+      h.ready_units AS "readyUnits",h.shortfall,h.reference,h.actor_id AS "actorId",h.command_id AS "commandId",h.recorded_at AS "recordedAt",
+      r.revision AS "currentRevision",r.state AS "currentState",r.shortfall AS "currentShortfall"
+    FROM food_catering_prep_handoffs h JOIN LATERAL (SELECT revision,state,shortfall FROM food_catering_prep_reviews r
+      WHERE r.tenant_id=h.tenant_id AND r.inquiry_id=h.inquiry_id AND r.quote_id=h.quote_id AND r.line_no=h.line_no ORDER BY revision DESC LIMIT 1) r ON true
+    JOIN food_register_stations st ON st.tenant_id=h.tenant_id AND st.id=h.station_id
+    WHERE h.tenant_id=${s.tenant} AND h.inquiry_id=${s.inquiry}::uuid AND h.quote_id=${s.quote}::uuid ORDER BY h.line_no`)).rows;
+  const history=await dispatchHistory(tx,s),byLine=new Map(history.flatMap(r=>r.lines.map(l=>[l.lineNo,{receipt:r,line:l}] as const)));
+  const lines=rows.map(h=>{
+    const line=brief.lines.find(l=>l.lineNo===h.lineNo),prior=byLine.get(h.lineNo);
+    if(!line||!h.actorId||h.readyUnits+h.shortfall!==line.quantity)throw reject('HANDOFF_CHANGED');
+    const evidence={lineNo:line.lineNo,item:line.item,lane:line.lane,plannedUnits:line.quantity,receivedUnits:h.readyUnits,originalShortfall:h.shortfall,
+      reviewRevision:h.reviewRevision,handoffCommandId:h.commandId,handoffActorId:h.actorId,handoffReference:h.reference,handoffRecordedAt:new Date(h.recordedAt).toISOString()};
+    const basis=createHash('sha256').update(JSON.stringify([s.tenant,s.inquiry,s.quote,h.stationId,evidence])).digest('hex');
+    if(prior&&(prior.receipt.stationId!==h.stationId||prior.line.basis!==basis))throw reject('HANDOFF_CHANGED');
+    const current=h.currentRevision===h.reviewRevision&&(h.currentState==='ready'?0:h.currentState==='shortage'?h.currentShortfall:null)===h.shortfall;
+    return {stationId:h.stationId,stationLabel:h.stationLabel,...evidence,basis,canDispatch:!prior&&current&&h.actorId!==s.actor,
+      status:prior?'recorded' as const:!current?'readiness-changed' as const:h.actorId===s.actor?'different-manager-required' as const:'eligible' as const};
+  });
+  if(history.some(r=>r.lines.some(l=>!lines.some(x=>x.lineNo===l.lineNo&&x.basis===l.basis))))throw reject('HANDOFF_CHANGED');
+  return {inquiryId:s.inquiry,quoteId:s.quote,matchCode:brief.matchCode,lines,history};
+}
+/** Records physical internal dispatch disposition of already-received catering portions.
+ * No customer delivery, sale, invoice, stock decrement, or notification is inferred. */
+export async function readCateringDispatch(s:Scope){return db.transaction(async tx=>dispatchDesk(tx,s,await findBrief(tx,s,false)),{isolationLevel:'repeatable read'});}
+export async function recordCateringDispatch(s:Scope,commandId:string,input:DispatchInput){return db.transaction(async tx=>{
+  const brief=await findBrief(tx,s,true);
+  const prior=(await tx.execute<DispatchRow>(sql`SELECT ${dispatchFields} FROM module_workflow_items WHERE ${dispatchScope(s)} AND id=${commandId}`)).rows[0];
+  const proposed=[...input.lines].sort((a,b)=>a.lineNo-b.lineNo);
+  if(prior){
+    const r=parseDispatch(prior);
+    if(r.actorId!==s.actor||r.inquiryId!==s.inquiry||r.quoteId!==s.quote||r.stationId!==input.stationId||r.reference!==input.reference||
+      r.lines.length!==proposed.length||proposed.some(l=>!r.lines.some(x=>x.lineNo===l.lineNo&&x.basis===l.basis&&x.dispatchedUnits===l.dispatchedUnits&&x.reason===l.reason)))throw reject('HANDOFF_CONFLICT');
+    return {created:false,value:r};
+  }
+  const desk=await dispatchDesk(tx,s,brief);
+  const lines=proposed.map(l=>{
+    const current=desk.lines.find(x=>x.lineNo===l.lineNo&&x.stationId===input.stationId);
+    if(!current||current.basis!==l.basis||current.status==='readiness-changed'||current.status==='recorded')throw reject('HANDOFF_CHANGED');
+    if(!current.canDispatch)throw reject('HANDOFF_INDEPENDENT');
+    if(l.dispatchedUnits>current.receivedUnits||l.dispatchedUnits<current.receivedUnits&&l.reason.length<5)throw reject('HANDOFF_CHANGED');
+    const {stationId:_,stationLabel:__,canDispatch:___,status:____,...exact}=current;const evidence=dispatchEvidence.parse(exact);
+    return {...evidence,dispatchedUnits:l.dispatchedUnits,reason:l.reason,undispatchedUnits:current.receivedUnits-l.dispatchedUnits};
+  });
+  const data={inquiryId:s.inquiry,quoteId:s.quote,stationId:input.stationId,actorId:s.actor,reference:input.reference,
+    recordedAt:new Date().toISOString(),lines};
+  const row=(await tx.execute<DispatchRow>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${dispatchKind},'Private catering internal dispatch disposition','recorded',${JSON.stringify(data)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING ${dispatchFields}`)).rows[0];
+  if(!row)throw reject('HANDOFF_CONFLICT');return {created:true,value:parseDispatch(row)};
+});}

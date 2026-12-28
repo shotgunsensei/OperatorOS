@@ -62,6 +62,42 @@ test('independent manager receives multiple catering lines atomically on phone a
     const receipt=batch.getByRole('article',{name:'Verified receiving batch receipt'});await expect(receipt).toContainText('Line #1: 7 received, 5 missing at Receiving truck');
     await expect(receipt).toContainText('Line #2: 4 received, 0 missing at Receiving truck');expect(write?.status).toBe(200);
     await expect(page.getByRole('button',{name:'Load prep readiness'})).toBeEnabled();
+    const dispatchPath=path.replace(/prep-handoffs$/,'internal-dispatch');
+    const dispatchSource=await request.get(f.url+dispatchPath.replace(/^\/api\//,'/v1/'),{headers:{cookie:f.cookieName+'='+f.session,'x-tenant-id':f.tenant}});
+    expect(dispatchSource.status()).toBe(200);const dispatchDesk=await dispatchSource.json();
+    const proposed={stationId:f.station,reference:'CREW-001',physicallyChecked:true,lines:[
+      {lineNo:1,basis:dispatchDesk.lines[0].basis,dispatchedUnits:6,reason:'One received portion retained for staff review'},
+      {lineNo:2,basis:dispatchDesk.lines[1].basis,dispatchedUnits:4,reason:''}]};
+    expect((await call(dispatchPath+'/'+randomUUID(),proposed,f.managerSession)).status()).toBe(403);
+    expect((await call(dispatchPath+'/'+randomUUID(),proposed,f.clerkSession)).status()).toBe(403);
+    expect((await call(dispatchPath+'/'+randomUUID(),proposed,f.foreignSession,f.foreignTenant)).status()).toBe(404);
+    expect((await call(dispatchPath+'/'+randomUUID(),{...proposed,lines:[proposed.lines[0],{...proposed.lines[1],dispatchedUnits:5}]},f.session)).status()).toBe(409);
+    await context.addCookies([{name:f.cookieName,value:f.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);await open();
+    await page.getByRole('button',{name:'Load prep readiness'}).tap();
+    await page.getByText('Internal catering dispatch disposition',{exact:true}).click();
+    const dispatch=page.getByRole('region',{name:'Internal catering dispatch disposition'});
+    await dispatch.getByRole('button',{name:'Review received catering portions'}).click();
+    await dispatch.getByLabel('Dispatch receiving station').selectOption(f.station);
+    for(const line of [1,2]){
+      await dispatch.getByLabel('Include line '+line+' in final dispatch').check();
+      await dispatch.getByLabel('Actually dispatched portions for line '+line).fill(line===1?'6':'4');
+    }
+    await dispatch.getByLabel('Retained portions reason for line 1').fill(proposed.lines[0].reason);
+    await dispatch.getByLabel('Internal dispatch or crew reference').fill(proposed.reference);
+    await dispatch.getByLabel(/I physically checked the selected portion counts/).check();
+    let originalDispatch:unknown;
+    await page.route('**/internal-dispatch/*',async route=>{
+      const response=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});
+      expect(response.status()).toBe(201);originalDispatch=await response.json();await route.abort();
+    },{times:1});
+    await dispatch.getByRole('button',{name:'Record reviewed internal dispatch'}).click();
+    await expect(dispatch.getByRole('button',{name:'Retry original internal dispatch'})).toBeVisible();
+    const dispatchReplay=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/internal-dispatch/'));
+    await dispatch.getByRole('button',{name:'Retry original internal dispatch'}).click();
+    const replayed=await dispatchReplay;expect(replayed.status()).toBe(200);expect(await replayed.json()).toEqual(originalDispatch);
+    await expect(dispatch).toContainText('10 physically dispatched; 1 retained from received portions.');
+    expect((await call(dispatchPath+'/'+randomUUID(),proposed,f.session)).status()).toBe(409);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     const verification=once(server,'message');server.send('verify');expect((await verification)[0]).toEqual({verified:true});
   }finally{
     if(server.exitCode===null){const exiting=once(server,'exit');server.send('shutdown');await exiting;}
