@@ -36,6 +36,7 @@ import { ConstructionJobIntake } from './ConstructionJobIntake';
 import { ConstructionInspectionSchedule } from './ConstructionInspectionSchedule';
 import { ConstructionInspectionReadiness } from './ConstructionInspectionReadiness';
 import { ConstructionPreinspectionDailyReview } from './ConstructionPreinspectionDailyReview';
+import { ConstructionPreinspectionPlanningWork } from './ConstructionPreinspectionPlanningWork';
 import { ConstructionPreinspectionPlan } from './ConstructionPreinspectionPlan';
 import { ConstructionCorrectionReviewWork } from './ConstructionCorrectionReviewWork';
 import { ConstructionMyCorrectionWork } from './ConstructionMyCorrectionWork';
@@ -87,6 +88,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showMyCorrections,setShowMyCorrections]=useState(false);
   const [showCorrectionReviews,setShowCorrectionReviews]=useState(false);
   const [showPreinspectionDaily,setShowPreinspectionDaily]=useState(false);
+  const [showPreinspectionPlanning,setShowPreinspectionPlanning]=useState(false);
   const [showEquipmentWorkbench,setShowEquipmentWorkbench]=useState(false);
   const [localError, setLocalError] = useState('');
   const [selectedPermit, setSelectedPermit] = useState('');
@@ -233,6 +235,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
           onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showMissingPacketWork} onClick={()=>setShowMissingPacketWork(v=>!v)}>{showMissingPacketWork?'Hide missing packet references':'Complete missing permit packet references'}</button>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionPlanning} onClick={()=>setShowPreinspectionPlanning(v=>!v)}>{showPreinspectionPlanning?'Hide readiness planning':'Plan readiness for upcoming inspections'}</button>}
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showPreinspectionDaily} onClick={()=>setShowPreinspectionDaily(v=>!v)}>{showPreinspectionDaily?'Hide inspection review queue':'Inspection preparation across jobs'}</button>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showPunchAgenda} onClick={()=>setShowPunchAgenda(v=>!v)}>{showPunchAgenda?'Hide daily punch desk':'Punch work across jobs'}</button>
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showCorrectionReviews} onClick={()=>setShowCorrectionReviews(v=>!v)}>{showCorrectionReviews?'Hide correction reviews':'Review submitted corrections across jobs'}</button>}
@@ -272,6 +275,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showEquipmentWorkbench&&canManage&&<EquipmentExpiryWorkbench key={"equipment-work:"+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showMissingPacketWork&&canManage&&<ConstructionMissingPacketWork key={'missing-packet:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openPermit={(job,id)=>{setProjectId(job);setSelectedPermit(id);setPacketPermit(id);setTab('field');setShowMissingPacketWork(false);setJump({id});}}/>}
+    {showPreinspectionPlanning&&canManage&&<ConstructionPreinspectionPlanningWork key={'prep-planning:'+tenantId} tenantId={tenantId} canWrite={canWrite} openJob={(job,id,permit)=>{setProjectId(job);setSelectedPermit(permit);setPacketPermit('');setTab('field');setShowPreinspectionPlanning(false);setJump({id});}}/>}
     {showPreinspectionDaily&&canManage&&<ConstructionPreinspectionDailyReview key={'prep-daily:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={(job,id,permit)=>{setProjectId(job);setSelectedPermit(permit);setPacketPermit('');setTab('field');setShowPreinspectionDaily(false);setJump({id});}}/>}
     {showPunchAgenda&&<ConstructionPunchAgenda key={'punch-agenda:'+tenantId} tenantId={tenantId} canWrite={canWrite} canManage={canManage}

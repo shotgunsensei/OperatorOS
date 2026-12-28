@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {listPreinspection,savePreinspectionTemplate,createPreinspectionPlan,preparePreinspection,captureAndPreparePreinspection,decidePreinspection,listDailyPreinspectionReviews,previewDailyPreinspection,applyDailyPreinspection,readDailyPreinspection,previewCorrectedPreparation,submitCorrectedPreparation,readCorrectedPreparation,PreinspectionError} from '../lib/industry/construction-preinspection-plan.js';
+import {listPreinspection,savePreinspectionTemplate,createPreinspectionPlan,preparePreinspection,captureAndPreparePreinspection,decidePreinspection,listDailyPreinspectionReviews,listPreinspectionPlanningWork,applyPreinspectionPlanningWork,previewDailyPreinspection,applyDailyPreinspection,readDailyPreinspection,previewCorrectedPreparation,submitCorrectedPreparation,readCorrectedPreparation,PreinspectionError} from '../lib/industry/construction-preinspection-plan.js';
 const base='/v1/modules/permit-warranty/projects/:projectId/inspections/:inspectionId/preinspection-plan';
 const uuid=z.string().uuid().transform(v=>v.toLowerCase()),sha=z.string().regex(/^[a-f0-9]{64}$/),version=z.number().int().positive();
 const path=z.object({projectId:uuid,inspectionId:uuid}).strict(),query=z.object({}).strict();
@@ -18,6 +18,9 @@ export function registerPreinspectionPlanRoutes(app:FastifyInstance,manager:(r:u
  const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')],write=[...read,requireTenantModuleWriteAccess];
  const daily='/v1/modules/permit-warranty/preinspection-daily-review';
  const dailyScope=(r:FastifyRequest)=>{const a=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};return {tenantId:a.tenantContext.tenantId,actorId:a.user.id};};
+ const planning='/v1/modules/permit-warranty/preinspection-planning-work';
+ app.get(planning,{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hide(reply);if(!query.safeParse(r.query).success)return invalid(reply);try{return await listPreinspectionPlanningWork(dailyScope(r));}catch(e){return fail(reply,e);}});
+ app.post(planning,{onRequest:noStore,preHandler:write,bodyLimit:16384},async(r,reply)=>{if(!manager(r)||(r as unknown as {tenantContext:{viaPlatformRole:boolean}}).tenantContext.viaPlatformRole)return hide(reply);const b=z.object({selections:z.array(path.extend({command:plan})).min(1).max(12),confirmedInternalOnly:z.literal(true)}).strict().safeParse(r.body);if(!b.success||!query.safeParse(r.query).success)return invalid(reply);try{const result=await applyPreinspectionPlanningWork(dailyScope(r),b.data.selections);return reply.code(result.replayed?200:201).send(result);}catch(e){return fail(reply,e);}});
  const selection=z.object({projectId:uuid,inspectionId:uuid,planId:uuid,planSha256:sha,preparationId:uuid,preparationSha256:sha,decision:z.enum(['accept','return']),note:z.string().trim().min(6).max(750)}).strict();
  const dailyInput=z.object({selections:z.array(selection).min(2).max(20)}).strict();
  app.get(daily,{onRequest:noStore,preHandler:read},async(r,reply)=>{if(!manager(r))return hide(reply);if(!query.safeParse(r.query).success)return invalid(reply);try{return await listDailyPreinspectionReviews(dailyScope(r));}catch(e){return fail(reply,e);}});
