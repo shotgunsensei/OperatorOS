@@ -20,7 +20,7 @@ type Input=z.infer<typeof cateringWitnessInput>;
 type Stored={quoteId:string;commandId:string;quoteSubtotalCents:number;quoteApprovedAt:Date|string;quoteFingerprint:string;
   witnessActorId:string|null;reference:string;method:Input['method'];recordedAt:Date|string};
 export class CateringWitnessError extends Error{
-  constructor(readonly code:'WITNESS_NOT_FOUND'|'WITNESS_CHANGED'|'WITNESS_CONFLICT'|'WITNESS_PAST_SERVICE'){super(code);}
+  constructor(readonly code:'WITNESS_NOT_FOUND'|'WITNESS_CHANGED'|'WITNESS_CONFLICT'|'WITNESS_PAST_SERVICE'|'INVOICE_DRAFT_NOT_READY'|'INVOICE_DRAFT_CHANGED'){super(code);}
 }
 const fail=(code:CateringWitnessError['code'])=>new CateringWitnessError(code);
 const cols=sql`quote_id AS "quoteId",command_id AS "commandId",quote_subtotal_cents AS "quoteSubtotalCents",
@@ -55,9 +55,9 @@ export async function verifyFoodCateringWitnessedAcceptance(pool:Pick<Pool,'quer
 }
 async function exactQuote(tx:Tx,s:Scope,write:boolean){
   try{await authorizeFoodCatering(tx,s);}catch(e){if(e instanceof FoodCateringError)throw fail('WITNESS_NOT_FOUND');throw e;}
-  const row=(await tx.execute<{subtotal:number;lines:unknown;approvedAt:Date|string;dueAt:Date|string;serviceAt:Date|string;headcount:number;asOf:Date|string}>(sql`
+  const row=(await tx.execute<{subtotal:number;lines:unknown;approvedAt:Date|string;dueAt:Date|string;serviceAt:Date|string;headcount:number;asOf:Date|string;inquiryReference:string}>(sql`
     SELECT q.subtotal_cents AS subtotal,q.line_snapshot AS lines,q.approved_at AS "approvedAt",q.prep_due_at AS "dueAt",
-      i.service_at AS "serviceAt",i.headcount,statement_timestamp() AS "asOf"
+      i.service_at AS "serviceAt",i.headcount,i.reference AS "inquiryReference",statement_timestamp() AS "asOf"
     FROM food_catering_quotes q JOIN food_catering_inquiries i ON i.tenant_id=q.tenant_id AND i.id=q.inquiry_id
     WHERE q.tenant_id=${s.tenant} AND q.inquiry_id=${s.inquiry}::uuid AND q.command_id=${s.quote}::uuid
     ${write?sql`FOR NO KEY UPDATE OF q FOR SHARE OF i`:sql`FOR SHARE OF q,i`}`)).rows[0];
@@ -66,7 +66,7 @@ async function exactQuote(tx:Tx,s:Scope,write:boolean){
   if(!parsed.success||cateringSubtotal(parsed.data.lines)!==row.subtotal)throw fail('WITNESS_CHANGED');
   const fingerprint=createHash('sha256').update(JSON.stringify({inquiry:s.inquiry,quote:s.quote,subtotal:row.subtotal,
     approvedAt:iso(row.approvedAt),serviceAt:iso(row.serviceAt),headcount:row.headcount,approval:parsed.data})).digest('hex');
-  return {...row,fingerprint};
+  return {...row,fingerprint,approval:parsed.data};
 }
 function confirmSnapshot(r:Stored,q:Awaited<ReturnType<typeof exactQuote>>){
   if(r.quoteFingerprint!==q.fingerprint||r.quoteSubtotalCents!==q.subtotal||iso(r.quoteApprovedAt)!==iso(q.approvedAt))
@@ -81,6 +81,40 @@ export async function readCateringWitnessedAcceptance(s:Scope){
       state:prior?'witnessed' as const:iso(q.asOf)>=iso(q.serviceAt)?'service_passed' as const:'awaiting_witness' as const,
       receipt:prior?toWire(prior):null,recordedReceivedCents:null,actualOutstandingCents:null};
   });
+}
+
+/** Internal finance handoff only. No invoice, tax, payment or balance record is created. */
+export async function readCateringInvoiceDraft(s:Scope,depositPlanEnabled:boolean,reviewDigest?:string){
+  return db.transaction(async tx=>{
+    const q=await exactQuote(tx,s,false);
+    const prior=(await tx.execute<Stored>(sql`SELECT ${cols} FROM food_catering_witnessed_acceptances WHERE ${scope(s)}`)).rows[0];
+    if(!prior||!prior.witnessActorId)throw fail('INVOICE_DRAFT_NOT_READY');
+    confirmSnapshot(prior,q);
+    if(!/^[A-Z0-9][A-Z0-9-]{1,39}$/.test(q.inquiryReference)||!reference.safeParse(prior.reference).success||
+      !method.safeParse(prior.method).success||iso(prior.recordedAt)<iso(q.approvedAt)||iso(prior.recordedAt)>=iso(q.serviceAt))
+      throw fail('INVOICE_DRAFT_CHANGED');
+    let deposit:{revision:number;targetCents:number;dueAt:string;reference:string;recordedAt:string}|null=null;
+    if(depositPlanEnabled){
+      const row=(await tx.execute<{revision:number;quoteSubtotalCents:number;targetCents:number;dueAt:Date|string;reference:string;recordedAt:Date|string}>(sql`
+        SELECT revision,quote_subtotal_cents AS "quoteSubtotalCents",deposit_target_cents AS "targetCents",due_at AS "dueAt",reference,recorded_at AS "recordedAt"
+        FROM food_catering_deposit_plan WHERE ${scope(s)} ORDER BY revision DESC LIMIT 1`)).rows[0];
+      if(row){
+        if(!Number.isSafeInteger(row.revision)||row.revision<1||row.quoteSubtotalCents!==q.subtotal||!cents.safeParse(row.targetCents).success||row.targetCents>q.subtotal||
+          !reference.safeParse(row.reference).success||iso(row.dueAt)<=iso(row.recordedAt)||iso(row.dueAt)>=iso(q.serviceAt))throw fail('INVOICE_DRAFT_CHANGED');
+        deposit={revision:row.revision,targetCents:row.targetCents,dueAt:iso(row.dueAt),reference:row.reference,recordedAt:iso(row.recordedAt)};
+      }
+    }
+    const basis={tenantId:s.tenant,inquiryId:s.inquiry,quoteId:s.quote,inquiryReference:q.inquiryReference,
+      serviceAt:iso(q.serviceAt),approvedAt:iso(q.approvedAt),headcount:q.headcount,subtotalCents:q.subtotal,
+      lines:q.approval.lines.map(({item,quantity,unitCents})=>({item,quantity,unitCents,lineCents:quantity*unitCents})),
+      acceptance:{receiptId:prior.commandId,reference:prior.reference,method:prior.method,recordedAt:iso(prior.recordedAt)},
+      depositState:deposit? 'planning_only' as const:depositPlanEnabled?'not_recorded' as const:'unavailable' as const,deposit,
+      taxCents:null,feeCents:null,recordedReceivedCents:null,actualOutstandingCents:null,finalInvoiceCents:null,
+      disposition:'internal_finance_draft_not_issued' as const};
+    const digest=createHash('sha256').update(JSON.stringify({basis,reviewer:s.actor,quoteFingerprint:q.fingerprint,witnessActor:prior.witnessActorId})).digest('hex');
+    if(reviewDigest!==undefined&&reviewDigest!==digest)throw fail('INVOICE_DRAFT_CHANGED');
+    return {...basis,reviewDigest:digest,sourceRechecked:reviewDigest!==undefined};
+  },{isolationLevel:'repeatable read'});
 }
 export async function recordCateringWitnessedAcceptance(s:Scope,key:string,input:Input){
   return db.transaction(async tx=>{

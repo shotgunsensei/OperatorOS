@@ -40,14 +40,16 @@ for(const scenario of ['normal','arrival','candidate changes','candidate filter'
     if(url.pathname===path&&method==='GET')return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
     if(url.pathname===path&&method==='POST'){
       const command=route.request().postDataJSON();commands.push(command);
-      const record={...base,...command,id:'case'};records.push(record);return route.fulfill({status:201,json:record});
+      const id=records.some(row=>row.id==='case')?'case2':'case';
+      const record={...base,...command,id};records.push(record);return route.fulfill({status:201,json:record});
     }
-    if(url.pathname===path+'/case'&&method==='PATCH'){
+    if([path+'/case',path+'/case2'].includes(url.pathname)&&method==='PATCH'){
+      const id=url.pathname.slice(path.length+1);
       const command=route.request().postDataJSON();commands.push(command);
-      const current=records.find(row=>row.id==='case')!;
+      const current=records.find(row=>row.id===id)!;
       const next={...current,status:command.status??current.status,version:Number(current.version)+1,
         data:{...current.data as Record<string,unknown>,...command.data}};
-      records=records.map(row=>row.id==='case'?next:command.status==='backup-assigned'&&row.id==='slot'?
+      records=records.map(row=>row.id===id?next:command.status==='backup-assigned'&&row.id==='slot'?
         {...row,status:'assigned',version:6,data:{...row.data as Record<string,unknown>,volunteerId:scenario==='candidate filter'?'other':'backup',assignment:scenario==='candidate filter'?'Other Operator':'Backup Operator'}}:row);
       if(scenario==='wrong decision receipt'&&command.status==='backup-assigned')
         return route.fulfill({json:{...next,data:{...next.data,backupVolunteerId:'other'}}});
@@ -76,7 +78,38 @@ for(const scenario of ['normal','arrival','candidate changes','candidate filter'
     await expect(page.getByText(/Dismiss this no-arrival case; its exact adult role/)).toBeVisible();
     await expect(page.getByRole('button',{name:'Review assigning backup',exact:true})).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Review dismissal',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Save substitute for confirmation',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Remove assignment',exact:true})).toHaveCount(0);
+    await expect(page.getByText('Verified arrival is already recorded for this role. Use the private unavailable-to-serve review if the adult can no longer serve.',{exact:true})).toBeVisible();
     expect(commands).toHaveLength(2);
+    await page.getByRole('button',{name:'Review dismissal',exact:true}).click();
+    const privateDesk=page.locator('details').filter({has:page.getByText('Private no-show and backup review',{exact:true})});
+    const previousDesk=await privateDesk.elementHandle();
+    // A verified dismissal deliberately reloads the current records and manager
+    // capability. Wait for that read and the replacement desk, not the old open details.
+    const refreshed=page.waitForResponse(response=>new URL(response.url()).pathname===path&&response.request().method()==='GET');
+    await page.getByRole('button',{name:'Confirm dismissal',exact:true}).click();
+    const response=await refreshed;
+    expect(response.status()).toBe(200);
+    expect((await response.json()).records).toEqual(expect.arrayContaining([expect.objectContaining({id:'case',status:'dismissed',version:3})]));
+    await page.waitForFunction(previous=>!previous.isConnected,previousDesk);
+    await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
+    await privateDesk.locator('summary').click();
+    await expect(privateDesk.getByRole('article',{name:'No-show case case'})).toContainText('Dismissed');
+    await expect(page.getByRole('combobox',{name:'Observed category'})).toHaveValue('unable-to-serve');
+    await expect(page.locator('select[name=reason] option[value=not-arrived]')).toHaveCount(0);
+    await page.getByRole('button',{name:'Record no-show case',exact:true}).click();
+    await expect(page.getByRole('article',{name:'No-show case case2'})).toContainText('Unavailable to serve');
+    const unable=page.getByRole('article',{name:'No-show case case2'});
+    await unable.getByRole('combobox',{name:'Exact backup adult roster entry',exact:true}).selectOption('backup');
+    await unable.getByRole('button',{name:'Check and save exact backup',exact:true}).click();
+    await unable.getByRole('button',{name:'Review assigning backup',exact:true}).click();
+    await unable.getByRole('button',{name:'Confirm backup assignment',exact:true}).click();
+    await expect(page.getByText('Awaiting confirmation · Backup Operator',{exact:true})).toBeVisible();
+    expect(commands).toHaveLength(6);
+    expect(commands[3]).toMatchObject({data:{reason:'unable-to-serve',coverageVersion:'5',absentVolunteerId:'absent'}});
+    expect(records.find(row=>row.id==='arrival')).toMatchObject({status:'checked_in',data:{volunteerId:'absent',coverageVersion:'5'}});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
     return;
   }
   await page.getByRole('button',{name:'Review assigning backup',exact:true}).click();
