@@ -115,12 +115,13 @@ function auditDependencies() {
   });
   let report;
   try { report = JSON.parse(result.stdout || '{}'); } catch { report = { parseError: true }; }
-  const ignoredGhsas = ['GHSA-86w9-cpqp-85rv', 'GHSA-vfj7-8cjw-p6xm'];
+  const ignoredGhsas = ['GHSA-vfj7-8cjw-p6xm'];
   const workspace = readFileSync(join(repositoryRoot, 'pnpm-workspace.yaml'), 'utf8');
-  const forgePatch = readFileSync(join(repositoryRoot, 'patches', 'node-forge@1.4.3.patch'), 'utf8');
+  const forgePatch = readFileSync(join(repositoryRoot, 'patches', 'node-forge@1.5.0.patch'), 'utf8');
   const bracesPatch = readFileSync(join(repositoryRoot, 'patches', 'braces@3.0.3.patch'), 'utf8');
   const exceptionIntegrity = ignoredGhsas.every(id => workspace.includes(id))
-    && workspace.includes('patches/node-forge@1.4.3.patch')
+    && workspace.includes('node-forge: "1.5.0"')
+    && workspace.includes('patches/node-forge@1.5.0.patch')
     && workspace.includes('patches/braces@3.0.3.patch')
     && forgePatch.includes('obj.value[0].value.length > 2')
     && bracesPatch.includes('stack.length >= 128');
