@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import { and, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
@@ -87,7 +88,21 @@ test('Manager due queue uses archived service campus date and preserves exact ow
     assert.deepEqual(afterEdit.tasks[0].source,queue.tasks[0].source);
     const acknowledged=check(await api(assignee,'/'+overdue.id+'/action',{action:'acknowledge',expectedVersion:overdue.version}),200).task;
     assert.equal(check(await api(owner,'/manager/queue'),200).tasks[0].status,'acknowledged');
-    check(await api(assignee,'/'+overdue.id+'/action',{action:'complete',expectedVersion:acknowledged.version}),200);
+    const revision={expectedVersion:acknowledged.version,expectedOwnerId:assignee.id,archiveId:source.id,expectedDue:date(-5),
+      newDue:date(2),requestId:randomUUID(),reason:'agreed-work-window',confirmed:true};
+    const changePath='/manager/task/'+overdue.id+'/revise-due';
+    check(await api(assignee,changePath,revision),403);
+    check(await api(owner,changePath,{...revision,newDue:date(-3)}),409);
+    check(await api(owner,changePath,{...revision,archiveId:randomUUID()}),409);
+    const changed=check(await api(owner,changePath,revision),200).receipt;
+    assert.equal(changed.previousDue,date(-5));assert.equal(changed.newDue,date(2));
+    assert.deepEqual(check(await api(owner,changePath,revision),200).receipt,changed);
+    const latest=check(await api(assignee,''),200).tasks.find((row:any)=>row.id===overdue.id);
+    assert.equal(latest.due,date(2));assert.equal(latest.status,'acknowledged');
+    assert.equal(latest.acknowledgedAt,acknowledged.acknowledgedAt);
+    assert.equal(latest.dueRevision.receiptId,changed.id);
+    check(await api(assignee,'/'+overdue.id+'/action',{action:'complete',expectedVersion:acknowledged.version}),409);
+    check(await api(assignee,'/'+overdue.id+'/action',{action:'complete',expectedVersion:latest.version}),200);
     const outstanding=check(await api(owner,'/manager/queue'),200);
     assert.deepEqual(outstanding.tasks.map((row:{id:string})=>row.id),[next.id,unknown.id]);
     assert.equal(outstanding.nextDueId,next.id);
