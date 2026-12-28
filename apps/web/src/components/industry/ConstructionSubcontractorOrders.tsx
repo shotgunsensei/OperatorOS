@@ -1,5 +1,6 @@
 'use client';
 
+import {ConstructionWorkOrderCompletion} from './ConstructionWorkOrderCompletion';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -255,6 +256,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       <p>{String(o.data.workArea)} · {String(o.data.scope)}</p>
       {o.data.receiptId&&<p>Recorded response: {status[String(o.data.response)]??String(o.data.response)}
         {o.data.responseNote?' · '+String(o.data.responseNote):''}</p>}
+      {(o.status==='acknowledged'||canManage&&['superseded','withdrawn'].includes(o.status))&&typeof o.data.editionSha256==='string'&&<ConstructionWorkOrderCompletion key={tenantId+projectId+o.id+o.version} tenantId={tenantId} projectId={projectId} orderId={o.id} orderVersion={o.version} editionSha256={o.data.editionSha256} canWrite={canWrite} disabled={working}/>}
       {o.data.clarificationReceiptId&&<p><strong>Manager clarification:</strong> {String(o.data.clarificationAnswer)}.
         {' '}This new edition requires a fresh worker response.</p>}
       {canWrite&&o.canResolveClarification&&<details><summary>Answer this exact worker question</summary>

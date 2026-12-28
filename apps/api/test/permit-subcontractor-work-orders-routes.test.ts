@@ -269,6 +269,32 @@ test('signed subcontractor work orders bind current same-job crew assignment and
     expectStatus(await call(owner,'POST',path+'/'+openQuestion.id+'/resolve-clarification',{...answer,requestId:randomUUID(),
       expectedVersion:openQuestion.version,expectedReceiptId:openQuestion.data.receiptId,expectedEditionSha256:openQuestion.data.editionSha256}),404);
     assert.deepEqual(expectStatus(await call(unassigned,'GET',path),200).orders,[]);
+    {
+      const actualJob=expectStatus(await makeJob('Actual scope completion job'),201),nativePath='/projects/'+actualJob.id+'/crew-dispatch',orderPath='/projects/'+actualJob.id+'/subcontractor-work-orders';
+      const m=expectStatus(await add('crew_milestone','Actual synthetic scope',{projectId:actualJob.id,crew:'Roofing',workArea:'Bay 4',start:today,due,blocker:'',completed:'',completionNote:'',proofRef:''}),201);
+      const dispatch=expectStatus(await call(owner,'POST',nativePath,{requestId:randomUUID(),milestoneId:m.id,assigneeId:staff.id,startsAt:datetime(-10*60_000),endsAt:datetime(30*60_000),assignmentNote:'Current actual work'}),201).appointment;
+      const currentDispatch=expectStatus(await call(staff,'PATCH',nativePath+'/'+dispatch.id,{action:'acknowledge',expectedVersion:dispatch.version}),200).appointment;
+      const active=expectStatus(await call(owner,'PATCH','/industry-operations/'+m.id,{expectedVersion:m.version,status:'in_progress'}),200);
+      const work=expectStatus(await call(owner,'POST',orderPath,{...initial,requestId:randomUUID(),dispatchId:dispatch.id,title:'Actual assigned work'}),201).workOrder;
+      const acknowledged=expectStatus(await call(staff,'POST',orderPath+'/'+work.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:work.version}),200).workOrder;
+      const completion=orderPath+'/'+work.id+'/work-completion';
+      expectStatus(await call(unassigned,'GET',completion),404);expectStatus(await call(other,'GET',completion),404);
+      const basis=expectStatus(await call(staff,'GET',completion),200);assert.equal(basis.canReport,true);assert.equal(basis.basis.dispatchVersion,currentDispatch.version);assert.equal(basis.basis.milestoneVersion,active.version);
+      const report={action:'report',requestId:randomUUID(),expectedBasisSha256:basis.basisSha256,previousReceiptId:null,workOn:today,reference:'SCOPE-PROOF-1',summary:'Installed and checked the specified anchors.'};
+      expectStatus(await call(owner,'POST',completion,report),403);expectStatus(await call(staff,'POST',completion,{...report,expectedBasisSha256:'0'.repeat(64)}),409);
+      const race=await Promise.all([call(staff,'POST',completion,report),call(staff,'POST',completion,report)]);assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);const first=race[0].json().receipt;assert.deepEqual(race[1].json().receipt,first);
+      const review=expectStatus(await call(owner,'GET',completion),200);assert.equal(review.canReview,true);
+      const returned={action:'return',requestId:randomUUID(),expectedBasisSha256:review.basisSha256,previousReceiptId:first.id,note:'Need exact verified fastener evidence.'};
+      expectStatus(await call(staff,'POST',completion,returned),403);const sentBack=expectStatus(await call(owner,'POST',completion,returned),201).receipt;
+      expectStatus(await call(staff,'POST',completion,{...report,requestId:randomUUID(),previousReceiptId:sentBack.id}),409);
+      const corrected=expectStatus(await call(staff,'POST',completion,{...report,requestId:randomUUID(),previousReceiptId:sentBack.id,reference:'SCOPE-PROOF-2'}),201).receipt;
+      const verified=expectStatus(await call(owner,'POST',completion,{...returned,action:'verify',requestId:randomUUID(),previousReceiptId:corrected.id,note:'Independently checked the evidence reference.'}),201).receipt;
+      const history=expectStatus(await call(staff,'GET',completion),200);assert.deepEqual(history.history.map((r:{id:string})=>r.id),[first.id,sentBack.id,corrected.id,verified.id]);assert.equal(history.canReport,false);
+      assert.equal(expectStatus(await call(owner,'GET',orderPath),200).orders[0].version,acknowledged.version);
+      const native=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===m.id);assert.equal(native.version,active.version);assert.equal(native.status,'in_progress');
+      expectStatus(await call(owner,'PATCH',nativePath+'/'+dispatch.id,{action:'cancel',expectedVersion:currentDispatch.version,reason:'Synthetic cancellation after internal report'}),200);
+      expectStatus(await call(staff,'GET',completion),404);assert.equal(expectStatus(await call(owner,'GET',completion),200).current,false);
+    }
   }finally{
     await app.close();
     for(const membership of memberships){

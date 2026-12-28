@@ -271,3 +271,68 @@ export async function withdrawSubcontractorOrder(s:Scope,id:string,c:Withdrawal)
     return {receipt:withdrawalView(s,receipt,next),replayed:false};
   });
 }
+
+const workCompletion='construction_work_order_scope_completion_v1';
+type CompletionBasis={orderId:string;orderVersion:number;editionSha256:string;ackReceiptId:string;dispatchId:string;dispatchVersion:number;milestoneId:string;milestoneVersion:number;assigneeId:string;startsAt:string;endsAt:string};
+type CompletionCommand={requestId:string;expectedBasisSha256:string;previousReceiptId:string|null}&({action:'report';workOn:string;reference:string;summary:string}|{action:'verify'|'return';note:string});
+type CompletionFact={projectId:string;actorId:string;requestId:string;commandSha256:string;basis:CompletionBasis;basisSha256:string;previousReceiptId:string|null;action:'report'|'verify'|'return';workOn?:string;reference?:string;summary?:string;note?:string};
+const completionScope=(s:Scope,id:string)=>and(scoped(s),eq(items.itemType,workCompletion),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'orderId'=${id}`);
+function completionView(row:Row){
+ const {payload,sha256}=row.data;if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload).digest('hex')!==sha256)throw blocked('The retained scope completion receipt could not be verified.');
+ const f=JSON.parse(payload) as CompletionFact;
+ if(f.projectId!==row.data.projectId||f.basis?.orderId!==row.data.orderId||f.actorId!==row.createdByUserId||f.action!==row.status||digest(f.basis)!==f.basisSha256||
+  !['report','verify','return'].includes(f.action)||(f.action==='report'?f.actorId!==f.basis.assigneeId: f.actorId===f.basis.assigneeId))throw blocked('The retained scope completion receipt could not be verified.');
+ return {id:row.id,recordedAt:row.createdAt.toISOString(),...f};
+}
+async function completionHistory(tx:Tx,s:Scope,id:string){
+ const rows=await tx.select().from(items).where(completionScope(s,id)).orderBy(items.createdAt,items.id).limit(31);
+ if(rows.length>30)throw blocked('The scope completion history limit was reached.');
+ const all=rows.map(completionView),ordered:typeof all=[];
+ while(ordered.length<all.length){
+  const next=all.filter(r=>r.previousReceiptId===(ordered.at(-1)?.id??null));
+  if(next.length!==1||ordered.some(r=>r.id===next[0].id))throw blocked('The retained completion sequence could not be verified.');ordered.push(next[0]);
+ }
+ return ordered;
+}
+async function completionBasis(tx:Tx,s:Scope,row:Row):Promise<CompletionBasis|null>{
+ if(row.status!=='acknowledged'||row.data.response!=='acknowledged'||row.data.editionSha256!==editionBinding(row.title,row.data)||typeof row.data.receiptId!=='string'||typeof row.data.assigneeId!=='string')return null;
+ const [ack]=await tx.select().from(items).where(and(receipts(s),eq(items.id,row.data.receiptId),eq(items.status,'recorded'),sql`${items.data}->>'workOrderId'=${row.id}`)).limit(1);
+ if(!ack||ack.createdByUserId!==row.data.assigneeId||ack.data.respondedBy!==row.data.assigneeId||ack.data.orderVersion!==row.version-1||ack.data.editionSha256!==row.data.editionSha256||ack.data.dispatchId!==row.data.dispatchId||ack.data.decision!=='acknowledged')return null;
+ const [dispatch]=await tx.select().from(items).where(and(scoped(s),eq(items.itemType,'construction_crew_dispatch_v1'),eq(items.status,'acknowledged'),sql`${items.id}::text=${String(row.data.dispatchId)}`,sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+ if(!dispatch||dispatch.data.assigneeId!==row.data.assigneeId||typeof dispatch.data.milestoneId!=='string'||typeof dispatch.data.startsAt!=='string'||typeof dispatch.data.endsAt!=='string'||!Number.isFinite(Date.parse(dispatch.data.startsAt))||!Number.isFinite(Date.parse(dispatch.data.endsAt)))return null;
+ const [milestone]=await tx.select().from(items).where(and(scoped(s),eq(items.id,dispatch.data.milestoneId),eq(items.itemType,'industry_v1:crew_milestone'),eq(items.status,'in_progress'),sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+ if(!milestone)return null;
+ const access=await resolveTenantModuleAccess(row.data.assigneeId,s.tenantId,slug);
+ const membership=(await tx.execute<{present:number}>(sql`SELECT 1 AS present FROM tenant_users m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=${s.tenantId} AND m.user_id=${row.data.assigneeId} AND m.role<>'viewer' AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u`)).rows;
+ if(membership.length!==1||!access.hasAccess||!['user','manager'].includes(access.accessLevel))return null;
+ return {orderId:row.id,orderVersion:row.version,editionSha256:String(row.data.editionSha256),ackReceiptId:ack.id,dispatchId:dispatch.id,dispatchVersion:dispatch.version,milestoneId:milestone.id,milestoneVersion:milestone.version,assigneeId:row.data.assigneeId,startsAt:dispatch.data.startsAt,endsAt:dispatch.data.endsAt};
+}
+async function workCompletionState(tx:Tx,s:Scope,id:string){
+ const order=await rowFor(tx,s,id);
+ if(!s.manager&& (order.data.assigneeId!==s.actorId||order.status!=='acknowledged'||!(await eligible(tx,s,String(order.data.dispatchId),s.actorId)).length))throw missing();
+ const basis=await completionBasis(tx,s,order),history=await completionHistory(tx,s,id),head=history.at(-1),sha=basis?digest(basis):null;
+ const canReport=!!basis&&basis.assigneeId===s.actorId&&Date.parse(basis.endsAt)>=Date.now()&&(!head||head.action==='return'||head.action==='report'&&head.basisSha256!==sha);
+ const canReview=!!basis&&s.manager&&basis.assigneeId!==s.actorId&&head?.action==='report'&&head.basisSha256===sha;
+ return {orderId:id,basis,basisSha256:sha,history,canReport,canReview,current:!!basis&&(!head||head.basisSha256===sha)};
+}
+export function readWorkOrderCompletion(s:Scope,id:string){return db.transaction(async tx=>{await lock(tx,s);return workCompletionState(tx,s,id);});}
+export function writeWorkOrderCompletion(s:Scope,id:string,c:CompletionCommand){return db.transaction(async tx=>{
+ await lock(tx,s);const state=await workCompletionState(tx,s,id),basis=state.basis;
+ if(!basis||state.basisSha256!==c.expectedBasisSha256)throw blocked('The current acknowledged work order, dispatch or in-progress milestone changed. Reload before reviewing.');
+ const input=digest(c),prior=state.history.find(r=>r.requestId===c.requestId);
+ if(prior){if(prior.actorId!==s.actorId||prior.commandSha256!==input)throw blocked('That scope completion request already recorded different evidence.');return {receipt:prior,replayed:true};}
+ const head=state.history.at(-1);if((head?.id??null)!==c.previousReceiptId||state.history.length>=30)throw blocked('The current completion receipt changed.');
+ if(c.action==='report'){
+  if(!state.canReport)throw new WorkOrderError(403,'Only the current assigned worker can report actual completed scope.');
+  const day=new Date().toISOString().slice(0,10);
+  if(c.workOn<basis.startsAt.slice(0,10)||c.workOn>basis.endsAt.slice(0,10)||c.workOn>day||Date.now()<Date.parse(basis.startsAt))throw blocked('Record an actual work date inside the current assigned window, not a future report.');
+  const lastReport=state.history.filter(r=>r.action==='report').at(-1);
+  if(lastReport&&lastReport.reference===c.reference&&lastReport.summary===c.summary&&lastReport.workOn===c.workOn)throw blocked('Provide corrected scope or proof evidence after a return.');
+ }else if(!state.canReview){throw new WorkOrderError(s.manager?409:403,'A different current manager reviews the exact submitted scope and evidence.');}
+ const fact:CompletionFact={projectId:s.projectId,actorId:s.actorId,requestId:c.requestId,commandSha256:input,basis,basisSha256:c.expectedBasisSha256,previousReceiptId:c.previousReceiptId,action:c.action,
+  ...(c.action==='report'?{workOn:c.workOn,reference:c.reference,summary:c.summary}:{note:c.note})};
+ const payload=JSON.stringify(fact),[saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:workCompletion,title:'Private assigned work scope completion',status:c.action,createdByUserId:s.actorId,
+  data:{projectId:s.projectId,orderId:id,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+ await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:workCompletion,entityId:saved.id,action:'permit_work_order_scope_'+c.action,metadata:{projectId:s.projectId,orderId:id}});
+ return {receipt:completionView(saved),replayed:false};
+});}
