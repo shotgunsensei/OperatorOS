@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import ChurchProducerCueMonitor from './ChurchProducerCueMonitor';
 import ChurchProducerPlan from './ChurchProducerPlan';
+import {ChurchProducerResourceCheck} from './ChurchProducerResources';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 
@@ -178,6 +179,7 @@ export default function ChurchProducer(){
       {view.control.status==='offered'?<button type="button" disabled={working||!!pending} onClick={()=>choose('acknowledge')}>Review handoff acknowledgement</button>:<>
         {view.current?<article aria-label="Current cue">
           <h3>Now: {view.current.title}</h3><p>{view.current.time} · {view.current.lead}</p><p>{view.current.instruction}</p>{view.current.durationMinutes&&<p>{view.current.durationMinutes} planned minutes (not actual playback).</p>}
+          <ChurchProducerResourceCheck key={tenant+':'+view.service.id+':'+view.control.version+':'+view.current.id+':'+view.current.version} tenantId={tenant} serviceId={view.service.id} serviceVersion={view.service.version} controlVersion={view.control.version} cue={view.current} disabled={working||!!pending}/>
           {view.control.hold?<div>
             <p role="status">Held: {holdLabels[view.control.hold.reason]}. This cue has not been completed.</p>
             {view.control.holdReceipt?<p>Original pause receipt {view.control.holdReceipt.id} · Recorded <time dateTime={view.control.holdReceipt.recordedAt}>{view.control.holdReceipt.recordedAt}</time></p>:

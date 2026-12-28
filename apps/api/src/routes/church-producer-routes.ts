@@ -6,6 +6,9 @@ import { db } from '../db.js';
 import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import {churchContract} from '../lib/industry/church.js';
+import {enforceChurchResourceReservation} from '../lib/industry/church-resource-reservations.js';
+import {churchCivilInstants} from '@operatoros/sdk/church-campus-civil';
+import {churchResourceWindow} from '@operatoros/sdk/church-resource-window';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { churchProducerControl,producerControlKind,producerEvidenceKind,producerField,producerScope,
   type ChurchProducerTx as Tx } from '../lib/industry/church-producer-integrity.js';
@@ -125,6 +128,47 @@ async function savedPlan(tx:Tx,actor:Actor,serviceId:string,requestKey:string,me
  if(rows[0].data.action!=='retime-plan'||rows[0].data.controlEra!==control.data.controlEra)throw conflict('This request belongs to a different or superseded producer action.');
  const v=receiptView(rows[0]);if(v.membershipId!==membershipId||v.actorId!==actor.userId||v.controlEra!==control.data.controlEra)throw missing();return v;
 }
+const cueResourceKind='church_producer_cue_resource',cueResourceLog='church_producer_cue_resource_evidence';
+const pinCommand=z.discriminatedUnion('action',[
+ z.object({action:z.literal('pin'),serviceVersion:version,cueId:id,cueVersion:version,reservationId:id,reservationVersion:version,resourceId:id,resourceVersion:version,priorId:id.nullable(),priorVersion:version.nullable(),requestKey:id,confirmed:z.literal(true)}).strict(),
+ z.object({action:z.literal('withdraw'),serviceVersion:version,cueId:id,cueVersion:version,priorId:id,priorVersion:version,requestKey:id,confirmed:z.literal(true)}).strict()
+]);
+const ackResource=z.object({serviceVersion:version,controlVersion:version,cueId:id,cueVersion:version,bindingId:id,bindingVersion:version,requestKey:id,confirmed:z.literal(true)}).strict();
+async function pinRow(tx:Tx,a:Actor,k:string,key:string){return (await tx.select().from(items).where(and(...producerScope(a.tenantId,k),eq(items.id,key))).limit(1))[0];}
+async function currentPin(tx:Tx,a:Actor,serviceId:string,cueId:string){
+ const rows=await tx.select().from(items).where(and(...producerScope(a.tenantId,cueResourceKind),eq(producerField('serviceId'),serviceId),sql`${items.data}->>'cueId'=${cueId}`,eq(items.status,'active'))).limit(2);
+ if(rows.length>1)throw conflict('Cue resource requirements are ambiguous; manager review is required.');return rows[0];
+}
+async function resourceProof(tx:Tx,a:Actor,planned:Row,requirement:Row['data']){
+ const hold=await pinRow(tx,a,'resource_reservation',String(requirement.reservationId)),resource=await pinRow(tx,a,'church_resource',String(requirement.resourceId));
+ if(!hold||!resource||hold.status!=='approved'||resource.status!=='active'||hold.version!==Number(requirement.reservationVersion)||resource.version!==Number(requirement.resourceVersion)||hold.data.resourceId!==resource.id||hold.data.serviceId!==planned.id||Number(hold.data.serviceVersion)!==planned.version||planned.status!=='planned'||!planned.data.recurringCampusId)
+  throw conflict('The exact approved service resource changed. Ask a manager to review the pin.');
+ await enforceChurchResourceReservation({tx,tenantId:a.tenantId,slug,kind:'resource_reservation',next:{status:'approved',data:hold.data},current:{id:hold.id,status:hold.status,data:hold.data},canManage:true,badState:()=>conflict('The exact approved service resource is no longer verified.'),notFound:()=>conflict('The exact approved service resource is no longer available.'),managerRequired:missing});
+ return {resource,hold};
+}
+function checkCueResourceWindow(planned:Row,cueRow:Row,resource:Row,hold:Row){
+ const zone=resource.data.campusTimeZone;if(typeof zone!=='string')throw conflict('The cue resource has no verified campus clock.');
+ const cueStarts=churchCivilInstants(String(planned.data.date),String(cueRow.data.time),zone),window=churchResourceWindow(hold.data,zone),minutes=Number(cueRow.data.durationMinutes||0);
+ if(cueStarts.length!==1||!Number.isInteger(minutes)||minutes<0||minutes>180||cueStarts[0]<window.useStart||cueStarts[0]>=window.useEnd||cueStarts[0]+minutes*60000>window.useEnd)throw conflict('The exact cue falls outside the approved resource use window.');
+}
+async function readyPin(tx:Tx,a:Actor,planned:Row,cueRow:Row,pin:Row){
+ if(pin.data.cueId!==cueRow.id||Number(pin.data.cueVersion)!==cueRow.version||Number(pin.data.serviceVersion)!==planned.version)throw conflict('The cue or service revision changed. Ask the manager to re-pin the exact resource.');
+ const result=await resourceProof(tx,a,planned,pin.data);checkCueResourceWindow(planned,cueRow,result.resource,result.hold);return result;
+}
+async function acknowledgedPin(tx:Tx,a:Actor,serviceId:string,pin:Row,control:Row,membershipId:string){
+ const rows=await tx.select({id:items.id}).from(items).where(and(...producerScope(a.tenantId,cueResourceLog),eq(producerField('serviceId'),serviceId),eq(items.status,'recorded'),eq(items.createdByUserId,a.userId),
+  sql`${items.data}->>'action'='ack-resource'`,sql`${items.data}->>'bindingId'=${pin.id}`,sql`${items.data}->>'bindingVersion'=${String(pin.version)}`,sql`${items.data}->>'controlEra'=${String(control.data.controlEra)}`,sql`${items.data}->>'membershipId'=${membershipId}`)).limit(1);
+ return rows[0]?.id??null;
+}
+async function resourceLog(tx:Tx,a:Actor,serviceId:string,data:Row['data']){
+ const [saved]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+cueResourceLog,title:'Producer cue resource evidence',status:'recorded',data:{serviceId,...data}}).returning();
+ return saved;
+}
+async function priorResourceLog(tx:Tx,a:Actor,serviceId:string,requestKey:string){
+ const rows=await tx.select().from(items).where(and(...producerScope(a.tenantId,cueResourceLog),eq(producerField('serviceId'),serviceId),eq(items.createdByUserId,a.userId),eq(producerField('requestKey'),requestKey),eq(items.status,'recorded'))).limit(2);
+ if(rows.length>1)throw conflict('Ambiguous resource receipt; review before retrying.');return rows[0];
+}
+const pinView=(r:Row)=>({id:r.id,version:r.version,cueId:String(r.data.cueId),cueVersion:Number(r.data.cueVersion),serviceVersion:Number(r.data.serviceVersion),reservationId:String(r.data.reservationId),reservationVersion:Number(r.data.reservationVersion),resourceId:String(r.data.resourceId),resourceVersion:Number(r.data.resourceVersion),resource:String(r.data.resourceLabel),status:r.status});
 export async function registerChurchProducerRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const gate=async(request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
@@ -286,6 +330,71 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
   });}catch(e){return fail(reply,e);}});
   app.get(base+'/mine/:serviceId/plan/receipt/:requestKey',planOpts,async(request,reply)=>{try{const actor=signedPlanActor(request),{serviceId,requestKey}=key.extend({requestKey:id}).parse(request.params);return await db.transaction(async tx=>{await lock(tx,actor.tenantId);const membershipId=await planMembership(tx,actor),control=await requireControl(tx,actor,serviceId);if(control.status!=='active')throw missing();const saved=await savedPlan(tx,actor,serviceId,requestKey,membershipId,control);if(!saved)throw missing();return {receipt:saved};});}catch(e){return fail(reply,e);}});
 
+  // Explicitly loaded resource references are restricted to the manager or current active named producer.
+  app.get(base+'/manager/:serviceId/resources',managers,async(req,reply)=>{try{
+    managerOnly(req);const a=signedPlanActor(req),{serviceId}=key.parse(req.params);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);await planMembership(tx,a);const planned=await service(tx,a,serviceId);
+      const cues=(await cuesFor(tx,a,serviceId)).filter(c=>c.status==='waiting');
+      const pins=await tx.select().from(items).where(and(...producerScope(a.tenantId,cueResourceKind),eq(producerField('serviceId'),serviceId))).orderBy(desc(items.createdAt),desc(items.id)).limit(201);
+      if(pins.length>200)throw conflict('Too many resource bindings to review safely.');
+      const holds=await tx.select().from(items).where(and(...producerScope(a.tenantId,'resource_reservation'),eq(producerField('serviceId'),serviceId),eq(items.status,'approved'))).limit(101);
+      if(holds.length>100)throw conflict('Too many approved resource reservations to review safely.');
+      const choices=[];for(const hold of holds){const resource=await pinRow(tx,a,'church_resource',String(hold.data.resourceId));if(!resource)continue;
+        const ref={reservationId:hold.id,reservationVersion:hold.version,resourceId:resource.id,resourceVersion:resource.version};
+        try{await resourceProof(tx,a,planned,ref);choices.push({...ref,resource:resource.title});}catch{/* unverified choice is withheld */}
+      }
+      const bindings=[];for(const pin of pins){const c=cues.find(x=>x.id===pin.data.cueId);let current=false;if(c&&pin.status==='active')try{await readyPin(tx,a,planned,c,pin);current=true;}catch{/* stale */}
+        bindings.push({...pinView(pin),current,cue:c?.title??String(pin.data.cueLabel)});}
+      return {serviceId,serviceVersion:planned.version,cues:cues.map(c=>({id:c.id,version:c.version,title:c.title})),choices,bindings};
+    });
+  }catch(e){return fail(reply,e);}});
+  app.post(base+'/manager/:serviceId/resources',managers,async(req,reply)=>{try{
+    managerOnly(req);const a=signedPlanActor(req),{serviceId}=key.parse(req.params),input=pinCommand.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);const membershipId=await planMembership(tx,a),planned=await service(tx,a,serviceId);
+      const commandHash=sha(input),prior=await priorResourceLog(tx,a,serviceId,input.requestKey);
+      if(prior){if(prior.data.commandHash!==commandHash||prior.data.membershipId!==membershipId)throw conflict('The resource request belongs to a different exact command.');return {receiptId:prior.id,action:input.action,bindingId:prior.data.bindingId};}
+      if(planned.status!=='planned'||planned.version!==input.serviceVersion)throw conflict('Service changed; reload the resource desk.');
+      const c=await pinRow(tx,a,'service_cue',input.cueId);
+      if(!c||c.data.serviceId!==serviceId||c.status!=='waiting'||c.version!==input.cueVersion)throw conflict('Choose the current unfinished cue version.');
+      const active=await currentPin(tx,a,serviceId,c.id);
+      if((active?.id??null)!==input.priorId||(active?.version??null)!==input.priorVersion)throw conflict('The current cue resource changed; review again.');
+      let bindingId=active?.id??null;
+      if(input.action==='pin'){
+        const {resource,hold}=await resourceProof(tx,a,planned,input);checkCueResourceWindow(planned,c,resource,hold);
+        if(active&&active.data.reservationId===hold.id&&active.data.reservationVersion===hold.version&&active.data.resourceVersion===resource.version&&active.data.cueVersion===c.version&&active.data.serviceVersion===planned.version)throw conflict('This exact resource is already pinned.');
+        if(active)await tx.update(items).set({status:'replaced',version:active.version+1,updatedAt:new Date()}).where(eq(items.id,active.id));
+        const [created]=await tx.insert(items).values({tenantId:a.tenantId,createdByUserId:a.userId,moduleSlug:slug,itemType:'industry_v1:'+cueResourceKind,title:'Pinned cue resource',status:'active',data:{serviceId,serviceVersion:planned.version,cueId:c.id,cueVersion:c.version,cueLabel:c.title,reservationId:hold.id,reservationVersion:hold.version,resourceId:resource.id,resourceVersion:resource.version,resourceLabel:resource.title}}).returning();
+        bindingId=created.id;
+      }else{
+        if(!active)throw conflict('No active pin to withdraw.');
+        await tx.update(items).set({status:'withdrawn',version:active.version+1,updatedAt:new Date()}).where(eq(items.id,active.id));
+      }
+      const receipt=await resourceLog(tx,a,serviceId,{requestKey:input.requestKey,commandHash,membershipId,action:input.action,bindingId,previousBindingId:active?.id??null,cueId:c.id,cueVersion:c.version});
+      return {receiptId:receipt.id,action:input.action,bindingId};
+    });
+  }catch(e){return fail(reply,e);}});
+  app.get(base+'/mine/:serviceId/resources',planOpts,async(req,reply)=>{try{const a=signedPlanActor(req),{serviceId}=key.parse(req.params);return await db.transaction(async tx=>{
+    await lock(tx,a.tenantId);const membershipId=await planMembership(tx,a),control=await requireControl(tx,a,serviceId),planned=await service(tx,a,serviceId);
+    if(control.status!=='active'||planned.status!=='planned')throw missing();
+    const c=(await cuesFor(tx,a,serviceId)).find(row=>row.status==='waiting');
+    const pin=c?await currentPin(tx,a,serviceId,c.id):null;
+    let binding=null;if(c&&pin){let current=false;try{await readyPin(tx,a,planned,c,pin);current=true;}catch{/* stale pin is displayed but cannot be acknowledged */}
+      binding={...pinView(pin),current,acknowledgement:current?await acknowledgedPin(tx,a,serviceId,pin,control,membershipId):null};}
+    return {serviceId,serviceVersion:planned.version,controlVersion:control.version,cue:c?{id:c.id,version:c.version,title:c.title}:null,binding};
+  });}catch(e){return fail(reply,e);}});
+  app.post(base+'/mine/:serviceId/resources',planOpts,async(req,reply)=>{try{const a=signedPlanActor(req),{serviceId}=key.parse(req.params),input=ackResource.parse(req.body);return await db.transaction(async tx=>{
+    await lock(tx,a.tenantId);const membershipId=await planMembership(tx,a),control=await requireControl(tx,a,serviceId),planned=await service(tx,a,serviceId);
+    if(control.status!=='active'||planned.status!=='planned'||planned.version!==input.serviceVersion||control.version!==input.controlVersion)throw conflict('Producer or service changed; review the resource again.');
+    const c=await exactCue(tx,a,serviceId,input),pin=await currentPin(tx,a,serviceId,c.id);
+    if(!pin||pin.id!==input.bindingId||pin.version!==input.bindingVersion)throw conflict('The exact cue resource changed.');
+    await readyPin(tx,a,planned,c,pin);
+    const commandHash=sha(input),prior=await priorResourceLog(tx,a,serviceId,input.requestKey);
+    if(prior){if(prior.data.commandHash!==commandHash||prior.data.membershipId!==membershipId||prior.data.controlEra!==control.data.controlEra)throw conflict('The resource acknowledgement reference changed.');return {receiptId:prior.id,bindingId:pin.id,bindingVersion:pin.version};}
+    const known=await acknowledgedPin(tx,a,serviceId,pin,control,membershipId);if(known)return {receiptId:known,bindingId:pin.id,bindingVersion:pin.version};
+    const saved=await resourceLog(tx,a,serviceId,{requestKey:input.requestKey,commandHash,membershipId,action:'ack-resource',bindingId:pin.id,bindingVersion:pin.version,controlEra:control.data.controlEra??null,cueId:c.id,cueVersion:c.version});
+    return {receiptId:saved.id,bindingId:pin.id,bindingVersion:pin.version};
+  });}catch(e){return fail(reply,e);}});
+
   app.post(base+'/mine/:serviceId',opts,async(request,reply)=>{
     try {
       const actor=auth(request),{serviceId}=key.parse(request.params),input=step.parse(request.body);
@@ -322,6 +431,9 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
             cueEvidence={...facts,priorHoldReason:held.reason,cueToStatus:'waiting',cueResultVersion:current.version};
           }else{
             if(held)throw conflict('The cue is held. Clear or resume the exact hold before completing it.');
+            const pin=await currentPin(tx,actor,serviceId,current.id);
+            if(pin){signedPlanActor(request);const membershipId=await planMembership(tx,actor);await readyPin(tx,actor,planned,current,pin);
+              if(!await acknowledgedPin(tx,actor,serviceId,pin,control,membershipId))throw conflict('Review and acknowledge this exact pinned cue resource before completing the cue.');}
             await tx.update(items).set({status:'done',version:current.version+1,updatedAt:new Date()}).where(eq(items.id,current.id));
             cueEvidence={...facts,cueToStatus:'done',cueResultVersion:current.version+1};
           }

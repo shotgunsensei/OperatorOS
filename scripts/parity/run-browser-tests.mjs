@@ -391,6 +391,7 @@ try {
       'e2e/church-volunteer-role-brief.spec.ts',
       'e2e/church-producer-monitor-phone.spec.ts',
       'e2e/church-producer-plan.spec.ts',
+      'e2e/church-producer-resources.spec.ts',
       'e2e/church-free-event-capacity-exact-host.spec.ts',
       'e2e/church-free-event-household.spec.ts',
       'e2e/church-free-event-companion-count.spec.ts',
