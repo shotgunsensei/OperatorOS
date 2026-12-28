@@ -335,3 +335,20 @@ test('Private current policy batch validates every receipt and reopens actual re
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);await page.setViewportSize({width:1280,height:900});
   await page.reload();await expect(page.getByLabel('Open my internal request')).toContainText('Grounds rules');expect(writes).toBe(2);
 });
+
+
+test('390px requester replaces a superseded preparation with latest exact policy and recovers without another write',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});const officer={id:randomUUID(),name:'Current officer'},documentId=randomUUID(),oldId=randomUUID(),purpose='Prepare internal policy evidence.',reason='Use the revised current policy instead.';
+ const oldDoc={id:documentId,title:'Policy record',revision:1,sourceRef:'OLD-REF',note:'Original internal version.',digest:'a'.repeat(64)},latest={...oldDoc,revision:2,sourceRef:'NEW-REF',note:'Revised internal version.',digest:'b'.repeat(64)};
+ const prior={id:oldId,documentId,requestedRevision:1,requestedDigest:oldDoc.digest,purpose,state:'working',version:2,canWithdraw:true};let successor:Record<string,unknown>|null=null,receipt:Record<string,unknown>|null=null,writes=0,reads=0,writePath='';
+ await installBundle(context,({path,method,body})=>{
+  if(path==='')return {status:200,body:{documents:[latest],requests:successor?[{...prior,state:'withdrawn',version:3,canWithdraw:false},successor]:[prior],officers:[officer]}};
+  if(path==='/requests/'+oldId&&method==='GET')return {status:200,body:{request:prior,document:oldDoc,canStart:false,canClose:false,canWithdraw:true,requestedVersionSuperseded:true,replacementSource:latest,events:[]}};
+  if(successor&&path==='/requests/'+successor.id)return {status:200,body:{request:successor,document:latest,canStart:false,canClose:false,canWithdraw:true,events:[]}};
+  if(path.startsWith('/requests/'+oldId+'/replace-source/')&&method==='PUT'){writes++;writePath=path;expect(body).toEqual({expectedVersion:2,documentDigest:oldDoc.digest,latestRevision:2,latestDigest:latest.digest,reason,replacementConfirmed:true});const eventId=path.split('/').at(-1)!,h=createHash('sha256').update(JSON.stringify(['hoa-policy-request-replacement-v1',tenantId,oldId,eventId])).digest('hex'),newId=`${h.slice(0,8)}-${h.slice(8,12)}-8${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;successor={...prior,id:newId,requestedRevision:2,requestedDigest:latest.digest,state:'open',version:1};receipt={oldRequestId:oldId,oldVersion:3,eventId,newRequestId:newId,documentId,previousRevision:1,previousDigest:oldDoc.digest,revision:2,digest:latest.digest,purpose,reason,replacedAt:'2026-12-28T12:00:00Z'};return {status:0,abort:true};}
+  if(path===writePath+'/recover'&&method==='POST'){reads++;return {status:200,body:receipt};}return {status:404};
+ });
+ await openFixture(page);await page.getByRole('combobox',{name:'Open my internal request'}).selectOption(oldId);
+ await expect(page.getByText('Latest internal reference: NEW-REF')).toBeVisible();await page.getByLabel('Reason to replace superseded request').fill(reason);await page.getByLabel('I reviewed the latest exact policy version and authorize a replacement preparation request only.').check();await page.getByRole('button',{name:'Replace superseded preparation request'}).click();
+ await page.getByRole('button',{name:'Check saved version replacement without resubmitting'}).click();await expect(page.getByText(/Old preparation request withdrawn/)).toBeVisible();expect(writes).toBe(1);expect(reads).toBe(1);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
