@@ -89,7 +89,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      const seal=visit&&session?.restartSeals ? session.restartSeals[visit.id] : session?.restartSeal;
      if(!seal||!visit||visit.data.actualArrivalWorkerId!==session?.userId||visit.version!==Number(u.searchParams.get('expectedVersion')))
        return r.fulfill({status:404,json:{error:'No current scope'}});
-     return r.fulfill({json:{scopeSeal:seal}});
+     return r.fulfill({json:{scopeSeal:seal},headers:{'Cache-Control':'private, no-store'}});
    }
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:session?.manager??true}}});
    const body=r.request().postDataJSON();
