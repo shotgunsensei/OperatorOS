@@ -19,3 +19,6 @@ export type FoodShiftHandoff={snapshot:FoodShiftHandoffEvidence;basis:string;can
 export type FoodShiftHandoffFollowupInput={handoffId:string;basis:string;previousId:string|null;outcome:'investigation-open'|'explanation-documented';reference:string;note:string;reviewed:true};
 export type FoodShiftHandoffFollowup=Omit<FoodShiftHandoffFollowupInput,'reviewed'>&{id:string;stationId:string;drawerId:string;actorId:string;reviewedAt:string;countedCents:number;receivedCents:number;differenceCents:number};
 export type FoodShiftHandoffFollowupDesk={handoffId:string;basis:string;canReview:boolean;reviews:FoodShiftHandoffFollowup[];nextCursor:string|null};
+
+export type FoodShiftHandoffBatchInput={entries:(FoodShiftHandoffInput&{drawerId:string})[]};
+export type FoodShiftHandoffBatchReceipt={id:string;stationId:string;actorId:string;input:FoodShiftHandoffBatchInput;receipts:FoodShiftHandoffReceipt[]};

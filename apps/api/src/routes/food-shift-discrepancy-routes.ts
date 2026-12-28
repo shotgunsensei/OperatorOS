@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {readShiftDiscrepancy,recordShiftDiscrepancy,ShiftDiscrepancyError} from '../lib/industry/food-shift-discrepancy.js';
-import {readShiftJournal,recordShiftJournal,shiftJournalInput,ShiftJournalError,readShiftHandoff,receiveShiftHandoff,shiftHandoffInput,readShiftHandoffFollowups,recordShiftHandoffFollowup,shiftHandoffFollowupInput} from '../lib/industry/food-shift-journal.js';
+import {readShiftJournal,recordShiftJournal,shiftJournalInput,ShiftJournalError,readShiftHandoff,receiveShiftHandoff,shiftHandoffInput,receiveShiftHandoffBatch,shiftHandoffBatchInput,readShiftHandoffFollowups,recordShiftHandoffFollowup,shiftHandoffFollowupInput} from '../lib/industry/food-shift-journal.js';
 import {discrepancyReview} from '../lib/industry/food-shift-discrepancy-basis.js';
 
 import {listFoodSafeDrops,recordFoodSafeDrop,SafeDropError,safeDropInput,summarizeFoodSafeDropHandoffs} from '../lib/industry/food-safe-drop-receipt.js';
@@ -85,6 +85,13 @@ export async function registerFoodShiftDiscrepancyRoutes(app:FastifyInstance){
     const s=scope(request,p.data.stationId,p.data.drawerId);
     if(!s?.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to receive sealed drawer cash.'});
     try{const out=await receiveShiftHandoff(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
+  app.put('/v1/modules/'+slug+'/register/stations/:stationId/history/drawer-handoff-batches/:commandId',{...write,bodyLimit:8192},async(request,reply)=>{
+    const p=z.object({stationId:id,commandId:id}).strict().safeParse(request.params),b=shiftHandoffBatchInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,b.data.entries[0].drawerId);
+    if(!s?.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Independent manager access is required to receive sealed drawers.'});
+    try{const out=await receiveShiftHandoffBatch(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.get(handoff+'/followups',read,async(request,reply)=>{
     const p=base.safeParse(request.params),q=empty.extend({after:id.optional()}).safeParse(request.query);

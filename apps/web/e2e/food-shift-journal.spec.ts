@@ -119,6 +119,50 @@ test('independent manager seals exact native shift journal, preserves pending ev
     expect(finalInvestigation.reviews[1]).toEqual(firstReview);
     expect((await call('PUT',investigations+'/'+firstReview.id,investigation,f.managerSession)).wire).toEqual(firstReview);
     expect((await call('GET',handoff,undefined,f.managerSession)).wire.receipt).toEqual(savedHandoff);
+    // Two independent physical custody acknowledgments, one native transaction.
+    const cohort=[randomUUID(),randomUUID()].sort();
+    for(const id of cohort){
+      expect((await call('PUT',station+'/drawers/'+id,{floatCents:1000})).status).toBe(201);
+      expect((await call('PUT',root+'/drawers/'+id+'/close',{countedCents:1000})).status).toBe(200);
+    }
+    const originalCohort=await Promise.all(cohort.map(id=>call('GET',station+'/history/'+id+'/drawer-handoff',undefined,f.managerSession)));
+    expect(originalCohort.every(r=>r.status===200&&r.wire.canReceive)).toBe(true);
+    const batchPath=station+'/history/drawer-handoff-batches/'+randomUUID();
+    const batchInput={entries:cohort.map((drawerId,index)=>({drawerId,basis:originalCohort[index].wire.basis,receivedCents:1000-index*10,reference:'GROUP-00'+index,note:index?'Ten cent witnessed difference':'',witnessed:true}))};
+    expect((await call('PUT',batchPath,batchInput)).status).toBe(403);
+    expect((await call('PUT',batchPath,batchInput,f.foreignSession,f.foreignTenant)).status).toBe(404);
+    expect((await call('PUT',batchPath,{entries:[batchInput.entries[0],{...batchInput.entries[1],basis:'0'.repeat(64)}]},f.managerSession)).status).toBe(409);
+    expect((await call('GET',station+'/history/'+cohort[0]+'/drawer-handoff',undefined,f.managerSession)).wire.receipt).toBeNull();
+    await page.getByText('Station daily cash close',{exact:true}).click();
+    const stationDay=page.getByRole('region',{name:'Station daily cash close'});
+    await stationDay.getByLabel('Close date (UTC)').fill(day);
+    await stationDay.getByRole('button',{name:'Compare sealed drawers'}).click();
+    await stationDay.getByText('Receive multiple sealed drawers',{exact:true}).click();
+    const batchDesk=stationDay.getByRole('region',{name:'Receive multiple sealed drawers'});
+    for(const id of cohort)await batchDesk.getByLabel(new RegExp('Drawer '+id.slice(-8)+' closed')).check();
+    await batchDesk.getByRole('button',{name:'Review selected sealed drawers'}).click();
+    for(const [index,id] of cohort.entries()){
+      const suffix=id.slice(-8);
+      await batchDesk.getByLabel('Actual received for '+suffix+' ($)',{exact:true}).fill(index?'9.90':'10.00');
+      await batchDesk.getByLabel('Bag reference for '+suffix).fill(batchInput.entries[index].reference);
+      await batchDesk.getByLabel('Difference note for '+suffix).fill(batchInput.entries[index].note);
+      await batchDesk.getByLabel('Personally verified physical custody of drawer '+suffix).check();
+    }
+    let originalBatch:unknown;
+    await page.route('**/drawer-handoff-batches/*',async route=>{
+      const out=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});
+      expect(out.status()).toBe(201);originalBatch=await out.json();await route.abort();
+    },{times:1});
+    await batchDesk.getByRole('button',{name:'Record verified drawer custody batch'}).click();
+    await expect(batchDesk.getByRole('button',{name:'Retry original drawer custody batch'})).toBeVisible();
+    const batchReplay=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/drawer-handoff-batches/'));
+    await batchDesk.getByRole('button',{name:'Retry original drawer custody batch'}).click();
+    const batchRecovered=await batchReplay;expect(batchRecovered.status()).toBe(200);expect(await batchRecovered.json()).toEqual(originalBatch);
+    await expect(batchDesk).toContainText('Verified custody records saved together');
+    const independentlySaved=await Promise.all(cohort.map(id=>call('GET',station+'/history/'+id+'/drawer-handoff',undefined,f.managerSession)));
+    expect(independentlySaved.map(r=>r.wire.receipt.differenceCents)).toEqual([0,-10]);
+    expect((await call('PUT',batchPath,batchInput,f.managerSession)).status).toBe(409);
+    for(const id of cohort)expect((await call('GET',root+'/drawers/'+id+'/close',undefined,f.managerSession)).wire).toMatchObject({countedCents:1000,varianceCents:0});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });
