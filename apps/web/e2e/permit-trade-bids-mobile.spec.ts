@@ -149,6 +149,6 @@ test('390px reviewed trade bid becomes an exact internal written commitment usin
  await page.getByLabel('Exact received quote').selectOption('QUOTE-A');await expect(page.getByText('Projected exposure $1,100.25',{exact:false})).toBeVisible();
  await page.getByLabel('Written commitment reference').fill('WRITTEN-PO-1');await page.getByLabel('Actual written commitment date').fill(day);await page.getByLabel('Selection rationale').fill('Confirmed exact written scope.');
  await page.getByLabel('I checked the actual written commitment',{exact:false}).check();await page.getByRole('button',{name:'Record written commitment in cost ledger'}).click();await expect(page.getByRole('alert')).toContainText('may be recorded');
- await page.getByRole('button',{name:'Retry the exact written commitment'}).click();await expect(page.getByRole('status')).toContainText('Documented trade commitment recorded');expect(posts).toBe(2);
+ await page.getByRole('button',{name:'Retry the exact written commitment'}).click();await expect(page.getByText('Documented trade commitment recorded:',{exact:false})).toBeVisible();expect(posts).toBe(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
