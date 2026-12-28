@@ -14,7 +14,7 @@ import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-regis
 import { registerCashInDatabase,readRegisterCashPosting,readPartialRegisterCash } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
-import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
+import { reconcileOfflineCash,readOfflineCashRecovery } from '../lib/industry/food-register-offline-cash.js';
 import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register-station-day.js';
 import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
@@ -161,6 +161,14 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
         return offlineFailure(request,reply,new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE'));
       try{return await readOfflineDrawerSetup(authorized);}
       catch(error){return offlineFailure(request,reply,error);}
+    });
+    app.get(drawerPath+'/offline/recovery',write,async(request,reply)=>{
+      const path=drawerSchema.safeParse(request.params);
+      if(!path.success||!querySchema.safeParse(request.query).success)
+        return reply.code(400).send({code:'REGISTER_OFFLINE_REQUEST_INVALID',error:'Check the original offline drawer reference.'});
+      const s=scope(request,path.data.drawerId);
+      if(s.tenant!==pilotTenant)return offlineFailure(request,reply,new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE'));
+      try{return await readOfflineCashRecovery(s);}catch(error){return offlineFailure(request,reply,error);}
     });
     for (const [suffix,limit,processOffline] of [
       ['enrollment',2048,enrollOfflineDrawer],
