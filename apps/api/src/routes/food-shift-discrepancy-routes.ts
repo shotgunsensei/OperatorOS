@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {readShiftDiscrepancy,recordShiftDiscrepancy,ShiftDiscrepancyError} from '../lib/industry/food-shift-discrepancy.js';
-import {readShiftJournal,recordShiftJournal,shiftJournalInput,ShiftJournalError,readShiftHandoff,receiveShiftHandoff,shiftHandoffInput} from '../lib/industry/food-shift-journal.js';
+import {readShiftJournal,recordShiftJournal,shiftJournalInput,ShiftJournalError,readShiftHandoff,receiveShiftHandoff,shiftHandoffInput,readShiftHandoffFollowups,recordShiftHandoffFollowup,shiftHandoffFollowupInput} from '../lib/industry/food-shift-journal.js';
 import {discrepancyReview} from '../lib/industry/food-shift-discrepancy-basis.js';
 
 import {listFoodSafeDrops,recordFoodSafeDrop,SafeDropError,safeDropInput,summarizeFoodSafeDropHandoffs} from '../lib/industry/food-safe-drop-receipt.js';
@@ -85,6 +85,20 @@ export async function registerFoodShiftDiscrepancyRoutes(app:FastifyInstance){
     const s=scope(request,p.data.stationId,p.data.drawerId);
     if(!s?.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to receive sealed drawer cash.'});
     try{const out=await receiveShiftHandoff(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
+  app.get(handoff+'/followups',read,async(request,reply)=>{
+    const p=base.safeParse(request.params),q=empty.extend({after:id.optional()}).safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);
+    if(!s?.manager)return fail(request,reply,new ShiftJournalError('SHIFT_JOURNAL_NOT_FOUND'));
+    try{return await readShiftHandoffFollowups(s,q.data.after);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(handoff+'/followups/:commandId',write,async(request,reply)=>{
+    const p=review.safeParse(request.params),b=shiftHandoffFollowupInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);
+    if(!s?.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to investigate the custody difference.'});
+    try{const out=await recordShiftHandoffFollowup(s,p.data.commandId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.get(voids,read,async(request,reply)=>{
     const p=base.safeParse(request.params),q=empty.extend({after:id.optional()}).safeParse(request.query);

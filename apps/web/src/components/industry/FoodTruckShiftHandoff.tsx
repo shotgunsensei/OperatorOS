@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId} from '@/lib/auth';
 import type {FoodShiftHandoff,FoodShiftHandoffInput,FoodShiftHandoffReceipt} from '@/lib/food-shift-journal';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import FoodTruckShiftHandoffFollowup from './FoodTruckShiftHandoffFollowup';
 type Marker={id:string;input:FoodShiftHandoffInput};
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal' as const};
@@ -47,7 +48,7 @@ export default function FoodTruckShiftHandoff({tenant,station,drawer}:{tenant:st
     {s&&<><p>Original expected close: {money(s.expectedCents)}; cashier counted {money(s.countedCents)}; cash-count variance {money(s.varianceCents)}.</p>
       {r?<article><strong>{r.differenceCents===0?'Received amount matches cashier count':'Handoff difference recorded - investigate separately'}</strong>
         <p>Physically received {money(r.receivedCents)}; custody difference {money(r.differenceCents)}; sealed bag {r.reference}.</p><p>{r.note}</p>
-        <p>Receipt {r.id} at {new Date(r.receivedAt).toLocaleString()}</p><button type="button" style={button} onClick={()=>download(r)}>Download original custody receipt</button></article>:
+        <p>Receipt {r.id} at {new Date(r.receivedAt).toLocaleString()}</p><button type="button" style={button} onClick={()=>download(r)}>Download original custody receipt</button>{r.differenceCents!==0&&<FoodTruckShiftHandoffFollowup key={r.id} tenant={tenant} station={station} drawer={drawer} receipt={r}/>}</article>:
       report?.canReceive?<form onSubmit={submit} style={{display:'grid',gap:8}}>
         <label>Actual cash physically received ($)<input required inputMode="decimal" value={value} onChange={e=>setValue(e.target.value)} disabled={busy||!!pending||storageBlocked} style={{width:'100%',minHeight:44,boxSizing:'border-box',color:semantic.text,background:semantic.bg}}/></label>
         {difference!==null&&<p>Difference from cashier count: {money(difference)}</p>}

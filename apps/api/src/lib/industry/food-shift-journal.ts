@@ -191,3 +191,59 @@ export async function receiveShiftHandoff(s:Scope,commandId:string,input:Handoff
   if(!inserted)throw fail('SHIFT_JOURNAL_CONFLICT');
   return {created:true,value:readHandoffRecord(inserted)};
 });}
+
+const followupKind='private_food_drawer_custody_followup_v1';
+export const shiftHandoffFollowupInput=z.object({handoffId:id,basis:digest,previousId:id.nullable(),
+  outcome:z.enum(['investigation-open','explanation-documented']),reference,note:handoffNote.refine(v=>v.length>=5),reviewed:z.literal(true)}).strict();
+type FollowupInput=z.infer<typeof shiftHandoffFollowupInput>;
+const followupRecord=z.object({stationId:id,drawerId:id,actorId:id,handoffId:id,basis:digest,previousId:id.nullable(),
+  outcome:shiftHandoffFollowupInput.shape.outcome,reference,note:shiftHandoffFollowupInput.shape.note,reviewedAt:at,
+  countedCents:cents,receivedCents:cents,differenceCents:signed}).strict();
+const followupScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${followupKind} AND deleted_at IS NULL`;
+function readFollowup(row:Row){
+  const d=followupRecord.safeParse(row.data);
+  if(!d.success||row.version!==1||row.status!=='reviewed'||row.actorId!==d.data.actorId||
+    d.data.differenceCents===0||d.data.differenceCents!==d.data.receivedCents-d.data.countedCents)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  return {id:row.id,...d.data};
+}
+async function currentFollowups(tx:Tx,s:Scope,handoff:NonNullable<Awaited<ReturnType<typeof currentHandoff>>>,after?:string){
+  const scope=sql`${followupScope(s)} AND data->>'stationId'=${s.station} AND data->>'drawerId'=${s.drawer} AND data->>'handoffId'=${handoff.id}`;
+  if(after&&!(await tx.execute(sql`SELECT id FROM module_workflow_items WHERE ${scope} AND id=${after}`)).rows.length)throw fail('SHIFT_JOURNAL_NOT_FOUND');
+  const rows=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${scope} AND
+    (${after??null}::varchar IS NULL OR (created_at,id)<(SELECT created_at,id FROM module_workflow_items WHERE ${scope} AND id=${after??null}))
+    ORDER BY created_at DESC,id DESC LIMIT 11`)).rows.map(readFollowup);
+  if(rows.some(r=>r.basis!==followupBasis(handoff)||r.countedCents!==handoff.evidence.countedCents||r.receivedCents!==handoff.receivedCents||
+    r.differenceCents!==handoff.differenceCents||r.reviewedAt<handoff.receivedAt||r.actorId===handoff.cashierId))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  return {reviews:rows.slice(0,10),nextCursor:rows.length>10?rows[9].id:null};
+}
+function followupBasis(handoff:NonNullable<Awaited<ReturnType<typeof currentHandoff>>>){
+  return createHash('sha256').update(JSON.stringify([handoff.id,handoff.basis,handoff.actorId,handoff.cashierId,handoff.receivedAt,
+    handoff.receivedCents,handoff.differenceCents,handoff.reference,handoff.note])).digest('hex');
+}
+async function verifiedHandoff(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorization>>){
+  const h=await currentHandoff(tx,s),v=await handoffEvidence(tx,s,close);
+  if(!h||h.differenceCents===0||h.basis!==evidenceHash(v))throw fail('SHIFT_JOURNAL_NOT_FOUND');
+  return h;
+}
+/** Custody discrepancy investigation, never a new receipt, accounting correction or cash adjustment. */
+export async function readShiftHandoffFollowups(s:Scope,after?:string){return db.transaction(async tx=>{
+  const close=await authorization(tx,s,false),h=await verifiedHandoff(tx,s,close);
+  return {handoffId:h.id,basis:followupBasis(h),canReview:s.actor!==h.cashierId,...await currentFollowups(tx,s,h,after)};
+});}
+export async function recordShiftHandoffFollowup(s:Scope,commandId:string,input:FollowupInput){return db.transaction(async tx=>{
+  const close=await authorization(tx,s,true),h=await verifiedHandoff(tx,s,close);
+  const prior=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${followupScope(s)} AND id=${commandId}`)).rows[0];
+  if(prior){const r=readFollowup(prior);if(r.actorId!==s.actor||r.stationId!==s.station||r.drawerId!==s.drawer||
+    r.handoffId!==input.handoffId||r.basis!==input.basis||r.previousId!==input.previousId||r.outcome!==input.outcome||
+    r.reference!==input.reference||r.note!==input.note)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:false,value:r};}
+  const basis=followupBasis(h),{reviews}=await currentFollowups(tx,s,h);
+  if(input.handoffId!==h.id||input.basis!==basis||input.previousId!==(reviews[0]?.id??null))throw fail('SHIFT_JOURNAL_CHANGED');
+  if(reviews[0]?.outcome===input.outcome&&reviews[0].reference===input.reference&&reviews[0].note===input.note)throw fail('SHIFT_JOURNAL_CONFLICT');
+  const data={stationId:s.station,drawerId:s.drawer,actorId:s.actor,handoffId:h.id,basis,previousId:input.previousId,
+    outcome:input.outcome,reference:input.reference,note:input.note,reviewedAt:new Date().toISOString(),
+    countedCents:h.evidence.countedCents,receivedCents:h.receivedCents,differenceCents:h.differenceCents};
+  const inserted=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${followupKind},'Private drawer custody discrepancy follow-up','reviewed',${JSON.stringify(data)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
+  if(!inserted)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:true,value:readFollowup(inserted)};
+});}
