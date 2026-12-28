@@ -120,6 +120,37 @@ test('Adult linked household seats remain atomic at capacity, FIFO and attendanc
     assert.equal(promoted.find((p:any)=>p.userId===b.id).status,'confirmed');assert.equal(promoted.find((p:any)=>p.userId===c.id).status,'confirmed');assert.equal(promoted.find((p:any)=>p.userId===reviewer.id).status,'waitlisted');
     const recovered=check(await api(owner,reduction+'/receipt/'+command.requestId),200).receipt;assert.equal(recovered.id,reduced.id);assert.equal(recovered.reservedSeats,3);
     check(await api(owner,reduction+'/confirm',{...command,capacity:2}),409);
+    const resizeEvent=check(await patch(check(await post('church_free_event','Resize household fixture',{date,time:'11:00',location:'Hall',capacity:'4'}),201),'open'),200);
+    const zBase=()=>({eventId:resizeEvent.id,eventVersion:resizeEvent.version,requestId:randomUUID()});
+    const zCohort=(count:number)=>({...zBase(),action:'register-cohort',seatCount:count,adultLeadAttested:true,confirmed:true});
+    check(await request(a,zCohort(3)),200);assert.equal(check(await request(b,zCohort(2)),200).status,'waitlisted');
+    assert.equal(check(await request(c,{...zBase(),action:'register'}),200).status,'waitlisted');
+    assert.equal(check(await request(reviewer,{...zBase(),action:'register'}),200).status,'waitlisted');
+    const zMe=async(user:Actor)=>check(await api(user,self),200).events.find((e:any)=>e.id===resizeEvent.id);
+    const bOriginal=await zMe(b),aOriginal=await zMe(a);
+    const shrinkB={...zBase(),action:'reduce-cohort',registrationId:bOriginal.registrationId,registrationVersion:bOriginal.registrationVersion,
+      expectedStatus:'waitlisted',seatCount:2,newSeatCount:1,adultLeadAttested:true,confirmed:true};
+    check(await request(b,{...shrinkB,newSeatCount:2}),409);
+    check(await request(a,shrinkB),409);check(await request(outsider,shrinkB),404);
+    const results=await Promise.all([request(b,shrinkB),request(b,shrinkB)]);
+    const shrunkB=check(results[0],200);assert.deepEqual(check(results[1],200),shrunkB);
+    assert.equal(shrunkB.status,'confirmed');assert.equal(shrunkB.seatCount,1);
+    assert.equal((await zMe(b)).registrationId,bOriginal.registrationId);
+    assert.equal((await zMe(b)).household,true);
+    assert.equal((await zMe(c)).registrationStatus,'waitlisted');
+    const shrinkA={...zBase(),action:'reduce-cohort',registrationId:aOriginal.registrationId,registrationVersion:aOriginal.registrationVersion,
+      expectedStatus:'confirmed',seatCount:3,newSeatCount:1,adultLeadAttested:true,confirmed:true};
+    assert.equal(check(await request(a,shrinkA),200).seatCount,1);
+    const seats=check(await api(owner,self+'/'+resizeEvent.id+'/coordinator'),200).registrations;
+    assert.equal(seats.filter((r:any)=>r.status==='confirmed').reduce((n:number,r:any)=>n+(r.seatCount??1),0),4);
+    assert.equal((await zMe(c)).registrationStatus,'confirmed');assert.equal((await zMe(reviewer)).registrationStatus,'confirmed');
+    const shrinkReceipt=check(await api(b,self+'/household-receipt/'+shrinkB.requestId),200);
+    assert.equal(shrinkReceipt.previousSeatCount,2);assert.equal(shrinkReceipt.resultRegistrationVersion,bOriginal.registrationVersion+2);
+    check(await api(a,self+'/household-receipt/'+shrinkB.requestId),404);
+    check(await request(b,{...zBase(),action:'cancel'}),409);
+    const one=await zMe(b);
+    check(await request(b,{...zBase(),action:'cancel-cohort',registrationId:one.registrationId,registrationVersion:one.registrationVersion,
+      expectedStatus:'confirmed',seatCount:1,confirmed:true}),200);
     check(await api(owner,base+'/volunteer-self/link',{action:'revoke',userId:a.id,volunteerId:rosterA.id}),200);
     const staleCount=check(await api(owner,countPath),200);
     assert.equal(staleCount.observedOccupied,0);assert.equal(staleCount.unobserved,1);assert.equal(staleCount.eligible.length,0);
