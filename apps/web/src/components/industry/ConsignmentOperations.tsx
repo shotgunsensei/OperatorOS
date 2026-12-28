@@ -48,6 +48,7 @@ import ConsignmentIndependentPayoutDesk from './ConsignmentIndependentPayoutDesk
 import ConsignmentPayoutReadback from './ConsignmentPayoutReadback';
 import ConsignmentCameraScan from './ConsignmentCameraScan';
 import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
+import ConsignmentReceivedCatalogCorrection,{canCorrectReceivedCatalog} from './ConsignmentReceivedCatalogCorrection';
 import ConsignmentMixedTagDesk from './ConsignmentMixedTagDesk';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
@@ -608,6 +609,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <div style={{display:'grid',gap:space.md,alignContent:'start'}}>
         {!ambiguousScan && canWrite && selectedItem && (['on_floor','received','held','withdrawn'].includes(selectedItem.status)||(ops.canManage&&['picked_up','donated'].includes(selectedItem.status))) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
+          {ops.canManage&&canCorrectReceivedCatalog(selectedItem)&&<ConsignmentReceivedCatalogCorrection key={tenantId+':'+selectedItem.id+':'+selectedItem.version} tenantId={tenantId} item={selectedItem} canEdit={canEdit} onSaved={ops.reload}/>}
           {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
           {typeof selectedItem.data.intakeSplitExceptionId==='string'&&<p>One-item reviewed split: {(Number(selectedItem.data.consignorShareBps)/100).toFixed(2)}% frozen at intake.</p>}
           {canLogSale(selectedItem) && !basketIds.includes(selectedItem.id)&&<form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>

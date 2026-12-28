@@ -1,3 +1,4 @@
+import {registerConsignmentReceivedCatalogCorrection} from '../lib/industry/consignment-received-catalog-correction.js';
 import {registerConsignmentPosSourceReplacement} from '../lib/industry/consignment-pos-source-replacement.js';
 import {registerPetRenewalScheduleReplacement} from './pet-renewal-schedule-replacement-routes.js';
 import {registerPetProactiveRenewal} from './pet-proactive-renewal-routes.js';
@@ -386,6 +387,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentOverrideReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerOwnedMovementBatch(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagReprint(app,hasManagerAccess);
+  registerConsignmentReceivedCatalogCorrection(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentTagPrintBatch(app,hasManagerAccess);
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
