@@ -50,6 +50,7 @@ import { PetClassGraduationDesk } from './PetClassGraduationDesk';
 import { PetClassMakeupDesk } from './PetClassMakeupDesk';
 import { PetGroupClasses } from './PetGroupClasses';
 import { PetPackageWallet, VisitPackagePicker, eligibleVisitPackages, creditState,petVisitServices } from './PetPackageWallet';
+import {PetRenewalBatch} from './PetRenewalBatch';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -1004,6 +1005,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
       <PetCreditReviewDesk key={'credit-review:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records}/>
       <PetNativeImport key={'native-import:'+tenantId} tenantId={tenantId} canManage={store.canManage&&canWrite} ready={ready&&!store.refreshRequired} records={store.records} reload={store.reload}/>
+      {store.canManage&&canWrite&&<PetRenewalBatch key={'renewal-batch:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
       <PetRoomUsageReport key={'room-usage:'+tenantId} store={store} defaultDay={day} onInspect={editingVisible?undefined:inspectRoomBooking}/>
       <PetVisitTimeReview key={'visit-time-review:'+tenantId} tenantId={tenantId} store={store} defaultDay={day} canWrite={canWrite}/>

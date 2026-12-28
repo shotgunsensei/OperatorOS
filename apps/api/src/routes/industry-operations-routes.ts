@@ -1,3 +1,4 @@
+import {registerPetRenewalBatch} from './pet-renewal-batch-routes.js';
 import {registerPetWorkerAbsence} from './pet-worker-absence-routes.js';
 import {registerPetWorkerPeriod} from './pet-worker-period-routes.js';
 import {registerPetFreezeReplacement} from './pet-package-freeze-replacement-routes.js';
@@ -421,6 +422,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
       registerPetWorkerPeriod(app,path+'/worker-period',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetRenewalBatch(app,path+'/renewal-batch',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,next,current)=>{
+          try{
+            const contract=kinds.package_renewal;
+            if(!contract.transitions[current.status]?.includes(next.status)||!['paused','voided'].includes(next.status))throw badState('Exact non-issuing renewal disposition changed.');
+            contract.validateState?.(next,current);
+            await enforce(tx,tenantId,slug,'package_renewal',contract,next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
       registerPetWorkerAbsence(app,path+'/worker-absence',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
         async(tx,tenantId,actorId,next)=>{
           try{
