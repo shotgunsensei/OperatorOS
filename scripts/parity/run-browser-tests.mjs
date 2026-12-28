@@ -293,6 +293,7 @@ try {
       'e2e/property-ownership-desk.spec.ts',
       'e2e/property-asset-register.spec.ts',
       'e2e/property-vendor-directory.spec.ts',
+      'e2e/property-vendor-fund-allocation.spec.ts',
       'e2e/property-arc-condition-plan.spec.ts',
       'e2e/property-resident-ack.spec.ts',
       'e2e/property-prepared-record-recall.spec.ts',
