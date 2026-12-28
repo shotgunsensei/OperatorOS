@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import {churchRoleMaterialIds,churchRoleMaterialPack,exactChurchRoleMaterial,type ChurchRoleMaterialId,type ChurchRoleMaterial} from '@operatoros/sdk/church-role-material-packs';
 import {exactLinkReview,linkActionAllowed,type LinkPair,type LinkReview} from './church-volunteer-link-review';
 import { MySubstitutionOffers,MyReplacementRequest } from './ChurchSubstitutionOffer';
 import ChurchSelfAvailability from './ChurchSelfAvailability';
@@ -86,10 +87,17 @@ const stepLabels={
 } as const;
 type Step=keyof typeof stepLabels;
 type BriefAcknowledgment={id:string;recordedAt:string};
-type ExactBrief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{briefId:string;steps:Step[];acknowledgment:BriefAcknowledgment|null};
-type Brief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{briefId:string|null;basis:string|null;steps:Step[];acknowledgment?:BriefAcknowledgment|null};
+type ExactBrief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{briefId:string;steps:Step[];acknowledgment:BriefAcknowledgment|null;materialPack?:ChurchRoleMaterial};
+type Brief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{briefId:string|null;basis:string|null;steps:Step[];acknowledgment?:BriefAcknowledgment|null;materialPack?:ChurchRoleMaterial;materialCurrent?:boolean};
+function RoleMaterial({pack}:{pack:ChurchRoleMaterial}){
+  return <section aria-label="Assigned operational role guide" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+    <h4>{pack.title}</h4><p>Version {pack.id}. Operational guidance only, not qualification or access approval.</p>
+    {pack.sections.map(section=><div key={section.title}><h5>{section.title}</h5><ul>{section.items.map(item=><li key={item}>{item}</li>)}</ul></div>)}
+  </section>;
+}
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
+  const [packId,setPackId]=useState<ChurchRoleMaterialId|''>('');
   const [working,setWorking]=useState(false),[message,setMessage]=useState('');
   const busy=useRef(false);
   const loadExact=async ()=>{
@@ -97,12 +105,13 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
     const bound=result?.coverageId===slot.id&&result.coverageVersion===slot.version&&result.serviceVersion===service.version;
     if(!bound||!Array.isArray(result.steps)||result.steps.some(step=>!Object.hasOwn(stepLabels,step))||
       new Set(result.steps).size!==result.steps.length||
+      (result.materialPack!==undefined&&(!result.briefId||!exactChurchRoleMaterial(result.materialPack)||typeof result.materialCurrent!=='boolean'))||
       (result.briefId===null?result.steps.length!==0:typeof result.briefId!=='string'||!result.briefId||result.basis!==result.briefId||!result.steps.length)){
       throw new Error('The role brief did not match this assignment. Refresh before reviewing it.');
     }
     return result;
   };
-  function show(result:Brief){setReview(result);setSteps(result.steps);setAdult(false);}
+  function show(result:Brief){setReview(result);setSteps(result.steps);setPackId(result.materialPack?.id??'');setAdult(false);}
   const reload=async ()=>show(await loadExact());
   async function run(action:()=>Promise<void>){
     if(disabled||busy.current)return;
@@ -115,10 +124,11 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
     if(action==='publish'&&(!steps.length||review.briefId||!adult))return;
     if(action==='withdraw'&&!review.briefId)return;
     const result=await request<{briefId:string;published:boolean}>(tenantId,'/brief',{action,coverageId:slot.id,coverageVersion:slot.version,
-      serviceVersion:service.version,...(action==='publish'?{steps,basis:review.basis,adultRoleAttested:true}:{briefId:review.briefId})});
+      serviceVersion:service.version,...(action==='publish'?{steps,basis:review.basis,adultRoleAttested:true,...(packId?{materialPackId:packId}:{})}:{briefId:review.briefId})});
     const current=await loadExact();
     const matches=action==='publish'?result?.published===true&&!!current.briefId&&current.briefId===result.briefId&&
-      current.steps.length===steps.length&&current.steps.every((step,index)=>step===steps[index]):
+      current.steps.length===steps.length&&current.steps.every((step,index)=>step===steps[index])&&
+      (current.materialPack?.id??'')===packId&&(!packId||current.materialCurrent===true):
       result?.published===false&&result.briefId===review.briefId&&current.briefId===null&&
         typeof current.basis==='string'&&current.basis!==review.basis;
     if(!matches)throw new Error('The exact role brief change could not be confirmed. Load the role brief again before acting.');
@@ -127,7 +137,7 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
   }
   return <details>
     <summary>Private role brief</summary>
-    <p>Share a short operational checklist only with the adult volunteer who signed their own current acceptance. Older acceptances may need to be refreshed. No message is sent.</p>
+    <p>Share a short operational checklist and optional versioned role guide only with the adult volunteer who signed their own current acceptance. Older acceptances may need to be refreshed. No message is sent.</p>
     <button type="button" disabled={working||disabled} onClick={()=>void run(reload)}>Load role brief</button>
     {review&&<fieldset disabled={working||disabled||!!review.briefId}>
       <legend>Operational steps</legend>
@@ -137,6 +147,10 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
       {!review.briefId&&<label style={{display:'block'}}><input type="checkbox" checked={adult}
         onChange={e=>setAdult(e.target.checked)}/>I verified this is an adult volunteer assignment</label>}
     </fieldset>}
+    {review&&<><label>Optional operational role guide <select value={packId} disabled={working||disabled||!!review.briefId} onChange={e=>{setPackId(e.target.value as ChurchRoleMaterialId|'');setAdult(false);}}>
+      <option value="">Checklist only</option>{churchRoleMaterialIds.map(id=><option key={id} value={id}>{churchRoleMaterialPack(id)?.title}</option>)}
+    </select></label>{churchRoleMaterialPack(packId)&&<RoleMaterial pack={churchRoleMaterialPack(packId)!}/>}
+    {review.materialCurrent===false&&<p>Published guide no longer matches current adult acceptance. Withdraw it before sharing a new guide.</p>}</>}
     {review?.briefId&&<p>{review.acknowledgment?'Reviewed by assigned adult · Receipt '+review.acknowledgment.id:'No current volunteer acknowledgment.'}</p>}
     {review&&(review.briefId?
       <button type="button" disabled={working||disabled} onClick={()=>void run(()=>change('withdraw'))}>Withdraw published role brief</button>:
@@ -223,7 +237,8 @@ export default function ChurchVolunteerSelf() {
       const data=await request<ExactBrief>(scope,'/brief/'+encodeURIComponent(row.coverageId)+'?'+query);
       if(getActiveTenantId()!==scope||data?.coverageId!==row.coverageId||data.coverageVersion!==row.coverageVersion||
         data.serviceVersion!==row.serviceVersion||typeof data.briefId!=='string'||!data.briefId||!Array.isArray(data.steps)||!data.steps.length||data.steps.length>4||
-        new Set(data.steps).size!==data.steps.length||!data.steps.every(step=>Object.hasOwn(stepLabels,step))) {
+        new Set(data.steps).size!==data.steps.length||!data.steps.every(step=>Object.hasOwn(stepLabels,step))||
+        (data.materialPack!==undefined&&!exactChurchRoleMaterial(data.materialPack))) {
         setAssignments(null);
         throw new Error('Could not verify the exact assignment. Load your assignments again.');
       }
@@ -242,7 +257,7 @@ export default function ChurchVolunteerSelf() {
     try{
       const data=await request<{briefId:string;acknowledgment:BriefAcknowledgment}>(scope,
         '/brief/'+encodeURIComponent(current.coverageId)+'/acknowledge',{
-          briefId:current.briefId,coverageVersion:current.coverageVersion,serviceVersion:current.serviceVersion,acknowledged:true,
+          briefId:current.briefId,coverageVersion:current.coverageVersion,serviceVersion:current.serviceVersion,acknowledged:true,...(current.materialPack?{materialPackId:current.materialPack.id}:{}),
         });
       if(data.briefId!==current.briefId||!data.acknowledgment?.id)throw new Error('The brief acknowledgment receipt could not be verified.');
       setBrief(previous=>previous?.briefId===current.briefId?{...previous,acknowledgment:data.acknowledgment}:previous);
@@ -394,8 +409,9 @@ export default function ChurchVolunteerSelf() {
       {brief?.coverageId===row.coverageId&&brief.coverageVersion===row.coverageVersion&&brief.serviceVersion===row.serviceVersion&&
         row.status==='confirmed'&&<section aria-label="Current role brief">
         <ul>{brief.steps.map(step=><li key={step}>{stepLabels[step]}</li>)}</ul>
+          {brief.materialPack&&<RoleMaterial pack={brief.materialPack}/>}
         {brief.acknowledgment?<p role="status">Role brief acknowledged. Receipt {brief.acknowledgment.id} · {brief.acknowledgment.recordedAt}</p>:<>
-          <label><input type="checkbox" checked={briefChecked} disabled={working} onChange={e=>setBriefChecked(e.target.checked)}/> I reviewed these exact operational steps.</label>
+          <label><input type="checkbox" checked={briefChecked} disabled={working} onChange={e=>setBriefChecked(e.target.checked)}/> I reviewed these exact operational steps{brief.materialPack?' and the assigned role guide':''}.</label>
           <button type="button" disabled={working||!briefChecked||responseLocked} onClick={()=>void run(()=>acknowledgeBrief(brief))}>Acknowledge current role brief</button>
         </>}
         <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>

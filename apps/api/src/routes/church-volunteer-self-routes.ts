@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import {churchRoleMaterialIds,churchRoleMaterialPack,exactChurchRoleMaterial} from '@operatoros/sdk/church-role-material-packs';
 import {registerChurchPrivateCalendarSubscription} from './church-volunteer-private-calendar-routes.js';
 import { registerChurchVolunteerSubstitutionOfferRoutes } from './church-volunteer-substitution-offer-routes.js';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
@@ -178,7 +179,7 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   const briefRead=z.object({coverageVersion:briefVersion,serviceVersion:briefVersion}).strict();
   const materialKind='volunteer_role_brief', withdrawalKind='volunteer_role_brief_withdrawal';
   const materialInput=z.discriminatedUnion('action',[
-    z.object({action:z.literal('publish'),coverageId:uuid,coverageVersion:version,serviceVersion:version,steps:materialSteps,basis:uuid.nullable(),adultRoleAttested:z.literal(true)}).strict(),
+    z.object({action:z.literal('publish'),coverageId:uuid,coverageVersion:version,serviceVersion:version,steps:materialSteps,basis:uuid.nullable(),adultRoleAttested:z.literal(true),materialPackId:z.enum(churchRoleMaterialIds).optional()}).strict(),
     z.object({action:z.literal('withdraw'),coverageId:uuid,coverageVersion:version,serviceVersion:version,briefId:uuid}).strict(),
   ]);
   async function currentRole(tx:Tx,actor:Actor,id:string) {
@@ -197,6 +198,34 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   }
   const applies=(row:typeof items.$inferSelect,coverageVersion:number, serviceVersion:number)=>
     row.itemType==='industry_v1:'+materialKind&&row.data.coverageVersion===coverageVersion&&row.data.serviceVersion===serviceVersion;
+  // A pack is more than the legacy checklist: bind the current exact adult
+  // recipient's membership incarnation, link and signed acceptance receipt.
+  async function packAuthority(tx:Tx,actor:Actor,coverage:typeof items.$inferSelect,service:typeof items.$inferSelect){
+    const links=await tx.select().from(items).where(and(...scope(actor.tenantId,'volunteer_identity_link'),eq(items.status,'active'),
+      eq(json('volunteerId'),String(coverage.data.volunteerId)))).limit(2);
+    if(links.length!==1||!uuid.safeParse(links[0].data.userId).success)throw notFound();
+    const recipient=String(links[0].data.userId),identity=await linkedIdentity(tx,{...actor,userId:recipient});
+    if(!identity||identity.linkId!==links[0].id||links[0].data.membershipId!==identity.membershipId)throw notFound();
+    const receipts=await tx.select().from(items).where(and(...scope(actor.tenantId,'volunteer_self_receipt'),eq(items.createdByUserId,recipient),
+      eq(items.status,'recorded'),eq(json('coverageId'),coverage.id),eq(json('volunteerId'),identity.volunteerId),
+      sql`${items.data}->>'identityLinkId'=${identity.linkId}`,sql`${items.data}->>'membershipId'=${identity.membershipId}`,
+      sql`${items.data}->>'response'='accept'`,sql`${items.data}->>'coverageVersion'=${String(coverage.version-1)}`,
+      sql`${items.data}->>'serviceVersion'=${String(service.version)}`)).limit(2);
+    if(receipts.length!==1)throw notFound();
+    await enforceChurchScheduling({tx,tenantId:actor.tenantId,slug,kind:'coverage',current:{...coverage,status:'assigned'},
+      next:{status:'confirmed',data:coverage.data},badState,notFound});
+    return {packRecipientId:recipient,packMembershipId:identity.membershipId,packLinkId:identity.linkId,packAcceptanceId:receipts[0].id};
+  }
+  function packSnapshot(row:typeof items.$inferSelect){
+    if(row.data.materialPackId===undefined&&row.data.materialPackSnapshot===undefined)return null;
+    let material:unknown;
+    try{material=JSON.parse(String(row.data.materialPackSnapshot));}catch{throw notFound();}
+    if(!exactChurchRoleMaterial(material)||material.id!==row.data.materialPackId)throw notFound();
+    return material;
+  }
+  function matchesPackBinding(row:typeof items.$inferSelect,binding:Awaited<ReturnType<typeof packAuthority>>){
+    return Object.entries(binding).every(([key,value])=>row.data[key]===value);
+  }
   async function ownBrief(tx:Tx,actor:Actor,coverageId:string,expected:{coverageVersion:number;serviceVersion:number}){
     const volunteer=await linkedRoster(tx,actor);
     if(!volunteer)throw notFound();
@@ -219,10 +248,15 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
     const brief=await latestBrief(tx,actor,coverage.id);
     const stored=brief&&applies(brief,coverage.version,service.version)?materialSteps.safeParse(String(brief.data.steps).split(',')):null;
     if(!stored?.success)throw notFound();
-    return {brief,steps:stored.data,linkId:link.id,acceptanceId:receipt.id};
+    const material=packSnapshot(brief);
+    if(material){
+      const binding=await packAuthority(tx,actor,coverage,service);
+      if(binding.packRecipientId!==actor.userId||binding.packAcceptanceId!==receipt.id||!matchesPackBinding(brief,binding))throw notFound();
+    }
+    return {brief,steps:stored.data,linkId:link.id,acceptanceId:receipt.id,material};
   }
   const acknowledgementKind='volunteer_role_brief_acknowledgment';
-  const ackInput=z.object({coverageVersion:version,serviceVersion:version,briefId:uuid,acknowledged:z.literal(true)}).strict();
+  const ackInput=z.object({coverageVersion:version,serviceVersion:version,briefId:uuid,acknowledged:z.literal(true),materialPackId:z.enum(churchRoleMaterialIds).optional()}).strict();
   async function briefAcknowledgment(tx:Tx,actor:Actor,briefId:string){
     const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,acknowledgementKind),
       eq(items.status,'recorded'),sql`${items.data}->>'briefId' = ${briefId}`)).limit(2);
@@ -240,8 +274,8 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
         const current=await ownBrief(tx,actor,coverageId,expected);
         const ack=await briefAcknowledgment(tx,actor,current.brief.id);
         return {coverageId,coverageVersion:expected.coverageVersion,serviceVersion:expected.serviceVersion,briefId:current.brief.id,
-          steps:current.steps,acknowledgment:ack&&ack.createdByUserId===actor.userId&&ack.data.identityLinkId===current.linkId&&
-          ack.data.acceptanceId===current.acceptanceId&&ack.data.coverageVersion===expected.coverageVersion&&
+          steps:current.steps,...(current.material?{materialPack:current.material}:{}),acknowledgment:ack&&ack.createdByUserId===actor.userId&&ack.data.identityLinkId===current.linkId&&
+          ack.data.acceptanceId===current.acceptanceId&&ack.data.materialPackId===current.material?.id&&ack.data.coverageVersion===expected.coverageVersion&&
           ack.data.serviceVersion===expected.serviceVersion?acknowledgment(ack):null};
       });
     } catch(error) {return failure(reply,error);}
@@ -254,18 +288,18 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
       const result=await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);
         const current=await ownBrief(tx,actor,coverageId,input);
-        if(current.brief.id!==input.briefId||current.brief.data.adultRoleAttested!==true)
+        if(current.brief.id!==input.briefId||current.brief.data.adultRoleAttested!==true||input.materialPackId!==current.material?.id)
           throw badState('The role brief changed. Open the current checklist again.');
         const old=await briefAcknowledgment(tx,actor,input.briefId);
         if(old){
           if(old.createdByUserId!==actor.userId||old.data.identityLinkId!==current.linkId||old.data.acceptanceId!==current.acceptanceId||
-             old.data.coverageVersion!==input.coverageVersion||old.data.serviceVersion!==input.serviceVersion)throw notFound();
+             old.data.coverageVersion!==input.coverageVersion||old.data.serviceVersion!==input.serviceVersion||old.data.materialPackId!==input.materialPackId)throw notFound();
           return {created:false,acknowledgment:acknowledgment(old)};
         }
         const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:'+acknowledgementKind,title:'Private adult role brief acknowledgment',status:'recorded',
           data:{briefId:input.briefId,coverageId,coverageVersion:input.coverageVersion,serviceVersion:input.serviceVersion,
-            identityLinkId:current.linkId,acceptanceId:current.acceptanceId}}).returning();
+            identityLinkId:current.linkId,acceptanceId:current.acceptanceId,...(current.material?{materialPackId:current.material.id}:{})}}).returning();
         return {created:true,acknowledgment:acknowledgment(saved)};
       });
       return reply.code(result.created?201:200).send({briefId:input.briefId,acknowledgment:result.acknowledgment});
@@ -283,8 +317,10 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
         const last=await latestBrief(tx,actor,coverage.id);
         const active=last&&applies(last,coverage.version,service.version)?last:null;
         const encoded=input.action==='publish'?input.steps.join(','):'';
+        const material=input.action==='publish'&&input.materialPackId?churchRoleMaterialPack(input.materialPackId):null;
+        const binding=material?await packAuthority(tx,actor,coverage,service):null;
         if(input.action==='publish'&&active) {
-          if(active.data.steps===encoded)return {briefId:active.id,published:true};
+          if(active.data.steps===encoded&&active.data.materialPackId===material?.id&&(!material||(binding&&matchesPackBinding(active,binding)&&packSnapshot(active))))return {briefId:active.id,published:true};
           throw badState('Withdraw the exact existing brief before changing the steps.');
         }
         if(input.action==='publish'&&(last?.id??null)!==input.basis)throw badState('The brief changed. Reload it before publishing.');
@@ -295,7 +331,7 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
           itemType:'industry_v1:'+(input.action==='publish'?materialKind:withdrawalKind),
           title:'Adult role brief',status:'recorded',version:(last?.version??0)+1,data:{
             coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:service.version,
-            ...(input.action==='publish'?{steps:encoded,adultRoleAttested:true}:{briefId:input.briefId}),
+            ...(input.action==='publish'?{steps:encoded,adultRoleAttested:true,...(material&&binding?{materialPackId:material.id,materialPackSnapshot:JSON.stringify(material),...binding}:{})}:{briefId:input.briefId}),
           }}).returning({id:items.id});
         return input.action==='publish'?{briefId:row.id,published:true}:{briefId:input.briefId,published:false};
       });
@@ -318,8 +354,12 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
           .where(and(...scope(actor.tenantId,'volunteer_identity_link'),eq(items.id,String(ack.data.identityLinkId)),eq(items.status,'active'),
             eq(json('userId'),ack.createdByUserId),eq(json('volunteerId'),String(coverage.data.volunteerId)),
             eq(tenantUsers.tenantId,actor.tenantId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1):[];
+        const material=packSnapshot(row);
+        let packCurrent=true;
+        if(material){try{packCurrent=matchesPackBinding(row,await packAuthority(tx,actor,coverage,service));}catch(e){if(!(e instanceof Refusal))throw e;packCurrent=false;}}
         return {...assignment,briefId:row.id,basis:row.id,steps:materialSteps.parse(String(row.data.steps).split(',')),
-          acknowledgment:ack&&active&&ack.data.coverageVersion===coverage.version&&ack.data.serviceVersion===service.version?acknowledgment(ack):null};
+          ...(material?{materialPack:material,materialCurrent:packCurrent}:{}),
+          acknowledgment:ack&&active&&packCurrent&&ack.data.materialPackId===material?.id&&ack.data.coverageVersion===coverage.version&&ack.data.serviceVersion===service.version?acknowledgment(ack):null};
       });
     } catch(error) {return failure(reply,error);}
   });
