@@ -435,6 +435,19 @@ test('organization administrator creates and reuses exact private capture guide,
   assert.equal(job.statusCode,201,job.body);
   const applied=await app.inject({method:'POST',url:base+'/jobs/'+job.json().job.id+'/apply-template',headers:requestHeaders,payload:{templateId,expectedVersion:job.json().job.version}});
   assert.equal(applied.statusCode,200,applied.body);assert.deepEqual(applied.json().job.sourceContext.templateSections,payload.sections);
+  const revision={expectedVersion:1,name:'Revised field guide',description:'Reviewed instructions',defaultJobType:'field_service',sections:[payload.sections[1],payload.sections[0]]};
+  const update=(input:Record<string,unknown>,h=requestHeaders,id=templateId)=>app.inject({method:'PATCH',url:base+'/templates/'+id,headers:h,payload:input});
+  assert.equal((await update(revision,headers(viewer,ownerA.currentTenantId))).statusCode,403);
+  assert.equal((await update(revision,headers(ownerB,ownerB.currentTenantId))).statusCode,409);
+  const revised=await update(revision);assert.equal(revised.statusCode,200,revised.body);assert.equal(revised.json().template.version,2);assert.deepEqual(revised.json().template.sections,revision.sections);
+  assert.equal((await update(revision)).statusCode,409);
+  const oldJob=await app.inject({method:'GET',url:base+'/jobs/'+job.json().job.id,headers:requestHeaders});
+  assert.equal(oldJob.statusCode,200,oldJob.body);assert.deepEqual(oldJob.json().job.sourceContext,applied.json().job.sourceContext);assert.equal(oldJob.json().job.version,applied.json().job.version);
+  const attach=(expectedTemplateVersion?:number)=>app.inject({method:'POST',url:base+'/jobs/'+job.json().job.id+'/apply-template',headers:requestHeaders,payload:{templateId,expectedVersion:applied.json().job.version,expectedTemplateVersion}});
+  assert.equal((await attach(1)).statusCode,409);assert.equal((await attach()).statusCode,409);
+  const replacement=await attach(2);assert.equal(replacement.statusCode,200,replacement.body);
+  assert.equal(replacement.json().job.sourceContext.templateVersion,2);assert.equal(replacement.json().job.sourceContext.templateName,revision.name);
+  assert.deepEqual(replacement.json().job.sourceContext.templateSections,revision.sections);
 });
 test('Phase 32 persists the customer to approved branded export and revocable share journey across restart', async () => {
   const customer = await app.inject({

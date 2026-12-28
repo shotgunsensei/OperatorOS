@@ -1187,15 +1187,7 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
     }
   });
 
-  app.get(`${base}/templates`, { preHandler: readGuards }, async (request) => {
-    const result = await db.execute(
-      sql`SELECT * FROM snapproof_templates WHERE (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL ORDER BY is_system DESC,name`,
-    );
-    return { templates: [...list(snapProofStarterTemplates), ...list(result.rows)] };
-  });
-  app.post(`${base}/templates`, { preHandler: adminGuards }, async (request, reply) => {
-    try {
-      const input = body(request);
+  function captureGuideSections(input: Row) {
       if (!Array.isArray(input.sections) || input.sections.length < 1 || input.sections.length > 40)
         throw new InputError('Provide 1 to 40 capture steps');
       const sections = input.sections.map((step: unknown, index: number) => {
@@ -1206,6 +1198,20 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         return { key, label: text(value.label, 'step '+(index+1)+' label', 160, true)!, guidance: text(value.guidance, 'step '+(index+1)+' guidance', 2000, true)! };
       });
       if (new Set(sections.map(step => step.key)).size !== sections.length) throw new InputError('Capture step keys must be unique');
+      return sections;
+  }
+
+  app.get(`${base}/templates`, { preHandler: readGuards }, async (request,reply) => {
+    reply.header('Cache-Control','private, no-store');
+    const result = await db.execute(
+      sql`SELECT * FROM snapproof_templates WHERE (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL ORDER BY is_system DESC,name`,
+    );
+    return { templates: [...list(snapProofStarterTemplates), ...list(result.rows)] };
+  });
+  app.post(`${base}/templates`, { preHandler: adminGuards }, async (request, reply) => {
+    try {
+      const input = body(request);
+      const sections = captureGuideSections(input);
       const templateId = input.templateId === undefined ? randomUUID() : text(input.templateId, 'templateId', 36, true)!;
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(templateId)) throw new InputError('Invalid template command ID');
       const name = text(input.name, 'name', 160, true)!, description = text(input.description, 'description', 5000), industry = text(input.industry, 'industry', 80), icon = text(input.icon, 'icon', 80), jobType = text(input.defaultJobType, 'defaultJobType', 80) ?? 'field_service';
@@ -1220,6 +1226,19 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
       return fail(reply, error);
     }
   });
+  app.patch(`${base}/templates/:id`, { preHandler: adminGuards }, async (request, reply) => {
+    try {
+      const input=body(request),templateId=identifier(request);
+      if(typeof input.expectedVersion!=='number')throw new InputError('Choose the exact guide revision');
+      const version=integer(input.expectedVersion,'expectedVersion',1,2147483646);
+      const sections=captureGuideSections(input),name=text(input.name,'name',160,true)!,description=text(input.description,'description',5000),jobType=text(input.defaultJobType,'defaultJobType',80,true)!;
+      const result=await db.execute(sql`UPDATE snapproof_templates SET name=${name},description=${description},default_job_type=${jobType},sections=${JSON.stringify(sections)}::jsonb,version=version+1,updated_at=NOW()
+        WHERE id=${templateId} AND tenant_id=${tenant(request)} AND NOT is_system AND archived_at IS NULL AND version=${version} RETURNING *`);
+      if(!result.rows[0])throw new InputError('The exact organization guide changed or is unavailable. Reload before editing.','SNAPPROOF_TEMPLATE_EDIT_CONFLICT',409);
+      return reply.header('Cache-Control','private, no-store').send({template:camel(result.rows[0])});
+    }catch(error){return fail(reply,error);}
+  });
+
   app.post(
     `${base}/jobs/:id/apply-template`,
     { preHandler: writeGuards },
@@ -1228,35 +1247,38 @@ export async function registerSnapProofOsPhase32Routes(app: FastifyInstance): Pr
         const input = body(request);
         const jobId = identifier(request);
         const templateId = text(input.templateId, 'templateId', 36, true)!;
-        const template: Row | undefined = findSnapProofStarterTemplate(templateId) ?? (await db.execute(
-          sql`SELECT * FROM snapproof_templates WHERE id=${templateId} AND (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL LIMIT 1`,
+        const requestedTemplateVersion=input.expectedTemplateVersion;
+        if(requestedTemplateVersion!==undefined&&typeof requestedTemplateVersion!=='number')throw new InputError('expectedTemplateVersion is invalid');
+        const exactTemplateVersion=requestedTemplateVersion===undefined?undefined:integer(requestedTemplateVersion,'expectedTemplateVersion',1);
+        const outcome=await db.transaction(async tx=>{
+        const template: Row | undefined = findSnapProofStarterTemplate(templateId) ?? (await tx.execute(
+          sql`SELECT * FROM snapproof_templates WHERE id=${templateId} AND (tenant_id=${tenant(request)} OR is_system=TRUE) AND archived_at IS NULL LIMIT 1 FOR SHARE`,
         )).rows[0];
-        if (!template)
-          return reply
-            .code(404)
-            .send({ error: 'Template not found', code: 'SNAPPROOF_TEMPLATE_NOT_FOUND' });
+        if (!template) throw new InputError('Template not found','SNAPPROOF_TEMPLATE_NOT_FOUND',404);
+        const templateVersion=Number(template.version??1);
+        if(exactTemplateVersion!==undefined&&exactTemplateVersion!==templateVersion||!template.is_system&&templateVersion>1&&exactTemplateVersion===undefined)
+          throw new InputError('Capture guide revision changed; reload and review the current guide.','SNAPPROOF_TEMPLATE_EDIT_CONFLICT',409);
         const requestedVersion = input.expectedVersion;
         if (requestedVersion !== undefined && typeof requestedVersion !== 'number')
           throw new InputError('expectedVersion is invalid');
         const expectedVersion = requestedVersion === undefined ? undefined : integer(requestedVersion, 'expectedVersion', 1);
         const versionGuard = expectedVersion === undefined ? sql`` : sql` AND version=${expectedVersion}`;
-        const result = await db.execute(
-          sql`UPDATE snapproof_cases SET template_id=${templateId},job_type=${template.default_job_type},source_context=jsonb_set(source_context,'{templateSections}',${JSON.stringify(template.sections)}::jsonb,TRUE),version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL AND job_status IN ('draft','in_progress') AND status IN ('draft','collecting')${versionGuard} RETURNING *`,
+        const snapshot=JSON.stringify({templateSections:template.sections,templateVersion,templateName:template.name});
+        const result = await tx.execute(
+          sql`UPDATE snapproof_cases SET template_id=${templateId},job_type=${template.default_job_type},source_context=source_context || ${snapshot}::jsonb,version=version+1,updated_at=NOW() WHERE tenant_id=${tenant(request)} AND id=${jobId} AND deleted_at IS NULL AND job_status IN ('draft','in_progress') AND status IN ('draft','collecting')${versionGuard} RETURNING *`,
         );
-        if (!result.rows[0])
-          return reply.code(409).send({
-            error: expectedVersion === undefined ? 'Template cannot be applied to this job' : 'The job changed or is unavailable. Reload Templates and review the current guide before replacing it.',
-            code: 'SNAPPROOF_TEMPLATE_APPLY_BLOCKED',
-          });
+        if (!result.rows[0])throw new InputError(expectedVersion===undefined?'Template cannot be applied to this job':'The job changed or is unavailable. Reload Templates and review the current guide before replacing it.','SNAPPROOF_TEMPLATE_APPLY_BLOCKED',409);
+        return {job:jobView(result.rows[0] as Row),template:camel(template)};
+        });
         await activity(
           request,
           'job',
           jobId,
           'template_applied',
-          `Template ${template.name} applied`,
-          { templateId },
+          `Template ${outcome.template.name} applied`,
+          { templateId, templateVersion:outcome.template.version??1 },
         );
-        return { job: jobView(result.rows[0] as Row), template: camel(template) };
+        return outcome;
       } catch (error) {
         return fail(reply, error);
       }
