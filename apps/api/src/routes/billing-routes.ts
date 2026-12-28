@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { registerV2CheckoutFixture } from './v2-checkout-fixture-routes.js';
 import { registerV2StripeSandboxCheckout } from './v2-stripe-sandbox-routes.js';
+import { registerV2OwnerTestCheckout } from './v2-owner-test-checkout-routes.js';
 import { BillingWebhookBindingError } from '../lib/billing-webhook-binding.js';
 import { db } from '../db.js';
 import { subscriptions, subscriptionPlans, billingEvents, modules, tenantEntitlements, tenants, tenantApplicationSubscriptions, addonSubscriptions } from '../schema.js';
@@ -66,6 +67,7 @@ export async function registerBillingRoutes(app: FastifyInstance) {
   registerTorqueTokenWebhookHandler();
   registerV2CheckoutFixture(app);
   registerV2StripeSandboxCheckout(app);
+  registerV2OwnerTestCheckout(app);
   app.get('/v1/billing/catalog', async () => ({
     operatorOsMonthlyPriceCents: 0,
     coreProducts: CORE_PRODUCTS,

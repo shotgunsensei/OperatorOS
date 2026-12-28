@@ -196,6 +196,10 @@ export const saasApi = {
 };
 
 export const billingApi = {
+  v2OwnerTestStatus: (tenantId: string) =>
+    apiFetch('/billing/v2/owner-test/status',{headers:{'X-Tenant-Id':tenantId},cache:'no-store'}),
+  v2OwnerTestCheckout: (tenantId:string,plan:string,interval:'month'|'year',requestId:string) =>
+    apiFetch('/billing/v2/owner-test/checkout',{method:'POST',headers:{'X-Tenant-Id':tenantId},body:JSON.stringify({plan,interval,requestId})}),
   v2SandboxAvailable: (tenantId: string) =>
     apiFetch('/billing/v2/sandbox/available', { headers: { 'X-Tenant-Id': tenantId }, cache: 'no-store' }),
   v2SandboxCheckout: (tenantId: string, plan: string, interval: 'month' | 'year', requestId: string) =>
