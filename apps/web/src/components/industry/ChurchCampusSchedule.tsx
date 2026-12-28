@@ -174,10 +174,10 @@ function MaterializedServiceEdit({tenantId,records,disabled,onChanged}:{tenantId
  const ready=!!row&&/^([01]\d|2[0-3]):[0-5]\d$/.test(time)&&!!location.trim()&&Number.isInteger(Number(duration))&&Number(duration)>=1&&Number(duration)<=720;
  return <details style={{minWidth:0,overflowWrap:'anywhere'}}><summary>Revise a materialized one-date service</summary><section aria-label="Exact materialized service edit" style={{display:'grid',gap:8,minWidth:0}}>
   <p>Change the actual saved service time, location or elapsed duration for one future date; all other series dates remain unchanged. Only untouched open staffing roles may exist. Room reservations, staffing, readiness, attendance or controller evidence must be reviewed separately.</p>
-  {!pending&&<><label>Exact materialized service <select value={selected} disabled={blocked} onChange={e=>select(e.target.value)}><option value="">Select a planned service</option>
+  {!pending&&<><label>Exact materialized service <select style={{maxWidth:"100%",minWidth:0}} value={selected} disabled={blocked} onChange={e=>select(e.target.value)}><option value="">Select a planned service</option>
     {services.map(r=><option key={r.id} value={r.id}>{r.title} - {String(r.data.date)} {String(r.data.time)} - {String(r.data.location)}</option>)}</select></label>
-  {row&&<><label>Revised local start <input type="time" value={time} disabled={blocked} onChange={e=>{clear();setTime(e.target.value);}}/></label>
-   <label>Revised location <input value={location} maxLength={120} disabled={blocked} onChange={e=>{clear();setLocation(e.target.value);}}/></label>
+  {row&&<><label>Revised local start <input style={{maxWidth:"100%"}} type="time" value={time} disabled={blocked} onChange={e=>{clear();setTime(e.target.value);}}/></label>
+   <label>Revised location <input style={{maxWidth:"100%"}} value={location} maxLength={120} disabled={blocked} onChange={e=>{clear();setLocation(e.target.value);}}/></label>
    <label>Revised elapsed minutes <input type="number" min={1} max={720} value={duration} disabled={blocked} onChange={e=>{clear();setDuration(e.target.value);}}/></label>
    <button type="button" disabled={blocked||!ready} onClick={()=>void run(prepare)}>Review exact materialized service change</button></>}
   {review&&<section aria-label="Reviewed one-date service change"><p>{review.campus} ({review.timeZone}), {review.date}. {review.oldTime}, {review.oldLocation}, {review.oldDurationMinutes||'unverified'} minutes → {review.time}, {review.location}, {review.durationMinutes} minutes.</p>
