@@ -399,9 +399,16 @@ test('managed commercial inbound routing enforces lifecycle and number billing a
     "app.post('/v1/modules/callcommand-ai/twilio/voice/incoming'",
     "app.post('/v1/modules/callcommand-ai/twilio/voice/consent'",
   );
-  assert.match(incoming, /c\.lifecycle_state='ACTIVE'/);
-  assert.match(incoming, /c\.billing_status IN \('included','active'\)/);
-  assert.match(incoming, /c\.billing_status='grace_period' AND c\.billing_grace_expires_at>NOW\(\)/);
+  const channel = between(phase35Routes, 'async function loadSecurityVoiceChannel(', 'async function continueGeneralInbound(');
+  const confirmation = between(phase35Routes, "app.post('/v1/modules/callcommand-ai/twilio/voice/security-confirmation'", "app.post('/v1/modules/callcommand-ai/twilio/voice/incoming'");
+  // Both entry points must use the same billing/lifecycle-qualified channel lookup.
+  assert.match(channel, /c\.lifecycle_state='ACTIVE'/);
+  assert.match(channel, /c\.billing_status IN \('included','active'\)/);
+  assert.match(channel, /c\.billing_status='grace_period' AND c\.billing_grace_expires_at>NOW\(\)/);
+  assert.match(incoming, /await loadSecurityVoiceChannel\(to\)/);
+  assert.match(incoming, /isProviderManagedCommercialLine\(channel\) && channel\.commercial_realtime_ready !== true/);
+  assert.match(confirmation, /await loadSecurityVoiceChannel\(to\)/);
+  assert.match(confirmation, /isProviderManagedCommercialLine\(channel\)&&channel\.commercial_realtime_ready!==true/);
 });
 
 test('number inventory uses exact linked account or bounded new-tenant public catalog without provisioning', () => {
