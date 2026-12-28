@@ -58,6 +58,17 @@ export async function assertConsignmentCashShift(tx:Tx,actor:Actor,shiftId:strin
     .where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,shiftId),eq(items.status,'open'))).limit(1);
   if(!row||row.data.shiftOn!==utcToday)throw badState('Select your current open cash shift. Refresh before attributing cash.');
 }
+const voidEnabled=()=>process.env.OPERATOROS_CONSIGNMENT_EMPTY_DRAWER_VOID==='1';
+const validDay=(v:unknown):v is string=>typeof v==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&day(new Date(v+'T00:00:00Z'))===v;
+const voidReference=(v:unknown):v is string=>typeof v==='string'&&/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(v);
+export function readEmptyDrawerVoid(row:{id:string;status:string;version:number;createdByUserId:string|null;data:Record<string,unknown>}){
+ const d=row.data;return row.status==='voided'&&row.version===2&&isId(row.id)&&isId(row.createdByUserId)&&d.voidedBy===row.createdByUserId&&voidReference(d.voidReference)&&typeof d.voidReason==='string'&&d.voidReason.length>=10&&d.voidReason.length<=180&&validDay(d.shiftOn)&&validDay(d.voidedOn)&&d.voidedOn>=d.shiftOn&&d.voidedOn<=day(new Date())&&integer(d.openingCents,99_999_999)&&d.voidNoCashMovement===true?{shiftId:row.id,shiftOn:d.shiftOn,openingCents:d.openingCents,voidedOn:d.voidedOn,reference:d.voidReference}:null;
+}
+async function emptyShiftEvidence(tx:Tx,tenant:string,shiftId:string){
+ const [receipt]=await tx.select({id:items.id}).from(items).where(and(...lane(tenant),eq(items.itemType,receiptType),sql`${items.data}->>'drawerShiftId' = ${shiftId}`)).limit(1);
+ const [close]=await tx.select({id:items.id}).from(items).where(and(...lane(tenant),eq(items.itemType,closeType),sql`${items.data}->>'shiftId' = ${shiftId}`)).limit(1);
+ return !receipt&&!close;
+}
 export function registerConsignmentCashShift(app:FastifyInstance,lock:(tx:Tx,tenantId:string)=>Promise<void>){
   const guards=[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess];
   const path='/v1/modules/consignment/industry-operations/cash-shift';
@@ -103,6 +114,19 @@ export function registerConsignmentCashShift(app:FastifyInstance,lock:(tx:Tx,ten
     });
     if(!result.ok)return reply.code(result.status).send({error:result.error});
     return reply.code(result.replay?200:201).send(result.shift);
+  });
+  // A mistaken opening can be voided before any linked tender or count; never manufacture a financial close.
+  app.get(path+'/:shiftId/empty-opening',{preHandler:guards},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {shiftId}=request.params as {shiftId:string};if(!isId(shiftId))return reply.code(404).send({error:'Original shift unavailable.'});const actor=actorFor(request);
+    const result=await db.transaction(async tx=>{const [shift]=await tx.select().from(items).where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,shiftId))).limit(1);if(!shift||!await emptyShiftEvidence(tx,actor.tenantId,shiftId))return null;const prior=readEmptyDrawerVoid(shift);if(prior)return {voided:prior,canVoid:false};if(shift.status!=='open'||shift.version!==1||!integer(shift.data.openingCents,99_999_999))return null;return {voided:null,canVoid:voidEnabled(),shift:openView(shift)};},{isolationLevel:'repeatable read',accessMode:'read only'});return result??reply.code(404).send({error:'Opening is not empty, exact or available.'});
+  });
+  app.post(path+'/:shiftId/empty-opening',{preHandler:guards,bodyLimit:1500},async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');const {shiftId}=request.params as {shiftId:string},raw=request.body as Record<string,unknown>|null;
+    if(!isId(shiftId)||!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==5||!integer(raw.openingCents,99_999_999)||!validDay(raw.shiftOn)||!voidReference(raw.reference)||typeof raw.reason!=='string'||raw.reason.trim()!==raw.reason||raw.reason.length<10||raw.reason.length>180||raw.confirmedNoCashMovement!==true)return reply.code(400).send({error:'Review original opening, correction reference and confirm no cash activity occurred.'});
+    const actor=actorFor(request),result=await db.transaction(async tx=>{await lock(tx,actor.tenantId);const [shift]=await tx.select().from(items).where(and(...owned(actor),eq(items.itemType,shiftType),eq(items.id,shiftId))).limit(1);if(!shift)return fault(404,'Original shift unavailable.');if(shift.data.shiftOn!==raw.shiftOn||shift.data.openingCents!==raw.openingCents||!await emptyShiftEvidence(tx,actor.tenantId,shiftId))return fault(409,'Opening changed or native cash/count evidence exists. No opening was voided.');const prior=readEmptyDrawerVoid(shift);if(prior)return shift.data.voidReference===raw.reference&&shift.data.voidReason===raw.reason?{ok:true as const,receipt:prior,replay:true}:fault(409,'Original opening already has a different correction.');
+      if(!voidEnabled()||shift.status!=='open'||shift.version!==1)return fault(409,'Empty-opening correction is unavailable.');
+      const [duplicate]=await tx.select({id:items.id}).from(items).where(and(...lane(actor.tenantId),eq(items.itemType,shiftType),sql`${items.data}->>'voidReference'=${raw.reference}`)).limit(1);if(duplicate)return fault(409,'Opening correction reference is already used.');
+      const [updated]=await tx.update(items).set({status:'voided',version:2,updatedAt:new Date(),data:{...shift.data,voidReference:String(raw.reference),voidReason:String(raw.reason),voidedOn:day(new Date()),voidedBy:actor.actorId,voidNoCashMovement:true}}).where(and(...owned(actor),eq(items.id,shiftId),eq(items.itemType,shiftType),eq(items.status,'open'),eq(items.version,1))).returning();const receipt=updated&&readEmptyDrawerVoid(updated);if(!receipt)throw Error('EMPTY_OPENING');await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.actorId,action:'consignment_empty_cash_opening_voided',entityType:shiftType,entityId:shiftId,metadata:{moduleSlug:slug,reference:raw.reference}});return {ok:true as const,receipt,replay:false};});if(!result.ok)return reply.code(result.status).send({error:result.error});return reply.code(result.replay?200:201).send(result.receipt);
   });
   // The optional robust count preparation pins the recorded cash evidence without exposing totals.
   app.get(path+'/:shiftId/count-basis',{preHandler:guards},async(request,reply)=>{

@@ -5,7 +5,7 @@ import {and,desc,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {requireTenantMember,requireTenantModuleAccess} from '../tenant-auth.js';
-import {computeConsignmentBlindClose} from './consignment-cash-shift.js';
+import {computeConsignmentBlindClose,readEmptyDrawerVoid} from './consignment-cash-shift.js';
 import {readConsignmentCheckoutLines} from './consignment.js';
 
 const slug='consignment',closeType='industry_v1:cash_shift_close',shiftType='industry_v1:cash_shift',
@@ -221,6 +221,7 @@ export function dailyDrawerEvidence(tenantId:string,date:string,shifts:DayRow[],
  for(const shift of [...shifts].sort((a,b)=>a.id.localeCompare(b.id))){
   const related=closes.filter(c=>c.data.shiftId===shift.id),linked=sources.filter(r=>r.data.drawerShiftId===shift.id);
   if(!id(shift.id)||!isVersion(shift.version)||!id(shift.createdByUserId)||shift.data.shiftOn!==date){complete=false;continue;}
+  if(shift.status==='voided'&&related.length===0&&linked.length===0){const voided=readEmptyDrawerVoid(shift);if(voided){rows.push({shiftId:shift.id,shiftVersion:shift.version,state:'voided' as const,close:null,voided:{reference:voided.reference,voidedOn:voided.voidedOn}});continue;}}
   if(shift.status==='open'&&related.length===0){complete=false;rows.push({shiftId:shift.id,shiftVersion:shift.version,state:'open' as const,close:null});continue;}
   if(shift.status!=='closed'||related.length!==1||related[0].status!=='closed'||related[0].version!==1){complete=false;rows.push({shiftId:shift.id,shiftVersion:shift.version,state:'unverified' as const,close:null});continue;}
   const close=related[0];seen.add(close.id);const journal=readConsignmentDrawerJournal(close,shift,linked);
@@ -256,7 +257,7 @@ function registerDailyDrawerReview(app:FastifyInstance,manager:(r:unknown)=>bool
   if(!result.complete||!result.digest||result.digest!==q.digest||!result.totals)return reply.code(409).send({error:'Daily drawer proof changed or remains incomplete. No CSV was prepared.'});
   // No names, private notes, card references, or external settlement claims. Opening float and counts are per drawer only.
   const headers=['row_type','shift_date_utc','day_digest','shift_id','close_id','journal_digest','receipt_count','item_count','sale_basis_cents','external_tax_cents','cash_tender_cents','opening_float_cents','expected_cents','counted_cents','variance_cents','shortage_cents','overage_cents'];
-  const t=result.totals,rows=[headers,['day_summary',date,result.digest,'','','',t.receiptCount,t.itemCount,t.saleBasisCents,t.externalTaxCents,t.cashTenderCents,'','','','',t.shortageCents,t.overageCents],...result.rows.map(r=>{const c=r.close!,v=c.totals;return ['sealed_drawer',date,result.digest,r.shiftId,c.closeId,c.journalDigest,v.receiptCount,v.itemCount,v.saleBasisCents,v.externalTaxCents,v.cashTenderCents,v.openingCents,v.expectedCents,v.countedCents,v.varianceCents,Math.max(0,-v.varianceCents),Math.max(0,v.varianceCents)];})];
+  const t=result.totals,rows=[headers,['day_summary',date,result.digest,'','','',t.receiptCount,t.itemCount,t.saleBasisCents,t.externalTaxCents,t.cashTenderCents,'','','','',t.shortageCents,t.overageCents],...result.rows.map(r=>{if(r.state==='voided')return ['voided_empty_opening',date,result.digest,r.shiftId,'','','','','','','','','','','','',''];const c=r.close!,v=c.totals;return ['sealed_drawer',date,result.digest,r.shiftId,c.closeId,c.journalDigest,v.receiptCount,v.itemCount,v.saleBasisCents,v.externalTaxCents,v.cashTenderCents,v.openingCents,v.expectedCents,v.countedCents,v.varianceCents,Math.max(0,-v.varianceCents),Math.max(0,v.varianceCents)];})];
   reply.header('X-Consignment-Day-Digest',result.digest);reply.header('Content-Disposition',`attachment; filename="consignment-drawer-day-${date}.csv"`);return reply.type('text/csv; charset=utf-8').send(rows.map(r=>r.join(',')).join('\r\n')+'\r\n');
  }
  app.get(path,opts,(request,reply)=>run(request,reply,false));app.get(path+'.csv',opts,(request,reply)=>run(request,reply,true));
