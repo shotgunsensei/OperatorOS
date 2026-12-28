@@ -155,3 +155,45 @@ export async function readRegisterCashPosting(pool: Pool, s: SettlementScope, or
   return {...common,state:'recorded' as const,result:{drawerId:s.drawerId,orderId,operationId,version:expected+1,
     receivedCents:received,appliedCents:applied,changeCents:received-applied,remainingCents:remaining,receiptId:row.receipt_id}};
 }
+/** A private, current partial-cash queue. The original postings are append-only;
+ * this is not a paid receipt or authorization to collect an already posted amount. */
+export async function readPartialRegisterCash(pool:Pool,s:SettlementScope,manager:boolean,orderId?:string) {
+  const {rows}=await pool.query<{stationId:string;drawerId:string;orderId:string;version:number;totalCents:number;remainingCents:number;
+    postings:{operationId:string;version:number;receivedCents:number;appliedCents:number;remainingCents:number;postedAt:string;receiptId:string|null;actorMatches:boolean}[]}>(`
+    SELECT o.station_id AS "stationId",o.drawer_id AS "drawerId",o.id AS "orderId",o.version,
+      o.total_cents AS "totalCents",o.remaining_cents AS "remainingCents",
+      (SELECT json_agg(row_to_json(c) ORDER BY c.version) FROM (
+        SELECT p.operation_id AS "operationId",p.expected_version+1 AS version,p.received_cents AS "receivedCents",
+          p.applied_cents AS "appliedCents",p.remaining_cents AS "remainingCents",p.posted_at AS "postedAt",
+          p.receipt_id AS "receiptId",p.actor_id=d.cashier_id AS "actorMatches"
+        FROM food_register_cash_postings p WHERE p.tenant_id=o.tenant_id AND p.drawer_id=o.drawer_id AND p.order_id=o.id
+        ORDER BY p.expected_version LIMIT 1001) c) AS postings
+    FROM food_register_drawers d JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=$3
+    JOIN users u ON u.id=m.user_id AND u.status='active'
+    LEFT JOIN food_register_orders o ON o.tenant_id=d.tenant_id AND o.drawer_id=d.id AND o.station_id=d.station_id
+       AND o.menu_id IS NOT NULL AND o.voided_at IS NULL AND o.remaining_cents>0 AND o.remaining_cents<o.total_cents
+       AND ($5::varchar IS NULL OR o.id=$5)
+    WHERE d.tenant_id=$1 AND d.id=$2 AND d.closed_at IS NULL AND d.station_id IS NOT NULL
+      AND m.role IN ('owner','admin','member') AND ($4::boolean OR d.cashier_id=$3)
+    ORDER BY o.id LIMIT 26`,[s.tenantId,s.drawerId,s.actorId,manager,orderId??null]);
+  if(!rows.length||orderId&&!rows[0]?.orderId)throw new RegisterSettlementError('REGISTER_ORDER_NOT_FOUND');
+  const verified=rows.filter(r=>r.orderId).slice(0,25).map(r=>{
+    const {postings,...order}=r;
+    if(!Number.isSafeInteger(r.totalCents)||r.totalCents<=0||!Number.isSafeInteger(r.remainingCents)||
+      r.remainingCents<=0||r.remainingCents>=r.totalCents||!Array.isArray(postings)||!postings.length||postings.length>1000)
+      throw Error('Partial cash ledger could not be verified');
+    let remaining=r.totalCents;let version=1;const seen=new Set<string>();
+    const installments=postings.map(p=>{
+      if(p.version!==++version||p.actorMatches!==true||p.receiptId!==null||!Number.isSafeInteger(p.appliedCents)||
+        p.appliedCents<1||p.receivedCents!==p.appliedCents||p.remainingCents!==remaining-p.appliedCents||
+        p.remainingCents<=0||!/^[-_A-Za-z0-9]{1,96}$/.test(p.operationId)||seen.has(p.operationId)||!Number.isFinite(Date.parse(p.postedAt)))
+        throw Error('Partial cash ledger could not be verified');
+      remaining=p.remainingCents;seen.add(p.operationId);
+      return {operationId:p.operationId,version:p.version,receivedCents:p.receivedCents,appliedCents:p.appliedCents,
+        remainingCents:p.remainingCents,postedAt:new Date(p.postedAt).toISOString()};
+    });
+    if(remaining!==r.remainingCents||version!==r.version)throw Error('Partial cash ledger could not be verified');
+    return {...order,appliedCents:r.totalCents-remaining,installments};
+  });
+  return {drawerId:s.drawerId,orders:verified,more:rows.length>25};
+}
