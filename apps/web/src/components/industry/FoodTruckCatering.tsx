@@ -1,7 +1,7 @@
 'use client';
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine} from '@/lib/auth';
+import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine,type FoodCateringClosureInput} from '@/lib/auth';
 import FoodTruckCateringWitnessedAcceptance from './FoodTruckCateringWitnessedAcceptance';
 import FoodTruckCateringInvoiceDraft from './FoodTruckCateringInvoiceDraft';
 import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
@@ -30,6 +30,7 @@ const whole=(raw:string,min:number,max:number)=>{
 const money=(cents:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const time=(value:string)=><time dateTime={value}>{value.slice(0,16).replace('T',' ')} UTC</time>;
 type Save=()=>Promise<void>;
+const closeReasons={customer_withdrew:'Customer withdrew',capacity_unavailable:'Capacity unavailable',outside_service_area:'Outside service area',duplicate_inquiry:'Duplicate inquiry',not_proceeding:'Not proceeding'} as const;
 
 export default function FoodTruckCatering({tenant}:{tenant:string}){
   const [page,setPage]=useState<Awaited<ReturnType<typeof api.cateringInquiries>>|null>(null);
@@ -70,8 +71,18 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       save(async()=>{await api.createCateringInquiry(tenant,id,input);},async()=>{setEpoch(i=>i+1);await reload();await open(id);});
     }catch(e){setError(e instanceof Error?e.message:'Check the inquiry fields.');}
   }
+  function closeInquiry(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!selected||selected.quote||selected.closure||disabled)return;
+    const form=new FormData(event.currentTarget),reason=val(form,'reason') as FoodCateringClosureInput['reason'];
+    if(!Object.hasOwn(closeReasons,reason)||form.get('confirmed')!=='on')return;
+    const {id,reference,serviceAt,headcount}=selected.inquiry,command=crypto.randomUUID();
+    const input:FoodCateringClosureInput={reference,serviceAt,headcount,reason,confirmed:true};
+    save(async()=>{const r=await api.closeCateringInquiry(tenant,id,command,input);
+      if(r.id!==command||r.inquiryId!==id||r.reason!==reason||r.reference!==reference||r.serviceAt!==serviceAt||r.headcount!==headcount)throw Error('Original inquiry disposition could not be confirmed.');
+    },async()=>{await open(id);await reload();});
+  }
   function approve(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(!selected||disabled)return;
+    event.preventDefault();if(!selected||selected.closure||disabled)return;
     try{
       const form=new FormData(event.currentTarget),id=selected.inquiry.id;
       const lines=Array.from({length:rowCount},(_,i):FoodCateringLine=>{
@@ -100,13 +111,20 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload())}>{page?'Refresh inquiries':'Load inquiries'}</button>
     {page?.entries.length===0&&<p>No private catering inquiries yet.</p>}
     {page?.entries.map(entry=><button key={entry.id} type="button" style={button} disabled={disabled} onClick={()=>void run(()=>open(entry.id))}>
-      {entry.reference} · {entry.approved?'Approved quote':'Inquiry'}
+      {entry.reference} · {entry.closed?'Closed inquiry':entry.approved?'Approved quote':'Inquiry'}
     </button>)}
     {page?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>reload(page.nextCursor??undefined))}>Older inquiries</button>}
     {selected&&<article key={selected.inquiry.id} style={panel}>
       <h3>{selected.inquiry.reference}</h3>
       <p>{selected.inquiry.headcount} guests · Service {time(selected.inquiry.serviceAt)}</p>
-      {!selected.quote&&<form aria-label="Approve catering quote" style={panel} onSubmit={approve}>
+      {selected.closure&&<section aria-label="Closed catering inquiry"><h4>Closed without quote</h4><p>{closeReasons[selected.closure.reason]} — recorded {time(selected.closure.recordedAt)}. This inquiry is retained, but cannot be approved. Create a separate new inquiry if business resumes.</p></section>}
+      {!selected.quote&&!selected.closure&&<details><summary>Close unquoted inquiry</summary><form aria-label="Close unquoted inquiry" style={panel} onSubmit={closeInquiry}>
+        <p>Close this exact inquiry without creating a quote or booking. No message, payment, or refund is sent.</p>
+        <label style={label}>Reason<select style={field} name="reason" required disabled={disabled}><option value="">Select reason</option>{Object.entries(closeReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+        <label><input name="confirmed" type="checkbox" required disabled={disabled}/> I reviewed this exact inquiry and no quote should be issued.</label>
+        <button style={button} disabled={disabled}>Record closed inquiry</button>
+      </form></details>}
+      {!selected.quote&&!selected.closure&&<form aria-label="Approve catering quote" style={panel} onSubmit={approve}>
         <label style={label}>Prep deadline (UTC)<input style={field} name="prepDueAt" type="datetime-local" required disabled={disabled}/></label>
         {Array.from({length:rowCount},(_,i)=><fieldset key={i} style={{...panel,margin:0}}>
           <legend>Quote line {i+1}</legend>

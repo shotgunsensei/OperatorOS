@@ -2874,6 +2874,29 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('GET',stock+'/ingredients/'+incoming[0].ingredientId+'/movements',manager),200).movements.map((r:{delta:number})=>r.delta),[1,3,5]);
     }
 
+    {
+      const newId=randomUUID(),base='/catering/'+newId,newInquiry={reference:'SYN-CLOSE-35',serviceAt:'2090-02-01T19:00:00.000Z',headcount:25};
+      check(await call('PUT',base,manager,newInquiry),201);
+      const path=base+'/disposition/'+randomUUID(),input={...newInquiry,reason:'capacity_unavailable',confirmed:true};
+      check(await call('PUT',path,cashier,input),403);
+      check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,{...input,headcount:26}),409);
+      check(await call('PUT',catPath+'/disposition/'+randomUUID(),manager,{...inq,reason:'not_proceeding',confirmed:true}),409);
+      const saved=check(await call('PUT',path,manager,input),201);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
+      check(await call('PUT',path,manager,{...input,reason:'duplicate_inquiry'}),409);
+      check(await call('PUT',base+'/approval',manager,{...approval,requestId:randomUUID(),prepDueAt:'2090-02-01T18:00:00.000Z'}),409);
+      const view=check(await call('GET',base,manager),200);assert.equal(view.quote,null);assert.equal(view.prepBrief,null);assert.deepEqual(view.closure,saved);
+      const list=check(await call('GET','/catering',manager),200);
+      assert.equal(list.entries.find((r:{id:string})=>r.id===newId).closed,true);
+      const raceId=randomUUID(),racePath='/catering/'+raceId,raceInput={...newInquiry,reference:'SYN-RACE-35'};
+      check(await call('PUT',racePath,manager,raceInput),201);
+      const race=await Promise.all([call('PUT',racePath+'/disposition/'+randomUUID(),manager,{...raceInput,reason:'customer_withdrew',confirmed:true}),
+        call('PUT',racePath+'/approval',manager,{...approval,requestId:randomUUID(),prepDueAt:'2090-02-01T18:00:00.000Z'})]);
+      assert.deepEqual(race.map(r=>r.statusCode).sort(),[201,409]);
+      const result=check(await call('GET',racePath,manager),200);assert.notEqual(!!result.quote,!!result.closure);
+    }
+
   } finally {
     await app.close();
     if (tenantId) {
