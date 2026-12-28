@@ -1,3 +1,4 @@
+import {posSourceIsSuperseded} from './consignment-pos-source-replacement.js';
 import {createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {and,eq,inArray,isNull,or,sql} from 'drizzle-orm';
@@ -37,6 +38,7 @@ export async function recordPosRefundAssociation(tx:Tx,{tenantId,actorId}:{tenan
  if(basis>=0)throw conflict('Choose an exact negative matched row from the saved fingerprint.');
  const prior=await tx.select().from(items).where(and(...scope,inArray(items.itemType,[positiveLink,negativeLink]),or(and(sql`${items.data}->>'sourceId'=${data.sourceId}`,sql`${items.data}->>'rowNumber'=${String(data.rowNumber)}`),and(eq(items.itemType,negativeLink),sql`${items.data}->>'returnId'=${data.returnId}`)))).limit(2);
  if(prior.length){if(prior.length===1&&prior[0].itemType===negativeLink&&prior[0].createdByUserId===actorId&&Object.entries(data).every(([k,v])=>prior[0].data[k]===v))return {record:prior[0],replay:true};throw conflict('This source row or native return has already been associated.');}
+ if(await posSourceIsSuperseded(tx,tenantId,String(data.sourceId)))throw conflict('This original source was replaced by a corrected export.');
  if(!consignmentPosReconciliationEnabled())throw conflict('Native POS refund reconciliation is not enabled.');
  const [ret]=await tx.select().from(items).where(and(...scope,eq(items.itemType,returnType),eq(items.id,String(data.returnId)),eq(items.status,'recorded'))).limit(1);
  if(!ret||!id(ret.data.stockId)||!id(ret.data.checkoutId))throw notFound();
@@ -84,13 +86,14 @@ export function parsePosReconciliationReceipt(raw:unknown):Data{
 export async function recordPosReconciliationReceipt(tx:Tx,{tenantId,actorId}:{tenantId:string;actorId:string},data:Data,conflict:(s:string)=>Error,notFound:()=>Error){
  const scope=lane(tenantId),[prior]=await tx.select().from(items).where(and(...scope,eq(items.itemType,snapshotType),sql`${items.data}->>'reference'=${data.reference}`)).limit(1);
  if(prior){if(prior.createdByUserId===actorId&&Object.entries(data).every(([k,v])=>prior.data[k]===v))return {record:prior,replay:true};throw conflict('Reference already records a different reconciliation.');}
+ if(await posSourceIsSuperseded(tx,tenantId,String(data.sourceId)))throw conflict('This original source was replaced by a corrected export.');
  if(!consignmentPosReconciliationEnabled())throw conflict('Native POS reconciliation is not enabled.');
  const result=await readPosReconciliation(tx,tenantId,String(data.sourceId));if(!result)throw notFound();if(result.state!=='ready'||result.digest!==data.digest||result.sourceSha256!==data.sourceSha256||result.sourceVersion!==data.sourceVersion)throw conflict('Source or native associations changed. Refresh the full reconciliation before saving.');
  const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:snapshotType,status:'recorded',title:'Reviewed POS file reconciliation snapshot',data:{...data,...result.totals,linkedRowPins:JSON.stringify(result.records.filter(r=>r.state==='linked').map(r=>[r.row,r.basis,r.linkId])),recordedOn:new Date().toISOString().slice(0,10)}}).returning();await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:snapshotType,entityId:record.id,action:'consignment_pos_reconciliation_recorded',metadata:{moduleSlug:slug,sourceId:data.sourceId,linkedCount:result.totals.linkedCount,unmatchedCount:result.totals.unmatchedCount}});return {record,replay:false};
 }
 export function registerPosReconciliation(app:FastifyInstance,manager:(r:unknown)=>boolean){app.get('/v1/modules/consignment/industry-operations/pos-reconciliation/:sourceId',{preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]},async(request,reply)=>{
  reply.header('Cache-Control','private, no-store');if(!manager(request))return reply.code(403).send({error:'Manager access required.'});const sourceId=(request.params as {sourceId:string}).sourceId;if(!id(sourceId))return reply.code(404).send({error:'Source unavailable.'});const tenant=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext.tenantId;
- try{const result=await db.transaction(tx=>readPosReconciliation(tx,tenant,sourceId),{isolationLevel:'repeatable read',accessMode:'read only'});return result?{...result,writeEnabled:consignmentPosReconciliationEnabled()}:reply.code(404).send({error:'Source unavailable.'});}catch{return reply.code(409).send({error:'Retained POS evidence is incomplete. No reconciliation is inferred.'});}
+ try{const result=await db.transaction(async tx=>{const view=await readPosReconciliation(tx,tenant,sourceId);return view?{...view,writeEnabled:consignmentPosReconciliationEnabled()&&!await posSourceIsSuperseded(tx,tenant,sourceId)}:null;},{isolationLevel:'repeatable read',accessMode:'read only'});return result?result:reply.code(404).send({error:'Source unavailable.'});}catch{return reply.code(409).send({error:'Retained POS evidence is incomplete. No reconciliation is inferred.'});}
 });}
 
 /** Atomic evidence-only association of a reviewed bounded group. Every native line is checked by the existing authority. */
