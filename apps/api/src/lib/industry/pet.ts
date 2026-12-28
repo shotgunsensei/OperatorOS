@@ -466,7 +466,8 @@ export const petContract = {
     parse(raw:unknown):Data{
       const fields=['householdId','petId','visitId','visitVersion','requestType','source','preferredDate','preferredWindow','staffVerified'];
       const optional=['originalDate','originalTime','recordedAt','recordedBy','reviewedAt','reviewedBy','reviewReason',
-        'timingOutcome','timingReviewId','timingReviewVersion','timingStaffVerified','timingCheckedDate','timingAlternatives']
+        'timingOutcome','timingReviewId','timingReviewVersion','timingStaffVerified','timingCheckedDate','timingAlternatives',
+        'timingAppliedReceiptId','timingAppliedReceiptVersion','timingAppliedVerified']
         .filter(key=>raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,key));
       const r=exact(raw,[...fields,...optional]);
       if(r.staffVerified!==true||typeof r.visitVersion!=='number'||!Number.isSafeInteger(r.visitVersion)||r.visitVersion<1||
@@ -495,6 +496,14 @@ export const petContract = {
           r.timingReviewVersion>=2147483647)throw new Error('PET_TIMING_CLOSE_INVALID');
         Object.assign(data,{timingOutcome:r.timingOutcome,timingReviewId:id(r.timingReviewId),
           timingReviewVersion:r.timingReviewVersion,timingStaffVerified:true});
+      }
+      const applied=['timingAppliedReceiptId','timingAppliedReceiptVersion','timingAppliedVerified'];
+      if(applied.some(key=>optional.includes(key))){
+        if(applied.some(key=>!optional.includes(key))||command.some(key=>optional.includes(key))||r.timingAppliedVerified!==true||
+          typeof r.timingAppliedReceiptVersion!=='number'||!Number.isSafeInteger(r.timingAppliedReceiptVersion)||
+          r.timingAppliedReceiptVersion<1||r.timingAppliedReceiptVersion>=2147483647)throw new Error('PET_TIMING_APPLIED_CLOSE_INVALID');
+        Object.assign(data,{timingAppliedReceiptId:id(r.timingAppliedReceiptId),
+          timingAppliedReceiptVersion:r.timingAppliedReceiptVersion,timingAppliedVerified:true});
       }
       if(optional.includes('timingCheckedDate'))data.timingCheckedDate=date(r.timingCheckedDate);
       if(optional.includes('timingAlternatives'))data.timingAlternatives=string(r.timingAlternatives,256);

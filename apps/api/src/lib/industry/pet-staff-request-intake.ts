@@ -14,10 +14,49 @@ const day=86400000;
 const civil=(date:unknown)=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date+'T00:00:00Z'))&&
   new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date?Date.parse(date+'T00:00:00Z'):NaN;
 
+// The original request keeps the existing closed_stale state (its original
+// booking version really was replaced), so previous readers remain safe.
+// The exact immutable move receipt records the more specific applied outcome.
+async function verifyAppliedTimingClose(tx:Tx,tenantId:string,request:Item,visit:Item,data:Data,
+  badState:(message:string)=>Error,notFound:()=>Error){
+  const reject=()=>badState('The reviewed appointment move is no longer uniquely verifiable. Recheck the request before closing.');
+  if(request.data.requestType!=='alternate_time'||request.status!=='pending'||visit.status!=='booked'||
+     typeof request.data.visitVersion!=='number'||visit.version!==request.data.visitVersion+1||
+     visit.data.petId!==request.data.petId)throw reject();
+  const [receipt]=await tx.select().from(items).where(and(scope(tenantId,'request_slot_apply_receipt'),
+    eq(items.id,String(data.timingAppliedReceiptId)))).limit(1);
+  if(!receipt||receipt.data.requestId!==request.id||receipt.data.visitId!==visit.id)throw notFound();
+  const d=receipt.data;
+  if(receipt.status!=='recorded'||receipt.version!==1||receipt.version!==data.timingAppliedReceiptVersion||
+     d.requestVersion!==request.version||d.previousVisitVersion!==request.data.visitVersion||
+     d.appliedVisitVersion!==visit.version||d.originalDate!==request.data.originalDate||d.originalTime!==request.data.originalTime||
+     d.newDate!==request.data.preferredDate||d.newDate!==visit.data.date||d.newTime!==visit.data.startTime||
+     (d.originalDate===d.newDate&&d.originalTime===d.newTime)||!receipt.createdByUserId||d.appliedBy!==receipt.createdByUserId||
+     typeof d.appliedAt!=='string'||!Number.isFinite(Date.parse(d.appliedAt)))throw reject();
+  const candidates=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,tenantId),
+    eq(items.moduleSlug,'pet-service-manager'),eq(items.itemType,'industry_v1:request_slot_apply_receipt'),
+    sql`${items.data}->>'requestId'=${request.id} and ${items.data}->>'visitId'=${visit.id} and ${items.data}->>'requestVersion'=${String(request.version)}`)).limit(2);
+  if(candidates.length!==1||candidates[0].id!==receipt.id)throw reject();
+  const [review]=await tx.select().from(items).where(and(scope(tenantId,'request_slot_review'),
+    eq(items.id,String(d.slotReviewId)))).limit(1);
+  if(!review||review.status!=='recorded'||review.version!==d.slotReviewVersion||review.data.requestId!==request.id||
+     review.data.requestVersion!==request.version||review.data.visitId!==visit.id||
+     review.data.visitVersion!==request.data.visitVersion||review.data.checkedDate!==d.newDate)throw reject();
+  let choices:unknown;
+  try{choices=JSON.parse(String(review.data.results));}catch{throw reject();}
+  if(!Array.isArray(choices)||choices.length<1||choices.length>2)throw reject();
+  const exact=choices.filter(choice=>choice&&typeof choice==='object'&&choice.time===d.newTime);
+  if(exact.length!==1||exact[0].verdict!=='recorded_checks_passed'||!Array.isArray(exact[0].blocked)||exact[0].blocked.length||
+     !Array.isArray(exact[0].unknown)||exact[0].unknown.length)throw reject();
+}
+
 export async function enforcePetStaffRequestIntake({tx,tenantId,next,current,actorId,badState,notFound}:{
   tx:Tx;tenantId:string;next:{status:string;data:Data};current?:Item;actorId:string;badState(message:string):Error;notFound():Error;
 }){
   const data=next.data;
+  const applied=data.timingAppliedReceiptId!==undefined;
+  if(applied&&(!current||next.status!=='closed_stale'||data.timingAppliedVerified!==true))
+    throw badState('Only the retained applied timing move can be closed with its receipt.');
   if(evidence.some(key=>data[key]!==current?.data[key])||current&&fixed.some(key=>data[key]!==current.data[key]))
     throw badState('The scope, original terms, and receipt fields cannot be changed.');
   if(current&&(current.status!=='pending'||next.status==='pending'))
@@ -33,6 +72,7 @@ export async function enforcePetStaffRequestIntake({tx,tenantId,next,current,act
   if(current){
     const expectedReason:Record<string,string>={follow_up_reviewed:'staff_follow_up_needed',declined:'not_proceeding',closed_stale:'booking_changed'};
     if(expectedReason[next.status]!==data.reviewReason)throw badState('Choose the review reason for that outcome.');
+    if(applied)await verifyAppliedTimingClose(tx,tenantId,current,visit,data,badState,notFound);
     if(data.timingOutcome!==undefined){
       if(next.status!=='declined')throw badState('A recorded timing disposition closes without rebooking.');
       await pinPetTimingDisposition(tx,tenantId,current,visit,data,badState,notFound);
