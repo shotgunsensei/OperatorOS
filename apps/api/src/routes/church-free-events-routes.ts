@@ -1,7 +1,8 @@
+import {createHash} from 'node:crypto';
 import {churchRegistrationSeatCount} from '../lib/industry/church-free-event-seats.js';
 import { registerChurchFreeEventReadinessRoutes } from './church-free-event-readiness-routes.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../schema.js';
@@ -105,6 +106,33 @@ async function cancelRegistration(tx:Tx,actor:Actor,selected:Row,row:Row) {
   return closed;
 }
 
+const reductionKind='church_free_event_capacity_reduction';
+const reductionDraft=z.object({eventVersion:z.number().int().positive().max(2147483646),expectedCapacity:z.number().int().min(2).max(200),capacity:z.number().int().min(1).max(199),reason:z.enum(['staffing-limit-reduced','seating-plan-revised','operational-limit-reduced'])}).strict();
+const reductionConfirm=reductionDraft.extend({requestId:uuid,digest:z.string().regex(/^[a-f0-9]{64}$/),seatLimitVerified:z.literal(true),confirmed:z.literal(true)}).strict();
+type ReductionDraft=z.infer<typeof reductionDraft>;
+const hashReduction=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const reductionStale=()=>new Refusal(409,'The exact event or registration queue changed. Review the lower limit again. No seats were changed.');
+async function reductionReview(tx:Tx,actor:Actor,eventId:string,input:ReductionDraft){
+ const selected=await event(tx,actor,eventId);
+ if(selected.status!=='open'||selected.version!==input.eventVersion||Number(selected.data.capacity)!==input.expectedCapacity||input.capacity>=input.expectedCapacity)throw reductionStale();
+ const rows=await tx.select({id:items.id,version:items.version,status:items.status,data:items.data,createdAt:items.createdAt}).from(items).where(and(...registration(actor,eventId),inArray(items.status,['confirmed','waitlisted']))).orderBy(asc(items.createdAt),asc(items.id)).limit(401);
+ if(rows.length>400)throw new Refusal(409,'Too many active reservations to review a lower limit safely.');
+ const confirmed=rows.filter(r=>r.status==='confirmed'),waiting=rows.filter(r=>r.status==='waitlisted');
+ const reservedSeats=confirmed.reduce((n,r)=>n+countSeats(r.data),0),waitingSeats=waiting.reduce((n,r)=>n+countSeats(r.data),0);
+ if(confirmed.length>200||waiting.length>200||reservedSeats>input.expectedCapacity)throw new Refusal(409,'Current registration capacity evidence requires coordinator review.');
+ if(input.capacity<reservedSeats)throw new Refusal(409,'The proposed limit is below existing confirmed seats. Review individual reservations first; no participant or household will be displaced automatically.');
+ const facts={eventId,eventVersion:selected.version,title:selected.title,date:String(selected.data.date),time:String(selected.data.time),location:String(selected.data.location),oldCapacity:input.expectedCapacity,capacity:input.capacity,reason:input.reason,reservedSeats,confirmedParties:confirmed.length,waitingSeats,waitingParties:waiting.length,oversizeWaitingParties:waiting.filter(r=>countSeats(r.data)>input.capacity).length,remainingSeats:input.capacity-reservedSeats};
+ return {selected,facts,digest:hashReduction([actor.tenantId,actor.userId,facts,rows.map(r=>[r.id,r.version,r.status,countSeats(r.data),r.createdAt.toISOString()])])};
+}
+const reductionStored=z.object({requestId:uuid,actorId:uuid,membershipId:uuid,commandHash:z.string(),digest:z.string(),eventId:uuid,eventVersion:z.number().int(),newVersion:z.number().int(),title:z.string(),date:z.string(),time:z.string(),location:z.string(),oldCapacity:z.number().int(),capacity:z.number().int(),reason:z.string(),reservedSeats:z.number().int(),confirmedParties:z.number().int(),waitingSeats:z.number().int(),waitingParties:z.number().int(),oversizeWaitingParties:z.number().int(),remainingSeats:z.number().int(),recordedAt:z.string().datetime()}).strict();
+async function reductionReceipt(tx:Tx,actor:Actor,r:Row){
+ const stored=reductionStored.parse(JSON.parse(String(r.data.receipt))),current=await event(tx,actor,stored.eventId);
+ return {id:r.id,...stored,currentEventVersion:current.version,currentCapacity:Number(current.data.capacity),currentEventStatus:current.status};
+}
+async function findReduction(tx:Tx,actor:Actor,eventId:string,req:string){
+ const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,reductionKind),eq(field('eventId'),eventId),eq(field('requestId'),req),eq(items.status,'recorded'))).limit(2);
+ if(rows.length>1)throw reductionStale();return rows[0];
+}
 export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   await registerChurchFreeEventReadinessRoutes(app,hasManagerAccess);
   const noStore=async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
@@ -253,6 +281,25 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
       });
     } catch(e) {return fail(reply,e);}
   });
+
+  function reductionManager(request:unknown){managerOnly(request);const r=request as {authTokenFingerprint?:string;tenantContext:{viaPlatformRole?:boolean;status:string;membershipRole?:string}};if(!r.authTokenFingerprint||r.tenantContext.viaPlatformRole||r.tenantContext.status!=='active'||!['owner','admin','member'].includes(r.tenantContext.membershipRole??''))throw missing();return auth(request);}
+  app.post(base+'/:eventId/coordinator/reduce-capacity/review',managers,async(req,r)=>{try{const a=reductionManager(req),{eventId}=params.parse(req.params),d=reductionDraft.parse(req.body);return await db.transaction(async tx=>{await lock(tx,a.tenantId);await member(tx,a);const v=await reductionReview(tx,a,eventId,d);return {review:{...v.facts,digest:v.digest}};});}catch(e){return fail(r,e);}});
+  app.post(base+'/:eventId/coordinator/reduce-capacity/confirm',managers,async(req,r)=>{try{
+    const a=reductionManager(req),{eventId}=params.parse(req.params),p=reductionConfirm.parse(req.body);
+    return await db.transaction(async tx=>{await lock(tx,a.tenantId);const membershipId=await member(tx,a),commandHash=hashReduction(p),known=await findReduction(tx,a,eventId,p.requestId);
+      if(known){const v=await reductionReceipt(tx,a,known);if(v.actorId!==a.userId||v.membershipId!==membershipId||v.commandHash!==commandHash)throw reductionStale();return {receipt:v};}
+      const checked=await reductionReview(tx,a,eventId,{eventVersion:p.eventVersion,expectedCapacity:p.expectedCapacity,capacity:p.capacity,reason:p.reason});if(checked.digest!==p.digest)throw reductionStale();
+      const [updated]=await tx.update(items).set({data:{...checked.selected.data,capacity:String(p.capacity)},version:checked.selected.version+1,updatedAt:new Date()}).where(and(...scope(a.tenantId,'church_free_event'),eq(items.id,eventId),eq(items.status,'open'),eq(items.version,p.eventVersion))).returning();
+      if(!updated)throw reductionStale();
+      // No call to promote, cancelRegistration, attendance or physical readiness completion.
+      const v=reductionStored.parse({...checked.facts,requestId:p.requestId,actorId:a.userId,membershipId,commandHash,digest:p.digest,newVersion:updated.version,recordedAt:new Date().toISOString()});
+      const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+reductionKind,title:'Reviewed free-event registration limit reduction',status:'recorded',createdByUserId:a.userId,data:{eventId,requestId:p.requestId,receipt:JSON.stringify(v)}}).returning();
+      await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'church_free_event_capacity_reduced',entityType:updated.itemType,entityId:updated.id,metadata:{moduleSlug:slug,oldCapacity:p.expectedCapacity,capacity:p.capacity}});
+      return {receipt:await reductionReceipt(tx,a,saved)};
+    });
+  }catch(e){return fail(r,e);}});
+  app.get(base+'/:eventId/coordinator/reduce-capacity/receipt/:requestId',managers,async(req,r)=>{try{const a=reductionManager(req),p=params.extend({requestId:uuid}).parse(req.params);return await db.transaction(async tx=>{await member(tx,a);const found=await findReduction(tx,a,p.eventId,p.requestId);if(!found)throw missing();return {receipt:await reductionReceipt(tx,a,found)};});}catch(e){return fail(r,e);}});
+  app.get(base+'/:eventId/coordinator/reduce-capacity/history',managers,async(req,r)=>{try{const a=reductionManager(req),{eventId}=params.parse(req.params);return await db.transaction(async tx=>{await member(tx,a);await event(tx,a,eventId);const rows=await tx.select().from(items).where(and(...scope(a.tenantId,reductionKind),eq(field('eventId'),eventId),eq(items.status,'recorded'))).orderBy(desc(items.createdAt),desc(items.id)).limit(21);return {receipts:await Promise.all(rows.slice(0,20).map(row=>reductionReceipt(tx,a,row))),truncated:rows.length>20};});}catch(e){return fail(r,e);}});
 
   app.post(base+'/:eventId/coordinator/remove',managers,async(request,reply)=>{
     try {
