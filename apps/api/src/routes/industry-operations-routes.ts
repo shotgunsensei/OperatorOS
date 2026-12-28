@@ -1,3 +1,4 @@
+import {registerPetTrainingFollowup} from './pet-training-followup-routes.js';
 import {recordOwnedMovement} from '../lib/industry/consignment-owned-movement.js';
 import {registerPetNativeImport} from './pet-native-import-routes.js';
 import {consignmentOwnedIntakeEnabled,recordConsignmentOwnedIntake} from '../lib/industry/consignment-owned-intake.js';
@@ -383,6 +384,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const path = `/v1/modules/${slug}/industry-operations`;
     if(slug==='hoa-property-management'){registerPropertyInternalMaintenance(app,path+'/internal-maintenance',writeGuards,hasManagerAccess);registerNativeVendorCloseout(app,path+'/native-vendor-closeout',writeGuards,hasManagerAccess);}
     if (slug === 'pet-service-manager') {
+      registerPetTrainingFollowup(app,path+'/training-followup',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetNativeImport(app,path+'/native-import',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
