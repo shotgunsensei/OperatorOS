@@ -53,6 +53,33 @@ test('Internal staff escalation and coordinator handoff preserve native blocker 
   check(await call(staff,'POST',url,next('acknowledge',1)),404);check(await call(other,'POST',url,next('submit',1)),409);
   check(await call(other,'POST',url,next('acknowledge',1)),201);check(await call(other,'POST',url,next('submit',2)),201);check(await hold(),409);
   check(await call(other,'POST',url,next('resolve',3)),404);const resolved=check(await call(reviewer,'POST',url,next('resolve',3)),201).receipt;assert.equal(resolved.nativeBlockerVersion,blocker.version+1);check(await hold(),200);
+  const secondService=await create('service','Second campus service',{date:'2027-12-06',time:'09:00',location:'Annex',handoff:''});
+  const secondBlocker=await create('service_blocker','Cross-team dependency',{...evidence,serviceId:secondService.id});
+  const secondSource={serviceId:secondService.id,serviceVersion:secondService.version,blockerVersion:secondBlocker.version},secondUrl=work+'/'+secondBlocker.id;
+  const secondAssigned=check(await call(manager,'POST',secondUrl,{...assign,...secondSource,requestId:randomUUID()}),201).receipt;
+  const taskAction=(action:string,taskVersion:number,extra:Record<string,unknown>={})=>({...secondSource,action,taskId:secondAssigned.taskId,taskVersion,requestId:randomUUID(),confirmed:true,...extra});
+  check(await call(staff,'POST',secondUrl,taskAction('acknowledge',1)),201);
+  const raisedAgain=check(await call(staff,'POST',secondUrl,taskAction('escalate',2,{expectedStatus:'acknowledged',reason:'cross-team-dependency'})),201).receipt;
+  check(await call(staff,'POST',secondUrl,taskAction('submit',3)),409);
+  const secondView=()=>call(staff,'GET',secondUrl+query(secondSource));
+  const active=check(await secondView(),200).task;
+  const clear=taskAction('clear-escalation',3,{expectedStatus:'acknowledged',reason:'cross-team-dependency',escalatedAt:active.escalation.recordedAt,resolution:'dependency-resolved'});
+  check(await call(staff,'POST',secondUrl,clear),404);
+  check(await call(reviewer,'POST',secondUrl,{...clear,resolution:'deadline-plan-confirmed'}),409);
+  check(await call(reviewer,'POST',secondUrl,{...clear,escalatedAt:'2020-01-01T00:00:00.000Z'}),409);
+  const clears=await Promise.all([call(reviewer,'POST',secondUrl,clear),call(reviewer,'POST',secondUrl,clear)]);
+  assert.deepEqual(clears.map(r=>r.statusCode).sort(),[200,201]);
+  const cleared=clears[0].json().receipt;assert.deepEqual(cleared,clears[1].json().receipt);
+  assert.equal(cleared.taskVersion,4);assert.equal(cleared.taskStatus,'acknowledged');assert.equal(cleared.nativeBlockerVersion,secondBlocker.version);
+  const updated=check(await secondView(),200).task;assert.equal(updated.id,secondAssigned.taskId);assert.equal(updated.escalation,undefined);
+  assert.equal(updated.lastEscalationResolution.resolution,'dependency-resolved');
+  assert.deepEqual(check(await call(staff,'GET',secondUrl+'/receipt/'+raisedAgain.requestId),200).receipt,raisedAgain);
+  assert.deepEqual(check(await call(reviewer,'GET',secondUrl+'/receipt/'+clear.requestId),200).receipt,cleared);
+  assert.equal(check(await call(manager,'GET',work+'/escalations'),200).rows.length,0);
+  check(await call(staff,'POST',secondUrl,taskAction('submit',4)),201);
+  check(await call(manager,'PATCH',base+'/'+secondService.id,{status:'completed',expectedVersion:secondService.version}),409);
+  check(await call(reviewer,'POST',secondUrl,taskAction('resolve',5)),201);
+
  }finally{
   await app.close();const ids=actors.map(a=>a.currentTenantId);
   if(ids.length){await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));await db.delete(items).where(inArray(items.tenantId,ids));
