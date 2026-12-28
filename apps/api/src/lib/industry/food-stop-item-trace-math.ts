@@ -12,9 +12,10 @@ const quoteShape=z.object({lines:z.array(line).min(1).max(50),subtotalCents:mone
 const requirement=z.object({ingredientId:z.string().uuid(),unit,quantity});
 const plans=z.array(z.object({expected:z.object({itemId:id,variantId:id,quantity,recipeId:z.string().uuid(),recipeRevision:quantity}),
   ingredients:z.array(requirement).min(1).max(25)})).min(1).max(50);
-const evidenceShape=z.array(requirement.extend({evidence:z.object({unit,netCents:money,netQuantity:quantity,sourceDateOK:z.literal(true)}).nullable()})).max(1250);
+const evidenceShape=z.array(requirement.extend({currentName:z.string().min(1).max(80).optional(),evidence:z.object({unit,netCents:money,netQuantity:quantity,sourceDateOK:z.literal(true),sourceRef:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/).optional(),purchaseDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()}).nullable()})).max(1250);
 
-type Group={itemId:string;variantId:string;name:string;variantName:string;quantity:number;revenue:bigint|null;cost:bigint|null};
+type CostPart={ingredientId:string;currentName:string|null;unit:z.infer<typeof unit>;quantity:number;costCents:string;netCents:number;netQuantity:number;sourceRef:string|null;purchaseDate:string|null};
+type Group={itemId:string;variantId:string;name:string;variantName:string;quantity:number;revenue:bigint|null;cost:bigint|null;costComponents:CostPart[]|null};
 export type ItemTraceReceipt={quote:unknown;plans:unknown;components:unknown;coverage:string|null;paidCents:number};
 const keyFor=(l:{itemId:string;variantId:string})=>l.itemId+':'+l.variantId;
 
@@ -42,7 +43,7 @@ export function traceReceiptItems(input:ItemTraceReceipt):{groups:Group[];tax:nu
     const key=keyFor(l), prior=groups.get(key);
     if(prior&&(prior.name!==l.name||prior.variantName!==l.variantName))return null;
     groups.set(key,{itemId:l.itemId,variantId:l.variantId,name:l.name,variantName:l.variantName,
-      quantity:(prior?.quantity??0)+l.quantity,revenue:(prior?.revenue??0n)+BigInt(l.lineCents),cost:null});
+      quantity:(prior?.quantity??0)+l.quantity,revenue:(prior?.revenue??0n)+BigInt(l.lineCents),cost:null,costComponents:null});
   }
   if(q.compLineIndex!==undefined){
     const comp=q.lines[q.compLineIndex];
@@ -69,15 +70,18 @@ export function traceReceiptItems(input:ItemTraceReceipt):{groups:Group[];tax:nu
     }
   }
   if(required.size!==actual.data.length||new Set(actual.data.map(row=>row.ingredientId)).size!==actual.data.length)return unavailable();
-  const accumulated=new Map<string,bigint>();
+  const accumulated=new Map<string,bigint>(),parts=new Map<string,CostPart[]>();
   for(const row of actual.data){
     const need=required.get(row.ingredientId),basis=row.evidence;
     if(!need||!basis||need.unit!==basis.unit||row.unit!==need.unit||
       [...need.parts.values()].reduce((sum,value)=>sum+value,0n)!==BigInt(row.quantity))return unavailable();
-    for(const part of distributeCost(basis.netCents,basis.netQuantity,need.parts,row.quantity))
+    for(const part of distributeCost(basis.netCents,basis.netQuantity,need.parts,row.quantity)){
       accumulated.set(part.key,(accumulated.get(part.key)??0n)+part.cents);
+      const current=parts.get(part.key)??[];current.push({ingredientId:row.ingredientId,currentName:row.currentName??null,unit:row.unit,quantity:Number(need.parts.get(part.key)),costCents:part.cents.toString(),
+        netCents:basis.netCents,netQuantity:basis.netQuantity,sourceRef:basis.sourceRef??null,purchaseDate:basis.purchaseDate??null});parts.set(part.key,current);
+    }
   }
-  for(const [key,group] of groups)group.cost=accumulated.get(key)??null;
+  for(const [key,group] of groups){group.cost=accumulated.get(key)??null;group.costComponents=parts.get(key)??null;}
   return unavailable();
 }
 

@@ -4,7 +4,7 @@ import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteA
 import {verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import { compareFoodStops,compareFoodStationPair } from '../lib/industry/food-stop-comparison.js';
 import { stopComparisonInput,stationPairInput } from '../lib/industry/food-stop-comparison-shape.js';
-import { readStopItemTrace } from '../lib/industry/food-stop-item-trace.js';
+import { readStopItemTrace,readStopItemReceiptEvidence } from '../lib/industry/food-stop-item-trace.js';
 import { listStopDrawerCandidates,readStopLedger,recordStopDrawer,reviewStopLedger,
   stopDrawerInput,stopReviewInput,RegisterStopLedgerError } from '../lib/industry/food-register-stop-ledger.js';
 
@@ -106,6 +106,13 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     if(!path.success||!key.success)return invalid(reply);
     const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
     try{const result=await readStopItemTrace(s,key.data);return {stopId:s.stop,state:result.state,evidence:result.detail??null};}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/item-trace/evidence/:receiptId',guards,async(request,reply)=>{
+    const path=stop.extend({receiptId:id}).safeParse(request.params),key=itemEvidence.safeParse(request.query);
+    if(!path.success||!key.success)return invalid(reply);
+    const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
+    try{return await readStopItemReceiptEvidence({...s,includeRefundCategories},key.data,path.data.receiptId);}
     catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/candidates',guards,async(request,reply)=>{
