@@ -1,7 +1,7 @@
 import type { FastifyInstance,FastifyRequest,FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
-import { approveRegisterDiscount,listDiscountCandidates,readRegisterDiscount,registerDiscountInput,RegisterDiscountError } from '../lib/industry/food-register-discounts.js';
+import { approveRegisterDiscount,listDiscountCandidates,readRegisterDiscount,registerDiscountInput,createRegisterDiscountRequest,readRegisterDiscountRequest,declineRegisterDiscountRequest,registerDiscountRequestInput,registerDiscountDeclineInput,RegisterDiscountError } from '../lib/industry/food-register-discounts.js';
 
 const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/drawers/:drawerId';
 const id=z.string().uuid().transform(value=>value.toLowerCase());
@@ -19,6 +19,8 @@ const failures={
   REGISTER_DISCOUNT_LIMIT:[409,'A discount can be at most half of the pre-tax subtotal and no more than $50.'],
   REGISTER_COMP_LINE_INVALID:[409,'Comp one eligible single item of no more than $50; another item must remain payable.'],
   REGISTER_DISCOUNT_QUOTE_INVALID:[409,'This ticket has no eligible frozen price.'],
+  REGISTER_DISCOUNT_REQUEST_CHANGED:[409,'The cashier request is no longer an exact reviewable request. Reload the ticket.'],
+  REGISTER_DISCOUNT_REQUEST_PENDING:[409,'This ticket has a pending cashier request. Review or decline it before authorizing another discount.'],
 } as const satisfies Record<RegisterDiscountError['code'],readonly [number,string]>;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'REGISTER_INVALID_DISCOUNT',error:'Check the discount amount or comp item, reason and ticket version.'});
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
@@ -40,6 +42,29 @@ const forbidden=(reply:FastifyReply)=>reply.code(403).send({code:'REGISTER_MANAG
 export async function registerFoodRegisterDiscountRoutes(app:FastifyInstance){
   const guards={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:2048};
+  const cashierScope=(request:FastifyRequest,drawerId:string)=>{
+    const {tenantContext,user}=request as FastifyRequest&{tenantContext:TenantContext;user:{id:string}};
+    return tenantContext.viaPlatformRole?null:{tenant:tenantContext.tenantId,actor:user.id,drawer:drawerId};
+  };
+  app.get(root+'/orders/:orderId/discount-request',guards,async(request,reply)=>{
+    const p=order.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=cashierScope(request,p.data.drawerId);if(!s)return forbidden(reply);
+    try{return await readRegisterDiscountRequest(s,p.data.orderId);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(root+'/orders/:orderId/discount-request/:operationId',guards,async(request,reply)=>{
+    const p=approval.safeParse(request.params),b=registerDiscountRequestInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=cashierScope(request,p.data.drawerId);if(!s)return forbidden(reply);
+    try{const out=await createRegisterDiscountRequest(s,p.data.orderId,p.data.operationId,b.data);return reply.code(out.created?201:200).send(out.value);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.put(root+'/orders/:orderId/discount-request/:operationId/decline',guards,async(request,reply)=>{
+    const p=approval.safeParse(request.params),b=registerDiscountDeclineInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.drawerId);if(!s)return forbidden(reply);
+    try{return await declineRegisterDiscountRequest(s,p.data.orderId,p.data.operationId,b.data);}
+    catch(error){return fail(request,reply,error);}
+  });
   app.get(root+'/discount-candidates',guards,async(request,reply)=>{
     const path=drawer.safeParse(request.params),query=page.safeParse(request.query);
     if(!path.success||!query.success)return invalid(reply);
