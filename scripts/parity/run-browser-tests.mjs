@@ -379,6 +379,7 @@ try {
       'e2e/permit-equipment-expiry-workbench.spec.ts',
       'e2e/permit-inspection-corrections-mobile.spec.ts',
       'e2e/permit-punch-walkthrough-mobile.spec.ts',
+      'e2e/permit-punch-batch-mobile.spec.ts',
       'e2e/property-issue-cure-desk.spec.ts',
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
       'e2e/pet-time-preview-scope.spec.ts',
