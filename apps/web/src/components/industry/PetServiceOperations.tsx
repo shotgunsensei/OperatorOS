@@ -12,6 +12,7 @@ import {PetTrainingFollowup} from './PetTrainingFollowup';
 import {PetTrainingOutcome} from './PetTrainingOutcome';
 import {PetCompletedCareHandoff,completedCareHandoffEvidence} from './PetCompletedCareHandoff';
 import {PetCareQueue} from './PetCareQueue';
+import {PetProactiveRenewal} from './PetProactiveRenewal';
 import {PetReadinessVisitRelease} from './PetReadinessVisitRelease';
 import {PetMultipetBooking} from './PetMultipetBooking';
 import {PetDayMove} from './PetDayMove';
@@ -995,6 +996,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
         store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
         target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
+      {store.canManage&&canWrite&&<PetProactiveRenewal key={'proactive-renewal:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetReadinessVisitRelease key={'readiness-release:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
       {store.canManage&&canWrite&&<PetNewVisitDesk key={'new-visit-request:'+tenantId} tenantId={tenantId} records={store.records} ready={exportReady}
         canPrefill={bookingShortcutsReady&&adding===null&&!guide&&!editingProfile&&!requestCheckBusy} onPrefill={openNewVisitDraft}/>}
