@@ -48,8 +48,18 @@ function confirmsHandback(rows:Visit[],original:Visit,attempt:ServiceUpdate,proj
     Number.isFinite(Date.parse(row.data.handbackAt))&&row.data.handbackReasonCode===attempt.reasonCode&&
     row.data.handbackDetail===attempt.detail;
 }
+function confirmsRecurrence(rows:Visit[],original:Visit,attempt:ServiceUpdate,projectId:string,claimId:string){
+  const old=rows.find(v=>v.id===original.id),matches=rows.filter(v=>v.data.reopensVisitId===original.id&&v.data.projectId===projectId&&v.data.claimId===claimId);
+  const next=matches[0];
+  return matches.length===1&&old?.status==='reopened'&&old.version===original.version+1&&old.data.successorId===next.id&&
+    old.data.ackReference===original.data.ackReference&&old.data.proofReference===original.data.proofReference&&old.data.reopenReason===attempt.reason&&
+    next.data.assigneeId===attempt.assigneeId&&next.data.startsAt===attempt.startsAt&&next.data.endsAt===attempt.endsAt&&next.data.workNote===attempt.workNote&&
+    next.data.dispatchBy===original.reviewActorId&&next.data.recurrenceReference===attempt.reportReference&&next.data.recurrenceDate===attempt.reportDate&&
+    next.data.recurrenceFromClaimVersion===attempt.expectedClaimVersion&&next.data.recurrenceClaimVersion===Number(attempt.expectedClaimVersion)+1&&
+    typeof next.data.priorResolutionReceiptId==='string'&&!!next.data.priorResolutionReceiptId;
+}
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
-const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
+const formStyle={display:'grid',gridTemplateColumns:'minmax(0,1fr)',minWidth:0,gap:space.sm,maxWidth:'38rem'};
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
@@ -146,6 +156,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
       request.current=undefined;target?.reset();setMessage(notice);onSaved?.();
     };
     let recoverableAttempt:ServiceUpdate|undefined;
+    const recurrence=path.endsWith('/recur')&&!!recoverableVisit;
     try{
       let data=body();
       if(method==='POST'){
@@ -154,8 +165,13 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         data={...data,requestId:request.current.id};
       }
       if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'||data.action==='arrive'||data.action==='accept'||data.action==='decline'))recoverableAttempt=data;
+      if(recurrence)recoverableAttempt=data;
       const saved=await api<{visit?:Visit}>(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
+      if(recurrence&&recoverableVisit&&recoverableAttempt){
+        if(!confirmsRecurrence(await refresh(),recoverableVisit,recoverableAttempt,projectId,claimId))throw new Error('The exact recurrence could not be verified.');
+        completed(success);return;
+      }
       if(recoverableVisit&&recoverableAttempt){
         const rows=saved?.visit?[saved.visit]:[];
         const confirms=recoverableAttempt.action==='hand_back'?confirmsHandback:confirmsSubmittedProof;
@@ -182,7 +198,10 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     }catch(e){
       if(!signal.aborted){
         const mayHaveCommitted=!(e instanceof ServiceRejected)||e.status===408||e.status>=500;
-        if(recoverableVisit&&recoverableAttempt?.action==='arrive'&&mayHaveCommitted){
+        if(recurrence&&recoverableVisit&&recoverableAttempt&&mayHaveCommitted){
+          try{if(confirmsRecurrence(await refresh(),recoverableVisit,recoverableAttempt,projectId,claimId)){completed('Verified the original recurrence and successor visit. No second submission was sent.');return;}}catch{/* Never repeat ambiguous recurrence. */}
+          setVisits(undefined);setError('Could not verify the exact recurrence. Reopen this claim to review the original closure and successor; no second submission was sent.');
+        }else if(recoverableVisit&&recoverableAttempt?.action==='arrive'&&mayHaveCommitted){
           try{if(await checkArrival(recoverableVisit,signal))return;}catch{/* Never resubmit an unverified arrival. */}
           if(!signal.aborted){
             setVisits(undefined);setUnverifiedArrival(recoverableVisit);
@@ -220,6 +239,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
   function schedule(e:FormEvent<HTMLFormElement>,previous?:Visit,replacing=false){
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
+    const recurring=!!previous&&!replacing&&claimStatus==='resolved';
+    if(recurring&&(claimVersion===undefined||previous.status!=='accepted'||!f.get('confirmRecurrence')))return;
     if(replacing&&(!previous?.canReplaceUnstarted||claimVersion===undefined||!canManage||!canWrite||
       !['reported','scheduled'].includes(claimStatus??'')||!f.get('confirmReplacement')||
       text(f,'technician')===previous.data.assigneeId||typeof previous.data.assigneeId!=='string'))return;
@@ -231,23 +252,26 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
       (target.elements.namedItem(window.field) as HTMLInputElement|null)?.focus();
       return;
     }
-    void save(previous?'/'+previous.id+(replacing?'/replace-unstarted':'/reopen'):'','POST',()=>({assigneeId:text(f,'technician'),
+    void save(previous?'/'+previous.id+(replacing?'/replace-unstarted':recurring?'/recur':'/reopen'):'','POST',()=>({assigneeId:text(f,'technician'),
       startsAt:window.startsAt,endsAt:window.endsAt,workNote:text(f,'work'),...(previous?
         {expectedVersion:previous.version,reason:text(f,'reason')}:{}),
       ...(replacing?{expectedClaimVersion:claimVersion!,expectedAssigneeId:String(previous?.data.assigneeId)}:{}),
-    }),replacing?'Replacement assigned. The original visit remains in history. No message was sent.':previous?'A new follow-up visit was assigned. The prior visit proof was preserved.':'Service visit assigned. No message was sent.',target);
+      ...(recurring?{expectedClaimVersion:claimVersion!,reportReference:text(f,'reportReference'),reportDate:text(f,'reportDate')}:{}),
+    }),recurring?'Recurring callback reopened and follow-up visit assigned. Prior closure preserved; coverage unchanged.':replacing?'Replacement assigned. The original visit remains in history. No message was sent.':previous?'A new follow-up visit was assigned. The prior visit proof was preserved.':'Service visit assigned. No message was sent.',target,recurring?onResolved:undefined,recurring?previous:undefined);
   }
   function dispatch(previous?:Visit,replacing=false){
+    const recurring=!!previous&&!replacing&&claimStatus==='resolved';
     const available=replacing?team.filter(t=>t.id!==previous?.data.assigneeId):team;
     return <form style={formStyle} onSubmit={e=>schedule(e,previous,replacing)}>
-      <label>Assigned service technician <select name="technician" defaultValue={replacing?'':String(previous?.data.assigneeId??'')} required>
+      <label>Assigned service technician <select style={{display:'block',width:'100%',minWidth:0,maxWidth:'100%'}} name="technician" defaultValue={replacing?'':String(previous?.data.assigneeId??'')} required>
         <option value="" disabled>Choose a technician</option>{available.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
       <label>{replacing?'Replacement local start':previous?'Follow-up local start':'Service local start'} <input name="start" type="datetime-local" required/></label>
       <label>{replacing?'Replacement local end':previous?'Follow-up local end':'Service local end'} <input name="end" type="datetime-local" required/></label>
       <label>Service work note <textarea name="work" maxLength={750}/></label>
       {previous&&<label>{replacing?'Replacement reason':'Reason for reopening'} <textarea name="reason" minLength={replacing?6:1} maxLength={replacing?300:750} required/></label>}
+      {recurring&&<><p>Record an actual new report after the independently accepted repair. This reopens the internal callback and schedules a new visit in one operation. The previous closure is retained; no coverage change or customer notification.</p><label>Recurrence report reference <input name="reportReference" required minLength={2} maxLength={240}/></label><label>Actual recurrence report date <input name="reportDate" type="date" required min={String(previous?.data.ackDate??'')} max={new Date().toISOString().slice(0,10)}/></label><label><input type="checkbox" name="confirmRecurrence" required/> I verified the recurrence was actually reported.</label></>}
       {replacing&&<label><input type="checkbox" name="confirmReplacement" required/> I confirmed the original technician had not arrived.</label>}
-      <button type="submit" style={buttonStyles.secondary} disabled={working}>{replacing?'Assign replacement visit':previous?'Reopen with a new visit':'Assign service visit'}</button>
+      <button type="submit" style={buttonStyles.secondary} disabled={working}>{recurring?'Reopen recurring callback and assign':replacing?'Assign replacement visit':previous?'Reopen with a new visit':'Assign service visit'}</button>
     </form>;
   }
   function proof(e:FormEvent<HTMLFormElement>,visit:Visit){
@@ -309,7 +333,8 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         {visit.data.ackReference&&<p>Recorded acknowledgment: {String(visit.data.ackReference)} · {String(visit.data.ackDate)}</p>}
         {visit.data.declinedAt&&<p><strong>Recorded homeowner-declined response:</strong> {String(visit.data.declineReference)} · {String(visit.data.declineDate)} · {String(visit.data.declineReason)}. No service acceptance or coverage decision.</p>}
         {visit.data.handbackAt&&<p>Handback: {reasons[String(visit.data.handbackReasonCode) as keyof typeof reasons]} · {String(visit.data.handbackDetail)} · {stamp(visit.data.handbackAt)}</p>}
-        {visit.data.reopenReason&&<p>{replaced?'Replacement reason:':'Follow-up reason:'} {String(visit.data.reopenReason)}</p>}
+        {visit.data.recurrenceReference&&<p>Recurring report: {String(visit.data.recurrenceReference)} on {String(visit.data.recurrenceDate)}. Prior closure receipt: {String(visit.data.priorResolutionReceiptId)}.</p>}
+          {visit.data.reopenReason&&<p>{replaced?'Replacement reason:':'Follow-up reason:'} {String(visit.data.reopenReason)}</p>}
         {canWrite&&visit.canArrive&&<button type="button" style={buttonStyles.secondary} disabled={working}
           onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'arrive',expectedVersion:visit.version}),'Server-stamped arrival recorded.',undefined,undefined,visit)}>Record my arrival now</button>}
         {canWrite&&visit.canHandBack&&<details><summary>Hand back this visit</summary>
@@ -371,7 +396,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             </form>}
           </details>}
         {canReplace&&<details><summary>Replace this unstarted visit</summary>{dispatch(visit,true)}</details>}
-        {canWrite&&canReopen&&team.length>0&&<details><summary>Reopen this service visit</summary>{dispatch(visit)}</details>}
+        {canWrite&&canReopen&&team.length>0&&(claimStatus!=='resolved'||visit.status==='accepted'&&claimVersion!==undefined)&&<details><summary>{claimStatus==='resolved'?'Record recurring repair concern':'Reopen this service visit'}</summary>{dispatch(visit)}</details>}
       </article>;
     })}
   </section>;
