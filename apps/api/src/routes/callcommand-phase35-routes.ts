@@ -778,13 +778,6 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
         : value.activeFlowId === undefined
           ? row.active_flow_id
           : optionalId(value.activeFlowId, 'activeFlowId');
-      // Existing processing resolves the number's current workflow. Do not change
-      // the route underneath a live (not simulated) unfinished call. The line is
-      // held FOR UPDATE so existing referenced call inserts finish first.
-      if (row.product_mode==='general' && (profileId!==row.profile_id||activeFlowId!==row.active_flow_id)) {
-        const openCall=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant(request)} AND channel_id=${id(request)} AND provider='twilio' AND direction IN ('inbound','outbound') AND status IN ('queued','ringing','in_progress') LIMIT 1`);
-        if (openCall.rows[0]) throw new CallCommandPhase35Error('This phone line has an unfinished live call. Wait for its carrier outcome to be reconciled, then change the assignment.', 'CALLCOMMAND_LINE_OPEN_CALL', 409);
-      }
       if (value.profileId !== undefined && profileId) {
         const compatibleProfile = await tx.execute(sql`
           SELECT id FROM callcommand_profiles
@@ -812,6 +805,13 @@ export async function registerCallCommandPhase35Routes(app: FastifyInstance) {
             409,
           );
         }
+      }
+      // Existing processing resolves the number's current workflow. Do not change
+      // the route underneath a live (not simulated) unfinished call. The line is
+      // held FOR UPDATE so existing referenced call inserts finish first.
+      if (row.product_mode==='general' && (profileId!==row.profile_id||activeFlowId!==row.active_flow_id)) {
+        const openCall=await tx.execute(sql`SELECT 1 FROM callcommand_calls WHERE tenant_id=${tenant(request)} AND channel_id=${id(request)} AND provider='twilio' AND direction IN ('inbound','outbound') AND status IN ('queued','ringing','in_progress') LIMIT 1`);
+        if (openCall.rows[0]) throw new CallCommandPhase35Error('This phone line has an unfinished live call. Wait for its carrier outcome to be reconciled, then change the assignment.', 'CALLCOMMAND_LINE_OPEN_CALL', 409);
       }
       return tx.execute(sql`
         UPDATE callcommand_channels SET name=${value.name ? cleanText(value.name,'name',120) : row.name},business_hours=${JSON.stringify(value.businessHours ?? row.business_hours)}::jsonb,
