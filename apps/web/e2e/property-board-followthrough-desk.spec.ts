@@ -48,6 +48,49 @@ async function openFixture(page:Page) {
   expect(errors,'Preventive fixture runtime errors').toEqual([]);
 }
 
+test('390px manager hands off exact signed meeting actions and verifies a lost receipt without resubmitting',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const officers=[{id:randomUUID(),name:'Officer A'},{id:randomUUID(),name:'Officer B'}],meetingId=randomUUID();
+ const sources=officers.map((officer,index)=>({meetingId,meetingTitle:'Synthetic handoff meeting',revision:2,itemId:randomUUID(),
+  topic:'Board action '+(index+1),decision:'recorded',sourceOwnerId:officer.id,sourceDueOn:'2027-01-0'+(index+2),
+  sourceAction:'Perform internal action '+(index+1)+'.',signedAt:'2026-12-28T09:00:00Z',sourceDigest:String(index+1).repeat(64)}));
+ type Pin={followId:string;itemId:string;sourceDigest:string};
+ let savedBody:unknown=null,entries:Array<Record<string,unknown>>=[],writes=0,reads=0;
+ await installBundle(context,({path,method,body,headers})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path===''&&method==='GET')return {status:200,body:{officers,superseded:[],current:sources.map(source=>({...source,
+    followthrough:entries.find(row=>row.itemId===source.itemId)??null,canAcknowledge:false,timing:'upcoming',dueTiming:'upcoming'}))}};
+  if(path==='/signed-handoff'&&method==='PUT'){
+   const data=body as {meetingId:string;revision:number;items:Pin[];signedAssignmentsConfirmed:boolean};
+   expect(data.meetingId).toBe(meetingId);expect(data.revision).toBe(2);expect(data.signedAssignmentsConfirmed).toBe(true);
+   expect(data.items.map(({itemId,sourceDigest})=>({itemId,sourceDigest}))).toEqual(sources.map(({itemId,sourceDigest})=>({itemId,sourceDigest})));
+   savedBody=body;writes++;
+   entries=data.items.map(pin=>{
+    const source=sources.find(row=>row.itemId===pin.itemId)!;
+    return {id:pin.followId,meetingId,revision:2,itemId:pin.itemId,sourceDigest:pin.sourceDigest,officerId:source.sourceOwnerId,
+      dueOn:source.sourceDueOn,directive:source.sourceAction,assignedAt:'2026-12-28T12:00:00Z',acknowledgment:null,acknowledgedAt:null};
+   });
+   return {status:201,abort:true};
+  }
+  if(path==='/signed-handoff/recover'&&method==='POST'){expect(body).toEqual(savedBody);reads++;return {status:200,body:{created:false,entries}};}
+  return {status:404};
+ });
+ await openFixture(page);
+ const section=page.getByRole('region',{name:'Signed meeting action handoff'});
+ await section.getByRole('button',{name:'Hand off signed meeting actions'}).click();
+ await section.getByLabel('Signed meeting').selectOption(meetingId+':2');
+ await section.getByRole('checkbox',{name:/Board action 1/}).check();await section.getByRole('checkbox',{name:/Board action 2/}).check();
+ const submit=section.getByRole('button',{name:'Record selected signed assignments'});
+ await expect(submit).toBeDisabled();await section.getByRole('checkbox',{name:/I reviewed these exact signed actions/}).check();await submit.click();
+ await expect(page.getByRole('alert')).toContainText('Could not confirm');
+ await page.getByRole('button',{name:'Check saved signed handoff without resubmitting'}).click();
+ await expect(page.getByText('Selected signed actions assigned in one internal handoff. Confirmed by exact retained receipts; no write repeated.')).toBeVisible();
+ expect(writes).toBe(1);expect(reads).toBe(1);
+ await expect(page.getByRole('article',{name:'Board action 1'}).getByText('Follow-through due 2027-01-02',{exact:false})).toBeVisible();
+ await expect(page.getByRole('article',{name:'Board action 2'}).getByText('Follow-through due 2027-01-03',{exact:false})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('390px follow-through desk records a separately assigned action and keeps superseded history',async({page,context})=>{
   await page.setViewportSize({width:390,height:844});
   const officer={id:randomUUID(),name:'Synthetic Officer'};
