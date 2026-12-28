@@ -33,10 +33,10 @@ function localDay(d:Date) {
   return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 }
 
-export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{tenantId:string;canWrite:boolean;preventiveOrder?:PreventiveNativeOrder|null}) {
+export default function PropertyOperations({tenantId,canWrite,preventiveOrder,initialFilter='all'}:{tenantId:string;canWrite:boolean;preventiveOrder?:PreventiveNativeOrder|null;initialFilter?:string}) {
   const ops=useIndustryRecords('hoa-property-management',tenantId,canWrite);
   const [mode,setMode]=useState<Mode>('Work orders');
-  const [filter,setFilter]=useState('all');
+  const [filter,setFilter]=useState(initialFilter);
   const [unitFilter,setUnitFilter]=useState('all');
   const [workSearch,setWorkSearch]=useState('');
   const workSearchInput=useRef<HTMLInputElement>(null);

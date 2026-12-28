@@ -120,6 +120,29 @@ test('HOA exact-host resident uses private receipts without opening the general 
     await residentPage.reload();
     await residentPage.getByRole('button',{name:'View follow-ups'}).click();
     await expect(residentPage.getByText(note,{exact:true})).toHaveCount(1);
+    // Current authorized daily queue routes directly to native work, not cached counters.
+    await expect(residentPage.getByRole('button',{name:'Daily property work',exact:true})).toHaveCount(0);
+    const order=await requestJson(page,tenant,operational,'POST',{kind:'maintenance',status:'reported',title:'Daily desk synthetic repair',data:{unitId:unit.body.id,category:'plumbing',priority:'standard',description:'Synthetic valve review',dueDate:'2027-01-02',assignee:null,scheduledDate:null,resolution:null,reviewNote:null}});
+    expect(order.status,JSON.stringify(order.body)).toBe(201);
+    await page.goto(app+'/app/apps/'+slug);
+    await page.getByRole('button',{name:'Daily property work',exact:true}).click();
+    const daily=page.getByRole('region',{name:'Daily property work desk'});
+    await expect(daily.getByRole('article').filter({hasText:'New private reports'})).toContainText('1 in current queue');
+    await expect(daily.getByRole('article').filter({hasText:'Maintenance assignments'})).toContainText('1 in current queue');
+    await expect(daily.getByRole('article').filter({hasText:'Maintenance completion review'})).toContainText('0 in current queue');
+    await expect(daily.getByText('A fictional report for the private case integration test.')).toHaveCount(0);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    await daily.getByRole('button',{name:'Assign reported maintenance',exact:true}).click();
+    await expect(page.getByRole('combobox',{name:'Queue view',exact:true})).toHaveValue('reported');
+    await page.getByRole('button',{name:/Open work order.*Daily desk synthetic repair/}).click();
+    await page.getByLabel('Responsible staff member or vendor').fill('Synthetic technician');
+    await page.getByRole('button',{name:'Assign work order',exact:true}).click();
+    await expect(page.getByRole('region',{name:'Maintenance due queue'}).getByText('No open work orders match these filters.')).toBeVisible();
+    await page.getByRole('button',{name:'Daily property work',exact:true}).click();
+    await expect(daily.getByRole('article').filter({hasText:'Maintenance assignments'})).toContainText('0 in current queue');
+    await expect(daily.getByRole('article').filter({hasText:'Maintenance scheduling'})).toContainText('1 in current queue');
+    await daily.getByRole('button',{name:'Open unassigned case routing',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Route private cases',exact:true})).toBeVisible();
     const denied=await requestJson(residentPage,tenant,operational);
     expect(denied).toMatchObject({status:403,body:{code:'HOA_PORTAL_ONLY'}});
     if(clockEnabled){
