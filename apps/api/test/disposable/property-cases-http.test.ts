@@ -211,8 +211,21 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal((await call('GET',closurePath,manager)).statusCode,404);
     assert.equal((await call('GET',closurePath,vendor)).statusCode,404);
     assert.equal((await call('GET',closurePath,outsider,undefined,outsider.currentTenantId)).statusCode,404);
-    const later=await call('PUT',path+'/'+randomUUID(),resident,{note:'Synthetic later detail before the reviewer closes.'});
+    const closureRequest='/'+id+'/request-closure';
+    const asksClosure={expectedVersion:4,reason:'resolved',confirmed:true};
+    assert.equal((await call('PUT',closureRequest,resident,{...asksClosure,expectedVersion:3})).statusCode,409);
+    assert.equal((await call('PUT',closureRequest,resident,{...asksClosure,confirmed:false})).statusCode,400);
+    assert.equal((await call('PUT',closureRequest,manager,asksClosure)).statusCode,404);
+    assert.equal((await call('PUT',closureRequest,reviewer,asksClosure)).statusCode,404);
+    const later=await call('PUT',closureRequest,resident,asksClosure);
     assert.equal(later.statusCode,201,later.body);
+    assert.equal(later.json().caseId,id);
+    assert.match(later.json().followup.note,/Resident requests reviewer closure: I believe the reported concern has been resolved/);
+    const sameClosureRequest=await call('PUT',closureRequest,resident,asksClosure);
+    assert.equal(sameClosureRequest.statusCode,200,sameClosureRequest.body);
+    assert.deepEqual(sameClosureRequest.json(),later.json());
+    assert.deepEqual((await call('GET','/'+id,resident)).json(),{...status.json(),version:5});
+
     const confirm={...proposed,expectedVersion:5,followupReview:{digest:priorBasis.digest,confirmed:true}};
     assert.equal((await call('PATCH',closure,reviewer,confirm)).statusCode,409);
     const currentBasis=(await call('GET',closurePath,reviewer)).json().closureBasis;
@@ -222,6 +235,8 @@ test('private HOA case supports exact reviewer return and manager handoff withou
     assert.equal((await call('PATCH',closure,reviewer,{...confirm,followupReview:{digest:currentBasis.digest,confirmed:false}})).statusCode,400);
     const closed=await call('PATCH',closure,reviewer,{...confirm,followupReview:{digest:currentBasis.digest,confirmed:true}});
     assert.equal(closed.statusCode,200,closed.body);
+    assert.equal((await call('PUT',closureRequest,resident,asksClosure)).statusCode,200);
+    assert.equal((await call('PUT',closureRequest,resident,{expectedVersion:6,reason:'duplicate',confirmed:true})).statusCode,409);
     assert.deepEqual((await call('GET','/'+id,resident)).json(),{id,status:'closed',version:6,update:'Synthetic repair reviewed.'});
     assert.doesNotMatch(closed.body,/digest|Private close note/);
     const closeAck=(await call('GET',ackPath,resident)).json();

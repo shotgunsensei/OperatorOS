@@ -120,6 +120,17 @@ test('HOA exact-host resident uses private receipts without opening the general 
     await residentPage.reload();
     await residentPage.getByRole('button',{name:'View follow-ups'}).click();
     await expect(residentPage.getByText(note,{exact:true})).toHaveCount(1);
+    const closeRequest=residentPage.getByRole('form',{name:'Request reviewer closure'});
+    await closeRequest.getByRole('button',{name:'Check current report for closure request'}).click();
+    await closeRequest.getByLabel('Reason for requesting closure').selectOption('no_longer_needed');
+    await closeRequest.getByRole('checkbox',{name:/I am requesting reviewer closure/}).check();
+    await closeRequest.getByRole('button',{name:'Request reviewer closure',exact:true}).click();
+    await expect(residentPage.getByText('Closure request recorded privately. Only the assigned reviewer can decide whether to close the report.')).toBeVisible();
+    await expect(residentPage.getByText('Resident requests reviewer closure: I no longer need action on this report. Please review before closing; this is not repair acceptance or a waiver.',{exact:true})).toHaveCount(1);
+    await expect(residentPage.getByRole('region',{name:'Your report receipts'}).locator('li').first().locator('strong').first()).toHaveText('Received');
+    await residentPage.reload();await residentPage.getByRole('button',{name:'View follow-ups'}).click();
+    await expect(closeRequest.getByText('A closure request is already recorded in this thread. If circumstances change, add a follow-up.')).toBeVisible();
+
     // Current authorized daily queue routes directly to native work, not cached counters.
     await expect(residentPage.getByRole('button',{name:'Daily property work',exact:true})).toHaveCount(0);
     const order=await requestJson(page,tenant,operational,'POST',{kind:'maintenance',status:'reported',title:'Daily desk synthetic repair',data:{unitId:unit.body.id,category:'plumbing',priority:'standard',description:'Synthetic valve review',dueDate:'2027-01-02',assignee:null,scheduledDate:null,resolution:null,reviewNote:null}});

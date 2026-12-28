@@ -5,7 +5,7 @@ import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWrit
 import { propertyModuleSlug as slug } from '../lib/industry/property-case-fence.js';
 import {residentArcIntakeEnabled} from './property-resident-arc-intake-routes.js';
 import { propertyVendorWorkService } from '../lib/industry/property-vendor-work.js';
-import { propertyCaseService, PropertyCaseError, type PropertyActor } from '../lib/industry/property-cases.js';
+import { propertyCaseService, PropertyCaseError, closureRequestNotes, closureRequestKey, type PropertyActor } from '../lib/industry/property-cases.js';
 
 const base = `/v1/modules/${slug}/private-cases`;
 const uuid = z.string().uuid().transform(s=>s.toLowerCase());
@@ -76,6 +76,16 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
         const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
         return await service.readFollowups(actor(request),caseId,level==='user'||level==='manager',query.forClosure==='1');
       } catch(error){return respond(reply,request,error);}
+    });
+    // A reporter's closure request is durable private follow-up evidence, not a
+    // case state transition. Only a separately assigned reviewer may close.
+    app.put(base+'/:caseId/request-closure',write,async(request,reply)=>{
+      try{
+        empty.parse(request.query);const identity=actor(request),{caseId}=casePath.parse(request.params);
+        const {expectedVersion,reason}=z.object({expectedVersion:version,reason:z.enum(['resolved','no_longer_needed','duplicate']),confirmed:z.literal(true)}).strict().parse(request.body);
+        const result=await service.addFollowup(identity,caseId,closureRequestKey(identity,caseId,reason),closureRequestNotes[reason],expectedVersion);
+        return reply.code(result.created?201:200).send({caseId,followup:result.followup});
+      }catch(error){return respond(reply,request,error);}
     });
     app.put(base+'/:caseId/follow-ups/:followupId',write,async(request,reply)=>{
       try {
