@@ -448,7 +448,13 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             await enforce(tx,tenantId,slug,'household_intake',contract,{status:next.status,data},actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
-      registerPetNativeImport(app,path+'/native-import',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug));
+      registerPetNativeImport(app,path+'/native-import',writeGuards,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,slug),
+        async(tx,tenantId,actorId,kind,next,current)=>{
+          try{
+            if(current.status!=='active'||next.status!=='active'||!['household','pet_profile'].includes(kind))throw badState('Only current native active intake identity may be corrected.');
+            await enforce(tx,tenantId,slug,kind,kinds[kind],next,actorId,current,true);
+          }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
+        });
       registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/worker-coverage', {preHandler:writeGuards}, async(request,reply)=>{
