@@ -26,6 +26,7 @@ import FoodTruckShiftHandoff from './FoodTruckShiftHandoff';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
+import FoodTruckVoidRequest,{FoodTruckVoidRequestDesk} from './FoodTruckVoidRequest';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
 import FoodTruckDiscountRequest from './FoodTruckDiscountRequest';
 import FoodTruckHeldCorrection from './FoodTruckHeldCorrection';
@@ -157,6 +158,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         :<>
           {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
             tenant={tenantId} drawer={station.activeDrawer.id}/>}
+          {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckVoidRequestDesk key={'void-requests:'+station.activeDrawer.id} tenant={tenantId} drawer={station.activeDrawer.id}/>}
           {canManage&&canWrite&&!controlsBlocked&&station.activeDrawer&&<FoodTruckPartialCash key={'partial:'+station.activeDrawer.id}
             tenant={tenantId} station={station.id} drawer={station.activeDrawer.id}/>}
           <p role="status">Only the assigned cashier can take orders on this register.</p>
@@ -1273,6 +1275,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     <p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p>
     {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&
       <FoodTruckDiscountDesk tenant={tenant} drawer={drawer.id} onApplied={discountApplied}/>}
+    {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!voidBlocked&&<FoodTruckVoidRequestDesk tenant={tenant} drawer={drawer.id} refresh={()=>void reloadHeldOrders()}/>}
     {notice&&<p role="status">{notice}</p>}
     {fault&&<p role="alert">{fault}</p>}
     {recovery.unreadable&&<p role="alert">This tab cannot verify its last cash command. Do not take another payment; check this drawer’s original receipts.</p>}
@@ -1349,6 +1352,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <FoodTruckHeldCorrection key={'correction:'+ticket.id+':'+ticket.version} tenant={tenant} station={stationId} drawer={drawer.id} ticket={ticket} menu={menu} disabled={busy} onCommit={beginCorrection}/>}
       {ticket.remainingCents===ticket.quote.totalCents&&(ticket.quote.discountCents??0)===0&&
         <FoodTruckDiscountRequest key={ticket.id+':'+ticket.version} tenant={tenant} drawer={drawer.id} order={ticket} refresh={()=>void run(()=>refreshHeldOrder(ticket.id))}/>}
+      {ticket.remainingCents===ticket.quote.totalCents&&<FoodTruckVoidRequest key={'void-request:'+ticket.id+':'+ticket.version} tenant={tenant} drawer={drawer.id} ticket={ticket} refresh={()=>void run(()=>refreshHeldOrder(ticket.id))}/>}
       {ticket.remainingCents===ticket.quote.totalCents&&<details><summary>Void unpaid ticket</summary>
         <form onSubmit={e=>void voidTicket(e)} style={{display:'grid',gap:8}}>
           <label>Void reason<input name="voidReason" style={input} required maxLength={240}/></label>

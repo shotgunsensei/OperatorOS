@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
 import { approveRegisterDiscount,listDiscountCandidates,readRegisterDiscount,registerDiscountInput,createRegisterDiscountRequest,readRegisterDiscountRequest,declineRegisterDiscountRequest,registerDiscountRequestInput,registerDiscountDeclineInput,RegisterDiscountError } from '../lib/industry/food-register-discounts.js';
 
+import {readVoidRequest,createVoidRequest,listVoidRequests,decideVoidRequest,voidRequestInput,voidDecisionInput,VoidRequestError} from '../lib/industry/food-void-request.js';
+
 const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/drawers/:drawerId';
 const id=z.string().uuid().transform(value=>value.toLowerCase());
 const drawer=z.object({drawerId:id}).strict(), order=drawer.extend({orderId:id}), approval=order.extend({operationId:id});
@@ -24,6 +26,10 @@ const failures={
 } as const satisfies Record<RegisterDiscountError['code'],readonly [number,string]>;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'REGISTER_INVALID_DISCOUNT',error:'Check the discount amount or comp item, reason and ticket version.'});
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof VoidRequestError){
+    const status=error.code==='VOID_REQUEST_NOT_FOUND'?404:error.code==='VOID_REQUEST_INDEPENDENT'?403:409;
+    return reply.code(status).send({code:error.code,error:'The exact unpaid void request is unavailable or changed. Refresh before proceeding.'});
+  }
   if(error instanceof RegisterDiscountError){
     const [status,message]=failures[error.code];return reply.code(status).send({code:error.code,error:message});
   }
@@ -46,6 +52,26 @@ export async function registerFoodRegisterDiscountRoutes(app:FastifyInstance){
     const {tenantContext,user}=request as FastifyRequest&{tenantContext:TenantContext;user:{id:string}};
     return tenantContext.viaPlatformRole?null:{tenant:tenantContext.tenantId,actor:user.id,drawer:drawerId};
   };
+  app.get(root+'/orders/:orderId/void-request',guards,async(request,reply)=>{
+    const p=order.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=cashierScope(request,p.data.drawerId);if(!s)return forbidden(reply);
+    try{return await readVoidRequest({...s,manager:false},p.data.orderId);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(root+'/orders/:orderId/void-request/:operationId',guards,async(request,reply)=>{
+    const p=approval.safeParse(request.params),b=voidRequestInput.safeParse(request.body);if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=cashierScope(request,p.data.drawerId);if(!s)return forbidden(reply);
+    try{const out=await createVoidRequest({...s,manager:false},p.data.orderId,p.data.operationId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/void-requests',guards,async(request,reply)=>{
+    const p=drawer.safeParse(request.params),q=page.safeParse(request.query);if(!p.success||!q.success)return invalid(reply);
+    const s=scope(request,p.data.drawerId);if(!s)return forbidden(reply);
+    try{return await listVoidRequests({...s,manager:true},q.data.after);}catch(error){return fail(request,reply,error);}
+  });
+  app.put(root+'/void-requests/:operationId',guards,async(request,reply)=>{
+    const p=drawer.extend({operationId:id}).safeParse(request.params),b=voidDecisionInput.safeParse(request.body);if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.drawerId);if(!s)return forbidden(reply);
+    try{const out=await decideVoidRequest({...s,manager:true},p.data.operationId,b.data);return reply.code(out.created?201:200).send(out.value);}catch(error){return fail(request,reply,error);}
+  });
   app.get(root+'/orders/:orderId/discount-request',guards,async(request,reply)=>{
     const p=order.safeParse(request.params);if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=cashierScope(request,p.data.drawerId);if(!s)return forbidden(reply);
