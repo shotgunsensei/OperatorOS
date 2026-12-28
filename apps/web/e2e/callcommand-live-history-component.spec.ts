@@ -192,3 +192,39 @@ test('390px existing-number setup uses one selected line through defaults, ticke
  expect(await page.evaluate(()=>(window as any).assignmentWrites)).toEqual([[lineB,1,pB,fB]]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+
+test('390px real inbound failure creates one internal investigation and recovers its original result',async({page})=>{
+ const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42648',tenant='callcommand-failure-followup',callId='11111111-1111-4111-8111-111111111111';
+ const taskId='22222222-2222-4222-8222-222222222222',path='/api/modules/callcommand-ai/product/failure-followup/'+callId,sourceVersion='2026-12-29T14:00:00.000Z';
+ const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+  import React from 'react';import {createRoot} from 'react-dom/client';
+  import Failure from './src/components/module-shells/CallCommandFailureFollowup';
+  localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+  createRoot(document.getElementById('root')).render(<Failure callId={${JSON.stringify(callId)}} disabled={false} hrefFor={p=>p}/>);
+ `},bundle:true,write:false,outfile:'callcommand-failure-followup.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+  define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src')}});
+ const writes:unknown[]=[];let recorded=false;
+ await page.route('**/*',async r=>{
+  const url=new URL(r.request().url());if(url.origin!==origin)return r.abort();
+  if(url.pathname==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+  expect(url.pathname).toBe(path);expect(r.request().headers()['x-tenant-id']).toBe(tenant);
+  if(r.request().method()==='POST'){writes.push(r.request().postDataJSON());recorded=true;return r.abort();}
+  return r.fulfill({headers:{'Cache-Control':'private, no-store'},json:{callId,sourceVersion,failureKind:'ai-failure',
+    task:recorded?{id:taskId,status:'open',assignedToMe:true,title:'Review unsuccessful inbound call',updatedAt:sourceVersion}:null}});
+ });
+ await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('Record internal troubleshooting follow-up',{exact:true}).click();
+ const panel=page.getByRole('region',{name:'Recorded call troubleshooting follow-up'});
+ await panel.getByRole('button',{name:'Check recorded failure and original task'}).click();
+ await expect(panel).toContainText('Recorded AI connection failure');
+ await expect(panel.getByRole('button',{name:'Create internal investigation task'})).toBeDisabled();
+ await panel.getByRole('checkbox').check();
+ await panel.getByRole('button',{name:'Create internal investigation task'}).click();
+ await expect(panel.getByRole('status')).toContainText('result is unconfirmed');
+ await panel.getByRole('button',{name:'Check recorded failure and original task'}).click();
+ await expect(panel).toContainText('Task status: open - Assigned to you');
+ await expect(panel.getByRole('link',{name:'Open CallCommand follow-up tasks'})).toHaveAttribute('href','/actions');
+ await expect(panel.getByRole('button',{name:'Create internal investigation task'})).toHaveCount(0);
+ expect(writes).toEqual([{sourceVersion,failureKind:'ai-failure',confirmed:true}]);
+});

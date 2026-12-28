@@ -7,6 +7,7 @@ import {db,databasePool} from '../src/db.js';
 import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess,modules} from '../src/schema.js';
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
 import {signToken} from '../src/lib/auth.js';
+import {registerCallCommandFailureFollowupRoutes} from '../src/routes/callcommand-failure-followup-routes.js';
 import {registerCallCommandTicketRoutingRoutes} from '../src/routes/callcommand-ticket-routing-routes.js';
 import {registerCallCommandPhase35Routes} from '../src/routes/callcommand-phase35-routes.js';
 import {createOutboundWebhookEndpoint,processOutboundWebhook} from '../src/lib/shared-outbound-webhooks.js';
@@ -18,7 +19,7 @@ test('signed preferred published workflow route and reviewed external ticket que
  try{
   await db.insert(tenantModules).values([{tenantId:tenant,moduleId:cc.id,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:foreign.currentTenantId,moduleId:cc.id,status:'enabled',source:'admin',allowAllMembers:true},{tenantId:tenant,moduleId:td.id,status:'enabled',source:'admin',allowAllMembers:true}]);
   await db.insert(tenantUsers).values({tenantId:tenant,userId:staff.id,role:'member'});await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:staff.id,moduleId:cc.id,accessLevel:'user'});
-  await app.register(cookie);await registerCallCommandPhase35Routes(app);registerCallCommandTicketRoutingRoutes(app);await app.ready();
+  await app.register(cookie);await registerCallCommandPhase35Routes(app);registerCallCommandTicketRoutingRoutes(app);registerCallCommandFailureFollowupRoutes(app);await app.ready();
   const base='/v1/modules/callcommand-ai/product',route='/ticket-routing';
   const call=(method:'GET'|'POST'|'PUT'|'PATCH',path:string,expected:number,payload?:object,user=owner,target=tenant)=>app.inject({method,url:base+path,payload,headers:{authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),'x-tenant-id':target}}).then(r=>{assert.equal(r.statusCode,expected,r.body);return r.json();});
   const profile=(await call('POST','/profiles',201,{name:'Synthetic ticket receptionist',mode:'receptionist',productMode:'general',greeting:'Synthetic greeting',intakeSchema:[],escalationRules:[]})).profile.id;
@@ -69,6 +70,26 @@ test('signed preferred published workflow route and reviewed external ticket que
   assert.equal(evidence.lastInbound.callId,unchangedWebhookCall);assert.equal(evidence.lastInbound.profileMatch,'matches-id');
   assert.equal(evidence.lastInbound.workflowTrace,'matches-revision');assert.equal(evidence.lastInbound.realtimeStatus,'failed');assert.equal(evidence.lastInbound.providerOutcome,'completed');
   assert.doesNotMatch(JSON.stringify(evidence),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
+  const failure='/failure-followup/'+unchangedWebhookCall;
+  await call('GET','/failure-followup/'+sim,404);
+  await call('GET',failure,404,undefined,foreign,foreign.currentTenantId);
+  const noFailure=await call('GET','/failure-followup/'+live,200);
+  assert.equal(noFailure.failureKind,null);assert.equal(noFailure.task,null);
+  await call('POST','/failure-followup/'+live,409,{sourceVersion:noFailure.sourceVersion,failureKind:'ai-failure',confirmed:true});
+  const failed=await call('GET',failure,200,undefined,staff);
+  assert.equal(failed.failureKind,'ai-failure');assert.equal(failed.task,null);
+  await call('POST',failure,409,{sourceVersion:failed.sourceVersion,failureKind:'transfer-failure',confirmed:true},staff);
+  const followupInput={sourceVersion:failed.sourceVersion,failureKind:'ai-failure',confirmed:true};
+  const taskResult=await call('POST',failure,201,followupInput,staff);
+  assert.equal(taskResult.task.status,'open');assert.equal(taskResult.task.assignedToMe,true);
+  assert.deepEqual(await call('POST',failure,200,followupInput,staff),taskResult);
+  const otherReview=await call('GET',failure,200);
+  assert.equal(otherReview.task.id,taskResult.task.id);assert.equal(otherReview.task.assignedToMe,false);
+  assert.doesNotMatch(JSON.stringify(taskResult),/original private summary|Never export original transcript|example\.invalid|CA44444444|15550001234/);
+  const storedTask=(await db.execute(sql`SELECT assigned_user_id,status,call_id FROM callcommand_tasks WHERE tenant_id=${tenant} AND id=${taskResult.task.id}`)).rows[0];
+  assert.deepEqual(storedTask,{assigned_user_id:staff.id,status:'open',call_id:unchangedWebhookCall});
+  assert.equal(await count(),before+1);
+
 
   await call('POST','/profiles/'+profile+'/archive',409,{});
   await call('POST','/flows/'+flowId+'/archive',409,{});
@@ -99,5 +120,5 @@ test('signed preferred published workflow route and reviewed external ticket que
   const emptyLine=(await call('POST','/channels',201,{name:'Empty synthetic line',phone:'+15550007732',profileId:replacement,timezone:'UTC',productMode:'general',recordingEnabled:false,businessHours:{always:true}})).channel.id;
   assert.equal((await call('GET',route+'/lines/'+emptyLine+'/evidence',200)).lastInbound,null);
   assert.equal((await db.execute(sql`SELECT count(*)::int n FROM callcommand_flow_versions WHERE tenant_id=${tenant} AND flow_id=${flowId}`)).rows[0].n,1);
- }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_calls','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
+ }finally{await app.close();for(const u of people){const t=u.currentTenantId;await db.delete(activityFeed).where(eq(activityFeed.tenantId,t));await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,t));for(const table of ['shared_delivery_attempts','shared_webhook_deliveries','shared_outbox_messages','shared_webhook_endpoints','shared_secret_references','callcommand_tasks','callcommand_action_runs','callcommand_calls','callcommand_channels','callcommand_flow_versions','callcommand_flows','callcommand_profiles','shared_activity_events','shared_usage_events'])await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id=${t}`);await db.delete(tenantUserModuleAccess).where(eq(tenantUserModuleAccess.tenantId,t));await db.delete(tenantModules).where(eq(tenantModules.tenantId,t));}await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,tenant),inArray(tenantUsers.userId,[staff.id])));for(const u of people)await cleanupUser(u.id);for(const id of created)await cleanupModule(id);await databasePool.end();}
 });
