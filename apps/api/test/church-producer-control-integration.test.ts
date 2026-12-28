@@ -107,10 +107,28 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     const history=check(await api(owner,manager),200).history as Array<{id:string;action:string;cueTitle:string;operatorUserId:string}>;
     assert.deepEqual(history.filter(row=>row.action==='advance').map(row=>[row.cueTitle,row.operatorUserId]),
       [['Second cue',second.id],['First cue',first.id]]);
-    check(await api(owner,manager,{action:'release',expectedVersion:finished.control.version}),200);
+    assert.equal(finished.reopen.cueId,two.id);
+    assert.equal(finished.reopen.cueVersion,two.version+1);
+    const correction=request('reopen',finished.control.version,{cueId:two.id,cueVersion:finished.reopen.cueVersion,
+      completionReceiptId:finished.reopen.completionReceiptId,reason:'accidental-completion',confirmed:true});
+    check(await api(first,producer,correction),404);
+    check(await api(second,producer,{...correction,completionReceiptId:randomUUID()}),409);
+    const corrected=check(await api(second,producer,correction),200);
+    assert.deepEqual(check(await api(second,producer,correction),200),corrected);
+    const reopened=check(await api(second,producer),200);
+    assert.equal(reopened.complete,1);assert.equal(reopened.current.id,two.id);
+    assert.equal(reopened.current.version,two.version+2);assert.equal(reopened.reopen,undefined);
+    check(await api(second,producer,{...correction,requestKey:randomUUID()}),409);
+    assert.equal(check(await api(second,producer+'/monitor'),200).current.id,two.id);
+    check(await api(second,producer,request('advance',reopened.control.version,{cueId:two.id,cueVersion:reopened.current.version})),200);
+    const finalAgain=check(await api(second,producer),200);
+    assert.equal(finalAgain.complete,2);
+    const correctedHistory=check(await api(owner,manager),200).history;
+    assert.ok(correctedHistory.some((r:any)=>r.id===corrected.receiptId&&r.action==='reopen'&&r.reason==='accidental-completion'));
+    check(await api(owner,manager,{action:'release',expectedVersion:finalAgain.control.version}),200);
     check(await api(second,producer),404);
     check(await cue('Normal edits available again','09:15'),201);
-    assert.equal(check(await api(owner,manager),200).history.filter((row:{action:string})=>row.action==='advance').length,2);
+    assert.equal(check(await api(owner,manager),200).history.filter((row:{action:string})=>row.action==='advance').length,3);
     const visible=check(await list(),200).records as Array<{kind:string}>;
     assert.equal(visible.some(row=>row.kind.startsWith('church_service_producer_')),false);
     // Real materialized service, approved linked room and exact required cue reference.

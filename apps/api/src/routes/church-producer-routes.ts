@@ -31,6 +31,8 @@ const stepKeys={serviceVersion:version,controlVersion:version,requestKey:id};
 const step=z.discriminatedUnion('action',[
   z.object({...stepKeys,action:z.literal('acknowledge')}).strict(),
   z.object({...stepKeys,action:z.literal('advance'),cueId:id,cueVersion:version}).strict(),
+  z.object({...stepKeys,action:z.literal('reopen'),cueId:id,cueVersion:version,completionReceiptId:id,
+    reason:z.enum(['accidental-completion','cue-still-in-progress']),confirmed:z.literal(true)}).strict(),
   z.object({...stepKeys,action:z.literal('hold'),cueId:id,cueVersion:version,reason:holdReasons}).strict(),
   z.object({...stepKeys,action:z.literal('resume'),cueId:id,cueVersion:version,reason:resumeReasons}).strict(),
 ]);
@@ -169,6 +171,23 @@ async function priorResourceLog(tx:Tx,a:Actor,serviceId:string,requestKey:string
  if(rows.length>1)throw conflict('Ambiguous resource receipt; review before retrying.');return rows[0];
 }
 const pinView=(r:Row)=>({id:r.id,version:r.version,cueId:String(r.data.cueId),cueVersion:Number(r.data.cueVersion),serviceVersion:Number(r.data.serviceVersion),reservationId:String(r.data.reservationId),reservationVersion:Number(r.data.reservationVersion),resourceId:String(r.data.resourceId),resourceVersion:Number(r.data.resourceVersion),resource:String(r.data.resourceLabel),status:r.status});
+// Correct only the immediately preceding exact advance by the still-active
+// producer. This is a run-sheet correction, never a physical replay command.
+async function reversibleAdvance(tx:Tx,actor:Actor,planned:Row,control:Row,cues:Row[]){
+ if(control.status!=='active'||storedHold(control))return null;
+ const originals=await tx.select().from(items).where(and(...producerScope(actor.tenantId,producerEvidenceKind),
+  eq(producerField('serviceId'),planned.id),eq(items.status,'recorded'),eq(items.createdByUserId,actor.userId),
+  sql`${items.data}->>'resultVersion'=${String(control.version)}`)).limit(2);
+ if(originals.length!==1)return null;
+ const original=originals[0];
+ if(original.data.action!=='advance'||original.data.controlEra!==control.data.controlEra||original.data.serviceVersion!==planned.version||
+  original.data.operatorUserId!==actor.userId||original.data.cueToStatus!=='done')return null;
+ const index=cues.findIndex(row=>row.id===original.data.cueId),row=cues[index];
+ if(!row||row.status!=='done'||row.version!==original.data.cueResultVersion||
+  !cues.slice(0,index).every(c=>c.status==='done')||!cues.slice(index+1).every(c=>c.status==='waiting')||
+  await currentPin(tx,actor,planned.id,row.id))return null;
+ return {row,original};
+}
 export async function registerChurchProducerRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const gate=async(request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
@@ -276,7 +295,10 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
         if(planned.status!=='planned')throw missing();
         const held=storedHold(control);
         const cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(row=>row.status==='waiting');
+        const correction=await reversibleAdvance(tx,actor,planned,control,cues);
         return {service:{id:planned.id,title:planned.title,version:planned.version,date:planned.data.date,time:planned.data.time},
+          ...(correction?{reopen:{cueId:correction.row.id,cueVersion:correction.row.version,title:correction.row.title,
+            completionReceiptId:correction.original.id}}:{}),
           control:{status:control.status,version:control.version,hold:holdView(held),
             holdReceipt:await activeHoldReceipt(tx,actor,serviceId,control,held,waiting[0])},complete:cues.length-waiting.length,total:cues.length,
           current:control.status==='active'?cue(waiting[0]):null,next:control.status==='active'?cue(waiting[1]):null};
@@ -417,6 +439,17 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
           if(control.status!=='offered')throw conflict('This handoff is no longer awaiting acknowledgement.');
         } else {
           if(control.status!=='active')throw conflict('Acknowledge this named handoff before using cue controls.');
+          if(input.action==='reopen'){
+            const candidate=await reversibleAdvance(tx,actor,planned,control,await cuesFor(tx,actor,serviceId));
+            if(!candidate||candidate.row.id!==input.cueId||candidate.row.version!==input.cueVersion||
+              candidate.original.id!==input.completionReceiptId)throw conflict('Only your immediately preceding unpinned completion can be corrected. Reload or ask the manager.');
+            const current=candidate.row;
+            const [saved]=await tx.update(items).set({status:'waiting',version:current.version+1,updatedAt:new Date()}).where(and(
+              ...producerScope(actor.tenantId,'service_cue'),eq(items.id,current.id),eq(items.version,current.version),eq(items.status,'done'))).returning({id:items.id});
+            if(!saved)throw conflict('The exact completed cue changed.');
+            cueEvidence={cueTitle:current.title,cueTime:current.data.time,cueFromStatus:'done',cueToStatus:'waiting',
+              cueResultVersion:current.version+1,originalCompletionReceiptId:candidate.original.id};
+          }else{
           const current=await exactCue(tx,actor,serviceId,input),held=storedHold(control);
           const isSameHold=held?.cueId===current.id&&held?.cueVersion===current.version;
           const facts={cueTitle:current.title,cueTime:current.data.time,cueFromStatus:current.status};
@@ -436,6 +469,7 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
               if(!await acknowledgedPin(tx,actor,serviceId,pin,control,membershipId))throw conflict('Review and acknowledge this exact pinned cue resource before completing the cue.');}
             await tx.update(items).set({status:'done',version:current.version+1,updatedAt:new Date()}).where(eq(items.id,current.id));
             cueEvidence={...facts,cueToStatus:'done',cueResultVersion:current.version+1};
+          }
           }
         }
         const nextVersion=control.version+1;
