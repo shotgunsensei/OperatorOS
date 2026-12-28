@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -81,7 +82,22 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     check(await request('POST',staff,'/brief',briefBody),403);
     check(await request('POST',owner,'/brief',{...briefBody,steps:['<a href=https://outside.example>book</a>']}),400);
     check(await request('POST',owner,'/brief',{...briefBody,serviceVersion:service.version+1}),409);
+    const materialPath='/role-material-request/'+a.id,materialAdmin='/role-material-request-admin/'+a.id;
+    const materialQuery=`?coverageVersion=${a.version+1}&serviceVersion=${service.version}`;
+    const ask={coverageVersion:a.version+1,serviceVersion:service.version,requestId:randomUUID(),step:'check-in',confirmed:true};
+    check(await request('POST',second,materialPath,ask),404);
+    check(await request('POST',staff,materialPath,{...ask,step:'arbitrary text'}),400);
+    const asked=check(await request('POST',staff,materialPath,ask),200).request;
+    assert.deepEqual(check(await request('POST',staff,materialPath,ask),200).request,asked);
+    const decision={coverageVersion:a.version+1,serviceVersion:service.version,materialRequestId:asked.id,requestVersion:asked.version,
+      decisionId:randomUUID(),decision:'fulfill',confirmed:true};
+    check(await request('GET',outsider,materialAdmin+materialQuery),403);
+    check(await request('POST',owner,materialAdmin,decision),409);
     const published=check(await request('POST',owner,'/brief',briefBody),200);
+    const done=check(await request('POST',owner,materialAdmin,decision),200).request;
+    assert.equal(done.status,'fulfilled');assert.equal(done.fulfilledBriefId,published.briefId);
+    assert.deepEqual(check(await request('POST',owner,materialAdmin,decision),200).request,done);
+    assert.deepEqual(check(await request('GET',staff,materialPath+materialQuery),200).requests,[done]);
     assert.equal(check(await request('POST',owner,'/brief',briefBody),200).briefId,published.briefId);
     check(await view(staff,a.version),409);
     check(await view(staff,a.version+1,service.version+1),409);
