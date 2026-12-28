@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import { and, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -95,8 +96,24 @@ test('One exact no-show backup wins after durable review without rewriting prior
       absentVolunteerId:backup.id};
     const pendingAfter=check(await report(currentReport),201);
     const priorReview=check(await patch(pendingAfter,'reported',owner,{backupVolunteerId:absent.id}),200);
+    const genericRequest=check(await post('coverage_substitution','Routine replacement request',{
+      coverageId:role.id,coverageVersion:String(confirmedBackup.version),replacementVolunteerId:absent.id
+    }),201);
+    check(await app.inject({method:'POST',url:base+'/volunteer-self/link',headers:headers(owner),
+      payload:{action:'link',userId:staff.id,volunteerId:backup.id}}),200);
     const observed=check(await post('volunteer_attendance','Sound desk',{serviceId:changed.id,serviceDate:date,
       serviceVersion:String(changed.version),coverageId:role.id,coverageVersion:String(confirmedBackup.version),volunteerId:backup.id}),201);
+    // Arrival and ordinary staffing changes share the same transaction lock:
+    // an observed role cannot silently become vacant or be replaced routinely.
+    assert.match(check(await patch(confirmedBackup,'open',owner,{assignment:'',volunteerId:''}),409).error,/verified arrival/i);
+    assert.match(check(await patch(confirmedBackup,'assigned',staff,{assignment:absent.title,volunteerId:absent.id}),409).error,/verified arrival/i);
+    assert.match(check(await patch(genericRequest,'approved'),409).error,/verified arrival/i);
+    assert.match(check(await post('coverage_substitution','Second routine request',{
+      coverageId:role.id,coverageVersion:String(confirmedBackup.version),replacementVolunteerId:absent.id
+    }),409).error,/verified arrival/i);
+    const decline=await app.inject({method:'POST',url:base+'/volunteer-self/respond',headers:headers(staff),payload:{
+      coverageId:role.id,coverageVersion:confirmedBackup.version,serviceVersion:changed.version,response:'decline',requestId:randomUUID()}});
+    assert.match(check(decline,409).error,/verified arrival/i);
     const staleApproval=check(await patch(priorReview,'backup-assigned'),409);
     assert.match(staleApproval.error,/verified arrival exists for this exact role/i);
     const alternate=check(await post('volunteer','Distinct eligible adult backup',{team:'Audio',roleNotes:''}),201);
@@ -112,6 +129,22 @@ test('One exact no-show backup wins after durable review without rewriting prior
     assert.equal(afterArrival.find(row=>row.id===role.id)?.status,'confirmed');
     assert.deepEqual(afterArrival.filter(row=>row.kind==='coverage_receipt'&&row.data.coverageId===role.id)
       .filter(row=>sources.some(before=>before.id===row.id)),sources);
+    // The separately attested actual inability lane remains operational.
+    const eligible=check(await patch(stillUnable,'reported',owner,{backupVolunteerId:alternate.id}),200);
+    const backupDecision=check(await patch(eligible,'backup-assigned'),200);
+    assert.equal(backupDecision.status,'backup-assigned');
+    const next=(check(await list(),200).records as typeof prior).find(r=>r.id===role.id)!;
+    assert.equal(next.status,'assigned');assert.equal(next.data.volunteerId,alternate.id);
+    const accepted=check(await patch({id:role.id,version:confirmedBackup.version+1},'confirmed',staff),200);
+    const replacementArrival=check(await post('volunteer_attendance','Sound desk',{
+      serviceId:changed.id,serviceDate:date,serviceVersion:String(changed.version),coverageId:role.id,
+      coverageVersion:String(accepted.version),volunteerId:alternate.id
+    }),201);
+    const finalRoster=check(await list(),200).records as typeof prior;
+    assert.deepEqual(finalRoster.find(row=>row.id===observed.id),observed);
+    assert.deepEqual(finalRoster.find(row=>row.id===replacementArrival.id),replacementArrival);
+    assert.equal(finalRoster.find(r=>r.id===role.id)?.data.volunteerId,alternate.id);
+
 
   } finally {
     await app.close();

@@ -8,7 +8,11 @@ import { isChurchCoverageAdmission,isChurchServiceReschedule,type ChurchState } 
 type Transaction=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Input={
   tx:Transaction;tenantId:string;slug:string;kind:string;next:ChurchState;
-  current?:(ChurchState & {id:string});
+  current?:(ChurchState & {id:string;version:number});
+  // Only the already separate, manager-reviewed inability-to-serve lane
+  // may replace an observed adult without contradicting the arrival record.
+  reviewedUnableToServe?:true;
+
   badState:(message:string)=>Error;notFound:()=>Error;
 };
 const day=86_400_000;
@@ -80,6 +84,24 @@ async function checkTime({tx,tenantId,badState}:Input,serviceId:string,data:Chur
 export async function enforceChurchScheduling(input:Input) {
   const {tx,tenantId,slug,kind,next,current,badState,notFound}=input;
   if(slug!=='church-ops')return;
+  if(kind==='coverage'&&current?.status==='confirmed'&&current.data.volunteerId&&
+    (next.status!=='confirmed'||next.data.volunteerId!==current.data.volunteerId)&&!input.reviewedUnableToServe){
+    // Same tenant/module lock as the signed attendance, substitution and
+    // self-response commands. Retain historical arrivals but protect only
+    // a receipt for the exact still-current service and role revision.
+    const [service]=await tx.select({id:items.id,version:items.version,data:items.data}).from(items).where(and(
+      ...group(tenantId,'service'),eq(items.id,String(current.data.serviceId)),eq(items.status,'planned'))).limit(1);
+    if(service){
+      const [arrival]=await tx.select({id:items.id}).from(items).where(and(...group(tenantId,'volunteer_attendance'),
+        eq(items.status,'checked_in'),sql`(${items.data} ->> 'serviceId')=${service.id}`,
+        sql`(${items.data} ->> 'serviceDate')=${String(service.data.date)}`,
+        sql`(${items.data} ->> 'serviceVersion')=${String(service.version)}`,
+        sql`(${items.data} ->> 'coverageId')=${current.id}`,
+        sql`(${items.data} ->> 'coverageVersion')=${String(current.version)}`,
+        sql`(${items.data} ->> 'volunteerId')=${String(current.data.volunteerId)}`)).limit(1);
+      if(arrival)throw badState('A verified arrival exists for this exact role. Ask the coordinator to review unavailable-to-serve if the adult can no longer serve.');
+    }
+  }
   if(kind==='coverage'&&isChurchCoverageAdmission(next,current)) {
     const volunteerId=next.data.volunteerId;
     if(typeof volunteerId!=='string'||!volunteerId)
