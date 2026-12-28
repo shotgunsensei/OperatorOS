@@ -81,6 +81,21 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       if(r.id!==command||r.inquiryId!==id||r.reason!==reason||r.reference!==reference||r.serviceAt!==serviceAt||r.headcount!==headcount)throw Error('Original inquiry disposition could not be confirmed.');
     },async()=>{await open(id);await reload();});
   }
+  function reviseInquiry(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!selected||selected.quote||selected.closure||disabled)return;
+    try{
+      const form=new FormData(event.currentTarget),{id,reference,serviceAt,headcount}=selected.inquiry;
+      const replacement={reference:val(form,'reference').toUpperCase(),serviceAt:utc(val(form,'serviceAt')),headcount:whole(val(form,'headcount'),1,5000)};
+      if(!/^[A-Z0-9][A-Z0-9-]{1,39}$/.test(replacement.reference)||replacement.reference===reference)throw Error('Use a distinct new internal reference.');
+      if(replacement.serviceAt===serviceAt&&replacement.headcount===headcount)throw Error('Change the service time or headcount.');
+      if(form.get('confirmed')!=='on')return;
+      const command=crypto.randomUUID(),replacementId=crypto.randomUUID(),input={original:{reference,serviceAt,headcount},replacement,replacementId,confirmed:true as const};
+      save(async()=>{const out=await api.reviseCateringInquiry(tenant,id,command,input);
+        if(out.closure.id!==command||out.closure.inquiryId!==id||out.closure.reason!=='inquiry_revised'||out.closure.replacementId!==replacementId||
+          out.replacement.id!==replacementId||out.replacement.reference!==replacement.reference||out.replacement.serviceAt!==replacement.serviceAt||out.replacement.headcount!==replacement.headcount)throw Error('Exact replacement inquiry could not be confirmed.');
+      },async()=>{await open(replacementId);await reload();});
+    }catch(e){setError(e instanceof Error?e.message:'Check the replacement inquiry fields.');}
+  }
   function approve(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!selected||selected.closure||disabled)return;
     try{
@@ -117,7 +132,16 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
     {selected&&<article key={selected.inquiry.id} style={panel}>
       <h3>{selected.inquiry.reference}</h3>
       <p>{selected.inquiry.headcount} guests · Service {time(selected.inquiry.serviceAt)}</p>
-      {selected.closure&&<section aria-label="Closed catering inquiry"><h4>Closed without quote</h4><p>{closeReasons[selected.closure.reason]} — recorded {time(selected.closure.recordedAt)}. This inquiry is retained, but cannot be approved. Create a separate new inquiry if business resumes.</p></section>}
+      {selected.closure&&<section aria-label="Closed catering inquiry"><h4>{selected.closure.reason==='inquiry_revised'?'Superseded inquiry':'Closed without quote'}</h4><p>{selected.closure.reason==='inquiry_revised'?'Revised service details':closeReasons[selected.closure.reason]} — recorded {time(selected.closure.recordedAt)}. This inquiry is retained, but cannot be approved. Create a separate new inquiry if business resumes.</p>{selected.closure.replacementId&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>open(selected.closure!.replacementId!))}>Open exact replacement inquiry</button>}</section>}
+      {!selected.quote&&!selected.closure&&<details><summary>Revise service date or guest count</summary>
+        <form aria-label="Replace unquoted catering inquiry" style={panel} onSubmit={reviseInquiry}>
+          <p>Keep the original inquiry as an immutable record and open a replacement ready for quoting. Nothing is booked or communicated.</p>
+          <label style={label}>New internal reference<input style={field} name="reference" required maxLength={40} disabled={disabled}/></label>
+          <label style={label}>Revised service date (UTC)<input style={field} name="serviceAt" type="datetime-local" required defaultValue={selected.inquiry.serviceAt.slice(0,16)} disabled={disabled}/></label>
+          <label style={label}>Revised headcount<input style={field} name="headcount" required inputMode="numeric" defaultValue={selected.inquiry.headcount} disabled={disabled}/></label>
+          <label><input name="confirmed" required type="checkbox" disabled={disabled}/> Replace this exact inquiry without a quote.</label>
+          <button style={button} disabled={disabled}>Record revised catering inquiry</button>
+        </form></details>}
       {!selected.quote&&!selected.closure&&<details><summary>Close unquoted inquiry</summary><form aria-label="Close unquoted inquiry" style={panel} onSubmit={closeInquiry}>
         <p>Close this exact inquiry without creating a quote or booking. No message, payment, or refund is sent.</p>
         <label style={label}>Reason<select style={field} name="reason" required disabled={disabled}><option value="">Select reason</option>{Object.entries(closeReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>

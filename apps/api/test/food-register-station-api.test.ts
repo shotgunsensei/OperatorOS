@@ -2904,6 +2904,26 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     }
 
     {
+      const id=randomUUID(),replacementId=randomUUID(),base='/catering/'+id,
+        original={reference:'SYN-REVISION-44',serviceAt:'2090-02-01T19:00:00.000Z',headcount:25},
+        replacement={reference:'SYN-REVISED-44',serviceAt:'2090-02-02T19:00:00.000Z',headcount:50};
+      check(await call('PUT',base,manager,original),201);
+      const path=base+'/revision/'+randomUUID(),input={original,replacement,replacementId,confirmed:true};
+      check(await call('PUT',path,cashier,input),403);
+      check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',path,manager,{...input,original:{...original,headcount:26}}),409);
+      check(await call('PUT',catPath+'/revision/'+randomUUID(),manager,{...input,original:inq}),409);
+      const saved=check(await call('PUT',path,manager,input),201);
+      assert.equal(saved.closure.reason,'inquiry_revised');assert.equal(saved.closure.replacementId,replacementId);
+      assert.equal(saved.replacement.headcount,50);
+      const old=check(await call('GET',base,manager),200);assert.deepEqual(old.closure,saved.closure);
+      assert.equal(old.inquiry.headcount,25);assert.equal(old.quote,null);
+      check(await call('PUT',base+'/approval',manager,{...approval,requestId:randomUUID(),prepDueAt:'2090-02-01T18:00:00.000Z'}),409);
+      check(await call('PUT','/catering/'+replacementId+'/approval',manager,{...approval,requestId:randomUUID(),prepDueAt:'2090-02-02T18:00:00.000Z'}),201);
+      assert.deepEqual(check(await call('PUT',path,manager,input),200),saved);
+      check(await call('PUT',path,manager,{...input,replacement:{...replacement,headcount:51}}),409);
+    }
+    {
       const blindStation='/stations/'+randomUUID(),blindDrawer=randomUUID(),blindMenu=randomUUID();
       check(await call('PUT',blindStation,manager,{...setup,label:'Synthetic blind close review'}),201);
       check(await call('PUT',blindStation+'/menus/'+blindMenu,manager,definition),201);
