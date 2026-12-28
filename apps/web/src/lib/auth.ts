@@ -3340,6 +3340,8 @@ export interface FoodRegisterMenuDefinition {
   label:string; favoriteItemIds:string[]; taxBasisPoints:number; items:FoodRegisterItem[]; effectiveAt:string|null;
 }
 export type FoodRegisterItemAvailability = {itemId:string;soldOut:boolean;revision:number;countedUnits?:number;countedAt?:string};
+export type FoodRegisterAvailabilityBatchInput={expectedMenuId:string;reviewed:true;entries:{itemId:string;revision:number;soldOut:boolean}[]};
+export type FoodRegisterAvailabilityBatchReceipt={commandId:string;stationId:string;actorId:string;input:FoodRegisterAvailabilityBatchInput;items:{itemId:string;soldOut:boolean;revision:number}[]};
 export type FoodRegisterAvailabilityCommand = {expectedMenuId:string;soldOut:boolean;revision:number;commandId:string;countedUnits?:number};
 export interface FoodRegisterMenu {
   id:string; effectiveAt:string; definition:FoodRegisterMenuDefinition; availability:FoodRegisterItemAvailability[];
@@ -3875,6 +3877,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<{stationId:string;stop:FoodRegisterReviewedStop|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/reviewed-stop','GET',undefined,signal),
   menu: (tenant: string, station: string, signal?: AbortSignal) =>
     foodRegisterFetch<FoodRegisterMenu>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/active','GET',undefined,signal),
+  setAvailabilityBatch:(tenant:string,station:string,id:string,input:FoodRegisterAvailabilityBatchInput)=>
+    foodRegisterFetch<FoodRegisterAvailabilityBatchReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/availability-batches/'+encodeURIComponent(id),'PUT',input),
   setAvailability:(tenant:string,station:string,item:string,command:FoodRegisterAvailabilityCommand)=>
     foodRegisterFetch<FoodRegisterItemAvailability>(tenant,'/stations/'+encodeURIComponent(station)+'/availability/'+encodeURIComponent(item),'PUT',command),
   reviewMenuModifiers:(tenant:string,station:string,id:string,base:string|null,definition:FoodRegisterMenuDefinition)=>

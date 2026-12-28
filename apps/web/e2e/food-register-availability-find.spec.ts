@@ -24,6 +24,8 @@ test('390px Food Truck manager finds sold-out items and cannot use an older menu
     alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
   const items=[{id:'tea',name:'Iced sweet tea'},{id:'soda',name:'Cherry soda'},{id:'taco',name:'Sweet chili taco'},{id:'coffee',name:'Café frío'}];
   const writes:unknown[]=[];
+  const batches:{id:string;body:unknown}[]=[];
+  let addedAvailability:{itemId:string;revision:number;soldOut:boolean}[]=[];
   let reads=0,soldOut=true,unblock:()=>void=()=>{};
   const newEdition=new Promise<void>(done=>{unblock=done;});
   await page.route('**/*',async route=>{
@@ -35,7 +37,12 @@ test('390px Food Truck manager finds sold-out items and cannot use an older menu
       const read=++reads;
       if(read===2)await newEdition;
       return route.fulfill({json:{id:read===1?'old-menu':'new-menu',definition:{items},
-        availability:[{itemId:'tea',soldOut,revision:soldOut?(read===1?2:4):5}]}});
+        availability:[{itemId:'tea',soldOut,revision:soldOut?(read===1?2:4):5},...addedAvailability]}});
+    }
+    if(url.pathname.startsWith(prefix+'/availability-batches/')&&req.method()==='PUT'){
+      const id=url.pathname.split('/').at(-1)!,body=req.postDataJSON();batches.push({id,body});
+      if(batches.length===1){addedAvailability=body.entries.map((r:{itemId:string;revision:number;soldOut:boolean})=>({...r,revision:r.revision+1}));return route.abort();}
+      return route.fulfill({status:200,json:{commandId:id,stationId:station,input:body,items:addedAvailability}});
     }
     if(url.pathname===prefix+'/availability/tea'&&req.method()==='PUT'){
       writes.push(req.postDataJSON());soldOut=false;
@@ -90,6 +97,18 @@ test('390px Food Truck manager finds sold-out items and cannot use an older menu
   expect(writes).toHaveLength(2);
   expect(writes[0]).toEqual({expectedMenuId:'new-menu',revision:4,soldOut:false,commandId:expect.stringMatching(/^[a-f0-9-]{36}$/)});
   expect(writes[1]).toEqual(writes[0]);
+  await desk.getByText('Batch sold-out and restock controls',{exact:true}).click();
+  const batch=desk.getByRole('region',{name:'Batch sold-out and restock controls'});
+  await batch.getByLabel('Mark sold out Cherry soda',{exact:true}).check();
+  await batch.getByLabel('Mark sold out Sweet chili taco',{exact:true}).check();
+  await batch.getByLabel(/I reviewed every selected availability change/).check();
+  await batch.getByRole('button',{name:'Record reviewed availability batch'}).click();
+  await expect(batch.getByRole('button',{name:'Retry original availability batch'})).toBeVisible();
+  await batch.getByRole('button',{name:'Retry original availability batch'}).click();
+  await expect(batch).toContainText('2 menu availability changes saved together.');
+  expect(batches).toHaveLength(2);expect(batches[1]).toEqual(batches[0]);
+  await expect(desk.getByRole('button',{name:'Restock Cherry soda',exact:true})).toBeVisible();
+  await expect(desk.getByRole('button',{name:'Restock Sweet chili taco',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 

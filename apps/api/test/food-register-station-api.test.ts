@@ -2739,6 +2739,34 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',batchWrite,manager,{...sourceBatch,entries:[{...sourceBatch.entries[0],netCents:101},sourceBatch.entries[1]]}),409);
     const stockAfterBatch=(await Promise.all([companion,supply].map(path=>call('GET',path+'/movements',manager)))).map(response=>check(response,200));
     assert.deepEqual(stockAfterBatch,stockBeforeBatch);
+    // Daily availability changes are independent of cap reservations and existing paid/held quotes.
+    const availabilityStation='/stations/'+randomUUID(),availabilityMenu=randomUUID(),availabilityDrawer=randomUUID();
+    check(await call('PUT',availabilityStation,manager,{...setup,label:'Synthetic batch availability'}),201);
+    check(await call('PUT',availabilityStation+'/menus/'+availabilityMenu,manager,definition),201);
+    check(await call('PUT',availabilityStation+'/drawers/'+availabilityDrawer,cashier,{floatCents:100}),201);
+    const heldAvailability='/drawers/'+availabilityDrawer+'/orders/'+randomUUID();
+    const heldAvailabilityInput={...orderInput,expectedMenuId:availabilityMenu};
+    const originalHeldAvailability=check(await call('PUT',heldAvailability,cashier,heldAvailabilityInput),201);
+    const activeAvailability=check(await call('GET',availabilityStation+'/menus/active',manager),200);
+    const availableItems=activeAvailability.definition.items.slice(0,2).map((item:{id:string})=>{
+      const old=activeAvailability.availability.find((r:{itemId:string})=>r.itemId===item.id);
+      return {itemId:item.id,revision:old?.revision??0,soldOut:!(old?.soldOut??false)};
+    }).sort((a:{itemId:string},b:{itemId:string})=>a.itemId.localeCompare(b.itemId));
+    assert.equal(availableItems.length,2);
+    const availabilityBatchPath=availabilityStation+'/availability-batches/'+randomUUID();
+    const availabilityBatch={expectedMenuId:activeAvailability.id,reviewed:true,entries:availableItems};
+    check(await call('PUT',availabilityBatchPath,cashier,availabilityBatch),403);
+    check(await call('PUT',availabilityBatchPath,outsider,availabilityBatch,outsider.currentTenantId),404);
+    check(await call('PUT',availabilityBatchPath,manager,{...availabilityBatch,entries:[availableItems[0],{...availableItems[1],revision:availableItems[1].revision+1}]}),409);
+    assert.deepEqual(check(await call('GET',availabilityStation+'/menus/active',manager),200).availability,activeAvailability.availability);
+    const savedAvailabilityBatch=check(await call('PUT',availabilityBatchPath,manager,availabilityBatch),201);
+    assert.deepEqual(savedAvailabilityBatch.items,availableItems.map((r:{itemId:string;revision:number;soldOut:boolean})=>({...r,revision:r.revision+1})));
+    assert.deepEqual(check(await call('GET',heldAvailability,cashier),200),originalHeldAvailability);
+    check(await call('PUT','/drawers/'+availabilityDrawer+'/orders/'+randomUUID(),cashier,heldAvailabilityInput),409);
+    const firstBatchItem=savedAvailabilityBatch.items[0];
+    check(await call('PUT',availabilityStation+'/availability/'+firstBatchItem.itemId,manager,{expectedMenuId:activeAvailability.id,revision:firstBatchItem.revision,soldOut:!firstBatchItem.soldOut,commandId:randomUUID()}),200);
+    assert.deepEqual(check(await call('PUT',availabilityBatchPath,manager,availabilityBatch),200),savedAvailabilityBatch);
+    check(await call('PUT',availabilityBatchPath,manager,{...availabilityBatch,entries:[{...availableItems[0],soldOut:!availableItems[0].soldOut},availableItems[1]]}),409);
 
   } finally {
     await app.close();
