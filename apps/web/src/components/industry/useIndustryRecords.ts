@@ -22,6 +22,7 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
   const [revision, setRevision] = useState(0);
   const [ready, setReady] = useState(false);
   const [canManage, setCanManage] = useState(false);
+  const [consignmentDonationBatch,setConsignmentDonationBatch]=useState(false);
   const [consignmentPayoutApproval,setConsignmentPayoutApproval]=useState(false);
   const [consignmentPosReconciliation,setConsignmentPosReconciliation]=useState(false);
   const [consignmentLocationCount,setConsignmentLocationCount]=useState(false);
@@ -40,13 +41,13 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    setRecords([]); setReady(false); setCanManage(false); setConsignmentPricingReview(false); setConsignmentOwnedIntake(false); setConsignmentLocationCount(false); setConsignmentPosReconciliation(false); setConsignmentPayoutApproval(false); setLoading(true); setError('');
+    setRecords([]); setReady(false); setCanManage(false); setConsignmentPricingReview(false); setConsignmentOwnedIntake(false); setConsignmentLocationCount(false); setConsignmentPosReconciliation(false); setConsignmentPayoutApproval(false); setConsignmentDonationBatch(false); setLoading(true); setError('');
     async function load() {
       if (getActiveTenantId() !== tenantId) throw new Error('Select this organization to view its workspace.');
       const all = new Map<string, IndustryRecord>();
       let after: string | undefined;
       const seenCursors = new Set<string>();
-      let manager: boolean | undefined,pricing: boolean | undefined,owned: boolean | undefined,locationCount:boolean|undefined,posReconciliation:boolean|undefined,payoutApproval:boolean|undefined;
+      let manager: boolean | undefined,pricing: boolean | undefined,owned: boolean | undefined,locationCount:boolean|undefined,posReconciliation:boolean|undefined,payoutApproval:boolean|undefined,donationBatch:boolean|undefined;
       do {
         const page = await industryOperationsApi.list(slug, tenantId, after, controller.signal);
         if (!active) return;
@@ -70,6 +71,9 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
         const pagePayout=slug==='consignment'&&pageManager&&page.capabilities?.consignmentPayoutApproval===true;
         if(payoutApproval!==undefined&&payoutApproval!==pagePayout)throw new Error('Payout approval readiness changed. Refresh.');
         payoutApproval=pagePayout;
+        const pageDonation=slug==='consignment'&&pageManager&&page.capabilities?.consignmentDonationBatch===true;
+        if(donationBatch!==undefined&&donationBatch!==pageDonation)throw new Error('Donation batch readiness changed. Refresh.');
+        donationBatch=pageDonation;
         if (getActiveTenantId() !== tenantId || page.records.some(row => row.tenantId !== tenantId)) {
           throw new Error('Organization changed. Reopen the workspace.');
         }
@@ -90,6 +94,7 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
       setConsignmentLocationCount(locationCount===true);
       setConsignmentPosReconciliation(posReconciliation===true);
       setConsignmentPayoutApproval(payoutApproval===true);
+      setConsignmentDonationBatch(donationBatch===true);
       setReady(true);
     }
     void load().catch(err => { if (active) setError(message(err)); })
@@ -133,5 +138,5 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
       return saved;
     });
   }
-  return { records, loading, error, mutationError, working, canManage,consignmentPricingReview,consignmentOwnedIntake,consignmentLocationCount,consignmentPosReconciliation,consignmentPayoutApproval, refreshRequired: !loading && !error && !ready, reload, create, update };
+  return { records, loading, error, mutationError, working, canManage,consignmentPricingReview,consignmentOwnedIntake,consignmentLocationCount,consignmentPosReconciliation,consignmentPayoutApproval,consignmentDonationBatch, refreshRequired: !loading && !error && !ready, reload, create, update };
 }
