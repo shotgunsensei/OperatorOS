@@ -1,5 +1,6 @@
 'use client';
 import ChurchResourceTurnover from './ChurchResourceTurnover';
+import ChurchResourceSeries from './ChurchResourceSeries';
 import {churchFollowOnResourceRequest} from './church-resource-follow-on';
 import {churchLoadedApprovalConflict} from './church-resource-approval-preview';
 
@@ -429,6 +430,8 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
                 <button type="button" style={buttonStyles.secondary} disabled={disabled}
                   onClick={()=>void run(()=>update(record,{status:'rejected'}))}>Reject {record.title}</button>
               </>}
+              {resource&&typeof resource.data.campusTimeZone==='string'&&
+                <ChurchResourceSeries key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} source={record} today={today} disabled={disabled} canPrepare={resource.status==='active'&&['requested','approved','completed'].includes(record.status)} reload={reload} selectDate={nextDate=>{setDate(nextDate);setFilter(resource.id);setStage('');setQuery('');}}/>}
               {resource?.status==='active'&&['requested','approved','completed'].includes(record.status)&&
                 <FollowOnResourceRequest key={tenantId+':'+record.id+':'+record.version+':'+resource.version}
                   tenantId={tenantId} source={record} resource={resource} today={today} disabled={disabled} create={create} run={run}
