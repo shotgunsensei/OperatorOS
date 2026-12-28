@@ -9,3 +9,9 @@ export type FoodShiftJournalSnapshot={stationId:string;drawerId:string;openedAt:
 export type FoodShiftJournalInput={basis:string;previousId:string|null;status:'external-followup-pending'|'no-external-tender-observed';note:string;reviewed:true};
 export type FoodShiftJournalReview=Omit<FoodShiftJournalInput,'reviewed'>&{id:string;stationId:string;drawerId:string;actorId:string;reviewedAt:string;snapshot:FoodShiftJournalSnapshot};
 export type FoodShiftJournal={snapshot:FoodShiftJournalSnapshot;basis:string;canReview:boolean;reviews:FoodShiftJournalReview[];nextCursor:string|null};
+
+export type FoodShiftHandoffEvidence=Pick<FoodShiftJournalSnapshot,'stationId'|'drawerId'|'openedAt'|'closedAt'|'openingFloatCents'|'appliedCashCents'|'movementNetCents'|'refundedCashCents'|'expectedCents'|'countedCents'|'varianceCents'>&{cashierId:string};
+export type FoodShiftHandoffInput={basis:string;receivedCents:number;reference:string;note:string;witnessed:true};
+export type FoodShiftHandoffReceipt=Omit<FoodShiftHandoffInput,'witnessed'>&{id:string;stationId:string;drawerId:string;actorId:string;cashierId:string;
+  differenceCents:number;receivedAt:string;evidence:FoodShiftHandoffEvidence;status:'matches-counted-close'|'handoff-difference-recorded'};
+export type FoodShiftHandoff={snapshot:FoodShiftHandoffEvidence;basis:string;canReceive:boolean;receipt:FoodShiftHandoffReceipt|null};

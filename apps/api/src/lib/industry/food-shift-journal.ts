@@ -129,3 +129,65 @@ export async function recordShiftJournal(s:Scope,commandId:string,input:Input){r
     ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
   if(!inserted)throw fail('SHIFT_JOURNAL_CONFLICT');return {created:true,value:saved(inserted)};
 });}
+
+const handoffKind='private_food_closed_drawer_handoff_v1';
+const handoffSnapshot=snapshot.pick({stationId:true,drawerId:true,openedAt:true,closedAt:true,openingFloatCents:true,appliedCashCents:true,
+  movementNetCents:true,refundedCashCents:true,expectedCents:true,countedCents:true,varianceCents:true}).strip();
+const reference=z.string().trim().regex(/^[A-Z0-9][A-Z0-9-]{5,39}$/);
+const handoffNote=z.string().trim().max(240).refine(v=>![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127||c==='@'));
+export const shiftHandoffInput=z.object({basis:digest,receivedCents:cents,reference,note:handoffNote,witnessed:z.literal(true)}).strict();
+type HandoffInput=z.infer<typeof shiftHandoffInput>;
+const evidence=handoffSnapshot.extend({cashierId:id});
+const evidenceHash=(v:z.infer<typeof evidence>)=>createHash('sha256').update(JSON.stringify(evidence.parse(v))).digest('hex');
+const handoffRecord=z.object({stationId:id,drawerId:id,cashierId:id,actorId:id,basis:digest,receivedCents:cents,reference,note:handoffNote,
+  receivedAt:at,evidence,differenceCents:signed,status:z.enum(['matches-counted-close','handoff-difference-recorded'])}).strict();
+function readHandoffRecord(row:Row){
+  const d=handoffRecord.safeParse(row.data);
+  if(!d.success||row.version!==1||row.status!=='received'||row.actorId!==d.data.actorId||d.data.actorId===d.data.cashierId||
+    d.data.cashierId!==d.data.evidence.cashierId||d.data.stationId!==d.data.evidence.stationId||d.data.drawerId!==d.data.evidence.drawerId||
+    d.data.receivedAt<d.data.evidence.closedAt||evidenceHash(d.data.evidence)!==d.data.basis||
+    d.data.differenceCents!==d.data.receivedCents-d.data.evidence.countedCents||
+    d.data.status!==(d.data.differenceCents===0?'matches-counted-close':'handoff-difference-recorded'))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  return {id:row.id,...d.data};
+}
+const handoffScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND module_slug='food-truck-ops' AND item_type=${handoffKind} AND deleted_at IS NULL`;
+async function currentHandoff(tx:Tx,s:Scope){
+  const rows=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${handoffScope(s)}
+    AND data->>'stationId'=${s.station} AND data->>'drawerId'=${s.drawer} LIMIT 2`)).rows;
+  if(rows.length>1)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  return rows.length?readHandoffRecord(rows[0]):null;
+}
+async function handoffEvidence(tx:Tx,s:Scope,close:Awaited<ReturnType<typeof authorization>>){
+  if(!close.cashierId)throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  const native=await source(tx,s,close);
+  return evidence.parse({...handoffSnapshot.parse(native),cashierId:close.cashierId});
+}
+/** Independent physical custody acknowledgment, never a drawer posting or bank deposit. */
+export async function readShiftHandoff(s:Scope){return db.transaction(async tx=>{
+  const close=await authorization(tx,s,false),v=await handoffEvidence(tx,s,close),saved=await currentHandoff(tx,s);
+  if(saved&&saved.basis!==evidenceHash(v))throw fail('SHIFT_JOURNAL_UNVERIFIED');
+  return {snapshot:v,basis:evidenceHash(v),canReceive:close.cashierId!==s.actor&&!saved,receipt:saved};
+});}
+export async function receiveShiftHandoff(s:Scope,commandId:string,input:HandoffInput){return db.transaction(async tx=>{
+  const close=await authorization(tx,s,true);
+  const prior=(await tx.execute<Row>(sql`SELECT ${fields} FROM module_workflow_items WHERE ${handoffScope(s)} AND id=${commandId}`)).rows[0];
+  if(prior){
+    const saved=readHandoffRecord(prior);
+    if(saved.actorId!==s.actor||saved.stationId!==s.station||saved.drawerId!==s.drawer||saved.basis!==input.basis||
+      saved.receivedCents!==input.receivedCents||saved.reference!==input.reference||saved.note!==input.note)throw fail('SHIFT_JOURNAL_CONFLICT');
+    return {created:false,value:saved};
+  }
+  if(await currentHandoff(tx,s))throw fail('SHIFT_JOURNAL_CONFLICT');
+  const v=await handoffEvidence(tx,s,close);
+  if(evidenceHash(v)!==input.basis)throw fail('SHIFT_JOURNAL_CHANGED');
+  const differenceCents=input.receivedCents-v.countedCents;
+  if(differenceCents!==0&&input.note.length<5)throw fail('SHIFT_JOURNAL_CHANGED');
+  const data={stationId:s.station,drawerId:s.drawer,cashierId:v.cashierId,actorId:s.actor,basis:input.basis,receivedCents:input.receivedCents,
+    differenceCents,reference:input.reference,note:input.note,receivedAt:new Date().toISOString(),evidence:v,
+    status:differenceCents===0?'matches-counted-close':'handoff-difference-recorded'};
+  const inserted=(await tx.execute<Row>(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data,version)
+    VALUES(${commandId},${s.tenant},${s.actor},'food-truck-ops',${handoffKind},'Private closed drawer custody receipt','received',${JSON.stringify(data)}::jsonb,1)
+    ON CONFLICT DO NOTHING RETURNING ${fields}`)).rows[0];
+  if(!inserted)throw fail('SHIFT_JOURNAL_CONFLICT');
+  return {created:true,value:readHandoffRecord(inserted)};
+});}

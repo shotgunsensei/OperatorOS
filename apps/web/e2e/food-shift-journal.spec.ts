@@ -65,6 +65,34 @@ test('independent manager seals exact native shift journal, preserves pending ev
     const final=(await call('GET',journal,undefined,f.managerSession)).wire;expect(final.reviews).toHaveLength(2);expect(final.reviews[0]).toMatchObject({previousId:first.id,snapshot:{refundCategories:{itemsCents:80,taxCents:5,tipCents:15},expectedCents:5317,varianceCents:-17}});expect(final.reviews[1]).toEqual(first);
     expect((await call('PUT',journal+'/'+first.id,firstInput,f.managerSession)).wire).toEqual(first);
     expect((await call('GET',d+'/close',undefined,f.managerSession)).wire).toMatchObject({appliedCashCents:617,refundedCashCents:100,expectedCents:5317,varianceCents:-17});
+    const handoff=station+'/history/'+drawer+'/drawer-handoff',before=await call('GET',handoff,undefined,f.managerSession);
+    expect(before.status).toBe(200);expect(before.wire).toMatchObject({canReceive:true,receipt:null,snapshot:{countedCents:5300,expectedCents:5317,varianceCents:-17}});
+    const input={basis:before.wire.basis,receivedCents:5290,reference:'BAG-001',note:'Ten cents fewer witnessed than the cashier count',witnessed:true};
+    expect((await call('PUT',handoff+'/'+randomUUID(),input)).status).toBe(403);
+    expect((await call('GET',handoff,undefined,f.foreignSession,f.foreignTenant)).status).toBe(404);
+    expect((await call('PUT',handoff+'/'+randomUUID(),{...input,basis:'0'.repeat(64)},f.managerSession)).status).toBe(409);
+    expect((await call('PUT',handoff+'/'+randomUUID(),{...input,note:''},f.managerSession)).status).toBe(409);
+    await page.getByText('Sealed drawer custody handoff',{exact:true}).click();const custody=page.getByRole('region',{name:'Sealed drawer custody handoff'});
+    await custody.getByRole('button',{name:'Review counted drawer'}).click();await expect(custody).toContainText('cashier counted $53.00');
+    await custody.getByLabel('Actual cash physically received ($)').fill('52.90');
+    await custody.getByLabel('Sealed bag / internal reference').fill(input.reference);
+    await custody.getByLabel('Custody note (required for a difference)').fill(input.note);
+    await custody.getByLabel(/I independently verified the actual remaining cash/).check();
+    let lostReceipt:unknown;
+    await page.route('**/drawer-handoff/*',async route=>{
+      const response=await route.fetch({url:f.url+new URL(route.request().url()).pathname.replace(/^\/api\//,'/v1/'),maxRedirects:0});
+      expect(response.status()).toBe(201);lostReceipt=await response.json();await route.abort();
+    },{times:1});
+    await custody.getByRole('button',{name:'Record independent drawer custody'}).click();
+    await expect(custody.getByRole('button',{name:'Retry original drawer custody receipt'})).toBeVisible();
+    const recovered=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes('/drawer-handoff/'));
+    await custody.getByRole('button',{name:'Retry original drawer custody receipt'}).click();const recoveredResponse=await recovered;
+    expect(recoveredResponse.status()).toBe(200);expect(await recoveredResponse.json()).toEqual(lostReceipt);
+    await expect(custody).toContainText('Handoff difference recorded');await expect(custody).toContainText('Physically received $52.90; custody difference -$0.10');
+    const savedHandoff=(await call('GET',handoff,undefined,f.managerSession)).wire.receipt;
+    expect(savedHandoff).toMatchObject({receivedCents:5290,differenceCents:-10,evidence:{countedCents:5300,varianceCents:-17},reference:input.reference});
+    expect((await call('PUT',handoff+'/'+randomUUID(),input,f.managerSession)).status).toBe(409);
+    expect((await call('GET',d+'/close',undefined,f.managerSession)).wire).toMatchObject({appliedCashCents:617,refundedCashCents:100,expectedCents:5317,countedCents:5300,varianceCents:-17});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   }finally{if(server.exitCode===null){const done=once(server,'exit');server.kill('SIGTERM');await done;}}
 });
