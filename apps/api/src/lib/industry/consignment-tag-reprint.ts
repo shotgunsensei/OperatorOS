@@ -32,6 +32,32 @@ export function validateStockTagSnapshot(input:Input,rows:ReadonlyArray<Stock>,m
     typeof markdown.oldCents!=='number'||!Number.isSafeInteger(markdown.oldCents)||markdown.oldCents<=askingCents||markdown.oldCents>99_999_999))return null;
   return {id:row.id,version:row.version,sku:input.sku,title:row.title,askingCents};
 }
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+async function resolveOwnedTag(tx:Tx,tenantId:string,input:Input,intakeId?:string){
+ const key=input.sku.trim().toUpperCase(),scope=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
+      const rows=await tx.select().from(items).where(and(...scope,inArray(items.itemType,[stockType,ownedType]),
+        sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g')) = ${key}`)).limit(2);
+      const item=rows[0];
+      if(rows.length!==1||!item||item.itemType!==ownedType||item.status!=='received'||item.id!==input.id||item.version!==input.version||item.data.sku!==input.sku||
+        typeof item.data.ownedIntakeId!=='string'||!idPattern.test(item.data.ownedIntakeId)||(intakeId!==undefined&&item.data.ownedIntakeId!==intakeId))return null;
+      const [receipt]=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:owned_intake'),eq(items.id,item.data.ownedIntakeId),eq(items.status,'recorded'))).limit(1);
+      if(!receipt||receipt.version!==1||receipt.createdByUserId!==item.createdByUserId)return null;
+      let original:OwnedIntakeLine|undefined;
+      try{
+        const lines=JSON.parse(String(receipt.data.receiptRows)),requested=JSON.parse(String(receipt.data.requestedRows));
+        if(Array.isArray(lines)&&Array.isArray(requested)&&lines.length===requested.length&&lines.length===receipt.data.itemCount&&new Set(lines.map(l=>l.id)).size===lines.length&&
+          lines.every((l,i)=>Object.entries(requested[i]).every(([k,v])=>l[k]===v)))original=lines.find(l=>l.id===item.id);
+      }catch{return null;}
+      if(!original||!ownedIntakeBasisMatches(item,receipt.id,receipt.data,original))return null;
+      if(item.version>1){
+        const last=item.data.lastOwnedMovementId;if(typeof last!=='string'||!idPattern.test(last))return null;
+        const [movement]=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:owned_stock_movement'),eq(items.id,last),eq(items.status,'recorded'))).limit(1);
+        if(!movement||movement.version!==1||movement.data.stockId!==item.id||movement.data.intakeId!==receipt.id||movement.data.newVersion!==item.version||movement.data.newStatus!==item.status||movement.data.destination!==item.data.binCode||movement.data.condition!==item.data.condition)return null;
+      }
+      // No price, acquisition cost, consignor or checkout authorization is exposed on a custody tag.
+      return {id:item.id,version:item.version,sku:input.sku,title:item.title,ownership:'shop_owned',bin:item.data.binCode,condition:item.data.condition,checkoutAllowed:false};
+}
+
 export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
   app.post('/v1/modules/consignment/industry-operations/tag-reprint',{
     preHandler:[requireTenantMember,requireTenantModuleAccess(moduleSlug),requireTenantModuleWriteAccess],bodyLimit:1024,
@@ -65,30 +91,21 @@ export function registerConsignmentTagReprint(app:FastifyInstance,hasManagerAcce
     const input=parseStockTagSnapshot(request.body);
     if(!input||input.markdownApplicationId)return reply.code(400).send({error:'Use an exact shop-owned tag and current item version.'});
     const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
-    const key=input.sku.trim().toUpperCase(),scope=[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
-    const result=await db.transaction(async tx=>{
-      const rows=await tx.select().from(items).where(and(...scope,inArray(items.itemType,[stockType,ownedType]),
-        sql`upper(regexp_replace(${items.data}->>'sku','^[[:space:]]+|[[:space:]]+$','','g')) = ${key}`)).limit(2);
-      const item=rows[0];
-      if(rows.length!==1||!item||item.itemType!==ownedType||item.status!=='received'||item.id!==input.id||item.version!==input.version||item.data.sku!==input.sku||
-        typeof item.data.ownedIntakeId!=='string'||!idPattern.test(item.data.ownedIntakeId))return null;
-      const [receipt]=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:owned_intake'),eq(items.id,item.data.ownedIntakeId),eq(items.status,'recorded'))).limit(1);
-      if(!receipt||receipt.version!==1||receipt.createdByUserId!==item.createdByUserId)return null;
-      let original:OwnedIntakeLine|undefined;
-      try{
-        const lines=JSON.parse(String(receipt.data.receiptRows)),requested=JSON.parse(String(receipt.data.requestedRows));
-        if(Array.isArray(lines)&&Array.isArray(requested)&&lines.length===requested.length&&lines.length===receipt.data.itemCount&&new Set(lines.map(l=>l.id)).size===lines.length&&
-          lines.every((l,i)=>Object.entries(requested[i]).every(([k,v])=>l[k]===v)))original=lines.find(l=>l.id===item.id);
-      }catch{return null;}
-      if(!original||!ownedIntakeBasisMatches(item,receipt.id,receipt.data,original))return null;
-      if(item.version>1){
-        const last=item.data.lastOwnedMovementId;if(typeof last!=='string'||!idPattern.test(last))return null;
-        const [movement]=await tx.select().from(items).where(and(...scope,eq(items.itemType,'industry_v1:owned_stock_movement'),eq(items.id,last),eq(items.status,'recorded'))).limit(1);
-        if(!movement||movement.version!==1||movement.data.stockId!==item.id||movement.data.intakeId!==receipt.id||movement.data.newVersion!==item.version||movement.data.newStatus!==item.status||movement.data.destination!==item.data.binCode||movement.data.condition!==item.data.condition)return null;
-      }
-      // No price, acquisition cost, consignor or checkout authorization is exposed on a custody tag.
-      return {id:item.id,version:item.version,sku:input.sku,title:item.title,ownership:'shop_owned',bin:item.data.binCode,condition:item.data.condition,checkoutAllowed:false};
-    },{isolationLevel:'repeatable read',accessMode:'read only'});
+    const result=await db.transaction(tx=>resolveOwnedTag(tx,tenantId,input),{isolationLevel:'repeatable read',accessMode:'read only'});
     return result??reply.code(409).send({error:'No unique current owned custody tag. Refresh and verify acquisition and location.'});
+  });
+  // Original acquisition cohort, all current custody tags proven together in one read snapshot.
+  app.post('/v1/modules/consignment/industry-operations/owned-tag-print-batch',{
+    preHandler:[requireTenantMember,requireTenantModuleAccess(moduleSlug),requireTenantModuleWriteAccess],bodyLimit:4096,
+  },async(request,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    if(!hasManagerAccess(request))return reply.code(403).send({error:'Shop-owned custody tags require manager access.'});
+    const body=request.body as Record<string,unknown>|null;
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==3||typeof body.intakeId!=='string'||!idPattern.test(body.intakeId)||body.reviewed!==true||!Array.isArray(body.selection)||body.selection.length<2||body.selection.length>8)return reply.code(400).send({error:'Review two to eight original owned custody tags.'});
+    const selected=body.selection.map(parseStockTagSnapshot);
+    if(selected.some(r=>!r||r.markdownApplicationId)||new Set(selected.map(r=>r?.id)).size!==selected.length||new Set(selected.map(r=>r?.sku.trim().toUpperCase())).size!==selected.length)return reply.code(400).send({error:'Choose distinct exact custody tags.'});
+    const {tenantId}=(request as unknown as {tenantContext:{tenantId:string}}).tenantContext;
+    const lines=await db.transaction(async tx=>{const tags=[];for(const input of selected){if(!input)return null;const tag=await resolveOwnedTag(tx,tenantId,input,String(body.intakeId));if(!tag)return null;tags.push(tag);}return tags;},{isolationLevel:'repeatable read',accessMode:'read only'});
+    return lines?{intakeId:body.intakeId,lines}:reply.code(409).send({error:'At least one original tag, acquisition or current custody location changed. Nothing was prepared for printing.'});
   });
 }
