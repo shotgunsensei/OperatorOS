@@ -173,7 +173,7 @@ async function editReview(tx:CampusTx,actor:Actor,memberId:string,input:EditDraf
  await enforceChurchScheduling({tx,tenantId:actor.tenantId,slug,kind:'service',next,current:old,badState:conflict,notFound:missing});
  const from=new Date(Date.parse(String(service.data.date)+'T00:00:00Z')-86400000).toISOString().slice(0,10),through=new Date(Date.parse(String(service.data.date)+'T00:00:00Z')+86400000).toISOString().slice(0,10);
  const nearby=await tx.select().from(items).where(and(...campusScope(actor.tenantId,'service'),ne(items.id,service.id),eq(items.status,'planned'),
-   eq(campusField('recurringCampusId'),campus.id),sql`${campusField('date')}>=${from}`,sql`${campusField('date')}<=${through}`,
+   sql`${items.data}->>'recurringCampusId'=${campus.id}`,sql`${campusField('date')}>=${from}`,sql`${campusField('date')}<=${through}`,
    sql`lower(trim(${items.data}->>'location'))=${input.location.trim().toLowerCase()}`)).limit(501);
  if(nearby.length>500)throw conflict('Too many nearby service records to verify the selected location.');
  for(const other of nearby){const w=churchVolunteerWindow(other.data,zone);
