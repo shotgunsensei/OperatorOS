@@ -1,8 +1,18 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useRef,useState, type FormEvent } from 'react';
+import {getActiveTenantId} from '@/lib/auth';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
+const templates=[
+  {id:'service-reminder',title:'Upcoming service reminder',message:'Reminder: our next service is [date and local time] at [location]. Please review your assigned role and confirm availability through the volunteer workspace.'},
+  {id:'staff-preparation',title:'Volunteer preparation',message:'Please review your current service role instructions and any assigned checklist before [date and time]. Let the coordinator know through the internal workspace if an instruction is missing.'},
+  {id:'schedule-change',title:'Schedule change',message:'The service plan for [date] has changed to [new local time and location]. Please check your current assignment details in the volunteer workspace.'},
+  {id:'follow-up',title:'Operational follow-up',message:'Please review your internal follow-up tasks from [service date] and record progress or blockers in the assigned work area.'},
+] as const;
+type DraftFields={title:string;team:string;channel:string;message:string};
+const emptyDraft:DraftFields={title:'',team:'',channel:'email',message:''};
+const unresolved=(message:string)=>/\[(?:date and local time|location|date and time|date|new local time and location|service date)\]/i.test(message);
 type Workflow=ReturnType<typeof useIndustryRecords>;
 type Props={records:IndustryRecord[];disabled:boolean;create:Workflow['create'];update:Workflow['update'];
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>};
@@ -12,10 +22,27 @@ async function audienceDigest(ids:string[]) {
 }
 export default function ChurchCommunicationDrafts({records,disabled,create,update,run}:Props) {
   const [review,setReview]=useState<{draftId:string;draftVersion:number;ids:string[]}|null>(null);
+  const [fields,setFields]=useState<DraftFields>(emptyDraft),[template,setTemplate]=useState(''),[source,setSource]=useState('');
+  const [editing,setEditing]=useState<{id:string;version:number;tenantId:string}|null>(null),[issue,setIssue]=useState('');
+  const editor=useRef<HTMLFormElement>(null);
+
   const roster=records.filter(row=>row.kind==='volunteer');
   const active=roster.filter(row=>row.status==='active');
   const consents=records.filter(row=>row.kind==='volunteer_consent'&&row.status==='opted_in');
   const drafts=records.filter(row=>row.kind==='communication_draft');
+  const teams=[...new Set(active.map(row=>String(row.data.team)))].sort();
+  const currentEdit=editing&&drafts.find(row=>row.id===editing.id&&row.version===editing.version&&row.tenantId===editing.tenantId&&row.status==='draft');
+  const teamMembers=active.filter(row=>row.data.team===fields.team);
+  const eligibleIds=consents.filter(row=>row.data.channel===fields.channel&&teamMembers.some(person=>person.id===row.data.volunteerId)).map(row=>row.id);
+  function prepare(row:IndustryRecord,mode:'copy'|'edit'){
+    if(disabled||getActiveTenantId()!==row.tenantId||mode==='edit'&&row.status!=='draft')return;
+    setReview(null);setIssue('');setTemplate('');setSource(mode==='copy'?row.title:'');
+    setEditing(mode==='edit'?{id:row.id,version:row.version,tenantId:row.tenantId}:null);
+    setFields({title:row.title,team:String(row.data.team),channel:String(row.data.channel),message:String(row.data.message)});
+    requestAnimationFrame(()=>editor.current?.querySelector<HTMLInputElement>('input[name="title"]')?.focus());
+  }
+  function resetDraft(){setFields(emptyDraft);setEditing(null);setSource('');setTemplate('');setIssue('');}
+
   function grant(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if(disabled)return;
@@ -27,10 +54,20 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
   function draft(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if(disabled)return;
-    const form=event.currentTarget,values=new FormData(form);
-    void run(()=>create({kind:'communication_draft',status:'draft',title:String(values.get('title')),
-      data:{team:String(values.get('team')),channel:String(values.get('channel')),message:String(values.get('message')),
-        audienceDigest:'',audienceCount:''}}),()=>form.reset());
+    setIssue('');
+    const title=fields.title.trim(),message=fields.message.trim();
+    if(!title||!message||!teams.includes(fields.team)||!['email','sms'].includes(fields.channel)||unresolved(message)){
+      setIssue('Complete the draft title, current team, channel and message. Replace all bracketed template placeholders.');return;
+    }
+    if(editing&&!currentEdit){setIssue('This draft changed. Reload and open the current version before editing.');return;}
+    const next={team:fields.team,channel:fields.channel,message,audienceDigest:'',audienceCount:''};
+    const tenant=getActiveTenantId();
+    if(!tenant||currentEdit&&currentEdit.tenantId!==tenant)return;
+    const verify=(saved:IndustryRecord)=>saved.tenantId===tenant&&saved.kind==='communication_draft'&&saved.status==='draft'&&saved.title===title&&
+      Object.entries(next).every(([k,v])=>saved.data[k]===v)&&
+      (currentEdit?saved.id===currentEdit.id&&saved.version===currentEdit.version+1:!drafts.some(r=>r.id===saved.id)&&saved.version===1);
+    void run(()=>currentEdit?update(currentEdit,{title,data:next},verify):create({kind:'communication_draft',status:'draft',title,data:next},verify),
+      ()=>{setReview(null);resetDraft();});
   }
   return <details>
     <summary>Consent and communication drafts</summary>
@@ -47,14 +84,24 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
       {roster.find(person=>person.id===row.data.volunteerId)?.title??'Roster entry'} · {String(row.data.channel).toUpperCase()}
       <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'withdrawn'}),()=>setReview(null))}>Withdraw opt-in</button>
     </li>)}</ul>
-    <h3>Start an internal draft</h3>
-    <form aria-label="Prepare communication draft" onSubmit={draft}>
-      <label>Draft title <input name="title" required maxLength={160}/></label>
-      <label>Volunteer team <select name="team" required defaultValue=""><option value="">Choose a roster team</option>
-        {[...new Set(active.map(row=>String(row.data.team)))].sort().map(name=><option key={name} value={name}>{name}</option>)}</select></label>
-      <label>Draft channel <select name="channel"><option value="email">Email</option><option value="sms">SMS</option></select></label>
-      <label>Draft text <textarea name="message" required maxLength={1200}/></label>
-      <button type="submit" disabled={disabled}>Save internal draft</button>
+    <h3>{editing?'Edit private draft':'Start an internal draft'}</h3>
+    <form ref={editor} aria-label="Prepare communication draft" onSubmit={draft} style={{display:'grid',gap:8,minWidth:0}}>
+      {!editing&&<label>Operational message template <select value={template} disabled={disabled} onChange={e=>{
+        setTemplate(e.target.value);setSource('');const chosen=templates.find(t=>t.id===e.target.value);
+        if(chosen)setFields(f=>({...f,title:chosen.title,message:chosen.message}));setIssue('');
+      }}><option value="">Start from your own text</option>{templates.map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select></label>}
+      {source&&<p>Based on "{source}". This is a new editable draft; no prior consent review or recipients are copied.</p>}
+      <label>Draft title <input name="title" required maxLength={160} value={fields.title} disabled={disabled} onChange={e=>setFields(f=>({...f,title:e.target.value}))}/></label>
+      <label>Volunteer team <select name="team" required value={fields.team} disabled={disabled} onChange={e=>setFields(f=>({...f,team:e.target.value}))}><option value="">Choose a roster team</option>
+        {fields.team&&!teams.includes(fields.team)&&<option value={fields.team} disabled>Previous team unavailable - choose another</option>}
+        {teams.map(name=><option key={name} value={name}>{name}</option>)}</select></label>
+      <label>Draft channel <select name="channel" value={fields.channel} disabled={disabled} onChange={e=>setFields(f=>({...f,channel:e.target.value}))}><option value="email">Email</option><option value="sms">SMS</option></select></label>
+      <label>Draft text <textarea name="message" required maxLength={1200} value={fields.message} disabled={disabled} onChange={e=>setFields(f=>({...f,message:e.target.value}))}/></label>
+      {unresolved(fields.message)&&<p role="status">Replace every bracketed template placeholder with the exact operational detail before saving.</p>}
+      {fields.team&&<p>{eligibleIds.length} active opt-ins out of {teamMembers.length} active roster entries for this channel. The saved draft still requires fresh audience review.</p>}
+      {issue&&<p role="alert">{issue}</p>}
+      <button type="submit" disabled={disabled||!!editing&&!currentEdit||unresolved(fields.message)}>{editing?'Save revised internal draft':'Save internal draft'}</button>
+      {(editing||source||template)&&<button type="button" disabled={disabled} onClick={resetDraft}>Clear draft editor</button>}
     </form>
     {drafts.map(row=>{
       const ids=consents.filter(consent=>consent.data.channel===row.data.channel&&active.some(person=>
@@ -66,13 +113,15 @@ export default function ChurchCommunicationDrafts({records,disabled,create,updat
         <p>{String(row.data.team)} · {String(row.data.channel).toUpperCase()} · {row.status==='reviewed'?'Reviewed, not sent':row.status}</p>
         <p style={{whiteSpace:'pre-wrap'}}>{String(row.data.message)}</p>
         {row.status==='reviewed'&&<p>Locked audience count at review: {String(row.data.audienceCount)}. This is not a current send list.</p>}
+        {row.status==='reviewed'&&<button type="button" disabled={disabled} onClick={()=>prepare(row,'copy')}>Reuse text as a new internal draft</button>}
         {row.status==='draft'&&<>
           <p>{ids.length} currently opted-in active volunteers for this team and channel.</p>
-          <button type="button" disabled={disabled||!ids.length||ids.length>200} onClick={()=>setReview({draftId:row.id,draftVersion:row.version,ids})}>Preview consent audience</button>
+          <button type="button" disabled={disabled} onClick={()=>prepare(row,'edit')}>Edit private draft</button>
+          <button type="button" disabled={disabled||editing?.id===row.id||unresolved(String(row.data.message))||!ids.length||ids.length>200} onClick={()=>setReview({draftId:row.id,draftVersion:row.version,ids})}>Preview consent audience</button>
           <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'cancelled'}),()=>setReview(null))}>Cancel draft</button>
           {preview&&<section aria-label="Internal audience review">
             <p>{current?'Review this internal draft with '+preview.ids.length+' eligible volunteers. Nothing will be sent.':'This preview changed. Preview the current audience again.'}</p>
-            <button type="button" disabled={disabled||!current} onClick={()=>void run(async()=>{
+            <button type="button" disabled={disabled||editing?.id===row.id||unresolved(String(row.data.message))||!current} onClick={()=>void run(async()=>{
               const digest=await audienceDigest(preview.ids);
               const count=String(preview.ids.length);
               await update(row,{status:'reviewed',data:{audienceDigest:digest,audienceCount:count}},saved=>
