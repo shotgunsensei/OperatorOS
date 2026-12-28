@@ -10,12 +10,12 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | App | Verified draft | Partial | Not evidenced | Provider/pilot | Total |
 |---|---:|---:|---:|---:|---:|
 | Food Truck Ops | 6 | 10 | 0 | 1 | 17 |
-| Consignment | 7 | 10 | 0 | 1 | 18 |
+| Consignment | 8 | 9 | 0 | 1 | 18 |
 | Church Ops | 1 | 14 | 0 | 3 | 18 |
 | Permit & Warranty | 2 | 15 | 0 | 1 | 18 |
 | HOA & Small Property | 0 | 17 | 0 | 2 | 19 |
 | Pet Service Business Manager | 1 | 13 | 0 | 4 | 18 |
-| **Total** | 17 | 79 | 0 | 12 | 108 |
+| **Total** | 18 | 78 | 0 | 12 | 108 |
 
 ## Food Truck Ops
 
