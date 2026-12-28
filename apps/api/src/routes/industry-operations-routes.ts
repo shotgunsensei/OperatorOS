@@ -233,6 +233,8 @@ async function enforce(
       ...scope(tenantId, slug), eq(items.id, link), eq(items.itemType, typeName(contract.parent.kind)),
     )).limit(1);
     if (!parent) throw notFound();
+    if(slug==='hoa-property-management'&&(kind==='property_asset'||(kind==='maintenance'&&!current&&next.data.assetId))&&
+      parent.status!=='active')throw badState('Select an active property location.');
     if (slug === 'permit-warranty' && kind === 'change_order_plan') {
       try { checkConstructionChangeOrderBaseline(parent, next); }
       catch (error) {
@@ -246,6 +248,33 @@ async function enforce(
     if (slug === 'food-truck-ops' && kind === 'prep_item' && !['planned', 'prepping'].includes(parent.status)) {
       throw badState('Prep is editable only while the event is planned or preparing.');
     }
+  }
+  if(slug==='hoa-property-management'&&kind==='property_asset'){
+    if(!current){
+      const [prior]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+        eq(items.itemType,typeName('property_asset')),sql`lower(${items.data}->>'assetTag')=lower(${String(next.data.assetTag)})`)).limit(1);
+      if(prior)throw badState('This asset tag is already registered. Refresh and open the existing asset.');
+    }
+    if(current&&current.status==='active'&&next.status==='retired'){
+      const [openWork]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+        eq(items.itemType,typeName('maintenance')),sql`${items.data}->>'assetId'=${current.id}`,sql`${items.status}<>'accepted'`)).limit(1);
+      if(openWork)throw badState('Complete and accept the linked open work order before retiring this asset.');
+    }
+  }
+  if(slug==='hoa-property-management'&&kind==='maintenance'&&!current&&next.data.assetId){
+    if(!manager)throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can link a registered asset to new work.');
+    const [asset]=await tx.select().from(items).where(and(...scope(tenantId,slug),eq(items.itemType,typeName('property_asset')),
+      eq(items.id,String(next.data.assetId)))).limit(1);
+    if(!asset)throw notFound();
+    if(asset.status!=='active'||asset.version!==next.data.assetVersion||asset.data.unitId!==next.data.unitId)
+      throw badState('The asset or property location changed. Reopen the current active asset before creating work.');
+    // A repeated submit for the same open maintenance intent never creates a
+    // second matching order. A different real issue can still be recorded.
+    const [matching]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+      eq(items.itemType,typeName('maintenance')),sql`${items.status}<>'accepted'`,
+      sql`${items.data}->>'assetId'=${asset.id}`,sql`${items.data}->>'dueDate'=${String(next.data.dueDate)}`,
+      sql`${items.data}->>'category'=${String(next.data.category)}`,sql`${items.data}->>'description'=${String(next.data.description)}`)).limit(1);
+    if(matching)throw badState('This matching open asset work is already recorded. Refresh and open the existing order.');
   }
   if (slug === 'food-truck-ops' && kind === 'service_event' && current && ['serving', 'closed'].includes(next.status)) {
     const prep = await tx.select({ status: items.status }).from(items).where(and(
@@ -897,6 +926,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can decide or revise maintenance acceptance.');
           if(slug==='hoa-property-management'&&kind==='maintenance'&&current.status==='accepted'&&input.title!==undefined&&input.title!==current.title)
             throw badState('Accepted work details cannot be altered.');
+          if(slug==='hoa-property-management'&&kind==='property_asset'&&current.status==='retired'&&
+            input.title!==undefined&&input.title!==current.title)throw badState('Retired asset details cannot be changed.');
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
