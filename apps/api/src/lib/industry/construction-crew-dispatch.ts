@@ -4,6 +4,7 @@ import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 import {constructionContract} from './construction.js';
+import {z} from 'zod';
 
 const slug='permit-warranty';
 const type='construction_crew_dispatch_v1';
@@ -684,4 +685,106 @@ export async function writeCrewCompletionHandoff(s:Scope,id:string,c:CrewHandoff
       action:'permit_crew_completion_handoff_'+fact.status,metadata:{projectId:s.projectId,appointmentVersion:b.row.version,milestoneVersion:b.m.version}});
     return {receipt:handoffReceipt({id:saved.id,recordedAt:saved.createdAt.toISOString(),sha256,fact}),replayed:false};
   });
+}
+
+const finalizationType='construction_crew_native_completion_v1';
+const uuid=z.string().uuid(),rev=z.number().int().positive().max(2147483646),hex=z.string().regex(/^[a-f0-9]{64}$/);
+export const crewFinalizeCommand=z.object({requestId:uuid,expectedVersion:rev,expectedMilestoneVersion:rev,
+ offerId:uuid,offerSha256:hex,reviewId:uuid,reviewSha256:hex,completionNote:z.string().trim().min(8).max(550),confirmed:z.literal(true)}).strict();
+const finalData=z.object({projectId:uuid,appointmentId:uuid,milestoneId:uuid,appointmentVersion:rev,milestoneVersion:rev,completedMilestoneVersion:rev,
+ offerId:uuid,offerSha256:hex,reviewId:uuid,reviewSha256:hex,actorMembershipId:uuid,requestId:uuid,inputSha256:hex,nativeSha256:hex,recordedAt:z.string().datetime()}).strict();
+type FinalData=z.infer<typeof finalData>;
+const finalScope=(s:Scope,appointmentId:string)=>and(matchTenant(s),eq(items.itemType,finalizationType),
+ sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'appointmentId'=${appointmentId}`,eq(items.status,'recorded'));
+async function eligibleParticipant(tx:Tx,s:Scope,userId:string,manager:boolean,recordedAt?:string){
+ const [member]=await tx.select({id:tenantUsers.id,role:tenantUsers.role,joinedAt:tenantUsers.joinedAt}).from(tenantUsers)
+  .innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,userId),
+   eq(users.status,'active'),isNull(users.deletedAt))).limit(1).for('share');
+ if(!member||member.role==='viewer'||(recordedAt&&member.joinedAt.getTime()>Date.parse(recordedAt)))throw missing();
+ const access=await resolveTenantModuleAccess(userId,s.tenantId,slug,{requireTenantGrants:true});
+ if(!access.hasAccess||access.viaPlatformRole||!['user','manager'].includes(access.accessLevel)||
+  (manager&&access.accessLevel!=='manager'&&!['owner','admin'].includes(member.role)))throw missing();
+ return member.id;
+}
+function nativeDigest(m:Row){return proofDigest({projectId:m.data.projectId,id:m.id,version:m.version,completed:m.data.completed,completionNote:m.data.completionNote,proofRef:m.data.proofRef});}
+function receiptProjection(row:Row,stored:FinalData,m:Row){
+ if(row.createdByUserId===null||stored.milestoneId!==m.id||stored.projectId!==m.data.projectId||m.status!=='complete'||
+  m.version!==stored.completedMilestoneVersion||stored.completedMilestoneVersion!==stored.milestoneVersion+1||nativeDigest(m)!==stored.nativeSha256)
+  throw blocked('The native completion receipt could not be verified.');
+ const {inputSha256:_input,actorMembershipId:_member,nativeSha256:_native,...result}=stored;
+ return {id:row.id,...result,nativeStatus:'complete' as const};
+}
+async function verifyReady(tx:Tx,s:Scope,b:Awaited<ReturnType<typeof handoffContext>>){
+ if(!b.offer||b.review?.fact.status!=='ready'||b.review.fact.offerId!==b.offer.id||b.review.fact.offerSha256!==b.offer.sha256||
+  b.offer.fact.actorId!==b.row.data.assigneeId||b.offer.fact.actorId===s.actorId||b.review.fact.actorId===b.offer.fact.actorId)throw blocked('Review the exact current independent ready handoff first.');
+ await eligibleParticipant(tx,s,b.offer.fact.actorId,false,b.offer.recordedAt);
+ await eligibleParticipant(tx,s,b.review.fact.actorId,true,b.review.recordedAt);
+ if(!b.current)throw blocked('Review the exact current independent ready handoff first.');
+ if(!actualInstant(b.row.data.startsAt)||Date.now()<Date.parse(b.row.data.startsAt))throw blocked('The recorded appointment has not begun.');
+ return {offer:b.offer,review:b.review};
+}
+export async function readCrewFinalization(s:Scope,appointmentId:string,requestId?:string){
+ if(!s.manager)throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,s);const actorMembership=await eligibleParticipant(tx,s,s.actorId,true);
+  const a=await getAppointment(tx,s,appointmentId),m=await nativeMilestone(tx,s,String(a.data.milestoneId));
+  if(!m)throw missing();
+  const rows=await tx.select().from(items).where(and(finalScope(s,appointmentId),requestId?sql`${items.data}->>'requestId'=${requestId}`:undefined)).limit(2);
+  if(rows.length>1)throw blocked('The exact native completion receipt could not be verified.');
+  if(rows[0]){
+   const row=rows[0],d=finalData.parse(row.data);
+   if(requestId&&(row.createdByUserId!==s.actorId||d.actorMembershipId!==actorMembership))throw missing();
+   if(d.appointmentId!==a.id)throw missing();
+   // Both native completed evidence and the original retained handoff still
+   // match; later appointment cancellation does not rewrite the receipt.
+   const h=await handoffRows(tx,s,a,m),o=h.find(x=>x.id===d.offerId&&x.sha256===d.offerSha256),r=h.find(x=>x.id===d.reviewId&&x.sha256===d.reviewSha256);
+   if(!o||!r||r.fact.status!=='ready'||r.fact.offerId!==o.id||r.fact.offerSha256!==o.sha256||
+    o.fact.milestoneVersion!==d.milestoneVersion||o.fact.appointmentVersion!==d.appointmentVersion||m.data.proofRef!==o.fact.reference||m.data.completed!==o.fact.workOn)
+    throw blocked('The exact retained native completion evidence could not be verified.');
+   return {tenantId:s.tenantId,projectId:s.projectId,appointmentId:a.id,milestoneId:m.id,appointmentVersion:a.version,milestoneVersion:m.version,
+    receipt:receiptProjection(row,d,m),canFinalize:false,source:null};
+  }
+  if(requestId)throw missing();
+  const b=await handoffContext(tx,s,appointmentId);
+  let source:null|{offerId:string;offerSha256:string;reviewId:string;reviewSha256:string;workOn:string;reference:string}=null;
+  try{const {offer,review}=await verifyReady(tx,s,b);source={offerId:offer.id,offerSha256:offer.sha256,reviewId:review.id,reviewSha256:review.sha256,
+    workOn:String(offer.fact.workOn),reference:String(offer.fact.reference)};}
+  catch(e){if(!(e instanceof DispatchError))throw e;}
+  return {tenantId:s.tenantId,projectId:s.projectId,appointmentId:a.id,milestoneId:m.id,appointmentVersion:a.version,milestoneVersion:m.version,receipt:null,canFinalize:!!source,source};
+ });
+}
+export async function finalizeCrewHandoff(s:Scope,appointmentId:string,c:z.infer<typeof crewFinalizeCommand>){
+ if(!s.manager)throw missing();
+ return db.transaction(async tx=>{
+  await lock(tx,s);const actorMembershipId=await eligibleParticipant(tx,s,s.actorId,true);
+  const a=await getAppointment(tx,s,appointmentId),m=await nativeMilestone(tx,s,String(a.data.milestoneId));if(!m)throw missing();
+  const existing=await tx.select().from(items).where(and(finalScope(s,appointmentId))).limit(2);
+  if(existing.length){
+   if(existing.length!==1)throw blocked('The exact completion receipt is ambiguous.');const row=existing[0],d=finalData.parse(row.data);
+   if(row.createdByUserId!==s.actorId||d.actorMembershipId!==actorMembershipId||d.requestId!==c.requestId||d.inputSha256!==proofDigest(c))throw blocked('This native completion was already recorded. Open its original receipt.');
+   return {receipt:receiptProjection(row,d,m),replayed:true};
+  }
+  const b=await handoffContext(tx,s,appointmentId);
+  if(b.row.version!==c.expectedVersion||b.m.version!==c.expectedMilestoneVersion)throw blocked('The appointment or milestone changed.');
+  const {offer,review}=await verifyReady(tx,s,b);
+  if(offer.id!==c.offerId||offer.sha256!==c.offerSha256||review.id!==c.reviewId||review.sha256!==c.reviewSha256)throw blocked('The exact ready review changed.');
+  const contract=constructionContract.crew_milestone;
+  const data=contract.parse({...b.m.data,completed:String(offer.fact.workOn),proofRef:String(offer.fact.reference),completionNote:c.completionNote});
+  try{contract.validateState({status:'complete',data},{status:b.m.status,data:contract.parse(b.m.data)});}catch{throw blocked('The native milestone completion requirements are not met.');}
+  const [saved]=await tx.update(items).set({status:'complete',data,version:b.m.version+1,updatedAt:new Date()})
+   .where(and(matchTenant(s),eq(items.itemType,'industry_v1:crew_milestone'),eq(items.id,b.m.id),eq(items.version,b.m.version),eq(items.status,'in_progress'))).returning();
+  if(!saved)throw blocked('The exact milestone changed.');
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,action:slug+'_industry_updated',entityType:saved.itemType,entityId:saved.id,
+   metadata:{moduleSlug:slug,from:b.m.status,status:saved.status,version:saved.version}});
+  const d=finalData.parse({projectId:s.projectId,appointmentId:a.id,milestoneId:m.id,appointmentVersion:a.version,milestoneVersion:m.version,
+   completedMilestoneVersion:saved.version,offerId:offer.id,offerSha256:offer.sha256,reviewId:review.id,reviewSha256:review.sha256,
+   actorMembershipId,requestId:c.requestId,inputSha256:proofDigest(c),nativeSha256:nativeDigest(saved),recordedAt:new Date().toISOString()});
+  const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:finalizationType,title:'Exact crew handoff native completion receipt',
+   status:'recorded',data:d,createdByUserId:s.actorId}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:finalizationType,entityId:receipt.id,
+   action:'permit_crew_handoff_native_completed',metadata:{projectId:s.projectId,milestoneId:m.id,nativeVersion:saved.version}});
+  // Appointment window/history is deliberately unchanged. Ordinary dependency
+  // readiness sees the native completion but creates no appointment or release.
+  return {receipt:receiptProjection(receipt,d,saved),replayed:false};
+ });
 }

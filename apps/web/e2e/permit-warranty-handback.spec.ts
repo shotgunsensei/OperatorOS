@@ -236,3 +236,50 @@ test('390px warranty arrival will not confirm a different technician and can ver
  await expect(page.getByRole('button',{name:'Submit repair proof',exact:true})).toBeVisible();
  expect(reads).toBe(3);expect(writes).toBe(1);
 });
+
+test('390px warranty dispatch keeps the chosen worker after a crew overlap and records only a corrected window',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';
+ const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionWarrantyAssignedService} from './src/components/industry/ConstructionWarrantyAssignedService';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionWarrantyAssignedService tenantId="lab-org" projectId="job-a" claimId="claim-syn" claimVersion={1} claimStatus="reported" canManage canWrite/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-cross-calendar-conflict.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const writes:{requestId:string;assigneeId:string;startsAt:string;endsAt:string;workNote:string}[]=[];
+ let saved:object|null=null;
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width, initial-scale=1"><main></main>'});
+  if(url.pathname.endsWith('/inspection-corrections/team'))return route.fulfill({json:{team:[{id:'tech-a',name:'Synthetic technician'}]}});
+  if(url.pathname===api&&req.method()==='GET')return route.fulfill({json:{visits:saved?[saved]:[]}});
+  if(url.pathname===api&&req.method()==='POST'){
+   expect(req.headers()['x-tenant-id']).toBe('lab-org');
+   const body=req.postDataJSON();writes.push(body);
+   if(writes.length===1)return route.fulfill({status:409,json:{error:'The technician already has a scheduled crew assignment during that time.'}});
+   expect(body.assigneeId).toBe('tech-a');expect(body.workNote).toBe('Check synthetic callback.');
+   expect(body.requestId).not.toBe(writes[0].requestId);
+   expect(Date.parse(body.startsAt)-Date.parse(writes[0].startsAt)).toBe(3600_000);
+   saved={id:'visit-exact',version:1,status:'assigned',data:{projectId:'job-a',claimId:'claim-syn',assigneeId:body.assigneeId,
+     startsAt:body.startsAt,endsAt:body.endsAt,workNote:body.workNote},canReopen:false};
+   return route.fulfill({status:201,json:{visit:saved,replayed:false}});
+  }
+  return route.abort();
+ });
+ await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('Dispatch a service visit',{exact:true}).click();
+ await page.getByLabel('Assigned service technician').selectOption('tech-a');
+ await page.getByLabel('Service local start').fill('2040-01-01T10:00');
+ await page.getByLabel('Service local end').fill('2040-01-01T11:00');
+ await page.getByLabel('Service work note').fill('Check synthetic callback.');
+ await page.getByRole('button',{name:'Assign service visit'}).click();
+ await expect(page.getByRole('alert')).toContainText('scheduled crew assignment');
+ await expect(page.getByText('No assigned service visits for this claim yet.')).toBeVisible();
+ await expect(page.getByRole('status')).toHaveCount(0);
+ await expect(page.getByLabel('Assigned service technician')).toHaveValue('tech-a');
+ await expect(page.getByLabel('Service work note')).toHaveValue('Check synthetic callback.');
+ await page.getByLabel('Service local start').fill('2040-01-01T11:00');
+ await page.getByLabel('Service local end').fill('2040-01-01T12:00');
+ await page.getByRole('button',{name:'Assign service visit'}).click();
+ await expect(page.getByRole('status')).toHaveText('Service visit assigned. No message was sent.');
+ await expect(page.getByRole('heading',{name:'Assigned',exact:true})).toBeVisible();
+ await expect(page.getByRole('alert')).toHaveCount(0);
+ expect(writes).toHaveLength(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
