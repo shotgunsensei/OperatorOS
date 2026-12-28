@@ -9,7 +9,7 @@ import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, ty
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterCashResult, type FoodRegisterClose, type FoodRegisterCloseReceipt, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
-  type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterReviewedStop, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup, type FoodReceiptHistoryQuery, type FoodReceiptHistorySummary } from '@/lib/auth';
+  type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterReviewedStop, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup, type FoodReceiptHistoryQuery, type FoodReceiptHistorySummary, type FoodHeldCorrectionInput, type FoodHeldCorrectionRecorded, type FoodHeldCorrectionCancelled } from '@/lib/auth';
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
@@ -24,6 +24,8 @@ import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
 import FoodTruckDiscountRequest from './FoodTruckDiscountRequest';
+import FoodTruckHeldCorrection from './FoodTruckHeldCorrection';
+import {readCorrectionMarker,retainCorrectionMarker,clearCorrectionMarker,verifyCorrectionOutcome,type CorrectionMarker} from './food-held-correction-recovery';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
 import {orderedFoodQuickPicks} from './food-quick-pick-order';
@@ -675,7 +677,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [recovery,setRecovery]=useState<Recovery>(()=>loadCash(tenant,drawer.id));
   const [retryCashReference,setRetryCashReference]=useState<string|null>(null);
   const [voidRecovery,setVoidRecovery]=useState<VoidRecovery>(()=>loadVoidRecovery(tenant,stationId,drawer.id));
-  const voidBlocked=!!voidRecovery.marker||voidRecovery.unreadable;
+  const [correctionRecovery,setCorrectionRecovery]=useState(()=>readCorrectionMarker(tenant,stationId,drawer.id));
+  const correctionBlocked=!!correctionRecovery.marker||correctionRecovery.blocked;
+  const voidBlocked=!!voidRecovery.marker||voidRecovery.unreadable||correctionBlocked;
   const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
   const [receipts,setReceipts]=useState<FoodRegisterReceiptSummary[]>([]);
   const [cashValue,setCashValue]=useState('');
@@ -922,6 +926,34 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         setNotice('This ticket changed. Check the current balance before taking cash.');
     });
   }
+  async function finishCorrection(marker:CorrectionMarker,value:FoodHeldCorrectionRecorded|FoodHeldCorrectionCancelled){
+    const outcome=verifyCorrectionOutcome(value,marker);
+    if(!outcome||getActiveTenantId()!==tenant)throw Error('Could not verify the exact original correction. Keep its saved reference.');
+    clearCorrectionMarker(marker);setCorrectionRecovery({marker:null,blocked:false});setTicket(null);setCashValue('');setChange(null);onCloseChange();
+    await reloadHeldOrders();setNotice(outcome==='cancelled'?'Original uncertain correction was cancelled; its delayed command cannot replace the ticket. Review the refreshed held list.':
+      outcome==='different-replacement'?'A different correction replaced the original ticket. Review the refreshed held list before taking cash.':
+        'Corrected replacement held. Original ticket was superseded atomically; no cash was recorded.');
+  }
+  function beginCorrection(input:FoodHeldCorrectionInput){
+    if(!ticket||ticket.version!==input.expectedVersion||ticket.remainingCents!==ticket.quote.totalCents||voidBlocked||recovery.command||recovery.unreadable||closing||closePending!==null||operation.current)return;
+    const marker:CorrectionMarker={tenant,station:stationId,drawer:drawer.id,originalId:ticket.id,commandId:crypto.randomUUID(),expectedVersion:input.expectedVersion,expectedTotalCents:input.expectedTotalCents};
+    void run(async()=>{
+      try{retainCorrectionMarker(marker);}catch(error){setCorrectionRecovery(readCorrectionMarker(tenant,stationId,drawer.id));throw error;}
+      setCorrectionRecovery({marker,blocked:false});setNotice('');onCloseChange();
+      const result=await api.replaceHeld(tenant,drawer.id,marker.originalId,marker.commandId,input);
+      await finishCorrection(marker,result);
+    });
+  }
+  function recoverCorrection(cancel=false){
+    const marker=correctionRecovery.marker;if(!marker||operation.current||getActiveTenantId()!==tenant)return;
+    void run(async()=>{
+      if(cancel){const result=await api.cancelHeldCorrection(tenant,drawer.id,marker.originalId,marker.commandId,marker.expectedVersion);await finishCorrection(marker,result);return;}
+      const result=await api.heldCorrection(tenant,drawer.id,marker.originalId,marker.commandId);
+      if(result.state==='replaced'||result.state==='cancelled'){await finishCorrection(marker,result);return;}
+      if(result.originalId!==marker.originalId||result.drawerId!==marker.drawer||result.stationId!==marker.station)throw Error('Original correction identity changed.');
+      setNotice('No replacement is confirmed at this check. Cancel the original command to safely prevent a delayed replacement before resuming work.');
+    });
+  }
   async function refreshHeldOrder(orderId:string) {
     const updated=await api.order(tenant,drawer.id,orderId);
     if(updated.voidedAt||updated.remainingCents===0){
@@ -1142,7 +1174,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   async function voidTicket(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidRecovery.unreadable||getActiveTenantId()!==tenant)return;
+    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable||voidRecovery.unreadable||correctionBlocked||getActiveTenantId()!==tenant)return;
     const reason=text(new FormData(e.currentTarget),'voidReason').trim();
     if(!reason||reason.length>240){setFault('Enter why this ticket should be voided.');return;}
     const pending=voidRecovery.marker;
@@ -1231,6 +1263,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       {retryCashReference===recovery.command.command.operationId&&<button type="button" style={button} disabled={busy}
         onClick={()=>void run(()=>checkOriginalCash(recovery.command!,true))}>Retry original cash posting {usd(recovery.command.command.receivedCents)}</button>}
     </div>}
+    {correctionRecovery.blocked&&<p role="alert">This tab cannot verify its saved correction command. Do not take cash or close this drawer; ask a manager to review the original held tickets.</p>}
+    {correctionRecovery.marker&&<section aria-label="Original held correction recovery" style={section}>
+      <h3>Original correction unconfirmed</h3><p>Do not take payment on the original ticket. Check the server for its exact saved outcome, or cancel the unconfirmed command before continuing.</p>
+      <button type="button" style={button} disabled={busy} onClick={()=>recoverCorrection()}>Check original held correction</button>
+      <button type="button" style={button} disabled={busy} onClick={()=>recoverCorrection(true)}>Cancel unconfirmed correction</button>
+    </section>}
     {voidRecovery.unreadable&&<p role="alert">This tab cannot verify its original void command. Ask a manager to review this drawer before taking cash or closing.</p>}
     {voidRecovery.marker&&<section aria-label="Original unpaid void recovery" style={section}>
       <h3 style={{margin:0}}>Original unpaid void unconfirmed</h3>
@@ -1286,6 +1324,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           <button type="button" style={button} disabled={busy} onClick={()=>{setTicket(null);setCashValue('');}}>Return to held tickets</button></div>
       </form>
       <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>refreshHeldOrder(ticket.id))}>Refresh ticket price</button>
+      {ticket.remainingCents===ticket.quote.totalCents&&(ticket.quote.discountCents??0)===0&&
+        <FoodTruckHeldCorrection key={'correction:'+ticket.id+':'+ticket.version} tenant={tenant} station={stationId} drawer={drawer.id} ticket={ticket} menu={menu} disabled={busy} onCommit={beginCorrection}/>}
       {ticket.remainingCents===ticket.quote.totalCents&&(ticket.quote.discountCents??0)===0&&
         <FoodTruckDiscountRequest key={ticket.id+':'+ticket.version} tenant={tenant} drawer={drawer.id} order={ticket} refresh={()=>void run(()=>refreshHeldOrder(ticket.id))}/>}
       {ticket.remainingCents===ticket.quote.totalCents&&<details><summary>Void unpaid ticket</summary>

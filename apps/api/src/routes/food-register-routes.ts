@@ -6,7 +6,7 @@ import { registerFoodShiftDiscrepancyRoutes } from './food-shift-discrepancy-rou
 import { registerFoodRegisterStopLedgerRoutes } from './food-register-stop-ledger-routes.js';
 import { registerFoodRegisterDiscountRoutes } from './food-register-discount-routes.js';
 import { databasePool } from '../db.js';
-import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
+import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, readRegisterCorrection, replaceRegisterOrder, cancelRegisterCorrection, registerCorrectionInput, cancelCorrectionInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
 import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, searchStationReceipts, validReceiptHistoryRange, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
 import { readClosedRegisterShift, listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
@@ -65,6 +65,8 @@ const orderRefusals = {
   REGISTER_NATIVE_CAP_SCOPE:[409,'This item requires its exact reviewed stop. Recheck the reviewed stop before holding a ticket.'],
   REGISTER_ITEM_SOLD_OUT: [409, 'A menu item sold out. Remove unavailable items before holding this ticket.'],
   REGISTER_INVALID_ORDER: [400, 'Check the items, modifiers and amounts on the ticket.'],
+  REGISTER_CORRECTION_UNAVAILABLE:[409,'Only an exact unpaid, un-discounted held ticket on the same active menu/stop can be corrected. Reload the original before continuing.'],
+  REGISTER_CORRECTION_CONFLICT:[409,'The original correction command is different or no longer available. Check its saved outcome.'],
 } as const satisfies Record<RegisterOrderError['code'], readonly [number,string]>;
 
 function orderFailure(request: FastifyRequest, reply: FastifyReply, error: unknown) {
@@ -201,6 +203,30 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
       const result = await createRegisterOrder(scope(request,path.data.drawerId),path.data.orderId,body.data);
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return orderFailure(request,reply,error); }
+  });
+  const correctionQuery=z.object({commandId:id.optional()}).strict();
+  const correctionPath=pathSchema.extend({commandId:id});
+  const invalidCorrection=(reply:FastifyReply)=>reply.code(400).send({code:'REGISTER_INVALID_ORDER',error:'Check the original ticket, corrected draft and reviewed amount.'});
+  const correctionDenied=(request:FastifyRequest)=>(request as FastifyRequest&{tenantContext:TenantContext}).tenantContext.viaPlatformRole;
+  app.get(orderPath+'/correction',write,async(request,reply)=>{
+    const p=pathSchema.safeParse(request.params),q=correctionQuery.safeParse(request.query);
+    if(!p.success||!q.success)return invalidCorrection(reply);
+    if(correctionDenied(request))return reply.code(403).send({code:'REGISTER_ORDER_NOT_FOUND',error:'Assigned cashier access is required.'});
+    try{return await readRegisterCorrection(scope(request,p.data.drawerId),p.data.orderId,q.data.commandId);}catch(error){return orderFailure(request,reply,error);}
+  });
+  app.put(orderPath+'/correction/:commandId',{...write,bodyLimit:65536},async(request,reply)=>{
+    const p=correctionPath.safeParse(request.params),b=registerCorrectionInput.safeParse(request.body);
+    if(!p.success||!b.success||!querySchema.safeParse(request.query).success)return invalidCorrection(reply);
+    if(correctionDenied(request))return reply.code(403).send({code:'REGISTER_ORDER_NOT_FOUND',error:'Assigned cashier access is required.'});
+    try{const result=await replaceRegisterOrder(scope(request,p.data.drawerId),p.data.orderId,p.data.commandId,b.data);return reply.code(result.created?201:200).send(result.value);}
+    catch(error){return orderFailure(request,reply,error);}
+  });
+  app.put(orderPath+'/correction/:commandId/cancel',write,async(request,reply)=>{
+    const p=correctionPath.safeParse(request.params),b=cancelCorrectionInput.safeParse(request.body);
+    if(!p.success||!b.success||!querySchema.safeParse(request.query).success)return invalidCorrection(reply);
+    if(correctionDenied(request))return reply.code(403).send({code:'REGISTER_ORDER_NOT_FOUND',error:'Assigned cashier access is required.'});
+    try{return await cancelRegisterCorrection(scope(request,p.data.drawerId),p.data.orderId,p.data.commandId,b.data.expectedVersion);}
+    catch(error){return orderFailure(request,reply,error);}
   });
   const receiptQuery = z.object({ after: id.optional(), orderId: id.optional() }).strict();
   const receiptPath = drawerSchema.extend({ receiptId: id });
