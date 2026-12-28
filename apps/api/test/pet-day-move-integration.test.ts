@@ -67,6 +67,26 @@ test('signed manager moves exact standalone uncredited appointments atomically u
     assert.deepEqual(await nativeFacts(),originals);assert.equal((await read()).entries.length,0);
     const related=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.tenantId,tenantId));assert.equal(related.filter(r=>r.itemType==='industry_v1:private_single_day_reschedule').length,1);
     assert.doesNotMatch(JSON.stringify(check(await req('GET',ops),200)),/private_single_day_reschedule/);
+    // Explicitly selected dated package: move reserved visit without cancelling
+    // or creating another reservation. Actual ledger verification before/after.
+    const packageRange={from:day(5),to:day(8),timeZone:range.timeZone,packageId:pack.id,packageVersion:pack.version};
+    const packageQuery='?'+new URLSearchParams({...packageRange,packageVersion:String(pack.version)});
+    const packageView=await (async()=>check(await req('GET',endpoint+packageQuery),200))();
+    assert.equal(packageView.entries.length,1);assert.equal(packageView.entries[0].visitId,creditVisit.id);
+    assert.deepEqual(packageView.packageBalance,{issued:6,unallocated:5,reserved:1,consumed:0,released:0});
+    const moveCredit={...packageRange,commandId:randomUUID(),selected:choose(packageView),confirmed:true};
+    const freeze=await post('package_freeze','Frozen destination',{packageId:pack.id,from:day(8),through:day(8),reason:'client_pause'});
+    const liveFreeze=await patch(freeze,{status:'active'});check(await req('POST',endpoint,manager,moveCredit),409);
+    const [notMoved]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,creditVisit.id));assert.equal(notMoved.version,1);
+    await patch(liveFreeze,{status:'thawed'});
+    const freshPackage=check(await req('GET',endpoint+packageQuery),200),newCreditMove={...moveCredit,commandId:randomUUID(),selected:choose(freshPackage)};
+    const outcome=check(await req('POST',endpoint,manager,newCreditMove),200).receipt;
+    assert.deepEqual(outcome.packageBalance,packageView.packageBalance);assert.equal(outcome.entries.length,1);
+    const [newCreditVisit]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,creditVisit.id));assert.equal(newCreditVisit.version,2);assert.deepEqual(newCreditVisit.data,{...creditVisit.data,date:day(8)});
+    assert.deepEqual(check(await req('GET',endpoint+'/receipt?commandId='+newCreditMove.commandId),200).receipt,outcome);
+    const [unchangedPack]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,pack.id));assert.deepEqual(unchangedPack,originals.find(r=>r.id===pack.id));
+    assert.equal((await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenantId),eq(moduleWorkflowItems.itemType,'industry_v1:package_adjustment')))).length,0);
+
     // Same-day weather/late opening adjustment retains each exact native appointment.
     const morning=await booking(pet,day(9),'09:00'),afternoon=await booking(pet2,day(9),'13:00');
     const shiftRange={from:day(9),to:day(9),timeZone:range.timeZone,minutes:60};

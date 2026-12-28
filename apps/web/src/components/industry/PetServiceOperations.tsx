@@ -1006,7 +1006,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         onReviewIncident={target=>dispatchDesk.current?.reviewCoverageIncident(target)??false}/>
       <PetVisitDispatch ref={dispatchDesk} key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
       {store.canManage&&canWrite&&<PetMultipetBooking key={'household-booking:'+tenantId} tenantId={tenantId} records={store.records} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
-      {store.canManage&&canWrite&&<PetDayMove key={'day-move:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} reload={store.reload}/>}
+      {store.canManage&&canWrite&&<PetDayMove key={'day-move:'+tenantId} tenantId={tenantId} ready={ready&&!store.refreshRequired} defaultDay={day} packages={packages} reload={store.reload}/>}
       <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
       <PetClassGraduationDesk key={'graduation:'+tenantId} store={store} ready={ready} canWrite={canWrite}/>

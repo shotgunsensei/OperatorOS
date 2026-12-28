@@ -553,7 +553,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         async(tx,tenantId,actorId,next,current)=>{
           try{
             const contract=kinds.service_booking;
-            if(current.status!=='booked'||next.status!=='booked'||(current.data.packageId??null)!==null)throw badState('Only ordinary uncredited current appointments may move.');
+            if(current.status!=='booked'||next.status!=='booked'||(current.data.packageId??null)!==(next.data.packageId??null))throw badState('Only current booked appointments retaining the exact original package may move.');
             await enforce(tx,tenantId,slug,'service_booking',contract,next,actorId,current,true);
           }catch(error){if(error instanceof IndustryError)throw new PetPrivateRefusal(error.status,error.message);throw error;}
         });
