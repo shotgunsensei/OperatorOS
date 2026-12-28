@@ -121,6 +121,32 @@ async function batchView(tx:Tx,a:Manager,r:Row){
  return {id:r.id,...visible,entries};
 }
 async function findBatch(tx:Tx,a:Manager,requestId:string){const rows=await tx.select().from(items).where(and(...scope(a.tenantId,batchKind),eq(items.status,'recorded'),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length>1)throw stale();return rows[0];}
+const ownBatchKind='church_blocker_own_ack_batch';
+const ownChoice=batchSource.extend({taskId:id,taskVersion:ver,digest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const ownCommand=z.object({requestId:id,choices:z.array(ownChoice).min(1).max(12).refine(v=>new Set(v.map(x=>x.taskId)).size===v.length),confirmed:z.literal(true)}).strict();
+type OwnChoice=z.infer<typeof ownChoice>;
+const ownOrder=(v:OwnChoice[])=>[...v].sort((a,b)=>a.taskId.localeCompare(b.taskId));
+function ownDigest(a:Manager,t:Row,d:z.infer<typeof taskData>){return digest({tenantId:a.tenantId,userId:a.userId,membershipId:a.membershipId,taskId:t.id,taskVersion:t.version,status:t.status,serviceId:d.serviceId,serviceVersion:d.serviceVersion,blockerId:d.blockerId,blockerVersion:d.blockerVersion});}
+async function ownTasks(tx:Tx,a:Manager){
+ const rows=await tx.select().from(items).where(and(...scope(a.tenantId,blockerTaskKind),inArray(items.status,activeBlockerTaskStatuses),sql`${items.data}->>'ownerUserId'=${a.userId}`,sql`${items.data}->>'ownerMembershipId'=${a.membershipId}`)).orderBy(desc(items.updatedAt),desc(items.id)).limit(101);
+ const entries=[];
+ for(const row of rows.slice(0,100)){
+  const d=taskData.parse(row.data);
+  let source:Awaited<ReturnType<typeof readSource>>|null=null;try{source=await readSource(tx,a.tenantId,d.blockerId,d);}catch(e){if(!(e instanceof Refusal))throw e;}
+  const current=!!source&&source.blocker.status==='open'&&source.service.status==='planned';
+  entries.push({taskId:row.id,taskVersion:row.version,status:row.status,serviceId:d.serviceId,serviceVersion:d.serviceVersion,blockerId:d.blockerId,blockerVersion:d.blockerVersion,
+    sourceCurrent:current,serviceTitle:current?source!.service.title:null,blockerTitle:current?source!.blocker.title:null,team:current?String(source!.blocker.data.owner??''):null,due:current?String(source!.blocker.data.due??''):null,location:current?String(source!.service.data.location??''):null,
+    digest:current&&row.status==='assigned'?ownDigest(a,row,d):null});
+ }
+ return {tenantId:a.tenantId,entries,truncated:rows.length>100};
+}
+const ownEntry=batchSource.extend({taskId:id,priorTaskVersion:ver,taskVersion:ver,receiptId:id,serviceTitle:z.string(),blockerTitle:z.string(),team:z.string(),due:z.string()}).strict();
+const ownReceiptShape=z.object({requestId:id,actorId:id,actorMembershipId:id,commandDigest:z.string(),recordedAt:z.string().datetime(),entries:z.array(ownEntry).min(1).max(12)}).strict();
+function ownView(r:Row,a:Manager){
+ const d=ownReceiptShape.parse(JSON.parse(String(r.data.receipt)));if(d.actorId!==a.userId||d.actorMembershipId!==a.membershipId)throw missing();
+ const {commandDigest:_,actorMembershipId:__,...visible}=d;return {id:r.id,...visible};
+}
+async function findOwnBatch(tx:Tx,a:Manager,requestId:string){const rows=await tx.select().from(items).where(and(...scope(a.tenantId,ownBatchKind),eq(items.status,'recorded'),eq(items.createdByUserId,a.userId),sql`${items.data}->>'requestId'=${requestId}`)).limit(2);if(rows.length>1)throw stale();return rows[0];}
 export function registerChurchBlockerWorkRoutes(app:FastifyInstance,canManage:(r:unknown)=>boolean){
  const opts={onRequest:async(_:unknown,r:FastifyReply)=>{r.header('Cache-Control','private, no-store');},preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
  app.post(base+'/owner-lookup',opts,async(request,reply)=>{
@@ -142,6 +168,35 @@ export function registerChurchBlockerWorkRoutes(app:FastifyInstance,canManage:(r
    return {tenantId:a.tenantId,rows,truncated:tasks.length>100};
   });}catch(e){return fail(reply,e);}
  });
+ // Private daily task desk: no manager-only task or other staff identity is ever returned.
+ app.get(base+'/mine',opts,async(req,r)=>{try{return await db.transaction(async tx=>{const a=await actorOf(tx,req,canManage);await lock(tx,a.tenantId);return ownTasks(tx,a);});}catch(e){return fail(r,e);}});
+ app.post(base+'/mine/acknowledge',opts,async(req,r)=>{try{const p=ownCommand.parse(req.body);return await db.transaction(async tx=>{
+  const a=await actorOf(tx,req,canManage);await lock(tx,a.tenantId);
+  const cmdDigest=digest({choices:ownOrder(p.choices),confirmed:true}),previous=await findOwnBatch(tx,a,p.requestId);
+  if(previous){const d=ownReceiptShape.parse(JSON.parse(String(previous.data.receipt)));if(d.commandDigest!==cmdDigest)throw stale();return {receipt:ownView(previous,a)};}
+  const checked=[];
+  for(const c of ownOrder(p.choices)){
+   const {service,blocker}=await readSource(tx,a.tenantId,c.blockerId,c),task=await activeTask(tx,a.tenantId,c.blockerId);
+   if(!task||task.id!==c.taskId||task.version!==c.taskVersion||task.status!=='assigned'||blocker.status!=='open'||service.status!=='planned')throw stale();
+   const data=taskData.parse(task.data);if(data.ownerUserId!==a.userId||data.ownerMembershipId!==a.membershipId)throw missing();
+   if(data.blockerVersion!==c.blockerVersion||data.serviceVersion!==c.serviceVersion||data.serviceId!==c.serviceId||data.blockerId!==c.blockerId||ownDigest(a,task,data)!==c.digest)throw stale();
+   checked.push({c,task,service,blocker});
+  }
+  const entries=[];
+  for(const {c,task,service,blocker} of checked){
+   const [saved]=await tx.update(items).set({status:'acknowledged',version:task.version+1,updatedAt:new Date()}).where(and(...taskScope(a.tenantId,c.blockerId),eq(items.id,task.id),eq(items.version,task.version),eq(items.status,'assigned'))).returning();if(!saved)throw stale();
+   const single=command.parse({action:'acknowledge',serviceId:c.serviceId,serviceVersion:c.serviceVersion,blockerVersion:c.blockerVersion,taskId:c.taskId,taskVersion:c.taskVersion,requestId:randomUUID(),confirmed:true});
+   const individual=receiptData.parse({blockerId:c.blockerId,serviceId:c.serviceId,serviceVersion:c.serviceVersion,blockerVersion:c.blockerVersion,requestId:single.requestId,taskId:saved.id,taskVersion:saved.version,actorMembershipId:a.membershipId,action:'acknowledge',taskStatus:'acknowledged',nativeBlockerVersion:c.blockerVersion,commandDigest:digest(single),recordedAt:new Date().toISOString()});
+   const [log]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+eventKind,title:'Operational blocker work receipt',status:'recorded',data:individual,createdByUserId:a.userId}).returning();
+   await tx.insert(activityFeed).values({tenantId:a.tenantId,userId:a.userId,action:'church_blocker_work_acknowledge',entityType:log.itemType,entityId:log.id,metadata:{moduleSlug:slug}});
+   entries.push({serviceId:c.serviceId,serviceVersion:c.serviceVersion,blockerId:c.blockerId,blockerVersion:c.blockerVersion,taskId:saved.id,priorTaskVersion:c.taskVersion,taskVersion:saved.version,receiptId:log.id,serviceTitle:service.title,blockerTitle:blocker.title,team:String(blocker.data.owner??''),due:String(blocker.data.due??'')});
+  }
+  const d=ownReceiptShape.parse({requestId:p.requestId,actorId:a.userId,actorMembershipId:a.membershipId,commandDigest:cmdDigest,recordedAt:new Date().toISOString(),entries});
+  const [saved]=await tx.insert(items).values({tenantId:a.tenantId,moduleSlug:slug,itemType:'industry_v1:'+ownBatchKind,title:'Reviewed personal readiness acknowledgements',status:'recorded',createdByUserId:a.userId,data:{requestId:p.requestId,receipt:JSON.stringify(d)}}).returning();
+  return {receipt:ownView(saved,a)};
+ });}catch(e){return fail(r,e);}});
+ app.get(base+'/mine/receipt/:requestId',opts,async(req,r)=>{try{const p=z.object({requestId:id}).parse(req.params);return await db.transaction(async tx=>{const a=await actorOf(tx,req,canManage),found=await findOwnBatch(tx,a,p.requestId);if(!found)throw missing();return {receipt:ownView(found,a)};});}catch(e){return fail(r,e);}});
+ app.get(base+'/mine/history',opts,async(req,r)=>{try{return await db.transaction(async tx=>{const a=await actorOf(tx,req,canManage);const rows=await tx.select().from(items).where(and(...scope(a.tenantId,ownBatchKind),eq(items.status,'recorded'),eq(items.createdByUserId,a.userId))).orderBy(desc(items.createdAt),desc(items.id)).limit(101);const eligible=rows.filter(row=>ownReceiptShape.parse(JSON.parse(String(row.data.receipt))).actorMembershipId===a.membershipId);return {receipts:eligible.slice(0,20).map(row=>ownView(row,a)),truncated:rows.length>100||eligible.length>20};});}catch(e){return fail(r,e);}});
  app.post(base+'/batch/review',opts,async(req,r)=>{try{const d=batchDraft.parse(req.body);return await db.transaction(async tx=>{const a=await actorOf(tx,req,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);const v=await assignmentBatchReview(tx,a,d);return {review:{...v.facts,digest:v.digest}};});}catch(e){return fail(r,e);}});
  app.post(base+'/batch/assign',opts,async(req,r)=>{try{const p=batchConfirm.parse(req.body);return await db.transaction(async tx=>{
   const a=await actorOf(tx,req,canManage);if(!a.manager)throw missing();await lock(tx,a.tenantId);
