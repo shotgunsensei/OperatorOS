@@ -98,6 +98,45 @@ test('signed manager applies only one exact reviewed timing option through canon
     assert.equal(unaffected.find(row=>row.id===saved.id)?.version,saved.version);
     assert.equal(unaffected.find(row=>row.id===credit.id)?.version,credit.version);
     assert.equal(unaffected.find(row=>row.id===credit.id)?.data.credits,1);
+    // A moved appointment is not merely a stale request. A manager can
+    // deliberately close the original request against the retained move.
+    const close=(receiptId=receipt.id,version=receipt.version,actor=manager,workspace=tenantId)=>
+      req('PATCH',ops+'/'+request.id,actor,{status:'closed_stale',expectedVersion:request.version,data:{
+        reviewReason:'booking_changed',timingAppliedReceiptId:receiptId,timingAppliedReceiptVersion:version,
+        timingAppliedVerified:true}},workspace);
+    check(await close(receipt.id,receipt.version,viewer),403);
+    check(await close(receipt.id,receipt.version,otherManager,otherManager.currentTenantId),404);
+    check(await close(randomUUID()),404);
+    check(await close(receipt.id,receipt.version+1),409);
+    // A later appointment edit cannot be represented as closure of the
+    // now-historical reviewed move. Restore the disposable fixture version
+    // only to exercise the exact current happy path below.
+    await db.update(moduleWorkflowItems).set({version:moved.version+1}).where(eq(moduleWorkflowItems.id,original.id));
+    check(await close(),409);
+    await db.update(moduleWorkflowItems).set({version:moved.version}).where(eq(moduleWorkflowItems.id,original.id));
+
+    const ambiguousMove=await db.insert(moduleWorkflowItems).values({tenantId,moduleSlug:'pet-service-manager',
+      itemType:'industry_v1:request_slot_apply_receipt',title:'Ambiguous synthetic move duplicate',status:'recorded',
+      createdByUserId:manager.id,data:receipt.data}).returning({id:moduleWorkflowItems.id});
+    check(await close(),409);
+    await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,ambiguousMove[0].id));
+    const closeRace=await Promise.all([close(),close()]);
+    assert.deepEqual(closeRace.map(r=>r.statusCode).sort(),[200,409]);
+    const closed=closeRace.find(r=>r.statusCode===200)!.json();
+    assert.equal(closed.status,'closed_stale');
+    assert.equal(closed.version,request.version+1);
+    assert.equal(closed.data.timingAppliedReceiptId,receipt.id);
+    assert.equal(closed.data.timingAppliedReceiptVersion,receipt.version);
+    assert.equal(closed.data.timingAppliedVerified,true);
+    assert.equal(closed.data.reviewedBy,manager.id);
+    assert.equal(closed.data.recordedBy,manager.id);
+    assert.equal(closed.data.visitVersion,original.version);
+    assert.equal((await audits()).length,1);
+    const afterClose=await db.select().from(moduleWorkflowItems).where(inArray(moduleWorkflowItems.id,[original.id,saved.id,credit.id]));
+    assert.equal(afterClose.find(row=>row.id===original.id)?.version,moved.version);
+    assert.equal(afterClose.find(row=>row.id===saved.id)?.version,saved.version);
+    assert.equal(afterClose.find(row=>row.id===credit.id)?.version,credit.version);
+    check(await req('PATCH',ops+'/'+closed.id,manager,{expectedVersion:closed.version,data:{timingAppliedReceiptId:randomUUID()}}),409);
     const reused=await make(secondary.id,'2027-06-10','09:00');
     assert.equal(reused.status,'booked'); // Future scheduling can use the old room/worker slot again.
     check(await decision('14:00',manager,tenantId,{}, {expectedVersion:moved.version}),409);
