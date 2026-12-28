@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
 import {eq} from 'drizzle-orm';
 import {db,databasePool} from '../src/db.js';
 import {activityFeed,moduleWorkflowItems,tenantModules,tenantUsers,tenantUserModuleAccess} from '../src/schema.js';
@@ -43,18 +44,34 @@ test('signed manager records exact shop-owned acquisition without consignor liab
     await call('POST',400,'',post('owned_stock_item',{sku:'BYPASS'}));
     assert.equal((await call('GET',200,'',undefined,clerk)).records.some((r:{kind:string})=>r.kind.startsWith('owned_')),false);
     const first=items.find((r:{data:{sku:string}})=>r.data.sku==='OWN-A');
+    const tag=(r:{id:string;version:number;data:{sku:string}},version=r.version)=>({id:r.id,version,sku:r.data.sku});
+    const firstTag=tag(first),tagPath='/owned-tag-reprint';
+    const custodyTag=await call('POST',200,tagPath,firstTag);
+    assert.deepEqual(custodyTag,{id:first.id,version:1,sku:'OWN-A',title:first.title,ownership:'shop_owned',bin:'RECV/A1',condition:'good',checkoutAllowed:false});
+    await call('POST',403,tagPath,firstTag,clerk);await call('POST',409,tagPath,firstTag,other,other.currentTenantId);
+    await call('POST',409,'/tag-reprint',firstTag);await call('POST',409,tagPath,tag(first,2));
+    const duplicate=await db.insert(moduleWorkflowItems).values({id:randomUUID(),tenantId:tenant,createdByUserId:owner.id,moduleSlug:'consignment',itemType:'industry_v1:stock_item',status:'on_floor',
+      title:'Synthetic ambiguous consignment',data:{...stock('OWN-A').data,sku:' own-a '}}).returning();
+    await call('POST',409,tagPath,firstTag);await call('POST',409,'/tag-reprint',{id:duplicate[0].id,version:1,sku:' own-a '});
+    await db.delete(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,duplicate[0].id));
+    const [originalAcquisition]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,created.id));
+    await db.update(moduleWorkflowItems).set({data:{...originalAcquisition.data,receiptRows:'[]'}}).where(eq(moduleWorkflowItems.id,created.id));
+    await call('POST',409,tagPath,firstTag);await db.update(moduleWorkflowItems).set({data:originalAcquisition.data}).where(eq(moduleWorkflowItems.id,created.id));
+
     const movement=(reference:string,action:string,version:number,status:string,bin:string,condition:string,destination:string,nextCondition:string)=>post('owned_stock_movement',{stockId:first.id,intakeId:created.id,expectedVersion:version,expectedStatus:status,expectedBin:bin,expectedCondition:condition,action,destination,condition:nextCondition,reference,reason:'Physically verified synthetic stock action',verified:true});
     const move=movement('MOVE-OWN-1','move',1,'received','RECV/A1','good','SHOP/B2','good');
     await call('POST',403,'',move,clerk);await call('POST',404,'',move,other,other.currentTenantId);
     const moved=await call('POST',201,'',move);assert.equal(moved.data.newVersion,2);assert.equal(moved.data.newStatus,'received');
+    await call('POST',409,tagPath,firstTag);assert.equal((await call('POST',200,tagPath,tag(first,2))).bin,'SHOP/B2');
     await call('POST',409,'',movement('STALE','move',1,'received','RECV/A1','good','SHOP/B3','good'));
-    const quarantined=await call('POST',201,'',movement('DAMAGE-OWN','quarantine',2,'received','SHOP/B2','good','HOLD/Q1','needs_review'));assert.equal(quarantined.data.newStatus,'quarantined');
-    const released=await call('POST',201,'',movement('RELEASE-OWN','release',3,'quarantined','HOLD/Q1','needs_review','SHOP/B4','fair'));assert.equal(released.data.newStatus,'received');
-    const retired=await call('POST',201,'',movement('RETIRE-OWN','retire',4,'received','SHOP/B4','fair','SHOP/B4','fair'));assert.equal(retired.data.newStatus,'retired');
+    const quarantined=await call('POST',201,'',movement('DAMAGE-OWN','quarantine',2,'received','SHOP/B2','good','HOLD/Q1','needs_review'));assert.equal(quarantined.data.newStatus,'quarantined');await call('POST',409,tagPath,tag(first,3));
+    const released=await call('POST',201,'',movement('RELEASE-OWN','release',3,'quarantined','HOLD/Q1','needs_review','SHOP/B4','fair'));assert.equal(released.data.newStatus,'received');assert.equal((await call('POST',200,tagPath,tag(first,4))).condition,'fair');
+    const retired=await call('POST',201,'',movement('RETIRE-OWN','retire',4,'received','SHOP/B4','fair','SHOP/B4','fair'));assert.equal(retired.data.newStatus,'retired');await call('POST',409,tagPath,tag(first,5));
     await call('PATCH',409,'/'+moved.id,{expectedVersion:1,title:'Rewrite'});
     const final=(await call('GET',200)).records.find((r:{id:string})=>r.id===first.id);assert.equal(final.status,'retired');assert.equal(final.data.intakeBinCode,'RECV/A1');assert.equal(final.data.intakeCondition,'good');assert.equal(final.data.acquisitionCostCents,400);assert.equal(final.data.askingPriceCents,2000);
     await call('POST',409,'',movement('RETIRED-MOVE','move',5,'received','SHOP/B4','fair','SHOP/B5','fair'));
     delete process.env.OPERATOROS_CONSIGNMENT_OWNED_INTAKE;
+    const retained=items.find((r:{data:{sku:string}})=>r.data.sku==='OWN-B');assert.equal((await call('POST',200,tagPath,tag(retained))).checkoutAllowed,false);
     const originalMove=await call('POST',200,'',move);assert.equal(originalMove.id,moved.id);
     const replay=await call('POST',200,'',owned('OWN-REF-1'));assert.equal(replay.id,created.id);
     await call('POST',409,'',owned('OWN-REF-1',[line('OWN-C')]));
