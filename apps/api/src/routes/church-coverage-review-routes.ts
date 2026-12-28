@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { registerChurchFutureRoleReleaseRoutes } from './church-future-role-release-routes.js';
 import { registerChurchCoverageShortlistRoutes } from './church-coverage-shortlist-routes.js';
 import { and,asc,eq,inArray,sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -21,6 +22,7 @@ type Status='open'|'awaiting-confirmation'|'proof-missing'|'proof-expires-before
 
 export async function registerChurchCoverageReviewRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   await registerChurchCoverageShortlistRoutes(app,hasManagerAccess);
+  registerChurchFutureRoleReleaseRoutes(app,hasManagerAccess);
   app.get(base,{
     onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],
