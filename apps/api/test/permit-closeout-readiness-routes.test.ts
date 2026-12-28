@@ -148,24 +148,24 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     const superseded=expectStatus(await call(owner,'GET',packets+suffix),200);
     assert.equal(superseded.state,'superseded');assert.equal(superseded.summary,null);
     expectStatus(await call(owner,'GET',pdfPath),409);
-    const work='/closeout-review-work';
-    expectStatus(await call(staff,'GET',work),404);
-    assert.equal(expectStatus(await call(owner,'GET',work),200).work.length,0);
-    assert.equal(expectStatus(await call(other,'GET',work),200).work.length,0);
-    const queue=await call(reviewer,'GET',work);assert.equal(queue.headers['cache-control'],'private, no-store');
+    const reviewWork='/closeout-review-work';
+    expectStatus(await call(staff,'GET',reviewWork),404);
+    assert.equal(expectStatus(await call(owner,'GET',reviewWork),200).work.length,0);
+    assert.equal(expectStatus(await call(other,'GET',reviewWork),200).work.length,0);
+    const queue=await call(reviewer,'GET',reviewWork);assert.equal(queue.headers['cache-control'],'private, no-store');
     const candidate=expectStatus(queue,200).work.find((row:{packetId:string})=>row.packetId===second.id);
     assert.equal(candidate.digest,second.digest);assert.equal(candidate.summary.originalFilesIncluded,0);
     assert.doesNotMatch(queue.body,/Synthetic private notes|SYN-CREW-PROOF|manifest/);
     const item={projectId:project.id,packetId:second.id,digest:second.digest,requestId:randomUUID()};
     const batch={confirmedInternalReview:true,items:[item]};
-    expectStatus(await call(owner,'POST',work,batch),403);
-    expectStatus(await call(staff,'POST',work,batch),404);
-    expectStatus(await call(reviewer,'POST',work,{...batch,items:[item,{...item,projectId:neighborJob.id,requestId:randomUUID()}]}),404);
+    expectStatus(await call(owner,'POST',reviewWork,batch),403);
+    expectStatus(await call(staff,'POST',reviewWork,batch),404);
+    expectStatus(await call(reviewer,'POST',reviewWork,{...batch,items:[item,{...item,projectId:neighborJob.id,requestId:randomUUID()}]}),404);
     assert.equal(expectStatus(await call(reviewer,'GET',packets+'/'+second.id+'/handoff?digest='+second.digest),200).reviewReceipt,null);
-    const done=expectStatus(await call(reviewer,'POST',work,batch),201);
+    const done=expectStatus(await call(reviewer,'POST',reviewWork,batch),201);
     assert.equal(done.results[0].receipt.digest,second.digest);
-    assert.deepEqual(expectStatus(await call(reviewer,'POST',work,batch),200).results[0].receipt,done.results[0].receipt);
-    assert.equal(expectStatus(await call(reviewer,'GET',work),200).work.length,0);
+    assert.deepEqual(expectStatus(await call(reviewer,'POST',reviewWork,batch),200).results[0].receipt,done.results[0].receipt);
+    assert.equal(expectStatus(await call(reviewer,'GET',reviewWork),200).work.length,0);
   }finally{
     await app.close();
     for(const membership of memberships){

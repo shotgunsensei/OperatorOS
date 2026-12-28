@@ -312,8 +312,8 @@ test('signed subcontractor work orders bind current same-job crew assignment and
     expectStatus(await call(owner,'POST',ownWork+'/batch',batch),404);
     expectStatus(await call(staff,'POST',ownWork+'/batch',{...batch,items:[batch.items[0],{...batch.items[1],command:{...batch.items[1].command,expectedVersion:batchB.version+1}}]}),409);
     assert.equal(expectStatus(await call(staff,'GET',ownWork),200).work.find((r:any)=>r.id===batchA.id).status,'issued');
-    const saved=expectStatus(await call(staff,'POST',ownWork+'/batch',batch),201),replay=expectStatus(await call(staff,'POST',ownWork+'/batch',batch),200);
-    assert.deepEqual(saved.receipt,replay.receipt);assert.deepEqual(saved.receipt.items.map((r:any)=>r.status),['acknowledged','clarification_requested']);
+    const saved=expectStatus(await call(staff,'POST',ownWork+'/batch',batch),201),batchReplay=expectStatus(await call(staff,'POST',ownWork+'/batch',batch),200);
+    assert.deepEqual(saved.receipt,batchReplay.receipt);assert.deepEqual(saved.receipt.items.map((r:any)=>r.status),['acknowledged','clarification_requested']);
     assert.equal(expectStatus(await call(staff,'GET',ownWork),200).work.find((r:any)=>r.id===batchB.id).responseNote,'Clarify exact fastener requirement.');
   }finally{
     await app.close();
