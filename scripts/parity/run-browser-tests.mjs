@@ -366,6 +366,7 @@ try {
       'e2e/permit-work-order-return.spec.ts',
       'e2e/church-newcomer-intake.spec.ts',
       'e2e/church-newcomer-optout.spec.ts',
+      'e2e/church-newcomer-workload.spec.ts',
       'e2e/church-adult-service-door.spec.ts',
       'e2e/church-staffing-closeout-followup.spec.ts',
       'e2e/church-staffing-followup-return.spec.ts',
